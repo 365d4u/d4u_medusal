@@ -24,13 +24,17 @@ import {
   DAILY_SHIPMENTS_UPSTREAM_PATH,
 } from '../src/lib/daily-shipments.ts'
 import {
+  CONTACT_MENU_OPENED_EVENT,
   FLOATING_CONTACT_DOUBLE_TAP_GUARD_MS,
   FLOATING_CONTACT_DOUBLE_TAP_RADIUS_PX,
   FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR,
   FLOATING_CONTACT_OPEN_EVENT,
   isFloatingContactExternalTriggerTarget,
+  notifyContactMenuOpened,
   openFloatingContactWidget,
+  resolveAnchoredContactPopoverPlacement,
   shouldSuppressAccidentalChannelClick,
+  subscribeContactMenuOpened,
 } from '../src/lib/floating-contact-bus.ts'
 import { SITE_BRAND_ASSETS } from '../src/lib/site-assets.ts'
 
@@ -217,7 +221,10 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     const guardedWidgetFiles = [
       'src/content/pages/contact-config.ts',
       'src/lib/floating-contact-bus.ts',
+      'src/components/storefront/ContactChannelMenuPanel.tsx',
       'src/components/storefront/FloatingContactWidget.tsx',
+      'src/components/pdp/ProductDetailClient.tsx',
+      'src/components/pdp/ProductStickyActionBar.tsx',
     ]
     for (const rel of guardedWidgetFiles) {
       const src = readFileSync(path.join(WEB_ROOT, rel), 'utf8')
@@ -448,37 +455,141 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
       false
     )
 
-    // 5. Source guards for FloatingContactWidget, ProductDetailClient, and ProductStickyActionBar
+    // 5. Item 257: Mutual-exclusion bus (notifyContactMenuOpened / subscribeContactMenuOpened) & viewport placement math
+    // Safe SSR no-op when window is undefined
+    notifyContactMenuOpened('pdp_custom_quote_cta')
+    const ssrUnsub = subscribeContactMenuOpened('floating_contact_widget', () => {
+      throw new Error('Must not fire in SSR')
+    })
+    ssrUnsub()
+
+    // In-browser mutual exclusion ignores self-owner events and notifies other owners
+    const listeners = new Map<string, Set<(evt: Event) => void>>()
+    const prevWinBus = (globalThis as { window?: unknown }).window
+    try {
+      ;(globalThis as { window?: unknown }).window = {
+        addEventListener(type: string, fn: (evt: Event) => void) {
+          if (!listeners.has(type)) listeners.set(type, new Set())
+          listeners.get(type)!.add(fn)
+        },
+        removeEventListener(type: string, fn: (evt: Event) => void) {
+          listeners.get(type)?.delete(fn)
+        },
+        dispatchEvent(evt: CustomEvent) {
+          for (const fn of listeners.get(evt.type) ?? []) {
+            fn(evt)
+          }
+          return true
+        },
+      }
+      const receivedByFloating: string[] = []
+      const receivedByPdp: string[] = []
+      const unsubFloating = subscribeContactMenuOpened(
+        'floating_contact_widget',
+        (owner) => receivedByFloating.push(owner)
+      )
+      const unsubPdp = subscribeContactMenuOpened(
+        'pdp_custom_quote_cta',
+        (owner) => receivedByPdp.push(owner)
+      )
+
+      notifyContactMenuOpened('pdp_custom_quote_cta')
+      assert.deepEqual(receivedByFloating, ['pdp_custom_quote_cta'])
+      assert.deepEqual(receivedByPdp, [])
+
+      notifyContactMenuOpened('floating_contact_widget')
+      assert.deepEqual(receivedByFloating, ['pdp_custom_quote_cta'])
+      assert.deepEqual(receivedByPdp, ['floating_contact_widget'])
+
+      notifyContactMenuOpened('pdp_sticky_custom_quote_cta')
+      assert.deepEqual(receivedByFloating, [
+        'pdp_custom_quote_cta',
+        'pdp_sticky_custom_quote_cta',
+      ])
+      assert.deepEqual(receivedByPdp, [
+        'floating_contact_widget',
+        'pdp_sticky_custom_quote_cta',
+      ])
+
+      unsubFloating()
+      unsubPdp()
+      assert.equal(listeners.get(CONTACT_MENU_OPENED_EVENT)?.size ?? 0, 0)
+    } finally {
+      if (prevWinBus === undefined) {
+        delete (globalThis as { window?: unknown }).window
+      } else {
+        ;(globalThis as { window?: unknown }).window = prevWinBus
+      }
+    }
+
+    // Anchored placement opens below when space allows, flips above when below is tight, respects sticky header
+    const belowPlacement = resolveAnchoredContactPopoverPlacement({
+      anchorTop: 320,
+      anchorBottom: 368,
+      viewportHeight: 900,
+      headerBottom: 120,
+      panelHeight: 352,
+    })
+    assert.equal(belowPlacement.placement, 'bottom')
+    assert.equal(belowPlacement.maxHeightPx, 510)
+
+    const flippedTopPlacement = resolveAnchoredContactPopoverPlacement({
+      anchorTop: 720,
+      anchorBottom: 768,
+      viewportHeight: 844,
+      headerBottom: 96,
+      panelHeight: 352,
+    })
+    assert.equal(flippedTopPlacement.placement, 'top')
+    assert.equal(flippedTopPlacement.maxHeightPx, 602)
+
+    // 6. Source guards: FloatingContactWidget, ProductDetailClient & ProductStickyActionBar 100% share ContactChannelMenuPanel & SITE_CONTACT_CONFIG
+    const sharedPanelSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/storefront/ContactChannelMenuPanel.tsx'),
+      'utf8'
+    )
+    assert.ok(sharedPanelSrc.includes('FLOATING_CONTACT_CHANNELS'))
+    assert.ok(sharedPanelSrc.includes('SITE_CONTACT_CONFIG'))
+    assert.ok(sharedPanelSrc.includes('TrackedLeadAnchor'))
+    assert.ok(sharedPanelSrc.includes('data-contact-channel-menu="true"'))
+    assert.ok(sharedPanelSrc.includes('mx-5 border-t border-[#EFECE6]'))
+    assert.ok(sharedPanelSrc.includes('More contact options'))
+    assert.ok(sharedPanelSrc.includes('SMS Opt-in &amp; Consent'))
+
     const widgetSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/storefront/FloatingContactWidget.tsx'),
       'utf8'
     )
+    assert.ok(widgetSrc.includes('ContactChannelMenuPanel'))
+    assert.ok(widgetSrc.includes('notifyContactMenuOpened'))
+    assert.ok(widgetSrc.includes('subscribeContactMenuOpened'))
     assert.ok(widgetSrc.includes('FLOATING_CONTACT_OPEN_EVENT'))
     assert.ok(widgetSrc.includes('isFloatingContactExternalTriggerTarget'))
     assert.ok(widgetSrc.includes('shouldSuppressAccidentalChannelClick'))
     assert.ok(widgetSrc.includes('onClickCapture={handlePanelClickCapture}'))
     assert.ok(widgetSrc.includes('bodyRef.current.scrollTop = 0'))
-    assert.ok(widgetSrc.includes('data-testid="floating-contact-more-options"'))
-    assert.ok(widgetSrc.includes('mx-5 border-t border-[#EFECE6]'))
-    assert.ok(widgetSrc.includes('More contact options'))
 
     const detailSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/pdp/ProductDetailClient.tsx'),
       'utf8'
     )
-    assert.ok(detailSrc.includes('openFloatingContactWidget'))
+    assert.equal(detailSrc.includes('openFloatingContactWidget'), false)
+    assert.equal(detailSrc.includes('data-floating-contact-external-trigger'), false)
+    assert.ok(detailSrc.includes('ContactChannelMenuPanel'))
     assert.ok(detailSrc.includes('data-testid="pdp-custom-quote-cta"'))
-    assert.ok(detailSrc.includes('data-floating-contact-external-trigger="true"'))
-    assert.ok(detailSrc.includes('if (handled)'))
+    assert.ok(detailSrc.includes('notifyContactMenuOpened'))
+    assert.ok(detailSrc.includes('subscribeContactMenuOpened'))
+    assert.ok(detailSrc.includes('resolveAnchoredContactPopoverPlacement'))
 
     const stickySrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/pdp/ProductStickyActionBar.tsx'),
       'utf8'
     )
-    assert.ok(stickySrc.includes('openFloatingContactWidget'))
-    assert.ok(stickySrc.includes('data-floating-contact-external-trigger="true"'))
-    assert.ok(stickySrc.includes('href="/contact"'))
-    assert.ok(stickySrc.includes('if (handled)'))
+    assert.equal(stickySrc.includes('openFloatingContactWidget'), false)
+    assert.equal(stickySrc.includes('data-floating-contact-external-trigger'), false)
+    assert.ok(stickySrc.includes('ContactChannelMenuPanel'))
+    assert.ok(stickySrc.includes('notifyContactMenuOpened'))
+    assert.ok(stickySrc.includes('subscribeContactMenuOpened'))
   })
 })
 
@@ -1390,6 +1501,11 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     // Scenario B: open floating card, open header Contact via keyboard Enter, press Escape once
     await trigger.click()
     await panel.waitFor()
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'floating-contact-channel-sms'
+    )
     await headerContactBtn.focus()
     await page.keyboard.press('Enter')
     await headerSmsLink.waitFor()
@@ -1992,27 +2108,50 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
   }
 
-  it('Item 255: custom PDP Request a Custom Quote (desktop) & sticky Request Quote (mobile) reuse FloatingContactWidget and route More contact options to /contact', async (t) => {
+  it('Item 257: custom PDP Request a Custom Quote (desktop) & sticky Request Quote (desktop + mobile) anchor shared ContactChannelMenuPanel in place without opening FloatingContactWidget', async (t) => {
     // 1. Desktop 1440x900 custom PDP
-    const desktopPage = await openPage(
-      t,
-      { width: 1440, height: 900 },
-      {
-        mobile: false,
-        deviceScaleFactor: process.env.ITEM255_DESKTOP_SCREENSHOT_PATH ? 2 : undefined,
+    const desktopPage = await openPage(t, { width: 1440, height: 900 }, { mobile: false })
+    const trackedLeads: Array<{
+      event_name?: string
+      properties?: Record<string, unknown>
+      metadata?: Record<string, unknown>
+    }> = []
+    await desktopPage.route('**/api/tracking/events', async (route) => {
+      try {
+        const body = route.request().postDataJSON() as {
+          events?: Array<{
+            event_name?: string
+            properties?: Record<string, unknown>
+            metadata?: Record<string, unknown>
+          }>
+          event_name?: string
+          properties?: Record<string, unknown>
+          metadata?: Record<string, unknown>
+        }
+        const batch = Array.isArray(body?.events) ? body.events : [body]
+        for (const ev of batch) {
+          if (ev?.event_name === 'lead') {
+            trackedLeads.push(ev)
+          }
+        }
+      } catch {
+        // Ignore malformed test body
       }
-    )
+      await route.fulfill({ json: { ok: true, accepted: 1 } })
+    })
+
     await desktopPage.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
     await waitForHydratedStreamingSettle(desktopPage)
 
     const desktopQuoteBtn = desktopPage.locator(
-      'main [data-testid="pdp-custom-quote-cta"]:visible'
+      'main button[data-testid="pdp-custom-quote-cta"]:visible'
     )
     const desktopWidget = desktopPage.getByTestId('floating-contact-widget')
-    const desktopTrigger = desktopPage.getByTestId('floating-contact-trigger')
     await desktopQuoteBtn.waitFor({ state: 'visible' })
     assert.equal(await desktopQuoteBtn.count(), 1)
-    assert.equal(await desktopQuoteBtn.getAttribute('href'), '/contact')
+    assert.equal(await desktopQuoteBtn.getAttribute('href'), null)
+    assert.equal(await desktopQuoteBtn.getAttribute('aria-haspopup'), 'dialog')
+    assert.equal(await desktopQuoteBtn.getAttribute('aria-expanded'), 'false')
     await assertOfficialTriggerBrandLogo(
       desktopPage,
       'desktop /product/custom-diamond-pendant collapsed'
@@ -2020,67 +2159,130 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
     assert.equal(await desktopWidget.getAttribute('data-open'), 'false')
     assert.equal(await desktopPage.getByTestId('floating-contact-panel').count(), 0)
+    assert.equal(await desktopPage.getByTestId('pdp-custom-quote-panel').count(), 0)
 
-    // Click primary Request a Custom Quote -> stays on PDP, opens FloatingContactWidget panel
+    // Click primary Request a Custom Quote -> opens in-place anchored panel below button, NEVER opens FloatingContactWidget
     const desktopOriginTime = await desktopPage.evaluate(() => performance.timeOrigin)
     await desktopQuoteBtn.click()
-    const desktopPanel = desktopPage.getByTestId('floating-contact-panel')
-    await desktopPanel.waitFor()
+    const anchoredPanel = desktopPage.getByTestId('pdp-custom-quote-panel')
+    await anchoredPanel.waitFor({ state: 'visible' })
     assert.equal(
       new URL(desktopPage.url()).pathname,
-      '/product/custom-diamond-pendant',
-      'Clicking Request a Custom Quote must not navigate away from custom PDP'
+      '/product/custom-diamond-pendant'
     )
-    assert.equal(await desktopWidget.getAttribute('data-open'), 'true')
+    assert.equal(await desktopWidget.getAttribute('data-open'), 'false')
+    assert.equal(
+      await desktopPage.getByTestId('floating-contact-panel').count(),
+      0,
+      'Primary Request a Custom Quote must NOT open bottom-right FloatingContactWidget'
+    )
+    assert.equal(await desktopQuoteBtn.getAttribute('aria-expanded'), 'true')
+    const panelId = await anchoredPanel.getAttribute('id')
+    assert.ok(panelId)
+    assert.equal(await desktopQuoteBtn.getAttribute('aria-controls'), panelId)
+    assert.equal(await anchoredPanel.getAttribute('data-contact-channel-menu'), 'true')
+
     await desktopPage.waitForFunction(
       () =>
         document.activeElement?.getAttribute('data-testid') ===
-        'floating-contact-channel-sms'
+        'pdp-custom-quote-channel-sms'
     )
 
-    // Verify all 3 channels + More contact options + SMS Opt-in & Consent inside the single shared panel
-    assert.equal(await desktopPage.getByTestId('floating-contact-channel-sms').count(), 1)
-    assert.equal(await desktopPage.getByTestId('floating-contact-channel-whatsapp').count(), 1)
-    assert.equal(await desktopPage.getByTestId('floating-contact-channel-phone').count(), 1)
-    const desktopMoreLink = desktopPage.getByTestId('floating-contact-more-options')
-    assert.equal(await desktopMoreLink.getAttribute('href'), '/contact')
-    assert.match((await desktopMoreLink.textContent()) ?? '', /More contact options/)
+    // Verify anchored geometry: flush left and immediately below Request a Custom Quote button
+    const btnBox = await desktopQuoteBtn.boundingBox()
+    const panelBox = await anchoredPanel.boundingBox()
+    assert.ok(btnBox && panelBox)
+    assert.ok(
+      panelBox.y >= btnBox.y + btnBox.height &&
+        panelBox.y - (btnBox.y + btnBox.height) <= 20,
+      `Expected panel immediately below CTA button: btn=${JSON.stringify(btnBox)}, panel=${JSON.stringify(panelBox)}`
+    )
+    assert.ok(
+      Math.abs(panelBox.x - btnBox.x) <= 2,
+      `Expected panel left-aligned with CTA button: btn=${JSON.stringify(btnBox)}, panel=${JSON.stringify(panelBox)}`
+    )
+    assert.ok(panelBox.x >= 0 && panelBox.x + panelBox.width <= 1440)
+
+    // Verify 100% shared channels + More contact options + SMS Opt-in & Consent from SITE_CONTACT_CONFIG
     assert.equal(
-      await desktopPage.getByTestId('floating-contact-sms-consent').getAttribute('href'),
+      await desktopPage.getByTestId('pdp-custom-quote-channel-sms').getAttribute('href'),
+      SITE_CONTACT_CONFIG.imessageSms.href
+    )
+    assert.equal(
+      await desktopPage.getByTestId('pdp-custom-quote-channel-whatsapp').getAttribute('href'),
+      SITE_CONTACT_CONFIG.whatsapp.href
+    )
+    assert.equal(
+      await desktopPage.getByTestId('pdp-custom-quote-channel-phone').getAttribute('href'),
+      SITE_CONTACT_CONFIG.call.href
+    )
+    assert.equal(
+      await desktopPage.getByTestId('pdp-custom-quote-more-options').getAttribute('href'),
+      '/contact'
+    )
+    assert.equal(
+      await desktopPage.getByTestId('pdp-custom-quote-sms-consent').getAttribute('href'),
       '/sms-consent'
     )
-    await assertZeroOverflow(desktopPage, 'desktop custom PDP quote panel expanded')
+    await assertZeroOverflow(desktopPage, 'desktop custom PDP anchored quote panel expanded')
 
-    if (process.env.ITEM255_DESKTOP_SCREENSHOT_PATH) {
-      await desktopPage.waitForFunction(() => {
-        const el = document.querySelector('[data-testid="floating-contact-trigger-chevron"]')
-        return Boolean(el && getComputedStyle(el).rotate === '180deg')
-      })
-      await mkdir(path.dirname(process.env.ITEM255_DESKTOP_SCREENSHOT_PATH), {
-        recursive: true,
-      })
-      await desktopPage.screenshot({
-        path: process.env.ITEM255_DESKTOP_SCREENSHOT_PATH,
-        fullPage: false,
-      })
-    }
-
-    // Re-clicking Request a Custom Quote while panel is open keeps panel open (no outside-click dismissal) and focuses SMS channel
+    // Toggle: clicking Request a Custom Quote again collapses the anchored panel
     await desktopQuoteBtn.click()
-    await desktopPage.waitForTimeout(120)
-    assert.equal(await desktopWidget.getAttribute('data-open'), 'true')
-    assert.equal(await desktopPanel.count(), 1)
     await desktopPage.waitForFunction(
-      () =>
-        document.activeElement?.getAttribute('data-testid') ===
-        'floating-contact-channel-sms'
+      () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
+    )
+    assert.equal(await desktopQuoteBtn.getAttribute('aria-expanded'), 'false')
+
+    // Outside click dismisses the anchored panel
+    await desktopQuoteBtn.click()
+    await anchoredPanel.waitFor({ state: 'visible' })
+    await desktopPage.locator('main h1').first().click()
+    await desktopPage.waitForFunction(
+      () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
     )
 
-    // Scroll down to activate desktop sticky bar, close with Escape, then open via sticky Request a Custom Quote
-    await desktopPage.keyboard.press('Escape')
-    await desktopPage.waitForFunction(
-      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+    // Clicking a channel link preserves lead tracking (with product_id) and auto-closes panel
+    await desktopPage.evaluate(() => {
+      document.addEventListener(
+        'click',
+        (evt) => {
+          const anchor = (evt.target as HTMLElement | null)?.closest(
+            '[data-testid="pdp-custom-quote-channel-sms"]'
+          )
+          if (anchor) evt.preventDefault()
+        },
+        false
+      )
+    })
+    await desktopPage.waitForTimeout(150)
+    const leadsBeforeChannelClick = trackedLeads.length
+    assert.ok(
+      leadsBeforeChannelClick >= 1 &&
+        trackedLeads.some(
+          (ev) =>
+            ev.event_name === 'lead' &&
+            ev.metadata?.product_id === 'prod_item255_custom' &&
+            ev.metadata?.page_type === 'pdp_custom'
+        ),
+      `Expected custom_quote_cta lead event before channel click, got ${JSON.stringify(trackedLeads)}`
     )
+    await desktopQuoteBtn.click()
+    await anchoredPanel.waitFor({ state: 'visible' })
+    await desktopPage.getByTestId('pdp-custom-quote-channel-sms').click()
+    await desktopPage.waitForFunction(
+      () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
+    )
+    await desktopPage.waitForTimeout(150)
+    assert.ok(
+      trackedLeads.length > leadsBeforeChannelClick &&
+        trackedLeads[trackedLeads.length - 1]?.event_name === 'lead' &&
+        trackedLeads[trackedLeads.length - 1]?.metadata?.product_id ===
+          'prod_item255_custom' &&
+        trackedLeads[trackedLeads.length - 1]?.metadata?.page_type === 'pdp_custom',
+      `Expected additional lead event on SMS channel click with product_id, got ${JSON.stringify(trackedLeads)}`
+    )
+
+    // Scroll down to activate desktop sticky bar -> clicking sticky Request a Custom Quote opens upward sticky panel (NOT floating widget)
     await desktopPage.evaluate(() => {
       const footer = document.querySelector('footer')
       if (footer) {
@@ -2098,21 +2300,27 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     await desktopPage.waitForTimeout(350)
     const desktopStickyCta = desktopStickyBar.locator('[data-pdp-sticky-cta="true"]')
     await desktopStickyCta.click()
-    await desktopPanel.waitFor()
+    const stickyPanel = desktopPage.getByTestId('pdp-sticky-quote-panel')
+    await stickyPanel.waitFor({ state: 'visible' })
+    assert.equal(await desktopWidget.getAttribute('data-open'), 'false')
+    assert.equal(await desktopPage.getByTestId('floating-contact-panel').count(), 0)
     const desktopStickyBox = await desktopStickyBar.boundingBox()
-    const desktopPanelBox = await desktopPanel.boundingBox()
-    const desktopTriggerBox = await desktopTrigger.boundingBox()
-    assert.ok(desktopStickyBox && desktopPanelBox && desktopTriggerBox)
-    assert.equal(boxesIntersect(desktopPanelBox, desktopStickyBox), false)
-    assert.equal(boxesIntersect(desktopTriggerBox, desktopStickyBox), false)
+    const stickyPanelBox = await stickyPanel.boundingBox()
+    assert.ok(desktopStickyBox && stickyPanelBox)
+    assert.ok(
+      stickyPanelBox.y >= 0 &&
+        stickyPanelBox.y + stickyPanelBox.height <= desktopStickyBox.y + 1,
+      `Desktop sticky quote panel must open strictly above sticky bar: panel=${JSON.stringify(stickyPanelBox)}, sticky=${JSON.stringify(desktopStickyBox)}`
+    )
 
-    // Clicking "More contact options" closes panel and SPA-navigates to /contact
+    // Clicking "More contact options" closes sticky panel and SPA-navigates to /contact
+    const desktopMoreLink = desktopPage.getByTestId('pdp-sticky-quote-more-options')
     await Promise.all([
       desktopPage.waitForURL((url) => url.pathname === '/contact'),
       desktopMoreLink.click(),
     ])
     await desktopPage.waitForFunction(
-      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+      () => document.querySelector('[data-testid="pdp-sticky-quote-panel"]') === null
     )
     assert.equal(
       await desktopPage.evaluate(() => performance.timeOrigin),
@@ -2125,19 +2333,15 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       { width: 390, height: 844 },
       { width: 360, height: 800 },
     ]) {
-      const mobilePage = await openPage(t, vp, {
-        mobile: true,
-        deviceScaleFactor:
-          process.env.ITEM255_MOBILE_SCREENSHOT_PATH && vp.width === 390 ? 2 : undefined,
-      })
+      const mobilePage = await openPage(t, vp, { mobile: true })
       await mobilePage.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
       await waitForHydratedStreamingSettle(mobilePage)
 
       const mobileQuoteBtn = mobilePage.locator(
-        'main [data-testid="pdp-custom-quote-cta"]:visible'
+        'main button[data-testid="pdp-custom-quote-cta"]:visible'
       )
-      const mobileTrigger = mobilePage.getByTestId('floating-contact-trigger')
-      const mobilePanel = mobilePage.getByTestId('floating-contact-panel')
+      const mobileWidget = mobilePage.getByTestId('floating-contact-widget')
+      const mobileAnchoredPanel = mobilePage.getByTestId('pdp-custom-quote-panel')
       await mobileQuoteBtn.waitFor({ state: 'visible' })
       assert.equal(await mobileQuoteBtn.count(), 1)
       await assertMobileS2Trigger(
@@ -2146,21 +2350,34 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         { open: false }
       )
 
-      // Click main Request a Custom Quote button on mobile
+      // Click main Request a Custom Quote button on mobile (even after scrolling past hero stage) -> opens in place, floating widget stays collapsed
+      await mobileQuoteBtn.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        window.scrollBy({ top: r.top - 230, behavior: 'instant' })
+      })
+      await mobilePage.waitForTimeout(120)
       await mobileQuoteBtn.click()
-      await mobilePanel.waitFor()
+      await mobileAnchoredPanel.waitFor({ state: 'visible' })
+      await mobilePage.waitForTimeout(150)
+      assert.equal(await mobileAnchoredPanel.isVisible(), true)
       assert.equal(new URL(mobilePage.url()).pathname, '/product/custom-diamond-pendant')
-      await assertMobileS2Trigger(
-        mobilePage,
-        `mobile ${vp.width}x${vp.height} custom PDP main CTA expanded`,
-        { open: true }
+      assert.equal(await mobileWidget.getAttribute('data-open'), 'false')
+      assert.equal(await mobilePage.getByTestId('floating-contact-panel').count(), 0)
+      const mobilePanelBox = await mobileAnchoredPanel.boundingBox()
+      assert.ok(mobilePanelBox)
+      assert.ok(
+        mobilePanelBox.x >= 0 && mobilePanelBox.x + mobilePanelBox.width <= vp.width,
+        `Mobile ${vp.width}x${vp.height} anchored panel must stay within viewport width: ${JSON.stringify(mobilePanelBox)}`
       )
-      await assertZeroOverflow(mobilePage, `mobile ${vp.width}x${vp.height} main CTA expanded`)
+      await assertZeroOverflow(
+        mobilePage,
+        `mobile ${vp.width}x${vp.height} main CTA anchored panel expanded`
+      )
 
-      // Dismiss panel, scroll to reveal mobile sticky bar, and click sticky Request Quote
-      await mobileTrigger.click()
+      // Dismiss panel via outside click, scroll to reveal mobile sticky bar, click sticky Request Quote
+      await mobilePage.locator('main [data-testid="pdp-price"]').first().click()
       await mobilePage.waitForFunction(
-        () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+        () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
       )
       await mobilePage.evaluate(() => {
         const footer = document.querySelector('footer')
@@ -2181,318 +2398,130 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       const mobileStickyCta = mobileStickyBar.locator('[data-pdp-sticky-cta-mobile="true"]')
       assert.equal((await mobileStickyCta.textContent())?.trim(), 'Request Quote')
       await mobileStickyCta.click()
-      await mobilePanel.waitFor()
-      assert.equal(new URL(mobilePage.url()).pathname, '/product/custom-diamond-pendant')
-      await assertMobileS2Trigger(
-        mobilePage,
-        `mobile ${vp.width}x${vp.height} custom PDP sticky CTA expanded`,
-        { open: true }
-      )
+      const mobileStickyPanel = mobilePage.getByTestId('pdp-sticky-quote-panel')
+      await mobileStickyPanel.waitFor({ state: 'visible' })
+      assert.equal(await mobileWidget.getAttribute('data-open'), 'false')
+      assert.equal(await mobilePage.getByTestId('floating-contact-panel').count(), 0)
 
       const stickyBox = await mobileStickyBar.boundingBox()
-      const triggerBox = await mobileTrigger.boundingBox()
-      const panelBox = await mobilePanel.boundingBox()
-      assert.ok(stickyBox && triggerBox && panelBox)
-      assert.equal(
-        boxesIntersect(panelBox, stickyBox),
-        false,
-        `Mobile ${vp.width}x${vp.height} expanded panel ${JSON.stringify(panelBox)} overlapped sticky bar ${JSON.stringify(stickyBox)}`
-      )
-      assert.equal(
-        boxesIntersect(triggerBox, stickyBox),
-        false,
-        `Mobile ${vp.width}x${vp.height} trigger ${JSON.stringify(triggerBox)} overlapped sticky bar ${JSON.stringify(stickyBox)}`
+      const stickyPanelRect = await mobileStickyPanel.boundingBox()
+      assert.ok(stickyBox && stickyPanelRect)
+      assert.ok(
+        stickyPanelRect.y >= 0 &&
+          stickyPanelRect.y + stickyPanelRect.height <= stickyBox.y + 1,
+        `Mobile ${vp.width}x${vp.height} sticky quote panel must open strictly above sticky bar: panel=${JSON.stringify(stickyPanelRect)}, sticky=${JSON.stringify(stickyBox)}`
       )
       assert.ok(
-        panelBox.y >= 0 && panelBox.y + panelBox.height <= triggerBox.y,
-        `Mobile ${vp.width}x${vp.height} panel must sit inside viewport strictly above trigger`
-      )
-      assert.ok(
-        triggerBox.y + triggerBox.height <= stickyBox.y,
-        `Mobile ${vp.width}x${vp.height} trigger must sit strictly above sticky bar`
+        stickyPanelRect.x >= 0 && stickyPanelRect.x + stickyPanelRect.width <= vp.width,
+        `Mobile ${vp.width}x${vp.height} sticky quote panel must not clip horizontally: ${JSON.stringify(stickyPanelRect)}`
       )
       await assertZeroOverflow(
         mobilePage,
-        `mobile ${vp.width}x${vp.height} custom PDP sticky CTA expanded`
+        `mobile ${vp.width}x${vp.height} sticky CTA anchored panel expanded`
       )
 
-      if (process.env.ITEM255_MOBILE_SCREENSHOT_PATH && vp.width === 390) {
-        await mkdir(path.dirname(process.env.ITEM255_MOBILE_SCREENSHOT_PATH), {
-          recursive: true,
-        })
-        await mobilePage.screenshot({
-          path: process.env.ITEM255_MOBILE_SCREENSHOT_PATH,
-          fullPage: false,
-        })
-      }
-
-      // Clicking sticky Request Quote again while open keeps panel open (no accidental outside-click dismiss)
-      await mobileStickyCta.click()
-      await mobilePage.waitForTimeout(120)
-      assert.equal(await mobilePanel.count(), 1)
-
-      // Clicking More contact options closes panel and navigates to /contact
-      const mobileMoreLink = mobilePage.getByTestId('floating-contact-more-options')
+      // Clicking More contact options closes sticky panel and navigates to /contact
+      const mobileMoreLink = mobilePage.getByTestId('pdp-sticky-quote-more-options')
       await Promise.all([
         mobilePage.waitForURL((url) => url.pathname === '/contact'),
         mobileMoreLink.click(),
       ])
       await mobilePage.waitForFunction(
-        () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+        () => document.querySelector('[data-testid="pdp-sticky-quote-panel"]') === null
       )
     }
   })
 
-  it('Item 255 R2 (P1-1): suppresses accidental in-place double-click / double-tap on overlapped panel links while preserving keyboard Enter & post-window clicks', async (t) => {
-    // 1. Desktop 1280x720 & 1366x768: rapid 100ms in-place double-click on primary CTA center (overlaps WhatsApp)
-    for (const vp of [
-      { width: 1280, height: 720 },
-      { width: 1366, height: 768 },
-    ]) {
-      const page = await openPage(t, vp, { mobile: false })
-      let popupCount = 0
-      page.on('popup', () => {
-        popupCount += 1
-      })
-      await page.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
-      await waitForHydratedStreamingSettle(page)
+  it('Item 257: enforces mutual exclusion between FloatingContactWidget and PDP anchored quote menus + flips upward when bottom space is tight', async (t) => {
+    const page = await openPage(t, { width: 1440, height: 900 }, { mobile: false })
+    await page.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
+    await waitForHydratedStreamingSettle(page)
 
-      const quoteCta = page.locator('main [data-testid="pdp-custom-quote-cta"]:visible')
-      assert.equal(await quoteCta.count(), 1)
-      const box = await quoteCta.boundingBox()
-      assert.ok(box)
-      const cx = Math.round(box.x + box.width / 2)
-      const cy = Math.round(box.y + box.height / 2)
+    const quoteBtn = page.locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
+    const floatingTrigger = page.getByTestId('floating-contact-trigger')
+    const floatingWidget = page.getByTestId('floating-contact-widget')
 
-      // Track any non-prevented anchor activation inside the floating panel
-      await page.evaluate(() => {
-        const w = window as unknown as {
-          __panelAnchorActivations?: Array<{ href: string | null; defaultPrevented: boolean }>
-        }
-        w.__panelAnchorActivations = []
-        document.addEventListener(
-          'click',
-          (evt) => {
-            const target = evt.target as HTMLElement | null
-            const anchor = target?.closest('[data-testid="floating-contact-panel"] a')
-            if (!anchor) return
-            w.__panelAnchorActivations!.push({
-              href: anchor.getAttribute('href'),
-              defaultPrevented: evt.defaultPrevented,
-            })
-            // Prevent real sms:/tel:/external navigation in test harness even if unguarded
-            evt.preventDefault()
-          },
-          false
-        )
-      })
+    // 1. Floating open -> clicking PDP quote CTA closes floating widget and opens anchored panel
+    await floatingTrigger.click()
+    await page.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+    assert.equal(await floatingWidget.getAttribute('data-open'), 'true')
 
-      // First click opens panel; second in-place click 100ms later hits overlapped WhatsApp row and MUST be suppressed
-      await page.mouse.click(cx, cy)
-      const panel = page.getByTestId('floating-contact-panel')
-      await panel.waitFor({ state: 'visible' })
-      await page.waitForTimeout(100)
-      const hitTarget = await page.evaluate(
-        ([x, y]) => {
-          const el = document.elementFromPoint(x, y) as HTMLElement | null
-          const anchor = el?.closest('[data-testid="floating-contact-panel"] a')
-          return anchor?.getAttribute('data-testid') ?? null
-        },
-        [cx, cy] as const
-      )
-      assert.ok(
-        hitTarget && hitTarget.startsWith('floating-contact-'),
-        `Expected desktop ${vp.width}x${vp.height} CTA center (${cx},${cy}) to overlap a panel link before click #2, got ${hitTarget}`
-      )
-      await page.mouse.click(cx, cy)
-      await page.waitForTimeout(60)
+    await quoteBtn.click()
+    await page.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
+    assert.equal(await floatingWidget.getAttribute('data-open'), 'false')
+    assert.equal(await page.getByTestId('floating-contact-panel').count(), 0)
 
-      const activationsAfterDoubleClick = await page.evaluate(() => {
-        const w = window as unknown as {
-          __panelAnchorActivations?: Array<{ href: string | null; defaultPrevented: boolean }>
-        }
-        return w.__panelAnchorActivations ?? []
-      })
-      assert.equal(
-        popupCount,
-        0,
-        `Desktop ${vp.width}x${vp.height} in-place double-click must not open popup`
-      )
-      assert.equal(
-        activationsAfterDoubleClick.length,
-        0,
-        `Desktop ${vp.width}x${vp.height} in-place double-click (over ${hitTarget}) must be intercepted in capture phase before bubbling`
-      )
-      assert.equal(new URL(page.url()).pathname, '/product/custom-diamond-pendant')
-      assert.equal(await panel.count(), 1)
+    // 2. PDP anchored panel open -> clicking floating trigger closes PDP panel and opens floating panel
+    await floatingTrigger.click()
+    await page.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+    assert.equal(await floatingWidget.getAttribute('data-open'), 'true')
+    assert.equal(await page.getByTestId('pdp-custom-quote-panel').count(), 0)
 
-      // After waiting past the 350ms guard window, clicking at the same coordinate works normally
-      await page.waitForTimeout(360)
-      await page.mouse.click(cx, cy)
-      const activationsAfterWindow = await page.evaluate(() => {
-        const w = window as unknown as {
-          __panelAnchorActivations?: Array<{ href: string | null; defaultPrevented: boolean }>
-        }
-        return w.__panelAnchorActivations ?? []
-      })
-      if (hitTarget) {
-        assert.equal(
-          activationsAfterWindow.length,
-          1,
-          `Desktop ${vp.width}x${vp.height} intentional click after 350ms guard must pass through`
-        )
-      }
+    // 3. Keyboard mutual exclusion (no pointerdown): floating open -> Tab/Enter on PDP CTA closes floating panel
+    await quoteBtn.focus()
+    await page.keyboard.press('Enter')
+    await page.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
+    assert.equal(await floatingWidget.getAttribute('data-open'), 'false')
+    assert.equal(await page.getByTestId('floating-contact-panel').count(), 0)
+    await page.keyboard.press('Escape')
 
-      // Keyboard Enter immediately after external open (< 350ms) must NEVER be blocked
-      await page.keyboard.press('Escape')
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="floating-contact-panel"]') === null
-      )
-      await page.evaluate(() => {
-        const w = window as unknown as {
-          __panelAnchorActivations?: Array<{ href: string | null; defaultPrevented: boolean }>
-        }
-        w.__panelAnchorActivations = []
-      })
-      await page.mouse.click(cx, cy)
-      await panel.waitFor({ state: 'visible' })
-      await page.waitForFunction(
-        () =>
-          document.activeElement?.getAttribute('data-testid') ===
-          'floating-contact-channel-sms'
-      )
-      await page.keyboard.press('Enter')
-      const keyboardActivations = await page.evaluate(() => {
-        const w = window as unknown as {
-          __panelAnchorActivations?: Array<{ href: string | null; defaultPrevented: boolean }>
-        }
-        return w.__panelAnchorActivations ?? []
-      })
-      assert.equal(
-        keyboardActivations.length,
-        1,
-        `Desktop ${vp.width}x${vp.height} immediate keyboard Enter must not be suppressed by pointer guard`
-      )
-      assert.equal(keyboardActivations[0]?.href, 'sms:+12139299329')
-    }
+    // 4. Viewport bottom tight-space flip: position CTA near bottom of mobile viewport so space below < panel height
+    const flipPage = await openPage(t, { width: 390, height: 680 }, { mobile: true })
+    await flipPage.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
+    await waitForHydratedStreamingSettle(flipPage)
 
-    // 2. Mobile 360x800 & 390x844: scroll primary CTA to mid-screen, rapid 100ms in-place double-tap (overlaps SMS)
-    for (const vp of [
-      { width: 360, height: 800 },
-      { width: 390, height: 844 },
-    ]) {
-      const page = await openPage(t, vp, { mobile: true })
-      let popupCount = 0
-      page.on('popup', () => {
-        popupCount += 1
-      })
-      await page.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
-      await waitForHydratedStreamingSettle(page)
+    const flipBtn = flipPage.locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
+    await flipBtn.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      const desiredBottom = window.innerHeight - 60
+      const delta = rect.bottom - desiredBottom
+      window.scrollBy({ top: delta, behavior: 'instant' })
+    })
+    await flipPage.waitForTimeout(80)
 
-      const quoteCta = page.locator('main [data-testid="pdp-custom-quote-cta"]:visible')
-      assert.equal(await quoteCta.count(), 1)
-      await quoteCta.evaluate((el) =>
-        el.scrollIntoView({ block: 'center', behavior: 'instant' })
-      )
-      const box = await quoteCta.boundingBox()
-      assert.ok(box)
-      const cx = Math.round(box.x + box.width / 2)
-      const cy = Math.round(box.y + box.height / 2)
-
-      await page.evaluate(() => {
-        const w = window as unknown as {
-          __panelAnchorActivations?: Array<{ href: string | null }>
-        }
-        w.__panelAnchorActivations = []
-        document.addEventListener(
-          'click',
-          (evt) => {
-            const target = evt.target as HTMLElement | null
-            const anchor = target?.closest('[data-testid="floating-contact-panel"] a')
-            if (!anchor) return
-            w.__panelAnchorActivations!.push({ href: anchor.getAttribute('href') })
-            evt.preventDefault()
-          },
-          false
-        )
-      })
-
-      await page.mouse.click(cx, cy)
-      const panel = page.getByTestId('floating-contact-panel')
-      await panel.waitFor({ state: 'visible' })
-      await page.waitForTimeout(100)
-      const mobileBeforeClick2 = await page.evaluate(
-        ([x, y]) => {
-          const el = document.elementFromPoint(x, y) as HTMLElement | null
-          const anchor = el?.closest('[data-testid="floating-contact-panel"] a')
-          const panelEl = document.querySelector('[data-testid="floating-contact-panel"]')
-          const pr = panelEl?.getBoundingClientRect()
-          return {
-            tag: el?.tagName ?? null,
-            anchorTestId: anchor?.getAttribute('data-testid') ?? null,
-            extTrigger: Boolean(el?.closest('[data-floating-contact-external-trigger="true"]')),
-            panelRect: pr ? { x: pr.x, y: pr.y, w: pr.width, h: pr.height } : null,
-            scrollY: window.scrollY,
-          }
-        },
-        [cx, cy] as const
-      )
-      assert.ok(
-        mobileBeforeClick2.anchorTestId &&
-          mobileBeforeClick2.anchorTestId.startsWith('floating-contact-'),
-        `Expected mobile ${vp.width}x${vp.height} centered CTA (${cx},${cy}) to overlap a panel link before click #2: ${JSON.stringify(mobileBeforeClick2)}`
-      )
-      await page.mouse.click(cx, cy)
-      await page.waitForTimeout(60)
-
-      const mobileActivations = await page.evaluate(() => {
-        const w = window as unknown as {
-          __panelAnchorActivations?: Array<{ href: string | null }>
-        }
-        return w.__panelAnchorActivations ?? []
-      })
-      assert.equal(popupCount, 0)
-      assert.equal(
-        mobileActivations.length,
-        0,
-        `Mobile ${vp.width}x${vp.height} in-place double-tap must not activate overlapped panel channel`
-      )
-      assert.equal(new URL(page.url()).pathname, '/product/custom-diamond-pendant')
-      assert.equal(
-        await panel.count(),
-        1,
-        `Mobile ${vp.width}x${vp.height} panel closed unexpectedly at (${cx},${cy}): ${JSON.stringify(mobileBeforeClick2)}`
-      )
-    }
+    await flipBtn.click()
+    const flippedPanel = flipPage.getByTestId('pdp-custom-quote-panel')
+    await flippedPanel.waitFor({ state: 'visible' })
+    assert.equal(
+      await flippedPanel.getAttribute('data-contact-channel-placement'),
+      'top',
+      'When bottom viewport space is tight, anchored panel must automatically flip upward'
+    )
+    const flipBtnBox = await flipBtn.boundingBox()
+    const flippedPanelBox = await flippedPanel.boundingBox()
+    assert.ok(flipBtnBox && flippedPanelBox)
+    assert.ok(
+      flippedPanelBox.y + flippedPanelBox.height <= flipBtnBox.y + 1,
+      `Flipped panel must render strictly above button: panel=${JSON.stringify(flippedPanelBox)}, btn=${JSON.stringify(flipBtnBox)}`
+    )
   })
 
-  it('Item 255 R2 (P2-1 & P2-2 & P2-3): restores Esc focus to initiating CTA, resets landscape scrollTop on refocus, and degrades to /contact before hydration', async (t) => {
-    // P2-1: Esc restores focus to initiating CTA (primary & sticky) and falls back to trigger when sticky hides
+  it('Item 257: Escape restores focus to initiating primary & sticky buttons and landscape sticky quote panel stays inside viewport', async (t) => {
     const desktopPage = await openPage(t, { width: 1440, height: 900 }, { mobile: false })
     await desktopPage.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
     await waitForHydratedStreamingSettle(desktopPage)
 
-    const primaryCta = desktopPage.locator('main [data-testid="pdp-custom-quote-cta"]:visible')
-    assert.equal(await primaryCta.count(), 1)
+    // Primary CTA keyboard open -> Escape restores focus to primary CTA
+    const primaryCta = desktopPage.locator(
+      'main button[data-testid="pdp-custom-quote-cta"]:visible'
+    )
     await primaryCta.focus()
     await desktopPage.keyboard.press('Enter')
-    const desktopPanel = desktopPage.getByTestId('floating-contact-panel')
-    await desktopPanel.waitFor({ state: 'visible' })
+    await desktopPage.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
     await desktopPage.waitForFunction(
       () =>
         document.activeElement?.getAttribute('data-testid') ===
-        'floating-contact-channel-sms'
+        'pdp-custom-quote-channel-sms'
     )
     await desktopPage.keyboard.press('Escape')
     await desktopPage.waitForFunction(
-      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+      () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
     )
     await desktopPage.waitForFunction(
       () =>
         document.activeElement?.getAttribute('data-testid') ===
         'pdp-custom-quote-cta'
     )
-    // Next Tab advances naturally inside the buy box (NOT jumping into footer)
     await desktopPage.keyboard.press('Tab')
     const afterTabInsideFooter = await desktopPage.evaluate(() =>
       Boolean(document.activeElement?.closest('footer'))
@@ -2503,7 +2532,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       'Tab after Esc from primary CTA must stay in buy box, not jump to footer'
     )
 
-    // Open via desktop sticky CTA -> Esc returns focus to sticky CTA
+    // Desktop sticky CTA keyboard open -> Escape restores focus to sticky CTA
     await desktopPage.evaluate(() => {
       const footer = document.querySelector('footer')
       if (footer) {
@@ -2521,74 +2550,33 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const stickyCta = desktopStickyBar.locator('[data-pdp-sticky-cta="true"]')
     await stickyCta.focus()
     await desktopPage.keyboard.press('Enter')
-    await desktopPanel.waitFor({ state: 'visible' })
+    await desktopPage.getByTestId('pdp-sticky-quote-panel').waitFor({ state: 'visible' })
+    await desktopPage.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'pdp-sticky-quote-channel-sms'
+    )
     await desktopPage.keyboard.press('Escape')
     await desktopPage.waitForFunction(
-      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+      () => document.querySelector('[data-testid="pdp-sticky-quote-panel"]') === null
     )
     await desktopPage.waitForFunction(
       () => document.activeElement?.getAttribute('data-pdp-sticky-cta') === 'true'
     )
 
-    // Open via sticky CTA, then scroll back to y=0 so sticky bar hides -> Esc safely falls back to floating-contact-trigger
+    // Open sticky quote menu then scroll back to y=0 -> sticky bar hides and auto-closes sticky quote panel
     await desktopPage.keyboard.press('Enter')
-    await desktopPanel.waitFor({ state: 'visible' })
+    await desktopPage.getByTestId('pdp-sticky-quote-panel').waitFor({ state: 'visible' })
     await desktopPage.evaluate(() => {
       window.scrollTo(0, 0)
       window.dispatchEvent(new Event('scroll'))
     })
     await desktopPage.waitForFunction(
       () =>
-        document
-          .querySelector('[data-pdp-sticky-bar="true"]')
-          ?.getAttribute('data-pdp-sticky-visible') === 'false'
-    )
-    await desktopPage.keyboard.press('Escape')
-    await desktopPage.waitForFunction(
-      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
-    )
-    await desktopPage.waitForFunction(
-      () =>
-        document.activeElement?.getAttribute('data-testid') ===
-        'floating-contact-trigger'
+        document.querySelector('[data-testid="pdp-sticky-quote-panel"]') === null
     )
 
-    // Open via primary CTA, scroll 740px so primary CTA leaves viewport completely -> Esc falls back to floating-contact-trigger without jumping scroll back to top
-    await primaryCta.click()
-    await desktopPanel.waitFor({ state: 'visible' })
-    const scrollAfterOffscreen = await desktopPage.evaluate(() => {
-      window.scrollTo({ top: 740, behavior: 'instant' })
-      window.dispatchEvent(new Event('scroll'))
-      const cta = document.querySelector<HTMLElement>(
-        'main [data-testid="pdp-custom-quote-cta"]'
-      )
-      return {
-        scrollY: window.scrollY,
-        ctaBottom: cta ? cta.getBoundingClientRect().bottom : null,
-      }
-    })
-    assert.ok(
-      scrollAfterOffscreen.scrollY >= 700 &&
-        scrollAfterOffscreen.ctaBottom !== null &&
-        scrollAfterOffscreen.ctaBottom <= 0,
-      `Expected primary CTA scrolled completely offscreen at scrollY=740: ${JSON.stringify(scrollAfterOffscreen)}`
-    )
-    await desktopPage.keyboard.press('Escape')
-    await desktopPage.waitForFunction(
-      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
-    )
-    await desktopPage.waitForFunction(
-      () =>
-        document.activeElement?.getAttribute('data-testid') ===
-        'floating-contact-trigger'
-    )
-    const scrollAfterEsc = await desktopPage.evaluate(() => window.scrollY)
-    assert.ok(
-      scrollAfterEsc >= 700,
-      `Esc with offscreen primary CTA must not jump scroll back to top (got scrollY=${scrollAfterEsc})`
-    )
-
-    // P2-2: 640x360 landscape scrolled to bottom -> clicking sticky Request Quote resets body scrollTop to 0 so focused SMS is visible
+    // Landscape 640x360 mobile sticky bar quote panel fits cleanly inside viewport & resets scrollTop
     const landscapePage = await openPage(t, { width: 640, height: 360 }, { mobile: true })
     await landscapePage.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
     await waitForHydratedStreamingSettle(landscapePage)
@@ -2608,79 +2596,44 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
     await landscapeStickyBar.waitFor({ state: 'visible' })
     await landscapePage.waitForTimeout(350)
-    const landscapeStickyCta = landscapeStickyBar.locator('[data-pdp-sticky-cta-mobile="true"]')
+    const landscapeStickyCta = landscapeStickyBar.locator(
+      '[data-pdp-sticky-cta-mobile="true"]'
+    )
     await landscapeStickyCta.click()
-    const landscapePanel = landscapePage.getByTestId('floating-contact-panel')
-    const landscapeBody = landscapePage.getByTestId('floating-contact-body')
+    const landscapePanel = landscapePage.getByTestId('pdp-sticky-quote-panel')
+    const landscapeBody = landscapePage.getByTestId('pdp-sticky-quote-body')
     await landscapePanel.waitFor({ state: 'visible' })
-
+    assert.equal(
+      await landscapePage.getByTestId('floating-contact-widget').getAttribute('data-open'),
+      'false'
+    )
+    const landscapePanelBox = await landscapePanel.boundingBox()
+    const landscapeStickyBox = await landscapeStickyBar.boundingBox()
+    assert.ok(landscapePanelBox && landscapeStickyBox)
+    assert.ok(
+      landscapePanelBox.y >= 0 &&
+        landscapePanelBox.y + landscapePanelBox.height <= landscapeStickyBox.y + 1,
+      `Landscape sticky panel must sit inside viewport above sticky bar: panel=${JSON.stringify(landscapePanelBox)}, sticky=${JSON.stringify(landscapeStickyBox)}`
+    )
     const scrolledDownTop = await landscapeBody.evaluate((el) => {
       el.scrollTop = el.scrollHeight
       return el.scrollTop
     })
-    assert.ok(scrolledDownTop > 0, 'Expected landscape panel body to scroll before refocus test')
-
-    // Re-activate sticky Request Quote while panel is scrolled down
+    assert.ok(scrolledDownTop > 0, 'Expected landscape panel body to scroll')
+    await landscapePage.keyboard.press('Escape')
+    await landscapePage.waitForFunction(
+      () => document.querySelector('[data-testid="pdp-sticky-quote-panel"]') === null
+    )
     await landscapeStickyCta.click()
+    await landscapePanel.waitFor({ state: 'visible' })
     await landscapePage.waitForFunction(() => {
-      const body = document.querySelector('[data-testid="floating-contact-body"]')
+      const body = document.querySelector('[data-testid="pdp-sticky-quote-body"]')
       return (
         body !== null &&
         body.scrollTop === 0 &&
         document.activeElement?.getAttribute('data-testid') ===
-          'floating-contact-channel-sms'
+          'pdp-sticky-quote-channel-sms'
       )
     })
-    const landscapeVisibility = await landscapePage.evaluate(() => {
-      const body = document.querySelector('[data-testid="floating-contact-body"]')
-      const sms = document.querySelector('[data-testid="floating-contact-channel-sms"]')
-      if (!body || !sms) return null
-      const br = body.getBoundingClientRect()
-      const sr = sms.getBoundingClientRect()
-      return {
-        scrollTop: body.scrollTop,
-        smsTop: sr.top,
-        smsBottom: sr.bottom,
-        bodyTop: br.top,
-        bodyBottom: br.bottom,
-      }
-    })
-    assert.ok(landscapeVisibility)
-    assert.equal(landscapeVisibility.scrollTop, 0)
-    assert.ok(
-      landscapeVisibility.smsTop >= landscapeVisibility.bodyTop - 1 &&
-        landscapeVisibility.smsBottom <= landscapeVisibility.bodyBottom + 1 &&
-        landscapeVisibility.smsTop >= 0,
-      `Focused SMS row must sit inside landscape panel body viewport: ${JSON.stringify(landscapeVisibility)}`
-    )
-
-    // P2-3: Slow hydration pre-hydration click falls back natively to /contact (zero dead click)
-    const slowPage = await openPage(t, { width: 1440, height: 900 }, { mobile: false })
-    let releaseScripts!: () => void
-    const scriptsHold = new Promise<void>((resolve) => {
-      releaseScripts = resolve
-    })
-    await slowPage.route('**/_next/static/**/*.js', async (route) => {
-      await scriptsHold
-      await route.continue()
-    })
-    await slowPage.goto('/product/custom-diamond-pendant', {
-      waitUntil: 'domcontentloaded',
-    })
-    const preHydrationCta = slowPage
-      .locator('main [data-testid="pdp-custom-quote-cta"]:visible')
-      .first()
-    await preHydrationCta.waitFor({ state: 'visible' })
-    assert.equal(await preHydrationCta.getAttribute('href'), '/contact')
-    assert.equal(
-      await slowPage.getByTestId('floating-contact-trigger').count(),
-      0,
-      'FloatingContactWidget must not be hydrated yet while JS chunks are held'
-    )
-    const navPromise = slowPage.waitForURL((url) => url.pathname === '/contact')
-    await preHydrationCta.click()
-    releaseScripts()
-    await navPromise
-    assert.equal(new URL(slowPage.url()).pathname, '/contact')
   })
 })

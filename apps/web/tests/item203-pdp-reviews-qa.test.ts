@@ -1340,24 +1340,26 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       assert.equal(await customPrice.count(), 1)
       assert.equal((await customPrice.textContent())?.trim(), 'Custom Quote')
       const customQuoteBtn = p.locator(
-        '#pdp-buy-box a[data-testid="pdp-custom-quote-cta"]:visible'
+        '#pdp-buy-box button[data-testid="pdp-custom-quote-cta"]:visible'
       )
       assert.equal(await customQuoteBtn.count(), 1)
       assert.equal((await customQuoteBtn.textContent())?.trim(), 'Request a Custom Quote')
-      assert.equal(await customQuoteBtn.getAttribute('href'), '/contact')
-      assert.equal(
-        await customQuoteBtn.getAttribute('data-floating-contact-external-trigger'),
-        'true'
-      )
+      assert.equal(await customQuoteBtn.getAttribute('aria-haspopup'), 'dialog')
+      assert.equal(await customQuoteBtn.getAttribute('aria-expanded'), 'false')
       await customQuoteBtn.click()
-      await p.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+      await p.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
       assert.equal(
-        await p.getByTestId('floating-contact-more-options').getAttribute('href'),
+        await p.getByTestId('floating-contact-widget').getAttribute('data-open'),
+        'false',
+        'Clicking Request a Custom Quote must NOT open bottom-right FloatingContactWidget'
+      )
+      assert.equal(
+        await p.getByTestId('pdp-custom-quote-more-options').getAttribute('href'),
         '/contact'
       )
       await p.keyboard.press('Escape')
       await p.waitForFunction(
-        () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+        () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
       )
 
       const buyBoxText = (await p.locator('#pdp-buy-box').textContent()) ?? ''

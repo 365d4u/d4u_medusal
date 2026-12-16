@@ -473,8 +473,10 @@ describe('Item 140: Structural, accessibility & security guarantees', () => {
       'aria-expanded={optionsOpen}',
       'aria-haspopup="dialog"',
       "priceState.kind !== 'custom_quote'",
-      'openFloatingContactWidget',
-      'data-floating-contact-external-trigger="true"',
+      'ContactChannelMenuPanel',
+      'notifyContactMenuOpened',
+      'subscribeContactMenuOpened',
+      'aria-expanded={quoteMenuOpen}',
     ]
     for (const token of requiredBarTokens) {
       assert.ok(
@@ -482,6 +484,11 @@ describe('Item 140: Structural, accessibility & security guarantees', () => {
         `ProductStickyActionBar.tsx must include ${token}`
       )
     }
+    assert.equal(
+      barSrc.includes('openFloatingContactWidget'),
+      false,
+      'ProductStickyActionBar.tsx must NOT trigger FloatingContactWidget'
+    )
 
     // Item 141: strictly solid white surface — zero glassmorphism / backdrop-blur
     assert.equal(

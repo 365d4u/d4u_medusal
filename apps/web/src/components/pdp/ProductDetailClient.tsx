@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
@@ -22,6 +22,7 @@ import {
 import { useCart } from '@/components/cart/CartProvider'
 import { ProductGalleryLightbox } from '@/components/pdp/ProductGalleryLightbox'
 import { ProductStickyActionBar } from '@/components/pdp/ProductStickyActionBar'
+import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
 import {
@@ -40,7 +41,13 @@ import {
   subscribeWishlistProductState,
   writeConfirmedWishlistState,
 } from '@/lib/account-api'
-import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
+import {
+  ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX,
+  notifyContactMenuOpened,
+  resolveAnchoredContactPopoverPlacement,
+  subscribeContactMenuOpened,
+  type AnchoredContactPopoverPlacement,
+} from '@/lib/floating-contact-bus'
 import {
   PDP_INTERACTION_TAB_EVENT,
   setPendingPdpInteractionIntent,
@@ -308,6 +315,159 @@ export function ProductDetailClient({
   const primaryCtaRef = useRef<HTMLDivElement | null>(null)
   const [primaryCtaScrolledPast, setPrimaryCtaScrolledPast] = useState(false)
   const [footerVisible, setFooterVisible] = useState(false)
+
+  // In-place anchored custom quote contact channel menu state
+  const customQuotePanelId = useId()
+  const [customQuoteMenuOpen, setCustomQuoteMenuOpen] = useState(false)
+  const [customQuotePlacement, setCustomQuotePlacement] =
+    useState<AnchoredContactPopoverPlacement>('bottom')
+  const [customQuoteMaxHeightPx, setCustomQuoteMaxHeightPx] = useState<
+    number | null
+  >(null)
+  const customQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const customQuotePanelRef = useRef<HTMLDivElement | null>(null)
+  const customQuoteBodyRef = useRef<HTMLDivElement | null>(null)
+
+  const syncCustomQuotePlacement = useCallback(() => {
+    if (typeof window === 'undefined' || !primaryCtaRef.current) return
+    const anchorRect = primaryCtaRef.current.getBoundingClientRect()
+    const headerEl = document.querySelector('header')
+    const measuredHeaderBottom = headerEl
+      ? headerEl.getBoundingClientRect().bottom
+      : 0
+    const safeHeaderBottom =
+      Number.isFinite(measuredHeaderBottom) && measuredHeaderBottom > 0
+        ? measuredHeaderBottom
+        : 0
+    const stickyBarEl = document.querySelector<HTMLElement>(
+      '[data-pdp-sticky-bar="true"][data-pdp-sticky-visible="true"]'
+    )
+    const measuredStickyTop = stickyBarEl
+      ? stickyBarEl.getBoundingClientRect().top
+      : window.innerHeight
+    const effectiveViewportBottom =
+      Number.isFinite(measuredStickyTop) &&
+      measuredStickyTop > 0 &&
+      measuredStickyTop < window.innerHeight
+        ? measuredStickyTop
+        : window.innerHeight
+    const measuredPanelHeight = customQuotePanelRef.current
+      ? Math.min(
+          customQuotePanelRef.current.scrollHeight ||
+            ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX,
+          ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX
+        )
+      : ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX
+    const next = resolveAnchoredContactPopoverPlacement({
+      anchorTop: anchorRect.top,
+      anchorBottom: anchorRect.bottom,
+      viewportHeight: effectiveViewportBottom,
+      headerBottom: safeHeaderBottom,
+      panelHeight: measuredPanelHeight,
+    })
+    setCustomQuotePlacement(next.placement)
+    setCustomQuoteMaxHeightPx(next.maxHeightPx)
+  }, [])
+
+  const closeCustomQuoteMenu = useCallback((restoreFocus: boolean) => {
+    setCustomQuoteMenuOpen(false)
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        const trigger = customQuoteTriggerRef.current
+        if (!trigger || !trigger.isConnected) return
+        const rect = trigger.getBoundingClientRect()
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          rect.bottom > 0 &&
+          rect.top < window.innerHeight
+        ) {
+          trigger.focus({ preventScroll: true })
+        }
+      })
+    }
+  }, [])
+
+  useEffect(() => {
+    setCustomQuoteMenuOpen(false)
+  }, [product.id])
+
+  useEffect(() => {
+    if (!product.isCustomQuote) return
+    return subscribeContactMenuOpened('pdp_custom_quote_cta', () => {
+      closeCustomQuoteMenu(false)
+    })
+  }, [product.isCustomQuote, closeCustomQuoteMenu])
+
+  useEffect(() => {
+    if (!customQuoteMenuOpen) return
+    syncCustomQuotePlacement()
+    const frameId = requestAnimationFrame(() => {
+      syncCustomQuotePlacement()
+      if (customQuoteBodyRef.current) {
+        customQuoteBodyRef.current.scrollTop = 0
+      }
+      const firstChannel =
+        customQuotePanelRef.current?.querySelector<HTMLElement>(
+          '[data-contact-channel-id="sms"]'
+        )
+      firstChannel?.focus({ preventScroll: true })
+    })
+
+    let syncRaf: number | null = null
+    const schedulePlacementSync = () => {
+      if (syncRaf !== null) return
+      syncRaf = window.requestAnimationFrame(() => {
+        syncRaf = null
+        if (primaryCtaRef.current) {
+          const rect = primaryCtaRef.current.getBoundingClientRect()
+          const headerEl = document.querySelector('header')
+          const headerBottom = headerEl
+            ? Math.max(0, headerEl.getBoundingClientRect().bottom)
+            : 0
+          if (rect.bottom <= headerBottom || rect.top >= window.innerHeight) {
+            setCustomQuoteMenuOpen(false)
+            return
+          }
+        }
+        syncCustomQuotePlacement()
+      })
+    }
+
+    window.addEventListener('resize', schedulePlacementSync, { passive: true })
+    window.addEventListener('scroll', schedulePlacementSync, { passive: true })
+    return () => {
+      cancelAnimationFrame(frameId)
+      if (syncRaf !== null) cancelAnimationFrame(syncRaf)
+      window.removeEventListener('resize', schedulePlacementSync)
+      window.removeEventListener('scroll', schedulePlacementSync)
+    }
+  }, [customQuoteMenuOpen, syncCustomQuotePlacement])
+
+  useEffect(() => {
+    if (!customQuoteMenuOpen) return
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      closeCustomQuoteMenu(true)
+    }
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (customQuotePanelRef.current?.contains(target)) return
+      if (customQuoteTriggerRef.current?.contains(target)) return
+      closeCustomQuoteMenu(false)
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('pointerdown', handlePointerDown)
+    }
+  }, [customQuoteMenuOpen, closeCustomQuoteMenu])
 
   const selectedVariant = useMemo(() => {
     if (product.isCustomQuote) return null
@@ -1587,7 +1747,9 @@ export function ProductDetailClient({
       {/* Right Column (~42%): Proposal C Conversion Hierarchy */}
       <div
         id="pdp-buy-box"
-        className="lg:col-span-5 min-w-0 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] flex flex-col gap-5"
+        className={`lg:col-span-5 min-w-0 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] flex flex-col gap-5 ${
+          customQuoteMenuOpen ? 'relative z-[39]' : ''
+        }`}
       >
         {/* 1. Eyebrow + Title + Price */}
         <div className="flex flex-col gap-2.5 min-w-0">
@@ -1720,54 +1882,64 @@ export function ProductDetailClient({
         {/* 3. Purchase / Custom Quote Controls */}
         {product.isCustomQuote ? (
           <div className="flex flex-col gap-4">
-            <div ref={primaryCtaRef} className="flex items-center gap-2.5">
-              <Link
-                href="/contact"
-                prefetch={false}
+            <div ref={primaryCtaRef} className="relative flex items-center gap-2.5">
+              <button
+                ref={customQuoteTriggerRef}
+                type="button"
                 aria-haspopup="dialog"
+                aria-expanded={customQuoteMenuOpen}
+                aria-controls={customQuoteMenuOpen ? customQuotePanelId : undefined}
                 data-testid="pdp-custom-quote-cta"
-                data-floating-contact-external-trigger="true"
-                onClick={(event) => {
+                onClick={() => {
+                  if (customQuoteMenuOpen) {
+                    closeCustomQuoteMenu(true)
+                    return
+                  }
                   trackLead?.({
                     leadType: 'custom_inquiry',
                     channel: 'custom_quote_cta',
                     productId: product.id,
                     pageType: 'pdp_custom',
                   })
-                  if (
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey ||
-                    event.button !== 0
-                  ) {
-                    return
-                  }
-                  const pointerType =
-                    typeof (event.nativeEvent as PointerEvent).pointerType ===
-                    'string'
-                      ? (event.nativeEvent as PointerEvent).pointerType
-                      : ''
-                  const isPointerClick =
-                    event.detail > 0 ||
-                    pointerType === 'mouse' ||
-                    pointerType === 'touch' ||
-                    pointerType === 'pen'
-                  const handled = openFloatingContactWidget({
-                    source: 'pdp_custom_quote_cta',
-                    clientX: isPointerClick ? event.clientX : undefined,
-                    clientY: isPointerClick ? event.clientY : undefined,
-                    returnFocusEl: event.currentTarget,
-                  })
-                  if (handled) {
-                    event.preventDefault()
-                  }
+                  syncCustomQuotePlacement()
+                  notifyContactMenuOpened('pdp_custom_quote_cta')
+                  setCustomQuoteMenuOpen(true)
                 }}
-                className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
+                className="flex h-12 flex-1 min-w-0 items-center justify-center gap-2 rounded-full bg-[#111111] px-4 sm:px-6 text-[14px] sm:text-[14.5px] font-semibold text-white hover:bg-[#262626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
               >
                 <span className="truncate">Request a Custom Quote</span>
-              </Link>
+              </button>
               {wishlistButton}
+
+              {customQuoteMenuOpen ? (
+                <div
+                  data-testid="pdp-custom-quote-popover-anchor"
+                  data-placement={customQuotePlacement}
+                  className={`absolute left-0 z-[39] w-full sm:w-[360px] max-w-[calc(100vw-32px)] ${
+                    customQuotePlacement === 'top'
+                      ? 'bottom-full mb-2.5'
+                      : 'top-full mt-2.5'
+                  }`}
+                >
+                  <ContactChannelMenuPanel
+                    id={customQuotePanelId}
+                    panelRef={customQuotePanelRef}
+                    bodyRef={customQuoteBodyRef}
+                    pageType="pdp_custom"
+                    productId={product.id}
+                    testIdPrefix="pdp-custom-quote"
+                    placement={customQuotePlacement}
+                    style={
+                      customQuoteMaxHeightPx
+                        ? { maxHeight: `${customQuoteMaxHeightPx}px` }
+                        : undefined
+                    }
+                    onChannelSelect={() => closeCustomQuoteMenu(false)}
+                    onNavigateLinkClick={() => closeCustomQuoteMenu(false)}
+                    className="w-full"
+                  />
+                </div>
+              ) : null}
             </div>
 
             {wishlistMessage ? (
@@ -2143,6 +2315,7 @@ export function ProductDetailClient({
       {/* Proposal-C Sticky Bottom Action Bar */}
       <ProductStickyActionBar
         visible={stickyBarVisible}
+        productId={product.id}
         productTitle={product.title}
         thumbnailUrl={stickyThumbnailUrl}
         priceState={priceState}

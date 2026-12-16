@@ -1,4 +1,5 @@
 export const FLOATING_CONTACT_OPEN_EVENT = '365d4u:floating-contact:open' as const
+export const CONTACT_MENU_OPENED_EVENT = '365d4u:contact-menu:opened' as const
 export const FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR =
   'data-floating-contact-external-trigger' as const
 export const FLOATING_CONTACT_EXTERNAL_TRIGGER_SELECTOR =
@@ -6,6 +7,38 @@ export const FLOATING_CONTACT_EXTERNAL_TRIGGER_SELECTOR =
 
 export const FLOATING_CONTACT_DOUBLE_TAP_GUARD_MS = 350
 export const FLOATING_CONTACT_DOUBLE_TAP_RADIUS_PX = 24
+
+export const ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX = 352
+export const ANCHORED_CONTACT_PANEL_GAP_PX = 10
+export const ANCHORED_CONTACT_PANEL_VIEWPORT_MARGIN_PX = 12
+export const ANCHORED_CONTACT_PANEL_MIN_MAX_HEIGHT_PX = 180
+
+export type ContactMenuOwner =
+  | 'floating_contact_widget'
+  | 'pdp_custom_quote_cta'
+  | 'pdp_sticky_custom_quote_cta'
+  | (string & {})
+
+export interface ContactMenuOpenedDetail {
+  owner: ContactMenuOwner
+}
+
+export type AnchoredContactPopoverPlacement = 'bottom' | 'top'
+
+export interface AnchoredContactPopoverPlacementInput {
+  anchorTop: number
+  anchorBottom: number
+  viewportHeight: number
+  headerBottom?: number
+  panelHeight?: number
+  gapPx?: number
+  viewportMarginPx?: number
+}
+
+export interface AnchoredContactPopoverPlacementResult {
+  placement: AnchoredContactPopoverPlacement
+  maxHeightPx: number
+}
 
 export interface FloatingContactOpenDetail {
   source?: string
@@ -111,4 +144,111 @@ export function shouldSuppressAccidentalChannelClick(
   }
   const distance = Math.hypot(click.clientX - guard.x, click.clientY - guard.y)
   return distance <= radiusPx
+}
+
+/**
+ * Broadcasts that a specific contact channel menu instance has opened so all
+ * other contact menus on the page (e.g. bottom-right FloatingContactWidget vs.
+ * PDP in-place Request a Custom Quote anchored menus) close immediately,
+ * ensuring at most one contact channel menu is expanded at any time.
+ */
+export function notifyContactMenuOpened(owner: ContactMenuOwner): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  window.dispatchEvent(
+    new CustomEvent<ContactMenuOpenedDetail>(CONTACT_MENU_OPENED_EVENT, {
+      detail: { owner },
+    })
+  )
+}
+
+/**
+ * Subscribes to mutual-exclusion open notifications from other contact menus.
+ * Ignores events dispatched by `selfOwner`.
+ */
+export function subscribeContactMenuOpened(
+  selfOwner: ContactMenuOwner,
+  onOtherMenuOpened: (owner: ContactMenuOwner) => void
+): () => void {
+  if (typeof window === 'undefined') {
+    return () => {}
+  }
+  const listener = (event: Event) => {
+    const detail =
+      event instanceof CustomEvent
+        ? (event.detail as ContactMenuOpenedDetail | undefined)
+        : undefined
+    const owner = detail?.owner
+    if (!owner || owner === selfOwner) {
+      return
+    }
+    onOtherMenuOpened(owner)
+  }
+  window.addEventListener(CONTACT_MENU_OPENED_EVENT, listener)
+  return () => {
+    window.removeEventListener(CONTACT_MENU_OPENED_EVENT, listener)
+  }
+}
+
+/**
+ * Computes whether an in-place anchored contact channel menu opens below its
+ * trigger button (`bottom`) or flips above it (`top`) when viewport space
+ * below is insufficient, along with a safe `maxHeightPx` that keeps the panel
+ * fully inside the visible viewport below the sticky header.
+ */
+export function resolveAnchoredContactPopoverPlacement({
+  anchorTop,
+  anchorBottom,
+  viewportHeight,
+  headerBottom = 0,
+  panelHeight = ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX,
+  gapPx = ANCHORED_CONTACT_PANEL_GAP_PX,
+  viewportMarginPx = ANCHORED_CONTACT_PANEL_VIEWPORT_MARGIN_PX,
+}: AnchoredContactPopoverPlacementInput): AnchoredContactPopoverPlacementResult {
+  const safeViewportHeight =
+    Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 800
+  const safeHeaderBottom =
+    Number.isFinite(headerBottom) && headerBottom > 0 ? headerBottom : 0
+  const safePanelHeight =
+    Number.isFinite(panelHeight) && panelHeight > 0
+      ? panelHeight
+      : ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX
+
+  const availableBelow = Math.max(
+    0,
+    safeViewportHeight - anchorBottom - gapPx - viewportMarginPx
+  )
+  const availableAbove = Math.max(
+    0,
+    anchorTop - safeHeaderBottom - gapPx - viewportMarginPx
+  )
+
+  if (availableBelow >= safePanelHeight) {
+    return {
+      placement: 'bottom',
+      maxHeightPx: Math.max(
+        ANCHORED_CONTACT_PANEL_MIN_MAX_HEIGHT_PX,
+        Math.floor(availableBelow)
+      ),
+    }
+  }
+
+  if (availableAbove > availableBelow) {
+    return {
+      placement: 'top',
+      maxHeightPx: Math.max(
+        ANCHORED_CONTACT_PANEL_MIN_MAX_HEIGHT_PX,
+        Math.floor(availableAbove)
+      ),
+    }
+  }
+
+  return {
+    placement: 'bottom',
+    maxHeightPx: Math.max(
+      ANCHORED_CONTACT_PANEL_MIN_MAX_HEIGHT_PX,
+      Math.floor(availableBelow)
+    ),
+  }
 }

@@ -155,6 +155,7 @@ function mountHarness(
         },
       ]
     },
+    useId: () => memo(() => `hook-id-${index}`, []),
     useRef: (current: unknown) => memo(() => ({ current }), []),
     useMemo: memo,
     useCallback: (fn: unknown, deps: unknown[]) => memo(() => fn, deps),

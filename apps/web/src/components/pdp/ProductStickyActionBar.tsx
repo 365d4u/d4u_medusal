@@ -1,6 +1,7 @@
 'use client'
 
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -8,7 +9,6 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from 'react'
-import Link from 'next/link'
 import {
   ArrowUp,
   ChevronUp,
@@ -20,9 +20,13 @@ import {
   ShoppingBag,
   X,
 } from 'lucide-react'
+import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import type { ProductOptionGroup } from '@/lib/catalog-api'
-import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
+import {
+  notifyContactMenuOpened,
+  subscribeContactMenuOpened,
+} from '@/lib/floating-contact-bus'
 import {
   formatFavoritesAriaLabel,
   formatFavoritesCount,
@@ -43,6 +47,7 @@ const NOISE_OPTION_VALUE_PATTERN = /^default(?:\s+title)?$/i
 
 export interface ProductStickyActionBarProps {
   visible: boolean
+  productId?: string
   productTitle: string
   thumbnailUrl: string | null
   priceState: PdpPriceDisplayState
@@ -67,6 +72,7 @@ export interface ProductStickyActionBarProps {
 
 export function ProductStickyActionBar({
   visible,
+  productId,
   productTitle,
   thumbnailUrl,
   priceState,
@@ -90,10 +96,17 @@ export function ProductStickyActionBar({
 }: ProductStickyActionBarProps) {
   const tabIndex = visible ? 0 : -1
   const popoverId = useId()
+  const quotePopoverId = useId()
   const [optionsOpen, setOptionsOpen] = useState(false)
+  const [quoteMenuOpen, setQuoteMenuOpen] = useState(false)
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const desktopTriggerRef = useRef<HTMLButtonElement | null>(null)
   const mobileTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const quotePopoverRef = useRef<HTMLDivElement | null>(null)
+  const quoteBodyRef = useRef<HTMLDivElement | null>(null)
+  const desktopQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const mobileQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const activeQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const variantSummary = formatStickyVariantSummary(selectedOptions, 44)
   const mobileVariantSummary = formatStickyVariantSummary(selectedOptions, 26)
@@ -112,12 +125,82 @@ export function ProductStickyActionBar({
     selectableOptionGroups.length > 0 &&
     typeof onSelectOption === 'function'
 
-  // Auto-dismiss popover whenever sticky bar hides or options become unavailable
+  const closeQuoteMenu = useCallback((restoreFocus: boolean) => {
+    setQuoteMenuOpen(false)
+    const trigger = activeQuoteTriggerRef.current
+    if (restoreFocus && trigger) {
+      requestAnimationFrame(() => {
+        if (!trigger.isConnected) return
+        if (trigger.closest('[aria-hidden="true"]')) return
+        const style = window.getComputedStyle(trigger)
+        if (style.display === 'none' || style.visibility === 'hidden') return
+        const rect = trigger.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          trigger.focus({ preventScroll: true })
+        }
+      })
+    }
+  }, [])
+
+  // Auto-dismiss popovers whenever sticky bar hides or becomes unavailable
   useEffect(() => {
     if (!visible || !hasOptionsPopover) {
       setOptionsOpen(false)
     }
-  }, [visible, hasOptionsPopover])
+    if (!visible || priceState.kind !== 'custom_quote') {
+      setQuoteMenuOpen(false)
+    }
+  }, [visible, hasOptionsPopover, priceState.kind])
+
+  // Mutual exclusion: close sticky quote menu if FloatingContactWidget or primary PDP CTA menu opens
+  useEffect(() => {
+    if (priceState.kind !== 'custom_quote') return
+    return subscribeContactMenuOpened('pdp_sticky_custom_quote_cta', () => {
+      closeQuoteMenu(false)
+    })
+  }, [priceState.kind, closeQuoteMenu])
+
+  // Focus first channel & reset scrollTop when sticky quote menu opens
+  useEffect(() => {
+    if (!quoteMenuOpen) return
+    const frameId = requestAnimationFrame(() => {
+      if (quoteBodyRef.current) {
+        quoteBodyRef.current.scrollTop = 0
+      }
+      const firstChannel = quotePopoverRef.current?.querySelector<HTMLElement>(
+        '[data-contact-channel-id="sms"]'
+      )
+      firstChannel?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frameId)
+  }, [quoteMenuOpen])
+
+  // Auto-dismiss quote menu on outside pointerdown or Escape key
+  useEffect(() => {
+    if (!quoteMenuOpen) return
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (quotePopoverRef.current?.contains(target)) return
+      if (desktopQuoteTriggerRef.current?.contains(target)) return
+      if (mobileQuoteTriggerRef.current?.contains(target)) return
+      closeQuoteMenu(false)
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      closeQuoteMenu(true)
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [quoteMenuOpen, closeQuoteMenu])
 
   // Auto-dismiss popover on outside pointerdown or Escape key
   useEffect(() => {
@@ -163,37 +246,17 @@ export function ProductStickyActionBar({
   }
 
   const handleCustomQuoteClick = (
-    event: ReactMouseEvent<HTMLAnchorElement>
+    event: ReactMouseEvent<HTMLButtonElement>
   ) => {
     setOptionsOpen(false)
-    onCustomQuoteClick?.()
-    if (
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey ||
-      event.button !== 0
-    ) {
+    activeQuoteTriggerRef.current = event.currentTarget
+    if (quoteMenuOpen) {
+      closeQuoteMenu(true)
       return
     }
-    const pointerType =
-      typeof (event.nativeEvent as PointerEvent).pointerType === 'string'
-        ? (event.nativeEvent as PointerEvent).pointerType
-        : ''
-    const isPointerClick =
-      event.detail > 0 ||
-      pointerType === 'mouse' ||
-      pointerType === 'touch' ||
-      pointerType === 'pen'
-    const handled = openFloatingContactWidget({
-      source: 'pdp_sticky_custom_quote_cta',
-      clientX: isPointerClick ? event.clientX : undefined,
-      clientY: isPointerClick ? event.clientY : undefined,
-      returnFocusEl: event.currentTarget,
-    })
-    if (handled) {
-      event.preventDefault()
-    }
+    onCustomQuoteClick?.()
+    notifyContactMenuOpened('pdp_sticky_custom_quote_cta')
+    setQuoteMenuOpen(true)
   }
 
   const handleJumpToPhotos = () => {
@@ -218,6 +281,30 @@ export function ProductStickyActionBar({
           : 'translate-y-full opacity-0 pointer-events-none'
       }`}
     >
+      {/* In-Place Upward Custom Quote Contact Channel Menu (anchored directly above sticky Request Quote CTA) */}
+      {quoteMenuOpen && action.kind === 'custom_quote' && visible ? (
+        <div
+          data-testid="pdp-sticky-quote-popover-anchor"
+          className="pointer-events-none absolute inset-x-0 bottom-full z-10"
+        >
+          <div className="mx-auto max-w-[1280px] px-3 sm:px-4 md:px-6 lg:px-8 pb-2.5 flex justify-end">
+            <ContactChannelMenuPanel
+              id={quotePopoverId}
+              panelRef={quotePopoverRef}
+              bodyRef={quoteBodyRef}
+              pageType="pdp_custom"
+              productId={productId}
+              testIdPrefix="pdp-sticky-quote"
+              placement="top"
+              tabIndex={tabIndex}
+              onChannelSelect={() => closeQuoteMenu(false)}
+              onNavigateLinkClick={() => closeQuoteMenu(false)}
+              className="pointer-events-auto w-[320px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-92px)]"
+            />
+          </div>
+        </div>
+      ) : null}
+
       {/* In-Place Upward Variant Selector Popover (Desktop anchored left, Mobile full-width upward sheet) */}
       {optionsOpen && hasOptionsPopover && visible ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-full z-10">
@@ -590,18 +677,19 @@ export function ProductStickyActionBar({
 
           {/* Primary Obsidian Pill CTA */}
           {action.kind === 'custom_quote' ? (
-            <Link
-              href="/contact"
-              prefetch={false}
+            <button
+              ref={desktopQuoteTriggerRef}
+              type="button"
               onClick={handleCustomQuoteClick}
               tabIndex={tabIndex}
               aria-haspopup="dialog"
+              aria-expanded={quoteMenuOpen}
+              aria-controls={quoteMenuOpen ? quotePopoverId : undefined}
               data-pdp-sticky-cta="true"
-              data-floating-contact-external-trigger="true"
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap no-underline hover:bg-[#222222] transition-colors"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
             >
               <span>{action.desktopLabel}</span>
-            </Link>
+            </button>
           ) : action.kind === 'unavailable' ? (
             <button
               type="button"
@@ -761,18 +849,19 @@ export function ProductStickyActionBar({
 
         <div className="shrink-0">
           {action.kind === 'custom_quote' ? (
-            <Link
-              href="/contact"
-              prefetch={false}
+            <button
+              ref={mobileQuoteTriggerRef}
+              type="button"
               onClick={handleCustomQuoteClick}
               tabIndex={tabIndex}
               aria-haspopup="dialog"
+              aria-expanded={quoteMenuOpen}
+              aria-controls={quoteMenuOpen ? quotePopoverId : undefined}
               data-pdp-sticky-cta-mobile="true"
-              data-floating-contact-external-trigger="true"
-              className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap no-underline hover:bg-[#222222] transition-colors"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
             >
               {action.mobileLabel}
-            </Link>
+            </button>
           ) : action.kind === 'unavailable' ? (
             <button
               type="button"
