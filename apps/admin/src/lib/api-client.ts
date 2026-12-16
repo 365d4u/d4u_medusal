@@ -1,7 +1,9 @@
 import type {
   AdminCustomerSummary,
   AdminPaymentCard,
+  AdminProductCategory,
   AdminProductSummary,
+  AdminProductTag,
   ArtifactKind,
   ArtifactReviewDecision,
   CombinedPaymentConflict,
@@ -22,11 +24,17 @@ import type {
   OutboxStatus,
   PaymentAnomalyRecord,
   PaymentCardItemKind,
+  ProductAttributesRecord,
+  ProductPricingSpecBatchResponse,
   ProductPricingSpecResponse,
   RefundStatus,
+  ReviewListResponse,
+  ReviewModerationSettings,
+  ReviewSection,
   StaffIamPublicConfig,
   StaffLogoutResponse,
   StaffSession,
+  StoreCustomProductPricing,
   WorkbenchContext,
 } from './admin-types'
 
@@ -75,10 +83,20 @@ export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null)
   unauthorizedHandler = handler
 }
 
-function qs(params: Record<string, string | number | boolean | undefined | null>): string {
+function qs(
+  params: Record<string, string | number | boolean | string[] | undefined | null>
+): string {
   const sp = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null || v === '') continue
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        if (item !== undefined && item !== null && item !== '') {
+          sp.append(k, String(item))
+        }
+      }
+      continue
+    }
     sp.set(k, String(v))
   }
   const s = sp.toString()
@@ -391,23 +409,137 @@ export const adminApi = {
 
   // Customers & Products
   listCustomers(
-    params: { q?: string; limit?: number } = {},
+    params: { q?: string; limit?: number; offset?: number; fields?: string } = {},
     signal?: AbortSignal
-  ): Promise<{ customers: AdminCustomerSummary[]; count?: number }> {
-    return requestJson(`/api/admin/customers${qs({ q: params.q, limit: params.limit ?? 15 })}`, {
-      signal,
-    })
+  ): Promise<{ customers: AdminCustomerSummary[]; count?: number; limit?: number; offset?: number }> {
+    return requestJson(
+      `/api/admin/customers${qs({
+        q: params.q,
+        limit: params.limit ?? 15,
+        offset: params.offset,
+        fields: params.fields,
+      })}`,
+      { signal }
+    )
   },
-  listProducts(
-    params: { q?: string; limit?: number } = {},
+  async getCustomer(id: string, signal?: AbortSignal): Promise<AdminCustomerSummary> {
+    const res = await requestJson<{ customer?: AdminCustomerSummary }>(
+      `/api/admin/customers/${encodeURIComponent(id)}${qs({ fields: '*addresses' })}`,
+      { signal }
+    )
+    if (!res?.customer || res.customer.id !== id) {
+      throw new AdminApiError(502, 'Customer detail response mismatch', 'INVALID_CUSTOMER_RESPONSE')
+    }
+    return res.customer
+  },
+  async updateCustomer(
+    id: string,
+    body: { first_name?: string | null; last_name?: string | null; phone?: string | null }
+  ): Promise<AdminCustomerSummary> {
+    const res = await requestJson<{ customer?: AdminCustomerSummary }>(
+      `/api/admin/customers/${encodeURIComponent(id)}`,
+      { method: 'POST', body }
+    )
+    if (!res?.customer) {
+      throw new AdminApiError(502, 'Customer update response mismatch', 'INVALID_CUSTOMER_RESPONSE')
+    }
+    return res.customer
+  },
+  listNativeOrders(
+    params: { customer_id?: string; limit?: number; offset?: number; fields?: string } = {},
     signal?: AbortSignal
-  ): Promise<{ products: AdminProductSummary[]; count?: number }> {
+  ): Promise<{ orders: NativeMedusaOrderRecord[]; count?: number; limit?: number; offset?: number }> {
+    return requestJson(
+      `/api/admin/orders${qs({
+        customer_id: params.customer_id,
+        limit: params.limit ?? 20,
+        offset: params.offset,
+        fields: params.fields ?? 'id,display_id,status,total,currency_code,created_at',
+      })}`,
+      { signal }
+    )
+  },
+
+  listProducts(
+    params: {
+      q?: string
+      status?: string | string[]
+      category_id?: string
+      limit?: number
+      offset?: number
+      fields?: string
+    } = {},
+    signal?: AbortSignal
+  ): Promise<{ products: AdminProductSummary[]; count?: number; limit?: number; offset?: number }> {
+    const statusArray = Array.isArray(params.status)
+      ? params.status.filter(Boolean)
+      : params.status
+        ? [params.status]
+        : undefined
     return requestJson(
       `/api/admin/products${qs({
         q: params.q,
+        'status[]': statusArray,
+        category_id: params.category_id,
         limit: params.limit ?? 20,
-        fields: 'id,title,handle,status,thumbnail',
+        offset: params.offset,
+        fields:
+          params.fields ??
+          'id,title,subtitle,handle,status,thumbnail,*categories,*tags,*variants,*variants.prices,+metadata,created_at,updated_at',
       })}`,
+      { signal }
+    )
+  },
+  async getProduct(id: string, signal?: AbortSignal): Promise<AdminProductSummary> {
+    const res = await requestJson<{ product?: AdminProductSummary }>(
+      `/api/admin/products/${encodeURIComponent(id)}${qs({
+        fields: '*categories,*tags,*images,*variants,*variants.prices,+metadata',
+      })}`,
+      { signal }
+    )
+    if (!res?.product || res.product.id !== id) {
+      throw new AdminApiError(502, 'Product detail response mismatch', 'INVALID_PRODUCT_RESPONSE')
+    }
+    return res.product
+  },
+  async createProduct(body: Record<string, unknown>): Promise<AdminProductSummary> {
+    const res = await requestJson<{ product?: AdminProductSummary }>('/api/admin/products', {
+      method: 'POST',
+      body,
+    })
+    if (!res?.product) {
+      throw new AdminApiError(502, 'Product create response mismatch', 'INVALID_PRODUCT_RESPONSE')
+    }
+    return res.product
+  },
+  async updateProduct(id: string, body: Record<string, unknown>): Promise<AdminProductSummary> {
+    const res = await requestJson<{ product?: AdminProductSummary }>(
+      `/api/admin/products/${encodeURIComponent(id)}`,
+      { method: 'POST', body }
+    )
+    if (!res?.product) {
+      throw new AdminApiError(502, 'Product update response mismatch', 'INVALID_PRODUCT_RESPONSE')
+    }
+    return res.product
+  },
+  updateProductVariant(
+    productId: string,
+    variantId: string,
+    body: Record<string, unknown>
+  ): Promise<{ product?: AdminProductSummary }> {
+    return requestJson(
+      `/api/admin/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`,
+      { method: 'POST', body }
+    )
+  },
+  listProductPricingSpecsBatch(
+    productIds: string[],
+    signal?: AbortSignal
+  ): Promise<ProductPricingSpecBatchResponse> {
+    const clean = productIds.filter(Boolean).slice(0, 100)
+    if (clean.length === 0) return Promise.resolve({ specs: {} })
+    return requestJson(
+      `/api/admin/custom-orders/product-specs${qs({ product_ids: clean.join(',') })}`,
       { signal }
     )
   },
@@ -415,6 +547,215 @@ export const adminApi = {
     return requestJson(`/api/admin/custom-orders/product-specs/${encodeURIComponent(productId)}`, {
       signal,
     })
+  },
+  updateProductPricingSpec(
+    productId: string,
+    body: StoreCustomProductPricing
+  ): Promise<{
+    product_id: string
+    spec: StoreCustomProductPricing & { product_id?: string; updated_at?: string | null }
+    display?: ProductPricingSpecResponse['display']
+  }> {
+    return requestJson(`/api/admin/custom-orders/product-specs/${encodeURIComponent(productId)}`, {
+      method: 'PUT',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+  getProductAttributes(
+    productId: string,
+    signal?: AbortSignal
+  ): Promise<{ product?: AdminProductSummary; attributes: ProductAttributesRecord }> {
+    return requestJson(
+      `/api/admin/store-management/product-attributes${qs({ id: productId })}`,
+      { signal }
+    )
+  },
+  updateProductAttributes(
+    productId: string,
+    attributes: ProductAttributesRecord
+  ): Promise<{ product?: AdminProductSummary }> {
+    return requestJson('/api/admin/store-management/product-attributes', {
+      method: 'POST',
+      body: { id: productId, attributes },
+    })
+  },
+  async uploadAdminImage(file: File, signal?: AbortSignal): Promise<{ url: string }> {
+    const formData = new FormData()
+    formData.append('files', file)
+    const res = await fetch('/api/admin-upload', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: formData,
+      signal,
+    })
+    const text = await res.text()
+    let parsed: Record<string, unknown> = {}
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>
+      } catch {
+        parsed = { message: text }
+      }
+    }
+    if (!res.ok) {
+      if (res.status === 401) unauthorizedHandler?.()
+      const msg = typeof parsed.message === 'string' ? parsed.message : `Upload failed (${res.status})`
+      throw new AdminApiError(res.status, msg, typeof parsed.code === 'string' ? parsed.code : undefined)
+    }
+    const files = Array.isArray(parsed.files) ? (parsed.files as Array<{ url?: string }>) : []
+    const url = files[0]?.url
+    if (typeof url !== 'string' || !url) {
+      throw new AdminApiError(502, 'Upload response missing file url', 'INVALID_UPLOAD_RESPONSE')
+    }
+    return { url }
+  },
+  prepareR2VideoUpload(
+    bytes: number,
+    signal?: AbortSignal
+  ): Promise<{ url: string; headers?: Record<string, string>; receipt: string }> {
+    return requestJson('/api/admin/r2-video-upload', {
+      method: 'POST',
+      body: { action: 'prepare', bytes },
+      signal,
+    })
+  },
+  completeR2VideoUpload(
+    receipt: string,
+    signal?: AbortSignal
+  ): Promise<{ url: string; type: 'video' }> {
+    return requestJson('/api/admin/r2-video-upload', {
+      method: 'POST',
+      body: { action: 'complete', receipt },
+      signal,
+    })
+  },
+
+  // Categories & Tags
+  listProductCategories(
+    params: {
+      q?: string
+      limit?: number
+      offset?: number
+      include_descendants_tree?: boolean
+      fields?: string
+    } = {},
+    signal?: AbortSignal
+  ): Promise<{ product_categories: AdminProductCategory[]; count?: number; limit?: number; offset?: number }> {
+    return requestJson(
+      `/api/admin/product-categories${qs({
+        q: params.q,
+        limit: params.limit ?? 100,
+        offset: params.offset,
+        include_descendants_tree: params.include_descendants_tree,
+        fields:
+          params.fields ??
+          'id,name,handle,description,is_active,is_internal,rank,parent_category_id,*parent_category,products.id',
+      })}`,
+      { signal }
+    )
+  },
+  async createProductCategory(body: {
+    name: string
+    handle?: string
+    description?: string
+    parent_category_id?: string | null
+    is_active?: boolean
+    is_internal?: boolean
+    rank?: number
+  }): Promise<AdminProductCategory> {
+    const res = await requestJson<{ product_category?: AdminProductCategory }>(
+      '/api/admin/product-categories',
+      { method: 'POST', body }
+    )
+    if (!res?.product_category) {
+      throw new AdminApiError(502, 'Category create response mismatch', 'INVALID_CATEGORY_RESPONSE')
+    }
+    return res.product_category
+  },
+  async updateProductCategory(
+    id: string,
+    body: {
+      name?: string
+      handle?: string
+      description?: string
+      parent_category_id?: string | null
+      is_active?: boolean
+      is_internal?: boolean
+      rank?: number
+    }
+  ): Promise<AdminProductCategory> {
+    const res = await requestJson<{ product_category?: AdminProductCategory }>(
+      `/api/admin/product-categories/${encodeURIComponent(id)}`,
+      { method: 'POST', body }
+    )
+    if (!res?.product_category) {
+      throw new AdminApiError(502, 'Category update response mismatch', 'INVALID_CATEGORY_RESPONSE')
+    }
+    return res.product_category
+  },
+  listProductTags(
+    params: { q?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal
+  ): Promise<{ product_tags: AdminProductTag[]; count?: number }> {
+    return requestJson(
+      `/api/admin/product-tags${qs({
+        q: params.q,
+        limit: params.limit ?? 100,
+        offset: params.offset,
+      })}`,
+      { signal }
+    )
+  },
+
+  // Store Reviews & Product Comments / Q&A
+  listStoreReviews(
+    section: ReviewSection,
+    params: { status?: string; q?: string; product_id?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal
+  ): Promise<ReviewListResponse> {
+    return requestJson(
+      `/api/admin/store-management/${section}${qs({
+        status: params.status,
+        q: params.q,
+        product_id: params.product_id,
+        limit: params.limit ?? 25,
+        offset: params.offset,
+      })}`,
+      { signal }
+    )
+  },
+  saveStoreReview(
+    section: ReviewSection,
+    body: { review: Record<string, unknown>; revision: number }
+  ): Promise<{ success: boolean; revision: number }> {
+    return requestJson(`/api/admin/store-management/${section}`, {
+      method: 'POST',
+      body,
+    })
+  },
+  async getReviewSettings(
+    section: ReviewSection,
+    signal?: AbortSignal
+  ): Promise<ReviewModerationSettings> {
+    const res = await requestJson<{ settings: ReviewModerationSettings }>(
+      `/api/admin/store-management/${section}?settings=true`,
+      { signal }
+    )
+    return res.settings
+  },
+  async saveReviewSettings(
+    section: ReviewSection,
+    settings: ReviewModerationSettings
+  ): Promise<ReviewModerationSettings> {
+    const res = await requestJson<{ settings: ReviewModerationSettings }>(
+      `/api/admin/store-management/${section}`,
+      {
+        method: 'POST',
+        body: { action: 'settings', settings },
+      }
+    )
+    return res.settings
   },
 
   // Legacy Read-Only Archive

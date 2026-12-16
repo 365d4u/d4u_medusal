@@ -20,10 +20,10 @@ export function getMedusaBackendUrl(): string {
  * without rebuilding), then falls back to build-time inlined NEXT_PUBLIC_* and local default.
  */
 export function getPublicMedusaBackendUrl(): string {
+  // Construct key dynamically so Next.js DefinePlugin does not inline build-time value over runtime env.
+  const runtimeKey = ['NEXT_PUBLIC', 'MEDUSA_BACKEND_URL'].join('_')
   const runtimeRaw =
-    typeof process !== 'undefined' && process.env
-      ? process.env['NEXT_PUBLIC_MEDUSA_BACKEND_URL']
-      : undefined
+    typeof process !== 'undefined' && process.env ? process.env[runtimeKey] : undefined
   const buildRaw = process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL
   const raw = (runtimeRaw || buildRaw || 'http://localhost:9000').trim()
   return raw.replace(/\/+$/, '')

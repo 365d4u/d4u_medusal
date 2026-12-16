@@ -584,40 +584,197 @@ export interface LegacyInvoiceRecord {
   items?: Array<{ title: string; quantity: number; unit_price: number; thumbnail?: string }>
 }
 
+export interface AdminCustomerAddress {
+  id: string
+  address_name?: string | null
+  first_name?: string | null
+  last_name?: string | null
+  company?: string | null
+  address_1?: string | null
+  address_2?: string | null
+  city?: string | null
+  province?: string | null
+  postal_code?: string | null
+  country_code?: string | null
+  phone?: string | null
+  is_default_shipping?: boolean
+  is_default_billing?: boolean
+}
+
 export interface AdminCustomerSummary {
   id: string
   email: string
   first_name?: string | null
   last_name?: string | null
   phone?: string | null
+  company_name?: string | null
+  has_account?: boolean
+  addresses?: AdminCustomerAddress[]
   created_at?: string
+  updated_at?: string
+}
+
+export interface AdminProductImage {
+  id?: string
+  url: string
+}
+
+export interface AdminProductVariantPrice {
+  id?: string
+  amount: number
+  currency_code: string
+  min_quantity?: number | null
+  max_quantity?: number | null
+  price_list_id?: string | null
+  rules?: Record<string, unknown> | null
+}
+
+export interface AdminProductVariant {
+  id: string
+  title: string
+  sku?: string | null
+  prices?: AdminProductVariantPrice[]
+}
+
+export interface AdminProductCategoryRef {
+  id: string
+  name: string
+  handle?: string | null
+}
+
+export interface AdminProductCategory {
+  id: string
+  name: string
+  handle: string
+  description?: string | null
+  is_active?: boolean
+  is_internal?: boolean
+  rank?: number | null
+  parent_category_id?: string | null
+  parent_category?: AdminProductCategoryRef | null
+  category_children?: AdminProductCategory[]
+  products?: Array<{ id: string }>
+  created_at?: string
+  updated_at?: string
+}
+
+export interface AdminProductTag {
+  id: string
+  value: string
 }
 
 export interface AdminProductSummary {
   id: string
   title: string
+  subtitle?: string | null
   handle?: string | null
   status?: string | null
+  description?: string | null
   thumbnail?: string | null
+  images?: AdminProductImage[]
+  categories?: AdminProductCategoryRef[]
+  tags?: AdminProductTag[]
+  variants?: AdminProductVariant[]
+  metadata?: Record<string, unknown> | null
+  created_at?: string
+  updated_at?: string
+}
+
+export type CustomProductPricingMode = 'standard' | 'custom_quote'
+export type ProductPricingSpecSource = 'spec' | 'legacy_heuristic' | 'default_standard'
+
+export interface StoreCustomProductPricing {
+  pricing_mode: CustomProductPricingMode
+  currency_code: string
+  deposit_cents: number | null
+  estimated_total_min_cents: number | null
+  estimated_total_max_cents: number | null
+  estimated_price_note: string | null
+  self_serve_deposit_enabled?: boolean
+}
+
+export interface CustomProductPricingSpec extends StoreCustomProductPricing {
+  product_id?: string
+  updated_by?: string | null
+  updated_at?: string | null
+}
+
+export interface CustomProductPricingDisplay {
+  kind: 'range' | 'single' | 'deposit_only' | 'quote_only'
+  primary_label: string
+  range_label: string | null
+  deposit_label: string | null
+  deposit_amount_label: string | null
+  deposit_credit_note: string | null
+  card_secondary_label: string
 }
 
 export interface ProductPricingSpecResponse {
   product_id: string
-  spec: {
-    pricing_mode: 'standard' | 'custom_quote'
-    currency_code: string
-    deposit_cents: number | null
-    estimated_total_min_cents: number | null
-    estimated_total_max_cents: number | null
-    estimated_price_note: string | null
-  } | null
-  resolved_pricing: {
-    pricing_mode: 'standard' | 'custom_quote'
-    currency_code: string
-    deposit_cents: number | null
-    estimated_total_min_cents: number | null
-    estimated_total_max_cents: number | null
-    estimated_price_note: string | null
-  }
-  source: 'spec' | 'legacy_heuristic' | 'default_standard'
+  spec: CustomProductPricingSpec | null
+  resolved_pricing: StoreCustomProductPricing
+  display?: CustomProductPricingDisplay | null
+  source: ProductPricingSpecSource
+}
+
+export interface ProductPricingSpecBatchResponse {
+  specs: Record<string, CustomProductPricingSpec>
+}
+
+export interface ProductAttributesRecord {
+  specifications: string
+  short_description: string
+  personal_summary: string
+  checkout_summary: string
+  cd_no: string
+  is_semi: boolean
+  is_ready_to_ship: boolean
+  semi_deposit: boolean
+  full_payment_only: boolean
+  semi_full_payment_only: boolean
+  show_on_checkout: boolean
+  sort: number
+  video: string
+  [key: string]: unknown
+}
+
+export type ReviewStatus = 'approved' | 'pending' | 'spam' | 'trash'
+export type ReviewSection = 'reviews' | 'product-reviews'
+
+export interface StoreReviewMedia {
+  type: 'image' | 'video'
+  url: string
+}
+
+export interface StoreReviewRecord {
+  id: string
+  reviewer_name: string
+  email?: string
+  title?: string
+  content: string
+  rating: number | null
+  status: ReviewStatus
+  review_kind?: 'store-reviews' | 'product-comments'
+  product_id?: string
+  parent_id?: string
+  review_date: string
+  media?: StoreReviewMedia[]
+  helpful_count?: number
+  is_official?: boolean
+  author_role?: string | null
+}
+
+export interface ReviewListResponse {
+  kind: 'store-reviews' | 'product-comments'
+  reviews: StoreReviewRecord[]
+  count: number
+  revision: number
+  limit: number
+  offset: number
+}
+
+export interface ReviewModerationSettings {
+  revision: number
+  require_approval: boolean
+  blocked_words: string[]
 }

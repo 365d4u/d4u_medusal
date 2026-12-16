@@ -14,6 +14,12 @@ export interface NavPermissions {
   canAccessProducts: boolean
   canAccessCustomers: boolean
   canAccessReviews: boolean
+  canWriteNativeProducts: boolean
+  canWriteProductPricingSpec: boolean
+  canWriteProductAttributesAndVideo: boolean
+  canWriteCustomers: boolean
+  canWriteStoreReviews: boolean
+  canWriteProductReviews: boolean
   canAccessFinance: boolean
   canAdminCustomOrders: boolean
   canAccessAnalytics: boolean
@@ -61,6 +67,12 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessProducts: false,
       canAccessCustomers: false,
       canAccessReviews: false,
+      canWriteNativeProducts: false,
+      canWriteProductPricingSpec: false,
+      canWriteProductAttributesAndVideo: false,
+      canWriteCustomers: false,
+      canWriteStoreReviews: false,
+      canWriteProductReviews: false,
       canAccessFinance: false,
       canAdminCustomOrders: false,
       canAccessAnalytics: false,
@@ -102,6 +114,15 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessProducts: products,
     canAccessCustomers: customers,
     canAccessReviews: reviews,
+    // Strictly aligned with apps/backend/src/lib/staff-access.ts allowsStaffRequest:
+    // Non-superadmin page holders can PUT product-specs and POST product-attributes/r2-video-upload,
+    // while native product/variant/category/upload/customer/review writes require super_admin.
+    canWriteNativeProducts: superAdmin,
+    canWriteProductPricingSpec: superAdmin || pages.has('products') || (pages.has('custom-orders') && role === 'admin'),
+    canWriteProductAttributesAndVideo: superAdmin || pages.has('products'),
+    canWriteCustomers: superAdmin,
+    canWriteStoreReviews: superAdmin,
+    canWriteProductReviews: superAdmin,
     canAccessFinance: finance,
     canAdminCustomOrders: adminRole,
     canAccessAnalytics: analytics,
