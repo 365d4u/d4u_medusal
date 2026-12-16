@@ -1,11 +1,26 @@
 'use client'
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
+import {
+  FLOATING_CONTACT_OPEN_EVENT,
+  isFloatingContactExternalTriggerTarget,
+  openFloatingContactWidget,
+  shouldSuppressAccidentalChannelClick,
+  type FloatingContactGuardState,
+  type FloatingContactOpenDetail,
+} from '@/lib/floating-contact-bus'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import {
   FLOATING_CONTACT_CHANNELS,
@@ -16,6 +31,8 @@ import {
   type ContactChannelDefinition,
   type FloatingContactLayoutMode,
 } from '@/content/pages/contact-config'
+
+export { openFloatingContactWidget }
 
 function BrandBadgeGlyph() {
   return (
@@ -174,6 +191,34 @@ function getPanelMaxHeightClasses(
   return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-160px)] md:max-h-[calc(100dvh-110px)]'
 }
 
+function isElementFocusableAndVisible(
+  el: HTMLElement | null
+): el is HTMLElement {
+  if (!el || !el.isConnected) return false
+  if (el.closest('[hidden], [aria-hidden="true"]')) return false
+  if (el.tabIndex < 0) return false
+  if ('disabled' in el && Boolean((el as HTMLButtonElement).disabled)) {
+    return false
+  }
+  const style = window.getComputedStyle(el)
+  if (
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    style.pointerEvents === 'none'
+  ) {
+    return false
+  }
+  const rect = el.getBoundingClientRect()
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.bottom > 0 &&
+    rect.top < window.innerHeight &&
+    rect.right > 0 &&
+    rect.left < window.innerWidth
+  )
+}
+
 /**
  * Global storefront bottom-right concierge floating contact widget (M1 monochrome edition).
  * - Strictly solid monochrome + warm-stone aesthetic (#FFFFFF / #111111 / #555555 / #E5E2DC / #EFECE6 / #F7F6F3),
@@ -190,6 +235,7 @@ export function FloatingContactWidget() {
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
+  const [focusSeq, setFocusSeq] = useState(0)
 
   // Keep client-mount flag and fallback browser pathname synced after commit
   // (never read stale window.location.pathname synchronously during render).
@@ -221,35 +267,106 @@ export function FloatingContactWidget() {
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const returnFocusElRef = useRef<HTMLElement | null>(null)
+  const externalOpenGuardRef = useRef<FloatingContactGuardState | null>(null)
 
   const panelId = useId()
   const titleId = useId()
 
   const closePanel = useCallback((restoreFocus: boolean) => {
     setOpen(false)
+    externalOpenGuardRef.current = null
+    const preferredTarget = returnFocusElRef.current
+    returnFocusElRef.current = null
     if (restoreFocus) {
       requestAnimationFrame(() => {
-        triggerRef.current?.focus({ preventScroll: true })
+        const target = isElementFocusableAndVisible(preferredTarget)
+          ? preferredTarget
+          : triggerRef.current
+        target?.focus({ preventScroll: true })
       })
     }
   }, [])
 
-  // Collapse cleanly on route changes (e.g., after clicking SMS Opt-in & Consent)
+  // Collapse cleanly on route changes (e.g., after clicking More contact options or SMS Opt-in & Consent)
   useEffect(() => {
     setOpen(false)
+    externalOpenGuardRef.current = null
+    returnFocusElRef.current = null
   }, [pathname])
 
-  // Move focus to the first channel row inside the panel when opened for keyboard accessibility
+  // Allow external triggers (e.g. PDP Request a Custom Quote CTA) to open or re-focus the single shared panel
+  useEffect(() => {
+    if (layoutMode === 'hidden') return
+    const handleExternalOpen = (event: Event) => {
+      event.preventDefault()
+      const detail =
+        event instanceof CustomEvent
+          ? (event.detail as FloatingContactOpenDetail | undefined)
+          : undefined
+      if (
+        typeof detail?.clientX === 'number' &&
+        Number.isFinite(detail.clientX) &&
+        typeof detail?.clientY === 'number' &&
+        Number.isFinite(detail.clientY)
+      ) {
+        externalOpenGuardRef.current = {
+          openedAt: performance.now(),
+          x: detail.clientX,
+          y: detail.clientY,
+        }
+      } else {
+        externalOpenGuardRef.current = null
+      }
+      returnFocusElRef.current = detail?.returnFocusEl ?? triggerRef.current
+      setOpen(true)
+      setFocusSeq((seq) => seq + 1)
+    }
+    window.addEventListener(FLOATING_CONTACT_OPEN_EVENT, handleExternalOpen)
+    return () => {
+      window.removeEventListener(FLOATING_CONTACT_OPEN_EVENT, handleExternalOpen)
+    }
+  }, [layoutMode])
+
+  // Reset panel body scroll position to top and move focus to the first channel row inside the panel
   useEffect(() => {
     if (!open) return
     const frameId = requestAnimationFrame(() => {
+      if (bodyRef.current) {
+        bodyRef.current.scrollTop = 0
+      }
       const firstChannel = panelRef.current?.querySelector<HTMLElement>(
         '[data-testid="floating-contact-channel-sms"]'
       )
       firstChannel?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frameId)
-  }, [open])
+  }, [open, focusSeq])
+
+  const handlePanelClickCapture = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null
+      if (!target?.closest('a')) return
+      const pointerType =
+        typeof (event.nativeEvent as PointerEvent).pointerType === 'string'
+          ? (event.nativeEvent as PointerEvent).pointerType
+          : ''
+      if (
+        shouldSuppressAccidentalChannelClick(externalOpenGuardRef.current, {
+          now: performance.now(),
+          detail: event.detail,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          pointerType,
+        })
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    },
+    []
+  )
 
   // Escape key & outside-click dismissal with focus restoration
   useEffect(() => {
@@ -265,6 +382,7 @@ export function FloatingContactWidget() {
       const target = event.target as HTMLElement | null
       if (!target) return
       if (rootRef.current?.contains(target)) return
+      if (isFloatingContactExternalTriggerTarget(target)) return
       const clickedInteractive = Boolean(
         target.closest(
           'a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'
@@ -308,6 +426,7 @@ export function FloatingContactWidget() {
           aria-modal="false"
           aria-labelledby={titleId}
           data-testid="floating-contact-panel"
+          onClickCapture={handlePanelClickCapture}
           className={`flex flex-col ${panelMaxHeightClasses} w-[312px] sm:w-[320px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[20px] border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_12px_36px_rgba(0,0,0,0.10)]`}
         >
           {/* Minimal Bold Header (pinned visible even on short landscape viewports) */}
@@ -320,8 +439,9 @@ export function FloatingContactWidget() {
             </h2>
           </div>
 
-          {/* Scrollable Body (3 Flat Divider-Separated Channels + Minimal Opt-in Link) */}
+          {/* Scrollable Body (3 Flat Divider-Separated Channels + More Contact Options + Minimal Opt-in Link) */}
           <div
+            ref={bodyRef}
             data-testid="floating-contact-body"
             className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
           >
@@ -365,12 +485,30 @@ export function FloatingContactWidget() {
               ))}
             </div>
 
+            {/* Subtle Secondary Navigation Row to /contact */}
+            <div aria-hidden="true" className="mx-5 border-t border-[#EFECE6]" />
+            <Link
+              href="/contact"
+              prefetch={false}
+              onClick={() => closePanel(false)}
+              data-testid="floating-contact-more-options"
+              className="group flex items-center justify-between gap-3 bg-white px-5 py-2.5 text-left text-[13.5px] font-medium leading-[1.35] text-[#555555] no-underline transition-colors hover:bg-[#F7F6F3] hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+            >
+              <span>More contact options</span>
+              <span
+                aria-hidden="true"
+                className="shrink-0 text-[14px] leading-none text-[#555555] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#111111]"
+              >
+                →
+              </span>
+            </Link>
+
             {/* Minimal Centered SMS Opt-in Link */}
-            <div className="bg-white px-5 pt-2 pb-4 text-center">
+            <div className="bg-white px-5 pt-1.5 pb-3.5 text-center">
               <Link
                 href={optInUrl}
                 prefetch={false}
-                onClick={() => setOpen(false)}
+                onClick={() => closePanel(false)}
                 data-testid="floating-contact-sms-consent"
                 className="inline-block rounded-sm text-[11.5px] font-normal leading-none text-[#8C8881] no-underline transition-colors hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]"
               >
@@ -387,8 +525,11 @@ export function FloatingContactWidget() {
         type="button"
         onClick={() => {
           if (open) {
+            returnFocusElRef.current = triggerRef.current
             closePanel(true)
           } else {
+            externalOpenGuardRef.current = null
+            returnFocusElRef.current = triggerRef.current
             setOpen(true)
           }
         }}

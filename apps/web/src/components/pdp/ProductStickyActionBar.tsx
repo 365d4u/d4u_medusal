@@ -1,6 +1,13 @@
 'use client'
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 import Link from 'next/link'
 import {
   ArrowUp,
@@ -15,6 +22,7 @@ import {
 } from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import type { ProductOptionGroup } from '@/lib/catalog-api'
+import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
 import {
   formatFavoritesAriaLabel,
   formatFavoritesCount,
@@ -152,6 +160,40 @@ export function ProductStickyActionBar({
   const handleAddClick = () => {
     setOptionsOpen(false)
     onAddToBag()
+  }
+
+  const handleCustomQuoteClick = (
+    event: ReactMouseEvent<HTMLAnchorElement>
+  ) => {
+    setOptionsOpen(false)
+    onCustomQuoteClick?.()
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    ) {
+      return
+    }
+    const pointerType =
+      typeof (event.nativeEvent as PointerEvent).pointerType === 'string'
+        ? (event.nativeEvent as PointerEvent).pointerType
+        : ''
+    const isPointerClick =
+      event.detail > 0 ||
+      pointerType === 'mouse' ||
+      pointerType === 'touch' ||
+      pointerType === 'pen'
+    const handled = openFloatingContactWidget({
+      source: 'pdp_sticky_custom_quote_cta',
+      clientX: isPointerClick ? event.clientX : undefined,
+      clientY: isPointerClick ? event.clientY : undefined,
+      returnFocusEl: event.currentTarget,
+    })
+    if (handled) {
+      event.preventDefault()
+    }
   }
 
   const handleJumpToPhotos = () => {
@@ -550,9 +592,12 @@ export function ProductStickyActionBar({
           {action.kind === 'custom_quote' ? (
             <Link
               href="/contact"
-              onClick={onCustomQuoteClick}
+              prefetch={false}
+              onClick={handleCustomQuoteClick}
               tabIndex={tabIndex}
+              aria-haspopup="dialog"
               data-pdp-sticky-cta="true"
+              data-floating-contact-external-trigger="true"
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap no-underline hover:bg-[#222222] transition-colors"
             >
               <span>{action.desktopLabel}</span>
@@ -718,9 +763,12 @@ export function ProductStickyActionBar({
           {action.kind === 'custom_quote' ? (
             <Link
               href="/contact"
-              onClick={onCustomQuoteClick}
+              prefetch={false}
+              onClick={handleCustomQuoteClick}
               tabIndex={tabIndex}
+              aria-haspopup="dialog"
               data-pdp-sticky-cta-mobile="true"
+              data-floating-contact-external-trigger="true"
               className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap no-underline hover:bg-[#222222] transition-colors"
             >
               {action.mobileLabel}
