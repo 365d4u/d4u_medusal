@@ -16,6 +16,6 @@ export default async function SemiCustomRedirectPage({ searchParams }: Props) {
   const subtype = Array.isArray(sp.subtype) ? sp.subtype[0] : sp.subtype
   const index = await fetchCategoryIndex()
   permanentRedirect(
-    resolveLegacyCategoryShortcut('semi-custom', { type, subtype }, index)
+    resolveLegacyCategoryShortcut('high-custom', { type, subtype }, index)
   )
 }

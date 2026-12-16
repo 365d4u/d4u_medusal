@@ -598,7 +598,7 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
           )
           assert.equal(
             await page.getByTestId('top-announcement-link').getAttribute('href'),
-            '/product-category/semi-custom'
+            '/product-category/high-custom'
           )
           const initialHasSwap = await page
             .getByTestId('top-announcement-link')

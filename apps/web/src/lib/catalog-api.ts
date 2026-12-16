@@ -816,7 +816,7 @@ export function buildCategoryIndex(
     return node
   }
 
-  const rootOrder = ['high-custom', 'semi-custom', 'ready-to-ship', 'fullsemi']
+  const rootOrder = ['high-custom', 'ready-to-ship']
   const rawRoots = (childrenByParent.get(null) ?? []).slice().sort((a, b) => {
     const ia = rootOrder.indexOf(a.handle)
     const ib = rootOrder.indexOf(b.handle)
@@ -871,8 +871,78 @@ export async function fetchCategoryIndex(
 }
 
 /**
+ * Canonicalizes legacy semi-custom / personalized category slugs into the unified
+ * custom taxonomy (`high-custom` + canonical custom categories).
+ */
+export function canonicalizeLegacyCustomSlug(rawSlug: string): string {
+  const clean = rawSlug.trim().toLowerCase()
+  if (!clean) return ''
+  if (clean === 'semi-custom' || clean === 'full-custom') return 'high-custom'
+  if (clean === 'fullsemi') return 'ring'
+  if (clean === 'others-pendant') return 'pendant'
+  if (clean.endsWith('-personalized') && clean.length > '-personalized'.length) {
+    return clean.slice(0, -'-personalized'.length)
+  }
+  return clean
+}
+
+/**
+ * Returns true when a category handle belongs to the retired legacy semi-custom /
+ * personalized taxonomy that permanently 308-redirects to the unified custom catalog.
+ */
+export function isLegacyRedirectedCategoryHandle(rawHandle: string): boolean {
+  const clean = rawHandle.trim().toLowerCase()
+  if (!clean) return false
+  return (
+    clean === 'semi-custom' ||
+    clean === 'fullsemi' ||
+    clean === 'others-pendant' ||
+    (clean.endsWith('-personalized') && clean.length > '-personalized'.length)
+  )
+}
+
+function resolveCanonicalCustomDestination(
+  canonicalSegments: string[],
+  index: CategoryIndex
+): string {
+  const normalized = canonicalSegments.filter(Boolean)
+  if (normalized.length === 0) {
+    const rootHighCustom = index.byPath.get('high-custom')
+    return rootHighCustom ? rootHighCustom.href : '/product-category/high-custom'
+  }
+
+  const withHighCustom =
+    normalized[0] === 'high-custom'
+      ? normalized
+      : ['high-custom', ...normalized]
+
+  const exactUnderCustom = index.byPath.get(withHighCustom.join('/'))
+  if (exactUnderCustom) return exactUnderCustom.href
+
+  const leaf = withHighCustom[withHighCustom.length - 1]
+  if (leaf && leaf !== 'high-custom') {
+    const matches = index.byHandle.get(leaf) ?? []
+    const underCustom = matches.find(
+      (m) =>
+        m.pathSegments[0] === 'high-custom' &&
+        !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+    )
+    if (underCustom) return underCustom.href
+    const nonLegacy = matches.find(
+      (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+    )
+    if (nonLegacy) return nonLegacy.href
+    return `/product-category/high-custom/${encodeURIComponent(leaf)}`
+  }
+
+  const rootHighCustom = index.byPath.get('high-custom')
+  return rootHighCustom ? rootHighCustom.href : '/product-category/high-custom'
+}
+
+/**
  * Validates and resolves a `/product-category/[...slug]` path segment chain:
  * - Exact canonical nested chain -> `{ kind: 'match', node, breadcrumbs }`
+ * - Retired legacy semi-custom / `fullsemi` / `*-personalized` / `others-pendant` -> single-hop 308 redirect
  * - Friendly aliases (`full-custom` -> `high-custom`, `woman` -> `/shop?tag=woman`) -> 308 redirect
  * - Flat legacy single-segment child slug (e.g. `chain` -> `/product-category/high-custom/chain`) -> 308 redirect
  * - Unknown or malformed slug -> `{ kind: 'not_found' }`
@@ -903,6 +973,22 @@ export function resolveCategoryRoute(
     return { kind: 'redirect', destination: '/shop?tag=woman' }
   }
 
+  // Retired legacy semi-custom / fullsemi / *-personalized / others-pendant -> single-hop 308
+  if (segments.some(isLegacyRedirectedCategoryHandle)) {
+    const remapped: string[] = []
+    for (const seg of segments) {
+      const canonical = canonicalizeLegacyCustomSlug(seg)
+      if (!canonical) continue
+      if (canonical === 'high-custom' && remapped.length > 0) continue
+      if (remapped[remapped.length - 1] === canonical) continue
+      remapped.push(canonical)
+    }
+    return {
+      kind: 'redirect',
+      destination: resolveCanonicalCustomDestination(remapped, index),
+    }
+  }
+
   if (segments[0] === 'full-custom') {
     const remapped = ['high-custom', ...segments.slice(1)]
     const target = index.byPath.get(remapped.join('/'))
@@ -930,14 +1016,15 @@ export function resolveCategoryRoute(
 
   // Flat legacy single-segment child slug -> canonical nested path (308)
   if (segments.length === 1) {
-    const matches = index.byHandle.get(segments[0]) ?? []
+    const matches = (index.byHandle.get(segments[0]) ?? []).filter(
+      (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+    )
     if (matches.length > 0) {
-      // Prefer canonical top-level storefronts (`high-custom`, `semi-custom`, `ready-to-ship`) over `store`
+      // Prefer canonical top-level storefronts (`high-custom`, `ready-to-ship`) over `store`
       const preferred =
         matches.find(
           (m) =>
             m.pathSegments[0] === 'high-custom' ||
-            m.pathSegments[0] === 'semi-custom' ||
             m.pathSegments[0] === 'ready-to-ship'
         ) ?? matches[0]
       if (preferred.href !== `/product-category/${encodeURIComponent(segments[0])}`) {
@@ -950,7 +1037,9 @@ export function resolveCategoryRoute(
   if (segments.length >= 2) {
     const leaf = segments[segments.length - 1]
     const root = segments[0]
-    const matches = index.byHandle.get(leaf) ?? []
+    const matches = (index.byHandle.get(leaf) ?? []).filter(
+      (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+    )
     const underRoot = matches.find((m) => m.pathSegments[0] === root)
     if (underRoot) {
       return { kind: 'redirect', destination: underRoot.href }
@@ -962,41 +1051,66 @@ export function resolveCategoryRoute(
 
 /**
  * Resolves a legacy shortcut route (`/full-custom`, `/semi-custom`, `/ready-to-ship`)
- * with optional `?type=` and `?subtype=` params to its canonical `/product-category/...` URL.
+ * with optional `?type=` and `?subtype=` params to its canonical `/product-category/...` URL
+ * in a single 308 hop.
  */
 export function resolveLegacyCategoryShortcut(
   rootHandle: 'high-custom' | 'semi-custom' | 'ready-to-ship',
   params: { type?: string | null; subtype?: string | null },
   index: CategoryIndex
 ): string {
-  const typeSlug =
+  const effectiveRoot: 'high-custom' | 'ready-to-ship' =
+    rootHandle === 'semi-custom' ? 'high-custom' : rootHandle
+
+  const rawTypeSlug =
     typeof params.type === 'string' && SAFE_SLUG_SEGMENT.test(params.type.trim())
       ? params.type.trim().toLowerCase()
       : null
-  const subtypeSlug =
+  const rawSubtypeSlug =
     typeof params.subtype === 'string' && SAFE_SLUG_SEGMENT.test(params.subtype.trim())
       ? params.subtype.trim().toLowerCase()
       : null
 
-  if (typeSlug && subtypeSlug) {
-    const exact = index.byPath.get(`${rootHandle}/${typeSlug}/${subtypeSlug}`)
+  const typeSlug = rawTypeSlug
+    ? effectiveRoot === 'high-custom'
+      ? canonicalizeLegacyCustomSlug(rawTypeSlug)
+      : rawTypeSlug
+    : null
+  const subtypeSlug = rawSubtypeSlug
+    ? effectiveRoot === 'high-custom'
+      ? canonicalizeLegacyCustomSlug(rawSubtypeSlug)
+      : rawSubtypeSlug
+    : null
+
+  const cleanType = typeSlug && typeSlug !== 'high-custom' ? typeSlug : null
+  const cleanSubtype =
+    subtypeSlug && subtypeSlug !== 'high-custom' && subtypeSlug !== cleanType
+      ? subtypeSlug
+      : null
+
+  if (cleanType && cleanSubtype) {
+    const exact = index.byPath.get(`${effectiveRoot}/${cleanType}/${cleanSubtype}`)
     if (exact) return exact.href
-    const subMatches = index.byHandle.get(subtypeSlug) ?? []
-    const underRoot = subMatches.find((m) => m.pathSegments[0] === rootHandle)
+    const subMatches = (index.byHandle.get(cleanSubtype) ?? []).filter(
+      (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+    )
+    const underRoot = subMatches.find((m) => m.pathSegments[0] === effectiveRoot)
     if (underRoot) return underRoot.href
   }
 
-  if (typeSlug) {
-    const exact = index.byPath.get(`${rootHandle}/${typeSlug}`)
+  if (cleanType) {
+    const exact = index.byPath.get(`${effectiveRoot}/${cleanType}`)
     if (exact) return exact.href
-    const typeMatches = index.byHandle.get(typeSlug) ?? []
-    const underRoot = typeMatches.find((m) => m.pathSegments[0] === rootHandle)
+    const typeMatches = (index.byHandle.get(cleanType) ?? []).filter(
+      (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+    )
+    const underRoot = typeMatches.find((m) => m.pathSegments[0] === effectiveRoot)
     if (underRoot) return underRoot.href
     if (typeMatches[0]) return typeMatches[0].href
   }
 
-  const rootNode = index.byPath.get(rootHandle)
-  return rootNode ? rootNode.href : `/product-category/${rootHandle}`
+  const rootNode = index.byPath.get(effectiveRoot)
+  return rootNode ? rootNode.href : `/product-category/${effectiveRoot}`
 }
 
 export function resolveCategoryNode(
@@ -1010,18 +1124,18 @@ export function resolveCategoryNode(
   const byId = index.byId.get(clean)
   if (byId) return byId
 
-  const lower = clean.toLowerCase()
-  const mapped = lower === 'full-custom' ? 'high-custom' : lower
+  const mapped = canonicalizeLegacyCustomSlug(clean.toLowerCase())
   const byPath = index.byPath.get(mapped)
   if (byPath) return byPath
 
-  const byHandle = index.byHandle.get(mapped) ?? []
+  const byHandle = (index.byHandle.get(mapped) ?? []).filter(
+    (m) => !m.pathSegments.some(isLegacyRedirectedCategoryHandle)
+  )
   if (byHandle.length === 0) return null
   return (
     byHandle.find(
       (m) =>
         m.pathSegments[0] === 'high-custom' ||
-        m.pathSegments[0] === 'semi-custom' ||
         m.pathSegments[0] === 'ready-to-ship'
     ) ?? byHandle[0]
   )
@@ -2922,7 +3036,9 @@ export async function fetchSitemapCatalogEntries(
   const categoryPaths: string[] = []
   const walkCategories = (nodes: CategoryNode[]) => {
     for (const node of nodes) {
-      if (node.handle === 'store') continue
+      if (node.handle === 'store' || isLegacyRedirectedCategoryHandle(node.handle)) {
+        continue
+      }
       categoryPaths.push(node.href)
       if (node.children.length > 0) walkCategories(node.children)
     }

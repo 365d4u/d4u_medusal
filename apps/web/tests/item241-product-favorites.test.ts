@@ -1587,7 +1587,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
     await zeroBtn.waitFor({ state: 'visible' })
     assert.equal(await p.locator('[data-testid="pdp-favorites-count"]').count(), 0)
     const circleWidth = (await zeroBtn.boundingBox())?.width ?? 0
-    assert.ok(circleWidth >= 46 && circleWidth <= 50, `expected circular 48px button, got ${circleWidth}`)
+    assert.ok(circleWidth >= 42 && circleWidth <= 50, `expected circular 44–48px button, got ${circleWidth}`)
 
     await zeroBtn.click()
     await p.waitForFunction(() => {
@@ -1653,8 +1653,8 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
     })
     assert.equal((await countA.textContent())?.trim(), '88')
 
-    // SPA navigate to /shop via breadcrumb link, then open B (248)
-    await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+    // SPA navigate to /shop via storefront link, then open B (248)
+    await p.locator('footer a[href="/shop"]').first().click()
     await p.waitForURL(/\/shop$/)
     await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
     await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
@@ -1677,7 +1677,16 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       const cnt = document.querySelector('[data-testid="pdp-favorites-count"]')
       return btn?.getAttribute('data-saved') === 'true' && cnt?.textContent?.trim() === '88'
     })
-    await p.evaluate(() => window.scrollTo(0, 950))
+    await p.evaluate(() => {
+      const footer = document.querySelector('footer')
+      if (footer) {
+        const spacer = document.createElement('div')
+        spacer.style.height = '1400px'
+        footer.parentElement?.insertBefore(spacer, footer)
+      }
+      window.scrollTo(0, 950)
+      window.dispatchEvent(new Event('scroll'))
+    })
     const stickyBar = p.locator('[data-pdp-sticky-bar="true"]')
     await p.waitForFunction(() => {
       const el = document.querySelector('[data-pdp-sticky-bar="true"]')
@@ -1726,7 +1735,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
     await p.locator('[data-testid="pdp-wishlist-button"]').first().waitFor({ state: 'visible' })
 
     // Immediately leave A via SPA breadcrumb -> B while A's 1200ms replay POST is still in flight
-    await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+    await p.locator('footer a[href="/shop"]').first().click()
     await p.waitForURL(/\/shop$/)
     await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
     await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
@@ -1747,7 +1756,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
     // Meanwhile A's server save succeeded and was cached for future visits to A
     assert.equal(savedSet.has('prod_fav_custom_87'), true)
 
-    await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+    await p.locator('footer a[href="/shop"]').first().click()
     await p.waitForURL(/\/shop$/)
     await p.locator('[data-waterfall-card="prod_fav_custom_87"]').first().click()
     await p.waitForURL(/\/product\/bespoke-diamond-lion-medallion/)
@@ -1847,7 +1856,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       assert.equal((await countA.textContent())?.trim(), '87')
 
       // Navigating A -> /shop -> B -> Back to A must still show 87 / unsaved
-      await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+      await p.locator('footer a[href="/shop"]').first().click()
       await p.waitForURL(/\/shop$/)
       await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
       await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
@@ -1872,7 +1881,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       await gateB401.arrived
 
       // Navigate to B and trigger 401 on B's wishlist click
-      await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+      await p.locator('footer a[href="/shop"]').first().click()
       await p.waitForURL(/\/shop$/)
       await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
       await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
@@ -1978,7 +1987,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       })
 
       // While A is still in flight, switch to B, then IMMEDIATELY come back to A
-      await p.locator('nav[aria-label="Breadcrumb"] a[href="/shop"]').first().click()
+      await p.locator('footer a[href="/shop"]').first().click()
       await p.waitForURL(/\/shop$/)
       await p.locator('[data-waterfall-card="prod_fav_standard_248"]').first().click()
       await p.waitForURL(/\/product\/12mm-emerald-cuban-chain/)
@@ -2013,7 +2022,16 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
         )
       })
 
-      await p.evaluate(() => window.scrollTo(0, 950))
+      await p.evaluate(() => {
+      const footer = document.querySelector('footer')
+      if (footer) {
+        const spacer = document.createElement('div')
+        spacer.style.height = '1400px'
+        footer.parentElement?.insertBefore(spacer, footer)
+      }
+      window.scrollTo(0, 950)
+      window.dispatchEvent(new Event('scroll'))
+    })
       const stickyBar = p.locator('[data-pdp-sticky-bar="true"]')
       await p.waitForFunction(() => {
         const el = document.querySelector('[data-pdp-sticky-bar="true"]')

@@ -179,6 +179,66 @@ const nextConfig: NextConfig = {
         destination: '/account/wishlist',
         permanent: true,
       },
+      // Retired semi-custom & legacy personalized taxonomy (single-hop HTTP 308)
+      {
+        source: '/semi-custom',
+        missing: [
+          { type: 'query', key: 'type' },
+          { type: 'query', key: 'subtype' },
+        ],
+        destination: '/product-category/high-custom',
+        permanent: true,
+      },
+      {
+        source: '/product-category/semi-custom',
+        destination: '/product-category/high-custom',
+        permanent: true,
+      },
+      {
+        source: '/product-category/semi-custom/others-pendant',
+        destination: '/product-category/high-custom/pendant',
+        permanent: true,
+      },
+      {
+        source: '/product-category/semi-custom/fullsemi',
+        destination: '/product-category/high-custom/ring',
+        permanent: true,
+      },
+      {
+        source: '/product-category/semi-custom/:slug([a-z0-9-]+)-personalized',
+        destination: '/product-category/high-custom/:slug',
+        permanent: true,
+      },
+      {
+        source: '/product-category/semi-custom/:slug([a-z0-9-]+)',
+        destination: '/product-category/high-custom/:slug',
+        permanent: true,
+      },
+      {
+        source: '/product-category/fullsemi',
+        destination: '/product-category/high-custom/ring',
+        permanent: true,
+      },
+      {
+        source: '/product-category/others-pendant',
+        destination: '/product-category/high-custom/pendant',
+        permanent: true,
+      },
+      {
+        source: '/product-category/high-custom/others-pendant',
+        destination: '/product-category/high-custom/pendant',
+        permanent: true,
+      },
+      {
+        source: '/product-category/:slug([a-z0-9-]+)-personalized',
+        destination: '/product-category/high-custom/:slug',
+        permanent: true,
+      },
+      {
+        source: '/product-category/high-custom/:slug([a-z0-9-]+)-personalized',
+        destination: '/product-category/high-custom/:slug',
+        permanent: true,
+      },
     ]
   },
   // Global Content-Security-Policy is managed at the edge (Nginx / Cloudflare) so

@@ -1435,24 +1435,24 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     assert.equal((await pdpPrice.textContent())?.trim(), 'Est. $950 – $1,500')
     assert.equal(
       (await p.locator('[data-testid="pdp-custom-deposit-label"]').first().textContent())?.trim(),
-      'Start with $100 Deposit'
+      'Start with $100 deposit · 100% credited'
     )
     assert.equal(
       (await p.locator('[data-testid="pdp-custom-deposit-credit-note"]').first().textContent())?.trim(),
-      '100% credited toward your final piece'
+      '100% credited'
     )
     assert.equal(
       (await p.locator('[data-testid="pdp-custom-price-note"]').first().textContent())?.trim(),
       PRICING_RANGE_DEPOSIT.estimated_price_note
     )
-    // Stage 1 CTA invariant: Request a Custom Quote opens anchored ContactChannelMenuPanel in place (Item 257), NEVER opens FloatingContactWidget, ZERO Add to Bag
+    // Stage 1 CTA invariant: Get Price opens anchored ContactChannelMenuPanel in place (Item 257), NEVER opens FloatingContactWidget, ZERO Add to Bag
     await p.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
     await p.waitForFunction(
       () => document.querySelectorAll('div[hidden][id^="S:"]').length === 0
     )
     const quoteCta = p
       .locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
-      .filter({ hasText: 'Request a Custom Quote' })
+      .filter({ hasText: 'Get Price' })
     await quoteCta.waitFor({ state: 'visible' })
     assert.equal(await quoteCta.count(), 1)
     assert.equal(await quoteCta.getAttribute('aria-haspopup'), 'dialog')
@@ -1491,7 +1491,16 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     }
 
     // Scroll down to trigger desktop sticky bar
-    await p.evaluate(() => window.scrollTo(0, 950))
+    await p.evaluate(() => {
+      const footer = document.querySelector('footer')
+      if (footer) {
+        const spacer = document.createElement('div')
+        spacer.style.height = '1400px'
+        footer.parentElement?.insertBefore(spacer, footer)
+      }
+      window.scrollTo(0, 950)
+      window.dispatchEvent(new Event('scroll'))
+    })
     const stickyBar = p.locator('[data-pdp-sticky-bar="true"]')
     await p.waitForFunction(() => {
       const el = document.querySelector('[data-pdp-sticky-bar="true"]')
@@ -1507,14 +1516,23 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     )
     assert.equal(
       (await stickyBar.locator('[data-pdp-sticky-cta="true"]').textContent())?.trim(),
-      'Request a Custom Quote'
+      'Get Price'
     )
 
     // Mobile 390x844 check for range+deposit PDP & mobile sticky bar
     await p.setViewportSize({ width: 390, height: 844 })
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     await p.locator('[data-testid="pdp-price"]').first().waitFor({ state: 'visible' })
-    await p.evaluate(() => window.scrollTo(0, 950))
+    await p.evaluate(() => {
+      const footer = document.querySelector('footer')
+      if (footer) {
+        const spacer = document.createElement('div')
+        spacer.style.height = '1400px'
+        footer.parentElement?.insertBefore(spacer, footer)
+      }
+      window.scrollTo(0, 950)
+      window.dispatchEvent(new Event('scroll'))
+    })
     await p.waitForFunction(() => {
       const el = document.querySelector('[data-pdp-sticky-bar="true"]')
       return el?.getAttribute('data-pdp-sticky-visible') === 'true'
@@ -1528,7 +1546,7 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       '$100 deposit to start'
     )
     const mobileStickyQuoteCta = stickyBar.locator('[data-pdp-sticky-cta-mobile="true"]')
-    assert.equal((await mobileStickyQuoteCta.textContent())?.trim(), 'Request Quote')
+    assert.equal((await mobileStickyQuoteCta.textContent())?.trim(), 'Get Price')
     await mobileStickyQuoteCta.click()
     await p.getByTestId('pdp-sticky-quote-panel').waitFor({ state: 'visible' })
     assert.equal(
@@ -1551,7 +1569,7 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     )
     assert.equal(
       (await p.locator('[data-testid="pdp-custom-deposit-label"]').first().textContent())?.trim(),
-      'Start with $100 Deposit'
+      'Start with $100 deposit · 100% credited'
     )
     assert.equal(
       (await p.locator('[data-testid="pdp-custom-price-note"]').first().textContent())?.trim(),
@@ -1582,11 +1600,11 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     )
     assert.equal(
       (await p.locator('[data-testid="pdp-custom-deposit-label"]').first().textContent())?.trim(),
-      'Start with $100 Deposit'
+      'Start with $100 deposit · 100% credited'
     )
     assert.equal(
       (await p.locator('[data-testid="pdp-custom-deposit-credit-note"]').first().textContent())?.trim(),
-      '100% credited toward your final piece'
+      '100% credited'
     )
     const depositOnlyJsonLd = JSON.parse(
       (await p.locator('script[type="application/ld+json"]').first().textContent()) ?? '{}'

@@ -200,17 +200,69 @@ export function toSafeInternalHref(raw: unknown, fallback = '/shop'): string {
     return qs ? `/shop?${qs}` : '/shop'
   }
 
+  const canonicalizeLegacySlug = (raw: string): string => {
+    const clean = raw.trim().toLowerCase()
+    if (clean === 'semi-custom' || clean === 'full-custom') return 'high-custom'
+    if (clean === 'fullsemi') return 'ring'
+    if (clean === 'others-pendant') return 'pendant'
+    if (clean.endsWith('-personalized') && clean.length > '-personalized'.length) {
+      return clean.slice(0, -'-personalized'.length)
+    }
+    return clean
+  }
+
   // Map legacy /full-custom/?type=... to category or custom atelier section
   if (normalizedPath === '/full-custom') {
     const typeParam = parsed.searchParams.get('type')?.trim()
     if (typeParam && SAFE_SLUG_PATTERN.test(typeParam)) {
-      return `/product-category/${encodeURIComponent(typeParam)}`
+      const canonical = canonicalizeLegacySlug(typeParam)
+      if (canonical && canonical !== 'high-custom') {
+        return `/product-category/high-custom/${encodeURIComponent(canonical)}`
+      }
+      return '/product-category/high-custom'
     }
     return '/#custom-atelier'
   }
 
+  // Smoothly canonicalize retired /semi-custom(?type=...) links (e.g. announcement bars)
   if (normalizedPath === '/semi-custom') {
-    return '/product-category/semi-custom'
+    const typeParam = parsed.searchParams.get('type')?.trim()
+    if (typeParam && SAFE_SLUG_PATTERN.test(typeParam)) {
+      const canonical = canonicalizeLegacySlug(typeParam)
+      if (canonical && canonical !== 'high-custom') {
+        return `/product-category/high-custom/${encodeURIComponent(canonical)}`
+      }
+    }
+    return '/product-category/high-custom'
+  }
+
+  const legacyCatMatch = /^\/product-category\/(.+)$/i.exec(normalizedPath)
+  if (legacyCatMatch) {
+    const rawSegs = legacyCatMatch[1].split('/').filter(Boolean)
+    const hasLegacy = rawSegs.some((seg) => {
+      const s = seg.toLowerCase()
+      return (
+        s === 'semi-custom' ||
+        s === 'fullsemi' ||
+        s === 'others-pendant' ||
+        (s.endsWith('-personalized') && s.length > '-personalized'.length)
+      )
+    })
+    if (hasLegacy && rawSegs.every((seg) => SAFE_SLUG_PATTERN.test(seg))) {
+      const mappedSegs: string[] = []
+      for (const seg of rawSegs) {
+        const canonical = canonicalizeLegacySlug(seg)
+        if (!canonical) continue
+        if (canonical === 'high-custom' && mappedSegs.length > 0) continue
+        if (mappedSegs[mappedSegs.length - 1] === canonical) continue
+        mappedSegs.push(canonical)
+      }
+      const withRoot =
+        mappedSegs[0] === 'high-custom'
+          ? mappedSegs
+          : ['high-custom', ...mappedSegs]
+      return `/product-category/${withRoot.map(encodeURIComponent).join('/')}`
+    }
   }
 
   if (normalizedPath === '/flash-sale') {

@@ -1,3 +1,4 @@
+import { CustomProductCommunityClient } from '@/components/pdp/CustomProductCommunityClient'
 import { ProductDiscussionClient } from '@/components/pdp/ProductDiscussionClient'
 import { ProductPoliciesAccordion } from '@/components/pdp/ProductPoliciesAccordion'
 import type {
@@ -315,6 +316,165 @@ export async function ProductDiscussionSection({
           : undefined
       }
       storeReviewsLoadError={!storeReviewsResult.ok}
+    />
+  )
+}
+
+export function CustomProductCommunitySkeleton() {
+  return (
+    <section
+      id="questions-discussion"
+      aria-label="Loading custom product discussion"
+      data-custom-pdp-community-skeleton="true"
+      className="pt-4 sm:pt-6 space-y-6"
+    >
+      <div className="flex items-center justify-start sm:justify-center gap-2 sm:gap-2.5 overflow-hidden pb-3.5 sm:pb-[22px]">
+        {[128, 138, 112, 68, 86].map((w, idx) => (
+          <div
+            key={idx}
+            style={{ width: `${w}px` }}
+            className={`h-[34px] sm:h-[38px] shrink-0 rounded-full border border-[#ece9e2] ${
+              idx === 0 ? 'bg-[#111111]/15' : 'bg-[#f7f6f3]'
+            } ${SKELETON_PULSE}`}
+          />
+        ))}
+      </div>
+      <div className="mx-auto max-w-[820px] space-y-4">
+        {[0, 1].map((idx) => (
+          <div
+            key={idx}
+            className="border-t border-[#f0ede7] pt-4 space-y-2.5"
+          >
+            <div className="flex items-center gap-2.5">
+              <div
+                className={`h-[30px] w-[30px] rounded-full bg-[#eceae4] ${SKELETON_PULSE}`}
+              />
+              <div
+                className={`h-3.5 w-32 rounded-full bg-[#ece9e2] ${SKELETON_PULSE}`}
+              />
+            </div>
+            <div
+              className={`ml-10 h-4 w-4/5 rounded-md bg-[#f7f6f3] ${SKELETON_PULSE}`}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export interface CustomProductCommunitySectionProps {
+  product: ProductDetailView
+  discussionPageNum: number
+  discussionPromise: Promise<ProductDiscussionFetchResult>
+  storeReviewsPromise?: Promise<StoreReviewsFetchResult>
+  policiesPromise: Promise<GlobalPoliciesFetchResult>
+}
+
+/**
+ * Independent async Server Component for the C1+C3 Custom PDP Section 3
+ * (5-Pill interactive bar: Comments, Leave a Comment, How to Start, FAQ, Reviews).
+ * Streams inside its own `<Suspense>` boundary so the Lookbook Theater + Quote Bar
+ * paint instantaneously.
+ */
+export async function CustomProductCommunitySection({
+  product,
+  discussionPageNum,
+  discussionPromise,
+  storeReviewsPromise,
+  policiesPromise,
+}: CustomProductCommunitySectionProps) {
+  const [discussionResult, storeReviewsResult, policiesResult] =
+    await Promise.all([
+      discussionPromise.catch(
+        (): ProductDiscussionFetchResult => ({
+          ok: false,
+          page: {
+            threads: [],
+            total: 0,
+            currentPage: discussionPageNum,
+            maxPages: 0,
+          },
+          status: 503,
+        })
+      ),
+      storeReviewsPromise
+        ? storeReviewsPromise.catch(
+            (): StoreReviewsFetchResult => ({
+              ok: false,
+              page: {
+                reviews: [],
+                total: 0,
+                currentPage: 1,
+                maxPages: 0,
+              },
+              status: 503,
+            })
+          )
+        : Promise.resolve<StoreReviewsFetchResult>({
+            ok: true,
+            page: {
+              reviews: [],
+              total: 0,
+              currentPage: 1,
+              maxPages: 0,
+            },
+          }),
+      policiesPromise.catch(
+        (): GlobalPoliciesFetchResult => ({
+          ok: false,
+          policies: {
+            processStandard: [],
+            processCustom: [],
+            shipping: [],
+            refundReturns: [],
+            faqs: [],
+            readyToShipFaqs: [],
+          },
+          status: 503,
+        })
+      ),
+    ])
+
+  const storeReviewsSummary = storeReviewsResult.ok
+    ? computeStoreReviewSummary(
+        storeReviewsResult.page.reviews,
+        storeReviewsResult.page.total
+      )
+    : undefined
+  const curatedAllReviews = storeReviewsResult.ok
+    ? selectCuratedStoreReviews(
+        storeReviewsResult.page.reviews,
+        'all',
+        DEFAULT_PDP_CURATED_REVIEW_LIMIT
+      )
+    : []
+  const curatedMediaReviews = storeReviewsResult.ok
+    ? selectCuratedStoreReviews(
+        storeReviewsResult.page.reviews,
+        'with_media',
+        DEFAULT_PDP_CURATED_REVIEW_LIMIT
+      )
+    : []
+
+  return (
+    <CustomProductCommunityClient
+      productId={product.id}
+      productHandle={product.handle}
+      specificationBlocks={product.specificationBlocks}
+      initialPage={discussionResult.page}
+      loadError={!discussionResult.ok}
+      initialStoreReviewsPreview={
+        storeReviewsSummary
+          ? {
+              summary: storeReviewsSummary,
+              allReviews: curatedAllReviews,
+              mediaReviews: curatedMediaReviews,
+            }
+          : undefined
+      }
+      storeReviewsLoadError={!storeReviewsResult.ok}
+      policies={policiesResult.policies}
     />
   )
 }

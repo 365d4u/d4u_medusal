@@ -85,9 +85,13 @@ describe('Step 2B-1 media URL allowlist and internal href sanitizer', () => {
     )
     assert.equal(
       toSafeInternalHref('/full-custom/?type=chain'),
-      '/product-category/chain'
+      '/product-category/high-custom/chain'
     )
-    assert.equal(toSafeInternalHref('/semi-custom/'), '/product-category/semi-custom')
+    assert.equal(toSafeInternalHref('/semi-custom/'), '/product-category/high-custom')
+    assert.equal(
+      toSafeInternalHref('/semi-custom/?type=pendant-personalized'),
+      '/product-category/high-custom/pendant'
+    )
     assert.equal(
       toSafeInternalHref('https://www.365d4u.com/product/cuban-chain/'),
       '/product/cuban-chain'
@@ -286,7 +290,7 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
     })
 
     assert.equal(settings.announcement.text, 'New pieces from $2xx')
-    assert.equal(settings.announcement.href, '/product-category/semi-custom')
+    assert.equal(settings.announcement.href, '/product-category/high-custom')
     assert.equal(settings.slides.length, 1)
     assert.equal(settings.slides[0].href, '/shop?tag=new-arrival-2026')
 
@@ -481,7 +485,7 @@ describe('Step 2B-1 next.config.ts image allowlist and private storefront header
 })
 
 describe('Step 2B-1 v2 1:1 parity projections & catalog shelf BFF', () => {
-  it('projects original 4-item navigation hierarchy with Level-1 and Level-2 children', () => {
+  it('projects unified 3-item navigation hierarchy (Custom, Ready To Ship, Woman) and merges legacy semi-custom children', () => {
     const nav = projectNavCategoryTree([
       {
         name: 'Signature Designs',
@@ -508,14 +512,18 @@ describe('Step 2B-1 v2 1:1 parity projections & catalog shelf BFF', () => {
 
     assert.deepEqual(
       nav.map((i) => i.name),
-      ['Custom', 'Signature Designs', 'Ready To Ship', 'Woman']
+      ['Custom', 'Ready To Ship', 'Woman']
     )
     assert.equal(nav[0].children[0].href, '/full-custom?type=pendant')
     assert.equal(
       nav[0].children[0].children[0].href,
       '/full-custom?type=pendant&subtype=multiple-letters'
     )
-    assert.equal(nav[3].hideShopAll, true)
+    assert.deepEqual(
+      nav[0].children.map((c) => c.slug),
+      ['pendant', 'chain', 'ring', 'bracelet', 'earrings', 'grillz', 'watch', 'glasses']
+    )
+    assert.equal(nav[2].hideShopAll, true)
   })
 
   it('preserves original primaryTag types (0 orange, 1 black ribbon) and projects category banners & videos safely', () => {

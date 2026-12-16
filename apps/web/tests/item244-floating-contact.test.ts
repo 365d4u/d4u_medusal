@@ -2188,15 +2188,24 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         'pdp-custom-quote-channel-sms'
     )
 
-    // Verify anchored geometry: flush left and immediately below Request a Custom Quote button
+    // Verify anchored geometry: flush left and immediately above or below Get Price button (auto-flip safe)
     const btnBox = await desktopQuoteBtn.boundingBox()
     const panelBox = await anchoredPanel.boundingBox()
     assert.ok(btnBox && panelBox)
-    assert.ok(
-      panelBox.y >= btnBox.y + btnBox.height &&
-        panelBox.y - (btnBox.y + btnBox.height) <= 20,
-      `Expected panel immediately below CTA button: btn=${JSON.stringify(btnBox)}, panel=${JSON.stringify(panelBox)}`
-    )
+    const placement = await anchoredPanel.getAttribute('data-contact-channel-placement')
+    if (placement === 'top') {
+      assert.ok(
+        panelBox.y + panelBox.height <= btnBox.y + 1 &&
+          btnBox.y - (panelBox.y + panelBox.height) <= 20,
+        `Expected panel immediately above CTA button: btn=${JSON.stringify(btnBox)}, panel=${JSON.stringify(panelBox)}`
+      )
+    } else {
+      assert.ok(
+        panelBox.y >= btnBox.y + btnBox.height &&
+          panelBox.y - (btnBox.y + btnBox.height) <= 20,
+        `Expected panel immediately below CTA button: btn=${JSON.stringify(btnBox)}, panel=${JSON.stringify(panelBox)}`
+      )
+    }
     assert.ok(
       Math.abs(panelBox.x - btnBox.x) <= 2,
       `Expected panel left-aligned with CTA button: btn=${JSON.stringify(btnBox)}, panel=${JSON.stringify(panelBox)}`
@@ -2396,7 +2405,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       await mobilePage.waitForTimeout(350)
 
       const mobileStickyCta = mobileStickyBar.locator('[data-pdp-sticky-cta-mobile="true"]')
-      assert.equal((await mobileStickyCta.textContent())?.trim(), 'Request Quote')
+      assert.equal((await mobileStickyCta.textContent())?.trim(), 'Get Price')
       await mobileStickyCta.click()
       const mobileStickyPanel = mobilePage.getByTestId('pdp-sticky-quote-panel')
       await mobileStickyPanel.waitFor({ state: 'visible' })
@@ -2446,7 +2455,8 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     await page.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
     assert.equal(await floatingWidget.getAttribute('data-open'), 'true')
 
-    await quoteBtn.click()
+    // Click unobscured left area of Get Price CTA while FloatingContactWidget panel is open on right
+    await quoteBtn.click({ position: { x: 24, y: 22 } })
     await page.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
     assert.equal(await floatingWidget.getAttribute('data-open'), 'false')
     assert.equal(await page.getByTestId('floating-contact-panel').count(), 0)

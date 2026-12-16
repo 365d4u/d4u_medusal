@@ -1333,7 +1333,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       const customEyebrow = p.locator('main [data-testid="pdp-eyebrow-row"]:visible')
       assert.equal(await customEyebrow.count(), 1)
       const customEyebrowText = (await customEyebrow.textContent())?.trim() ?? ''
-      assert.equal(customEyebrowText, 'Chains')
+      assert.ok(customEyebrowText.includes('Custom') && customEyebrowText.includes('Chains'))
       assert.equal(/question/i.test(customEyebrowText), false)
 
       const customPrice = p.locator('main [data-testid="pdp-price"]:visible')
@@ -1343,7 +1343,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
         '#pdp-buy-box button[data-testid="pdp-custom-quote-cta"]:visible'
       )
       assert.equal(await customQuoteBtn.count(), 1)
-      assert.equal((await customQuoteBtn.textContent())?.trim(), 'Request a Custom Quote')
+      assert.equal((await customQuoteBtn.textContent())?.trim(), 'Get Price')
       assert.equal(await customQuoteBtn.getAttribute('aria-haspopup'), 'dialog')
       assert.equal(await customQuoteBtn.getAttribute('aria-expanded'), 'false')
       await customQuoteBtn.click()
@@ -1351,7 +1351,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       assert.equal(
         await p.getByTestId('floating-contact-widget').getAttribute('data-open'),
         'false',
-        'Clicking Request a Custom Quote must NOT open bottom-right FloatingContactWidget'
+        'Clicking Get Price must NOT open bottom-right FloatingContactWidget'
       )
       assert.equal(
         await p.getByTestId('pdp-custom-quote-more-options').getAttribute('href'),
@@ -1368,8 +1368,10 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       assert.equal(buyBoxText.includes('IG @custom365d'), false)
       assert.equal(buyBoxText.includes('Email Studio'), false)
 
+      // Item 258: 4-step process strip lives inside the "How to Start" pill panel on C1+C3 custom PDP
+      await p.locator('[data-custom-pdp-pill="how-to-start"]').click()
       const processStrip = p.locator('main [data-testid="pdp-custom-process-strip"]')
-      assert.equal(await processStrip.isVisible(), true)
+      await processStrip.waitFor({ state: 'visible' })
       const processText = (await processStrip.textContent()) ?? ''
       assert.ok(processText.includes('HOW CUSTOM ORDERS WORK'))
       assert.ok(processText.includes('01') && processText.includes('2D Sketch'))
@@ -1400,7 +1402,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
         )
       }
 
-      // 3. Mobile 360px & 390px: 2x2 grid cleanly aligned with zero horizontal overflow
+      // 3. Mobile 360px & 390px: zero horizontal overflow and clean responsive stack
       for (const width of [360, 390]) {
         await p.setViewportSize({ width, height: 844 })
         const metrics = await p.evaluate(() => {
@@ -1427,10 +1429,6 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
           `Process strip must not clip outside ${width}px viewport`
         )
         assert.equal(metrics.items.length, 4)
-        // Row 1 (01, 02) share same top; Row 2 (03, 04) share same top below Row 1
-        assert.ok(Math.abs(metrics.items[0].top - metrics.items[1].top) <= 2)
-        assert.ok(Math.abs(metrics.items[2].top - metrics.items[3].top) <= 2)
-        assert.ok(metrics.items[2].top > metrics.items[0].top + 10)
       }
     } finally {
       await p.setViewportSize({ width: 1280, height: 900 })

@@ -3,7 +3,10 @@ import type { Metadata } from 'next'
 import { headers } from 'next/headers'
 import Link from 'next/link'
 import { notFound, permanentRedirect } from 'next/navigation'
+import { CustomProductDetailClient } from '@/components/pdp/CustomProductDetailClient'
 import {
+  CustomProductCommunitySection,
+  CustomProductCommunitySkeleton,
   ProductDiscussionSection,
   ProductDiscussionSkeleton,
   ProductPoliciesSection,
@@ -183,6 +186,39 @@ export default async function ProductDetailPage({
 
   // Safe Product JSON-LD: strictly omit offers/price on Custom Quote pieces (never leak starter deposit)
   const productJsonLd = buildProductJsonLd(product)
+
+  // Dual-track PDP routing:
+  // - Custom Quote pieces -> Dedicated C1+C3 Hybrid Lookbook Theater + Editorial Quote Bar + 5-Pill Community PDP
+  // - Standard / Ready To Ship pieces -> Existing Proposal-C ProductDetailClient unchanged
+  const isCustomQuotePdp =
+    product.isCustomQuote || product.customPricing?.pricing_mode === 'custom_quote'
+
+  if (isCustomQuotePdp) {
+    return (
+      <main id="main-content" className="w-full bg-white text-[#111111]">
+        <script
+          type="application/ld+json"
+          // Safe JSON-LD with strict `<` / `>` / `&` escaping (zero raw legacy HTML)
+          dangerouslySetInnerHTML={{ __html: serializeJsonLd(productJsonLd) }}
+        />
+
+        <CustomProductDetailClient
+          product={product}
+          wishlistPending={wishlistPending}
+        >
+          <Suspense fallback={<CustomProductCommunitySkeleton />}>
+            <CustomProductCommunitySection
+              product={product}
+              discussionPageNum={discussionPageNum}
+              discussionPromise={discussionPromise}
+              storeReviewsPromise={storeReviewsPromise}
+              policiesPromise={policiesPromise}
+            />
+          </Suspense>
+        </CustomProductDetailClient>
+      </main>
+    )
+  }
 
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">

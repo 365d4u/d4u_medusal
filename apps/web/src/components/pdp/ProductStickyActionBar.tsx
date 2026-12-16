@@ -63,6 +63,7 @@ export interface ProductStickyActionBarProps {
   onAddToBag: () => void
   onEditOptions: () => void
   onAskAtelier: () => void
+  customQuoteCtaLabel?: string
   onCustomQuoteClick?: () => void
   savedInWishlist: boolean
   favoritesCount?: number
@@ -88,6 +89,7 @@ export function ProductStickyActionBar({
   onAddToBag,
   onEditOptions,
   onAskAtelier,
+  customQuoteCtaLabel,
   onCustomQuoteClick,
   savedInWishlist,
   favoritesCount = 0,
@@ -688,7 +690,7 @@ export function ProductStickyActionBar({
               data-pdp-sticky-cta="true"
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
             >
-              <span>{action.desktopLabel}</span>
+              <span>{customQuoteCtaLabel ?? action.desktopLabel}</span>
             </button>
           ) : action.kind === 'unavailable' ? (
             <button
@@ -860,7 +862,7 @@ export function ProductStickyActionBar({
               data-pdp-sticky-cta-mobile="true"
               className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
             >
-              {action.mobileLabel}
+              {customQuoteCtaLabel ?? action.mobileLabel}
             </button>
           ) : action.kind === 'unavailable' ? (
             <button

@@ -195,13 +195,34 @@ interface StorefrontUpstreamConfig {
   publishableKey: string
 }
 
-export const DEFAULT_NAV_MENU: NavMenuItem[] = [
-  { key: 'full-custom', name: 'Custom', href: '/full-custom', children: [] },
-  {
-    key: 'semi-custom',
-    name: 'Signature Designs',
-    href: '/semi-custom',
+export const CANONICAL_CUSTOM_NAV_CATEGORIES: ReadonlyArray<{
+  slug: string
+  name: string
+}> = [
+  { slug: 'pendant', name: 'Pendant' },
+  { slug: 'chain', name: 'Chain' },
+  { slug: 'ring', name: 'Ring' },
+  { slug: 'bracelet', name: 'Bracelet' },
+  { slug: 'earrings', name: 'Earrings' },
+  { slug: 'grillz', name: 'Grillz' },
+  { slug: 'watch', name: 'Watch' },
+  { slug: 'glasses', name: 'Glasses' },
+]
+
+export const CANONICAL_CUSTOM_NAV_CHILDREN: NavSubItem[] =
+  CANONICAL_CUSTOM_NAV_CATEGORIES.map((cat) => ({
+    name: cat.name,
+    slug: cat.slug,
+    href: `/full-custom?type=${encodeURIComponent(cat.slug)}`,
     children: [],
+  }))
+
+export const DEFAULT_NAV_MENU: NavMenuItem[] = [
+  {
+    key: 'full-custom',
+    name: 'Custom',
+    href: '/full-custom',
+    children: CANONICAL_CUSTOM_NAV_CHILDREN,
   },
   {
     key: 'ready-to-ship',
@@ -217,6 +238,47 @@ export const DEFAULT_NAV_MENU: NavMenuItem[] = [
     children: [],
   },
 ]
+
+function canonicalizeNavCustomSlug(rawSlug: string): string {
+  const clean = rawSlug.trim().toLowerCase()
+  if (!clean) return ''
+  if (clean === 'semi-custom' || clean === 'full-custom') return 'high-custom'
+  if (clean === 'fullsemi') return 'ring'
+  if (clean === 'others-pendant') return 'pendant'
+  if (clean.endsWith('-personalized') && clean.length > '-personalized'.length) {
+    return clean.slice(0, -'-personalized'.length)
+  }
+  return clean
+}
+
+/**
+ * Ensures header navigation always enforces the unified 3-item primary bar
+ * (`Custom` · `Ready To Ship` · `Woman`) and never leaks retired `Signature Designs`
+ * / `semi-custom` entries even if passed stale upstream props.
+ */
+export function sanitizeNavMenuItems(items?: NavMenuItem[]): NavMenuItem[] {
+  if (!items || items.length === 0) {
+    return DEFAULT_NAV_MENU
+  }
+  const filtered = items.filter((item) => {
+    const key = item.key.trim().toLowerCase()
+    const name = item.name.trim().toLowerCase()
+    return (
+      key !== 'semi-custom' &&
+      name !== 'signature designs' &&
+      !item.href.toLowerCase().startsWith('/semi-custom')
+    )
+  })
+  if (filtered.length === 0) {
+    return DEFAULT_NAV_MENU
+  }
+  return filtered.map((item) => {
+    if (item.key === 'full-custom' && item.children.length === 0) {
+      return { ...item, children: CANONICAL_CUSTOM_NAV_CHILDREN }
+    }
+    return item
+  })
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -626,28 +688,27 @@ export function projectTopAnnouncement(raw: unknown): TopAnnouncement {
 }
 
 /**
- * Projects `/store/legacy?action=category_tree_all` into the exact 4-item original header
- * navigation hierarchy (`Custom`, `Signature Designs`, `Ready To Ship`, `Woman`) with
- * Level 1 and Level 2 dropdown children.
+ * Projects `/store/legacy?action=category_tree_all` into the unified 3-item header
+ * navigation hierarchy (`Custom`, `Ready To Ship`, `Woman`).
+ * Merges retired `semi-custom` / `fullsemi` / `*-personalized` / `others-pendant`
+ * into the canonical `Custom` dropdown (`Pendant`, `Chain`, `Ring`, `Bracelet`,
+ * `Earrings`, `Grillz`, `Watch`, `Glasses`) and never emits `Signature Designs`.
  */
 export function projectNavCategoryTree(raw: unknown): NavMenuItem[] {
   const list = Array.isArray(raw) ? raw : []
-  const allowed = new Set(['full-custom', 'high-custom', 'semi-custom', 'ready-to-ship'])
-  const alias: Record<string, string> = {
+  const allowed = new Set([
+    'full-custom',
+    'high-custom',
+    'semi-custom',
+    'fullsemi',
+    'ready-to-ship',
+  ])
+  const alias: Record<string, 'full-custom' | 'ready-to-ship'> = {
     'high-custom': 'full-custom',
     'full-custom': 'full-custom',
-    'semi-custom': 'semi-custom',
+    'semi-custom': 'full-custom',
+    fullsemi: 'full-custom',
     'ready-to-ship': 'ready-to-ship',
-  }
-  const titles: Record<string, string> = {
-    'full-custom': 'Custom',
-    'semi-custom': 'Signature Designs',
-    'ready-to-ship': 'Ready To Ship',
-  }
-  const basePaths: Record<string, string> = {
-    'full-custom': '/full-custom',
-    'semi-custom': '/semi-custom',
-    'ready-to-ship': '/ready-to-ship',
   }
 
   const norm = (value: unknown) =>
@@ -665,90 +726,182 @@ export function projectNavCategoryTree(raw: unknown): NavMenuItem[] {
     if (u.includes('/high-custom')) return 'high-custom'
     if (u.includes('/full-custom')) return 'full-custom'
     if (u.includes('/semi-custom')) return 'semi-custom'
+    if (u.includes('/fullsemi')) return 'fullsemi'
     if (u.includes('/ready-to-ship')) return 'ready-to-ship'
     return ''
   }
 
-  const seen = new Set<string>()
-  const result: NavMenuItem[] = []
+  const canonicalNameBySlug = new Map(
+    CANONICAL_CUSTOM_NAV_CATEGORIES.map((c) => [c.slug, c.name])
+  )
+  const canonicalOrder = new Map(
+    CANONICAL_CUSTOM_NAV_CATEGORIES.map((c, idx) => [c.slug, idx])
+  )
+
+  const customChildMap = new Map<
+    string,
+    {
+      name: string
+      slug: string
+      href: string
+      grandChildrenMap: Map<string, { name: string; slug: string; href: string }>
+    }
+  >()
+  let readyToShipChildren: NavSubItem[] = []
+  let matchedAnyRoot = false
+
+  const mergeCustomChild = (
+    rawSlug: string,
+    rawName: string,
+    grandChildrenRaw: unknown[]
+  ) => {
+    const canonicalSlug = canonicalizeNavCustomSlug(rawSlug)
+    if (!canonicalSlug || canonicalSlug === 'high-custom') return
+    const displayName = canonicalNameBySlug.get(canonicalSlug) ?? rawName
+    let entry = customChildMap.get(canonicalSlug)
+    if (!entry) {
+      entry = {
+        name: displayName,
+        slug: canonicalSlug,
+        href: `/full-custom?type=${encodeURIComponent(canonicalSlug)}`,
+        grandChildrenMap: new Map(),
+      }
+      customChildMap.set(canonicalSlug, entry)
+    }
+
+    for (const gcItem of grandChildrenRaw.slice(0, 15)) {
+      const gc = asRecord(gcItem)
+      if (!gc) continue
+      const gcName = asNonEmptyString(gc.name, 60)
+      const gcRawSlug = typeof gc.slug === 'string' ? gc.slug.trim() : ''
+      if (!gcName || !gcRawSlug) continue
+      const gcSlug = canonicalizeNavCustomSlug(gcRawSlug)
+      if (!gcSlug || gcSlug === canonicalSlug || gcSlug === 'high-custom') continue
+      if (!entry.grandChildrenMap.has(gcSlug)) {
+        entry.grandChildrenMap.set(gcSlug, {
+          name: gcName,
+          slug: gcSlug,
+          href: `/full-custom?type=${encodeURIComponent(canonicalSlug)}&subtype=${encodeURIComponent(gcSlug)}`,
+        })
+      }
+    }
+  }
 
   for (const item of list) {
     const rec = asRecord(item)
     if (!rec) continue
     const kRaw = resolveKey(rec)
-    const key = alias[kRaw] ?? ''
-    if (!key || seen.has(key)) continue
-    seen.add(key)
+    const key = alias[kRaw]
+    if (!key) continue
+    matchedAnyRoot = true
 
-    const basePath = basePaths[key]
     const childrenRaw = Array.isArray(rec.children) ? rec.children : []
-    const children: NavSubItem[] = []
 
-    for (const childItem of childrenRaw.slice(0, 12)) {
-      const ch = asRecord(childItem)
-      if (!ch) continue
-      const chName = asNonEmptyString(ch.name, 60)
-      const chSlug = typeof ch.slug === 'string' ? ch.slug.trim() : ''
-      if (!chName || !chSlug) continue
-
-      const chHref = `${basePath}?type=${encodeURIComponent(chSlug)}`
-      const grandChildrenRaw = Array.isArray(ch.children) ? ch.children : []
-      const grandChildren: NavSubItem['children'] = []
-
-      for (const gcItem of grandChildrenRaw.slice(0, 15)) {
-        const gc = asRecord(gcItem)
-        if (!gc) continue
-        const gcName = asNonEmptyString(gc.name, 60)
-        const gcSlug = typeof gc.slug === 'string' ? gc.slug.trim() : ''
-        if (!gcName || !gcSlug) continue
-        grandChildren.push({
-          name: gcName,
-          slug: gcSlug,
-          href: `${basePath}?type=${encodeURIComponent(chSlug)}&subtype=${encodeURIComponent(gcSlug)}`,
-        })
+    if (key === 'full-custom') {
+      if (kRaw === 'fullsemi') {
+        mergeCustomChild('ring', 'Ring', childrenRaw)
+        continue
       }
-
-      children.push({
-        name: chName,
-        slug: chSlug,
-        href: chHref,
-        children: grandChildren,
-      })
+      for (const childItem of childrenRaw.slice(0, 16)) {
+        const ch = asRecord(childItem)
+        if (!ch) continue
+        const chName = asNonEmptyString(ch.name, 60)
+        const chSlug = typeof ch.slug === 'string' ? ch.slug.trim() : ''
+        if (!chName || !chSlug) continue
+        const grandChildrenRaw = Array.isArray(ch.children) ? ch.children : []
+        mergeCustomChild(chSlug, chName, grandChildrenRaw)
+      }
+      continue
     }
 
-    result.push({
-      key,
-      name: titles[key] ?? asNonEmptyString(rec.name, 60) ?? 'Category',
-      href: basePath,
-      children,
-    })
+    if (key === 'ready-to-ship' && readyToShipChildren.length === 0) {
+      const parsedChildren: NavSubItem[] = []
+      for (const childItem of childrenRaw.slice(0, 12)) {
+        const ch = asRecord(childItem)
+        if (!ch) continue
+        const chName = asNonEmptyString(ch.name, 60)
+        const chSlug = typeof ch.slug === 'string' ? ch.slug.trim() : ''
+        if (!chName || !chSlug) continue
+
+        const chHref = `/ready-to-ship?type=${encodeURIComponent(chSlug)}`
+        const grandChildrenRaw = Array.isArray(ch.children) ? ch.children : []
+        const grandChildren: NavSubItem['children'] = []
+
+        for (const gcItem of grandChildrenRaw.slice(0, 15)) {
+          const gc = asRecord(gcItem)
+          if (!gc) continue
+          const gcName = asNonEmptyString(gc.name, 60)
+          const gcSlug = typeof gc.slug === 'string' ? gc.slug.trim() : ''
+          if (!gcName || !gcSlug) continue
+          grandChildren.push({
+            name: gcName,
+            slug: gcSlug,
+            href: `/ready-to-ship?type=${encodeURIComponent(chSlug)}&subtype=${encodeURIComponent(gcSlug)}`,
+          })
+        }
+
+        parsedChildren.push({
+          name: chName,
+          slug: chSlug,
+          href: chHref,
+          children: grandChildren,
+        })
+      }
+      readyToShipChildren = parsedChildren
+    }
   }
 
-  const order = ['full-custom', 'semi-custom', 'ready-to-ship']
-  result.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
-
-  if (result.length === 0) {
+  if (!matchedAnyRoot) {
     return DEFAULT_NAV_MENU
   }
 
-  if (!result.some((it) => it.key === 'ready-to-ship')) {
-    result.push({
+  // Ensure all 8 canonical custom categories are available in the Custom dropdown
+  for (const cat of CANONICAL_CUSTOM_NAV_CATEGORIES) {
+    if (!customChildMap.has(cat.slug)) {
+      customChildMap.set(cat.slug, {
+        name: cat.name,
+        slug: cat.slug,
+        href: `/full-custom?type=${encodeURIComponent(cat.slug)}`,
+        grandChildrenMap: new Map(),
+      })
+    }
+  }
+
+  const customChildren: NavSubItem[] = Array.from(customChildMap.values())
+    .sort((a, b) => {
+      const ia = canonicalOrder.get(a.slug) ?? 999
+      const ib = canonicalOrder.get(b.slug) ?? 999
+      if (ia !== ib) return ia - ib
+      return a.name.localeCompare(b.name)
+    })
+    .map((entry) => ({
+      name: entry.name,
+      slug: entry.slug,
+      href: entry.href,
+      children: Array.from(entry.grandChildrenMap.values()),
+    }))
+
+  return [
+    {
+      key: 'full-custom',
+      name: 'Custom',
+      href: '/full-custom',
+      children: customChildren,
+    },
+    {
       key: 'ready-to-ship',
       name: 'Ready To Ship',
       href: '/ready-to-ship',
+      children: readyToShipChildren,
+    },
+    {
+      key: 'woman',
+      name: 'Woman',
+      href: '/shop?tag=woman',
+      hideShopAll: true,
       children: [],
-    })
-  }
-
-  result.push({
-    key: 'woman',
-    name: 'Woman',
-    href: '/shop?tag=woman',
-    hideShopAll: true,
-    children: [],
-  })
-
-  return result
+    },
+  ]
 }
 
 const DEFAULT_HERO_COPY = [
@@ -978,8 +1131,8 @@ const CURATED_CATEGORY_DEFS: ReadonlyArray<{
   {
     handle: 'ring',
     displayName: 'Rings',
-    subtitle: 'Full & Semi-Custom Signets',
-    matchHandles: ['fullsemi', 'ring'],
+    subtitle: 'Bespoke Signets & Iced Bands',
+    matchHandles: ['ring', 'fullsemi'],
     productKeywords: ['ring', 'band', 'signet'],
   },
   {
@@ -990,11 +1143,11 @@ const CURATED_CATEGORY_DEFS: ReadonlyArray<{
     productKeywords: ['earring', 'stud', 'hoop'],
   },
   {
-    handle: 'semi-custom',
-    displayName: 'Signature Designs',
-    subtitle: 'Ready-to-Personalize Icons',
-    matchHandles: ['semi-custom', 'grillz', 'ready-to-ship'],
-    productKeywords: ['custom', 'iced', 'grillz', 'watch'],
+    handle: 'grillz',
+    displayName: 'Grillz & Watches',
+    subtitle: 'Custom Grillz, Watches & Shades',
+    matchHandles: ['grillz', 'watch', 'glasses', 'high-custom', 'ready-to-ship'],
+    productKeywords: ['custom', 'iced', 'grillz', 'watch', 'glasses'],
   },
 ]
 
