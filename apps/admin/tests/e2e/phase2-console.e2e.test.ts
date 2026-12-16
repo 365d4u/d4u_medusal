@@ -78,13 +78,20 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
   const state = {
     failNextProductsList503: false,
     failNextBatchSpecs503: false,
+    failNextCategoriesLoadMore503: false,
+    failNextPendingLoadMore503: false,
     failSinglePricingSpec503ForId: null as string | null,
     failSingleAttrs503ForId: null as string | null,
     failCustomerCards503ForId: null as string | null,
     delayPricingPutProductId: null as string | null,
     releaseDelayedPricingPut: null as (() => void) | null,
+    delayVariantPostKey: null as string | null,
+    releaseDelayedVariantPost: null as (() => void) | null,
     delayCustomerPostId: null as string | null,
     releaseDelayedCustomerPost: null as (() => void) | null,
+    paginateCategories: true,
+    paginateTags: true,
+    paginatePendingStore: true,
     capturedVariantPuts: [] as Array<{ productId: string; variantId: string; body: Record<string, unknown> }>,
     capturedProductCreates: [] as Array<Record<string, unknown>>,
     capturedProductUpdates: [] as Array<{ id: string; body: Record<string, unknown> }>,
@@ -121,10 +128,23 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
     },
   ]
 
+  const extraPage2Category: Record<string, unknown> = {
+    id: 'pcat_page2_charms',
+    name: 'Page 2 Custom Charms',
+    handle: 'page-2-custom-charms',
+    description: 'Second page category',
+    is_active: true,
+    is_internal: false,
+    rank: 2,
+    parent_category_id: null,
+    products: [],
+  }
+
   const tags = [
     { id: 'ptag_best', value: 'best-seller' },
     { id: 'ptag_custom', value: 'bespoke' },
   ]
+  const extraPage2Tag = { id: 'ptag_205', value: 'vip-205-tag' }
 
   const products: Array<Record<string, unknown>> = [
     {
@@ -189,6 +209,7 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
             { id: 'pr_usd_base', currency_code: 'usd', amount: 249, rules: {} },
             { id: 'pr_eur_base', currency_code: 'eur', amount: 225 },
             { id: 'pr_usd_reg', currency_code: 'usd', amount: 240, rules: { region_id: 'reg_us' } },
+            { id: 'pr_usd_subtotal', currency_code: 'usd', amount: 215, rules: { item_subtotal: '200' } },
           ],
         },
         {
@@ -229,6 +250,20 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       tags: [],
       variants: [{ id: 'var_03', title: 'Default', sku: 'RING-PROP', prices: [] }],
       metadata: { requires_quote: true, legacy: {} },
+    },
+    {
+      id: 'prod_04_highcustom',
+      title: 'Legacy High Custom Pendant',
+      subtitle: 'Unconfigured High-Custom Category Piece',
+      handle: 'legacy-high-custom-pendant',
+      status: 'published',
+      description: 'Identified via metadata.legacy.category_slugs high-custom without explicit spec.',
+      thumbnail: null,
+      images: [],
+      categories: [],
+      tags: [],
+      variants: [{ id: 'var_04', title: 'Default', sku: 'HC-LEG', prices: [{ id: 'pr_04', currency_code: 'usd', amount: 500 }] }],
+      metadata: { legacy: { category_slugs: ['high-custom'], is_ready_to_ship: false } },
     },
   ]
 
@@ -313,7 +348,7 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
 
   const storeReviewStore = {
     revision: 3,
-    settings: { revision: 1, require_approval: true, blocked_words: ['scam'] },
+    settings: { revision: 1, require_approval: false, blocked_words: ['scam'] },
     reviews: [
       {
         id: 'rev_p1',
@@ -342,6 +377,19 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
         helpful_count: 0,
       },
     ] as Array<Record<string, unknown>>,
+    page2PendingItem: {
+      id: 'rev_p3_page2',
+      reviewer_name: 'Page Two Buyer',
+      email: 'p2@example.com',
+      title: 'Second page pending',
+      content: 'Pending item on page 2',
+      rating: 4,
+      status: 'pending',
+      review_kind: 'store-reviews',
+      review_date: '2026-12-16T08:00:00.000Z',
+      media: [],
+      helpful_count: 0,
+    } as Record<string, unknown>,
   }
 
   const productReviewStore = {
@@ -541,12 +589,42 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       return sendJson(400, { message: 'Invalid R2 action' })
     }
 
-    // Categories & Tags
+    // Categories & Tags (P2-1 pagination error + P2-2 >200 Load More & server search)
     if (pathname === '/admin/product-categories' && method === 'GET') {
+      const offsetParam = Number(url.searchParams.get('offset') || '0')
+      if (state.paginateCategories) {
+        if (offsetParam > 0) {
+          if (state.failNextCategoriesLoadMore503) {
+            state.failNextCategoriesLoadMore503 = false
+            return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Categories page 2 503' })
+          }
+          return sendJson(200, {
+            product_categories: [extraPage2Category],
+            count: categories.length + 1,
+          })
+        }
+        return sendJson(200, {
+          product_categories: categories,
+          count: categories.length + 1,
+        })
+      }
       return sendJson(200, { product_categories: categories, count: categories.length })
     }
     if (pathname === '/admin/product-tags' && method === 'GET') {
-      return sendJson(200, { product_tags: tags, count: tags.length })
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase()
+      const offsetParam = Number(url.searchParams.get('offset') || '0')
+      const allTags = [...tags, extraPage2Tag]
+      if (q) {
+        const matched = allTags.filter(tg => tg.value.toLowerCase().includes(q))
+        return sendJson(200, { product_tags: matched, count: matched.length })
+      }
+      if (state.paginateTags) {
+        if (offsetParam > 0) {
+          return sendJson(200, { product_tags: [extraPage2Tag], count: allTags.length })
+        }
+        return sendJson(200, { product_tags: tags, count: allTags.length })
+      }
+      return sendJson(200, { product_tags: allTags, count: allTags.length })
     }
 
     // Products GET (STRICT Medusa 2.23.2 status[] array enforcement!)
@@ -618,20 +696,45 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       return sendJson(200, { product: products[idx] })
     }
 
-    // Variant update (P0-1)
+    // Variant update (P0-1 + P0-5 realistic stripped Medusa projection + P1-6 delay hook)
     const variantMatch = /^\/admin\/products\/([^/]+)\/variants\/([^/]+)$/.exec(pathname)
     if (variantMatch && method === 'POST') {
       if (actor.role !== 'superadmin') return sendJson(403, { code: 'FORBIDDEN' })
       const body = await readJsonBody(req)
+      const key = `${variantMatch[1]}:${variantMatch[2]}`
+      if (state.delayVariantPostKey === key) {
+        await new Promise<void>(resolve => {
+          state.releaseDelayedVariantPost = resolve
+        })
+      }
       state.capturedVariantPuts.push({ productId: variantMatch[1], variantId: variantMatch[2], body })
       const idx = products.findIndex(p => p.id === variantMatch[1])
       if (idx < 0) return sendJson(404, { message: 'Product not found' })
       const prod = products[idx]
-      const variants = (prod.variants as Array<Record<string, unknown>>).map(v =>
-        v.id === variantMatch[2] ? { ...v, prices: body.prices } : v
-      )
+      const variants = (prod.variants as Array<Record<string, unknown>>).map(v => {
+        if (v.id !== variantMatch[2]) return v
+        // Realistic Medusa pricing-module semantics: when an existing price by `id` omits `rules`,
+        // Medusa preserves its existing multi-condition rules in DB instead of wiping them!
+        const prevPrices = (v.prices as Array<Record<string, unknown>>) || []
+        const prevById = new Map(prevPrices.filter(p => p.id).map(p => [String(p.id), p]))
+        const incomingPrices = Array.isArray(body.prices)
+          ? (body.prices as Array<Record<string, unknown>>)
+          : []
+        const mergedPrices = incomingPrices.map(p => {
+          const existing = p.id ? prevById.get(String(p.id)) : undefined
+          if (existing && !('rules' in p) && existing.rules !== undefined) {
+            return { ...p, rules: existing.rules }
+          }
+          return p
+        })
+        return { ...v, prices: mergedPrices }
+      })
       products[idx] = { ...prod, variants }
-      return sendJson(200, { product: products[idx] })
+      // P0-5 STRICT MEDUSA CONTRACT: POST /admin/products/:id/variants/:vid returns product WITHOUT categories/tags!
+      const strippedProduct = { ...products[idx] }
+      delete strippedProduct.categories
+      delete strippedProduct.tags
+      return sendJson(200, { product: strippedProduct })
     }
 
     // Batch product-specs (P1-9)
@@ -755,7 +858,33 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
           return sendJson(200, { settings: store.settings })
         }
         const statusF = url.searchParams.get('status') || ''
+        const offsetParam = Number(url.searchParams.get('offset') || '0')
         const filtered = store.reviews.filter(r => !statusF || (r.status || 'approved') === statusF)
+        // P0-4 + P2-1: Simulate multi-page pending store reviews for Load More 503 & revision-mismatch tests
+        if (sec === 'reviews' && statusF === 'pending' && state.paginatePendingStore) {
+          if (offsetParam > 0) {
+            if (state.failNextPendingLoadMore503) {
+              state.failNextPendingLoadMore503 = false
+              return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Pending page 2 503' })
+            }
+            return sendJson(200, {
+              kind,
+              reviews: [storeReviewStore.page2PendingItem],
+              count: filtered.length + 1,
+              revision: store.revision,
+              limit: 100,
+              offset: offsetParam,
+            })
+          }
+          return sendJson(200, {
+            kind,
+            reviews: filtered,
+            count: filtered.length + 1,
+            revision: store.revision,
+            limit: 100,
+            offset: 0,
+          })
+        }
         return sendJson(200, {
           kind,
           reviews: filtered,
@@ -810,7 +939,7 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
 test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upload)', async t => {
   const mockPort = await getFreePort()
   const adminPort = await getFreePort()
-  const { server: mockServer, state, storeReviewStore } = createStrictContractMockMedusa({ port: mockPort })
+  const { server: mockServer, state, storeReviewStore, products } = createStrictContractMockMedusa({ port: mockPort })
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
@@ -926,18 +1055,54 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
     await page.click('[data-testid="login-submit"]')
     await page.waitForURL(u => !u.pathname.includes('/login'))
 
-    // 2. Module 1 (/products): P0-1, P0-2, P0-3, P1-1, P1-2, P1-5, P1-6, P1-9
-    await t.test('2. Products: P0-1 variant prices, P0-2 image IDs, P0-3 503 hard-lock, P1-1 create options, P1-2 status[]/proposed, P1-6 reopen, P1-9 batch 503', async () => {
-      // P1-9: Batch specs 503 -> honest "报价未知" + Retry
+    // 2. Module 1 (/products): P0-1, P0-2, P0-3, P0-5, P1-1, P1-2, P1-5, P1-6, P1-9, P2-1, P2-2
+    await t.test('2. Products: P0-1 omit rules, P0-2 image IDs, P0-3 503 hard-lock, P0-5 preserve categories after variant save, P1-1..6/9, P2-1/2', async () => {
+      // P1-9: Batch specs 503 -> honest "报价未知"; saving prod_02 alone MUST NOT flip prod_01 out of unknown!
       state.failNextBatchSpecs503 = true
       await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="products-specs-batch-error"]')
       await page.waitForSelector('[data-testid="pricing-unknown-prod_01"]')
+      await page.waitForSelector('[data-testid="pricing-unknown-prod_02"]')
+
+      // Save ONLY prod_02's pricing spec while prod_01 is still unknown -> prod_02 resolves, prod_01 STAYS unknown!
+      await page.click('[data-testid="edit-product-btn-prod_02"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-pricing"]')
+      await page.waitForSelector('[data-testid="save-product-pricing-btn"]')
+      await page.click('[data-testid="save-product-pricing-btn"]')
+      await page.waitForTimeout(250)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+      assert.equal(
+        await page.locator('[data-testid="pricing-unknown-prod_02"]').count(),
+        0,
+        'Saved prod_02 should now show known pricing'
+      )
+      assert.equal(
+        await page.locator('[data-testid="pricing-unknown-prod_01"]').count(),
+        1,
+        'Unsaved prod_01 MUST remain unknown after saving prod_02 (never falsely marked default standard!)'
+      )
+
+      // Now retry batch specs -> prod_01 resolves + high-custom legacy product shows heuristic hint
       await page.click('[data-testid="products-specs-retry-btn"]')
       await page.waitForSelector('[data-testid="pricing-unknown-prod_01"]', { state: 'detached' })
 
-      // P1-9: Unconfigured product with requires_quote=true shows heuristic warning hint
+      // P1-9: Unconfigured products with requires_quote=true OR legacy.category_slugs=['high-custom'] show heuristic warning hint
       await page.waitForSelector('[data-testid="pricing-heuristic-hint-prod_03_proposed"]')
+      await page.waitForSelector('[data-testid="pricing-heuristic-hint-prod_04_highcustom"]')
+
+      // P2-1: Categories tab Load More 503 retains loaded rows + Retry succeeds!
+      await page.click('[data-testid="tab-categories"]')
+      await page.waitForSelector('[data-testid="categories-load-more-btn"]')
+      state.failNextCategoriesLoadMore503 = true
+      await page.click('[data-testid="categories-load-more-btn"]')
+      await page.waitForSelector('[data-testid="categories-load-more-error"]')
+      await page.waitForSelector('[data-testid="category-row-pcat_pendants"]')
+      await page.click('[data-testid="categories-load-more-retry-btn"]')
+      await page.waitForSelector('[data-testid="category-row-pcat_page2_charms"]')
+      await page.click('[data-testid="tab-products"]')
+      await page.waitForSelector('[data-testid="product-row-prod_01"]')
 
       // P1-2: Filter by published uses status[]=published (strict mock rejects bare status=!)
       await page.click('[data-testid="products-status-filter"]')
@@ -1013,7 +1178,8 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.click('[data-testid="pricing-retry-btn"]')
       await page.waitForSelector('[data-testid="save-product-pricing-btn"]')
 
-      // P0-1: Variant price edit preserves EUR 225, regional USD 240, and base USD ID; JPY-only shows no-usd badge
+      // P0-1: Variant price edit preserves EUR 225, regional USD 240, subtotal-rule USD 215, and base USD ID
+      // AND strictly OMITS `rules` on every existing price with `id` so Medusa retains complex multi-condition rules!
       await page.waitForSelector('[data-testid="variant-no-usd-var_02_jpy"]')
       assert.equal(await page.locator('[data-testid="variant-usd-input-var_02_jpy"]').count(), 0)
       await page.fill('[data-testid="variant-usd-input-var_02_multi"]', '299')
@@ -1021,11 +1187,69 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.waitForTimeout(250)
       assert.equal(state.capturedVariantPuts.length, 1)
       const sentPrices = state.capturedVariantPuts[0].body.prices as Array<Record<string, unknown>>
-      assert.equal(sentPrices.length, 3, 'All 3 base prices (USD, EUR, regional USD) must be preserved')
+      assert.equal(sentPrices.length, 4, 'All 4 prices (USD base, EUR, regional USD, subtotal USD) must be preserved')
+      for (const sp of sentPrices) {
+        assert.equal('rules' in sp, false, `Existing price ${String(sp.id)} MUST omit rules`)
+      }
       assert.equal(sentPrices[0].id, 'pr_usd_base')
       assert.equal(sentPrices[0].amount, 299)
       assert.equal(sentPrices[1].id, 'pr_eur_base')
       assert.equal(sentPrices[2].id, 'pr_usd_reg')
+      assert.equal(sentPrices[3].id, 'pr_usd_subtotal')
+
+      // P0-5: Mock variant POST returned stripped Medusa product WITHOUT `categories`!
+      // Stay in the SAME sheet, switch to Basic tab, edit ONLY title & save -> MUST NOT clear pcat_chains!
+      // Also verify P2-2 Tags pagination Load More + server search inside the Basic tab!
+      await page.click('[data-testid="product-sheet-tab-basic"]')
+      await page.waitForSelector('[data-testid="product-title-input"]')
+      await page.waitForSelector('[data-testid="load-more-tags-btn"]')
+      await page.click('[data-testid="load-more-tags-btn"]')
+      await page.waitForSelector('[data-testid="product-tag-vip-205-tag"]')
+      await page.fill('[data-testid="product-tags-search-input"]', 'vip-205')
+      await page.click('[data-testid="product-tags-search-btn"]')
+      await page.waitForSelector('[data-testid="product-tag-vip-205-tag"]')
+      await page.fill('[data-testid="product-tags-search-input"]', '')
+      await page.click('[data-testid="product-tags-search-btn"]')
+
+      await page.fill('[data-testid="product-title-input"]', 'S925 Moissanite Tennis Bracelet Updated')
+      await page.click('[data-testid="save-product-basic-btn"]')
+      await page.waitForTimeout(250)
+      const basicAfterVariantUpd = state.capturedProductUpdates[state.capturedProductUpdates.length - 1]
+      assert.equal(basicAfterVariantUpd.id, 'prod_02')
+      assert.equal(
+        basicAfterVariantUpd.body.categories,
+        undefined,
+        'Unmodified categories MUST be omitted (never sent as [] after variant save!)'
+      )
+      assert.equal(
+        basicAfterVariantUpd.body.tags,
+        undefined,
+        'Unmodified tags MUST be omitted'
+      )
+      const serverProd02 = products.find(p => p.id === 'prod_02')
+      const serverCats = (serverProd02?.categories as Array<{ id: string }>) || []
+      assert.equal(serverCats.length, 1)
+      assert.equal(serverCats[0].id, 'pcat_chains', 'Server product categories must remain intact!')
+
+      // P1-6: Cross-instance in-flight variant price save lock (close & reopen while variant POST is in-flight)
+      await page.click('[data-testid="product-sheet-tab-pricing"]')
+      await page.waitForSelector('[data-testid="variant-usd-input-var_02_multi"]')
+      await page.fill('[data-testid="variant-usd-input-var_02_multi"]', '377')
+      state.delayVariantPostKey = 'prod_02:var_02_multi'
+      await page.click('[data-testid="variant-save-btn-var_02_multi"]')
+      await page.waitForTimeout(100)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+      await page.click('[data-testid="edit-product-btn-prod_02"]')
+      await page.click('[data-testid="product-sheet-tab-pricing"]')
+      state.delayVariantPostKey = null
+      state.releaseDelayedVariantPost?.()
+      state.releaseDelayedVariantPost = null
+      await page.waitForFunction(() => {
+        const inp = document.querySelector<HTMLInputElement>('[data-testid="variant-usd-input-var_02_multi"]')
+        return Boolean(inp && inp.value === '377')
+      })
+      assert.equal(await page.locator('[data-testid="variant-save-btn-var_02_multi"]').isDisabled(), false)
 
       // P1-5 & P1-6: Reject malformed comma `12,34`, then test close & reopen during in-flight pricing PUT
       await page.click('[data-testid="pricing-mode-custom_quote"]')
@@ -1095,16 +1319,39 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.waitForSelector('[data-testid="customer-360-sheet"]', { state: 'detached' })
     })
 
-    // 4. Module 3 (/reviews): P0-4 cross-view revision guard, P1-7 sequential same-section & settings 409 draft, P1-8 official badge, P2-2, P2-4
-    await t.test('4. Reviews: P0-4 stale snapshot guard, P1-7 sequential writes & policy 409 draft, P1-8 strict official badge, P2-2 cross-page & hide, P2-4 multiline', async () => {
+    // 4. Module 3 (/reviews): P0-4 cross-view & Load More revision guard, P1-7 sequential & field-level merge, P1-8, P2-1/2/3/4
+    await t.test('4. Reviews: P0-4 Load More revision check & stale guard, P1-7 sequential writes & policy field-level merge, P1-8/P2-1..4', async () => {
       await page.goto(`${baseUrl}/reviews`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="pending-item-rev_p1"]')
 
-      // P0-4: Simulate external edit on server advancing store revision 3 -> 4
-      storeReviewStore.reviews[0].content = 'Edited elsewhere by another editor'
-      storeReviewStore.revision = 4
+      // P2-1 + P0-4: Pending Load More page 2 returns 503 -> retains page-1 rows, shows inline error + Retry, ZERO unhandled rejection!
+      await page.waitForSelector('[data-testid="pending-load-more-btn"]')
+      state.failNextPendingLoadMore503 = true
+      await page.click('[data-testid="pending-load-more-btn"]')
+      await page.waitForSelector('[data-testid="pending-load-more-error"]')
+      await page.waitForSelector('[data-testid="pending-item-rev_p1"]')
+      assert.equal(pageErrors.length, 0, 'Pending Load More 503 must not throw unhandled rejection')
 
-      // Open Store tab -> observes revision 4 -> marks Pending tab stale -> switch back to Pending -> MUST show updated text!
+      // P0-4: Server advances revision 3 -> 4 and edits rev_p1 BEFORE clicking Load More retry!
+      // Page-2 response has revision=4 !== page-1 snapshot revision=3 -> MUST NOT stamp rev 4 onto stale page 1!
+      // Instead MUST show conflict banner, clear old page, and reload from offset=0 with fresh v4 content!
+      storeReviewStore.reviews[0].content = 'Edited on server v4 during pagination'
+      storeReviewStore.revision = 4
+      await page.click('[data-testid="pending-load-more-retry-btn"]')
+      await page.waitForSelector('[data-testid="review-conflict-alert"]')
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="pending-item-rev_p1"]')
+        return Boolean(el && el.textContent?.includes('Edited on server v4 during pagination'))
+      })
+      // Also confirm loadingMorePending is NOT stuck disabled after revision-mismatch reload
+      assert.equal(await page.locator('[data-testid="pending-load-more-btn"]').isDisabled(), false)
+      state.paginatePendingStore = false
+
+      // P0-4 cross-view invalidation: Server advances 4 -> 5; opening Store tab invalidates Pending tab!
+      storeReviewStore.reviews[0].content = 'Edited elsewhere by another editor'
+      storeReviewStore.revision = 5
+
+      // Open Store tab -> observes revision 5 -> marks Pending tab stale -> switch back to Pending -> MUST show updated text!
       await page.click('[data-testid="tab-store-reviews"]')
       await page.waitForSelector('[data-testid="store-review-rev_p1"]')
       await page.click('[data-testid="tab-pending-queue"]')
@@ -1113,7 +1360,7 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         return Boolean(el && el.textContent?.includes('Edited elsewhere by another editor'))
       })
 
-      // P1-7: Rapidly click Approve on rev_p1 AND Hide on rev_p2 in same section -> serializes cleanly (4->5->6, zero 409!)
+      // P1-7: Rapidly click Approve on rev_p1 AND Hide on rev_p2 in same section -> serializes cleanly (5->6->7, zero 409!)
       await page.evaluate(() => {
         const b1 = document.querySelector<HTMLButtonElement>('[data-testid="pending-approve-rev_p1"]')
         const b2 = document.querySelector<HTMLButtonElement>('[data-testid="pending-hide-rev_p2"]')
@@ -1142,9 +1389,14 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         'Unmarked reply must NOT show false official badge'
       )
 
-      // P2-4 & P1-7: Multiline blocked words + 409 conflict preserves draft!
+      // P2-4 & P1-7: Multiline blocked words + 409 conflict FIELD-LEVEL MERGE!
+      // Baseline: require_approval=false, blocked_words=['scam']. User edits ONLY blocked_words -> 'alpha\nbeta'.
       await page.click('[data-testid="store-policy-btn"]')
       await page.waitForSelector('[data-testid="settings-blocked-words-input"]')
+      assert.equal(
+        await page.locator('[data-testid="settings-require-approval-switch"]').getAttribute('aria-checked'),
+        'false'
+      )
       await page.fill('[data-testid="settings-blocked-words-input"]', '')
       await page.locator('[data-testid="settings-blocked-words-input"]').pressSequentially('alpha')
       await page.keyboard.press('Enter')
@@ -1154,7 +1406,8 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         'alpha\nbeta'
       )
 
-      // Simulate concurrent policy change on server -> 409 MUST preserve 'alpha\nbeta' draft!
+      // Concurrent edit on server changes UNTOUCHED field require_approval: false -> true, rev 1 -> 2!
+      storeReviewStore.settings.require_approval = true
       storeReviewStore.settings.revision = 2
       await page.click('[data-testid="save-review-settings-btn"]')
       await page.waitForSelector('[data-testid="review-settings-conflict-alert"]')
@@ -1162,20 +1415,55 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         await page.locator('[data-testid="settings-blocked-words-input"]').inputValue(),
         'alpha\nbeta'
       )
-      // Sync revision keeping draft, then save succeeds with ['alpha', 'beta']
+      // Sync revision keeping draft -> MUST adopt server require_approval=true while keeping 'alpha\nbeta'!
       await page.click('[data-testid="reload-review-settings-keep-draft-btn"]')
       await page.waitForSelector('[data-testid="review-settings-conflict-alert"]', { state: 'detached' })
+      assert.equal(
+        await page.locator('[data-testid="settings-require-approval-switch"]').getAttribute('aria-checked'),
+        'true',
+        'Untouched require_approval field MUST adopt latest server value (true) on conflict sync!'
+      )
+      assert.equal(
+        await page.locator('[data-testid="settings-blocked-words-input"]').inputValue(),
+        'alpha\nbeta'
+      )
       await page.click('[data-testid="save-review-settings-btn"]')
       await page.waitForSelector('[data-testid="review-settings-dialog"]', { state: 'detached' })
+      assert.equal(storeReviewStore.settings.require_approval, true, 'Saved policy must NOT overwrite server require_approval=true back to false!')
       assert.deepEqual(storeReviewStore.settings.blocked_words, ['alpha', 'beta'])
+
+      // P1-7 same-field conflict diff warning: both sides edit blocked_words -> explicit diff alert shown!
+      await page.click('[data-testid="store-policy-btn"]')
+      await page.waitForSelector('[data-testid="settings-blocked-words-input"]')
+      await page.fill('[data-testid="settings-blocked-words-input"]', 'gamma')
+      storeReviewStore.settings.blocked_words = ['alpha', 'beta', 'delta']
+      storeReviewStore.settings.revision += 1
+      await page.click('[data-testid="save-review-settings-btn"]')
+      await page.waitForSelector('[data-testid="review-settings-conflict-alert"]')
+      await page.click('[data-testid="reload-review-settings-keep-draft-btn"]')
+      await page.waitForSelector('[data-testid="review-settings-field-diff-alert"]')
+      const diffText = await page.locator('[data-testid="review-settings-field-diff-alert"]').innerText()
+      assert.ok(diffText.includes('delta') && diffText.includes('gamma'), `Expected server vs draft diff, got: ${diffText}`)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="review-settings-dialog"]', { state: 'detached' })
     })
 
-    // 5. P2-3: Real sidebar-locale-toggle zh-CN <-> en switch + zero backdrop-blur & zero overflow
-    await t.test('5. P2-3 Real sidebar-locale-toggle + zero backdrop-blur & zero horizontal overflow at 1440x900 and 1280x800', async () => {
+    // 5. P2-3: Real sidebar-locale-toggle zh-CN <-> en switch, clean English reply hint (no author_role), zero backdrop-blur & zero overflow
+    await t.test('5. P2-3 Real sidebar-locale-toggle + clean English reply hint + zero backdrop-blur & zero horizontal overflow', async () => {
       await page.click('[data-testid="sidebar-locale-toggle"]')
       await page.waitForFunction(() =>
         document.querySelector('main')?.textContent?.includes('Reviews & Q&A Moderation')
       )
+      // P2-3: Verify English Q&A reply hint uses clean copy without leaking internal `author_role`
+      await page.click('[data-testid="tab-product-qa"]')
+      await page.click('[data-testid="open-reply-btn-qa_root_1"]')
+      const mainEnText = await page.locator('main').innerText()
+      assert.ok(
+        mainEnText.includes('Official badge requires a verified staff identity'),
+        `Expected clean English reply hint, got: ${mainEnText}`
+      )
+      assert.equal(mainEnText.includes('author_role'), false, 'English UI MUST NOT leak internal field name author_role')
+
       await page.click('[data-testid="sidebar-locale-toggle"]')
       await page.waitForFunction(() =>
         document.querySelector('main')?.textContent?.includes('评价与问答审核')

@@ -256,11 +256,18 @@ export default function ReviewsModerationPage() {
   const [settingsRevision, setSettingsRevision] = React.useState(0)
   const [settingsRequireApproval, setSettingsRequireApproval] = React.useState(true)
   const [blockedWordsText, setBlockedWordsText] = React.useState('')
+  // P1-7: Track per-field dirty state & baseline for conflict-safe field-level merge!
+  const [requireApprovalDirty, setRequireApprovalDirty] = React.useState(false)
+  const [blockedWordsDirty, setBlockedWordsDirty] = React.useState(false)
+  const [settingsBaselineRequireApproval, setSettingsBaselineRequireApproval] = React.useState(true)
+  const [settingsBaselineWords, setSettingsBaselineWords] = React.useState<string[]>([])
+  const [settingsFieldConflictDetails, setSettingsFieldConflictDetails] = React.useState<string | null>(null)
   const [settingsConflictError, setSettingsConflictError] = React.useState<string | null>(null)
   const [reloadingSettings, setReloadingSettings] = React.useState(false)
   const [savingSettings, setSavingSettings] = React.useState(false)
 
   const [loadingMorePending, setLoadingMorePending] = React.useState(false)
+  const [pendingLoadMoreError, setPendingLoadMoreError] = React.useState<string | null>(null)
 
   const pendingSeqRef = React.useRef(0)
   const storeSeqRef = React.useRef(0)
@@ -323,6 +330,7 @@ export default function ReviewsModerationPage() {
   const loadPendingQueue = React.useCallback(async (): Promise<{ ok: boolean }> => {
     if (!permissions.canAccessReviews) return { ok: true }
     const seq = ++pendingSeqRef.current
+    setPendingLoadMoreError(null)
     if (canStoreReviews) {
       setPendingStoreSnap(prev => ({ ...prev, status: 'loading', error: null }))
     }
@@ -777,65 +785,160 @@ export default function ReviewsModerationPage() {
     }
   }
 
-  // P2-2: Load more pending items if count > loaded
+  // P0-4 + P2-1: Pending Load More strictly validates requestSeq + offset + matching revision!
+  // If revision advanced mid-pagination, NEVER stamp new revision onto old page-1 rows; reload from offset=0.
+  // On 503/network error, retain loaded rows and show explicit inline error + Retry.
   const handleLoadMorePending = async () => {
     if (loadingMorePending) return
+    const reqSeq = pendingSeqRef.current
+    const storeNeedMore =
+      canStoreReviews &&
+      pendingStoreSnap.status === 'loaded' &&
+      pendingStoreSnap.count !== null &&
+      pendingStoreSnap.items.length < pendingStoreSnap.count
+    const prodNeedMore =
+      canProductReviews &&
+      pendingProdSnap.status === 'loaded' &&
+      pendingProdSnap.count !== null &&
+      pendingProdSnap.items.length < pendingProdSnap.count
+    if (!storeNeedMore && !prodNeedMore) return
+
+    const storeOffset = pendingStoreSnap.items.length
+    const storeExpectedRev = pendingStoreSnap.revision
+    const prodOffset = pendingProdSnap.items.length
+    const prodExpectedRev = pendingProdSnap.revision
+
     setLoadingMorePending(true)
+    setPendingLoadMoreError(null)
+
     try {
+      let revisionChanged = false
+      const errors: string[] = []
+
+      const [storeRes, prodRes] = await Promise.allSettled([
+        storeNeedMore
+          ? adminApi.listStoreReviews('reviews', {
+              status: 'pending',
+              limit: PENDING_PAGE_SIZE,
+              offset: storeOffset,
+            })
+          : Promise.resolve(null),
+        prodNeedMore
+          ? adminApi.listStoreReviews('product-reviews', {
+              status: 'pending',
+              limit: PENDING_PAGE_SIZE,
+              offset: prodOffset,
+            })
+          : Promise.resolve(null),
+      ])
+
+      if (reqSeq !== pendingSeqRef.current) return
+
+      // Check revision mismatch on BOTH sections FIRST before appending either section!
       if (
-        canStoreReviews &&
-        pendingStoreSnap.status === 'loaded' &&
-        pendingStoreSnap.count !== null &&
-        pendingStoreSnap.items.length < pendingStoreSnap.count
+        storeNeedMore &&
+        storeRes.status === 'fulfilled' &&
+        storeRes.value &&
+        (storeRes.value.revision ?? 0) !== storeExpectedRev
       ) {
-        const res = await adminApi.listStoreReviews('reviews', {
-          status: 'pending',
-          limit: PENDING_PAGE_SIZE,
-          offset: pendingStoreSnap.items.length,
-        })
-        setPendingStoreSnap(prev => {
-          const seen = new Set(prev.items.map(r => r.id))
-          return {
-            ...prev,
-            items: [...prev.items, ...(res.reviews || []).filter(r => !seen.has(r.id))],
-            count: res.count ?? prev.count,
-            revision: res.revision ?? prev.revision,
-          }
-        })
+        revisionChanged = true
       }
       if (
-        canProductReviews &&
-        pendingProdSnap.status === 'loaded' &&
-        pendingProdSnap.count !== null &&
-        pendingProdSnap.items.length < pendingProdSnap.count
+        prodNeedMore &&
+        prodRes.status === 'fulfilled' &&
+        prodRes.value &&
+        (prodRes.value.revision ?? 0) !== prodExpectedRev
       ) {
-        const res = await adminApi.listStoreReviews('product-reviews', {
-          status: 'pending',
-          limit: PENDING_PAGE_SIZE,
-          offset: pendingProdSnap.items.length,
-        })
-        setPendingProdSnap(prev => {
-          const seen = new Set(prev.items.map(r => r.id))
-          return {
-            ...prev,
-            items: [...prev.items, ...(res.reviews || []).filter(r => !seen.has(r.id))],
-            count: res.count ?? prev.count,
-            revision: res.revision ?? prev.revision,
-          }
-        })
+        revisionChanged = true
+      }
+
+      if (revisionChanged) {
+        const msg = t(
+          '待审队列在翻页期间发生版本更新，已清空旧页快照并从第一页重新拉取最新数据，请重新核对后再操作。',
+          'Pending queue revision changed while loading the next page. Cleared stale pages and reloaded from page 1 — please re-verify before moderating.'
+        )
+        setConflictBanner(msg)
+        toast.warning(msg)
+        setLoadingMorePending(false)
+        await loadPendingQueue()
+        return
+      }
+
+      if (storeNeedMore) {
+        if (storeRes.status === 'fulfilled' && storeRes.value) {
+          const extra = storeRes.value.reviews || []
+          const nextCount = storeRes.value.count
+          setPendingStoreSnap(prev => {
+            if (prev.items.length !== storeOffset || prev.revision !== storeExpectedRev) {
+              return prev
+            }
+            const seen = new Set(prev.items.map(r => r.id))
+            return {
+              ...prev,
+              items: [...prev.items, ...extra.filter(r => !seen.has(r.id))],
+              count: nextCount ?? prev.count,
+            }
+          })
+        } else if (storeRes.status === 'rejected') {
+          errors.push(
+            storeRes.reason instanceof Error
+              ? storeRes.reason.message
+              : 'Failed to load more pending store reviews'
+          )
+        }
+      }
+
+      if (prodNeedMore) {
+        if (prodRes.status === 'fulfilled' && prodRes.value) {
+          const extra = prodRes.value.reviews || []
+          const nextCount = prodRes.value.count
+          setPendingProdSnap(prev => {
+            if (prev.items.length !== prodOffset || prev.revision !== prodExpectedRev) {
+              return prev
+            }
+            const seen = new Set(prev.items.map(r => r.id))
+            return {
+              ...prev,
+              items: [...prev.items, ...extra.filter(r => !seen.has(r.id))],
+              count: nextCount ?? prev.count,
+            }
+          })
+        } else if (prodRes.status === 'rejected') {
+          errors.push(
+            prodRes.reason instanceof Error
+              ? prodRes.reason.message
+              : 'Failed to load more pending product Q&A'
+          )
+        }
+      }
+
+      if (errors.length > 0) {
+        setPendingLoadMoreError(errors.join(' · '))
+      }
+    } catch (err) {
+      if (reqSeq === pendingSeqRef.current) {
+        setPendingLoadMoreError(
+          err instanceof Error ? err.message : t('加载下一页待审失败', 'Failed to load more pending items')
+        )
       }
     } finally {
       setLoadingMorePending(false)
     }
   }
 
-  // P2-4 & P1-7: Settings dialog with raw multiline string editing + 409 conflict draft preservation
+  // P2-4 & P1-7: Settings dialog with raw multiline string editing + per-field dirty conflict merge!
   const openSettingsDialog = (section: ReviewSection) => {
     const current = section === 'reviews' ? storeSettingsState.data : prodSettingsState.data
+    const words = Array.isArray(current?.blocked_words) ? current.blocked_words : []
     setSettingsSection(section)
     setSettingsRevision(current?.revision ?? 0)
     setSettingsRequireApproval(current ? current.require_approval : true)
-    setBlockedWordsText(Array.isArray(current?.blocked_words) ? current.blocked_words.join('\n') : '')
+    setSettingsBaselineRequireApproval(current ? current.require_approval : true)
+    setBlockedWordsText(words.join('\n'))
+    setSettingsBaselineWords(words)
+    setRequireApprovalDirty(false)
+    setBlockedWordsDirty(false)
+    setSettingsFieldConflictDetails(null)
     setSettingsConflictError(null)
     setSettingsDialogOpen(true)
   }
@@ -844,17 +947,76 @@ export default function ReviewsModerationPage() {
     setReloadingSettings(true)
     try {
       const latest = await loadSectionSettings(settingsSection)
-      if (latest) {
-        setSettingsRevision(latest.revision)
-        if (!keepDraft) {
-          setSettingsRequireApproval(latest.require_approval)
-          setBlockedWordsText((latest.blocked_words || []).join('\n'))
+      if (!latest) return
+      const latestWords = Array.isArray(latest.blocked_words) ? latest.blocked_words : []
+      setSettingsRevision(latest.revision)
+      setSettingsConflictError(null)
+
+      if (!keepDraft) {
+        setSettingsRequireApproval(latest.require_approval)
+        setSettingsBaselineRequireApproval(latest.require_approval)
+        setBlockedWordsText(latestWords.join('\n'))
+        setSettingsBaselineWords(latestWords)
+        setRequireApprovalDirty(false)
+        setBlockedWordsDirty(false)
+        setSettingsFieldConflictDetails(null)
+        toast.info(t('已加载服务端最新审核策略。', 'Loaded latest server moderation policy.'))
+        return
+      }
+
+      // P1-7: Field-level merge — untouched fields MUST adopt the latest server value!
+      const conflictNotes: string[] = []
+      if (!requireApprovalDirty) {
+        setSettingsRequireApproval(latest.require_approval)
+      } else if (
+        latest.require_approval !== settingsBaselineRequireApproval &&
+        latest.require_approval !== settingsRequireApproval
+      ) {
+        conflictNotes.push(
+          t(
+            `「先审后发」开关存在双端修改：服务端最新为「${latest.require_approval ? '开启' : '关闭'}」，您当前草稿为「${settingsRequireApproval ? '开启' : '关闭'}」。`,
+            `"Require Approval" changed on both sides: server is "${latest.require_approval ? 'ON' : 'OFF'}", your draft is "${settingsRequireApproval ? 'ON' : 'OFF'}".`
+          )
+        )
+      }
+
+      const baselineNorm = settingsBaselineWords.join('\n')
+      const latestNorm = latestWords.join('\n')
+      if (!blockedWordsDirty) {
+        setBlockedWordsText(latestNorm)
+      } else if (latestNorm !== baselineNorm) {
+        const currentDraftNorm = [
+          ...new Set(
+            blockedWordsText
+              .split(/\r?\n/)
+              .map(w => w.trim().toLowerCase())
+              .filter(Boolean)
+          ),
+        ].join(', ')
+        if (currentDraftNorm !== latestWords.join(', ')) {
+          conflictNotes.push(
+            t(
+              `「屏蔽词列表」存在双端修改：服务端最新为 [${latestWords.join(', ') || '空'}]，您当前草稿为 [${currentDraftNorm || '空'}]。请核对后决定保存或重新加载。`,
+              `"Blocked Words" changed on both sides: server has [${latestWords.join(', ') || 'empty'}], your draft has [${currentDraftNorm || 'empty'}]. Verify before saving.`
+            )
+          )
         }
-        setSettingsConflictError(null)
+      }
+
+      setSettingsBaselineRequireApproval(latest.require_approval)
+      setSettingsBaselineWords(latestWords)
+      if (conflictNotes.length > 0) {
+        setSettingsFieldConflictDetails(conflictNotes.join(' '))
+        toast.warning(
+          t('已同步最新版本号，但存在同字段冲突，请核对差异后再保存。', 'Synced revision with same-field conflict — review diff before saving.')
+        )
+      } else {
+        setSettingsFieldConflictDetails(null)
         toast.info(
-          keepDraft
-            ? t('已同步最新策略版本号，您的屏蔽词草稿已保留，可直接重新保存。', 'Synced latest policy revision while preserving your draft.')
-            : t('已加载服务端最新审核策略。', 'Loaded latest server moderation policy.')
+          t(
+            '已同步最新策略并合并未修改字段，您编辑的草稿已保留，可直接保存。',
+            'Synced latest policy: untouched fields updated from server and your edited draft preserved.'
+          )
         )
       }
     } finally {
@@ -1238,6 +1400,25 @@ export default function ReviewsModerationPage() {
                 )
               })}
 
+              {pendingLoadMoreError && (
+                <Alert variant="destructive" data-testid="pending-load-more-error">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+                    <span>{pendingLoadMoreError}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleLoadMorePending()}
+                      data-testid="pending-load-more-retry-btn"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      {t('重试', 'Retry')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
+
               {pendingHasMore && (
                 <div className="flex items-center justify-between rounded-lg border border-border bg-zinc-50 px-4 py-2.5 text-xs text-muted-foreground">
                   <span className="tabular-nums">
@@ -1252,7 +1433,9 @@ export default function ReviewsModerationPage() {
                     variant="outline"
                     disabled={loadingMorePending}
                     onClick={() => void handleLoadMorePending()}
+                    data-testid="pending-load-more-btn"
                   >
+                    {loadingMorePending && <Loader2 className="h-3 w-3 animate-spin" />}
                     {t('加载更多待审', 'Load More Pending')}
                   </Button>
                 </div>
@@ -1833,8 +2016,8 @@ export default function ReviewsModerationPage() {
                             </Badge>
                             <span className="text-xs text-muted-foreground">
                               {t(
-                                '以店铺客服名义回复此提问并立即公开（商城「官方认证」标需后端显式角色标记）',
-                                'Publishes immediately as a store reply (storefront Official badge requires explicit backend author_role)'
+                                '以店铺客服名义回复此提问并立即公开（官方认证标需经后端核验的员工身份）',
+                                'Publishes immediately as a store reply (Official badge requires a verified staff identity)'
                               )}
                             </span>
                           </div>
@@ -1999,6 +2182,13 @@ export default function ReviewsModerationPage() {
             </Alert>
           )}
 
+          {settingsFieldConflictDetails && (
+            <Alert variant="warning" data-testid="review-settings-field-diff-alert">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription className="text-xs">{settingsFieldConflictDetails}</AlertDescription>
+            </Alert>
+          )}
+
           {!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) && (
             <Alert variant="warning">
               <Lock className="h-4 w-4" />
@@ -2023,7 +2213,10 @@ export default function ReviewsModerationPage() {
                 data-testid="settings-require-approval-switch"
                 disabled={!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) || savingSettings}
                 checked={settingsRequireApproval}
-                onCheckedChange={setSettingsRequireApproval}
+                onCheckedChange={val => {
+                  setSettingsRequireApproval(val)
+                  setRequireApprovalDirty(true)
+                }}
               />
             </div>
 
@@ -2038,7 +2231,10 @@ export default function ReviewsModerationPage() {
                 className="font-mono text-xs"
                 disabled={!(settingsSection === 'reviews' ? canWriteStore : canWriteProduct) || savingSettings}
                 value={blockedWordsText}
-                onChange={e => setBlockedWordsText(e.target.value)}
+                onChange={e => {
+                  setBlockedWordsText(e.target.value)
+                  setBlockedWordsDirty(true)
+                }}
               />
             </div>
           </div>

@@ -31,6 +31,7 @@ import {
   productHintsCustomQuote,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
+  resolveHighCustomCategoryIds,
   validateProductPricingForm,
   validateR2PresignedPutUrl,
   validateVideoFileForR2,
@@ -71,12 +72,18 @@ test('Phase 2 proxy-guard allows catalog/video prefixes and blocks unused collec
   )
 })
 
-test('P0-1: Lossless variant base USD price update preserves EUR, regional USD, tiered prices, and blocks JPY-only/ambiguous', () => {
+test('P0-1: Lossless variant base USD price update preserves EUR/regional/tiered/complex-rule prices WITHOUT sending rules on existing IDs, and blocks JPY-only/ambiguous', () => {
   const multiCurrencyVariant = {
     prices: [
       { id: 'price_usd_base', currency_code: 'usd', amount: 249, rules: {} },
       { id: 'price_eur_1', currency_code: 'eur', amount: 225 },
       { id: 'price_usd_reg', currency_code: 'usd', amount: 240, rules: { region_id: 'reg_us' } },
+      {
+        id: 'price_usd_subtotal',
+        currency_code: 'usd',
+        amount: 215,
+        rules: { item_subtotal: '200' },
+      },
       { id: 'price_usd_tier', currency_code: 'usd', amount: 210, min_quantity: 5, max_quantity: 20 },
       { id: 'price_promo', currency_code: 'usd', amount: 199, price_list_id: 'plist_bf' },
     ],
@@ -91,16 +98,25 @@ test('P0-1: Lossless variant base USD price update preserves EUR, regional USD, 
   const built = buildVariantPriceUpdatePayload(multiCurrencyVariant, 299)
   assert.equal(built.ok, true)
   if (built.ok) {
-    assert.equal(built.prices.length, 4)
+    assert.equal(built.prices.length, 5)
+    // CRITICAL P0-1: Existing prices with `id` MUST OMIT `rules` so Medusa pricing-module
+    // preserves multi-condition / operator rules (e.g. item_subtotal >= 200 && < 400).
+    for (const p of built.prices) {
+      assert.equal('rules' in p, false, `Expected 'rules' to be omitted for existing price ${p.id}`)
+    }
     assert.deepEqual(built.prices[0], { id: 'price_usd_base', currency_code: 'usd', amount: 299 })
     assert.deepEqual(built.prices[1], { id: 'price_eur_1', currency_code: 'eur', amount: 225 })
     assert.deepEqual(built.prices[2], {
       id: 'price_usd_reg',
       currency_code: 'usd',
       amount: 240,
-      rules: { region_id: 'reg_us' },
     })
     assert.deepEqual(built.prices[3], {
+      id: 'price_usd_subtotal',
+      currency_code: 'usd',
+      amount: 215,
+    })
+    assert.deepEqual(built.prices[4], {
       id: 'price_usd_tier',
       currency_code: 'usd',
       amount: 210,
@@ -242,6 +258,58 @@ test('Custom product pricing validation enforces exact cents, bounds, range, not
 
   assert.equal(productHintsCustomQuote({ metadata: { requires_quote: true } }), true)
   assert.equal(productHintsCustomQuote({ metadata: {} }), false)
+
+  // P1-9: High-custom category tree descendants + legacy.category_slugs + is_ready_to_ship override
+  const highCustomIds = resolveHighCustomCategoryIds([
+    { id: 'c_hc', name: 'High Custom', handle: 'high-custom', is_active: true, parent_category_id: null },
+    { id: 'c_hc_child', name: 'Diamond Pendants', handle: 'diamond-pendants', is_active: true, parent_category_id: 'c_hc' },
+    { id: 'c_hc_grand', name: 'VVS Bustdown', handle: 'vvs-bustdown', is_active: true, parent_category_id: 'c_hc_child' },
+    { id: 'c_hc_inactive', name: 'Hidden', handle: 'hidden', is_active: false, parent_category_id: 'c_hc' },
+    { id: 'c_std', name: 'Chains', handle: 'chains', is_active: true, parent_category_id: null },
+    { id: 'c_cyc1', name: 'Cyc1', handle: 'cyc1', is_active: true, parent_category_id: 'c_cyc2' },
+    { id: 'c_cyc2', name: 'Cyc2', handle: 'cyc2', is_active: true, parent_category_id: 'c_cyc1' },
+  ])
+  assert.equal(highCustomIds.has('c_hc'), true)
+  assert.equal(highCustomIds.has('c_hc_child'), true)
+  assert.equal(highCustomIds.has('c_hc_grand'), true)
+  assert.equal(highCustomIds.has('c_hc_inactive'), false)
+  assert.equal(highCustomIds.has('c_std'), false)
+
+  // Descendant category without explicit pricing_spec hints custom quote
+  assert.equal(
+    productHintsCustomQuote(
+      { categories: [{ id: 'c_hc_grand', name: 'VVS Bustdown', handle: 'vvs-bustdown' }], metadata: {} },
+      highCustomIds
+    ),
+    true
+  )
+  // Legacy category_slugs includes 'high-custom'
+  assert.equal(
+    productHintsCustomQuote(
+      { metadata: { legacy: { category_slugs: ['pendants', 'high-custom'], is_ready_to_ship: false } } },
+      highCustomIds
+    ),
+    true
+  )
+  // Ready-to-ship legacy flag overrides high-custom category hint (matches storefront-pricing.ts)
+  assert.equal(
+    productHintsCustomQuote(
+      {
+        categories: [{ id: 'c_hc_child', name: 'Diamond Pendants', handle: 'diamond-pendants' }],
+        metadata: { legacy: { category_slugs: ['high-custom'], is_ready_to_ship: true } },
+      },
+      highCustomIds
+    ),
+    false
+  )
+  // Explicit requires_quote still wins even if is_ready_to_ship is true
+  assert.equal(
+    productHintsCustomQuote(
+      { metadata: { requires_quote: true, legacy: { is_ready_to_ship: true } } },
+      highCustomIds
+    ),
+    true
+  )
 })
 
 test('Product metadata shallow merge preserves unrelated top-level and legacy keys', () => {

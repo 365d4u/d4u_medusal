@@ -31,6 +31,7 @@ import {
   productHintsCustomQuote,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
+  resolveHighCustomCategoryIds,
 } from '@/lib/phase2-domains'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -96,15 +97,17 @@ export default function ProductsAndCategoriesPage() {
   const [products, setProducts] = React.useState<AdminProductSummary[]>([])
   const [productsCount, setProductsCount] = React.useState(0)
 
-  // P1-9: Explicit batch pricing spec status (never mask 503 as standard!)
-  const [specsBatchStatus, setSpecsBatchStatus] = React.useState<
-    'idle' | 'loading' | 'loaded' | 'error'
-  >('idle')
+  // P1-9: Per-productId pricing spec known state so saving product B after batch 503 NEVER
+  // falsely flips product A from `unknown` to `loaded`!
+  const [specStatusByProductId, setSpecStatusByProductId] = React.useState<
+    Record<string, 'loading' | 'loaded' | 'unknown'>
+  >({})
+  const [specsBatchError, setSpecsBatchError] = React.useState(false)
   const [specsByProductId, setSpecsByProductId] = React.useState<
     Record<string, CustomProductPricingSpec>
   >({})
 
-  // P2-1 & P2-2: Separate Categories & Tags states with real total counts and Load More pagination
+  // P2-1 & P2-2: Separate Categories & Tags states with real total counts, Load More & error retry
   const [categoriesStatus, setCategoriesStatus] = React.useState<'loading' | 'loaded' | 'error'>(
     'loading'
   )
@@ -112,11 +115,15 @@ export default function ProductsAndCategoriesPage() {
   const [categories, setCategories] = React.useState<AdminProductCategory[]>([])
   const [categoriesCount, setCategoriesCount] = React.useState<number | null>(null)
   const [loadingMoreCategories, setLoadingMoreCategories] = React.useState(false)
+  const [loadMoreCategoriesError, setLoadMoreCategoriesError] = React.useState<string | null>(null)
 
   const [tagsStatus, setTagsStatus] = React.useState<'loading' | 'loaded' | 'error'>('loading')
   const [tagsError, setTagsError] = React.useState<string | null>(null)
   const [tags, setTags] = React.useState<AdminProductTag[]>([])
   const [tagsCount, setTagsCount] = React.useState<number | null>(null)
+  const [tagsQuery, setTagsQuery] = React.useState('')
+  const [loadingMoreTags, setLoadingMoreTags] = React.useState(false)
+  const [loadMoreTagsError, setLoadMoreTagsError] = React.useState<string | null>(null)
 
   // Sheets + P1-6 sheetInstanceId guard
   const [productSheetOpen, setProductSheetOpen] = React.useState(false)
@@ -138,6 +145,7 @@ export default function ProductsAndCategoriesPage() {
     const seq = ++catSeqRef.current
     setCategoriesStatus('loading')
     setCategoriesError(null)
+    setLoadMoreCategoriesError(null)
     try {
       const res = await adminApi.listProductCategories({ limit: TAXONOMY_PAGE_SIZE, offset: 0 })
       if (seq !== catSeqRef.current) return
@@ -154,66 +162,129 @@ export default function ProductsAndCategoriesPage() {
     }
   }, [permissions.canAccessProducts])
 
+  // P2-1: Keep loaded categories intact and show explicit error + retry on Load More failure
   const loadMoreCategories = async () => {
     if (loadingMoreCategories || categoriesStatus !== 'loaded') return
     if (categoriesCount !== null && categories.length >= categoriesCount) return
+    const seq = catSeqRef.current
     setLoadingMoreCategories(true)
+    setLoadMoreCategoriesError(null)
     try {
       const res = await adminApi.listProductCategories({
         limit: TAXONOMY_PAGE_SIZE,
         offset: categories.length,
       })
+      if (seq !== catSeqRef.current) return
       const extra = res.product_categories || []
       setCategories(prev => {
         const seen = new Set(prev.map(c => c.id))
         return [...prev, ...extra.filter(c => !seen.has(c.id))]
       })
       if (typeof res.count === 'number') setCategoriesCount(res.count)
-    } catch {
-      // Keep existing categories intact
+    } catch (err) {
+      if (seq !== catSeqRef.current) return
+      setLoadMoreCategoriesError(
+        err instanceof Error ? err.message : 'Failed to load more categories'
+      )
     } finally {
-      setLoadingMoreCategories(false)
+      if (seq === catSeqRef.current) setLoadingMoreCategories(false)
     }
   }
 
-  const loadTags = React.useCallback(async () => {
-    if (!permissions.canAccessProducts) return
-    const seq = ++tagSeqRef.current
-    setTagsStatus('loading')
-    setTagsError(null)
+  // P2-2: Server search & pagination for tags (>200 tags reachable)
+  const loadTags = React.useCallback(
+    async (queryOverride?: string) => {
+      if (!permissions.canAccessProducts) return
+      const q = (queryOverride !== undefined ? queryOverride : tagsQuery).trim()
+      const seq = ++tagSeqRef.current
+      setTagsStatus('loading')
+      setTagsError(null)
+      setLoadMoreTagsError(null)
+      try {
+        const res = await adminApi.listProductTags({
+          q: q || undefined,
+          limit: TAXONOMY_PAGE_SIZE,
+          offset: 0,
+        })
+        if (seq !== tagSeqRef.current) return
+        const fetched = res.product_tags || []
+        setTags(fetched)
+        setTagsCount(res.count ?? fetched.length)
+        setTagsStatus('loaded')
+      } catch (err) {
+        if (seq !== tagSeqRef.current) return
+        setTags([])
+        setTagsCount(null)
+        setTagsError(err instanceof Error ? err.message : 'Failed to load tags')
+        setTagsStatus('error')
+      }
+    },
+    [permissions.canAccessProducts, tagsQuery]
+  )
+
+  const loadMoreTags = async () => {
+    if (loadingMoreTags || tagsStatus !== 'loaded') return
+    if (tagsCount !== null && tags.length >= tagsCount) return
+    const seq = tagSeqRef.current
+    setLoadingMoreTags(true)
+    setLoadMoreTagsError(null)
     try {
-      const res = await adminApi.listProductTags({ limit: TAXONOMY_PAGE_SIZE, offset: 0 })
+      const res = await adminApi.listProductTags({
+        q: tagsQuery.trim() || undefined,
+        limit: TAXONOMY_PAGE_SIZE,
+        offset: tags.length,
+      })
       if (seq !== tagSeqRef.current) return
-      const fetched = res.product_tags || []
-      setTags(fetched)
-      setTagsCount(res.count ?? fetched.length)
-      setTagsStatus('loaded')
+      const extra = res.product_tags || []
+      setTags(prev => {
+        const seen = new Set(prev.map(tg => tg.id))
+        return [...prev, ...extra.filter(tg => !seen.has(tg.id))]
+      })
+      if (typeof res.count === 'number') setTagsCount(res.count)
     } catch (err) {
       if (seq !== tagSeqRef.current) return
-      setTags([])
-      setTagsCount(null)
-      setTagsError(err instanceof Error ? err.message : 'Failed to load tags')
-      setTagsStatus('error')
+      setLoadMoreTagsError(err instanceof Error ? err.message : 'Failed to load more tags')
+    } finally {
+      if (seq === tagSeqRef.current) setLoadingMoreTags(false)
     }
-  }, [permissions.canAccessProducts])
+  }
 
   const loadPricingSpecsForIds = React.useCallback(async (ids: string[], signal?: AbortSignal) => {
     const seq = ++specBatchSeqRef.current
     if (ids.length === 0) {
       setSpecsByProductId({})
-      setSpecsBatchStatus('loaded')
+      setSpecStatusByProductId({})
+      setSpecsBatchError(false)
       return
     }
-    setSpecsBatchStatus('loading')
+    setSpecsBatchError(false)
+    setSpecStatusByProductId(prev => {
+      const next = { ...prev }
+      for (const id of ids) next[id] = 'loading'
+      return next
+    })
     try {
       const specRes = await adminApi.listProductPricingSpecsBatch(ids, signal)
       if (signal?.aborted || seq !== specBatchSeqRef.current) return
-      setSpecsByProductId(specRes.specs || {})
-      setSpecsBatchStatus('loaded')
+      const returnedSpecs = specRes.specs || {}
+      setSpecsByProductId(prev => ({ ...prev, ...returnedSpecs }))
+      setSpecStatusByProductId(prev => {
+        const next = { ...prev }
+        for (const id of ids) next[id] = 'loaded'
+        return next
+      })
+      setSpecsBatchError(false)
     } catch {
       if (signal?.aborted || seq !== specBatchSeqRef.current) return
-      setSpecsByProductId({})
-      setSpecsBatchStatus('error')
+      setSpecStatusByProductId(prev => {
+        const next = { ...prev }
+        for (const id of ids) {
+          // Keep any product already known via single-product save; mark unconfirmed items as unknown
+          if (prev[id] !== 'loaded') next[id] = 'unknown'
+        }
+        return next
+      })
+      setSpecsBatchError(true)
     }
   }, [])
 
@@ -249,7 +320,8 @@ export default function ProductsAndCategoriesPage() {
       if (controller.signal.aborted || seq !== productSeqRef.current) return
       setProducts([])
       setProductsCount(0)
-      setSpecsBatchStatus('idle')
+      setSpecStatusByProductId({})
+      setSpecsBatchError(false)
       setProductsError(err instanceof Error ? err.message : 'Failed to load products')
     } finally {
       if (seq === productSeqRef.current) setLoadingProducts(false)
@@ -276,6 +348,10 @@ export default function ProductsAndCategoriesPage() {
   }, [loadProducts])
 
   const categoryTree = React.useMemo(() => projectCategoryTree(categories), [categories])
+  const highCustomCategoryIds = React.useMemo(
+    () => resolveHighCustomCategoryIds(categories),
+    [categories]
+  )
 
   if (!permissions.canAccessProducts) {
     return (
@@ -473,31 +549,33 @@ export default function ProductsAndCategoriesPage() {
             </CardContent>
           </Card>
 
-          {/* P1-9: Batch specs 503 banner with inline Retry */}
-          {specsBatchStatus === 'error' && !productsError && products.length > 0 && (
-            <Alert variant="warning" data-testid="products-specs-batch-error">
-              <AlertTriangle className="h-4 w-4" />
-              <AlertTitle>{t('批量定制报价状态暂时不可用', 'Custom Pricing Spec Batch Unavailable')}</AlertTitle>
-              <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {t(
-                    '当前无法确认各商品是否配置了定制询价规则，已标为「报价未知」，请点击重试或进入详情核对。',
-                    'Could not fetch batch custom pricing specs. Items are marked as Pricing Unknown until retried.'
-                  )}
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void loadPricingSpecsForIds(products.map(p => p.id))}
-                  data-testid="products-specs-retry-btn"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {t('重试拉取报价', 'Retry Pricing Specs')}
-                </Button>
-              </AlertDescription>
-            </Alert>
-          )}
+          {/* P1-9: Batch specs 503 banner with inline Retry (stays visible while any visible product is unknown) */}
+          {specsBatchError &&
+            !productsError &&
+            products.some(p => (specStatusByProductId[p.id] ?? 'unknown') === 'unknown') && (
+              <Alert variant="warning" data-testid="products-specs-batch-error">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertTitle>{t('批量定制报价状态暂时不可用', 'Custom Pricing Spec Batch Unavailable')}</AlertTitle>
+                <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {t(
+                      '当前无法确认未核验商品是否配置了定制询价规则，已标为「报价未知」，请点击重试或进入详情核对。',
+                      'Could not fetch batch custom pricing specs. Unverified items remain marked as Pricing Unknown until retried.'
+                    )}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void loadPricingSpecsForIds(products.map(p => p.id))}
+                    data-testid="products-specs-retry-btn"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t('重试拉取报价', 'Retry Pricing Specs')}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
 
           {/* Error Alert (never mask 503 as empty!) */}
           {productsError && (
@@ -545,10 +623,12 @@ export default function ProductsAndCategoriesPage() {
                 </TableHeader>
                 <TableBody>
                   {products.map(prod => {
+                    const rowSpecStatus = specStatusByProductId[prod.id] ?? 'unknown'
                     const spec = specsByProductId[prod.id]
                     const isCustom = spec?.pricing_mode === 'custom_quote'
                     const display = isCustom && spec ? formatCustomProductPricingDisplay(spec) : null
-                    const hintedQuote = !spec && productHintsCustomQuote(prod)
+                    const hintedQuote =
+                      !spec && productHintsCustomQuote(prod, highCustomCategoryIds)
                     const basePriceLabel = resolveDisplayVariantPrice(prod, locale)
 
                     return (
@@ -599,7 +679,7 @@ export default function ProductsAndCategoriesPage() {
                         </TableCell>
 
                         <TableCell className="whitespace-nowrap">
-                          {specsBatchStatus === 'error' ? (
+                          {rowSpecStatus === 'unknown' ? (
                             <div className="flex items-center gap-2" data-testid={`pricing-unknown-${prod.id}`}>
                               <Badge variant="warning" className="text-[11px]">
                                 {t('报价未知', 'Pricing Unknown')}
@@ -615,7 +695,7 @@ export default function ProductsAndCategoriesPage() {
                                 {t('重试', 'Retry')}
                               </button>
                             </div>
-                          ) : specsBatchStatus === 'loading' ? (
+                          ) : rowSpecStatus === 'loading' ? (
                             <Skeleton className="h-5 w-24" />
                           ) : isCustom && display ? (
                             <div className="flex flex-col gap-0.5">
@@ -847,6 +927,27 @@ export default function ProductsAndCategoriesPage() {
                     </TableBody>
                   </Table>
 
+                  {loadMoreCategoriesError && (
+                    <div className="border-t border-border p-3" data-testid="categories-load-more-error">
+                      <Alert variant="destructive">
+                        <AlertTriangle className="h-4 w-4" />
+                        <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+                          <span>{loadMoreCategoriesError}</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void loadMoreCategories()}
+                            data-testid="categories-load-more-retry-btn"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            {t('重试', 'Retry')}
+                          </Button>
+                        </AlertDescription>
+                      </Alert>
+                    </div>
+                  )}
+
                   {categoriesCount !== null && categories.length < categoriesCount && (
                     <div className="flex items-center justify-between border-t border-border bg-zinc-50 px-4 py-2.5 text-xs text-muted-foreground">
                       <span className="tabular-nums">
@@ -861,6 +962,7 @@ export default function ProductsAndCategoriesPage() {
                         variant="outline"
                         disabled={loadingMoreCategories}
                         onClick={() => void loadMoreCategories()}
+                        data-testid="categories-load-more-btn"
                       >
                         {t('加载更多分类', 'Load More Categories')}
                       </Button>
@@ -890,9 +992,17 @@ export default function ProductsAndCategoriesPage() {
         categoriesError={categoriesError}
         onRetryCategories={() => void loadCategories()}
         tags={tags}
+        tagsCount={tagsCount}
         tagsStatus={tagsStatus}
         tagsError={tagsError}
+        loadingMoreTags={loadingMoreTags}
+        loadMoreTagsError={loadMoreTagsError}
         onRetryTags={() => void loadTags()}
+        onLoadMoreTags={() => void loadMoreTags()}
+        onSearchTags={q => {
+          setTagsQuery(q)
+          void loadTags(q)
+        }}
         onProductSaved={(saved, created, originSheetInstanceId) => {
           // P1-6: Only switch activeProductId if the user is still inside the same drawer instance!
           if (created && originSheetInstanceId === activeSheetInstanceRef.current && productSheetOpen) {
@@ -901,8 +1011,9 @@ export default function ProductsAndCategoriesPage() {
           void loadProducts()
         }}
         onPricingSaved={(prodId, spec) => {
+          // P1-9: Mark ONLY this saved productId as loaded; preserve `unknown` on other products!
           setSpecsByProductId(prev => ({ ...prev, [prodId]: spec }))
-          setSpecsBatchStatus('loaded')
+          setSpecStatusByProductId(prev => ({ ...prev, [prodId]: 'loaded' }))
         }}
       />
 

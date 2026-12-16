@@ -579,7 +579,10 @@ function serializePreservedVariantPrice(
   if (price.max_quantity !== undefined && price.max_quantity !== null) {
     out.max_quantity = price.max_quantity
   }
-  if (price.rules && typeof price.rules === 'object' && Object.keys(price.rules).length > 0) {
+  // P0-1: Strictly OMIT `rules` on existing prices with `id` (and edited plain base USD price).
+  // Medusa pricing-module preserves all original multi-condition / operator rules (e.g. item_subtotal >= 200 && < 400)
+  // when `id` is retained and `rules` is omitted; re-sending a lossy single-value rules map would corrupt them!
+  if (!price.id && overrideAmount === undefined && price.rules && typeof price.rules === 'object' && Object.keys(price.rules).length > 0) {
     out.rules = price.rules
   }
   return out
@@ -642,20 +645,75 @@ export function formatVariantPriceSummary(
 }
 
 /**
- * Detects whether a product without an explicit saved `product_specs` row has metadata/taxonomy
- * signals suggesting it may use legacy quote-only heuristics (P1-9).
+ * Computes the set of active category IDs belonging to the `high-custom` category tree
+ * (cycle-safe BFS matching `apps/backend/src/lib/storefront-categories.ts` `highCustomTree`).
  */
-export function productHintsCustomQuote(product: Pick<AdminProductSummary, 'metadata' | 'categories' | 'tags'>): boolean {
-  const meta = product.metadata
-  if (meta && typeof meta === 'object') {
-    if ((meta as Record<string, unknown>).requires_quote === true) return true
-    if ((meta as Record<string, unknown>).pricing_mode === 'custom_quote') return true
-    const legacy = (meta as Record<string, unknown>).legacy
-    if (legacy && typeof legacy === 'object') {
-      const l = legacy as Record<string, unknown>
-      if (l.requires_quote === true || l.is_semi === true) return true
+export function resolveHighCustomCategoryIds(
+  categories: readonly AdminProductCategory[]
+): Set<string> {
+  const active = categories.filter(c => c && c.id && c.is_active !== false)
+  const childrenByParent = new Map<string, string[]>()
+  const result = new Set<string>()
+  const queue: string[] = []
+
+  for (const cat of active) {
+    if (cat.handle === 'high-custom') {
+      result.add(cat.id)
+      queue.push(cat.id)
+    }
+    if (cat.parent_category_id) {
+      const bucket = childrenByParent.get(cat.parent_category_id)
+      if (bucket) bucket.push(cat.id)
+      else childrenByParent.set(cat.parent_category_id, [cat.id])
     }
   }
+
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    for (const childId of childrenByParent.get(current) || []) {
+      if (!result.has(childId)) {
+        result.add(childId)
+        queue.push(childId)
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * Detects whether a product without an explicit saved `product_specs` row matches backend
+ * quote-only heuristics (`apps/backend/src/lib/storefront-pricing.ts` `quoteOnlyProduct` +
+ * `legacyHighCustom`), including `requires_quote`, `high-custom` category/descendants, and
+ * `metadata.legacy.category_slugs` containing `'high-custom'` (P1-9).
+ */
+export function productHintsCustomQuote(
+  product: Pick<AdminProductSummary, 'metadata' | 'categories' | 'tags'>,
+  highCustomCategoryIds?: ReadonlySet<string>
+): boolean {
+  const meta =
+    product.metadata && typeof product.metadata === 'object'
+      ? (product.metadata as Record<string, unknown>)
+      : null
+  const legacy =
+    meta?.legacy && typeof meta.legacy === 'object'
+      ? (meta.legacy as Record<string, unknown>)
+      : null
+
+  if (meta?.requires_quote === true || meta?.pricing_mode === 'custom_quote') return true
+  if (legacy?.requires_quote === true || legacy?.is_semi === true) return true
+
+  const readyToShip = meta?.is_ready_to_ship ?? legacy?.is_ready_to_ship
+  if (readyToShip === true) return false
+
+  if (Array.isArray(legacy?.category_slugs) && legacy.category_slugs.includes('high-custom')) {
+    return true
+  }
+
+  for (const cat of product.categories || []) {
+    if (cat.handle === 'high-custom') return true
+    if (highCustomCategoryIds && highCustomCategoryIds.has(cat.id)) return true
+  }
+
   return false
 }
 

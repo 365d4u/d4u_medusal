@@ -105,6 +105,21 @@ const inFlightPricingSaves = new Map<
 >()
 const inFlightAttrSaves = new Map<string, Promise<ProductAttributesRecord>>()
 const inFlightMediaSaves = new Map<string, Promise<AdminProductSummary>>()
+// P1-6: Track in-flight variant price saves across sheet close/reopen by `${productId}:${variantId}`
+const inFlightVariantSaves = new Map<string, Promise<AdminProductSummary | undefined>>()
+
+function getInFlightVariantSavesForProduct(
+  productId: string
+): Array<{ variantId: string; promise: Promise<AdminProductSummary | undefined> }> {
+  const prefix = `${productId}:`
+  const out: Array<{ variantId: string; promise: Promise<AdminProductSummary | undefined> }> = []
+  for (const [key, promise] of inFlightVariantSaves.entries()) {
+    if (key.startsWith(prefix)) {
+      out.push({ variantId: key.slice(prefix.length), promise })
+    }
+  }
+  return out
+}
 
 interface ProductEditorSheetProps {
   sheetInstanceId: number
@@ -116,9 +131,14 @@ interface ProductEditorSheetProps {
   categoriesError: string | null
   onRetryCategories: () => void
   tags: AdminProductTag[]
+  tagsCount: number | null
   tagsStatus: 'loading' | 'loaded' | 'error'
   tagsError: string | null
+  loadingMoreTags: boolean
+  loadMoreTagsError: string | null
   onRetryTags: () => void
+  onLoadMoreTags: () => void
+  onSearchTags: (q: string) => void
   onProductSaved: (
     product: AdminProductSummary,
     created: boolean,
@@ -192,9 +212,14 @@ export function ProductEditorSheet({
   categoriesError,
   onRetryCategories,
   tags,
+  tagsCount,
   tagsStatus,
   tagsError,
+  loadingMoreTags,
+  loadMoreTagsError,
   onRetryTags,
+  onLoadMoreTags,
+  onSearchTags,
   onProductSaved,
   onPricingSaved,
 }: ProductEditorSheetProps) {
@@ -238,6 +263,10 @@ export function ProductEditorSheet({
   const [description, setDescription] = React.useState('')
   const [selectedCategoryIds, setSelectedCategoryIds] = React.useState<string[]>([])
   const [selectedTagIds, setSelectedTagIds] = React.useState<string[]>([])
+  // P0-5: Only send categories/tags in basic update when explicitly edited by operator
+  const [categoriesDirty, setCategoriesDirty] = React.useState(false)
+  const [tagsDirty, setTagsDirty] = React.useState(false)
+  const [tagSearchInput, setTagSearchInput] = React.useState('')
   // P1-1: Medusa 2.23.2 create-products workflow requires non-empty options
   const [createOptionTitle, setCreateOptionTitle] = React.useState('Style')
   const [createOptionValues, setCreateOptionValues] = React.useState('Default')
@@ -293,6 +322,8 @@ export function ProductEditorSheet({
     setDescription(p.description || '')
     setSelectedCategoryIds((p.categories || []).map(c => c.id))
     setSelectedTagIds((p.tags || []).map(tg => tg.id))
+    setCategoriesDirty(false)
+    setTagsDirty(false)
     setThumbnail(p.thumbnail || '')
     // P0-2: Preserve existing image IDs!
     setImages(
@@ -392,13 +423,24 @@ export function ProductEditorSheet({
 
       const pendingBasic = inFlightBasicSaves.get(targetId)
       const pendingMedia = inFlightMediaSaves.get(targetId)
-      if (pendingBasic || pendingMedia) {
+      const pendingVariants = getInFlightVariantSavesForProduct(targetId)
+      if (pendingBasic || pendingMedia || pendingVariants.length > 0) {
         if (pendingBasic) setSavingBasic(true)
         if (pendingMedia) setSavingMedia(true)
-        await Promise.allSettled([pendingBasic, pendingMedia])
+        if (pendingVariants.length > 0) {
+          setSavingVariantIds(new Set(pendingVariants.map(v => v.variantId)))
+        }
+        await Promise.allSettled([
+          pendingBasic,
+          pendingMedia,
+          ...pendingVariants.map(v => v.promise),
+        ])
         if (mountedRef.current && seq === reqSeqRef.current) {
           setSavingBasic(inFlightBasicSaves.has(targetId))
           setSavingMedia(inFlightMediaSaves.has(targetId))
+          setSavingVariantIds(
+            new Set(getInFlightVariantSavesForProduct(targetId).map(v => v.variantId))
+          )
         }
       }
 
@@ -456,6 +498,8 @@ export function ProductEditorSheet({
       setDescription('')
       setSelectedCategoryIds([])
       setSelectedTagIds([])
+      setCategoriesDirty(false)
+      setTagsDirty(false)
       setCreateOptionTitle('Style')
       setCreateOptionValues('Default')
       setCreateInitialSku('')
@@ -498,6 +542,7 @@ export function ProductEditorSheet({
     attrs !== null
 
   const handleToggleCategory = (catId: string, checked: boolean) => {
+    setCategoriesDirty(true)
     setSelectedCategoryIds(prev => {
       if (checked) return prev.includes(catId) ? prev : [...prev, catId]
       return prev.filter(id => id !== catId)
@@ -505,6 +550,7 @@ export function ProductEditorSheet({
   }
 
   const handleToggleTag = (tagId: string) => {
+    setTagsDirty(true)
     setSelectedTagIds(prev =>
       prev.includes(tagId) ? prev.filter(id => id !== tagId) : [...prev, tagId]
     )
@@ -596,7 +642,7 @@ export function ProductEditorSheet({
       return
     }
 
-    // Update existing product (P1-2: preserve 4-state status, only send status when changed)
+    // Update existing product (P1-2: preserve 4-state status; P0-5: omit untouched categories/tags!)
     const targetId = activeId
     if (inFlightBasicSaves.has(targetId)) return
 
@@ -606,8 +652,8 @@ export function ProductEditorSheet({
       handle: cleanHandle,
       ...(status !== initialStatus ? { status } : {}),
       description: description.trim() || null,
-      categories: selectedCategoryIds.map(id => ({ id })),
-      tags: selectedTagIds.map(id => ({ id })),
+      ...(categoriesDirty ? { categories: selectedCategoryIds.map(id => ({ id })) } : {}),
+      ...(tagsDirty ? { tags: selectedTagIds.map(id => ({ id })) } : {}),
     }
 
     const savePromise = adminApi.updateProduct(targetId, payload).finally(() => {
@@ -698,9 +744,14 @@ export function ProductEditorSheet({
     }
   }
 
-  // P0-1: Lossless variant base USD price update preserving all other prices + IDs + rules + tiers
+  // P0-1 + P0-5 + P1-6: Lossless variant USD update + partial variants merge (preserving categories/tags/images)
+  // + cross-instance in-flight lock so close/reopen awaits the write before loading baseline!
   const handleSaveVariantPrice = async (variant: AdminProductVariant) => {
-    if (!activeId || !canWriteNative || !isProductLoaded || savingVariantIds.has(variant.id)) return
+    if (!activeId || !canWriteNative || !isProductLoaded) return
+    const targetId = activeId
+    const lockKey = `${targetId}:${variant.id}`
+    if (savingVariantIds.has(variant.id) || inFlightVariantSaves.has(lockKey)) return
+
     const resolution = resolveEditableVariantBaseUsdPrice(variant)
     if (resolution.kind !== 'found') {
       toast.error(
@@ -728,23 +779,55 @@ export function ProductEditorSheet({
       return
     }
 
-    setSavingVariantIds(prev => new Set(prev).add(variant.id))
-    try {
-      const res = await adminApi.updateProductVariant(activeId, variant.id, {
-        prices: built.prices,
+    const seq = reqSeqRef.current
+    const savePromise = adminApi
+      .updateProductVariant(targetId, variant.id, { prices: built.prices })
+      .then(res => res.product)
+      .finally(() => {
+        if (inFlightVariantSaves.get(lockKey) === savePromise) {
+          inFlightVariantSaves.delete(lockKey)
+        }
       })
-      if (res.product) {
-        applyProductRecord(res.product)
-        onProductSaved(res.product, false, sheetInstanceId)
+
+    inFlightVariantSaves.set(lockKey, savePromise)
+    setSavingVariantIds(prev => new Set(prev).add(variant.id))
+
+    try {
+      const returnedProduct = await savePromise
+      if (returnedProduct?.variants) {
+        const nextVariants = returnedProduct.variants
+        const mergedProduct: AdminProductSummary = product
+          ? { ...product, variants: nextVariants }
+          : returnedProduct
+        onProductSaved(mergedProduct, false, sheetInstanceId)
+        if (mountedRef.current && seq === reqSeqRef.current) {
+          // P0-5: Merge ONLY `variants` so Medusa's default projection (which omits `categories`)
+          // NEVER wipes existing `categories`, `tags`, or `images`!
+          setProduct(prev => (prev ? { ...prev, variants: nextVariants } : prev))
+          setVariantPriceInputs(extractVariantUsdInputMap(nextVariants))
+        }
       }
-      toast.success(t('变体基础美元价已更新（其余价格均已完整保留）', 'Variant base USD price updated (all other prices preserved)'))
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        toast.success(
+          t(
+            '变体基础美元价已更新（其余价格与规则均已完整保留）',
+            'Variant base USD price updated (all other prices & rules preserved)'
+          )
+        )
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('更新变体价格失败', 'Failed to update variant price'))
+      if (mountedRef.current) {
+        toast.error(
+          err instanceof Error ? err.message : t('更新变体价格失败', 'Failed to update variant price')
+        )
+      }
     } finally {
       if (mountedRef.current) {
         setSavingVariantIds(prev => {
           const next = new Set(prev)
-          next.delete(variant.id)
+          if (!inFlightVariantSaves.has(lockKey)) {
+            next.delete(variant.id)
+          }
           return next
         })
       }
@@ -1299,14 +1382,43 @@ export function ProductEditorSheet({
                         )}
                       </div>
 
-                      {/* Product Tags Multi-Select (P2-1: distinguish error vs empty) */}
+                      {/* Product Tags Multi-Select (P2-1 error vs empty + P2-2 server search & load more) */}
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <Label>{t('商品标签', 'Product Tags')}</Label>
-                          <span className="text-xs text-muted-foreground tabular-nums">
+                          <span className="text-xs text-muted-foreground tabular-nums" data-testid="product-tags-count">
                             {t(`已选 ${selectedTagIds.length} 个`, `${selectedTagIds.length} selected`)}
+                            {tagsStatus === 'loaded' && tagsCount !== null
+                              ? ` · ${t(`已加载 ${tags.length} / 共 ${tagsCount}`, `Loaded ${tags.length} of ${tagsCount}`)}`
+                              : ''}
                           </span>
                         </div>
+
+                        <div className="flex items-center gap-2">
+                          <Input
+                            value={tagSearchInput}
+                            onChange={e => setTagSearchInput(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                onSearchTags(tagSearchInput)
+                              }
+                            }}
+                            placeholder={t('按标签名服务端搜索...', 'Search tags on server...')}
+                            className="h-8 text-xs"
+                            data-testid="product-tags-search-input"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onSearchTags(tagSearchInput)}
+                            data-testid="product-tags-search-btn"
+                          >
+                            {t('搜索', 'Search')}
+                          </Button>
+                        </div>
+
                         {tagsStatus === 'loading' ? (
                           <Skeleton className="h-10 w-full" />
                         ) : tagsStatus === 'error' ? (
@@ -1322,30 +1434,69 @@ export function ProductEditorSheet({
                           </Alert>
                         ) : tags.length === 0 ? (
                           <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
-                            {t('暂无商品标签。', 'No product tags found.')}
+                            {t('暂无匹配的商品标签。', 'No matching product tags found.')}
                           </div>
                         ) : (
-                          <div className="flex flex-wrap gap-2">
-                            {tags.map(tag => {
-                              const selected = selectedTagIds.includes(tag.id)
-                              return (
-                                <button
-                                  key={tag.id}
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap gap-2">
+                              {tags.map(tag => {
+                                const selected = selectedTagIds.includes(tag.id)
+                                return (
+                                  <button
+                                    key={tag.id}
+                                    type="button"
+                                    disabled={!canWriteNative}
+                                    onClick={() => handleToggleTag(tag.id)}
+                                    data-testid={`product-tag-${tag.value}`}
+                                    className={
+                                      selected
+                                        ? 'inline-flex items-center gap-1.5 rounded-full border border-zinc-900 bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition-colors cursor-pointer disabled:opacity-60'
+                                        : 'inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-60'
+                                    }
+                                  >
+                                    {selected && <Check className="h-3 w-3" />}
+                                    <span>{tag.value}</span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+
+                            {loadMoreTagsError && (
+                              <Alert variant="destructive" data-testid="tags-load-more-error">
+                                <AlertTriangle className="h-3.5 w-3.5" />
+                                <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+                                  <span>{loadMoreTagsError}</span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={onLoadMoreTags}
+                                    data-testid="tags-load-more-retry-btn"
+                                  >
+                                    {t('重试', 'Retry')}
+                                  </Button>
+                                </AlertDescription>
+                              </Alert>
+                            )}
+
+                            {tagsCount !== null && tags.length < tagsCount && (
+                              <div>
+                                <Button
                                   type="button"
-                                  disabled={!canWriteNative}
-                                  onClick={() => handleToggleTag(tag.id)}
-                                  data-testid={`product-tag-${tag.value}`}
-                                  className={
-                                    selected
-                                      ? 'inline-flex items-center gap-1.5 rounded-full border border-zinc-900 bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition-colors cursor-pointer disabled:opacity-60'
-                                      : 'inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-60'
-                                  }
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={loadingMoreTags}
+                                  onClick={onLoadMoreTags}
+                                  data-testid="load-more-tags-btn"
                                 >
-                                  {selected && <Check className="h-3 w-3" />}
-                                  <span>{tag.value}</span>
-                                </button>
-                              )
-                            })}
+                                  {loadingMoreTags && <Loader2 className="h-3 w-3 animate-spin" />}
+                                  {t(
+                                    `加载更多标签（剩余 ${tagsCount - tags.length}）`,
+                                    `Load More Tags (${tagsCount - tags.length} more)`
+                                  )}
+                                </Button>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
