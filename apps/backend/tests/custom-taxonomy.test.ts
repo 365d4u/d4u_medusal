@@ -25,24 +25,85 @@ const semi = category('semi-custom')
 const stock = category('ready-to-ship')
 const product = (...category_ids:string[])=>({id:'p',handle:'p',category_ids,ready:false})
 
-test('all old roots, nested and new personalized handles map once and keep unrelated memberships',()=>{
-  const mapping = {
-    'pendant-personalized':'pendant','ring-personalized':'ring','chain-personalized':'chain',
-    'bracelet-personalized':'bracelet','earrings-personalized':'earrings','logo-pendant-personalized':'logo',
-    'photo-pendant-personalized':'photo','others-pendant':'others','charm-personalized':'charm',
+test('all 41 source handles resolve to their complete existing Custom paths without creating categories',()=>{
+  const families:Record<string,Record<string,string>> = {
+    bracelet:{
+      'bangle-bracelet':'bangle','cuban-bracelet':'cuban-bracelet','dragon-scale-bracelet':'dragon-scale-bracelet',
+      'infinity-bracelet':'infinity-bracelet','letters-bracelet':'letters','others-bracelet':'others-bracelet',
+      'rope-bracelet':'rope-bracelet','tennis-bracelet':'tennis-bracelet',
+    },
+    chain:{
+      'bead-chain':'bead','box-chain':'box','cuban-chain':'cuban','dragon-scale-chain':'dragon-scale',
+      'infinity-chain':'infinity','others-chain':'others','rope-chain':'rope','tennis-chain':'tennis',
+    },
+    pendant:{
+      'circle-pendant':'circle','dogtag-pendant':'dogtag','logo-pendant':'logo',
+      'multiple-letters-pendant':'multiple-letters','others-pendant':'others-pendant','photo-pendant':'photo',
+      'single-letters-pendant':'single-letters','vertical-pendant':'vertical',
+    },
+    ring:{
+      'band-ring':'band','big-pointer':'big-pointer-ring','champion-ring':'champion','cocktail-ring':'cocktail',
+      'letters-ring':'letters-ring','others-ring':'others-ring',
+    },
+    earrings:{},glasses:{},grillz:{},'group-product':{},watch:{},
   }
-  const {plan,source} = customTaxonomy([high,semi,category('fullsemi'),category('ring',high.id),
-    category('child','ring-personalized'),category('woman'),category('hidden',semi.id,false),
-    ...Object.keys(mapping).map(name=>category(name,semi.id))])
-  for (const [handle,destination] of Object.entries(mapping)) {
-    assert.deepEqual(plan(product(handle,semi.id,'woman')),{
-      keep:['woman'],stock:false,remove:[handle,semi.id],add:[high.id,destination],
-    })
+  const categories = [high,semi,category('fullsemi'),category('woman')]
+  const expected = new Map<string,string[]>([[semi.id,[high.id]],['fullsemi',[high.id,'ring']]])
+  for (const [family,children] of Object.entries(families)) {
+    const parent = family+'-personalized'
+    categories.push(category(parent,semi.id),category(family,high.id))
+    expected.set(parent,[high.id,family])
+    for (const [name,leaf] of Object.entries(children)) {
+      const old = name === 'big-pointer' ? name : name+'-personalized'
+      categories.push(category(old,parent),category(leaf,family))
+      expected.set(old,[high.id,family,leaf])
+    }
   }
-  assert.deepEqual(plan(product('fullsemi','child')).add,[high.id,'ring'])
-  assert.deepEqual(plan(product('fullsemi',high.id,'ring')).add,[])
-  assert.deepEqual(plan(product(semi.id)).add,[high.id,'others'])
-  assert.equal(source.has('hidden'),false)
+  const {plan,source,custom,byHandle} = customTaxonomy(categories.reverse())
+  assert.equal(expected.size,41)
+  assert.deepEqual(new Set(source.keys()),new Set(expected.keys()))
+  for (const [old,add] of expected) {
+    assert.deepEqual(plan(product(old,'woman')),{stock:false,keep:['woman'],remove:[old],add},old)
+    assert.ok(add.every(handle=>custom.has(byHandle.get(handle)!.id)))
+  }
+  assert.deepEqual(plan(product('others-pendant')),{
+    stock:false,keep:['others-pendant'],remove:[],add:[],
+  })
+  assert.deepEqual(plan(product('others-pendant-personalized','pendant-personalized',semi.id)).add,
+    [high.id,'pendant','others-pendant'])
+  assert.deepEqual(plan(product('fullsemi','big-pointer','ring',high.id)).add,['big-pointer-ring'])
+  assert.deepEqual(plan(product('logo-pendant-personalized','photo-pendant-personalized','pendant')).add,
+    [high.id,'logo','photo'])
+})
+
+test('protected trees win over source-like handles, even below a hidden ancestor',()=>{
+  for (const parent of [high,stock]) {
+    const {source,plan} = customTaxonomy([high,stock,semi,category('big-pointer',parent.id),
+      category('ring-personalized',parent.id),category('hidden',parent.id,false),
+      category('logo-pendant-personalized','hidden'),category('child','ring-personalized')])
+    assert.deepEqual([...source.keys()],[semi.id])
+    assert.deepEqual(plan(product('big-pointer','ring-personalized')).remove,[])
+  }
+})
+
+test('unknown leaves use a visible matching branch or stop at the closest matched parent',()=>{
+  const {plan,source} = customTaxonomy([high,semi,category('pendant',high.id),category('pendant-personalized',semi.id),
+    category('chain',high.id),category('others','chain'),category('enamel','pendant'),category('charm','enamel'),
+    category('hidden','pendant',false),{...category('staff','pendant'),is_internal:true},
+    category('child','pendant-personalized'),category('new-personalized',semi.id),category('inactive',semi.id,false),
+    ...['charm','missing','others','hidden','staff'].map(h=>category(h+'-personalized','pendant-personalized'))])
+  assert.deepEqual(plan(product('charm-personalized')).add,[high.id,'pendant','enamel','charm'])
+  for (const handle of ['child','missing-personalized','others-personalized','hidden-personalized','staff-personalized']) {
+    assert.deepEqual(plan(product(handle)).add,[high.id,'pendant'])
+  }
+  assert.deepEqual(plan(product('new-personalized')).add,[high.id])
+  assert.equal(source.has('inactive'),false)
+})
+
+test('a known leaf in a conflicting family cannot silently redirect products',()=>{
+  const {plan} = customTaxonomy([high,semi,category('chain',high.id),category('pendant',high.id),
+    category('others-pendant','chain'),category('others-pendant-personalized',semi.id)])
+  assert.throws(()=>plan(product('others-pendant-personalized')),/others-pendant/)
 })
 
 test('stock descendants and legacy stock flags always take precedence, conflicts fail closed',()=>{

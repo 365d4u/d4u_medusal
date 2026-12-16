@@ -26,15 +26,59 @@ type Category = {
 }
 type Product = { id:string; handle:string; category_ids:string[]; ready:boolean }
 
-function target(handle: string) {
-  switch (handle) {
-    case 'fullsemi': return 'ring'
-    case 'logo-pendant-personalized': return 'logo'
-    case 'photo-pendant-personalized': return 'photo'
-    case 'others-pendant': return 'others'
-    default: return handle.endsWith('-personalized') ? handle.slice(0,-'-personalized'.length) : undefined
-  }
-}
+// Exact paths relative to high-custom. The similarly named Others leaves
+// belong to different families and must never be resolved by display name.
+const targets = new Map<string,string[]>([
+  ['semi-custom',[]],
+  ['fullsemi',['ring']],
+
+  ['bracelet-personalized',['bracelet']],
+  ['bangle-bracelet-personalized',['bracelet','bangle']],
+  ['cuban-bracelet-personalized',['bracelet','cuban-bracelet']],
+  ['dragon-scale-bracelet-personalized',['bracelet','dragon-scale-bracelet']],
+  ['infinity-bracelet-personalized',['bracelet','infinity-bracelet']],
+  ['letters-bracelet-personalized',['bracelet','letters']],
+  ['others-bracelet-personalized',['bracelet','others-bracelet']],
+  ['rope-bracelet-personalized',['bracelet','rope-bracelet']],
+  ['tennis-bracelet-personalized',['bracelet','tennis-bracelet']],
+
+  ['chain-personalized',['chain']],
+  ['bead-chain-personalized',['chain','bead']],
+  ['box-chain-personalized',['chain','box']],
+  ['cuban-chain-personalized',['chain','cuban']],
+  ['dragon-scale-chain-personalized',['chain','dragon-scale']],
+  ['infinity-chain-personalized',['chain','infinity']],
+  ['others-chain-personalized',['chain','others']],
+  ['rope-chain-personalized',['chain','rope']],
+  ['tennis-chain-personalized',['chain','tennis']],
+
+  ['earrings-personalized',['earrings']],
+  ['glasses-personalized',['glasses']],
+  ['grillz-personalized',['grillz']],
+  ['group-product-personalized',['group-product']],
+
+  ['pendant-personalized',['pendant']],
+  ['circle-pendant-personalized',['pendant','circle']],
+  ['dogtag-pendant-personalized',['pendant','dogtag']],
+  ['logo-pendant-personalized',['pendant','logo']],
+  ['multiple-letters-pendant-personalized',['pendant','multiple-letters']],
+  ['others-pendant-personalized',['pendant','others-pendant']],
+  ['photo-pendant-personalized',['pendant','photo']],
+  ['single-letters-pendant-personalized',['pendant','single-letters']],
+  ['vertical-pendant-personalized',['pendant','vertical']],
+
+  ['ring-personalized',['ring']],
+  ['band-ring-personalized',['ring','band']],
+  ['big-pointer',['ring','big-pointer-ring']],
+  ['champion-ring-personalized',['ring','champion']],
+  ['cocktail-ring-personalized',['ring','cocktail']],
+  ['letters-ring-personalized',['ring','letters-ring']],
+  ['others-ring-personalized',['ring','others-ring']],
+
+  ['watch-personalized',['watch']],
+])
+const suffix = '-personalized'
+const targetParents = new Map([...targets.values()].filter(path=>path.length === 2).map(([parent,leaf])=>[leaf,parent]))
 
 export function customTaxonomy(categories: Category[]) {
   const byId = new Map(categories.map(c=>[c.id,c]))
@@ -53,7 +97,8 @@ export function customTaxonomy(categories: Category[]) {
     return path
   }
 
-  const source = new Map<string,string | undefined>()
+  const source = new Map<string,string[]>()
+  const publicPaths = new Map<string,string[]>()
   const ready = new Set<string>()
   const custom = new Set<string>()
   for (const c of categories) {
@@ -63,14 +108,44 @@ export function customTaxonomy(categories: Category[]) {
       ready.add(c.id)
       continue
     }
+    // Membership in Custom always wins over a legacy-looking handle, even
+    // beneath an inactive or internal ancestor. Never retire a Custom node.
+    if (path.includes(root)) {
+      if (path.every(a=>a.is_active)) {
+        custom.add(c.id)
+        if (path.every(a=>!a.is_internal))
+          publicPaths.set(c.handle,path.slice(0,path.indexOf(root)).reverse().map(a=>a.handle))
+      }
+      continue
+    }
     if (!c.is_active) continue
-    const mapped = path.map(a=>target(a.handle)).find(Boolean)
-    if (mapped || path.some(a=>a.handle === 'semi-custom')) source.set(c.id,mapped)
-    else if (path.includes(root) && path.every(a=>a.is_active)) custom.add(c.id)
+    const legacy = path.map(a=>a.handle).filter(h=>targets.has(h) || h.endsWith(suffix))
+    if (legacy.length) source.set(c.id,legacy.reverse())
   }
-  if (!custom.has(root.id)) throw new Error('Invalid high-custom ancestry')
+  if (!publicPaths.has(root.handle)) throw new Error('Invalid high-custom ancestry')
 
-  const rootId = root.id
+  function destination(legacy: string[]) {
+    let path: string[] = []
+    for (const handle of legacy) {
+      const exact = targets.get(handle)
+      if (!exact) {
+        // Unknown mirrors may reuse an existing public descendant. Never
+        // invent a leaf or select a namesake from a different family.
+        const found = publicPaths.get(handle.slice(0,-suffix.length))
+        if (found && path.every((part,i)=>found[i] === part)) path = found
+        continue
+      }
+      path = []
+      for (const part of exact) {
+        const found = publicPaths.get(part)
+        if (!byHandle.has(part)) path = [...path,part]
+        else if (found && path.every((ancestor,i)=>found[i] === ancestor)) path = found
+        else throw new Error('Target is not a public Custom category: '+part)
+      }
+    }
+    return path
+  }
+
   function plan(p: Product) {
     const stock = p.ready || p.category_ids.some(id=>ready.has(id))
     const remove = p.category_ids.filter(id=>source.has(id))
@@ -79,18 +154,12 @@ export function customTaxonomy(categories: Category[]) {
     if (!stock && remove.length) {
       add.add('high-custom')
       for (const id of remove) {
-        const handle = source.get(id)
-        if (handle) add.add(handle)
+        for (const handle of destination(source.get(id)!)) add.add(handle)
       }
-      // A direct Signature Designs assignment has no subtype to infer.
-      if (add.size === 1 && !keep.some(id=>id !== rootId && custom.has(id))) add.add('others')
-    }
-    for (const handle of add) {
-      const existing = byHandle.get(handle)
-      if (!existing) continue
-      if (!custom.has(existing.id) || lineage(existing).some(a=>a.is_internal))
-        throw new Error('Target is not a public Custom category: '+handle)
-      if (keep.includes(existing.id)) add.delete(handle)
+      for (const id of keep) {
+        const existing = byId.get(id)
+        if (existing) add.delete(existing.handle)
+      }
     }
     return {stock,keep,remove,add:[...add]}
   }
@@ -216,7 +285,9 @@ export async function consolidateCustomCategories({db,productService,pricing,cus
   const counts = {created_categories:0,updated_products:0,deactivated_categories:0,written_specs:0,removed_prices:0}
   if (apply) for (const handle of create) {
     const name = handle.split('-').map(word=>word.charAt(0).toUpperCase()+word.slice(1)).join(' ')
-    const category = await productService.createProductCategories({handle,name,parent_category_id:root.id,is_active:true})
+    // Plans list parents before children. Only explicitly mapped paths can be missing.
+    const parent = byHandle.get(targetParents.get(handle) ?? root.handle)!
+    const category = await productService.createProductCategories({handle,name,parent_category_id:parent.id,is_active:true})
     byHandle.set(handle,category)
     custom.add(category.id)
     counts.created_categories++
