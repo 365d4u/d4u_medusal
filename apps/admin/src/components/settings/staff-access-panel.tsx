@@ -1,0 +1,1248 @@
+'use client'
+
+import * as React from 'react'
+import { toast } from 'sonner'
+import {
+  AlertTriangle,
+  Check,
+  Clock,
+  Copy,
+  KeyRound,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  UserCheck,
+  UserCog,
+  Users,
+} from 'lucide-react'
+import { AdminApiError } from '@/lib/api-client'
+import type { StaffGrant, StaffRole } from '@/lib/admin-types'
+import { formatDateTime } from '@/lib/format'
+import { useAdminI18n } from '@/lib/i18n'
+import { useStaffSession } from '@/lib/session-context'
+import {
+  CUSTOM_ORDER_ROLES,
+  buildStaffAccessSubmitPayload,
+  checkSelfLockoutGuard,
+  formatPhase3Error,
+  phase3Api,
+  sortIamIdentities,
+  translateCustomOrderRole,
+  translateStaffPage,
+  type StaffAccessListResponse,
+  type StaffEditorMode,
+  type StaffIamIdentityRecord,
+  type StaffUserRecord,
+} from '@/lib/phase3-api'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Separator } from '@/components/ui/separator'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+
+type StatusFilter = 'all' | 'pending' | 'bound' | 'disabled'
+
+interface EditorFormState {
+  mode: StaffEditorMode
+  user_id: string
+  iam_binding_id: string
+  enabled: boolean
+  super_admin: boolean
+  pages: string[]
+  custom_order_role: StaffRole
+  create_invoices: boolean
+  manage_payment_limit: boolean
+}
+
+function grantToFields(grant: StaffGrant | null | undefined) {
+  return {
+    enabled: grant ? grant.enabled === true : true,
+    super_admin: grant?.super_admin === true,
+    pages: Array.isArray(grant?.pages) ? [...grant.pages] : [],
+    custom_order_role: (grant?.custom_order_role || 'staff') as StaffRole,
+    create_invoices: grant?.create_invoices === true,
+    manage_payment_limit: grant?.manage_payment_limit === true,
+  }
+}
+
+function userDisplayName(user: StaffUserRecord): string {
+  const full = [user.first_name, user.last_name]
+    .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    .join(' ')
+    .trim()
+  return full || user.email || user.id
+}
+
+function iamDisplayName(identity: StaffIamIdentityRecord, fallback: string): string {
+  if (identity.display_name && identity.display_name.trim()) return identity.display_name.trim()
+  return identity.subject || fallback
+}
+
+function initialsFrom(name: string): string {
+  const clean = name.trim()
+  if (!clean) return 'S'
+  const parts = clean.split(/\s+/)
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+  }
+  return clean.slice(0, 2).toUpperCase()
+}
+
+function computeTargetFingerprint(data: StaffAccessListResponse, form: EditorFormState): string {
+  const iam = data.iam_identities.find(i => i.id === form.iam_binding_id)
+  const user = data.users.find(u => u.id === form.user_id)
+  return JSON.stringify([
+    data.self,
+    iam ? [iam.id, iam.user_id, iam.grant?.updated_at ?? null, iam.grant?.enabled ?? null] : null,
+    user ? [user.id, user.grant?.updated_at ?? null, user.grant?.enabled ?? null] : null,
+  ])
+}
+
+export function StaffAccessPanel() {
+  const { locale, t } = useAdminI18n()
+  const { refreshSession } = useStaffSession()
+
+  const [data, setData] = React.useState<StaffAccessListResponse | null>(null)
+  const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
+
+  const [activeTab, setActiveTab] = React.useState<'iam' | 'users'>('iam')
+  const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all')
+  const [searchQuery, setSearchQuery] = React.useState('')
+  const [copiedSubject, setCopiedSubject] = React.useState<string | null>(null)
+
+  // Sheet editor state
+  const [sheetOpen, setSheetOpen] = React.useState(false)
+  const [form, setForm] = React.useState<EditorFormState | null>(null)
+  const [openedFingerprint, setOpenedFingerprint] = React.useState<string | null>(null)
+  const [submitError, setSubmitError] = React.useState<string | null>(null)
+  const [submitting, setSubmitting] = React.useState(false)
+
+  const submittingRef = React.useRef(false)
+  const loadSeqRef = React.useRef(0)
+
+  const loadList = React.useCallback(async (): Promise<StaffAccessListResponse | null> => {
+    const seq = ++loadSeqRef.current
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const res = await phase3Api.getStaffAccess()
+      if (seq !== loadSeqRef.current) return null
+      setData(res)
+      return res
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return null
+      if (err instanceof AdminApiError && (err.status === 401 || err.status === 403)) {
+        void refreshSession()
+      }
+      setLoadError(formatPhase3Error(err, locale))
+      return null
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false)
+    }
+  }, [locale, refreshSession])
+
+  React.useEffect(() => {
+    void loadList()
+  }, [loadList])
+
+  const sortedIam = React.useMemo(
+    () => sortIamIdentities(data?.iam_identities || []),
+    [data?.iam_identities]
+  )
+
+  const userById = React.useMemo(() => {
+    const map = new Map<string, StaffUserRecord>()
+    for (const u of data?.users || []) map.set(u.id, u)
+    return map
+  }, [data?.users])
+
+  const pendingIamCount = React.useMemo(
+    () => sortedIam.filter(item => !item.user_id).length,
+    [sortedIam]
+  )
+  const boundIamCount = sortedIam.length - pendingIamCount
+  const disabledUsersCount = React.useMemo(
+    () => (data?.users || []).filter(u => u.grant && !u.grant.enabled).length,
+    [data?.users]
+  )
+
+  const filteredIam = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return sortedIam.filter(item => {
+      const boundUser = item.user_id ? userById.get(item.user_id) : undefined
+      const effectiveGrant = boundUser?.grant ?? item.grant
+      const isPending = !item.user_id
+      const isDisabled = !isPending && effectiveGrant?.enabled === false
+
+      if (statusFilter === 'pending' && !isPending) return false
+      if (statusFilter === 'bound' && isPending) return false
+      if (statusFilter === 'disabled' && !isDisabled) return false
+
+      if (q) {
+        const hay = [
+          item.display_name,
+          item.email,
+          item.subject,
+          item.upstream_subject,
+          item.user_id,
+          boundUser?.email,
+          boundUser?.first_name,
+          boundUser?.last_name,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [sortedIam, userById, statusFilter, searchQuery])
+
+  const filteredUsers = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return (data?.users || []).filter(u => {
+      const isDisabled = u.grant?.enabled === false
+      if (statusFilter === 'disabled' && !isDisabled) return false
+      if (statusFilter === 'pending') return false
+      if (q) {
+        const hay = [u.id, u.email, u.first_name, u.last_name].filter(Boolean).join(' ').toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [data?.users, statusFilter, searchQuery])
+
+  const openIamEditor = (identity: StaffIamIdentityRecord) => {
+    if (!data || submittingRef.current) return
+    const boundUser = identity.user_id ? userById.get(identity.user_id) : undefined
+    const nextForm: EditorFormState = identity.user_id
+      ? {
+          mode: 'iam_bind',
+          iam_binding_id: identity.id,
+          user_id: identity.user_id,
+          ...grantToFields(boundUser?.grant ?? identity.grant),
+        }
+      : {
+          mode: 'iam_create',
+          iam_binding_id: identity.id,
+          user_id: '',
+          ...grantToFields(null),
+        }
+    setForm(nextForm)
+    setOpenedFingerprint(computeTargetFingerprint(data, nextForm))
+    setSubmitError(null)
+    setSheetOpen(true)
+  }
+
+  const openUserEditor = (user: StaffUserRecord) => {
+    if (!data || submittingRef.current) return
+    const nextForm: EditorFormState = {
+      mode: 'user_edit',
+      iam_binding_id: '',
+      user_id: user.id,
+      ...grantToFields(user.grant),
+    }
+    setForm(nextForm)
+    setOpenedFingerprint(computeTargetFingerprint(data, nextForm))
+    setSubmitError(null)
+    setSheetOpen(true)
+  }
+
+  const selectedIam = React.useMemo(() => {
+    if (!form?.iam_binding_id || !data) return null
+    return data.iam_identities.find(i => i.id === form.iam_binding_id) || null
+  }, [data, form?.iam_binding_id])
+
+  const selectedUser = React.useMemo(() => {
+    if (!form?.user_id || !data) return null
+    return data.users.find(u => u.id === form.user_id) || null
+  }, [data, form?.user_id])
+
+  const isStale = React.useMemo(() => {
+    if (!data || !form || !openedFingerprint) return false
+    return computeTargetFingerprint(data, form) !== openedFingerprint
+  }, [data, form, openedFingerprint])
+
+  const selfGuard = React.useMemo(() => {
+    if (!data || !form) {
+      return { blocked: false, reason: null, isSelfAccount: false, isSelfIamIdentity: false }
+    }
+    return checkSelfLockoutGuard({
+      selfUserId: data.self,
+      targetUserId: form.mode === 'iam_create' ? '' : form.user_id,
+      selectedIamIdentity:
+        form.mode === 'iam_create' || form.mode === 'iam_bind' ? selectedIam : null,
+      enabled: form.enabled,
+      superAdmin: form.super_admin,
+      locale,
+    })
+  }, [data, form, selectedIam, locale])
+
+  const handleTogglePage = (pageId: string, checked: boolean) => {
+    if (!form || submitting) return
+    setForm(prev => {
+      if (!prev) return prev
+      const pages = checked
+        ? [...new Set([...prev.pages, pageId])]
+        : prev.pages.filter(p => p !== pageId)
+      return { ...prev, pages }
+    })
+    setSubmitError(null)
+  }
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!data || !form || submittingRef.current) return
+    if (isStale) {
+      setSubmitError(
+        t('员工数据已在后台更新，请先关闭并重新打开编辑抽屉。', 'Staff data changed on server. Reopen the drawer before saving.')
+      )
+      return
+    }
+
+    const built = buildStaffAccessSubmitPayload({
+      iamEnabled: data.iam_enabled,
+      selfUserId: data.self,
+      mode: form.mode,
+      userId: form.user_id,
+      iamBindingId: form.iam_binding_id,
+      selectedIamIdentity:
+        form.mode === 'iam_create' || form.mode === 'iam_bind' ? selectedIam : null,
+      enabled: form.enabled,
+      superAdmin: form.super_admin,
+      pages: form.pages,
+      customOrderRole: form.custom_order_role,
+      createInvoices: form.create_invoices,
+      managePaymentLimit: form.manage_payment_limit,
+      validPageIds: data.pages.map(p => p.id),
+      locale,
+    })
+
+    if (!built.ok) {
+      setSubmitError(built.error)
+      return
+    }
+
+    submittingRef.current = true
+    setSubmitting(true)
+    setSubmitError(null)
+    try {
+      await phase3Api.saveStaffAccess(built.payload)
+      const fresh = await loadList()
+      if (fresh) {
+        toast.success(
+          form.mode === 'iam_create'
+            ? t('已为该 365D IAM 员工开通运营台账号与权限', 'Provisioned staff account and permissions')
+            : t('员工权限配置已保存生效', 'Staff permissions saved')
+        )
+        setSheetOpen(false)
+      }
+    } catch (err) {
+      setSubmitError(formatPhase3Error(err, locale))
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
+  }
+
+  const handleCopySubject = async (subject: string) => {
+    try {
+      await navigator.clipboard?.writeText(subject)
+      setCopiedSubject(subject)
+      toast.success(t('已复制 IAM Subject', 'Copied IAM Subject'))
+      setTimeout(() => setCopiedSubject(prev => (prev === subject ? null : prev)), 1500)
+    } catch {
+      // Ignore clipboard failures
+    }
+  }
+
+  const renderGrantBadges = (grant: StaffGrant | null | undefined) => {
+    if (!grant) {
+      return <Badge variant="muted">{t('未配置', 'Unconfigured')}</Badge>
+    }
+    if (!grant.enabled) {
+      return <Badge variant="destructive">{t('已停用', 'Disabled')}</Badge>
+    }
+    if (grant.super_admin) {
+      return (
+        <Badge variant="default">
+          <ShieldCheck className="h-3 w-3" />
+          {t('超级管理员', 'Superadmin')}
+        </Badge>
+      )
+    }
+    return (
+      <div className="flex flex-wrap items-center gap-1">
+        <Badge variant="success" className="tabular-nums">
+          {t(`${grant.pages.length} 项页面权限`, `${grant.pages.length} pages`)}
+        </Badge>
+        {grant.custom_order_role && (
+          <Badge variant="info">
+            {translateCustomOrderRole(grant.custom_order_role, locale)}
+          </Badge>
+        )}
+        {grant.create_invoices && (
+          <Badge variant="outline">{t('可开发票', 'Invoices')}</Badge>
+        )}
+        {grant.manage_payment_limit && (
+          <Badge variant="warning">{t('限额豁免', 'Limit Override')}</Badge>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-6" data-testid="staff-access-panel">
+      {/* Header */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">
+              {t('员工与 365D IAM 权限管理', 'Staff & 365D IAM Permissions')}
+            </h1>
+            {data && (
+              <Badge variant={data.iam_enabled ? 'success' : 'muted'}>
+                <KeyRound className="h-3 w-3" />
+                {data.iam_enabled ? t('365D IAM 已启用', '365D IAM Active') : t('传统模式', 'Legacy Mode')}
+              </Badge>
+            )}
+            {pendingIamCount > 0 && (
+              <Badge
+                variant="warning"
+                className="tabular-nums cursor-pointer"
+                onClick={() => {
+                  setActiveTab('iam')
+                  setStatusFilter('pending')
+                }}
+                data-testid="staff-pending-badge"
+              >
+                <Clock className="h-3 w-3" />
+                {t(`待开通 ${pendingIamCount} 人`, `${pendingIamCount} Pending Access`)}
+              </Badge>
+            )}
+          </div>
+          <p className="text-sm text-muted-foreground">
+            {t(
+              '审核通过 365D IAM（飞书）首次登录的待开通员工，分配页面权限矩阵、定制订单角色与发票专项权限。',
+              'Approve pending 365D IAM staff identities, assign page-level grants, custom order roles, and invoice/limit permissions.'
+            )}
+          </p>
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={loading || submitting}
+          onClick={() => void loadList()}
+          data-testid="staff-refresh-btn"
+        >
+          <RefreshCw className={loading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+          {t('刷新列表', 'Refresh')}
+        </Button>
+      </div>
+
+      {/* Load Error */}
+      {loadError && (
+        <Alert variant="destructive" data-testid="staff-load-error">
+          <AlertTriangle className="h-4 w-4" />
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <AlertTitle>{t('加载员工权限列表失败', 'Failed to load staff access list')}</AlertTitle>
+              <AlertDescription>{loadError}</AlertDescription>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="bg-background shrink-0"
+              onClick={() => void loadList()}
+            >
+              {t('重试', 'Retry')}
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      {/* Pending Banner */}
+      {data && pendingIamCount > 0 && (
+        <Alert variant="warning" data-testid="staff-pending-banner">
+          <Clock className="h-4 w-4" />
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <AlertTitle>
+                {t(
+                  `当前有 ${pendingIamCount} 位 365D IAM 员工等待开通（Admin Access Pending）`,
+                  `${pendingIamCount} 365D IAM staff member(s) awaiting Admin Access`
+                )}
+              </AlertTitle>
+              <AlertDescription>
+                {t(
+                  '待开通员工已置顶高亮，点击右侧「开通授权」即可创建运营台账号或绑定已有账号。',
+                  'Pending identities are pinned at the top. Click "Grant Access" to provision or bind their account.'
+                )}
+              </AlertDescription>
+            </div>
+            {statusFilter !== 'pending' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="bg-background shrink-0"
+                onClick={() => {
+                  setActiveTab('iam')
+                  setStatusFilter('pending')
+                }}
+              >
+                {t('仅看待开通', 'Show Pending Only')}
+              </Button>
+            )}
+          </div>
+        </Alert>
+      )}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>{t('365D IAM 身份总数', '365D IAM Identities')}</CardDescription>
+            <CardTitle className="text-2xl font-semibold tabular-nums">
+              {loading && !data ? <Skeleton className="h-7 w-14" /> : sortedIam.length}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground tabular-nums">
+            {t(`已绑定 ${boundIamCount} · 待开通 ${pendingIamCount}`, `Bound ${boundIamCount} · Pending ${pendingIamCount}`)}
+          </CardContent>
+        </Card>
+
+        <Card
+          className="cursor-pointer transition-colors hover:bg-zinc-50/80"
+          onClick={() => {
+            setActiveTab('iam')
+            setStatusFilter(statusFilter === 'pending' ? 'all' : 'pending')
+          }}
+          data-testid="staff-kpi-pending"
+        >
+          <CardHeader className="pb-2">
+            <CardDescription>{t('待开通授权', 'Admin Access Pending')}</CardDescription>
+            <CardTitle
+              className={
+                pendingIamCount > 0
+                  ? 'text-2xl font-semibold tabular-nums text-amber-700'
+                  : 'text-2xl font-semibold tabular-nums'
+              }
+            >
+              {loading && !data ? <Skeleton className="h-7 w-14" /> : pendingIamCount}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            {pendingIamCount > 0
+              ? t('点击快速筛选待开通员工', 'Click to filter pending identities')
+              : t('所有 IAM 身份均已开通', 'All IAM identities provisioned')}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>{t('运营台账号总数', 'Admin Accounts')}</CardDescription>
+            <CardTitle className="text-2xl font-semibold tabular-nums">
+              {loading && !data ? <Skeleton className="h-7 w-14" /> : data?.users.length ?? 0}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground tabular-nums">
+            {t(
+              `有效 ${(data?.users.length ?? 0) - disabledUsersCount} · 已停用 ${disabledUsersCount}`,
+              `Active ${(data?.users.length ?? 0) - disabledUsersCount} · Disabled ${disabledUsersCount}`
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>{t('页面权限模块', 'Permission Modules')}</CardDescription>
+            <CardTitle className="text-2xl font-semibold tabular-nums">
+              {loading && !data ? <Skeleton className="h-7 w-14" /> : data?.pages.length ?? 0}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            {t('细粒度页面与定制角色矩阵', 'Granular page & role matrix')}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Filter & Search Toolbar */}
+      <Card>
+        <CardContent className="flex flex-col gap-3 pt-5 md:flex-row md:items-center md:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', zh: '全部', en: 'All' },
+                { id: 'pending', zh: `待开通 (${pendingIamCount})`, en: `Pending (${pendingIamCount})` },
+                { id: 'bound', zh: `已绑定 (${boundIamCount})`, en: `Bound (${boundIamCount})` },
+                { id: 'disabled', zh: '已停用', en: 'Disabled' },
+              ] as const
+            ).map(f => (
+              <Button
+                key={f.id}
+                type="button"
+                size="sm"
+                variant={statusFilter === f.id ? 'default' : 'outline'}
+                onClick={() => setStatusFilter(f.id)}
+                data-testid={`staff-filter-${f.id}`}
+              >
+                {t(f.zh, f.en)}
+              </Button>
+            ))}
+          </div>
+
+          <div className="relative w-full md:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              placeholder={t('搜索姓名、邮箱或 IAM Subject...', 'Search name, email, or IAM subject...')}
+              className="pl-8"
+              data-testid="staff-search-input"
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Main Lists Tabs */}
+      <Tabs value={activeTab} onValueChange={v => setActiveTab(v as 'iam' | 'users')}>
+        <TabsList>
+          <TabsTrigger value="iam" data-testid="staff-tab-iam">
+            <KeyRound className="mr-1.5 h-3.5 w-3.5" />
+            {t('365D IAM 员工身份', '365D IAM Identities')} ({filteredIam.length})
+          </TabsTrigger>
+          <TabsTrigger value="users" data-testid="staff-tab-users">
+            <Users className="mr-1.5 h-3.5 w-3.5" />
+            {t('运营台账号列表', 'Admin Accounts')} ({filteredUsers.length})
+          </TabsTrigger>
+        </TabsList>
+
+        {/* IAM Identities Table */}
+        <TabsContent value="iam">
+          <Card className="overflow-hidden">
+            {loading && !data ? (
+              <CardContent className="space-y-3 pt-6">
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+              </CardContent>
+            ) : filteredIam.length === 0 ? (
+              <CardContent className="py-12 text-center text-sm text-muted-foreground">
+                {t('当前筛选条件下暂无 365D IAM 员工记录。', 'No 365D IAM identities match the current filter.')}
+              </CardContent>
+            ) : (
+              <Table data-testid="staff-iam-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('开通状态', 'Access State')}</TableHead>
+                    <TableHead>{t('员工姓名与邮箱', 'Staff Member')}</TableHead>
+                    <TableHead>{t('365D IAM Subject / 上游身份', 'IAM Subject / Upstream')}</TableHead>
+                    <TableHead>{t('绑定账号与权限摘要', 'Bound Account & Grants')}</TableHead>
+                    <TableHead>{t('最近登录', 'Last Sign-in')}</TableHead>
+                    <TableHead className="text-right">{t('操作', 'Action')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredIam.map(identity => {
+                    const isPending = !identity.user_id
+                    const isSelf = Boolean(identity.user_id && identity.user_id === data?.self)
+                    const boundUser = identity.user_id ? userById.get(identity.user_id) : undefined
+                    const effectiveGrant = boundUser?.grant ?? identity.grant
+                    const name = iamDisplayName(identity, t('未命名员工', 'Unnamed Staff'))
+                    return (
+                      <TableRow
+                        key={identity.id}
+                        className={
+                          isPending
+                            ? 'cursor-pointer bg-amber-50/50 hover:bg-amber-50'
+                            : 'cursor-pointer'
+                        }
+                        onClick={() => openIamEditor(identity)}
+                        data-testid={`iam-identity-row-${identity.id}`}
+                      >
+                        <TableCell className="whitespace-nowrap">
+                          {isPending ? (
+                            <Badge variant="warning" data-testid={`iam-pending-pill-${identity.id}`}>
+                              <Clock className="h-3 w-3" />
+                              {t('待开通', 'Pending')}
+                            </Badge>
+                          ) : (
+                            <Badge variant="success">
+                              <UserCheck className="h-3 w-3" />
+                              {t('已绑定', 'Bound')}
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-2.5">
+                            <Avatar className="h-8 w-8">
+                              <AvatarFallback className="text-xs font-semibold">
+                                {initialsFrom(name)}
+                              </AvatarFallback>
+                            </Avatar>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-foreground">{name}</span>
+                                {isSelf && (
+                                  <Badge variant="default" className="text-[10px]">
+                                    {t('当前超管', 'Current You')}
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="truncate text-xs text-muted-foreground">
+                                {identity.email || t('未返回邮箱', 'No email')}
+                              </div>
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-1.5">
+                              <code className="max-w-[180px] truncate rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                                {identity.subject}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation()
+                                  void handleCopySubject(identity.subject)
+                                }}
+                                aria-label={t('复制 Subject', 'Copy Subject')}
+                                className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
+                              >
+                                {copiedSubject === identity.subject ? (
+                                  <Check className="h-3 w-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                              </button>
+                            </div>
+                            {identity.upstream_subject && (
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                {identity.upstream_provider === 'feishu' ? 'Feishu: ' : ''}
+                                {identity.upstream_subject}
+                              </span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          {isPending ? (
+                            <span className="text-xs text-amber-800">
+                              {t('尚未分配运营台账号（Admin Access Pending）', 'No bound admin account yet')}
+                            </span>
+                          ) : (
+                            <div className="space-y-1">
+                              <div className="text-xs font-medium text-foreground">
+                                {boundUser ? userDisplayName(boundUser) : identity.user_id}
+                              </div>
+                              {renderGrantBadges(effectiveGrant)}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                          {formatDateTime(identity.last_login_at, locale)}
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={isPending ? 'default' : 'outline'}
+                            onClick={e => {
+                              e.stopPropagation()
+                              openIamEditor(identity)
+                            }}
+                            data-testid={`iam-edit-btn-${identity.id}`}
+                          >
+                            <UserCog className="h-3.5 w-3.5" />
+                            {isPending ? t('开通授权', 'Grant Access') : t('编辑权限', 'Edit Access')}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </Card>
+        </TabsContent>
+
+        {/* Direct Admin Users Table */}
+        <TabsContent value="users">
+          <Card className="overflow-hidden">
+            {filteredUsers.length === 0 ? (
+              <CardContent className="py-12 text-center text-sm text-muted-foreground">
+                {t('暂无匹配的运营台账号。', 'No matching admin accounts.')}
+              </CardContent>
+            ) : (
+              <Table data-testid="staff-users-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('运营台账号', 'Admin Account')}</TableHead>
+                    <TableHead>{t('权限状态', 'Grant Summary')}</TableHead>
+                    <TableHead>{t('定制角色', 'Custom Role')}</TableHead>
+                    <TableHead>{t('最近更新', 'Updated At')}</TableHead>
+                    <TableHead className="text-right">{t('操作', 'Action')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredUsers.map(user => {
+                    const isSelf = user.id === data?.self
+                    return (
+                      <TableRow
+                        key={user.id}
+                        className="cursor-pointer"
+                        onClick={() => openUserEditor(user)}
+                        data-testid={`staff-user-row-${user.id}`}
+                      >
+                        <TableCell>
+                          <div className="flex flex-col gap-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-medium text-foreground">{userDisplayName(user)}</span>
+                              {isSelf && (
+                                <Badge variant="default" className="text-[10px]">
+                                  {t('当前超管', 'Current You')}
+                                </Badge>
+                              )}
+                            </div>
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {user.email || user.id}
+                            </span>
+                          </div>
+                        </TableCell>
+                        <TableCell>{renderGrantBadges(user.grant)}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {translateCustomOrderRole(user.grant?.custom_order_role, locale)}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                          {formatDateTime(user.grant?.updated_at, locale)}
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={e => {
+                              e.stopPropagation()
+                              openUserEditor(user)
+                            }}
+                            data-testid={`staff-user-edit-btn-${user.id}`}
+                          >
+                            <UserCog className="h-3.5 w-3.5" />
+                            {t('编辑权限', 'Edit Access')}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      {/* Permission Editor Sheet Drawer */}
+      <Sheet
+        open={sheetOpen}
+        onOpenChange={open => {
+          if (!submitting) setSheetOpen(open)
+        }}
+      >
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-xl p-0"
+          data-testid="staff-permission-sheet"
+        >
+          <SheetHeader>
+            <div className="flex flex-wrap items-center gap-2">
+              <SheetTitle>
+                {form?.mode === 'iam_create'
+                  ? t('开通 365D IAM 员工权限', 'Provision 365D IAM Staff')
+                  : t('编辑员工权限矩阵', 'Edit Staff Permissions')}
+              </SheetTitle>
+              {selectedIam && !selectedIam.user_id && (
+                <Badge variant="warning">{t('待开通', 'Pending')}</Badge>
+              )}
+              {selfGuard.isSelfAccount && (
+                <Badge variant="default">{t('当前登录超管', 'Current Superadmin')}</Badge>
+              )}
+            </div>
+            <SheetDescription>
+              {selectedIam
+                ? `${iamDisplayName(selectedIam, 'IAM Staff')} · ${selectedIam.email || selectedIam.subject}`
+                : selectedUser
+                  ? `${userDisplayName(selectedUser)} · ${selectedUser.id}`
+                  : ''}
+            </SheetDescription>
+          </SheetHeader>
+
+          {form && data && (
+            <form onSubmit={handleSave} className="flex flex-1 flex-col overflow-hidden">
+              <ScrollArea className="flex-1 px-6 py-5">
+                <div className="space-y-5 pb-4">
+                  {/* Self-Lockout Protection Notice */}
+                  {selfGuard.isSelfAccount && (
+                    <Alert variant="warning" data-testid="staff-self-lockout-warning">
+                      <ShieldCheck className="h-4 w-4" />
+                      <AlertTitle className="text-xs">
+                        {t('当前登录超管防自锁保护已生效', 'Self-Lockout Protection Active')}
+                      </AlertTitle>
+                      <AlertDescription>
+                        {t(
+                          '为防止误锁自己，当前登录超管的「启用状态」「超级管理员」与 IAM 身份绑定已锁定；如需变更请由另一位超管操作。',
+                          'Your own enabled state, super administrator status, and IAM binding are locked to prevent accidental lockout.'
+                        )}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {submitError && (
+                    <Alert variant="destructive" data-testid="staff-sheet-error">
+                      <AlertTriangle className="h-4 w-4" />
+                      <AlertDescription>{submitError}</AlertDescription>
+                    </Alert>
+                  )}
+
+                  {/* IAM Account Binding Mode Selector (for pending IAM identities) */}
+                  {selectedIam && !selectedIam.user_id && (
+                    <div className="space-y-2.5 rounded-lg border border-border bg-zinc-50/70 p-4">
+                      <Label className="text-xs font-semibold text-foreground">
+                        {t('开通方式', 'Provisioning Mode')}
+                      </Label>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={form.mode === 'iam_create' ? 'default' : 'outline'}
+                          onClick={() =>
+                            setForm(prev =>
+                              prev ? { ...prev, mode: 'iam_create', user_id: '' } : prev
+                            )
+                          }
+                          data-testid="staff-mode-iam-create"
+                        >
+                          {t('创建新运营台账号', 'Create New Account')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={form.mode === 'iam_bind' ? 'default' : 'outline'}
+                          onClick={() =>
+                            setForm(prev =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    mode: 'iam_bind',
+                                    user_id: data.users[0]?.id || '',
+                                  }
+                                : prev
+                            )
+                          }
+                          data-testid="staff-mode-iam-bind"
+                        >
+                          {t('绑定已有账号', 'Bind Existing Account')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Bind target selector when in iam_bind mode */}
+                  {form.mode === 'iam_bind' && selectedIam && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="staff-bind-user-select" className="text-xs font-medium">
+                        {t('绑定的运营台账号', 'Bound Admin Account')}
+                      </Label>
+                      <Select
+                        value={form.user_id}
+                        disabled={selfGuard.isSelfIamIdentity || submitting}
+                        onValueChange={val => {
+                          const u = userById.get(val)
+                          setForm(prev =>
+                            prev ? { ...prev, user_id: val, ...grantToFields(u?.grant) } : prev
+                          )
+                        }}
+                      >
+                        <SelectTrigger id="staff-bind-user-select" data-testid="staff-bind-user-select">
+                          <SelectValue placeholder={t('请选择目标账号', 'Select an account')} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {data.users.map(u => (
+                            <SelectItem key={u.id} value={u.id}>
+                              {userDisplayName(u)} ({u.email || u.id})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+
+                  {/* Core Access Toggles */}
+                  <div className="space-y-3 rounded-lg border border-border bg-background p-4">
+                    <div className="text-xs font-semibold text-foreground">
+                      {t('账号访问与最高权限', 'Access Status & Role Elevation')}
+                    </div>
+
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <Checkbox
+                        checked={form.enabled}
+                        disabled={selfGuard.isSelfAccount || submitting}
+                        onCheckedChange={checked =>
+                          setForm(prev => (prev ? { ...prev, enabled: checked === true } : prev))
+                        }
+                        data-testid="staff-toggle-enabled"
+                      />
+                      <div className="space-y-0.5 leading-tight">
+                        <div className="text-sm font-medium text-foreground">
+                          {t('启用运营台访问授权', 'Enable Admin Console Access')}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {t(
+                            '关闭后该员工将立即被拒绝访问所有运营台 API 与页面。',
+                            'Disabling immediately revokes console API and page access.'
+                          )}
+                        </div>
+                      </div>
+                    </label>
+
+                    <Separator />
+
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <Checkbox
+                        checked={form.super_admin}
+                        disabled={selfGuard.isSelfAccount || submitting}
+                        onCheckedChange={checked =>
+                          setForm(prev => (prev ? { ...prev, super_admin: checked === true } : prev))
+                        }
+                        data-testid="staff-toggle-superadmin"
+                      />
+                      <div className="space-y-0.5 leading-tight">
+                        <div className="text-sm font-medium text-foreground">
+                          {t('超级管理员（Super Administrator）', 'Super Administrator')}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {t(
+                            '拥有全部页面读写、S4 特批、追踪派发与员工权限分配权。',
+                            'Full access across all pages, S4 overrides, tracking writes, and staff management.'
+                          )}
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+
+                  {/* Page Permission Matrix */}
+                  <div className="space-y-3 rounded-lg border border-border bg-background p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-foreground">
+                          {t('可访问页面权限矩阵', 'Page Permissions Matrix')}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {form.super_admin
+                            ? t('超级管理员自动拥有全部页面权限', 'Super administrators automatically have all pages')
+                            : t('按需勾选该员工可见并可调用的业务模块', 'Select allowed console modules')}
+                        </div>
+                      </div>
+                      {!form.super_admin && (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs"
+                            onClick={() =>
+                              setForm(prev =>
+                                prev ? { ...prev, pages: data.pages.map(p => p.id) } : prev
+                              )
+                            }
+                          >
+                            {t('全选', 'All')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs"
+                            onClick={() =>
+                              setForm(prev => (prev ? { ...prev, pages: [] } : prev))
+                            }
+                          >
+                            {t('清空', 'Clear')}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {data.pages.map(page => {
+                        const checked = form.super_admin || form.pages.includes(page.id)
+                        return (
+                          <label
+                            key={page.id}
+                            className="flex items-center gap-2.5 rounded-md border border-border bg-zinc-50/60 px-3 py-2 text-xs cursor-pointer hover:bg-zinc-50"
+                            data-testid={`staff-page-checkbox-label-${page.id}`}
+                          >
+                            <Checkbox
+                              checked={checked}
+                              disabled={form.super_admin || submitting}
+                              onCheckedChange={v => handleTogglePage(page.id, v === true)}
+                              data-testid={`staff-page-checkbox-${page.id}`}
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-foreground">
+                                {translateStaffPage(page.id, locale, page.label)}
+                              </div>
+                              <div className="truncate font-mono text-[10px] text-muted-foreground">
+                                {page.id}
+                              </div>
+                            </div>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Custom Order Role & Invoice Permissions */}
+                  <div className="space-y-4 rounded-lg border border-border bg-background p-4">
+                    <div className="text-xs font-semibold text-foreground">
+                      {t('定制履约角色与发票专项权限', 'Custom Order Role & Invoice Permissions')}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="staff-custom-role" className="text-xs text-muted-foreground">
+                        {t('定制订单角色', 'Custom Order Role')}
+                      </Label>
+                      <Select
+                        value={form.custom_order_role}
+                        disabled={submitting}
+                        onValueChange={val =>
+                          setForm(prev =>
+                            prev ? { ...prev, custom_order_role: val as StaffRole } : prev
+                          )
+                        }
+                      >
+                        <SelectTrigger id="staff-custom-role" data-testid="staff-custom-role-select">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {CUSTOM_ORDER_ROLES.map(role => (
+                            <SelectItem key={role} value={role}>
+                              {translateCustomOrderRole(role, locale)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <Separator />
+
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <Checkbox
+                        checked={form.create_invoices}
+                        disabled={submitting}
+                        onCheckedChange={checked =>
+                          setForm(prev =>
+                            prev ? { ...prev, create_invoices: checked === true } : prev
+                          )
+                        }
+                        data-testid="staff-toggle-create-invoices"
+                      />
+                      <div className="space-y-0.5 leading-tight">
+                        <div className="text-sm font-medium text-foreground">
+                          {t('允许创建历史发票（create_invoices）', 'Create Invoices')}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {t('授权发票开具与账单推送能力', 'Allows creating and issuing legacy invoices')}
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <Checkbox
+                        checked={form.manage_payment_limit}
+                        disabled={submitting}
+                        onCheckedChange={checked =>
+                          setForm(prev =>
+                            prev ? { ...prev, manage_payment_limit: checked === true } : prev
+                          )
+                        }
+                        data-testid="staff-toggle-payment-limit"
+                      />
+                      <div className="space-y-0.5 leading-tight">
+                        <div className="text-sm font-medium text-foreground">
+                          {t('大额收款限额管理 / 豁免（manage_payment_limit）', 'Manage Payment Limit / Exemption')}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {t(
+                            '允许为大额订单申请或调整 Oceanpayment 限额策略',
+                            'Allows managing Oceanpayment order thresholds and exemptions'
+                          )}
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </ScrollArea>
+
+              <SheetFooter className="bg-background">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={submitting}
+                  onClick={() => setSheetOpen(false)}
+                >
+                  {t('取消', 'Cancel')}
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={submitting || selfGuard.blocked || isStale}
+                  data-testid="staff-save-btn"
+                >
+                  {submitting
+                    ? t('保存中...', 'Saving...')
+                    : form.mode === 'iam_create'
+                      ? t('确认开通并保存', 'Provision & Save')
+                      : t('保存权限配置', 'Save Permissions')}
+                </Button>
+              </SheetFooter>
+            </form>
+          )}
+        </SheetContent>
+      </Sheet>
+    </div>
+  )
+}
