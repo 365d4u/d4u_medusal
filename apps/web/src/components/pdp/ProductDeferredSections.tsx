@@ -9,7 +9,6 @@ import type {
 import {
   computeStoreReviewSummary,
   DEFAULT_PDP_CURATED_REVIEW_LIMIT,
-  formatPdpQuestionAnchorLabel,
   selectCuratedStoreReviews,
 } from '@/lib/pdp-reviews-qa'
 
@@ -49,10 +48,9 @@ export function ProductHeroSkeleton() {
       {/* Right Column (~42%): Title, Price, Options & CTA */}
       <div className="lg:col-span-5 flex flex-col gap-5">
         <div className="flex flex-col gap-2.5">
-          {/* Eyebrow + Q&A anchor row */}
-          <div className="flex items-center justify-between gap-3 h-[18px]">
+          {/* Eyebrow row */}
+          <div className="flex items-center h-[18px]">
             <div className={`h-3 w-28 rounded-full bg-[#ece9e2] ${SKELETON_PULSE}`} />
-            <div className={`h-3 w-20 rounded-full bg-[#f7f6f3] ${SKELETON_PULSE}`} />
           </div>
 
           {/* H1 Title (2 lines) */}
@@ -171,40 +169,6 @@ export function ProductDiscussionSkeleton() {
         />
       </div>
     </section>
-  )
-}
-
-export interface ProductDiscussionCountAnchorProps {
-  discussionPromise: Promise<ProductDiscussionFetchResult>
-}
-
-/**
- * Streams the real `discussion.total` count into the fixed-height (`18px`) Q&A anchor
- * slot above the fold without blocking initial PDP render or causing CLS.
- * Strictly NEVER substitutes star-rating summary counts for `discussion.total`.
- */
-export async function ProductDiscussionCountAnchor({
-  discussionPromise,
-}: ProductDiscussionCountAnchorProps) {
-  let total = 0
-  try {
-    const result = await discussionPromise
-    if (result.ok && Number.isFinite(result.page.total) && result.page.total > 0) {
-      total = result.page.total
-    }
-  } catch {
-    total = 0
-  }
-
-  return (
-    <a
-      href="#questions-discussion"
-      data-pdp-qa-anchor="resolved"
-      data-pdp-discussion-total={total}
-      className="inline-flex h-[18px] items-center justify-end whitespace-nowrap text-[12px] leading-[18px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
-    >
-      {formatPdpQuestionAnchorLabel(total)}
-    </a>
   )
 }
 

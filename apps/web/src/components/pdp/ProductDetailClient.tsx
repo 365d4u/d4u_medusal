@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
@@ -8,9 +8,7 @@ import {
   ChevronRight,
   Heart,
   Loader2,
-  Mail,
   Maximize2,
-  MessageCircle,
   Minus,
   Package,
   Play,
@@ -19,7 +17,6 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
-  Star,
   ZoomIn,
 } from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
@@ -44,7 +41,6 @@ import {
   writeConfirmedWishlistState,
 } from '@/lib/account-api'
 import {
-  formatPdpQuestionAnchorLabel,
   PDP_INTERACTION_TAB_EVENT,
   setPendingPdpInteractionIntent,
   type PdpInteractionTab,
@@ -68,7 +64,6 @@ import {
   stepSlideIndex,
   type SwipeAxis,
 } from '@/lib/pdp-zoom-math'
-import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
 import {
   formatFavoritesAriaLabel,
@@ -88,18 +83,17 @@ import type {
   ProductVariantView,
 } from '@/lib/catalog-api'
 
-export interface ProductReviewSummary {
-  averageRating: number
-  count: number
-}
-
 export interface ProductDetailClientProps {
   product: ProductDetailView
-  discussionCount?: number
-  discussionAnchorSlot?: ReactNode
-  reviewSummary?: ProductReviewSummary | null
   wishlistPending?: boolean
 }
+
+const CUSTOM_ORDER_PROCESS_STEPS = [
+  { number: '01', label: '2D Sketch' },
+  { number: '02', label: '3D CAD' },
+  { number: '03', label: 'Crafting' },
+  { number: '04', label: 'Insured Ship' },
+] as const
 
 function findMatchingVariant(
   variants: ProductVariantView[],
@@ -181,9 +175,6 @@ function isSameProductPathname(expectedHandle: string): boolean {
 
 export function ProductDetailClient({
   product,
-  discussionCount = 0,
-  discussionAnchorSlot,
-  reviewSummary = null,
   wishlistPending = false,
 }: ProductDetailClientProps) {
   const router = useRouter()
@@ -735,12 +726,6 @@ export function ProductDetailClient({
 
   const handleScrollToAtelier = (event: React.MouseEvent<HTMLElement>) => {
     if (scrollToAtelierSection('qa')) {
-      event.preventDefault()
-    }
-  }
-
-  const handleScrollToReviews = (event: React.MouseEvent<HTMLElement>) => {
-    if (scrollToAtelierSection('reviews')) {
       event.preventDefault()
     }
   }
@@ -1315,11 +1300,6 @@ export function ProductDetailClient({
   })
 
   const hasMultiMedia = product.media.length > 1
-  const hasRealReviewAnchor =
-    reviewSummary !== null &&
-    reviewSummary.count > 0 &&
-    Number.isFinite(reviewSummary.averageRating) &&
-    reviewSummary.averageRating > 0
 
   const eyebrowLabel =
     product.categories.length > 0
@@ -1608,51 +1588,18 @@ export function ProductDetailClient({
         id="pdp-buy-box"
         className="lg:col-span-5 min-w-0 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] scroll-mt-[calc(var(--d4u-header-height,158px)+20px)] flex flex-col gap-5"
       >
-        {/* 1. Eyebrow & Honest Review / Q&A Anchor + Title + Price */}
+        {/* 1. Eyebrow + Title + Price */}
         <div className="flex flex-col gap-2.5 min-w-0">
-          <div className="flex items-center justify-between gap-3 min-h-[18px]">
-            <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
+          <div
+            data-testid="pdp-eyebrow-row"
+            className="flex items-center min-h-[18px]"
+          >
+            <p
+              data-testid="pdp-eyebrow-label"
+              className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]"
+            >
               {eyebrowLabel}
             </p>
-            {hasRealReviewAnchor && reviewSummary ? (
-              <a
-                href="#questions-discussion"
-                onClick={handleScrollToReviews}
-                className="inline-flex h-[18px] items-center gap-1 text-[12.5px] leading-[18px] font-medium text-[#111111] no-underline hover:opacity-75 transition-opacity shrink-0"
-              >
-                <Star className="h-3.5 w-3.5 fill-[#c9a96e] text-[#c9a96e]" />
-                <span className="tabular-nums">
-                  {reviewSummary.averageRating.toFixed(1)}
-                </span>
-                <span className="text-[#737373]">
-                  ({reviewSummary.count}{' '}
-                  {reviewSummary.count === 1 ? 'review' : 'reviews'})
-                </span>
-              </a>
-            ) : discussionAnchorSlot ? (
-              <span
-                data-pdp-qa-anchor-slot="true"
-                onClick={(event) => {
-                  if (
-                    event.target instanceof Element &&
-                    event.target.closest('a[href="#questions-discussion"]')
-                  ) {
-                    handleScrollToAtelier(event)
-                  }
-                }}
-                className="inline-flex h-[18px] items-center justify-end shrink-0"
-              >
-                {discussionAnchorSlot}
-              </span>
-            ) : (
-              <a
-                href="#questions-discussion"
-                onClick={handleScrollToAtelier}
-                className="inline-flex h-[18px] items-center justify-end whitespace-nowrap text-[12px] leading-[18px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
-              >
-                {formatPdpQuestionAnchorLabel(discussionCount)}
-              </a>
-            )}
           </div>
 
           <h1 className="m-0 text-[26px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.16] text-[#111111]">
@@ -1799,69 +1746,54 @@ export function ProductDetailClient({
               </p>
             ) : null}
 
-            <div className="rounded-xl border border-[#ece9e2] bg-[#f7f6f3] p-4 flex flex-col gap-3">
-              <p className="m-0 text-[11.5px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                Direct Concierge Channels
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <a
-                  href={SITE_CONTACT_CONFIG.imessageSms.href}
-                  onClick={() =>
-                    trackLead?.({
-                      leadType: 'custom_inquiry',
-                      channel: 'sms',
-                      productId: product.id,
-                      pageType: 'pdp_custom',
-                    })
-                  }
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e5e2dc] bg-white px-2.5 py-2.5 text-[12px] font-medium text-[#111111] whitespace-nowrap no-underline hover:border-[#111111] transition-colors"
-                >
-                  <MessageCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                  <span>{SITE_CONTACT_CONFIG.imessageSms.label}</span>
-                </a>
-                <a
-                  href={SITE_CONTACT_CONFIG.instagram.href}
-                  onClick={() =>
-                    trackLead?.({
-                      leadType: 'custom_inquiry',
-                      channel: 'instagram',
-                      productId: product.id,
-                      pageType: 'pdp_custom',
-                    })
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e5e2dc] bg-white px-2.5 py-2.5 text-[12px] font-medium text-[#111111] whitespace-nowrap no-underline hover:border-[#111111] transition-colors"
-                >
-                  <span>IG {SITE_CONTACT_CONFIG.instagram.displayValue}</span>
-                </a>
-                <a
-                  href={SITE_CONTACT_CONFIG.email.href}
-                  onClick={() =>
-                    trackLead?.({
-                      leadType: 'custom_inquiry',
-                      channel: 'email',
-                      productId: product.id,
-                      pageType: 'pdp_custom',
-                    })
-                  }
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e5e2dc] bg-white px-2.5 py-2.5 text-[12px] font-medium text-[#111111] whitespace-nowrap no-underline hover:border-[#111111] transition-colors"
-                >
-                  <Mail className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                  <span>Email Studio</span>
-                </a>
-              </div>
-              <p className="m-0 text-[12.5px] text-[#595959]">
-                Want to see how 2D sketches, 3D CAD, and 4-stage milestone approvals
-                work?{' '}
+            <section
+              aria-label="How custom orders work"
+              data-testid="pdp-custom-process-strip"
+              className="bg-[#F7F6F3] border border-[#E5E2DC] rounded-xl px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col gap-3 sm:gap-3.5"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <p className="m-0 text-[10.5px] sm:text-[11px] font-semibold uppercase tracking-[0.11em] sm:tracking-[0.12em] text-[#737373]">
+                  HOW CUSTOM ORDERS WORK
+                </p>
                 <Link
                   href="/custom-jewelry-process"
-                  className="font-medium text-[#111111] underline underline-offset-2"
+                  data-testid="pdp-custom-process-guide-link"
+                  className="text-[12px] font-medium text-[#111111] underline decoration-[#595959] underline-offset-[3px] hover:decoration-[#111111] transition-colors whitespace-nowrap shrink-0"
                 >
-                  Read Custom Jewelry Process →
+                  Full Guide →
                 </Link>
-              </p>
-            </div>
+              </div>
+              <ol
+                data-testid="pdp-custom-process-steps"
+                className="m-0 p-0 list-none grid grid-cols-2 gap-x-4 gap-y-3 sm:flex sm:items-center sm:justify-between sm:gap-2 xl:gap-2.5"
+              >
+                {CUSTOM_ORDER_PROCESS_STEPS.map((step, index) => (
+                  <li
+                    key={step.number}
+                    className={`min-w-0 flex items-center ${
+                      index < CUSTOM_ORDER_PROCESS_STEPS.length - 1
+                        ? 'sm:flex-1 sm:gap-2 xl:gap-2.5'
+                        : 'sm:shrink-0'
+                    }`}
+                  >
+                    <div className="min-w-0 flex flex-col gap-0.5 shrink-0">
+                      <span className="text-[11px] font-medium leading-[1.25] tracking-[0.04em] text-[#8C8880] tabular-nums">
+                        {step.number}
+                      </span>
+                      <span className="text-[12.5px] xl:text-[13px] font-semibold leading-[1.3] text-[#111111] whitespace-nowrap">
+                        {step.label}
+                      </span>
+                    </div>
+                    {index < CUSTOM_ORDER_PROCESS_STEPS.length - 1 ? (
+                      <span
+                        aria-hidden="true"
+                        className="hidden sm:block h-px flex-1 min-w-[10px] bg-[#E0DDD6]"
+                      />
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
+            </section>
           </div>
         ) : (
           <div className="flex flex-col gap-6">

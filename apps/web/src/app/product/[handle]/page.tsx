@@ -4,7 +4,6 @@ import { headers } from 'next/headers'
 import Link from 'next/link'
 import { notFound, permanentRedirect } from 'next/navigation'
 import {
-  ProductDiscussionCountAnchor,
   ProductDiscussionSection,
   ProductDiscussionSkeleton,
   ProductPoliciesSection,
@@ -148,8 +147,7 @@ export default async function ProductDetailPage({
     ...(product.legacyId ? [product.legacyId] : []),
   ]
 
-  // Kick off ONE shared `no-store` discussion promise consumed by both the zero-CLS
-  // top Q&A count slot and the deferred Discussion section below the fold.
+  // Kick off deferred `no-store` discussion promise for the below-the-fold Discussion section.
   const discussionPromise = fetchProductDiscussionDetailed({
     productIds: discussionIds,
     page: discussionPageNum,
@@ -244,23 +242,6 @@ export default async function ProductDetailPage({
         <ProductDetailClient
           product={product}
           wishlistPending={wishlistPending}
-          discussionAnchorSlot={
-            <Suspense
-              fallback={
-                <a
-                  href="#questions-discussion"
-                  data-pdp-qa-anchor="fallback"
-                  className="inline-flex h-[18px] items-center justify-end whitespace-nowrap text-[12px] leading-[18px] font-medium text-[#737373] hover:text-[#111111] no-underline transition-colors shrink-0"
-                >
-                  Ask a Question
-                </a>
-              }
-            >
-              <ProductDiscussionCountAnchor
-                discussionPromise={discussionPromise}
-              />
-            </Suspense>
-          }
         />
 
         {/* Deferred Specifications & Global Policies Accordions */}

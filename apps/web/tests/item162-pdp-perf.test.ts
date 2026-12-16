@@ -275,21 +275,21 @@ describe('Item 162 P0: Streaming Suspense structure, loading.tsx Proposal C alig
     assert.ok(notFoundIdx > detailAwaitIdx)
     assert.ok(discussionStartIdx > notFoundIdx)
 
-    // Shared discussionPromise passed to both top Q&A count slot and bottom discussion section
-    assert.ok(pageSrc.includes('<ProductDiscussionCountAnchor'))
+    // Deferred Suspense sections remain streamed below the fold (Item 253 P1 removed top-right Q&A count anchor)
     assert.ok(pageSrc.includes('<ProductPoliciesSection'))
     assert.ok(pageSrc.includes('<ProductDiscussionSection'))
-    assert.ok(pageSrc.includes('data-pdp-qa-anchor="fallback"'))
+    assert.equal(pageSrc.includes('<ProductDiscussionCountAnchor'), false)
+    assert.equal(pageSrc.includes('data-pdp-qa-anchor'), false)
 
     // Strictly NEVER substitute review_count / reviewCount for discussion.total
     assert.equal(deferredSrc.includes('review_count'), false)
     assert.equal(deferredSrc.includes('reviewCount'), false)
-    assert.ok(deferredSrc.includes('result.page.total'))
-    assert.ok(deferredSrc.includes('formatPdpQuestionAnchorLabel(total)'))
-    assert.ok(pageSrc.includes('Ask a Question'))
     assert.equal(pageSrc.includes('Ask Atelier'), false)
     assert.equal(deferredSrc.includes('Ask Atelier'), false)
-    assert.ok(detailSrc.includes('discussionAnchorSlot'))
+    assert.equal(detailSrc.includes('discussionAnchorSlot'), false)
+    assert.equal(detailSrc.includes('formatPdpQuestionAnchorLabel'), false)
+    assert.equal(detailSrc.includes('Direct Concierge Channels'), false)
+    assert.ok(detailSrc.includes('HOW CUSTOM ORDERS WORK'))
   })
 
   it('verifies loading.tsx is pure static Proposal C skeleton and enforces zero backdrop-blur & zero auth session probes', () => {

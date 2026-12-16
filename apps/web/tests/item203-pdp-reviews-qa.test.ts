@@ -1252,7 +1252,7 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
     assert.equal(await section.locator('[data-pdp-reviews-true-empty="true"]').count(), 0)
   })
 
-  it('Item 218: renders clean above-the-fold copy, Q&A anchor counts (36 Questions / 1 Question / Ask a Question), and Q&A jump scroll', async () => {
+  it('Item 218 + Item 253 P1: clean eyebrow without Question count, 4-step custom process strip replacing Direct Concierge Channels, and 360px/390px zero overflow', async () => {
     const p = page!
     const section = p.locator('main [data-pdp-reviews-qa-section="true"]')
     const forbiddenCopy = [
@@ -1262,81 +1262,143 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       '365D4U Atelier Craft',
       'Every bespoke commission is individually quoted',
       'Ask Atelier',
+      'Direct Concierge Channels',
+      'DIRECT CONCIERGE CHANNELS',
+      'Email Studio',
     ]
 
-    // 1. Standard PDP with 36 questions
-    discussionTotalOverride = 36
-    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
-    await section.waitFor({ state: 'visible' })
-    await p.waitForFunction(
-      () =>
-        document.querySelectorAll('main').length === 1 &&
-        document.querySelectorAll('main [data-pdp-qa-anchor="resolved"]').length === 1
-    )
+    try {
+      // 1. Standard PDP with 36 questions: eyebrow has NO Question count anchor, bottom Q&A section keeps count intact
+      discussionTotalOverride = 36
+      await p.setViewportSize({ width: 1440, height: 900 })
+      await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+      await section.waitFor({ state: 'visible' })
 
-    const anchor36 = p.locator('main [data-pdp-qa-anchor="resolved"]')
-    assert.equal((await anchor36.textContent())?.trim(), '36 Questions')
-    assert.equal(await p.locator('main [data-pdp-craftsmanship-strip="true"]').count(), 0)
+      assert.equal(await p.locator('main [data-pdp-qa-anchor]').count(), 0)
+      assert.equal(await p.locator('main [data-pdp-craftsmanship-strip="true"]').count(), 0)
+      assert.equal(await p.locator('main [data-testid="pdp-custom-process-strip"]').count(), 0)
 
-    const bodyTextStandard = (await p.locator('main').textContent()) ?? ''
-    for (const phrase of forbiddenCopy) {
-      assert.equal(
-        bodyTextStandard.includes(phrase),
-        false,
-        `Standard PDP must not render "${phrase}"`
+      const standardEyebrowText =
+        (await p.locator('main [data-testid="pdp-eyebrow-row"]').textContent())?.trim() ?? ''
+      assert.equal(standardEyebrowText, 'Chains')
+      assert.equal(/question/i.test(standardEyebrowText), false)
+
+      const bodyTextStandard = (await p.locator('main').textContent()) ?? ''
+      for (const phrase of forbiddenCopy) {
+        assert.equal(
+          bodyTextStandard.includes(phrase),
+          false,
+          `Standard PDP must not render "${phrase}"`
+        )
+      }
+
+      // Secondary "Need Custom Sizing? Ask a Question" still activates bottom Q&A tab and scrolls smoothly
+      await p.locator('main a:has-text("Need Custom Sizing? Ask a Question")').click()
+      await p.waitForFunction(
+        () =>
+          document
+            .querySelector('main [data-pdp-tab="qa"]')
+            ?.getAttribute('aria-selected') === 'true'
       )
-    }
+      await p.waitForFunction(() => window.scrollY > 50)
+      const qaTabText =
+        (await p.locator('main [data-pdp-tab="qa"]').textContent())?.trim() ?? ''
+      assert.ok(qaTabText.includes('36'), 'Bottom Q&A tab must still show real question count')
 
-    // Clicking the Q&A anchor activates Q&A tab and scrolls to bottom section
-    await anchor36.click()
-    await p.waitForFunction(
-      () =>
-        document
-          .querySelector('main [data-pdp-tab="qa"]')
-          ?.getAttribute('aria-selected') === 'true'
-    )
-    await p.waitForFunction(() => window.scrollY > 50)
+      // 2. High-Custom Quote PDP: clean eyebrow, NO Direct Concierge Channels, renders P1 4-step process strip
+      discussionTotalOverride = 2
+      await p.goto(`/product/${CUSTOM_PRODUCT_HANDLE}`, { waitUntil: 'load' })
+      await section.waitFor({ state: 'visible' })
 
-    // 2. Single question -> "1 Question"
-    discussionTotalOverride = 1
-    await p.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
-    await section.waitFor({ state: 'visible' })
-    await p.waitForFunction(
-      () =>
-        document.querySelectorAll('main').length === 1 &&
-        document.querySelectorAll('main [data-pdp-qa-anchor="resolved"]').length === 1
-    )
-    assert.equal(
-      (await p.locator('main [data-pdp-qa-anchor="resolved"]').textContent())?.trim(),
-      '1 Question'
-    )
+      assert.equal(await p.locator('main [data-pdp-qa-anchor]').count(), 0)
+      assert.equal(await p.locator('main [data-pdp-craftsmanship-strip="true"]').count(), 0)
 
-    // 3. Zero questions + High-Custom Quote PDP -> "Ask a Question" and clean "Custom Quote" without bespoke subtitle/blurb
-    discussionTotalOverride = 0
-    await p.goto(`/product/${CUSTOM_PRODUCT_HANDLE}`, { waitUntil: 'load' })
-    await section.waitFor({ state: 'visible' })
-    await p.waitForFunction(
-      () =>
-        document.querySelectorAll('main').length === 1 &&
-        document.querySelectorAll('main [data-pdp-qa-anchor="resolved"]').length === 1
-    )
-    assert.equal(
-      (await p.locator('main [data-pdp-qa-anchor="resolved"]').textContent())?.trim(),
-      'Ask a Question'
-    )
-    assert.equal(
-      (await p.locator('main [data-testid="pdp-price"]').textContent())?.trim(),
-      'Custom Quote'
-    )
-    assert.equal(await p.locator('main [data-pdp-craftsmanship-strip="true"]').count(), 0)
+      const customEyebrowText =
+        (await p.locator('main [data-testid="pdp-eyebrow-row"]').textContent())?.trim() ?? ''
+      assert.equal(customEyebrowText, 'Chains')
+      assert.equal(/question/i.test(customEyebrowText), false)
 
-    const bodyTextCustom = (await p.locator('main').textContent()) ?? ''
-    for (const phrase of forbiddenCopy) {
       assert.equal(
-        bodyTextCustom.includes(phrase),
-        false,
-        `High-custom PDP must not render "${phrase}"`
+        (await p.locator('main [data-testid="pdp-price"]').textContent())?.trim(),
+        'Custom Quote'
       )
+      assert.equal(
+        await p.locator('#pdp-buy-box a:has-text("Request a Custom Quote")').getAttribute('href'),
+        '/contact'
+      )
+
+      const buyBoxText = (await p.locator('#pdp-buy-box').textContent()) ?? ''
+      assert.equal(/Direct Concierge Channels/i.test(buyBoxText), false)
+      assert.equal(buyBoxText.includes('iMessage / SMS'), false)
+      assert.equal(buyBoxText.includes('IG @custom365d'), false)
+      assert.equal(buyBoxText.includes('Email Studio'), false)
+
+      const processStrip = p.locator('main [data-testid="pdp-custom-process-strip"]')
+      assert.equal(await processStrip.isVisible(), true)
+      const processText = (await processStrip.textContent()) ?? ''
+      assert.ok(processText.includes('HOW CUSTOM ORDERS WORK'))
+      assert.ok(processText.includes('01') && processText.includes('2D Sketch'))
+      assert.ok(processText.includes('02') && processText.includes('3D CAD'))
+      assert.ok(processText.includes('03') && processText.includes('Crafting'))
+      assert.ok(processText.includes('04') && processText.includes('Insured Ship'))
+
+      const guideLink = processStrip.locator('[data-testid="pdp-custom-process-guide-link"]')
+      assert.equal((await guideLink.textContent())?.trim(), 'Full Guide →')
+      assert.equal(await guideLink.getAttribute('href'), '/custom-jewelry-process')
+
+      // Desktop: all 4 steps sit on a single horizontal row
+      const desktopStepYs = await processStrip.locator('ol > li').evaluateAll((els) =>
+        els.map((el) => Math.round(el.getBoundingClientRect().top))
+      )
+      assert.equal(desktopStepYs.length, 4)
+      assert.ok(
+        Math.max(...desktopStepYs) - Math.min(...desktopStepYs) <= 2,
+        `Desktop 4-step strip must stay single-row, got tops: ${desktopStepYs.join(',')}`
+      )
+
+      const bodyTextCustom = (await p.locator('main').textContent()) ?? ''
+      for (const phrase of forbiddenCopy) {
+        assert.equal(
+          bodyTextCustom.includes(phrase),
+          false,
+          `High-custom PDP must not render "${phrase}"`
+        )
+      }
+
+      // 3. Mobile 360px & 390px: 2x2 grid cleanly aligned with zero horizontal overflow
+      for (const width of [360, 390]) {
+        await p.setViewportSize({ width, height: 844 })
+        const metrics = await p.evaluate(() => {
+          const strip = document.querySelector('[data-testid="pdp-custom-process-strip"]')
+          const items = Array.from(
+            document.querySelectorAll('[data-testid="pdp-custom-process-steps"] > li')
+          ).map((el) => {
+            const r = el.getBoundingClientRect()
+            return { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right) }
+          })
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            stripRight: strip ? Math.round(strip.getBoundingClientRect().right) : 0,
+            items,
+          }
+        })
+        assert.ok(
+          metrics.scrollWidth <= metrics.innerWidth,
+          `Viewport ${width}px must have zero horizontal overflow (scrollWidth=${metrics.scrollWidth}, innerWidth=${metrics.innerWidth})`
+        )
+        assert.ok(
+          metrics.stripRight <= metrics.innerWidth,
+          `Process strip must not clip outside ${width}px viewport`
+        )
+        assert.equal(metrics.items.length, 4)
+        // Row 1 (01, 02) share same top; Row 2 (03, 04) share same top below Row 1
+        assert.ok(Math.abs(metrics.items[0].top - metrics.items[1].top) <= 2)
+        assert.ok(Math.abs(metrics.items[2].top - metrics.items[3].top) <= 2)
+        assert.ok(metrics.items[2].top > metrics.items[0].top + 10)
+      }
+    } finally {
+      await p.setViewportSize({ width: 1280, height: 900 })
     }
   })
 })
