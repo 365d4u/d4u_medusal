@@ -8,6 +8,7 @@ import {
   Box,
   ChevronDown,
   ChevronRight,
+  ChevronsUpDown,
   LayoutGrid,
   LogOut,
   MessageSquare,
@@ -64,7 +65,7 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { CommandSearch } from './command-search'
-import { PreferencesMenu } from './preferences-menu'
+import { PreferencesMenuItems } from './preferences-menu'
 
 function resolveBreadcrumbs(
   pathname: string,
@@ -90,7 +91,8 @@ function AdminSidebarBody() {
   const rawPathname = usePathname()
   const pathname = stripBasePath(rawPathname || '/')
   const router = useRouter()
-  const { open, setOpenMobile } = useSidebar()
+  const { open, openMobile, setOpenMobile } = useSidebar()
+  const isExpanded = open || openMobile
   const { t } = useAdminI18n()
   const { session, permissions, logout, sidebarCounts } = useStaffSession()
   const [ordersOpen, setOrdersOpen] = React.useState(true)
@@ -478,6 +480,12 @@ function AdminSidebarBody() {
               <button
                 type="button"
                 data-testid="staff-menu-trigger"
+                aria-label={t('账号与偏好设置', 'Account & preferences')}
+                title={
+                  !isExpanded
+                    ? `${displayName} · ${t('账号与偏好设置', 'Account & preferences')}`
+                    : undefined
+                }
                 className={cn(
                   'flex flex-1 items-center gap-2.5 rounded-md p-1 text-left transition-colors hover:bg-sidebar-accent min-w-0 cursor-pointer',
                   !open && 'flex-none justify-center'
@@ -488,31 +496,41 @@ function AdminSidebarBody() {
                   <AvatarFallback>{initial}</AvatarFallback>
                 </Avatar>
                 {open && (
-                  <div className="min-w-0 flex-1 leading-tight">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        data-testid="staff-profile-name"
-                        className="truncate text-xs font-semibold text-foreground"
-                      >
-                        {displayName}
-                      </span>
-                      <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
-                        {roleBadgeLabel}
-                      </Badge>
-                    </div>
-                    {staffEmail && (
-                      <div
-                        data-testid="staff-profile-email"
-                        className="truncate text-[10px] text-muted-foreground mt-0.5"
-                      >
-                        {staffEmail}
+                  <>
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          data-testid="staff-profile-name"
+                          className="truncate text-xs font-semibold text-foreground"
+                        >
+                          {displayName}
+                        </span>
+                        <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                          {roleBadgeLabel}
+                        </Badge>
                       </div>
-                    )}
-                  </div>
+                      {staffEmail && (
+                        <div
+                          data-testid="staff-profile-email"
+                          className="truncate text-[10px] text-muted-foreground mt-0.5"
+                        >
+                          {staffEmail}
+                        </div>
+                      )}
+                    </div>
+                    <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  </>
                 )}
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" side="top" className="w-56">
+            <DropdownMenuContent
+              side={isExpanded ? 'top' : 'right'}
+              align={isExpanded ? 'start' : 'end'}
+              sideOffset={isExpanded ? 6 : 10}
+              collisionPadding={8}
+              className="w-56"
+              data-testid="staff-menu-content"
+            >
               <DropdownMenuLabel className="font-normal space-y-0.5">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-xs font-semibold">{displayName}</span>
@@ -524,6 +542,8 @@ function AdminSidebarBody() {
                   <div className="text-[11px] text-muted-foreground truncate">{staffEmail}</div>
                 )}
               </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <PreferencesMenuItems />
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={logout}
@@ -694,8 +714,6 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 </Link>
               </Button>
             )}
-
-            <PreferencesMenu />
           </div>
         </header>
 

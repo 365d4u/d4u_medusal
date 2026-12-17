@@ -1607,7 +1607,7 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
     })
 
     await t.test('7. Bilingual toggle works cleanly and zero runtime page errors occurred', async () => {
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-lang-en"]')
       await page.waitForFunction(() =>
         document

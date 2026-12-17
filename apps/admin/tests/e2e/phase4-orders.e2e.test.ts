@@ -2109,8 +2109,8 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
 
-    // 10. Bilingual toggle zh-CN -> en via topbar preferences menu
-    await page.click('[data-testid="topbar-preferences-menu"]')
+    // 10. Bilingual toggle zh-CN -> en via sidebar user avatar menu
+    await page.click('[data-testid="staff-menu-trigger"]')
     await page.click('[data-testid="pref-lang-en"]')
     await page.click('[data-testid="order-row-#9104"]')
     await page.waitForSelector('[data-testid="native-order-actions"]')

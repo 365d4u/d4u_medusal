@@ -1328,8 +1328,8 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       assert.equal(await page.locator('[data-testid="top-ad-text-0"]').inputValue(), 'VIP Express Insured Shipping')
       assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'vip@365d4u.com')
 
-      // Toggle locale via topbar preferences menu -> MUST NOT refetch or overwrite draft!
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      // Toggle locale via sidebar user avatar menu -> MUST NOT refetch or overwrite draft!
+      await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-lang-en"]')
       await page.waitForTimeout(200)
       assert.equal(state.websiteGetCount, getsBeforeLocale, 'P1-9: locale switch must not refetch website settings')
@@ -1439,7 +1439,7 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       state.expireNextEmailLog401 = false
       await signIn('wilson@365d4u.com')
       // Wait for post-login landing page session load to settle before arming counters
-      await page.waitForSelector('[data-testid="topbar-preferences-menu"]')
+      await page.waitForSelector('[data-testid="staff-menu-trigger"]')
       await page.waitForLoadState('networkidle')
       state.overviewGetCount = 0
       state.staffMeGetCount = 0

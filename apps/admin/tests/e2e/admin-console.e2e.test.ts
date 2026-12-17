@@ -2270,6 +2270,7 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       // 1i. Emergency password fallback flows: PASSWORD_LOGIN_DISABLED, null-grant pending, and superadmin login
       await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
       assert.ok(page.url().includes('/login'))
+      await page.waitForSelector('[data-testid="login-preferences-menu"]')
       await expandEmergencyPassword(page)
 
       // PASSWORD_LOGIN_DISABLED distinct alert
@@ -2297,33 +2298,32 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
     })
 
-    await t.test('1b. Top-right Preferences menu switches language & Light/Dark/System theme with reload persistence', async () => {
+    await t.test('1b. Sidebar bottom-left user avatar menu switches language & Light/Dark/System theme with reload persistence (topbar stays clean)', async () => {
+      // Content area top header MUST NOT render a preferences icon button
+      assert.equal(await page.locator('[data-testid="topbar-preferences-menu"]').count(), 0)
+      assert.equal(await page.locator('header [data-testid="topbar-preferences-menu"]').count(), 0)
+
       // Initial state: Light mode, zh-CN
       assert.equal(
         await page.evaluate(() => document.documentElement.classList.contains('dark')),
         false
       )
 
-      // Switch language zh-CN -> English without page reload
-      await page.click('[data-testid="topbar-preferences-menu"]')
-      await page.waitForSelector('[data-testid="topbar-preferences-content"]')
+      // Switch language zh-CN -> English without page reload via sidebar user avatar menu
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.waitForSelector('[data-testid="staff-menu-content"]')
       assert.equal(await page.locator('[data-testid="pref-lang-zh"]').getAttribute('data-active'), 'true')
       assert.equal(await page.locator('[data-testid="pref-theme-light"]').getAttribute('data-active'), 'true')
+      assert.equal(await page.locator('[data-testid="staff-logout-btn"]').isVisible(), true)
       await page.click('[data-testid="pref-lang-en"]')
       await page.waitForFunction(() =>
         document.querySelector('[data-testid="nav-dashboard"]')?.textContent?.includes('Dashboard')
       )
 
-      // Switch back to 简体中文
-      await page.click('[data-testid="topbar-preferences-menu"]')
-      assert.equal(await page.locator('[data-testid="pref-lang-en"]').getAttribute('data-active'), 'true')
-      await page.click('[data-testid="pref-lang-zh"]')
-      await page.waitForFunction(() =>
-        document.querySelector('[data-testid="nav-dashboard"]')?.textContent?.includes('工作台')
-      )
-
       // Switch Light -> Dark
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.waitForSelector('[data-testid="staff-menu-content"]')
+      assert.equal(await page.locator('[data-testid="pref-lang-en"]').getAttribute('data-active'), 'true')
       await page.click('[data-testid="pref-theme-dark"]')
       const darkState = await page.evaluate(() => ({
         hasDark: document.documentElement.classList.contains('dark'),
@@ -2332,7 +2332,7 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       }))
       assert.deepEqual(darkState, { hasDark: true, colorScheme: 'dark', stored: 'dark' })
 
-      // Reload page -> .dark class MUST persist immediately via anti-FOUC bootstrap & ThemeProvider
+      // Reload page -> both .dark class AND English locale MUST persist across reload
       await page.reload({ waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="orders-table"]')
       const persistedDark = await page.evaluate(() => ({
@@ -2341,10 +2341,39 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         stored: window.localStorage.getItem('d4u_admin_theme'),
       }))
       assert.deepEqual(persistedDark, { hasDark: true, colorScheme: 'dark', stored: 'dark' })
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="nav-dashboard"]')?.textContent?.includes('Dashboard')
+      )
+
+      // Verify collapsed sidebar mode also opens the user avatar menu cleanly inside viewport
+      await page.click('[data-testid="sidebar-trigger"]')
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="admin-sidebar"]')?.getAttribute('data-state') === 'collapsed'
+      )
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.waitForSelector('[data-testid="staff-menu-content"]')
+      const collapsedMenuBox = await page.locator('[data-testid="staff-menu-content"]').boundingBox()
+      const viewportSize = page.viewportSize()
+      assert.ok(collapsedMenuBox && viewportSize, 'Expected collapsed avatar menu bounding box')
+      assert.ok(collapsedMenuBox.x >= 0 && collapsedMenuBox.y >= 0, 'Collapsed menu must not clip top/left')
+      assert.ok(
+        collapsedMenuBox.x + collapsedMenuBox.width <= viewportSize.width &&
+          collapsedMenuBox.y + collapsedMenuBox.height <= viewportSize.height,
+        'Collapsed menu must fit within viewport'
+      )
+      // Switch back to 简体中文 while in collapsed mode, then re-expand sidebar
+      await page.click('[data-testid="pref-lang-zh"]')
+      await page.click('[data-testid="sidebar-trigger"]')
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="admin-sidebar"]')?.getAttribute('data-state') === 'expanded'
+      )
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="nav-dashboard"]')?.textContent?.includes('工作台')
+      )
 
       // Switch Dark -> System & verify matchMedia dark/light responsiveness
       await page.emulateMedia({ colorScheme: 'dark' })
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-theme-system"]')
       assert.equal(await page.evaluate(() => window.localStorage.getItem('d4u_admin_theme')), 'system')
       assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), true)
@@ -2354,7 +2383,7 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       assert.equal(await page.evaluate(() => document.documentElement.style.colorScheme), 'light')
 
       // Restore explicit Light mode for subsequent tests
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-theme-light"]')
       assert.equal(await page.evaluate(() => window.localStorage.getItem('d4u_admin_theme')), 'light')
       assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), false)
@@ -2814,13 +2843,13 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       await page.waitForSelector('[data-testid="ocean-limit-alert"]')
       assert.equal(await page.locator('[data-testid="card-total-amount"]').textContent(), '$1,000.00')
 
-      // P1-10: Language toggle via topbar preferences menu preserves edited amounts
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      // P1-10: Language toggle via sidebar user avatar menu preserves edited amounts
+      await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-lang-en"]')
       await page.waitForTimeout(200)
       assert.equal(await page.inputValue('[data-testid="payable-amount-CO-20261216-018"]'), '100.00')
       assert.equal(await page.inputValue('[data-testid="payable-amount-CO-20261216-025"]'), '900.00')
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-lang-zh"]')
       await page.waitForTimeout(150)
 

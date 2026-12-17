@@ -734,22 +734,25 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         assert.equal(check.origin, consoleOrigin)
       }
 
-      // Retired sidebar links/badges MUST NOT render; top-right preferences menu works under /test-admin
+      // Retired sidebar links/badges & topbar preferences button MUST NOT render; sidebar avatar menu works under /test-admin
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
       assert.equal(await page.locator('[data-testid="switch-365d-apps-link"]').count(), 0)
       assert.equal(await page.locator('[data-testid="staff-auth-badge"]').count(), 0)
       assert.equal(await page.locator('[data-testid="sidebar-locale-toggle"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="topbar-preferences-menu"]').count(), 0)
+      assert.equal(await page.locator('header [data-testid="topbar-preferences-menu"]').count(), 0)
       const sidebarText = await page.locator('[data-testid="admin-sidebar"]').innerText()
       assert.equal(sidebarText.includes('365D IAM 已认证'), false)
       assert.equal(sidebarText.includes('切换 365D 应用'), false)
 
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.waitForSelector('[data-testid="staff-menu-content"]')
       await page.click('[data-testid="pref-theme-dark"]')
       assert.equal(
         await page.evaluate(() => document.documentElement.classList.contains('dark')),
         true
       )
-      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-theme-light"]')
       assert.equal(
         await page.evaluate(() => document.documentElement.classList.contains('dark')),
