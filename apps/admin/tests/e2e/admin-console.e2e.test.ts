@@ -2279,8 +2279,8 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       await page.waitForSelector('[data-testid="orders-table"]')
       assert.equal(await page.locator('[data-testid="staff-auth-badge"]').textContent(), '应急密码登录')
 
-      const superLink = await page.locator('[data-testid="superadmin-medusa-link"]').getAttribute('href')
-      assert.equal(superLink, 'http://127.0.0.1:19000/app')
+      // Native Medusa /app link is retired from the sidebar
+      assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
     })
 
     await t.test('2. Orders: 3+ currency buckets (USD/JPY/KWD), mixed-currency cards, zero raw English enum leak, native #8841 & Policy B Sheet', async () => {

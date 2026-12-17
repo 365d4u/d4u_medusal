@@ -27,6 +27,8 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'store-management',
   'tracking',
   'email-management',
+  'promotions',
+  'price-lists',
 ] as const
 
 export type ProxyPathValidationResult =

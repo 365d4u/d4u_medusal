@@ -719,10 +719,12 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         assert.equal(check.origin, consoleOrigin)
       }
 
-      // Verify superadmin external Medusa Admin link is NOT prefixed with /test-admin
-      const externalMedusaLink = page.locator('[data-testid="superadmin-medusa-link"]')
-      await externalMedusaLink.waitFor({ state: 'visible' })
-      assert.equal(await externalMedusaLink.getAttribute('href'), MEDUSA_ADMIN_EXTERNAL_URL)
+      // Native Medusa /app link is retired; 365D IAM app switcher link is NOT prefixed with /test-admin
+      assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
+      const switchAppsLink = page.locator('[data-testid="switch-365d-apps-link"]')
+      await switchAppsLink.waitFor({ state: 'visible' })
+      assert.equal(await switchAppsLink.getAttribute('href'), 'https://iam.365d4u.com')
+      assert.equal(await switchAppsLink.getAttribute('rel'), 'noopener noreferrer')
     })
 
     // 3. Visit all core pages + product upload under /test-admin and verify 0 root /api/* leaks
