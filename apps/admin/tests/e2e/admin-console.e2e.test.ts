@@ -2186,10 +2186,10 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       assert.equal(state.capturedExchangeCalls[0].bffSecret, expectedBffSecret)
       assert.equal(state.capturedExchangeCalls[0].origin, baseUrl)
 
-      // Verify HttpOnly d4u_staff_iam_sid cookie set & tx/emergency cookies absent
+      // Verify HttpOnly d4u_console_iam_sid cookie set & tx/emergency cookies absent
       const cookiesAfterIamLogin = await context.cookies(baseUrl)
-      const iamSidCookie = cookiesAfterIamLogin.find(c => c.name === 'd4u_staff_iam_sid')
-      assert.ok(iamSidCookie, 'Expected d4u_staff_iam_sid cookie after IAM callback')
+      const iamSidCookie = cookiesAfterIamLogin.find(c => c.name === 'd4u_console_iam_sid')
+      assert.ok(iamSidCookie, 'Expected d4u_console_iam_sid cookie after IAM callback')
       assert.equal(iamSidCookie.httpOnly, true)
       assert.equal(iamSidCookie.sameSite, 'Lax')
       assert.equal(cookiesAfterIamLogin.find(c => c.name === 'd4u_console_iam_tx'), undefined)
@@ -2217,14 +2217,14 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       const prevExpires = iamSidCookie.expires
       state.nextRefreshMaxAgeMs = 7_200_000 // 2 hours (longer than initial 1 hour)
       const refreshProbeRes: Response = await fetch(`${baseUrl}/api/admin/custom-orders/context`, {
-        headers: { Cookie: `d4u_staff_iam_sid=${iamSidCookie.value}` },
+        headers: { Cookie: `d4u_console_iam_sid=${iamSidCookie.value}` },
       })
       assert.equal(refreshProbeRes.status, 200)
       const refreshSetCookie = refreshProbeRes.headers.get('set-cookie') || ''
       assert.match(
         refreshSetCookie,
-        /d4u_staff_iam_sid=.*Max-Age=7200/,
-        `Expected refreshed d4u_staff_iam_sid Set-Cookie with Max-Age=7200, got: ${refreshSetCookie}`
+        /d4u_console_iam_sid=.*Max-Age=7200/,
+        `Expected refreshed d4u_console_iam_sid Set-Cookie with Max-Age=7200, got: ${refreshSetCookie}`
       )
       assert.ok(prevExpires > 0)
 
@@ -2235,7 +2235,7 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
           headers: {
             'Content-Type': 'application/json',
             Origin: 'https://evil.attacker.example',
-            Cookie: `d4u_staff_iam_sid=${iamSidCookie.value}`,
+            Cookie: `d4u_console_iam_sid=${iamSidCookie.value}`,
           },
           body: JSON.stringify({}),
         })
@@ -2253,7 +2253,7 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       assert.equal(state.capturedIamLogoutCalls[0].origin, baseUrl)
       assert.ok(state.revokedIamSids.has(iamSidCookie.value), 'Upstream IAM session sid must be revoked')
       const cookiesAfterLogout = await context.cookies(baseUrl)
-      assert.equal(cookiesAfterLogout.find(c => c.name === 'd4u_staff_iam_sid'), undefined)
+      assert.equal(cookiesAfterLogout.find(c => c.name === 'd4u_console_iam_sid'), undefined)
 
       // 1i. Emergency password fallback flows: PASSWORD_LOGIN_DISABLED, null-grant pending, and superadmin login
       await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
@@ -3169,43 +3169,43 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         await r2Page.waitForSelector('[data-testid="orders-table"]')
 
         const r2Cookies = await r2Ctx.cookies(baseUrl)
-        const r2Sid = r2Cookies.find(c => c.name === 'd4u_staff_iam_sid')?.value
-        assert.ok(r2Sid, 'Expected d4u_staff_iam_sid after IAM login in r2Ctx')
+        const r2Sid = r2Cookies.find(c => c.name === 'd4u_console_iam_sid')?.value
+        assert.ok(r2Sid, 'Expected d4u_console_iam_sid after IAM login in r2Ctx')
 
         // 200 with refresh header -> 200 + Max-Age=5400
         state.nextRefreshMaxAgeMs = 5_400_000
         const sess200Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
-          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+          headers: { Cookie: `d4u_console_iam_sid=${r2Sid}` },
         })
         assert.equal(sess200Res.status, 200)
-        assert.match(sess200Res.headers.get('set-cookie') || '', /d4u_staff_iam_sid=.*Max-Age=5400/)
+        assert.match(sess200Res.headers.get('set-cookie') || '', /d4u_console_iam_sid=.*Max-Age=5400/)
 
         // 503 with refresh header -> 503 + Max-Age=7200 (NEVER drop refresh cookie on 503!)
         state.staffAccessMeStatusOverride = 503
         state.nextRefreshMaxAgeMs = 7_200_000
         const sess503Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
-          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+          headers: { Cookie: `d4u_console_iam_sid=${r2Sid}` },
         })
         assert.equal(sess503Res.status, 503)
         assert.match(
           sess503Res.headers.get('set-cookie') || '',
-          /d4u_staff_iam_sid=.*Max-Age=7200/,
-          'Session route MUST sync refreshed d4u_staff_iam_sid cookie even on upstream 503'
+          /d4u_console_iam_sid=.*Max-Age=7200/,
+          'Session route MUST sync refreshed d4u_console_iam_sid cookie even on upstream 503'
         )
 
         // 403 with refresh header -> 403 + Max-Age=6600
         state.staffAccessMeStatusOverride = 403
         state.nextRefreshMaxAgeMs = 6_600_000
         const sess403Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
-          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+          headers: { Cookie: `d4u_console_iam_sid=${r2Sid}` },
         })
         assert.equal(sess403Res.status, 403)
-        assert.match(sess403Res.headers.get('set-cookie') || '', /d4u_staff_iam_sid=.*Max-Age=6600/)
+        assert.match(sess403Res.headers.get('set-cookie') || '', /d4u_console_iam_sid=.*Max-Age=6600/)
 
         // 200 without refresh header -> 200 + no Set-Cookie
         state.nextRefreshMaxAgeMs = null
         const sessNoRefreshRes: Response = await fetch(`${baseUrl}/api/auth/session`, {
-          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+          headers: { Cookie: `d4u_console_iam_sid=${r2Sid}` },
         })
         assert.equal(sessNoRefreshRes.status, 200)
         assert.equal(sessNoRefreshRes.headers.get('set-cookie'), null)
@@ -3214,24 +3214,24 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         state.staffAccessMeStatusOverride = 401
         state.nextRefreshMaxAgeMs = 7_200_000
         const sess401Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
-          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+          headers: { Cookie: `d4u_console_iam_sid=${r2Sid}` },
         })
         assert.equal(sess401Res.status, 401)
         const sess401SetCookie = sess401Res.headers.get('set-cookie') || ''
-        assert.match(sess401SetCookie, /d4u_staff_iam_sid=;.*Max-Age=0/)
+        assert.match(sess401SetCookie, /d4u_console_iam_sid=;.*Max-Age=0/)
         assert.doesNotMatch(sess401SetCookie, /Max-Age=7200/)
 
         // /admin/staff-access/me 200+refresh followed by /admin/users/me 401 -> MUST return 401, authenticated=false, clear cookie, never refresh!
         state.nextRefreshMaxAgeMs = 7_200_000
         state.usersMeStatusOverride = 401
         const sessUsers401Res: Response = await fetch(`${baseUrl}/api/auth/session`, {
-          headers: { Cookie: `d4u_staff_iam_sid=${r2Sid}` },
+          headers: { Cookie: `d4u_console_iam_sid=${r2Sid}` },
         })
         assert.equal(sessUsers401Res.status, 401)
         const sessUsers401Json = (await sessUsers401Res.json()) as { authenticated?: boolean }
         assert.equal(sessUsers401Json.authenticated, false)
         const sessUsers401SetCookie = sessUsers401Res.headers.get('set-cookie') || ''
-        assert.match(sessUsers401SetCookie, /d4u_staff_iam_sid=;.*Max-Age=0/)
+        assert.match(sessUsers401SetCookie, /d4u_console_iam_sid=;.*Max-Age=0/)
         assert.doesNotMatch(sessUsers401SetCookie, /Max-Age=7200/)
 
         // 10d. P2-01: Late business 401 during logout (both non-empty delayed end_session_url and null end_session_url)

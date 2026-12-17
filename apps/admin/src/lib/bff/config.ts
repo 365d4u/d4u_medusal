@@ -1,3 +1,6 @@
+/** Browser-facing 365D Staff IAM session cookie scoped to this console (isolated from Medusa native `/app`'s `d4u_staff_iam_sid`). */
+export const CONSOLE_IAM_SID_COOKIE_NAME = 'd4u_console_iam_sid'
+/** Upstream Medusa backend Staff IAM session cookie name forwarded exclusively in server-to-server BFF calls. */
 export const STAFF_IAM_SID_COOKIE_NAME = 'd4u_staff_iam_sid'
 export const CONSOLE_IAM_TX_COOKIE_NAME = 'd4u_console_iam_tx'
 export const ADMIN_AUTH_COOKIE_NAME = 'd4u_admin_token'

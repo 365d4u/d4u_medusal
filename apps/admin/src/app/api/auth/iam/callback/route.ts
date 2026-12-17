@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { withBasePath } from '@/lib/base-path'
 import {
   CONSOLE_BFF_SECRET_HEADER,
   getMedusaBackendUrl,
@@ -35,7 +36,7 @@ export async function GET(request: Request) {
   const consoleOrigin = getStaffConsoleOrigin(request)
 
   const redirectOnConsole = (targetPath: string, extraCookies: string[] = []): NextResponse => {
-    const dest = new URL(targetPath, `${consoleOrigin}/`)
+    const dest = new URL(withBasePath(targetPath), `${consoleOrigin}/`)
     const response = NextResponse.redirect(dest.toString(), { status: 302 })
     response.headers.set('Cache-Control', 'private, no-store')
     response.headers.set('Referrer-Policy', 'no-referrer')

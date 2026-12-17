@@ -1,4 +1,5 @@
 import { AdminApiError } from './api-client'
+import { stripBasePath, withBasePath } from './base-path'
 import type { StaffGrant, StaffPageDefinition, StaffRole } from './admin-types'
 import type { AdminLocale } from './i18n'
 
@@ -722,7 +723,8 @@ async function phase3Request<T>(
   } = {}
 ): Promise<T> {
   const { method = 'GET', body, signal } = options
-  const res = await fetch(url, {
+  const requestUrl = withBasePath(url)
+  const res = await fetch(requestUrl, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
@@ -747,7 +749,7 @@ async function phase3Request<T>(
         : code && PHASE3_ERROR_CODES[code]
           ? `${PHASE3_ERROR_CODES[code].zh} / ${PHASE3_ERROR_CODES[code].en}`
           : `Request failed (${res.status})`
-    if (res.status === 401 && url.startsWith('/api/admin/')) {
+    if (res.status === 401 && stripBasePath(url).startsWith('/api/admin/')) {
       phase3UnauthorizedHandler?.()
     }
     throw new AdminApiError(res.status, rawMessage, code)

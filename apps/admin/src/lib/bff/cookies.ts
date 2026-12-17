@@ -1,7 +1,8 @@
+import { getAdminCookiePath, stripBasePath } from '../base-path'
 import {
   ADMIN_AUTH_COOKIE_NAME,
+  CONSOLE_IAM_SID_COOKIE_NAME,
   CONSOLE_IAM_TX_COOKIE_NAME,
-  STAFF_IAM_SID_COOKIE_NAME,
 } from './config'
 
 const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
@@ -24,13 +25,14 @@ export function shouldSetSecureCookie(headers: Headers, requestUrl?: string): bo
 function buildHttpOnlyCookie(
   name: string,
   value: string,
-  options: { secure: boolean; maxAgeSeconds: number }
+  options: { secure: boolean; maxAgeSeconds: number; path?: string }
 ): string {
+  const cookiePath = options.path ?? getAdminCookiePath()
   const parts = [
     `${name}=${value ? encodeURIComponent(value) : ''}`,
     'HttpOnly',
     'SameSite=Lax',
-    'Path=/',
+    `Path=${cookiePath}`,
     `Max-Age=${Math.max(0, Math.trunc(options.maxAgeSeconds))}`,
   ]
   if (options.secure) {
@@ -46,19 +48,19 @@ export function maxAgeMsToSeconds(maxAgeMs: number | string | null | undefined):
   return Math.max(1, Math.floor(num / 1000))
 }
 
-/** Primary 365D Staff IAM session cookie (`d4u_staff_iam_sid`). */
+/** Primary 365D Staff IAM browser session cookie (`d4u_console_iam_sid`, isolated from Medusa `/app`'s `d4u_staff_iam_sid`). */
 export function buildStaffIamSidCookieHeader(
   sid: string,
   options: { secure: boolean; maxAgeSeconds: number }
 ): string {
-  return buildHttpOnlyCookie(STAFF_IAM_SID_COOKIE_NAME, sid, {
+  return buildHttpOnlyCookie(CONSOLE_IAM_SID_COOKIE_NAME, sid, {
     secure: options.secure,
     maxAgeSeconds: Math.max(1, Math.floor(options.maxAgeSeconds)),
   })
 }
 
 export function buildClearStaffIamSidCookieHeader(options: { secure: boolean }): string {
-  return buildHttpOnlyCookie(STAFF_IAM_SID_COOKIE_NAME, '', {
+  return buildHttpOnlyCookie(CONSOLE_IAM_SID_COOKIE_NAME, '', {
     secure: options.secure,
     maxAgeSeconds: 0,
   })
@@ -82,7 +84,7 @@ export function buildClearConsoleIamTxCookieHeader(options: { secure: boolean })
   })
 }
 
-/** Emergency password fallback cookie (`d4u_admin_token`). Mutually exclusive with `d4u_staff_iam_sid`. */
+/** Emergency password fallback cookie (`d4u_admin_token`). Mutually exclusive with `d4u_console_iam_sid`. */
 export function buildAuthCookieHeader(
   token: string,
   options: { secure: boolean; maxAgeSeconds?: number }
@@ -161,7 +163,7 @@ function readSafeCookie(headers: Headers, cookieName: string): string | null {
 }
 
 export function readStaffIamSidFromHeaders(headers: Headers): string | null {
-  return readSafeCookie(headers, STAFF_IAM_SID_COOKIE_NAME)
+  return readSafeCookie(headers, CONSOLE_IAM_SID_COOKIE_NAME)
 }
 
 export function readConsoleIamTxFromHeaders(headers: Headers): string | null {
@@ -178,21 +180,37 @@ export function sanitizeReturnTo(raw: string | null | undefined, fallback = '/')
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return fallback
   if (/[\\\s\x00-\x1f\x7f]/.test(trimmed)) return fallback
   if (/\/(?:\.|%2e){2}(?:[/?#]|$)/i.test(trimmed)) return fallback
-  if (/^\/login(?:[/?#]|$)/i.test(trimmed)) return fallback
-  if (/^\/api(?:[/?#]|$)/i.test(trimmed)) return fallback
+
+  // Strip any leading configured basePath (even if repeated) so internal returnTo never double-prefixes
+  let normalized = trimmed
+  let stripped = stripBasePath(normalized)
+  while (stripped !== normalized) {
+    normalized = stripped
+    stripped = stripBasePath(normalized)
+  }
+
+  if (!normalized.startsWith('/') || normalized.startsWith('//')) return fallback
+  if (/^\/login(?:[/?#]|$)/i.test(normalized)) return fallback
+  if (/^\/api(?:[/?#]|$)/i.test(normalized)) return fallback
 
   try {
-    const parsed = new URL(trimmed, 'http://console.local')
+    const parsed = new URL(normalized, 'http://console.local')
     if (parsed.origin !== 'http://console.local') return fallback
     const decodedPath = decodeURIComponent(parsed.pathname)
     if (decodedPath.includes('..') || decodedPath.includes('\\')) return fallback
-    if (/^\/login(?:\/|$)/i.test(decodedPath)) return fallback
-    if (/^\/api(?:\/|$)/i.test(decodedPath)) return fallback
+    let decodedNormalized = decodedPath
+    let decodedStripped = stripBasePath(decodedNormalized)
+    while (decodedStripped !== decodedNormalized) {
+      decodedNormalized = decodedStripped
+      decodedStripped = stripBasePath(decodedNormalized)
+    }
+    if (/^\/login(?:\/|$)/i.test(decodedNormalized)) return fallback
+    if (/^\/api(?:\/|$)/i.test(decodedNormalized)) return fallback
   } catch {
     return fallback
   }
 
-  return trimmed
+  return normalized
 }
 
 /**

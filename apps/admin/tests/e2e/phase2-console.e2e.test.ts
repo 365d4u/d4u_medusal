@@ -1041,7 +1041,7 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         method: 'POST',
         headers: {
           Origin: 'https://evil.example',
-          Cookie: 'd4u_staff_iam_sid=iam_sid_superadmin',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
         },
         body: csrfForm,
       })
@@ -1054,7 +1054,7 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         method: 'POST',
         headers: {
           Origin: baseUrl,
-          Cookie: 'd4u_staff_iam_sid=iam_sid_superadmin',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
         },
         body: spoofForm,
       })
@@ -1067,13 +1067,13 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         method: 'POST',
         headers: {
           Origin: baseUrl,
-          Cookie: 'd4u_staff_iam_sid=iam_sid_superadmin',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
         },
         body: okForm,
       })
       assert.equal(okRes.status, 200)
       const setCookie = okRes.headers.get('set-cookie') || ''
-      assert.ok(setCookie.includes('d4u_staff_iam_sid=iam_sid_superadmin'), `Expected IAM TTL refresh cookie, got ${setCookie}`)
+      assert.ok(setCookie.includes('d4u_console_iam_sid=iam_sid_superadmin'), `Expected IAM TTL refresh cookie, got ${setCookie}`)
       assert.equal(state.capturedUploadHeaders.length, 1)
       assert.equal(state.capturedUploadHeaders[0].authorization, undefined, 'Must NEVER send Authorization in staff_iam mode')
       assert.equal(state.capturedUploadHeaders[0].bffSecret, 'test-bff-secret-phase2')
@@ -1082,7 +1082,7 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       // Direct bypass via /api/admin/uploads MUST be blocked (403 PROXY_PREFIX_FORBIDDEN)
       const bypassRes = await fetch(`${baseUrl}/api/admin/uploads`, {
         method: 'POST',
-        headers: { Origin: baseUrl, Cookie: 'd4u_staff_iam_sid=iam_sid_superadmin' },
+        headers: { Origin: baseUrl, Cookie: 'd4u_console_iam_sid=iam_sid_superadmin' },
         body: '{}',
       })
       assert.equal(bypassRes.status, 403)

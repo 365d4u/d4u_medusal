@@ -29,7 +29,7 @@ export type UpstreamStaffAuth =
 
 /**
  * Resolves staff authentication from incoming BFF request headers.
- * Prioritizes 365D IAM session (`d4u_staff_iam_sid`) over emergency password token (`d4u_admin_token`).
+ * Prioritizes 365D IAM console browser cookie (`d4u_console_iam_sid`) over emergency password token (`d4u_admin_token`).
  */
 export function resolveUpstreamStaffAuth(request: {
   headers: Headers
@@ -102,7 +102,7 @@ export function parseRefreshedStaffIamMaxAgeSeconds(headers: Headers): number | 
  * Computes Set-Cookie headers to attach to BFF responses across one or more upstream calls:
  * - If any response is 401: clears invalid auth cookie(s) (401 cleanup always takes priority)
  * - Otherwise, in `staff_iam` mode: if any response carries a valid `x-d4u-staff-iam-max-age-ms`
- *   header (including 200, 403, 503, etc.), emits a single refreshed `d4u_staff_iam_sid` Set-Cookie
+ *   header (including 200, 403, 503, etc.), emits a single refreshed `d4u_console_iam_sid` Set-Cookie
  *   using the latest valid TTL.
  */
 export function buildUpstreamResponsesSideEffectCookies(

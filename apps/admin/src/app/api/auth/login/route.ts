@@ -186,7 +186,7 @@ export async function POST(request: Request) {
     },
   })
   response.headers.set('Cache-Control', 'private, no-store')
-  // Mutual exclusion: clear d4u_staff_iam_sid & d4u_console_iam_tx when emergency password login succeeds
+  // Mutual exclusion: clear d4u_console_iam_sid & d4u_console_iam_tx when emergency password login succeeds
   for (const cookie of buildPasswordLoginCookieHeaders(token, { secure })) {
     response.headers.append('Set-Cookie', cookie)
   }
