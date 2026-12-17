@@ -9,6 +9,8 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'payment-cards',
   'order-center',
   'orders',
+  'fulfillments',
+  'payments',
   'order-management',
   'legacy-orders',
   'invoices',

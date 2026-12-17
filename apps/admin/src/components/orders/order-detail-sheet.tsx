@@ -8,17 +8,19 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
-  ExternalLink,
   MapPin,
   Package,
   ShieldAlert,
 } from 'lucide-react'
 import { adminApi, AdminApiError } from '@/lib/api-client'
-import type {
-  CustomOrderDetailResponse,
-  NativeMedusaOrderRecord,
-  OrderCenterDetail,
-} from '@/lib/admin-types'
+import type { CustomOrderDetailResponse, OrderCenterDetail } from '@/lib/admin-types'
+import {
+  formatPhase4OrderError,
+  getCurrencyMinorDigits,
+  majorToMinorSafe,
+  phase4OrdersApi,
+  type NativeMedusaOrderDetail,
+} from '@/lib/phase4-orders-api'
 import {
   formatDateTime,
   formatMinorAmount,
@@ -45,28 +47,35 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
+import { NativeOrderActions } from './native-order-actions'
 import { PaymentPoolBar, StatusDotPill, type UnifiedOrderRow } from './order-visuals'
 
 export function OrderDetailSheet({
   order,
   open,
   onOpenChange,
+  onOrderMutated,
 }: {
   order: UnifiedOrderRow | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  onOrderMutated?: (orderId: string) => void
 }) {
   const { locale, t } = useAdminI18n()
-  const { permissions, publicMedusaAdminUrl } = useStaffSession()
+  const { permissions } = useStaffSession()
   const [loading, setLoading] = React.useState(false)
   const [customDetail, setCustomDetail] = React.useState<CustomOrderDetailResponse | null>(null)
   const [orderCenterDetail, setOrderCenterDetail] = React.useState<OrderCenterDetail | null>(null)
-  const [nativeOrder, setNativeOrder] = React.useState<NativeMedusaOrderRecord | null>(null)
+  const [nativeOrder, setNativeOrder] = React.useState<NativeMedusaOrderDetail | null>(null)
   const [nativeStatus, setNativeStatus] = React.useState<'idle' | 'loaded' | 'forbidden' | 'error'>(
     'idle'
   )
-  const [error, setError] = React.useState<string | null>(null)
+  const [nativeErrorObj, setNativeErrorObj] = React.useState<unknown>(null)
+  const [errorObj, setErrorObj] = React.useState<unknown>(null)
+  const [customIdUnresolved, setCustomIdUnresolved] = React.useState(false)
   const [reloadNonce, setReloadNonce] = React.useState(0)
+  const activeOrderIdRef = React.useRef<string | null>(order?.id ?? null)
+  activeOrderIdRef.current = open && order ? order.id : null
 
   React.useEffect(() => {
     if (!open || !order) {
@@ -74,17 +83,21 @@ export function OrderDetailSheet({
       setOrderCenterDetail(null)
       setNativeOrder(null)
       setNativeStatus('idle')
-      setError(null)
+      setNativeErrorObj(null)
+      setErrorObj(null)
+      setCustomIdUnresolved(false)
       return
     }
 
     const controller = new AbortController()
     setLoading(true)
-    setError(null)
+    setErrorObj(null)
+    setCustomIdUnresolved(false)
     setCustomDetail(null)
     setOrderCenterDetail(null)
     setNativeOrder(null)
     setNativeStatus('idle')
+    setNativeErrorObj(null)
 
     const run = async () => {
       try {
@@ -100,12 +113,7 @@ export function OrderDetailSheet({
           )
           if (controller.signal.aborted) return
           if (!resolvedCustomId) {
-            setError(
-              t(
-                '无法解析该定制单的定制域主键（custom_order_id），请刷新后重试。',
-                'Could not resolve custom_order_id for this order. Please retry.'
-              )
-            )
+            setCustomIdUnresolved(true)
             return
           }
           const res = await adminApi.getCustomOrderDetail(resolvedCustomId, controller.signal)
@@ -117,16 +125,21 @@ export function OrderDetailSheet({
 
           if (permissions.canAccessNativeOrders && order.kind === 'standard') {
             try {
-              const nat = await adminApi.getNativeOrder(order.id, controller.signal)
+              const nat = await phase4OrdersApi.getNativeOrderDetail(order.id, controller.signal)
               if (!controller.signal.aborted) {
                 setNativeOrder(nat)
                 setNativeStatus('loaded')
+                setNativeErrorObj(null)
               }
             } catch (natErr) {
               if (!controller.signal.aborted) {
-                setNativeStatus(
-                  natErr instanceof AdminApiError && natErr.status === 403 ? 'forbidden' : 'error'
-                )
+                if (natErr instanceof AdminApiError && natErr.status === 403) {
+                  setNativeStatus('forbidden')
+                  setNativeErrorObj(null)
+                } else {
+                  setNativeStatus('error')
+                  setNativeErrorObj(natErr)
+                }
               }
             }
           } else if (!permissions.canAccessNativeOrders) {
@@ -135,7 +148,7 @@ export function OrderDetailSheet({
         }
       } catch (err) {
         if (!controller.signal.aborted) {
-          setError(err instanceof Error ? err.message : t('加载详情失败', 'Failed to load detail'))
+          setErrorObj(err)
         }
       } finally {
         if (!controller.signal.aborted) setLoading(false)
@@ -144,14 +157,53 @@ export function OrderDetailSheet({
 
     void run()
     return () => controller.abort()
-  }, [open, order, permissions.canAccessNativeOrders, reloadNonce, t])
+  }, [open, order, permissions.canAccessNativeOrders, reloadNonce])
+
+  const error = customIdUnresolved
+    ? t(
+        '无法解析该定制单的定制域主键（custom_order_id），请刷新后重试。',
+        'Could not resolve custom_order_id for this order. Please retry.'
+      )
+    : errorObj
+      ? formatPhase4OrderError(errorObj, locale)
+      : null
+  const nativeError = nativeErrorObj ? formatPhase4OrderError(nativeErrorObj, locale) : null
+
+  const handleStandardOrderMutated = React.useCallback(
+    async (updatedNative?: NativeMedusaOrderDetail) => {
+      if (!order || order.kind !== 'standard') return
+      const targetId = order.id
+      if (updatedNative && updatedNative.id === targetId) {
+        setNativeOrder(updatedNative)
+        setNativeStatus('loaded')
+        setNativeErrorObj(null)
+      }
+
+      const [ocRes, natRes] = await Promise.allSettled([
+        adminApi.getOrderCenterDetail(targetId),
+        phase4OrdersApi.getNativeOrderDetail(targetId),
+      ])
+
+      if (activeOrderIdRef.current !== targetId) return
+
+      if (ocRes.status === 'fulfilled') {
+        setOrderCenterDetail(ocRes.value)
+      }
+      if (natRes.status === 'fulfilled') {
+        setNativeOrder(natRes.value)
+        setNativeStatus('loaded')
+        setNativeErrorObj(null)
+      }
+
+      onOrderMutated?.(targetId)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('admin:orders-mutated', { detail: { orderId: targetId } }))
+      }
+    },
+    [order, onOrderMutated]
+  )
 
   const unpricedLabel = t('待核对', 'Unpriced')
-  const nativeAdminOrderHref =
-    publicMedusaAdminUrl && order
-      ? `${publicMedusaAdminUrl}/orders/${encodeURIComponent(order.id)}`
-      : null
-
   const resolvedCustomIdForLink = customDetail?.order.id || order?.customOrderId || null
 
   return (
@@ -525,15 +577,24 @@ export function OrderDetailSheet({
                             <div>
                               <div className="font-medium">{item.title}</div>
                               <div className="text-[11px] text-muted-foreground">
-                                Qty {item.quantity}
+                                {t('数量', 'Qty')} {item.quantity}
                                 {item.variant_sku ? ` · ${item.variant_sku}` : ''}
                               </div>
                             </div>
                             <div className="font-medium tabular-nums">
-                              {formatMoney(
-                                Math.round((item.unit_price || 0) * 100),
-                                nativeOrder.currency_code || orderCenterDetail.currency_code
-                              )}
+                              {(() => {
+                                const cur =
+                                  nativeOrder.currency_code || orderCenterDetail.currency_code
+                                const digits = getCurrencyMinorDigits(
+                                  cur,
+                                  orderCenterDetail.minor_digits
+                                )
+                                return formatMinorAmount(
+                                  majorToMinorSafe(item.unit_price || 0, digits),
+                                  cur,
+                                  digits
+                                )
+                              })()}
                             </div>
                           </div>
                         ))
@@ -590,6 +651,16 @@ export function OrderDetailSheet({
                       )}
                     </div>
                   </div>
+
+                  {order?.kind === 'standard' && (
+                    <NativeOrderActions
+                      orderKind={order.kind}
+                      orderNo={orderCenterDetail.order_no || order.orderNo}
+                      nativeOrder={nativeOrder}
+                      orderCenterDetail={orderCenterDetail}
+                      onOrderMutated={handleStandardOrderMutated}
+                    />
+                  )}
                 </>
               ) : nativeStatus === 'forbidden' ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 flex items-start gap-2">
@@ -602,11 +673,29 @@ export function OrderDetailSheet({
                   </span>
                 </div>
               ) : nativeStatus === 'error' ? (
-                <div className="rounded-lg border border-border bg-zinc-50 p-3.5 text-xs text-muted-foreground">
-                  {t(
-                    '未能加载原生订单商品与地址详情，请稍后重试。',
-                    'Unable to load native order line items and address right now.'
-                  )}
+                <div
+                  className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 flex items-center justify-between gap-2"
+                  data-testid="native-order-error"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      {nativeError ||
+                        t(
+                          '未能加载原生订单详情，请稍后重试。',
+                          'Unable to load native order details right now.'
+                        )}
+                    </span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="bg-white shrink-0"
+                    onClick={() => setReloadNonce(n => n + 1)}
+                    data-testid="native-order-retry-btn"
+                  >
+                    {t('重试', 'Retry')}
+                  </Button>
                 </div>
               ) : null}
             </div>
@@ -645,18 +734,10 @@ export function OrderDetailSheet({
               )}
             </div>
           ) : order ? (
-            <div className="flex w-full items-center justify-between gap-2">
+            <div className="flex w-full items-center justify-end gap-2">
               <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
                 {t('关闭', 'Close')}
               </Button>
-              {permissions.isSuperAdmin && nativeAdminOrderHref && (
-                <Button size="sm" variant="outline" asChild>
-                  <a href={nativeAdminOrderHref} target="_blank" rel="noreferrer">
-                    <span>{t('在 Medusa 底层查看', 'Open in Medusa Admin')}</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                </Button>
-              )}
             </div>
           ) : null}
         </SheetFooter>
