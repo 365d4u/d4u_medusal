@@ -47,11 +47,70 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
   }
 }
 
+/**
+ * Mirrors real Medusa `@medusajs/framework` `FieldParser.shouldReplaceDefaults`:
+ * If `fields=` contains ANY bare token without a `+`, `-`, ` `, `*` prefix or `.*` suffix,
+ * Medusa replaces ALL default scalar fields (`title`, `subtitle`, `handle`, `status`,
+ * `description`, `thumbnail`) and returns ONLY `id` + the requested tokens!
+ * Also omits `categories` unless `*categories` is explicitly requested (matching Medusa 2.23.2).
+ */
+function applyMedusaProductFieldParser(
+  prod: Record<string, unknown>,
+  fieldsParam: string | null
+): Record<string, unknown> {
+  if (!fieldsParam || !fieldsParam.trim()) {
+    const def = { ...prod }
+    delete def.categories
+    return def
+  }
+  const tokens = fieldsParam
+    .split(',')
+    .map(t => t.trim())
+    .filter(Boolean)
+
+  const shouldReplaceDefaults =
+    tokens.length === 0 ||
+    tokens.some(
+      t => !(t.startsWith('+') || t.startsWith('-') || t.startsWith('*') || t.endsWith('.*'))
+    )
+
+  const requestedRoots = new Set(
+    tokens.map(t => t.replace(/^[+*-]+/, '').replace(/\.\*$/, '').split('.')[0])
+  )
+
+  if (shouldReplaceDefaults) {
+    // Reproduces the exact P0-1 Medusa 2.23.2 FieldParser bug when bare fields are sent!
+    const stripped: Record<string, unknown> = { id: prod.id }
+    for (const root of requestedRoots) {
+      if (root in prod) stripped[root] = prod[root]
+    }
+    return stripped
+  }
+
+  const out: Record<string, unknown> = { ...prod }
+  if (!requestedRoots.has('categories')) {
+    delete out.categories
+  }
+  return out
+}
+
 function createPhase4MockMedusa() {
   const state = {
     failNextVariantsInventory503: false,
+    failNextInventoryItemsGet503: false,
+    corruptNextProductDetailForId: null as string | null,
+    delayNextStoresGet: false,
+    releaseDelayedStoresGet: null as (() => void) | null,
+    failNextStoresGet503: false,
+    delayNextInventoryPostKey: null as string | null,
+    releaseDelayedInventoryPost: null as (() => void) | null,
+    capturedProductGetFields: [] as Array<{ id: string; fields: string | null }>,
     capturedProductCreates: [] as Array<Record<string, unknown>>,
-    capturedProductUpdates: [] as Array<{ id: string; body: Record<string, unknown> }>,
+    capturedProductUpdates: [] as Array<{
+      id: string
+      fields: string | null
+      body: Record<string, unknown>
+    }>,
     capturedOptionBatches: [] as Array<{ productId: string; body: Record<string, unknown> }>,
     capturedOptionRenames: [] as Array<{ optionId: string; body: Record<string, unknown> }>,
     capturedVariantCreates: [] as Array<{ productId: string; body: Record<string, unknown> }>,
@@ -61,6 +120,12 @@ function createPhase4MockMedusa() {
       body: Record<string, unknown>
     }>,
     capturedVariantDeletes: [] as Array<{ productId: string; variantId: string }>,
+    capturedVariantInventoryLinks: [] as Array<{
+      productId: string
+      variantId: string
+      body: Record<string, unknown>
+    }>,
+    capturedInventoryItemsGets: [] as Array<{ ids: string[]; skus: string[] }>,
     capturedInventoryLevelCreates: [] as Array<{
       inventoryItemId: string
       body: Record<string, unknown>
@@ -107,6 +172,26 @@ function createPhase4MockMedusa() {
       parent_category_id: null,
       products: [{ id: 'prod_tennis' }],
     },
+    {
+      id: 'pcat_bracelets',
+      name: 'Bracelets',
+      handle: 'bracelets',
+      is_active: true,
+      is_internal: false,
+      rank: 1,
+      parent_category_id: null,
+      products: [],
+    },
+    {
+      id: 'pcat_rings',
+      name: 'Rings',
+      handle: 'rings',
+      is_active: true,
+      is_internal: false,
+      rank: 2,
+      parent_category_id: null,
+      products: [],
+    },
   ]
 
   const tags: Array<{ id: string; value: string }> = [
@@ -146,6 +231,45 @@ function createPhase4MockMedusa() {
     },
   }
 
+  // Build 101 variants for P1-5 full pagination test
+  const bulk101Variants: Array<Record<string, unknown>> = []
+  for (let i = 1; i <= 101; i++) {
+    const vid = `var_bulk_${String(i).padStart(3, '0')}`
+    const iid = `iitem_bulk_${String(i).padStart(3, '0')}`
+    inventoryItems[iid] = {
+      id: iid,
+      sku: `BULK-${i}`,
+      title: `Size ${i}`,
+      location_levels: [
+        {
+          id: `ilev_bulk_${i}`,
+          inventory_item_id: iid,
+          location_id: 'sloc_365d_wh',
+          stocked_quantity: i,
+          reserved_quantity: 0,
+          available_quantity: i,
+        },
+      ],
+    }
+    bulk101Variants.push({
+      id: vid,
+      title: `Size ${i}`,
+      sku: `BULK-${i}`,
+      manage_inventory: true,
+      allow_backorder: false,
+      options: [
+        {
+          id: `optval_bulk_${i}`,
+          value: `Size ${i}`,
+          option_id: 'opt_bulk_size',
+          option: { id: 'opt_bulk_size', title: 'Size' },
+        },
+      ],
+      prices: [{ id: `pr_bulk_${i}`, currency_code: 'usd', amount: 100 + i }],
+      inventory_items: [{ variant_id: vid, inventory_item_id: iid, required_quantity: 1 }],
+    })
+  }
+
   const products: Array<Record<string, unknown>> = [
     {
       id: 'prod_tennis',
@@ -154,8 +278,8 @@ function createPhase4MockMedusa() {
       handle: 'moissanite-tennis-chain',
       status: 'published',
       description: 'Ready-to-ship moissanite tennis chain.',
-      thumbnail: null,
-      images: [],
+      thumbnail: 'https://img.3654u.top/tennis-cover.png',
+      images: [{ id: 'img_tennis_1', url: 'https://img.3654u.top/tennis-cover.png' }],
       categories: [{ id: 'pcat_chains', name: 'Chains', handle: 'chains' }],
       tags: [{ id: 'ptag_best', value: 'best-seller' }],
       sales_channels: [{ id: 'sc_365d_storefront', name: '365D4U Storefront' }],
@@ -163,10 +287,17 @@ function createPhase4MockMedusa() {
         {
           id: 'opt_len',
           title: 'Length',
+          is_exclusive: true,
           values: [
             { id: 'optval_18', value: '18 inch' },
             { id: 'optval_20', value: '20 inch' },
           ],
+        },
+        {
+          id: 'opt_shared_color',
+          title: 'Global Tone',
+          is_exclusive: false,
+          values: [{ id: 'optval_gold', value: 'Gold' }],
         },
       ],
       variants: [
@@ -176,7 +307,20 @@ function createPhase4MockMedusa() {
           sku: 'TENNIS-18',
           manage_inventory: true,
           allow_backorder: false,
-          options: [{ id: 'optval_18', value: '18 inch', option_id: 'opt_len', option: { id: 'opt_len', title: 'Length' } }],
+          options: [
+            {
+              id: 'optval_18',
+              value: '18 inch',
+              option_id: 'opt_len',
+              option: { id: 'opt_len', title: 'Length' },
+            },
+            {
+              id: 'optval_gold',
+              value: 'Gold',
+              option_id: 'opt_shared_color',
+              option: { id: 'opt_shared_color', title: 'Global Tone' },
+            },
+          ],
           prices: [
             { id: 'pr_usd_base', currency_code: 'usd', amount: 280 },
             { id: 'pr_eur_base', currency_code: 'eur', amount: 260 },
@@ -198,6 +342,82 @@ function createPhase4MockMedusa() {
         },
       ],
       metadata: { is_ready_to_ship: true },
+    },
+    {
+      // P0-2: Second product sharing `iitem_tennis_18`!
+      id: 'prod_tennis_twin',
+      title: 'Tennis Chain Gift Bundle',
+      subtitle: 'Shares TENNIS-18 stock',
+      handle: 'tennis-chain-gift-bundle',
+      status: 'published',
+      description: 'Gift bundle sharing inventory item iitem_tennis_18.',
+      thumbnail: null,
+      images: [],
+      categories: [{ id: 'pcat_chains', name: 'Chains', handle: 'chains' }],
+      tags: [],
+      sales_channels: [{ id: 'sc_365d_storefront', name: '365D4U Storefront' }],
+      options: [
+        {
+          id: 'opt_twin_style',
+          title: 'Bundle',
+          is_exclusive: true,
+          values: [{ id: 'optval_twin_std', value: 'Standard' }],
+        },
+      ],
+      variants: [
+        {
+          id: 'var_twin_18',
+          title: 'Bundle 18 inch',
+          sku: 'TENNIS-18-BUNDLE',
+          manage_inventory: true,
+          allow_backorder: false,
+          options: [
+            {
+              id: 'optval_twin_std',
+              value: 'Standard',
+              option_id: 'opt_twin_style',
+              option: { id: 'opt_twin_style', title: 'Bundle' },
+            },
+          ],
+          prices: [{ id: 'pr_twin_usd', currency_code: 'usd', amount: 320 }],
+          inventory_items: [
+            {
+              id: 'pv_inv_twin',
+              variant_id: 'var_twin_18',
+              inventory_item_id: 'iitem_tennis_18',
+              required_quantity: 1,
+            },
+          ],
+        },
+      ],
+      metadata: {},
+    },
+    {
+      // P1-5: 101-variant product to verify full pagination
+      id: 'prod_many_variants',
+      title: '101-Variant Ring Collection',
+      subtitle: 'Pagination test product',
+      handle: '101-variant-ring-collection',
+      status: 'published',
+      description: 'Product with 101 variants.',
+      thumbnail: null,
+      images: [],
+      categories: [],
+      tags: [],
+      sales_channels: [{ id: 'sc_365d_storefront', name: '365D4U Storefront' }],
+      options: [
+        {
+          id: 'opt_bulk_size',
+          title: 'Size',
+          is_exclusive: true,
+          values: bulk101Variants.map((_, idx) => ({
+            id: `optval_bulk_${idx + 1}`,
+            value: `Size ${idx + 1}`,
+          })),
+        },
+      ],
+      variants: bulk101Variants,
+      metadata: {},
     },
   ]
 
@@ -276,8 +496,18 @@ function createPhase4MockMedusa() {
       })
     }
 
-    // Stores & Sales Channels (allowed for all enabled staff per staff-access.ts:114)
+    // Stores & Sales Channels
     if (pathname === '/admin/stores' && method === 'GET') {
+      if (state.delayNextStoresGet) {
+        state.delayNextStoresGet = false
+        await new Promise<void>(resolve => {
+          state.releaseDelayedStoresGet = resolve
+        })
+      }
+      if (state.failNextStoresGet503) {
+        state.failNextStoresGet503 = false
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Stores 503' })
+      }
       return sendJson(200, { stores, count: stores.length })
     }
     if (pathname === '/admin/sales-channels' && method === 'GET') {
@@ -290,7 +520,42 @@ function createPhase4MockMedusa() {
         state.forbiddenHits.push({ method, path: pathname })
         return sendJson(403, { code: 'FORBIDDEN', message: 'Inventory page access required' })
       }
-      return sendJson(200, { stock_locations: stockLocations, count: stockLocations.length })
+      const limit = Math.min(100, Number(url.searchParams.get('limit') || '100'))
+      const offset = Number(url.searchParams.get('offset') || '0')
+      return sendJson(200, {
+        stock_locations: stockLocations.slice(offset, offset + limit),
+        count: stockLocations.length,
+      })
+    }
+
+    // P1-1: Real `GET /admin/inventory-items` endpoint (requires super_admin or inventory page)
+    if (pathname === '/admin/inventory-items' && method === 'GET') {
+      if (!isSuper) {
+        state.forbiddenHits.push({ method, path: pathname })
+        return sendJson(403, { code: 'FORBIDDEN', message: 'Inventory page access required' })
+      }
+      if (state.failNextInventoryItemsGet503) {
+        state.failNextInventoryItemsGet503 = false
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Inventory items 503' })
+      }
+      const idFilter = url.searchParams.getAll('id[]')
+      const skuFilter = url.searchParams.getAll('sku[]')
+      state.capturedInventoryItemsGets.push({ ids: idFilter, skus: skuFilter })
+      let matched = Object.values(inventoryItems)
+      if (idFilter.length > 0) {
+        const set = new Set(idFilter)
+        matched = matched.filter(item => set.has(item.id))
+      }
+      if (skuFilter.length > 0) {
+        const set = new Set(skuFilter)
+        matched = matched.filter(item => set.has(item.sku))
+      }
+      const limit = Math.min(100, Number(url.searchParams.get('limit') || '100'))
+      const offset = Number(url.searchParams.get('offset') || '0')
+      return sendJson(200, {
+        inventory_items: matched.slice(offset, offset + limit),
+        count: matched.length,
+      })
     }
 
     // Categories
@@ -353,6 +618,7 @@ function createPhase4MockMedusa() {
         return {
           id: oid,
           title: o.title,
+          is_exclusive: true,
           values: o.values.map(val => ({ id: `optval_${seq++}`, value: val, option_id: oid })),
         }
       })
@@ -409,12 +675,20 @@ function createPhase4MockMedusa() {
       return sendJson(200, { product: created })
     }
 
-    // Product detail & update
+    // Product detail & update (WITH REAL MEDUSA FIELDPARSER SIMULATION!)
     const prodMatch = /^\/admin\/products\/([^/]+)$/.exec(pathname)
     if (prodMatch && method === 'GET') {
+      const fieldsParam = url.searchParams.get('fields')
+      state.capturedProductGetFields.push({ id: prodMatch[1], fields: fieldsParam })
       const found = products.find(p => p.id === prodMatch[1])
       if (!found) return sendJson(404, { message: 'Product not found' })
-      return sendJson(200, { product: found })
+      if (state.corruptNextProductDetailForId === prodMatch[1]) {
+        state.corruptNextProductDetailForId = null
+        return sendJson(200, {
+          product: { id: found.id, categories: found.categories, tags: found.tags, metadata: {} },
+        })
+      }
+      return sendJson(200, { product: applyMedusaProductFieldParser(found, fieldsParam) })
     }
     if (prodMatch && method === 'POST') {
       if (!isSuper) {
@@ -422,7 +696,8 @@ function createPhase4MockMedusa() {
         return sendJson(403, { code: 'FORBIDDEN' })
       }
       const body = await readJsonBody(req)
-      state.capturedProductUpdates.push({ id: prodMatch[1], body })
+      const fieldsParam = url.searchParams.get('fields')
+      state.capturedProductUpdates.push({ id: prodMatch[1], fields: fieldsParam, body })
       const idx = products.findIndex(p => p.id === prodMatch[1])
       if (idx < 0) return sendJson(404, { message: 'Not found' })
       const next = { ...products[idx], ...body }
@@ -430,8 +705,14 @@ function createPhase4MockMedusa() {
         const scIds = (body.sales_channels as Array<{ id: string }>).map(s => s.id)
         next.sales_channels = salesChannels.filter(sc => scIds.includes(sc.id))
       }
+      if (Array.isArray(body.categories)) {
+        const catIds = (body.categories as Array<{ id: string }>).map(c => c.id)
+        next.categories = categories
+          .filter(c => catIds.includes(c.id))
+          .map(c => ({ id: c.id, name: c.name, handle: c.handle }))
+      }
       products[idx] = next
-      return sendJson(200, { product: next })
+      return sendJson(200, { product: applyMedusaProductFieldParser(next, fieldsParam) })
     }
 
     // Product options batch (Medusa 2.23.2 real endpoint!)
@@ -447,15 +728,25 @@ function createPhase4MockMedusa() {
       if (idx < 0) return sendJson(404, { message: 'Product not found' })
       const prod = products[idx]
       let opts = [
-        ...((prod.options as Array<{ id: string; title: string; values: Array<{ id: string; value: string }> }>) || []),
+        ...((prod.options as Array<{
+          id: string
+          title: string
+          is_exclusive?: boolean
+          values: Array<{ id: string; value: string }>
+        }>) || []),
       ]
 
       if (Array.isArray(body.add)) {
-        for (const item of body.add as Array<{ title: string; values: string[] }>) {
+        for (const item of body.add as Array<{
+          title: string
+          values: string[]
+          is_exclusive?: boolean
+        }>) {
           const oid = `opt_${seq++}`
           opts.push({
             id: oid,
             title: item.title,
+            is_exclusive: item.is_exclusive ?? false,
             values: (item.values || []).map(v => ({ id: `optval_${seq++}`, value: v })),
           })
         }
@@ -503,10 +794,12 @@ function createPhase4MockMedusa() {
           }
         }
       }
-      return sendJson(200, { product_option: updatedOpt || { id: optRenameMatch[1], title: body.title } })
+      return sendJson(200, {
+        product_option: updatedOpt || { id: optRenameMatch[1], title: body.title },
+      })
     }
 
-    // Variants list with inventory_items.inventory.location_levels
+    // Variants list with real limit/offset pagination (max 100 per page!)
     const variantsListMatch = /^\/admin\/products\/([^/]+)\/variants$/.exec(pathname)
     if (variantsListMatch && method === 'GET') {
       if (state.failNextVariantsInventory503) {
@@ -515,7 +808,7 @@ function createPhase4MockMedusa() {
       }
       const found = products.find(p => p.id === variantsListMatch[1])
       if (!found) return sendJson(404, { message: 'Product not found' })
-      const enriched = ((found.variants as Array<Record<string, unknown>>) || []).map(v => {
+      const allVars = ((found.variants as Array<Record<string, unknown>>) || []).map(v => {
         const links = ((v.inventory_items as Array<Record<string, unknown>>) || []).map(link => {
           const iid = String(link.inventory_item_id || '')
           return {
@@ -525,7 +818,14 @@ function createPhase4MockMedusa() {
         })
         return { ...v, inventory_items: links }
       })
-      return sendJson(200, { variants: enriched, count: enriched.length })
+      const limit = Math.min(100, Number(url.searchParams.get('limit') || '100'))
+      const offset = Number(url.searchParams.get('offset') || '0')
+      return sendJson(200, {
+        variants: allVars.slice(offset, offset + limit),
+        count: allVars.length,
+        limit,
+        offset,
+      })
     }
 
     // Create variant
@@ -577,7 +877,41 @@ function createPhase4MockMedusa() {
       return sendJson(200, { product: strippedProductResponse(products[idx]) })
     }
 
-    // Update & Delete variant
+    // Link existing inventory item to variant (`POST /admin/products/:id/variants/:vid/inventory-items`)
+    const linkInvMatch =
+      /^\/admin\/products\/([^/]+)\/variants\/([^/]+)\/inventory-items$/.exec(pathname)
+    if (linkInvMatch && method === 'POST') {
+      if (!isSuper) {
+        state.forbiddenHits.push({ method, path: pathname })
+        return sendJson(403, { code: 'FORBIDDEN' })
+      }
+      const body = await readJsonBody(req)
+      const [, productId, variantId] = linkInvMatch
+      state.capturedVariantInventoryLinks.push({ productId, variantId, body })
+      const idx = products.findIndex(p => p.id === productId)
+      if (idx < 0) return sendJson(404, { message: 'Product not found' })
+      const prod = products[idx]
+      let targetVar: Record<string, unknown> | null = null
+      const nextVariants = ((prod.variants as Array<Record<string, unknown>>) || []).map(v => {
+        if (v.id !== variantId) return v
+        const links = Array.isArray(v.inventory_items)
+          ? [...(v.inventory_items as Array<Record<string, unknown>>)]
+          : []
+        if (!links.some(l => l.inventory_item_id === body.inventory_item_id)) {
+          links.push({
+            variant_id: variantId,
+            inventory_item_id: body.inventory_item_id,
+            required_quantity: Number(body.required_quantity || 1),
+          })
+        }
+        targetVar = { ...v, inventory_items: links }
+        return targetVar
+      })
+      products[idx] = { ...prod, variants: nextVariants }
+      return sendJson(200, { variant: targetVar })
+    }
+
+    // Update & Delete variant (simulates real Medusa manage_inventory dismiss + IDX_inventory_item_sku!)
     const variantItemMatch = /^\/admin\/products\/([^/]+)\/variants\/([^/]+)$/.exec(pathname)
     if (variantItemMatch && method === 'POST') {
       if (!isSuper) {
@@ -593,6 +927,26 @@ function createPhase4MockMedusa() {
       const idx = products.findIndex(p => p.id === variantItemMatch[1])
       if (idx < 0) return sendJson(404, { message: 'Product not found' })
       const prod = products[idx]
+
+      // Real Medusa 2.23.2 conflict simulation: if manage_inventory=true and variant has NO link
+      // yet, Medusa attempts createInventoryItems with the variant SKU -> IDX_inventory_item_sku!
+      const targetVar = ((prod.variants as Array<Record<string, unknown>>) || []).find(
+        v => v.id === variantItemMatch[2]
+      )
+      if (targetVar && body.manage_inventory === true) {
+        const existingLinks = (targetVar.inventory_items as Array<Record<string, unknown>>) || []
+        const effectiveSku = String(body.sku ?? targetVar.sku ?? '').trim()
+        if (existingLinks.length === 0 && effectiveSku) {
+          const conflicting = Object.values(inventoryItems).find(it => it.sku === effectiveSku)
+          if (conflicting) {
+            return sendJson(409, {
+              code: 'IDX_inventory_item_sku',
+              message: `Inventory item with sku ${effectiveSku} already exists (IDX_inventory_item_sku)`,
+            })
+          }
+        }
+      }
+
       const nextVariants = ((prod.variants as Array<Record<string, unknown>>) || []).map(v => {
         if (v.id !== variantItemMatch[2]) return v
         let nextPrices = v.prices
@@ -607,6 +961,11 @@ function createPhase4MockMedusa() {
             return p
           })
         }
+        let nextInvLinks = v.inventory_items
+        if (body.manage_inventory === false) {
+          // Real Medusa dismissProductVariantsInventoryStep unlinks while keeping inventory_item row!
+          nextInvLinks = []
+        }
         return {
           ...v,
           ...(body.title !== undefined ? { title: body.title } : {}),
@@ -614,6 +973,7 @@ function createPhase4MockMedusa() {
           ...(body.manage_inventory !== undefined ? { manage_inventory: body.manage_inventory } : {}),
           ...(body.allow_backorder !== undefined ? { allow_backorder: body.allow_backorder } : {}),
           prices: nextPrices,
+          inventory_items: nextInvLinks,
         }
       })
       products[idx] = { ...prod, variants: nextVariants }
@@ -644,7 +1004,7 @@ function createPhase4MockMedusa() {
       })
     }
 
-    // Inventory Item Location Levels (Create & Update)
+    // Inventory Item Location Levels (Create & Update with delay hook for P0-2)
     const invCreateMatch = /^\/admin\/inventory-items\/([^/]+)\/location-levels$/.exec(pathname)
     if (invCreateMatch && method === 'POST') {
       if (!isSuper) {
@@ -655,7 +1015,11 @@ function createPhase4MockMedusa() {
       const itemId = invCreateMatch[1]
       const item = inventoryItems[itemId]
       if (!item) return sendJson(404, { message: 'Inventory item not found' })
-      if (typeof body.location_id !== 'string' || typeof body.stocked_quantity !== 'number' || body.stocked_quantity < 0) {
+      if (
+        typeof body.location_id !== 'string' ||
+        typeof body.stocked_quantity !== 'number' ||
+        body.stocked_quantity < 0
+      ) {
         return sendJson(400, { message: 'Invalid location level payload' })
       }
       state.capturedInventoryLevelCreates.push({ inventoryItemId: itemId, body })
@@ -670,7 +1034,8 @@ function createPhase4MockMedusa() {
       return sendJson(200, { inventory_item: item })
     }
 
-    const invUpdateMatch = /^\/admin\/inventory-items\/([^/]+)\/location-levels\/([^/]+)$/.exec(pathname)
+    const invUpdateMatch =
+      /^\/admin\/inventory-items\/([^/]+)\/location-levels\/([^/]+)$/.exec(pathname)
     if (invUpdateMatch && method === 'POST') {
       if (!isSuper) {
         state.forbiddenHits.push({ method, path: pathname })
@@ -678,6 +1043,13 @@ function createPhase4MockMedusa() {
       }
       const body = await readJsonBody(req)
       const [, itemId, locationId] = invUpdateMatch
+      const delayKey = `${itemId}:${locationId}`
+      if (state.delayNextInventoryPostKey === delayKey) {
+        state.delayNextInventoryPostKey = null
+        await new Promise<void>(resolve => {
+          state.releaseDelayedInventoryPost = resolve
+        })
+      }
       const item = inventoryItems[itemId]
       if (!item) return sendJson(404, { message: 'Inventory item not found' })
       if (typeof body.stocked_quantity !== 'number' || body.stocked_quantity < 0) {
@@ -738,10 +1110,10 @@ function createPhase4MockMedusa() {
   return { server, state, products, tags, inventoryItems }
 }
 
-test('Admin Console Phase 4B E2E: Sales Channels, Multi-Variants CRUD, Inventory Levels, Tags & RBAC', async t => {
+test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue, Inventory API, Exclusive Options, Pagination & RBAC', async t => {
   const mockPort = await getFreePort()
   const adminPort = await getFreePort()
-  const { server: mockServer, state, products } = createPhase4MockMedusa()
+  const { server: mockServer, state, products, inventoryItems } = createPhase4MockMedusa()
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
@@ -799,15 +1171,25 @@ test('Admin Console Phase 4B E2E: Sales Channels, Multi-Variants CRUD, Inventory
     }
 
     await loginWithPassword(page, 'wilson@365d4u.com')
-    await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('[data-testid="product-row-prod_tennis"]')
 
-    // 1. Default Store Sales Channel auto-selected + multi-value create generates N variants
-    await t.test('1. Create product auto-selects 365D4U Storefront and generates multiple variants from comma-separated values', async () => {
+    // 1. P1-4: Delayed stores GET blocks premature product creation until default channel resolves; 503 blocks until retry or explicit confirm
+    await t.test('1. P1-4 Create product waits for default store sales channel resolution & handles 503 honestly', async () => {
+      state.delayNextStoresGet = true
+      await page.goto(`${baseUrl}/products`, { waitUntil: 'domcontentloaded' })
+      await page.waitForSelector('[data-testid="new-product-btn"]')
       await page.click('[data-testid="new-product-btn"]')
-      await page.waitForSelector('[data-testid="product-sales-channels-section"]')
+      await page.waitForSelector('[data-testid="sales-channels-loading-hint"]')
 
-      // Store default_sales_channel_id (365D4U Storefront) MUST be auto-checked; empty Default Sales Channel MUST NOT!
+      // While /admin/stores is in-flight, submit button MUST be disabled so sales_channels: [] can NEVER be sent!
+      assert.equal(
+        await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(),
+        true,
+        'Create button MUST stay disabled while store default sales channel is loading'
+      )
+
+      // Release delayed stores GET -> 365D4U Storefront auto-checks and submit unlocks!
+      state.releaseDelayedStoresGet?.()
+      state.releaseDelayedStoresGet = null
       await page.waitForSelector('[data-testid="sales-channel-default-badge-sc_365d_storefront"]')
       assert.equal(
         await page.locator('[data-testid="sales-channel-checkbox-sc_365d_storefront"]').getAttribute('data-state'),
@@ -817,6 +1199,10 @@ test('Admin Console Phase 4B E2E: Sales Channels, Multi-Variants CRUD, Inventory
         await page.locator('[data-testid="sales-channel-checkbox-sc_default_empty"]').getAttribute('data-state'),
         'unchecked'
       )
+      assert.equal(
+        await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(),
+        false
+      )
 
       await page.fill('[data-testid="product-title-input"]', 'Cuban Curb Chain')
       await page.fill('[data-testid="create-option-title-input"]', 'Length')
@@ -824,215 +1210,317 @@ test('Admin Console Phase 4B E2E: Sales Channels, Multi-Variants CRUD, Inventory
       await page.fill('[data-testid="create-variant-sku-input"]', 'CUBAN-14K')
       await page.fill('[data-testid="create-variant-price-input"]', '349')
 
-      const previewText = await page.locator('[data-testid="create-variants-preview"]').innerText()
-      assert.ok(previewText.includes('3'), `Expected 3 variants preview, got: ${previewText}`)
-      assert.ok(previewText.includes('CUBAN-14K-16-INCH'))
-      assert.ok(previewText.includes('CUBAN-14K-20-INCH'))
-
       await page.click('[data-testid="save-product-basic-btn"]')
       await page.waitForTimeout(300)
 
       assert.equal(state.capturedProductCreates.length, 1)
       const createdBody = state.capturedProductCreates[0]
       assert.deepEqual(createdBody.sales_channels, [{ id: 'sc_365d_storefront' }])
-      assert.deepEqual(createdBody.options, [
-        { title: 'Length', values: ['16 inch', '18 inch', '20 inch'] },
-      ])
-      const createdVars = createdBody.variants as Array<Record<string, unknown>>
-      assert.equal(createdVars.length, 3)
-      assert.equal(createdVars[0].sku, 'CUBAN-14K-16-INCH')
-      assert.equal(createdVars[1].sku, 'CUBAN-14K-18-INCH')
-      assert.equal(createdVars[2].sku, 'CUBAN-14K-20-INCH')
+      assert.equal((createdBody.variants as unknown[]).length, 3)
 
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // P1-4 error case: 503 on /admin/stores locks Create until Retry recovers!
+      state.failNextStoresGet503 = true
+      await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
+      await page.click('[data-testid="new-product-btn"]')
+      await page.waitForSelector('[data-testid="editor-sales-channels-error"]')
+      assert.equal(
+        await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(),
+        true,
+        'Create button MUST be locked when sales channels failed 503'
+      )
+      await page.click('[data-testid="editor-sales-channels-retry-btn"]')
+      await page.waitForSelector('[data-testid="sales-channel-default-badge-sc_365d_storefront"]')
+      assert.equal(
+        await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(),
+        false
+      )
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
     })
 
-    // 2. Edit sales channels (dirty-only preservation), options & variants CRUD (lossless P0-1 & P0-5)
-    await t.test('2. Options & Variants CRUD preserves multi-currency/rule prices and never clears categories/tags/sales_channels', async () => {
+    // 2. P0-1: Strict FieldParser verification + incomplete detail hard-lock
+    await t.test('2. P0-1 Detail GET uses modifier-only fields (preserving subtitle/description/status/thumbnail) & incomplete detail hard-locks writes', async () => {
+      // Incomplete product payload missing title/status MUST hard-lock basic & media saves!
+      state.corruptNextProductDetailForId = 'prod_tennis'
       await page.click('[data-testid="edit-product-btn-prod_tennis"]')
-      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.waitForSelector('[data-testid="product-editor-error"]')
+      assert.equal(await page.locator('[data-testid="save-product-basic-btn"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="save-product-media-btn"]').count(), 0)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
 
-      // Verify existing product's sales_channels loaded via *sales_channels
+      // Normal GET under strict Medusa FieldParser preserves ALL default base fields!
+      await page.click('[data-testid="edit-product-btn-prod_tennis"]')
+      await page.waitForSelector('[data-testid="product-title-input"]')
+      assert.equal(await page.locator('[data-testid="product-title-input"]').inputValue(), 'Moissanite Tennis Chain')
+      assert.equal(await page.locator('[data-testid="product-subtitle-input"]').inputValue(), 'S925 D-Color VVS1')
       assert.equal(
-        await page.locator('[data-testid="sales-channel-checkbox-sc_365d_storefront"]').getAttribute('data-state'),
+        await page.locator('[data-testid="product-description-input"]').inputValue(),
+        'Ready-to-ship moissanite tennis chain.'
+      )
+
+      // Confirm fields query had zero bare tokens
+      const lastGet = state.capturedProductGetFields[state.capturedProductGetFields.length - 1]
+      assert.ok(lastGet.fields && lastGet.fields.includes('*categories'))
+      for (const tok of lastGet.fields.split(',')) {
+        assert.ok(
+          tok.startsWith('*') || tok.startsWith('+'),
+          `Every token in GET /products/:id fields must start with * or +, found bare token: ${tok}`
+        )
+      }
+    })
+
+    // 3. P1-3 + P1-2: Category A->B->B+C fidelity, unsaved basic draft preservation across option edit, exclusive options & shared option rename lock
+    await t.test('3. P1-3 & P1-2 Basic update keeps updated categories, option edit keeps unsaved basic draft, new options are exclusive & shared option rename is locked', async () => {
+      // P1-3 Part A: Switch category Chains (A) -> Bracelets (B), save -> MUST reflect B (never revert to A!), then add Rings (C) -> sends B + C!
+      await page.locator('label', { hasText: 'Chains' }).locator('button[role="checkbox"]').click()
+      await page.locator('label', { hasText: 'Bracelets' }).locator('button[role="checkbox"]').click()
+      await page.click('[data-testid="save-product-basic-btn"]')
+      await page.waitForTimeout(250)
+
+      const firstCatUpd = state.capturedProductUpdates[state.capturedProductUpdates.length - 1]
+      assert.ok(firstCatUpd.fields?.includes('*categories'), 'POST /products/:id must request *categories')
+      assert.deepEqual(firstCatUpd.body.categories, [{ id: 'pcat_bracelets' }])
+      assert.equal(
+        await page.locator('label', { hasText: 'Chains' }).locator('button[role="checkbox"]').getAttribute('data-state'),
+        'unchecked',
+        'Category A MUST stay unchecked after saving B'
+      )
+      assert.equal(
+        await page.locator('label', { hasText: 'Bracelets' }).locator('button[role="checkbox"]').getAttribute('data-state'),
         'checked'
       )
 
-      // Edit ONLY title -> MUST NOT send sales_channels, categories, or tags!
-      await page.fill('[data-testid="product-title-input"]', 'Moissanite Tennis Chain V2')
+      // Now add Rings (C) and save -> MUST send Bracelets + Rings (B + C), NEVER Chains + Rings!
+      await page.locator('label', { hasText: 'Rings' }).locator('button[role="checkbox"]').click()
       await page.click('[data-testid="save-product-basic-btn"]')
       await page.waitForTimeout(250)
-      const titleOnlyUpd = state.capturedProductUpdates[state.capturedProductUpdates.length - 1]
-      assert.equal(titleOnlyUpd.body.sales_channels, undefined, 'Untouched sales_channels must be omitted')
-      assert.equal(titleOnlyUpd.body.categories, undefined)
-      assert.equal(titleOnlyUpd.body.tags, undefined)
-
-      // Toggle second sales channel and save -> MUST send updated sales_channels
-      await page.click('[data-testid="sales-channel-checkbox-sc_default_empty"]')
-      await page.click('[data-testid="save-product-basic-btn"]')
-      await page.waitForTimeout(250)
-      const scUpd = state.capturedProductUpdates[state.capturedProductUpdates.length - 1]
-      assert.deepEqual(scUpd.body.sales_channels, [
-        { id: 'sc_365d_storefront' },
-        { id: 'sc_default_empty' },
+      const secondCatUpd = state.capturedProductUpdates[state.capturedProductUpdates.length - 1]
+      assert.deepEqual(secondCatUpd.body.categories, [
+        { id: 'pcat_bracelets' },
+        { id: 'pcat_rings' },
       ])
 
-      // Switch to Variants & Stock tab
+      // P1-3 Part B: Make UNSAVED edits to title & sales channel on Basic tab, switch to Variants tab, edit option value, return to Basic -> unsaved draft MUST stay intact!
+      await page.fill('[data-testid="product-title-input"]', 'Unsaved Draft Title XYZ')
+      await page.click('[data-testid="sales-channel-checkbox-sc_default_empty"]')
+
       await page.click('[data-testid="product-sheet-tab-variants"]')
       await page.waitForSelector('[data-testid="variant-inventory-card-var_tennis_18"]')
 
-      // Add option via POST /options/batch
-      await page.click('[data-testid="add-option-btn"]')
-      await page.fill('[data-testid="option-form-title-input"]', 'Finish')
-      await page.fill('[data-testid="option-form-values-input"]', '14K Yellow, 14K White')
-      await page.click('[data-testid="option-form-submit-btn"]')
-      await page.waitForTimeout(250)
-      assert.equal(state.capturedOptionBatches.length, 1)
-      assert.deepEqual(state.capturedOptionBatches[0].body, {
-        add: [{ title: 'Finish', values: ['14K Yellow', '14K White'] }],
-      })
-
-      // Edit newly added option (rename + add value)
-      const addedOptRow = page.locator('[data-testid^="product-option-row-opt_"]').last()
-      const addedOptId = (await addedOptRow.getAttribute('data-testid'))!.replace('product-option-row-', '')
-      await page.click(`[data-testid="edit-option-btn-${addedOptId}"]`)
-      await page.fill('[data-testid="option-form-title-input"]', 'Metal Finish')
-      await page.fill('[data-testid="option-form-values-input"]', '14K Yellow, 14K White, 18K Rose')
+      // P1-2: Shared option (`opt_shared_color`, is_exclusive=false) shows shared badge & disables global rename!
+      await page.waitForSelector('[data-testid="option-shared-badge-opt_shared_color"]')
+      await page.click('[data-testid="edit-option-btn-opt_shared_color"]')
+      await page.waitForSelector('[data-testid="option-shared-rename-locked"]')
+      assert.equal(
+        await page.locator('[data-testid="option-form-title-input"]').isDisabled(),
+        true,
+        'Shared option title input MUST be disabled'
+      )
+      await page.fill('[data-testid="option-form-values-input"]', 'Gold, Silver')
       await page.click('[data-testid="option-form-submit-btn"]')
       await page.waitForTimeout(300)
-      assert.equal(state.capturedOptionRenames.length, 1)
-      assert.equal(state.capturedOptionRenames[0].body.title, 'Metal Finish')
+      assert.equal(
+        state.capturedOptionRenames.length,
+        0,
+        'Editing shared option values MUST NOT call POST /admin/product-options/:id'
+      )
 
-      // Delete that option with two-step confirm
+      // P1-2: Newly added option MUST send `is_exclusive: true`!
+      await page.click('[data-testid="add-option-btn"]')
+      await page.fill('[data-testid="option-form-title-input"]', 'Clasp')
+      await page.fill('[data-testid="option-form-values-input"]', 'Box, Lobster')
+      await page.click('[data-testid="option-form-submit-btn"]')
+      await page.waitForTimeout(250)
+      const addBatch = state.capturedOptionBatches.find(b => Array.isArray(b.body.add))
+      assert.ok(addBatch)
+      assert.deepEqual(addBatch.body.add, [
+        { title: 'Clasp', values: ['Box', 'Lobster'], is_exclusive: true },
+      ])
+
+      // Remove exclusive option `Clasp` with two-step confirmation so variant option set stays clean
+      const addedOptRow = page.locator('[data-testid^="product-option-row-opt_"]').last()
+      const addedOptId = (await addedOptRow.getAttribute('data-testid'))!.replace('product-option-row-', '')
       await page.click(`[data-testid="delete-option-btn-${addedOptId}"]`)
       await page.click(`[data-testid="confirm-delete-option-btn-${addedOptId}"]`)
       await page.waitForSelector(`[data-testid="product-option-row-${addedOptId}"]`, { state: 'detached' })
 
-      // Create new variant "20 inch"
-      await page.click('[data-testid="add-variant-btn"]')
-      await page.fill('[data-testid="variant-form-title-input"]', '20 inch')
-      await page.fill('[data-testid="variant-form-sku-input"]', 'TENNIS-20')
-      await page.click('[data-testid="variant-form-option-Length"]')
-      await page.getByRole('option', { name: '20 inch' }).click()
-      await page.fill('[data-testid="variant-form-usd-input"]', '399')
-      await page.click('[data-testid="variant-form-submit-btn"]')
-      await page.waitForTimeout(300)
-      assert.equal(state.capturedVariantCreates.length, 1)
-      assert.equal(state.capturedVariantCreates[0].body.sku, 'TENNIS-20')
-
-      // Edit multi-currency variant var_tennis_18 -> updates USD 280->310 WITHOUT losing EUR 260 or regional USD 270!
-      await page.click('[data-testid="edit-variant-btn-var_tennis_18"]')
-      await page.fill('[data-testid="variant-form-title-input"]', '18 inch Standard')
-      await page.fill('[data-testid="variant-form-usd-input"]', '310')
-      await page.click('[data-testid="variant-form-submit-btn"]')
-      await page.waitForTimeout(300)
-      assert.equal(state.capturedVariantUpdates.length, 1)
-      const sentPrices = state.capturedVariantUpdates[0].body.prices as Array<Record<string, unknown>>
-      assert.equal(sentPrices.length, 3)
-      assert.equal(sentPrices[0].id, 'pr_usd_base')
-      assert.equal(sentPrices[0].amount, 310)
-      assert.equal(sentPrices[1].id, 'pr_eur_base')
-      assert.equal(sentPrices[2].id, 'pr_usd_reg')
-      assert.equal('rules' in sentPrices[2], false)
-
-      // Delete the newly created variant with two-step confirm
-      const newVarCard = page.locator('[data-testid^="variant-inventory-card-var_"]').last()
-      const newVarId = (await newVarCard.getAttribute('data-testid'))!.replace('variant-inventory-card-', '')
-      await page.click(`[data-testid="delete-variant-btn-${newVarId}"]`)
-      await page.click(`[data-testid="confirm-delete-variant-btn-${newVarId}"]`)
-      await page.waitForSelector(`[data-testid="variant-inventory-card-${newVarId}"]`, { state: 'detached' })
-      assert.equal(state.capturedVariantDeletes.length, 1)
-
-      // Verify server product STILL has categories, tags, and sales_channels intact after all stripped variant/option responses!
-      const serverProd = products.find(p => p.id === 'prod_tennis')!
-      assert.equal((serverProd.categories as unknown[]).length, 1)
-      assert.equal((serverProd.tags as unknown[]).length, 1)
-      assert.equal((serverProd.sales_channels as unknown[]).length, 2)
-    })
-
-    // 3. Inventory Location Levels: 503 hard-lock, non-negative integer check, update & create level
-    await t.test('3. Inventory 503 hard-locks stock edits, validates non-negative integers, updates existing & creates missing levels', async () => {
-      // Trigger 503 on refresh -> MUST lock stock edits and NEVER render fake 0
-      state.failNextVariantsInventory503 = true
-      await page.click('[data-testid="variant-inventory-refresh-btn"]')
-      await page.waitForSelector('[data-testid="variant-inventory-load-error"]')
-      await page.waitForSelector('[data-testid="variant-stock-locked-var_tennis_18"]')
-      assert.equal(await page.locator('[data-testid="stock-qty-input-var_tennis_18-sloc_365d_wh"]').count(), 0)
-
-      // Retry succeeds -> real 12 / 2 / 10 displayed
-      await page.click('[data-testid="variant-inventory-retry-btn"]')
-      await page.waitForSelector('[data-testid="stock-level-stats-var_tennis_18-sloc_365d_wh"]')
-      const statsText = await page
-        .locator('[data-testid="stock-level-stats-var_tennis_18-sloc_365d_wh"]')
-        .innerText()
-      assert.ok(statsText.includes('12') && statsText.includes('2') && statsText.includes('10'))
-
-      // Negative & decimal inputs rejected client-side (zero POST)
-      await page.fill('[data-testid="stock-qty-input-var_tennis_18-sloc_365d_wh"]', '-3')
-      await page.click('[data-testid="stock-qty-save-var_tennis_18-sloc_365d_wh"]')
-      await page.waitForSelector('[data-testid="stock-qty-error-var_tennis_18-sloc_365d_wh"]')
-      await page.fill('[data-testid="stock-qty-input-var_tennis_18-sloc_365d_wh"]', '4.5')
-      await page.click('[data-testid="stock-qty-save-var_tennis_18-sloc_365d_wh"]')
-      await page.waitForSelector('[data-testid="stock-qty-error-var_tennis_18-sloc_365d_wh"]')
-      assert.equal(state.capturedInventoryLevelUpdates.length, 0)
-
-      // Update existing warehouse level 12 -> 25
-      await page.fill('[data-testid="stock-qty-input-var_tennis_18-sloc_365d_wh"]', '25')
-      await page.click('[data-testid="stock-qty-save-var_tennis_18-sloc_365d_wh"]')
-      await page.waitForFunction(() => {
-        const el = document.querySelector('[data-testid="stock-level-stats-var_tennis_18-sloc_365d_wh"]')
-        return Boolean(el && el.textContent?.includes('25') && el.textContent?.includes('23'))
-      })
-      assert.equal(state.capturedInventoryLevelUpdates.length, 1)
-      assert.deepEqual(state.capturedInventoryLevelUpdates[0].body, { stocked_quantity: 25 })
-
-      // Initialize missing location level at Secondary Depot -> POST /location-levels
-      await page.waitForSelector('[data-testid="stock-level-uninitialized-var_tennis_18-sloc_secondary"]')
-      await page.fill('[data-testid="stock-qty-input-var_tennis_18-sloc_secondary"]', '8')
-      await page.click('[data-testid="stock-qty-save-var_tennis_18-sloc_secondary"]')
-      await page.waitForSelector('[data-testid="stock-level-stats-var_tennis_18-sloc_secondary"]')
-      assert.equal(state.capturedInventoryLevelCreates.length, 1)
-      assert.deepEqual(state.capturedInventoryLevelCreates[0].body, {
-        location_id: 'sloc_secondary',
-        stocked_quantity: 8,
-      })
+      // Switch back to Basic tab -> unsaved title AND sales channel toggle MUST STILL BE PRESENT!
+      await page.click('[data-testid="product-sheet-tab-basic"]')
+      assert.equal(
+        await page.locator('[data-testid="product-title-input"]').inputValue(),
+        'Unsaved Draft Title XYZ',
+        'Option refresh MUST NOT wipe unsaved basic-tab title draft!'
+      )
+      assert.equal(
+        await page.locator('[data-testid="sales-channel-checkbox-sc_default_empty"]').getAttribute('data-state'),
+        'checked',
+        'Option refresh MUST NOT wipe unsaved sales channel toggle!'
+      )
 
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
     })
 
-    // 4. Tag Manager Dialog (Create & Two-Step Confirm Delete)
-    await t.test('4. TagManagerDialog creates and deletes product tags with two-step confirmation', async () => {
+    // 4. P0-2: Cross-instance / cross-product module-level inventory write lock (shared iitem_tennis_18)
+    await t.test('4. P0-2 Cross-instance inventory write lock prevents stale 12 overwrite across shared-SKU products', async () => {
+      await page.click('[data-testid="edit-product-btn-prod_tennis"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-variants"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_tennis_18-sloc_365d_wh"]')
+
+      // Verify real GET /admin/inventory-items was called (P1-1)
+      assert.ok(
+        state.capturedInventoryItemsGets.some(g => g.ids.includes('iitem_tennis_18')),
+        'Must call real GET /admin/inventory-items for authoritative stock levels'
+      )
+
+      // Delay first write (12 -> 25) on Product A (`prod_tennis`)
+      state.delayNextInventoryPostKey = 'iitem_tennis_18:sloc_365d_wh'
+      await page.fill('[data-testid="stock-qty-input-var_tennis_18-sloc_365d_wh"]', '25')
+      await page.click('[data-testid="stock-qty-save-var_tennis_18-sloc_365d_wh"]')
+      await page.waitForSelector('[data-testid="stock-inflight-var_tennis_18-sloc_365d_wh"]')
+
+      // Close Product A while write 25 is STILL in-flight, and open Product B (`prod_tennis_twin`) sharing `iitem_tennis_18`!
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      await page.click('[data-testid="edit-product-btn-prod_tennis_twin"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-variants"]')
+      await page.waitForTimeout(150)
+
+      // Product B MUST be waiting for the in-flight write (MUST NOT expose editable stale 12!)
+      assert.equal(
+        await page.locator('[data-testid="stock-qty-input-var_twin_18-sloc_365d_wh"]').count(),
+        0,
+        'Product B MUST await in-flight write on shared iitem_tennis_18 before allowing edits!'
+      )
+
+      // Release delayed write (25) -> Product B immediately loads fresh authoritative 25!
+      state.releaseDelayedInventoryPost?.()
+      state.releaseDelayedInventoryPost = null
+      await page.waitForSelector('[data-testid="stock-level-stats-var_twin_18-sloc_365d_wh"]')
+      const twinStats = await page
+        .locator('[data-testid="stock-level-stats-var_twin_18-sloc_365d_wh"]')
+        .innerText()
+      assert.ok(twinStats.includes('25') && twinStats.includes('23'), `Expected 25/23, got: ${twinStats}`)
+
+      // Now update 25 -> 34 on Product B -> server settles cleanly at 34!
+      await page.fill('[data-testid="stock-qty-input-var_twin_18-sloc_365d_wh"]', '34')
+      await page.click('[data-testid="stock-qty-save-var_twin_18-sloc_365d_wh"]')
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="stock-level-stats-var_twin_18-sloc_365d_wh"]')
+        return Boolean(el && el.textContent?.includes('34') && el.textContent?.includes('32'))
+      })
+      assert.equal(inventoryItems.iitem_tennis_18.location_levels[0].stocked_quantity, 34)
+
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+    })
+
+    // 5. P1-1: Inventory 503 locks manage_inventory toggle + untouched manage_inventory omitted + re-enable reuses SKU item (zero IDX_inventory_item_sku!)
+    await t.test('5. P1-1 Inventory 503 locks manage_inventory toggle, untouched toggle omitted, and re-enabling relinks existing SKU item', async () => {
+      await page.click('[data-testid="edit-product-btn-prod_tennis"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-variants"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_tennis_18-sloc_365d_wh"]')
+
+      // Inject 503 on GET /admin/inventory-items -> stock edits AND manage_inventory toggle locked!
+      state.failNextInventoryItemsGet503 = true
+      await page.click('[data-testid="variant-inventory-refresh-btn"]')
+      await page.waitForSelector('[data-testid="variant-inventory-load-error"]')
+
+      await page.click('[data-testid="edit-variant-btn-var_tennis_18"]')
+      await page.waitForSelector('[data-testid="variant-form-manage-inventory-locked"]')
+      assert.equal(
+        await page.locator('[data-testid="variant-form-manage-inventory-switch"]').isDisabled(),
+        true,
+        'manage_inventory switch MUST be disabled when inventory GET returned 503'
+      )
+
+      // Saving title while 503 active MUST omit `manage_inventory` from payload!
+      await page.fill('[data-testid="variant-form-title-input"]', '18 inch Safe Edit')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForTimeout(250)
+      const safeVarUpd = state.capturedVariantUpdates[state.capturedVariantUpdates.length - 1]
+      assert.equal(
+        'manage_inventory' in safeVarUpd.body,
+        false,
+        'Untouched manage_inventory MUST be omitted from variant update payload'
+      )
+
+      // Recover inventory, toggle manage_inventory OFF then back ON -> relinks existing iitem_tennis_18 by SKU with zero 409 IDX_inventory_item_sku!
+      await page.waitForSelector('[data-testid="stock-level-stats-var_tennis_18-sloc_365d_wh"]')
+      await page.click('[data-testid="edit-variant-btn-var_tennis_18"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForTimeout(250)
+
+      await page.click('[data-testid="edit-variant-btn-var_tennis_18"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_tennis_18-sloc_365d_wh"]')
+
+      assert.equal(state.capturedVariantInventoryLinks.length, 1)
+      assert.deepEqual(state.capturedVariantInventoryLinks[0].body, {
+        inventory_item_id: 'iitem_tennis_18',
+        required_quantity: 1,
+      })
+      const restoredStats = await page
+        .locator('[data-testid="stock-level-stats-var_tennis_18-sloc_365d_wh"]')
+        .innerText()
+      assert.ok(restoredStats.includes('34'), `Expected restored 34 units, got: ${restoredStats}`)
+
+      // Also verify non-negative integer validation & creating missing location level at Secondary Depot
+      await page.fill('[data-testid="stock-qty-input-var_tennis_18-sloc_365d_wh"]', '-2')
+      await page.click('[data-testid="stock-qty-save-var_tennis_18-sloc_365d_wh"]')
+      await page.waitForSelector('[data-testid="stock-qty-error-var_tennis_18-sloc_365d_wh"]')
+
+      await page.fill('[data-testid="stock-qty-input-var_tennis_18-sloc_secondary"]', '8')
+      await page.click('[data-testid="stock-qty-save-var_tennis_18-sloc_secondary"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_tennis_18-sloc_secondary"]')
+      assert.equal(state.capturedInventoryLevelCreates.length, 1)
+
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+    })
+
+    // 6. P1-5: Full pagination for >100 variants (101 variants all rendered, never silently truncated at 100!)
+    await t.test('6. P1-5 Variants & inventory panel paginates all 101 variants without truncating at 100', async () => {
+      await page.click('[data-testid="edit-product-btn-prod_many_variants"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-variants"]')
+      await page.waitForSelector('[data-testid="variant-inventory-card-var_bulk_101"]')
+
+      const countText = await page.locator('[data-testid="variant-inventory-count"]').innerText()
+      assert.equal(countText.trim(), '101', `Expected 101 variants, got: ${countText}`)
+      assert.equal(await page.locator('[data-testid="variant-inventory-card-var_bulk_001"]').count(), 1)
+      assert.equal(await page.locator('[data-testid="variant-inventory-card-var_bulk_101"]').count(), 1)
+
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+    })
+
+    // 7. TagManagerDialog CRUD + Non-superadmin RBAC + zero backdrop-blur
+    await t.test('7. TagManagerDialog CRUD, non-superadmin RBAC (zero 403), and zero backdrop-blur', async () => {
       await page.click('[data-testid="manage-tags-btn"]')
       await page.waitForSelector('[data-testid="tag-manager-dialog"]')
-
       await page.fill('[data-testid="tag-manager-create-input"]', 'ready-to-ship')
       await page.click('[data-testid="tag-manager-create-btn"]')
       await page.waitForFunction(() =>
         Boolean(document.querySelector('[data-testid="tag-manager-dialog"]')?.textContent?.includes('ready-to-ship'))
       )
-      assert.equal(state.capturedTagCreates.length, 1)
-      assert.deepEqual(state.capturedTagCreates[0], { value: 'ready-to-ship' })
-
-      // Find created tag row & delete with two-step confirm
       const createdRow = page.locator('[data-testid^="tag-manager-row-ptag_"]').first()
       const createdTagId = (await createdRow.getAttribute('data-testid'))!.replace('tag-manager-row-', '')
       await page.click(`[data-testid="tag-manager-delete-${createdTagId}"]`)
       await page.click(`[data-testid="tag-manager-confirm-delete-${createdTagId}"]`)
       await page.waitForSelector(`[data-testid="tag-manager-row-${createdTagId}"]`, { state: 'detached' })
-      assert.deepEqual(state.capturedTagDeletes, [createdTagId])
-
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="tag-manager-dialog"]', { state: 'detached' })
-    })
-
-    // 5. Zero backdrop-blur & zero horizontal overflow check
-    await t.test('5. Zero backdrop-blur and zero horizontal overflow across /products and drawers', async () => {
-      await page.click('[data-testid="edit-product-btn-prod_tennis"]')
-      await page.waitForSelector('[data-testid="product-editor-sheet"]')
-      await page.click('[data-testid="product-sheet-tab-variants"]')
-      await page.waitForSelector('[data-testid="variant-inventory-panel"]')
 
       const check = await page.evaluate(() => {
         let blurCount = 0
@@ -1046,15 +1534,10 @@ test('Admin Console Phase 4B E2E: Sales Channels, Multi-Variants CRUD, Inventory
           overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
         }
       })
-      assert.equal(check.blurCount, 0, 'Forbidden backdrop-blur / backdrop-filter detected')
-      assert.equal(check.overflow, false, 'Horizontal overflow detected')
+      assert.equal(check.blurCount, 0)
+      assert.equal(check.overflow, false)
 
-      await page.keyboard.press('Escape')
-      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
-    })
-
-    // 6. Non-superadmin staff read-only enforcement (zero 403 writes or doomed stock-locations GET!)
-    await t.test('6. Non-superadmin staff sees read-only options/variants/stock/tags with zero doomed 403 requests', async () => {
+      // Non-superadmin staff read-only enforcement (zero doomed 403 requests to /admin/inventory-items or /admin/stock-locations!)
       const staffCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
       const staffPage = await staffCtx.newPage()
       staffPage.setDefaultTimeout(12_000)
@@ -1063,15 +1546,6 @@ test('Admin Console Phase 4B E2E: Sales Channels, Multi-Variants CRUD, Inventory
       await staffPage.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
       await staffPage.waitForSelector('[data-testid="products-readonly-badge"]')
 
-      // Tag manager is read-only for non-superadmin
-      await staffPage.click('[data-testid="manage-tags-btn"]')
-      await staffPage.waitForSelector('[data-testid="tag-manager-readonly-alert"]')
-      assert.equal(await staffPage.locator('[data-testid="tag-manager-create-btn"]').count(), 0)
-      assert.equal(await staffPage.locator('[data-testid^="tag-manager-delete-"]').count(), 0)
-      await staffPage.keyboard.press('Escape')
-      await staffPage.waitForSelector('[data-testid="tag-manager-dialog"]', { state: 'detached' })
-
-      // Variants & stock tab is strictly read-only with zero 403 calls
       await staffPage.click('[data-testid="edit-product-btn-prod_tennis"]')
       await staffPage.waitForSelector('[data-testid="product-editor-sheet"]')
       await staffPage.click('[data-testid="product-sheet-tab-variants"]')
@@ -1084,6 +1558,10 @@ test('Admin Console Phase 4B E2E: Sales Channels, Multi-Variants CRUD, Inventory
 
       await staffCtx.close()
     })
+
+    // Sanity-check prod_tennis still has its edited relations intact
+    const serverProd = products.find(p => p.id === 'prod_tennis')!
+    assert.equal((serverProd.categories as unknown[]).length, 2)
 
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`)

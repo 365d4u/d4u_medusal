@@ -5,21 +5,32 @@ import test from 'node:test'
 
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
+  awaitInFlightInventoryWritesForItemIds,
   buildCreateProductInitialVariants,
   buildLosslessVariantUpdatePayload,
   buildOptionValuesBatchDiff,
+  enqueueInventoryLevelWrite,
   extractVariantOptionMap,
   extractVariantPrimaryInventoryItem,
+  hasBareFieldToken,
+  isInventoryWriteInFlight,
+  mergeAuthoritativeInventoryItemsIntoVariants,
   mergePartialProductPreservingRelations,
   orderLocationsWithDefaultFirst,
   parseCommaSeparatedOptionValues,
   parseNonNegativeInventoryQuantity,
+  PHASE4_PRODUCT_DETAIL_FIELDS,
+  PHASE4_VARIANT_INVENTORY_FIELDS,
+  resetInventoryWriteQueueForTests,
   resolveDefaultCreateSalesChannelIds,
   resolveInventoryLevelMutation,
   resolveStoreDefaults,
+  subscribeInventoryWriteEvents,
+  validateProductDetailIntegrity,
   type AdminInventoryItem,
   type AdminSalesChannel,
   type AdminStoreRecord,
+  type InventoryWriteEvent,
   type Phase4ProductDetail,
   type Phase4ProductVariant,
 } from '../../src/lib/phase4-catalog-api.ts'
@@ -214,17 +225,21 @@ test('buildLosslessVariantUpdatePayload preserves multi-currency, tiered, and ru
     { Length: '18 inch' }
   )
 
-  // Metadata-only update omits `prices` completely
+  // Metadata-only update omits `prices` AND omits untouched `manage_inventory` (P0-1 + P1-1)
   const metaOnly = buildLosslessVariantUpdatePayload(multiPriceVariant, {
     title: '18 inch V2',
     sku: 'CH-18-V2',
-    manage_inventory: true,
     allow_backorder: true,
     options: { Length: '18 inch' },
   })
   assert.equal(metaOnly.ok, true)
   if (metaOnly.ok) {
     assert.equal('prices' in metaOnly.payload, false, 'Untouched prices must be omitted')
+    assert.equal(
+      'manage_inventory' in metaOnly.payload,
+      false,
+      'Untouched manage_inventory must be omitted to avoid unintended SKU unlinking'
+    )
     assert.equal(metaOnly.payload.allow_backorder, true)
   }
 
@@ -349,4 +364,163 @@ test('Phase 4B UI files contain zero forbidden backdrop-blur or backdrop-filter 
       `Forbidden backdrop-blur/backdrop-filter found in ${path.basename(file)}`
     )
   }
+})
+
+test('P0-1: PHASE4_PRODUCT_DETAIL_FIELDS & PHASE4_VARIANT_INVENTORY_FIELDS contain zero bare tokens and validateProductDetailIntegrity hard-locks incomplete payloads', () => {
+  assert.equal(
+    hasBareFieldToken(PHASE4_PRODUCT_DETAIL_FIELDS),
+    false,
+    `PHASE4_PRODUCT_DETAIL_FIELDS must only contain modifier-prefixed tokens, got: ${PHASE4_PRODUCT_DETAIL_FIELDS}`
+  )
+  assert.equal(
+    hasBareFieldToken(PHASE4_VARIANT_INVENTORY_FIELDS),
+    false,
+    `PHASE4_VARIANT_INVENTORY_FIELDS must only contain modifier-prefixed tokens, got: ${PHASE4_VARIANT_INVENTORY_FIELDS}`
+  )
+  assert.equal(
+    hasBareFieldToken('*categories,variants.prices.price_rules.attribute'),
+    true,
+    'Bare subfield token must be detected'
+  )
+
+  const okRes = validateProductDetailIntegrity(
+    { id: 'prod_1', title: 'Chain', status: 'published', handle: 'chain' },
+    'prod_1'
+  )
+  assert.equal(okRes.ok, true)
+
+  // Stripped Medusa response when bare field broke FieldParser (missing title/status/handle!)
+  const strippedRes = validateProductDetailIntegrity(
+    { id: 'prod_1', categories: [], tags: [], variants: [], metadata: {} },
+    'prod_1'
+  )
+  assert.equal(strippedRes.ok, false)
+  if (!strippedRes.ok) {
+    assert.deepEqual(strippedRes.missingFields, ['title', 'status', 'handle'])
+  }
+})
+
+test('P0-2: Module-level inventory write queue strictly serializes overlapping writes per (inventory_item_id, location_id)', async () => {
+  resetInventoryWriteQueueForTests()
+  const executionOrder: string[] = []
+  const events: InventoryWriteEvent[] = []
+  const unsubscribe = subscribeInventoryWriteEvents(e => events.push(e))
+
+  let releaseFirst!: () => void
+  const firstGate = new Promise<void>(resolve => {
+    releaseFirst = resolve
+  })
+
+  const p1 = enqueueInventoryLevelWrite('iitem_shared', 'sloc_wh', async () => {
+    executionOrder.push('start:25')
+    await firstGate
+    executionOrder.push('end:25')
+    return {
+      inventory_item: {
+        id: 'iitem_shared',
+        location_levels: [
+          {
+            id: 'ilev_1',
+            inventory_item_id: 'iitem_shared',
+            location_id: 'sloc_wh',
+            stocked_quantity: 25,
+            reserved_quantity: 0,
+            available_quantity: 25,
+          },
+        ],
+      },
+    }
+  })
+
+  const p2 = enqueueInventoryLevelWrite('iitem_shared', 'sloc_wh', async () => {
+    executionOrder.push('start:34')
+    executionOrder.push('end:34')
+    return {
+      inventory_item: {
+        id: 'iitem_shared',
+        location_levels: [
+          {
+            id: 'ilev_1',
+            inventory_item_id: 'iitem_shared',
+            location_id: 'sloc_wh',
+            stocked_quantity: 34,
+            reserved_quantity: 0,
+            available_quantity: 34,
+          },
+        ],
+      },
+    }
+  })
+
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(isInventoryWriteInFlight('iitem_shared', 'sloc_wh'), true)
+  assert.deepEqual(executionOrder, ['start:25'], 'Second write must wait until first settles')
+
+  const waiter = awaitInFlightInventoryWritesForItemIds(['iitem_shared'])
+  releaseFirst()
+  await Promise.all([p1, p2, waiter])
+
+  assert.deepEqual(executionOrder, ['start:25', 'end:25', 'start:34', 'end:34'])
+  assert.equal(isInventoryWriteInFlight('iitem_shared', 'sloc_wh'), false)
+  const settledEvents = events.filter(e => e.type === 'settled')
+  assert.equal(settledEvents.length, 2)
+  assert.equal(
+    settledEvents[1].type === 'settled' ? settledEvents[1].updatedItem?.location_levels?.[0]?.stocked_quantity : null,
+    34
+  )
+  unsubscribe()
+  resetInventoryWriteQueueForTests()
+})
+
+test('P1-1 & P1-3: mergeAuthoritativeInventoryItemsIntoVariants overlays GET /admin/inventory-items and submittedOverrides prevents stale category revert', () => {
+  const variants: Phase4ProductVariant[] = [
+    {
+      id: 'var_1',
+      title: '18 inch',
+      inventory_items: [{ variant_id: 'var_1', inventory_item_id: 'iitem_1', required_quantity: 1 }],
+    },
+  ]
+  const authoritativeMap = new Map<string, AdminInventoryItem>([
+    [
+      'iitem_1',
+      {
+        id: 'iitem_1',
+        sku: 'CH-18',
+        location_levels: [
+          {
+            id: 'ilev_1',
+            inventory_item_id: 'iitem_1',
+            location_id: 'sloc_wh',
+            stocked_quantity: 19,
+            reserved_quantity: 1,
+            available_quantity: 18,
+          },
+        ],
+      },
+    ],
+  ])
+  const mergedVars = mergeAuthoritativeInventoryItemsIntoVariants(variants, authoritativeMap)
+  assert.equal(mergedVars[0].inventory_items?.[0]?.inventory?.location_levels?.[0]?.stocked_quantity, 19)
+
+  // P1-3: Server omits categories on POST /admin/products/:id after switching A -> B; submittedOverrides MUST keep B!
+  const before: Phase4ProductDetail = {
+    id: 'prod_1',
+    title: 'Chain',
+    categories: [{ id: 'pcat_A', name: 'Category A', handle: 'cat-a' }],
+  }
+  const serverUpdateOmittingCategories: Partial<Phase4ProductDetail> = {
+    id: 'prod_1',
+    title: 'Chain',
+  }
+  const mergedAfterSave = mergePartialProductPreservingRelations(
+    before,
+    serverUpdateOmittingCategories,
+    'full_preserving_undefined',
+    { categories: [{ id: 'pcat_B', name: 'Category B', handle: 'cat-b' }] }
+  )
+  assert.deepEqual(
+    mergedAfterSave?.categories?.map(c => c.id),
+    ['pcat_B'],
+    'Edited category B must NOT revert to stale pre-save category A'
+  )
 })

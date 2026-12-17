@@ -22,14 +22,20 @@ import {
   resolveEditableVariantBaseUsdPrice,
 } from '@/lib/phase2-domains'
 import {
+  awaitInFlightInventoryWritesForItemIds,
   buildLosslessVariantUpdatePayload,
   buildOptionValuesBatchDiff,
   extractVariantOptionMap,
   extractVariantPrimaryInventoryItem,
+  getInFlightInventoryWriteKeysForItemIds,
+  isInventoryWriteInFlight,
+  makeInventoryWriteKey,
+  mergeAuthoritativeInventoryItemsIntoVariants,
   orderLocationsWithDefaultFirst,
   parseCommaSeparatedOptionValues,
   parseNonNegativeInventoryQuantity,
   phase4CatalogApi,
+  subscribeInventoryWriteEvents,
   type AdminInventoryItem,
   type AdminProductOption,
   type AdminStockLocation,
@@ -63,7 +69,7 @@ interface VariantInventoryPanelProps {
   product: Phase4ProductDetail
   defaultLocationId: string | null
   onProductVariantsOptionsUpdated: (updated: Partial<Phase4ProductDetail>) => void
-  onRequestReloadProduct: () => Promise<void>
+  onRequestRefreshOptionsAndVariants: () => Promise<void>
 }
 
 interface InventoryLoadState {
@@ -72,16 +78,27 @@ interface InventoryLoadState {
   locationsForbidden?: boolean
 }
 
+function collectInventoryItemIds(variants: readonly Phase4ProductVariant[]): string[] {
+  const ids = new Set<string>()
+  for (const v of variants) {
+    for (const link of v.inventory_items || []) {
+      const id = link.inventory?.id || link.inventory_item_id
+      if (id) ids.add(id)
+    }
+  }
+  return Array.from(ids)
+}
+
 export function VariantInventoryPanel({
   product,
   defaultLocationId,
   onProductVariantsOptionsUpdated,
-  onRequestReloadProduct,
+  onRequestRefreshOptionsAndVariants,
 }: VariantInventoryPanelProps) {
   const { locale, t } = useAdminI18n()
   const { session, permissions } = useStaffSession()
   const canWrite = permissions.canWriteNativeProducts
-  const canReadLocations = Boolean(
+  const canReadInventoryApi = Boolean(
     session?.grant?.super_admin || session?.grant?.pages?.includes('inventory')
   )
 
@@ -91,10 +108,11 @@ export function VariantInventoryPanel({
   const [richVariants, setRichVariants] = React.useState<Phase4ProductVariant[]>([])
   const [stockLocations, setStockLocations] = React.useState<AdminStockLocation[]>([])
 
-  // Per-(variantId:locationId) stock quantity input draft, inline error, saving lock
+  // Per-(variantId:locationId) stock quantity input draft & inline error
   const [stockInputs, setStockInputs] = React.useState<Record<string, string>>({})
   const [stockErrors, setStockErrors] = React.useState<Record<string, string>>({})
-  const [savingStockKeys, setSavingStockKeys] = React.useState<Set<string>>(new Set())
+  // Re-render trigger whenever module-level cross-instance inventory write queue changes
+  const [, setQueueTick] = React.useState(0)
 
   // Option dialogs & delete confirm
   const [optionDialogOpen, setOptionDialogOpen] = React.useState(false)
@@ -111,6 +129,7 @@ export function VariantInventoryPanel({
   const [varTitle, setVarTitle] = React.useState('')
   const [varSku, setVarSku] = React.useState('')
   const [varManageInventory, setVarManageInventory] = React.useState(true)
+  const [varInitialManageInventory, setVarInitialManageInventory] = React.useState(true)
   const [varAllowBackorder, setVarAllowBackorder] = React.useState(false)
   const [varOptions, setVarOptions] = React.useState<Record<string, string>>({})
   const [varUsdInput, setVarUsdInput] = React.useState('')
@@ -121,6 +140,14 @@ export function VariantInventoryPanel({
 
   const loadSeqRef = React.useRef(0)
   const abortRef = React.useRef<AbortController | null>(null)
+  const mountedRef = React.useRef(true)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const syncStockInputsFromVariants = React.useCallback(
     (variantsList: readonly Phase4ProductVariant[], locs: readonly AdminStockLocation[]) => {
@@ -152,30 +179,64 @@ export function VariantInventoryPanel({
 
     setInventoryState({ status: 'loading' })
     try {
-      const [variantsRes, locationsRes] = await Promise.all([
-        phase4CatalogApi.listProductVariantsWithInventory(product.id, controller.signal),
-        canReadLocations
-          ? phase4CatalogApi.listStockLocations(controller.signal).catch(err => {
-              if (err instanceof AdminApiError && err.status === 403) {
-                return { stock_locations: [] as AdminStockLocation[], forbidden: true as const }
-              }
-              throw err
-            })
-          : Promise.resolve({ stock_locations: [] as AdminStockLocation[], forbidden: false as const }),
-      ])
+      // P1-5: Paginate across ALL product variants until server `count` is satisfied (never truncate at 100!)
+      const variantsRes = await phase4CatalogApi.listAllProductVariantsWithInventory(
+        product.id,
+        controller.signal
+      )
       if (controller.signal.aborted || seq !== loadSeqRef.current) return
 
-      const fetchedVariants = variantsRes.variants || []
-      const fetchedLocations = orderLocationsWithDefaultFirst(
-        locationsRes.stock_locations || [],
-        defaultLocationId
-      )
+      let fetchedVariants = variantsRes.variants || []
+      const itemIds = collectInventoryItemIds(fetchedVariants)
+
+      // P0-2: Before reading authoritative inventory baseline, await ANY in-flight cross-instance
+      // writes for these `inventory_item_id`s (survives drawer close/reopen, tab switch, and shared SKU across products!).
+      const pendingKeys = getInFlightInventoryWriteKeysForItemIds(itemIds)
+      if (pendingKeys.length > 0) {
+        setQueueTick(n => n + 1)
+        await awaitInFlightInventoryWritesForItemIds(itemIds)
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return
+        // Re-fetch variants if non-inventory-API user relied on nested projection
+        if (!canReadInventoryApi) {
+          const refreshed = await phase4CatalogApi.listAllProductVariantsWithInventory(
+            product.id,
+            controller.signal
+          )
+          if (controller.signal.aborted || seq !== loadSeqRef.current) return
+          fetchedVariants = refreshed.variants || []
+        }
+      }
+
+      // P1-1: Call real `GET /admin/inventory-items` + `GET /admin/stock-locations` when authorized
+      let fetchedLocations: AdminStockLocation[] = []
+      let locationsForbidden = false
+      if (canReadInventoryApi) {
+        const [itemsMap, locationsRes] = await Promise.all([
+          itemIds.length > 0
+            ? phase4CatalogApi.listInventoryItemsByIds(itemIds, controller.signal)
+            : Promise.resolve(new Map<string, AdminInventoryItem>()),
+          phase4CatalogApi.listAllStockLocations(controller.signal).catch(err => {
+            if (err instanceof AdminApiError && err.status === 403) {
+              return { stock_locations: [] as AdminStockLocation[], count: 0, forbidden: true as const }
+            }
+            throw err
+          }),
+        ])
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return
+        fetchedVariants = mergeAuthoritativeInventoryItemsIntoVariants(fetchedVariants, itemsMap)
+        fetchedLocations = orderLocationsWithDefaultFirst(
+          locationsRes.stock_locations || [],
+          defaultLocationId
+        )
+        locationsForbidden = 'forbidden' in locationsRes && Boolean(locationsRes.forbidden)
+      }
+
       setRichVariants(fetchedVariants)
       setStockLocations(fetchedLocations)
       syncStockInputsFromVariants(fetchedVariants, fetchedLocations)
       setInventoryState({
         status: 'loaded',
-        locationsForbidden: 'forbidden' in locationsRes && Boolean(locationsRes.forbidden),
+        locationsForbidden,
       })
     } catch (err) {
       if (controller.signal.aborted || seq !== loadSeqRef.current) return
@@ -188,7 +249,7 @@ export function VariantInventoryPanel({
             : t('加载变体库存失败', 'Failed to load variant inventory'),
       })
     }
-  }, [product.id, canReadLocations, defaultLocationId, syncStockInputsFromVariants, t])
+  }, [product.id, canReadInventoryApi, defaultLocationId, syncStockInputsFromVariants, t])
 
   React.useEffect(() => {
     void loadInventoryData()
@@ -197,11 +258,62 @@ export function VariantInventoryPanel({
     }
   }, [loadInventoryData])
 
+  // P0-2: Subscribe to module-level inventory write events so every variant sharing an
+  // `inventory_item_id` stays locked while queued and refreshes immediately upon settlement!
+  React.useEffect(() => {
+    return subscribeInventoryWriteEvents(event => {
+      if (!mountedRef.current) return
+      setQueueTick(n => n + 1)
+      if (event.type === 'settled' && event.updatedItem?.id) {
+        const updated = event.updatedItem
+        setRichVariants(prev => {
+          let touched = false
+          const next = prev.map(rv => {
+            const links = rv.inventory_items || []
+            const matches = links.some(
+              l => l.inventory?.id === updated.id || l.inventory_item_id === updated.id
+            )
+            if (!matches) return rv
+            touched = true
+            return {
+              ...rv,
+              inventory_items: links.map(l =>
+                l.inventory?.id === updated.id || l.inventory_item_id === updated.id
+                  ? { ...l, inventory_item_id: updated.id, inventory: updated }
+                  : l
+              ),
+            }
+          })
+          if (touched) {
+            const updatedLevel = (updated.location_levels || []).find(
+              l => l.location_id === event.locationId
+            )
+            if (updatedLevel) {
+              setStockInputs(prevInputs => {
+                const nextInputs = { ...prevInputs }
+                for (const rv of next) {
+                  const inv = extractVariantPrimaryInventoryItem(rv)
+                  if (inv?.id === updated.id) {
+                    nextInputs[`${rv.id}:${event.locationId}`] = String(
+                      updatedLevel.stocked_quantity
+                    )
+                  }
+                }
+                return nextInputs
+              })
+            }
+          }
+          return touched ? next : prev
+        })
+      }
+    })
+  }, [])
+
   const productOptions = product.options || []
   const displayVariants: Phase4ProductVariant[] =
     inventoryState.status === 'loaded' ? richVariants : product.variants || []
 
-  // ---- Option CRUD (Medusa 2.23.2 real routes: options/batch + product-options/:id) ----
+  // ---- Option CRUD (Medusa 2.23.2: options/batch with is_exclusive:true + protected shared rename) ----
 
   const openCreateOption = () => {
     if (!canWrite) return
@@ -219,10 +331,12 @@ export function VariantInventoryPanel({
     setOptionDialogOpen(true)
   }
 
+  const isEditingSharedOption = editingOption?.is_exclusive === false
+
   const handleSaveOption = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!canWrite || savingOption) return
-    const cleanTitle = optTitleInput.trim()
+    const cleanTitle = isEditingSharedOption && editingOption ? editingOption.title : optTitleInput.trim()
     const parsedValues = parseCommaSeparatedOptionValues(optValuesInput)
     if (!cleanTitle) {
       toast.error(t('请输入规格选项名称', 'Option title is required'))
@@ -236,17 +350,19 @@ export function VariantInventoryPanel({
     setSavingOption(true)
     try {
       if (!editingOption) {
+        // P1-2: Always create product-scoped exclusive options (`is_exclusive: true`) so
+        // renaming/unlinking never mutates other products or blocks recreating the same name!
         const res = await phase4CatalogApi.batchProductOptions(product.id, {
-          add: [{ title: cleanTitle, values: parsedValues }],
+          add: [{ title: cleanTitle, values: parsedValues, is_exclusive: true }],
         })
         if (res.product) {
           onProductVariantsOptionsUpdated(res.product)
         } else {
-          await onRequestReloadProduct()
+          await onRequestRefreshOptionsAndVariants()
         }
         toast.success(t(`已添加规格选项「${cleanTitle}」`, `Added option "${cleanTitle}"`))
       } else {
-        const titleChanged = cleanTitle !== editingOption.title
+        const titleChanged = !isEditingSharedOption && cleanTitle !== editingOption.title
         const diff = buildOptionValuesBatchDiff(editingOption, parsedValues)
 
         if (!titleChanged && !diff.hasChanges) {
@@ -268,7 +384,8 @@ export function VariantInventoryPanel({
             ],
           })
         }
-        await onRequestReloadProduct()
+        // P1-3: Refresh ONLY options & variants — NEVER wipe unsaved basic-tab drafts!
+        await onRequestRefreshOptionsAndVariants()
         toast.success(t(`已更新规格选项「${cleanTitle}」`, `Updated option "${cleanTitle}"`))
       }
       setOptionDialogOpen(false)
@@ -291,7 +408,7 @@ export function VariantInventoryPanel({
       if (res.product) {
         onProductVariantsOptionsUpdated(res.product)
       } else {
-        await onRequestReloadProduct()
+        await onRequestRefreshOptionsAndVariants()
       }
       void loadInventoryData()
       toast.success(t(`已移除规格选项「${opt.title}」`, `Removed option "${opt.title}"`))
@@ -302,7 +419,7 @@ export function VariantInventoryPanel({
     }
   }
 
-  // ---- Variant CRUD (Lossless P0-1 prices & P0-5 relation preservation) ----
+  // ---- Variant CRUD (Lossless P0-1 prices, P0-5 relation preservation, P1-1 manage_inventory guard) ----
 
   const openCreateVariant = () => {
     if (!canWrite) return
@@ -310,6 +427,7 @@ export function VariantInventoryPanel({
     setVarTitle('')
     setVarSku('')
     setVarManageInventory(true)
+    setVarInitialManageInventory(true)
     setVarAllowBackorder(false)
     const defaults: Record<string, string> = {}
     for (const opt of productOptions) {
@@ -329,7 +447,9 @@ export function VariantInventoryPanel({
     setEditingVariant(v)
     setVarTitle(v.title || '')
     setVarSku(v.sku || '')
-    setVarManageInventory(v.manage_inventory !== false)
+    const initialManage = v.manage_inventory !== false
+    setVarManageInventory(initialManage)
+    setVarInitialManageInventory(initialManage)
     setVarAllowBackorder(Boolean(v.allow_backorder))
     setVarOptions(extractVariantOptionMap(v, productOptions))
     const priceRes = resolveEditableVariantBaseUsdPrice(v)
@@ -359,6 +479,10 @@ export function VariantInventoryPanel({
     }
     return false
   }, [editingVariant, editingPriceResolution])
+
+  // P1-1: Lock `manage_inventory` toggle on edit when inventory load failed (503) or still loading
+  const isManageInventoryToggleLocked =
+    Boolean(editingVariant) && inventoryState.status !== 'loaded'
 
   const handleSaveVariant = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -421,10 +545,15 @@ export function VariantInventoryPanel({
           nextUsdAmount = Number((cents / 100).toFixed(2))
         }
 
+        // P1-1: Only include `manage_inventory` if inventory loaded cleanly AND user explicitly toggled it!
+        const manageChanged =
+          !isManageInventoryToggleLocked && varManageInventory !== varInitialManageInventory
+        const cleanSku = varSku.trim() || null
+
         const built = buildLosslessVariantUpdatePayload(editingVariant, {
           title: cleanTitle,
-          sku: varSku.trim() || null,
-          manage_inventory: varManageInventory,
+          sku: cleanSku,
+          ...(manageChanged ? { manage_inventory: varManageInventory } : {}),
           allow_backorder: varAllowBackorder,
           ...(Object.keys(cleanOptions).length > 0 ? { options: cleanOptions } : {}),
           ...(nextUsdAmount !== undefined ? { newBaseUsdAmount: nextUsdAmount } : {}),
@@ -439,6 +568,31 @@ export function VariantInventoryPanel({
           )
           setSavingVariant(false)
           return
+        }
+
+        // P1-1: When re-enabling `manage_inventory: false -> true`, reuse an existing orphaned
+        // inventory item matching the SKU to prevent Medusa's `IDX_inventory_item_sku` conflict!
+        if (
+          manageChanged &&
+          !varInitialManageInventory &&
+          varManageInventory &&
+          cleanSku &&
+          canReadInventoryApi &&
+          !extractVariantPrimaryInventoryItem(editingVariant)
+        ) {
+          const existingRes = await phase4CatalogApi.listInventoryItems({
+            sku: [cleanSku],
+            limit: 5,
+          })
+          const exactItem = (existingRes.inventory_items || []).find(
+            it => (it.sku || '').trim() === cleanSku
+          )
+          if (exactItem?.id) {
+            await phase4CatalogApi.linkVariantInventoryItem(product.id, editingVariant.id, {
+              inventory_item_id: exactItem.id,
+              required_quantity: 1,
+            })
+          }
         }
 
         const res = await phase4CatalogApi.updateProductVariant(
@@ -470,7 +624,7 @@ export function VariantInventoryPanel({
       if (res.parent) {
         onProductVariantsOptionsUpdated(res.parent)
       } else {
-        await onRequestReloadProduct()
+        await onRequestRefreshOptionsAndVariants()
       }
       void loadInventoryData()
       toast.success(t(`已删除变体「${v.title}」`, `Deleted variant "${v.title}"`))
@@ -481,7 +635,7 @@ export function VariantInventoryPanel({
     }
   }
 
-  // ---- Inventory Location Level Stock Adjustment ----
+  // ---- Inventory Location Level Stock Adjustment (P0-2 Cross-Instance Serial Queue) ----
 
   const handleSaveStockQuantity = async (
     variant: Phase4ProductVariant,
@@ -489,10 +643,10 @@ export function VariantInventoryPanel({
     locationId: string
   ) => {
     if (!canWrite || inventoryState.status !== 'loaded') return
-    const key = `${variant.id}:${locationId}`
-    if (savingStockKeys.has(key)) return
+    if (isInventoryWriteInFlight(inventoryItem.id, locationId)) return
 
-    const parsed = parseNonNegativeInventoryQuantity(stockInputs[key] ?? '')
+    const inputKey = `${variant.id}:${locationId}`
+    const parsed = parseNonNegativeInventoryQuantity(stockInputs[inputKey] ?? '')
     if (!parsed.ok) {
       const msg =
         parsed.reason === 'negative'
@@ -500,17 +654,16 @@ export function VariantInventoryPanel({
           : parsed.reason === 'too_large'
             ? t('库存数量超出上限', 'Quantity exceeds maximum')
             : t('请输入非负整数（如 0、12）', 'Enter a non-negative integer (e.g. 0, 12)')
-      setStockErrors(prev => ({ ...prev, [key]: msg }))
+      setStockErrors(prev => ({ ...prev, [inputKey]: msg }))
       toast.error(msg)
       return
     }
 
     setStockErrors(prev => {
       const next = { ...prev }
-      delete next[key]
+      delete next[inputKey]
       return next
     })
-    setSavingStockKeys(prev => new Set(prev).add(key))
 
     try {
       const res = await phase4CatalogApi.saveInventoryLocationStock(
@@ -518,31 +671,8 @@ export function VariantInventoryPanel({
         locationId,
         parsed.value
       )
-      const updatedItem = res.inventory_item
-      if (updatedItem?.id) {
-        setRichVariants(prev =>
-          prev.map(rv => {
-            if (rv.id !== variant.id) return rv
-            return {
-              ...rv,
-              inventory_items: (rv.inventory_items || []).map(link =>
-                link.inventory?.id === updatedItem.id || link.inventory_item_id === updatedItem.id
-                  ? { ...link, inventory: updatedItem }
-                  : link
-              ),
-            }
-          })
-        )
-        const updatedLevel = (updatedItem.location_levels || []).find(
-          l => l.location_id === locationId
-        )
-        if (updatedLevel) {
-          setStockInputs(prev => ({
-            ...prev,
-            [key]: String(updatedLevel.stocked_quantity),
-          }))
-        }
-      } else {
+      if (!mountedRef.current) return
+      if (!res.inventory_item?.id) {
         void loadInventoryData()
       }
       toast.success(
@@ -551,15 +681,10 @@ export function VariantInventoryPanel({
           : t(`已更新在库数量为 ${parsed.value}`, `Updated stocked quantity to ${parsed.value}`)
       )
     } catch (err) {
+      if (!mountedRef.current) return
       const msg = err instanceof Error ? err.message : t('更新库存失败', 'Failed to update stock')
-      setStockErrors(prev => ({ ...prev, [key]: msg }))
+      setStockErrors(prev => ({ ...prev, [inputKey]: msg }))
       toast.error(msg)
-    } finally {
-      setSavingStockKeys(prev => {
-        const next = new Set(prev)
-        next.delete(key)
-        return next
-      })
     }
   }
 
@@ -612,6 +737,7 @@ export function VariantInventoryPanel({
             {productOptions.map(opt => {
               const isConfirming = confirmDeleteOptionId === opt.id
               const isDeleting = deletingOptionId === opt.id
+              const isShared = opt.is_exclusive === false
               return (
                 <div
                   key={opt.id}
@@ -619,7 +745,18 @@ export function VariantInventoryPanel({
                   className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
                 >
                   <div className="min-w-0 space-y-1">
-                    <div className="text-sm font-medium text-foreground">{opt.title}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-medium text-foreground">{opt.title}</span>
+                      {isShared && (
+                        <Badge
+                          variant="warning"
+                          className="text-[10px] px-1.5 py-0"
+                          data-testid={`option-shared-badge-${opt.id}`}
+                        >
+                          {t('共享规格', 'Shared')}
+                        </Badge>
+                      )}
+                    </div>
                     <div className="flex flex-wrap gap-1">
                       {(opt.values || []).length > 0 ? (
                         (opt.values || []).map(val => (
@@ -703,7 +840,11 @@ export function VariantInventoryPanel({
             <span className="text-sm font-semibold text-foreground">
               {t('变体与现货库存', 'Variants & Stock')}
             </span>
-            <Badge variant="muted" className="text-[11px] tabular-nums">
+            <Badge
+              variant="muted"
+              className="text-[11px] tabular-nums"
+              data-testid="variant-inventory-count"
+            >
               {displayVariants.length}
             </Badge>
           </div>
@@ -741,7 +882,10 @@ export function VariantInventoryPanel({
             <Alert variant="destructive" data-testid="variant-inventory-load-error">
               <AlertTriangle className="h-4 w-4" />
               <AlertTitle>
-                {t('库存数据加载失败（已锁定库存修改以防覆盖）', 'Inventory Load Failed (Stock Edits Locked)')}
+                {t(
+                  '库存数据加载失败（已锁定库存修改与跟踪开关）',
+                  'Inventory Load Failed (Stock & Tracking Edits Locked)'
+                )}
               </AlertTitle>
               <AlertDescription className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                 <span>{inventoryState.errorMessage}</span>
@@ -779,7 +923,6 @@ export function VariantInventoryPanel({
                 inventoryState.status === 'loaded' ? extractVariantPrimaryInventoryItem(v) : null
               const optEntries = Object.entries(extractVariantOptionMap(v, productOptions))
 
-              // Combine known stock locations + any location_id on existing levels
               const locationList: AdminStockLocation[] = (() => {
                 const byId = new Map<string, AdminStockLocation>()
                 for (const loc of stockLocations) byId.set(loc.id, loc)
@@ -940,9 +1083,9 @@ export function VariantInventoryPanel({
                             const level = (invItem.location_levels || []).find(
                               l => l.location_id === loc.id
                             )
-                            const key = `${v.id}:${loc.id}`
-                            const savingStock = savingStockKeys.has(key)
-                            const stockErr = stockErrors[key]
+                            const inputKey = `${v.id}:${loc.id}`
+                            const savingStock = isInventoryWriteInFlight(invItem.id, loc.id)
+                            const stockErr = stockErrors[inputKey]
                             const isDefaultLoc = Boolean(
                               defaultLocationId && loc.id === defaultLocationId
                             )
@@ -951,6 +1094,7 @@ export function VariantInventoryPanel({
                               <div
                                 key={loc.id}
                                 data-testid={`stock-level-row-${v.id}-${loc.id}`}
+                                data-inventory-write-key={makeInventoryWriteKey(invItem.id, loc.id)}
                                 className="flex flex-col gap-2 rounded-md border border-border bg-white px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
                               >
                                 <div className="min-w-0 space-y-0.5">
@@ -961,6 +1105,15 @@ export function VariantInventoryPanel({
                                     {isDefaultLoc && (
                                       <Badge variant="default" className="text-[10px] px-1.5 py-0">
                                         {t('默认仓', 'Default')}
+                                      </Badge>
+                                    )}
+                                    {savingStock && (
+                                      <Badge
+                                        variant="warning"
+                                        className="text-[10px] px-1.5 py-0"
+                                        data-testid={`stock-inflight-${v.id}-${loc.id}`}
+                                      >
+                                        {t('写入中', 'Saving')}
                                       </Badge>
                                     )}
                                   </div>
@@ -1011,14 +1164,14 @@ export function VariantInventoryPanel({
                                     <Input
                                       type="text"
                                       inputMode="numeric"
-                                      value={stockInputs[key] ?? ''}
+                                      value={stockInputs[inputKey] ?? ''}
                                       onChange={e => {
                                         const val = e.target.value
-                                        setStockInputs(prev => ({ ...prev, [key]: val }))
-                                        if (stockErrors[key]) {
+                                        setStockInputs(prev => ({ ...prev, [inputKey]: val }))
+                                        if (stockErrors[inputKey]) {
                                           setStockErrors(prev => {
                                             const next = { ...prev }
-                                            delete next[key]
+                                            delete next[inputKey]
                                             return next
                                           })
                                         }
@@ -1071,10 +1224,21 @@ export function VariantInventoryPanel({
                 value={optTitleInput}
                 onChange={e => setOptTitleInput(e.target.value)}
                 placeholder={t('例如：Length / Color', 'e.g. Length / Color')}
-                disabled={savingOption}
+                disabled={savingOption || isEditingSharedOption}
                 required
                 data-testid="option-form-title-input"
               />
+              {isEditingSharedOption && (
+                <p
+                  className="text-xs text-amber-700"
+                  data-testid="option-shared-rename-locked"
+                >
+                  {t(
+                    '共享规格不支持跨商品改名，仅可维护本商品选项值或解绑。',
+                    'Shared option cannot be renamed globally; edit values or unlink for this product only.'
+                  )}
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="opt-values-input">
@@ -1216,31 +1380,44 @@ export function VariantInventoryPanel({
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-3 py-2.5">
-                <Label htmlFor="var-manage-inv" className="text-xs cursor-pointer">
-                  {t('跟踪库存', 'Manage Inventory')}
-                </Label>
-                <Switch
-                  id="var-manage-inv"
-                  checked={varManageInventory}
-                  disabled={savingVariant}
-                  onCheckedChange={setVarManageInventory}
-                  data-testid="variant-form-manage-inventory-switch"
-                />
+            <div className="space-y-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-3 py-2.5">
+                  <Label htmlFor="var-manage-inv" className="text-xs cursor-pointer">
+                    {t('跟踪库存', 'Manage Inventory')}
+                  </Label>
+                  <Switch
+                    id="var-manage-inv"
+                    checked={varManageInventory}
+                    disabled={savingVariant || isManageInventoryToggleLocked}
+                    onCheckedChange={setVarManageInventory}
+                    data-testid="variant-form-manage-inventory-switch"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-3 py-2.5">
+                  <Label htmlFor="var-backorder" className="text-xs cursor-pointer">
+                    {t('缺货允许下单', 'Allow Backorder')}
+                  </Label>
+                  <Switch
+                    id="var-backorder"
+                    checked={varAllowBackorder}
+                    disabled={savingVariant}
+                    onCheckedChange={setVarAllowBackorder}
+                    data-testid="variant-form-allow-backorder-switch"
+                  />
+                </div>
               </div>
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-3 py-2.5">
-                <Label htmlFor="var-backorder" className="text-xs cursor-pointer">
-                  {t('缺货允许下单', 'Allow Backorder')}
-                </Label>
-                <Switch
-                  id="var-backorder"
-                  checked={varAllowBackorder}
-                  disabled={savingVariant}
-                  onCheckedChange={setVarAllowBackorder}
-                  data-testid="variant-form-allow-backorder-switch"
-                />
-              </div>
+              {isManageInventoryToggleLocked && (
+                <p
+                  className="text-xs text-red-600"
+                  data-testid="variant-form-manage-inventory-locked"
+                >
+                  {t(
+                    '库存加载未就绪或失败，已锁定库存跟踪开关以防误解绑 SKU。',
+                    'Inventory unavailable; inventory tracking switch is locked to protect SKU links.'
+                  )}
+                </p>
+              )}
             </div>
 
             <DialogFooter>
