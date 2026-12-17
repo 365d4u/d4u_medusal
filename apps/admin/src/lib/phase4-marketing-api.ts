@@ -9,16 +9,16 @@ import type { AdminProductSummary } from './admin-types'
 // ============================================================================
 
 export const DEFAULT_365D_IAM_PORTAL_URL = 'https://iam.365d4u.com'
-export const TRUSTED_IAM_PORTAL_HOSTS = new Set(['iam.365d4u.com'])
+export const TRUSTED_IAM_PORTAL_ORIGINS = new Set(['https://iam.365d4u.com'])
 
 const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
 const PROMO_CODE_RE = /^[A-Za-z0-9_-]{2,64}$/
 
 /**
  * Strictly derives the 365D IAM application portal URL from candidate config values.
- * Only permits `https:` URLs on the trusted 365D IAM host allowlist (`iam.365d4u.com`)
- * without credentials or control characters. Rejects arbitrary HTTPS domains and unsafe schemes,
- * always falling back to `https://iam.365d4u.com`.
+ * Only permits URLs whose `parsed.origin` is strictly `https://iam.365d4u.com`
+ * (rejecting non-standard ports such as `:8443`, arbitrary HTTPS hosts, HTTP, credentials,
+ * or control chars), always falling back to `https://iam.365d4u.com`.
  */
 export function resolveSafeIamPortalUrl(
   ...candidates: Array<string | null | undefined>
@@ -29,9 +29,8 @@ export function resolveSafeIamPortalUrl(
     if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) continue
     try {
       const parsed = new URL(trimmed)
-      if (parsed.protocol !== 'https:') continue
       if (parsed.username || parsed.password) continue
-      if (!TRUSTED_IAM_PORTAL_HOSTS.has(parsed.hostname.toLowerCase())) continue
+      if (!TRUSTED_IAM_PORTAL_ORIGINS.has(parsed.origin)) continue
       const normalized =
         parsed.pathname === '/' && !parsed.search && !parsed.hash
           ? parsed.origin
@@ -42,6 +41,100 @@ export function resolveSafeIamPortalUrl(
     }
   }
   return DEFAULT_365D_IAM_PORTAL_URL
+}
+
+// ============================================================================
+// Module-Level Cross-Tab Record Write Lock Registry (P1-3)
+// ============================================================================
+
+export type MarketingLockScope = 'promotions' | 'price-lists'
+
+const inFlightPromotionWrites = new Map<string, Promise<void>>()
+const inFlightPriceListWrites = new Map<string, Promise<void>>()
+const lockListeners = new Set<() => void>()
+const scopeRefreshListeners: Record<MarketingLockScope, Set<() => void>> = {
+  promotions: new Set(),
+  'price-lists': new Set(),
+}
+
+function getLockMap(scope: MarketingLockScope): Map<string, Promise<void>> {
+  return scope === 'promotions' ? inFlightPromotionWrites : inFlightPriceListWrites
+}
+
+function notifyLockListeners() {
+  for (const fn of lockListeners) {
+    try {
+      fn()
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+export function subscribeMarketingWriteLocks(listener: () => void): () => void {
+  lockListeners.add(listener)
+  return () => {
+    lockListeners.delete(listener)
+  }
+}
+
+export function subscribeMarketingScopeRefresh(
+  scope: MarketingLockScope,
+  listener: () => void
+): () => void {
+  scopeRefreshListeners[scope].add(listener)
+  return () => {
+    scopeRefreshListeners[scope].delete(listener)
+  }
+}
+
+export function triggerMarketingScopeRefresh(scope: MarketingLockScope): void {
+  for (const fn of scopeRefreshListeners[scope]) {
+    try {
+      fn()
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+export function getLockedMarketingRecordIds(scope: MarketingLockScope): Set<string> {
+  return new Set(getLockMap(scope).keys())
+}
+
+export async function waitForMarketingRecordWrite(
+  scope: MarketingLockScope,
+  recordId: string
+): Promise<void> {
+  const pending = getLockMap(scope).get(recordId)
+  if (pending) {
+    await pending.catch(() => undefined)
+  }
+}
+
+export async function runMarketingRecordWrite(
+  scope: MarketingLockScope,
+  recordId: string,
+  task: () => Promise<void>
+): Promise<boolean> {
+  const map = getLockMap(scope)
+  if (map.has(recordId)) {
+    return false
+  }
+  let resolveLock!: () => void
+  const lockPromise = new Promise<void>(resolve => {
+    resolveLock = resolve
+  })
+  map.set(recordId, lockPromise)
+  notifyLockListeners()
+  try {
+    await task()
+    return true
+  } finally {
+    map.delete(recordId)
+    notifyLockListeners()
+    resolveLock()
+  }
 }
 
 // ============================================================================
@@ -278,6 +371,7 @@ export type PromotionMethodReadOnlyReason =
   | 'buyget'
   | 'partial_shipping'
   | 'non_usd_fixed'
+  | 'currency_restricted'
   | 'unsupported_allocation'
   | 'unsupported_value'
   | 'missing'
@@ -291,8 +385,9 @@ export interface PromotionMethodEditability {
  * Determines whether an existing promotion's `application_method` can be losslessly
  * represented and edited by the standard discount form.
  * Any complex scheme (BuyGet, partial/fixed shipping discount, non-USD fixed discount,
- * `once` allocation, or out-of-range/incompatible max_quantity) is strictly marked read-only
- * so editing code/status/limit NEVER silently clobbers the discount!
+ * currency-restricted percentage/free-shipping discount, `once` allocation, or incompatible
+ * max_quantity) is strictly marked read-only so editing code/status/limit NEVER silently
+ * clobbers the discount or lifts a currency restriction!
  */
 export function classifyPromotionMethodEditability(
   promo: AdminPromotion
@@ -305,22 +400,28 @@ export function classifyPromotionMethodEditability(
     return { editable: false, reason: 'missing' }
   }
 
-  // Shipping discounts: only 100% percentage across (no max_quantity) maps losslessly to "Free shipping"
+  const normalizedCurrency = (am.currency_code || '').trim().toLowerCase()
+
+  // Shipping discounts: only unrestricted 100% percentage across (no max_quantity, no currency_code)
+  // maps losslessly to "Free shipping"
   if (am.target_type === 'shipping_methods') {
-    const isLosslessFreeShipping =
+    const is100PctFreeShippingShape =
       am.type === 'percentage' &&
       am.value === 100 &&
       (am.allocation === 'across' || !am.allocation) &&
       (am.max_quantity === null || am.max_quantity === undefined)
-    if (!isLosslessFreeShipping) {
+    if (!is100PctFreeShippingShape) {
       return { editable: false, reason: 'partial_shipping' }
+    }
+    if (normalizedCurrency) {
+      return { editable: false, reason: 'currency_restricted' }
     }
     return { editable: true }
   }
 
   // Non-USD fixed discounts cannot be edited in the USD-only fixed input
   if (am.type === 'fixed') {
-    if ((am.currency_code || '').trim().toLowerCase() !== 'usd') {
+    if (normalizedCurrency !== 'usd') {
       return { editable: false, reason: 'non_usd_fixed' }
     }
     if (
@@ -333,6 +434,11 @@ export function classifyPromotionMethodEditability(
       return { editable: false, reason: 'unsupported_value' }
     }
   } else if (am.type === 'percentage') {
+    // Percentage discounts with an explicit currency_code restriction (e.g. EUR-only 20% off)
+    // cannot be expressed losslessly in the currency-less percentage form.
+    if (normalizedCurrency) {
+      return { editable: false, reason: 'currency_restricted' }
+    }
     if (typeof am.value !== 'number' || !Number.isFinite(am.value) || am.value < 1 || am.value > 100) {
       return { editable: false, reason: 'unsupported_value' }
     }
@@ -652,12 +758,29 @@ export function validateAndBuildPromotionCreatePayload(
   return { valid: true, payload, hasChanges: true, errors }
 }
 
+function hasPromotionDiscountFormChanged(
+  form: PromotionFormState,
+  initial: PromotionFormState
+): boolean {
+  if (form.discount_mode !== initial.discount_mode) return true
+  if (form.discount_mode === 'free_shipping') return false
+  if (form.target_type !== initial.target_type) return true
+  if (form.value.trim() !== initial.value.trim()) return true
+  if (form.target_type === 'items') {
+    if (form.allocation !== initial.allocation) return true
+    if (form.allocation === 'each' && form.max_quantity.trim() !== initial.max_quantity.trim()) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * Builds a minimal, diff-only Medusa 2.23.2 `POST /admin/promotions/:id` payload.
  * - Only sends fields actually modified compared to `existing` (never writes back unchanged `status`).
- * - Omits `application_method` completely whenever the discount configuration was not modified
- *   OR when the existing promotion uses a non-lossless complex scheme (partial shipping, non-USD,
- *   `once` allocation, or `buyget`).
+ * - Compares discount form fields against initial values FIRST: if the user did NOT touch discount
+ *   fields OR the existing scheme is non-lossless (partial shipping, currency-restricted percentage,
+ *   non-USD fixed, `once`, or `buyget`), unconditionally skips rebuilding and omits `application_method`.
  * - Never sends `rules` / `target_rules` / `buy_rules` so complex rules stay 100% intact.
  */
 export function validateAndBuildPromotionUpdatePayload(
@@ -674,9 +797,11 @@ export function validateAndBuildPromotionUpdatePayload(
   if (!limitCheck.valid) errors.limit = limitCheck.error
 
   const editability = classifyPromotionMethodEditability(existing)
+  const initialForm = promotionToFormState(existing)
+  const discountTouched = hasPromotionDiscountFormChanged(form, initialForm)
   let nextMethod: AdminUpdatePromotionPayload['application_method'] | undefined = undefined
 
-  if (editability.editable) {
+  if (editability.editable && discountTouched) {
     const methodCheck = buildValidatedApplicationMethod(form, locale, existing)
     Object.assign(errors, methodCheck.errors)
     if (
@@ -774,12 +899,19 @@ export function formatPromotionDiscountSummary(
   const am = promo.application_method
   if (!am) return '—'
 
+  const currencySuffix =
+    am.type === 'percentage' && am.currency_code && am.currency_code.trim()
+      ? isEn
+        ? ` (${am.currency_code.trim().toUpperCase()} only)`
+        : `（限 ${am.currency_code.trim().toUpperCase()}）`
+      : ''
+
   if (am.target_type === 'shipping_methods') {
     if (am.type === 'percentage' && am.value === 100) {
-      return isEn ? 'Free shipping (100%)' : '免运费（100%）'
+      return `${isEn ? 'Free shipping (100%)' : '免运费（100%）'}${currencySuffix}`
     }
     if (am.type === 'percentage') {
-      return isEn ? `${am.value}% off shipping` : `运费立减 ${am.value}%`
+      return `${isEn ? `${am.value}% off shipping` : `运费立减 ${am.value}%`}${currencySuffix}`
     }
     const amt = formatMoney(Math.round(am.value * 100), am.currency_code || 'usd')
     return isEn ? `${amt} off shipping` : `运费减 ${amt}`
@@ -803,7 +935,9 @@ export function formatPromotionDiscountSummary(
         : '整单'
 
   if (am.type === 'percentage') {
-    return isEn ? `${am.value}% off · ${targetLabel}` : `${am.value}% 折扣 · ${targetLabel}`
+    return isEn
+      ? `${am.value}% off${currencySuffix} · ${targetLabel}`
+      : `${am.value}% 折扣${currencySuffix} · ${targetLabel}`
   }
 
   const amt = formatMoney(Math.round(am.value * 100), am.currency_code || 'usd')
@@ -1174,18 +1308,90 @@ export function diffPriceListPricesForBatch(
   }
 }
 
+export function verifyBatchPriceListPricesResponse(
+  requested: AdminBatchPriceListPricesPayload,
+  response: AdminBatchPriceListPricesResponse | null | undefined
+): void {
+  if (!response || typeof response !== 'object') {
+    throw new AdminApiError(
+      502,
+      'Batch price response is empty or invalid.',
+      'BATCH_RESULT_UNCONFIRMED'
+    )
+  }
+
+  const reqCreate = requested.create ?? []
+  const reqUpdate = requested.update ?? []
+  const reqDelete = requested.delete ?? []
+
+  if (reqCreate.length > 0) {
+    const created = Array.isArray(response.created) ? response.created : []
+    const validCreatedIds = new Set(
+      created.filter(c => c && typeof c.id === 'string' && c.id.trim().length > 0).map(c => c.id)
+    )
+    if (validCreatedIds.size < reqCreate.length) {
+      throw new AdminApiError(
+        502,
+        `Batch create unconfirmed: expected ${reqCreate.length} created price(s), got ${validCreatedIds.size}.`,
+        'BATCH_RESULT_UNCONFIRMED'
+      )
+    }
+  }
+
+  if (reqUpdate.length > 0) {
+    const updated = Array.isArray(response.updated) ? response.updated : []
+    const updatedIds = new Set(
+      updated.filter(u => u && typeof u.id === 'string').map(u => u.id)
+    )
+    const missingIds = reqUpdate.filter(u => !updatedIds.has(u.id)).map(u => u.id)
+    if (missingIds.length > 0) {
+      throw new AdminApiError(
+        502,
+        `Batch update unconfirmed: missing updated price ID(s) ${missingIds.join(', ')}.`,
+        'BATCH_RESULT_UNCONFIRMED'
+      )
+    }
+  }
+
+  if (reqDelete.length > 0) {
+    const deletedIds = new Set(
+      Array.isArray(response.deleted?.ids) ? response.deleted.ids : []
+    )
+    const missingDelIds = reqDelete.filter(id => !deletedIds.has(id))
+    if (response.deleted?.deleted !== true || missingDelIds.length > 0) {
+      throw new AdminApiError(
+        502,
+        `Batch delete unconfirmed: missing deleted price ID(s) ${missingDelIds.join(', ')}.`,
+        'BATCH_RESULT_UNCONFIRMED'
+      )
+    }
+  }
+}
+
+/**
+ * Returns true when a write error leaves server state uncertain (5xx, 408 timeout,
+ * network error, or unconfirmed batch response), so the UI MUST lock writes and
+ * require reloading instead of allowing blind retry of non-idempotent creates.
+ */
+export function isUncertainWriteError(err: unknown): boolean {
+  if (!(err instanceof AdminApiError)) return true
+  if (err.code === 'BATCH_RESULT_UNCONFIRMED') return true
+  if (err.status === 408 || err.status >= 500) return true
+  return false
+}
+
 // ============================================================================
-// Complete Paginated Loaders with Strict Integrity Verification (P1-2)
+// Complete Paginated Loaders with Strict Page-by-Page Count Verification (P1-2)
 // ============================================================================
 
 export const MAX_STRICT_PRICE_LIST_PRICES = 10_000
 export const MAX_STRICT_PROMOTIONS_SCAN = 5_000
 
 /**
- * Fetches ALL prices of a price list across pages and verifies count integrity.
- * Throws `INCOMPLETE_PRICES_LOAD` if `count` is missing, exceeds the safe cap,
- * or upstream stops returning rows before `count` is reached — guaranteeing
- * callers hard-lock writes and NEVER submit an existing price as `create`!
+ * Fetches ALL prices of a price list across pages and verifies page-by-page `count`
+ * stability AND final unique ID completeness.
+ * Throws `INCOMPLETE_PRICES_LOAD` if `count` is missing, changes mid-pagination (e.g. 1100 -> 1101),
+ * exceeds the safe cap, returns an early empty page, or unique ID count != `count`.
  */
 export async function fetchAllPriceListPricesStrict(
   fetchPage: (params: { limit: number; offset: number }) => Promise<AdminPriceListPricesResponse>,
@@ -1202,11 +1408,11 @@ export async function fetchAllPriceListPricesStrict(
       'INCOMPLETE_PRICES_LOAD'
     )
   }
-  const expectedTotal = Math.trunc(first.count)
-  if (expectedTotal > maxPrices) {
+  const initialCount = Math.trunc(first.count)
+  if (initialCount > maxPrices) {
     throw new AdminApiError(
       422,
-      `Price list has ${expectedTotal} prices (exceeds safe editor limit ${maxPrices}); writes locked to prevent duplicates.`,
+      `Price list has ${initialCount} prices (exceeds safe editor limit ${maxPrices}); writes locked to prevent duplicates.`,
       'INCOMPLETE_PRICES_LOAD'
     )
   }
@@ -1229,20 +1435,35 @@ export async function fetchAllPriceListPricesStrict(
   appendUnique(firstBatch)
 
   let nextOffset = firstBatch.length
-  while (all.length < expectedTotal) {
+  while (all.length < initialCount) {
     if (nextOffset >= maxPrices) {
       throw new AdminApiError(
         502,
-        `Loaded ${all.length} of ${expectedTotal} prices before hitting pagination cap.`,
+        `Loaded ${all.length} of ${initialCount} prices before hitting pagination cap.`,
         'INCOMPLETE_PRICES_LOAD'
       )
     }
     const page = await fetchPage({ limit: pageSize, offset: nextOffset })
+    if (typeof page.count !== 'number' || !Number.isFinite(page.count) || page.count < 0) {
+      throw new AdminApiError(
+        502,
+        'Price list page response missing valid total count.',
+        'INCOMPLETE_PRICES_LOAD'
+      )
+    }
+    const pageCount = Math.trunc(page.count)
+    if (pageCount !== initialCount) {
+      throw new AdminApiError(
+        502,
+        `Price list count changed during pagination (${initialCount} -> ${pageCount}); reload required.`,
+        'INCOMPLETE_PRICES_LOAD'
+      )
+    }
     const batch = Array.isArray(page.prices) ? page.prices : []
     if (batch.length === 0) {
       throw new AdminApiError(
         502,
-        `Incomplete price list load: expected ${expectedTotal} prices, received ${all.length}.`,
+        `Incomplete price list load: expected ${initialCount} prices, received ${all.length}.`,
         'INCOMPLETE_PRICES_LOAD'
       )
     }
@@ -1250,20 +1471,28 @@ export async function fetchAllPriceListPricesStrict(
     if (added === 0) {
       throw new AdminApiError(
         502,
-        `Incomplete price list load: stalled pagination at ${all.length}/${expectedTotal}.`,
+        `Incomplete price list load: stalled pagination at ${all.length}/${initialCount}.`,
         'INCOMPLETE_PRICES_LOAD'
       )
     }
     nextOffset += batch.length
   }
 
-  return { prices: all, count: expectedTotal }
+  if (seenIds.size !== initialCount || all.length !== initialCount) {
+    throw new AdminApiError(
+      502,
+      `Price list unique ID count mismatch (${seenIds.size} loaded vs ${initialCount} expected).`,
+      'INCOMPLETE_PRICES_LOAD'
+    )
+  }
+
+  return { prices: all, count: initialCount }
 }
 
 /**
  * Fetches ALL matching promotions across pages when client-side status filtering is active
  * (Medusa 2.23.2 `GET /admin/promotions` uses `.strict()` without a `status` filter).
- * Throws `INCOMPLETE_PROMOTIONS_SCAN` if pagination stops early or exceeds the safe cap.
+ * Verifies page-by-page `count` stability and unique ID completeness.
  */
 export async function fetchAllPromotionsForStatusFilter(
   fetchPage: (params: { limit: number; offset: number }) => Promise<AdminPromotionListResponse>,
@@ -1274,15 +1503,15 @@ export async function fetchAllPromotionsForStatusFilter(
 
   const first = await fetchPage({ limit: pageSize, offset: 0 })
   const firstBatch = Array.isArray(first.promotions) ? first.promotions : []
-  const expectedTotal =
+  const initialCount =
     typeof first.count === 'number' && Number.isFinite(first.count) && first.count >= 0
       ? Math.trunc(first.count)
       : firstBatch.length
 
-  if (expectedTotal > maxPromotions) {
+  if (initialCount > maxPromotions) {
     throw new AdminApiError(
       422,
-      `Too many promotions (${expectedTotal}) to scan for status filter; refine search query.`,
+      `Too many promotions (${initialCount}) to scan for status filter; refine search query.`,
       'INCOMPLETE_PROMOTIONS_SCAN'
     )
   }
@@ -1304,13 +1533,24 @@ export async function fetchAllPromotionsForStatusFilter(
   appendUnique(firstBatch)
   let nextOffset = firstBatch.length
 
-  while (all.length < expectedTotal) {
+  while (all.length < initialCount) {
     const page = await fetchPage({ limit: pageSize, offset: nextOffset })
+    if (
+      typeof page.count === 'number' &&
+      Number.isFinite(page.count) &&
+      Math.trunc(page.count) !== initialCount
+    ) {
+      throw new AdminApiError(
+        502,
+        `Promotions count changed during scan (${initialCount} -> ${Math.trunc(page.count)}).`,
+        'INCOMPLETE_PROMOTIONS_SCAN'
+      )
+    }
     const batch = Array.isArray(page.promotions) ? page.promotions : []
     if (batch.length === 0) {
       throw new AdminApiError(
         502,
-        `Incomplete promotions scan: expected ${expectedTotal}, received ${all.length}.`,
+        `Incomplete promotions scan: expected ${initialCount}, received ${all.length}.`,
         'INCOMPLETE_PROMOTIONS_SCAN'
       )
     }
@@ -1318,14 +1558,22 @@ export async function fetchAllPromotionsForStatusFilter(
     if (added === 0) {
       throw new AdminApiError(
         502,
-        `Incomplete promotions scan: stalled at ${all.length}/${expectedTotal}.`,
+        `Incomplete promotions scan: stalled at ${all.length}/${initialCount}.`,
         'INCOMPLETE_PROMOTIONS_SCAN'
       )
     }
     nextOffset += batch.length
   }
 
-  return { promotions: all, count: expectedTotal }
+  if (seenIds.size !== initialCount) {
+    throw new AdminApiError(
+      502,
+      `Promotions scan unique ID count mismatch (${seenIds.size} vs ${initialCount}).`,
+      'INCOMPLETE_PROMOTIONS_SCAN'
+    )
+  }
+
+  return { promotions: all, count: initialCount }
 }
 
 export function translatePriceListStatus(
@@ -1364,6 +1612,11 @@ export function formatMarketingError(
       return isEn
         ? `Incomplete price list load (${err.message}); writes are locked to prevent duplicate pricing.`
         : `特价明细未完整加载（${err.message}），已锁定写入以防重复定价。`
+    }
+    if (err.code === 'BATCH_RESULT_UNCONFIRMED') {
+      return isEn
+        ? `Batch price write could not be confirmed (${err.message}); writes locked until reloaded.`
+        : `批量改价结果未能确认（${err.message}），已锁定保存，请先重新加载核实。`
     }
     if (err.code === 'INCOMPLETE_PROMOTIONS_SCAN') {
       return isEn
@@ -1616,17 +1869,19 @@ export const marketingApi = {
     })
   },
 
-  batchPriceListPrices(
+  async batchPriceListPrices(
     id: string,
     body: AdminBatchPriceListPricesPayload
   ): Promise<AdminBatchPriceListPricesResponse> {
-    return marketingRequest<AdminBatchPriceListPricesResponse>(
+    const res = await marketingRequest<AdminBatchPriceListPricesResponse>(
       `/api/admin/price-lists/${encodeURIComponent(id)}/prices/batch`,
       {
         method: 'POST',
         body,
       }
     )
+    verifyBatchPriceListPricesResponse(body, res)
+    return res
   },
 
   // ---- Products / Variants Lookup for Price List Picker ----

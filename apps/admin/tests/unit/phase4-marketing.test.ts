@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { AdminApiError } from '../../src/lib/api-client.ts'
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
   classifyPromotionMethodEditability,
@@ -9,17 +10,22 @@ import {
   fetchAllPriceListPricesStrict,
   fetchAllPromotionsForStatusFilter,
   formatPromotionDiscountSummary,
+  getLockedMarketingRecordIds,
+  isUncertainWriteError,
   normalizePriceListPrice,
   normalizePromotionCode,
   priceListToFormState,
   promotionToFormState,
   resolveSafeIamPortalUrl,
+  runMarketingRecordWrite,
   summarizePromotionRules,
   validateAndBuildPriceListPayload,
   validateAndBuildPriceListUpdatePayload,
   validateAndBuildPromotionCreatePayload,
   validateAndBuildPromotionUpdatePayload,
   validatePromotionCode,
+  verifyBatchPriceListPricesResponse,
+  waitForMarketingRecordWrite,
   type AdminPriceList,
   type AdminPromotion,
   type NormalizedPriceListPrice,
@@ -51,7 +57,8 @@ test('P2: resolveSafeIamPortalUrl restricts strictly to trusted https://iam.365d
   assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com/'), 'https://iam.365d4u.com')
   assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com/apps'), 'https://iam.365d4u.com/apps')
 
-  // Reject arbitrary HTTPS domains, HTTP loopback, javascript:, data:, credentials, control chars
+  // Reject non-standard ports, arbitrary HTTPS domains, HTTP loopback, javascript:, data:, credentials, control chars
+  assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com:8443/apps'), DEFAULT_365D_IAM_PORTAL_URL)
   assert.equal(resolveSafeIamPortalUrl('https://evil.example.com/apps'), DEFAULT_365D_IAM_PORTAL_URL)
   assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com.evil.com'), DEFAULT_365D_IAM_PORTAL_URL)
   assert.equal(resolveSafeIamPortalUrl('http://iam.365d4u.com'), DEFAULT_365D_IAM_PORTAL_URL)
@@ -551,4 +558,151 @@ test('P1-2: fetchAllPromotionsForStatusFilter scans past 100 items to find 101st
       })),
     (err: { code?: string }) => err.code === 'INCOMPLETE_PROMOTIONS_SCAN'
   )
+})
+
+test('R2 P0-1: Currency-restricted percentage and free_shipping are read-only and never send currency_code: null', () => {
+  const eurPctPromo: AdminPromotion = {
+    id: 'promo_eur_pct',
+    code: 'EURPCT20',
+    is_automatic: false,
+    type: 'standard',
+    status: 'active',
+    application_method: {
+      type: 'percentage',
+      target_type: 'order',
+      allocation: 'across',
+      value: 20,
+      currency_code: 'eur',
+    },
+  }
+  assert.deepEqual(classifyPromotionMethodEditability(eurPctPromo), {
+    editable: false,
+    reason: 'currency_restricted',
+  })
+  assert.ok(formatPromotionDiscountSummary(eurPctPromo, 'zh-CN').includes('EUR'))
+
+  const eurPctUpdate = validateAndBuildPromotionUpdatePayload(
+    { ...promotionToFormState(eurPctPromo), code: 'EURPCT20_V2' },
+    eurPctPromo,
+    'zh-CN'
+  )
+  assert.equal(eurPctUpdate.valid, true)
+  assert.deepEqual(eurPctUpdate.payload, { code: 'EURPCT20_V2' })
+  assert.equal('application_method' in (eurPctUpdate.payload as Record<string, unknown>), false)
+
+  const eurFreeShip: AdminPromotion = {
+    id: 'promo_eur_ship',
+    code: 'EURFREESHIP',
+    is_automatic: false,
+    type: 'standard',
+    status: 'active',
+    application_method: {
+      type: 'percentage',
+      target_type: 'shipping_methods',
+      allocation: 'across',
+      value: 100,
+      currency_code: 'eur',
+    },
+  }
+  assert.deepEqual(classifyPromotionMethodEditability(eurFreeShip), {
+    editable: false,
+    reason: 'currency_restricted',
+  })
+  const eurShipUpdate = validateAndBuildPromotionUpdatePayload(
+    { ...promotionToFormState(eurFreeShip), code: 'EURFREESHIP_V2' },
+    eurFreeShip,
+    'en'
+  )
+  assert.deepEqual(eurShipUpdate.payload, { code: 'EURFREESHIP_V2' })
+})
+
+test('R2 P1-1: verifyBatchPriceListPricesResponse & isUncertainWriteError guard against silent empty results and 503 retries', () => {
+  // Valid confirmation passes
+  assert.doesNotThrow(() =>
+    verifyBatchPriceListPricesResponse(
+      {
+        create: [{ variant_id: 'v1', currency_code: 'usd', amount: 50 }],
+        update: [{ id: 'p2', variant_id: 'v2', currency_code: 'usd', amount: 60 }],
+        delete: ['p3'],
+      },
+      {
+        created: [{ id: 'p1', currency_code: 'usd', amount: 50, variant_id: 'v1' }],
+        updated: [{ id: 'p2', currency_code: 'usd', amount: 60, variant_id: 'v2' }],
+        deleted: { ids: ['p3'], object: 'price', deleted: true },
+      }
+    )
+  )
+
+  // 200 with updated: [] for a requested update MUST throw BATCH_RESULT_UNCONFIRMED
+  assert.throws(
+    () =>
+      verifyBatchPriceListPricesResponse(
+        { update: [{ id: 'p2', variant_id: 'v2', currency_code: 'usd', amount: 77 }] },
+        { created: [], updated: [], deleted: { ids: [], object: 'price', deleted: true } }
+      ),
+    (err: { code?: string }) => err.code === 'BATCH_RESULT_UNCONFIRMED'
+  )
+
+  // Missing created item throws
+  assert.throws(
+    () =>
+      verifyBatchPriceListPricesResponse(
+        { create: [{ variant_id: 'v1', currency_code: 'usd', amount: 50 }] },
+        { created: [], updated: [], deleted: { ids: [], object: 'price', deleted: true } }
+      ),
+    (err: { code?: string }) => err.code === 'BATCH_RESULT_UNCONFIRMED'
+  )
+
+  // Uncertain error classification
+  assert.equal(isUncertainWriteError(new AdminApiError(503, 'Unavailable')), true)
+  assert.equal(isUncertainWriteError(new AdminApiError(502, 'Unconfirmed', 'BATCH_RESULT_UNCONFIRMED')), true)
+  assert.equal(isUncertainWriteError(new AdminApiError(408, 'Timeout')), true)
+  assert.equal(isUncertainWriteError(new Error('Network dropped')), true)
+  assert.equal(isUncertainWriteError(new AdminApiError(400, 'Bad input')), false)
+  assert.equal(isUncertainWriteError(new AdminApiError(422, 'Validation')), false)
+})
+
+test('R2 P1-2: fetchAllPriceListPricesStrict rejects mid-pagination count drift (1100 -> 1101)', async () => {
+  await assert.rejects(
+    () =>
+      fetchAllPriceListPricesStrict(async ({ limit, offset }) => {
+        const count = offset === 0 ? 200 : 201
+        const prices = Array.from({ length: limit }, (_, i) => ({
+          id: `plp_${offset + i + 1}`,
+          currency_code: 'usd',
+          amount: 90,
+          variant_id: `var_${offset + i + 1}`,
+        }))
+        return { prices, count, offset, limit }
+      }),
+    (err: { code?: string }) => err.code === 'INCOMPLETE_PRICES_LOAD'
+  )
+})
+
+test('R2 P1-3: Module-level record write lock prevents concurrent writes and supports awaiting completion', async () => {
+  let releaseFirst!: () => void
+  const firstStarted = new Promise<void>(resolve => {
+    void runMarketingRecordWrite('promotions', 'promo_lock_test', async () => {
+      resolve()
+      await new Promise<void>(r => {
+        releaseFirst = r
+      })
+    })
+  })
+  await firstStarted
+  assert.equal(getLockedMarketingRecordIds('promotions').has('promo_lock_test'), true)
+
+  // Second concurrent write on the same ID is rejected immediately
+  const secondStarted = await runMarketingRecordWrite('promotions', 'promo_lock_test', async () => {})
+  assert.equal(secondStarted, false)
+
+  let waited = false
+  const waitPromise = waitForMarketingRecordWrite('promotions', 'promo_lock_test').then(() => {
+    waited = true
+  })
+  assert.equal(waited, false)
+  releaseFirst()
+  await waitPromise
+  assert.equal(waited, true)
+  assert.equal(getLockedMarketingRecordIds('promotions').has('promo_lock_test'), false)
 })

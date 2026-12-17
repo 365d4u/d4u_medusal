@@ -19,13 +19,19 @@ import {
   fetchAllPromotionsForStatusFilter,
   formatMarketingError,
   formatPromotionDiscountSummary,
+  getLockedMarketingRecordIds,
   marketingApi,
   normalizePromotionCode,
   promotionToFormState,
+  runMarketingRecordWrite,
+  subscribeMarketingScopeRefresh,
+  subscribeMarketingWriteLocks,
   summarizePromotionRules,
   translatePromotionStatus,
+  triggerMarketingScopeRefresh,
   validateAndBuildPromotionCreatePayload,
   validateAndBuildPromotionUpdatePayload,
+  waitForMarketingRecordWrite,
   type AdminPromotion,
   type PromotionDiscountMode,
   type PromotionFormState,
@@ -104,6 +110,11 @@ function readOnlyMethodMessage(
         '当前为非 USD 币种固定金额折扣，已锁定为只读原样保留，修改编码/状态不会覆盖原币种与金额。',
         'Non-USD fixed discount is preserved read-only; editing code/status will not overwrite currency/amount.'
       )
+    case 'currency_restricted':
+      return t(
+        '当前百分比/免运优惠带有币种限制，已锁定为只读原样保留，修改编码/状态不会解除币种限制。',
+        'Currency-restricted percentage/shipping discount is preserved read-only; editing code/status will not clear its currency restriction.'
+      )
     case 'unsupported_allocation':
       return t(
         '当前折扣使用了高级分摊方式（如 once 或自定义上限），已锁定为只读原样保留，不会静默改写。',
@@ -131,12 +142,21 @@ export function PromotionsPanel() {
   const [promotions, setPromotions] = React.useState<AdminPromotion[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
 
-  // Per-record mutual exclusion locks (P0-2)
-  const inFlightByIdRef = React.useRef<Map<string, Promise<void>>>(new Map())
-  const [busyIds, setBusyIds] = React.useState<Set<string>>(() => new Set())
+  // Module-level cross-tab per-record write locks (P0-2 & P1-3)
+  const [busyIds, setBusyIds] = React.useState<Set<string>>(() =>
+    getLockedMarketingRecordIds('promotions')
+  )
+  React.useEffect(() => {
+    setBusyIds(getLockedMarketingRecordIds('promotions'))
+    return subscribeMarketingWriteLocks(() => {
+      setBusyIds(getLockedMarketingRecordIds('promotions'))
+    })
+  }, [])
 
   const listSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
+  const queryRef = React.useRef({ submittedQ, statusFilter, offset })
+  queryRef.current = { submittedQ, statusFilter, offset }
 
   // Sheet editor state + strict drawer instance guard (P0-2)
   const [sheetOpen, setSheetOpen] = React.useState(false)
@@ -161,50 +181,26 @@ export function PromotionsPanel() {
   const [deleteTarget, setDeleteTarget] = React.useState<AdminPromotion | null>(null)
   const [deleting, setDeleting] = React.useState(false)
 
-  const runRecordWrite = React.useCallback(
-    async (recordId: string, task: () => Promise<void>): Promise<boolean> => {
-      if (inFlightByIdRef.current.has(recordId)) {
-        return false
-      }
-      let resolveLock!: () => void
-      const lockPromise = new Promise<void>(resolve => {
-        resolveLock = resolve
-      })
-      inFlightByIdRef.current.set(recordId, lockPromise)
-      setBusyIds(prev => {
-        const next = new Set(prev)
-        next.add(recordId)
-        return next
-      })
-      try {
-        await task()
-        return true
-      } finally {
-        inFlightByIdRef.current.delete(recordId)
-        setBusyIds(prev => {
-          const next = new Set(prev)
-          next.delete(recordId)
-          return next
-        })
-        resolveLock()
-      }
-    },
-    []
-  )
-
   const loadPromotions = React.useCallback(async () => {
     const seq = ++listSeqRef.current
     listAbortRef.current?.abort()
     const controller = new AbortController()
     listAbortRef.current = controller
 
+    // P1-4: Always read the latest filter/search/offset from queryRef
+    const {
+      submittedQ: activeQ,
+      statusFilter: activeStatus,
+      offset: activeOffset,
+    } = queryRef.current
+
     setListState('loading')
     setListError(null)
 
     try {
-      if (statusFilter === 'all') {
+      if (activeStatus === 'all') {
         const res = await marketingApi.listPromotions(
-          { q: submittedQ || undefined, limit: PAGE_SIZE, offset },
+          { q: activeQ || undefined, limit: PAGE_SIZE, offset: activeOffset },
           controller.signal
         )
         if (seq !== listSeqRef.current || controller.signal.aborted) return
@@ -218,12 +214,12 @@ export function PromotionsPanel() {
         const scanned = await fetchAllPromotionsForStatusFilter(
           ({ limit, offset: pageOffset }) =>
             marketingApi.listPromotions(
-              { q: submittedQ || undefined, limit, offset: pageOffset },
+              { q: activeQ || undefined, limit, offset: pageOffset },
               controller.signal
             )
         )
         if (seq !== listSeqRef.current || controller.signal.aborted) return
-        const matched = scanned.promotions.filter(p => p.status === statusFilter)
+        const matched = scanned.promotions.filter(p => p.status === activeStatus)
         setPromotions(matched)
         setTotalCount(matched.length)
         setListState('loaded')
@@ -233,14 +229,24 @@ export function PromotionsPanel() {
       setListState('error')
       setListError(formatMarketingError(err, locale, 'read'))
     }
-  }, [submittedQ, statusFilter, offset, locale])
+  }, [locale])
+
+  const loadPromotionsRef = React.useRef(loadPromotions)
+  loadPromotionsRef.current = loadPromotions
 
   React.useEffect(() => {
-    void loadPromotions()
+    void loadPromotionsRef.current()
     return () => {
       listAbortRef.current?.abort()
     }
-  }, [loadPromotions])
+  }, [submittedQ, statusFilter, offset, loadPromotions])
+
+  // P1-3 & P1-4: Refresh with latest filter when any promotion write completes (even from a prior tab mount)
+  React.useEffect(() => {
+    return subscribeMarketingScopeRefresh('promotions', () => {
+      void loadPromotionsRef.current()
+    })
+  }, [])
 
   const visiblePromotions = React.useMemo(() => {
     if (statusFilter === 'all') return promotions
@@ -260,11 +266,8 @@ export function PromotionsPanel() {
       setFieldErrors({})
 
       try {
-        // P0-2: Wait for any in-flight mutation on the same record ID before reading baseline!
-        const pendingWrite = inFlightByIdRef.current.get(id)
-        if (pendingWrite) {
-          await pendingWrite.catch(() => undefined)
-        }
+        // P0-2 & P1-3: Wait for any in-flight mutation (even from a prior tab mount) before reading baseline!
+        await waitForMarketingRecordWrite('promotions', id)
         if (
           seq !== detailSeqRef.current ||
           drawerInstanceRef.current !== targetInstanceId ||
@@ -333,7 +336,7 @@ export function PromotionsPanel() {
   const handleQuickToggleStatus = async (promo: AdminPromotion) => {
     if (listState !== 'loaded') return
     const nextStatus: PromotionStatus = promo.status === 'active' ? 'inactive' : 'active'
-    await runRecordWrite(promo.id, async () => {
+    await runMarketingRecordWrite('promotions', promo.id, async () => {
       try {
         await marketingApi.updatePromotion(promo.id, { status: nextStatus })
         toast.success(
@@ -341,7 +344,7 @@ export function PromotionsPanel() {
             ? t(`已启用 ${promo.code}`, `Activated ${promo.code}`)
             : t(`已停用 ${promo.code}`, `Deactivated ${promo.code}`)
         )
-        await loadPromotions()
+        triggerMarketingScopeRefresh('promotions')
       } catch (err) {
         toast.error(formatMarketingError(err, locale, 'write'))
       }
@@ -367,7 +370,7 @@ export function PromotionsPanel() {
         if (drawerInstanceRef.current === capturedInstanceId) {
           setSheetOpen(false)
         }
-        await loadPromotions()
+        triggerMarketingScopeRefresh('promotions')
       } catch (err) {
         if (drawerInstanceRef.current === capturedInstanceId) {
           setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
@@ -398,7 +401,7 @@ export function PromotionsPanel() {
 
     setFieldErrors({})
     setSavingInstanceId(capturedInstanceId)
-    const started = await runRecordWrite(targetId, async () => {
+    const started = await runMarketingRecordWrite('promotions', targetId, async () => {
       try {
         await marketingApi.updatePromotion(targetId, check.payload!)
         toast.success(
@@ -407,7 +410,7 @@ export function PromotionsPanel() {
         if (drawerInstanceRef.current === capturedInstanceId) {
           setSheetOpen(false)
         }
-        await loadPromotions()
+        triggerMarketingScopeRefresh('promotions')
       } catch (err) {
         if (drawerInstanceRef.current === capturedInstanceId) {
           setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
@@ -427,12 +430,12 @@ export function PromotionsPanel() {
     const target = deleteTarget
     setDeleting(true)
     try {
-      await runRecordWrite(target.id, async () => {
+      await runMarketingRecordWrite('promotions', target.id, async () => {
         try {
           await marketingApi.deletePromotion(target.id)
           toast.success(t(`已删除优惠码 ${target.code}`, `Deleted ${target.code}`))
           setDeleteTarget(null)
-          await loadPromotions()
+          triggerMarketingScopeRefresh('promotions')
         } catch (err) {
           toast.error(formatMarketingError(err, locale, 'write'))
         }

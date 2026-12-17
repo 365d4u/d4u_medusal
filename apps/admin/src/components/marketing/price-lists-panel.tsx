@@ -20,13 +20,20 @@ import {
   diffPriceListPricesForBatch,
   fetchAllPriceListPricesStrict,
   formatMarketingError,
+  getLockedMarketingRecordIds,
+  isUncertainWriteError,
   marketingApi,
   normalizePriceListPrice,
   priceListToFormState,
+  runMarketingRecordWrite,
+  subscribeMarketingScopeRefresh,
+  subscribeMarketingWriteLocks,
   translatePriceListStatus,
   translatePriceListType,
+  triggerMarketingScopeRefresh,
   validateAndBuildPriceListPayload,
   validateAndBuildPriceListUpdatePayload,
+  waitForMarketingRecordWrite,
   type AdminPriceList,
   type NormalizedPriceListPrice,
   type PriceListDraftRow,
@@ -119,12 +126,21 @@ export function PriceListsPanel() {
   const [priceLists, setPriceLists] = React.useState<AdminPriceList[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
 
-  // Per-record mutual exclusion locks (P0-2)
-  const inFlightByIdRef = React.useRef<Map<string, Promise<void>>>(new Map())
-  const [busyIds, setBusyIds] = React.useState<Set<string>>(() => new Set())
+  // Module-level cross-tab per-record write locks (P0-2 & P1-3)
+  const [busyIds, setBusyIds] = React.useState<Set<string>>(() =>
+    getLockedMarketingRecordIds('price-lists')
+  )
+  React.useEffect(() => {
+    setBusyIds(getLockedMarketingRecordIds('price-lists'))
+    return subscribeMarketingWriteLocks(() => {
+      setBusyIds(getLockedMarketingRecordIds('price-lists'))
+    })
+  }, [])
 
   const listSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
+  const queryRef = React.useRef({ submittedQ, statusFilter, offset })
+  queryRef.current = { submittedQ, statusFilter, offset }
 
   // Sheet editor state + strict drawer instance guard (P0-2)
   const [sheetOpen, setSheetOpen] = React.useState(false)
@@ -166,52 +182,28 @@ export function PriceListsPanel() {
   const [deleteTarget, setDeleteTarget] = React.useState<AdminPriceList | null>(null)
   const [deleting, setDeleting] = React.useState(false)
 
-  const runRecordWrite = React.useCallback(
-    async (recordId: string, task: () => Promise<void>): Promise<boolean> => {
-      if (inFlightByIdRef.current.has(recordId)) {
-        return false
-      }
-      let resolveLock!: () => void
-      const lockPromise = new Promise<void>(resolve => {
-        resolveLock = resolve
-      })
-      inFlightByIdRef.current.set(recordId, lockPromise)
-      setBusyIds(prev => {
-        const next = new Set(prev)
-        next.add(recordId)
-        return next
-      })
-      try {
-        await task()
-        return true
-      } finally {
-        inFlightByIdRef.current.delete(recordId)
-        setBusyIds(prev => {
-          const next = new Set(prev)
-          next.delete(recordId)
-          return next
-        })
-        resolveLock()
-      }
-    },
-    []
-  )
-
   const loadPriceLists = React.useCallback(async () => {
     const seq = ++listSeqRef.current
     listAbortRef.current?.abort()
     const controller = new AbortController()
     listAbortRef.current = controller
 
+    // P1-4: Always read the latest filter/search/offset from queryRef
+    const {
+      submittedQ: activeQ,
+      statusFilter: activeStatus,
+      offset: activeOffset,
+    } = queryRef.current
+
     setListState('loading')
     setListError(null)
     try {
       const res = await marketingApi.listPriceLists(
         {
-          q: submittedQ || undefined,
-          status: statusFilter === 'all' ? undefined : statusFilter,
+          q: activeQ || undefined,
+          status: activeStatus === 'all' ? undefined : activeStatus,
           limit: PAGE_SIZE,
-          offset,
+          offset: activeOffset,
         },
         controller.signal
       )
@@ -225,14 +217,24 @@ export function PriceListsPanel() {
       setListState('error')
       setListError(formatMarketingError(err, locale, 'read'))
     }
-  }, [submittedQ, statusFilter, offset, locale])
+  }, [locale])
+
+  const loadPriceListsRef = React.useRef(loadPriceLists)
+  loadPriceListsRef.current = loadPriceLists
 
   React.useEffect(() => {
-    void loadPriceLists()
+    void loadPriceListsRef.current()
     return () => {
       listAbortRef.current?.abort()
     }
-  }, [loadPriceLists])
+  }, [submittedQ, statusFilter, offset, loadPriceLists])
+
+  // P1-3 & P1-4: Refresh with latest filter when any price-list write completes (even across tab mounts)
+  React.useEffect(() => {
+    return subscribeMarketingScopeRefresh('price-lists', () => {
+      void loadPriceListsRef.current()
+    })
+  }, [])
 
   const loadPriceListDetail = React.useCallback(
     async (id: string, targetInstanceId: number) => {
@@ -252,11 +254,8 @@ export function PriceListsPanel() {
       setPriceRowErrors({})
 
       try {
-        // P0-2: Wait for any in-flight mutation on the same record ID before reading baseline!
-        const pendingWrite = inFlightByIdRef.current.get(id)
-        if (pendingWrite) {
-          await pendingWrite.catch(() => undefined)
-        }
+        // P0-2 & P1-3: Wait for any in-flight mutation (even from a prior tab mount) before reading baseline!
+        await waitForMarketingRecordWrite('price-lists', id)
         if (
           seq !== detailSeqRef.current ||
           drawerInstanceRef.current !== targetInstanceId ||
@@ -451,7 +450,7 @@ export function PriceListsPanel() {
   const handleQuickToggleStatus = async (pl: AdminPriceList) => {
     if (listState !== 'loaded') return
     const nextStatus: PriceListStatus = pl.status === 'active' ? 'draft' : 'active'
-    await runRecordWrite(pl.id, async () => {
+    await runMarketingRecordWrite('price-lists', pl.id, async () => {
       try {
         await marketingApi.updatePriceList(pl.id, { status: nextStatus })
         toast.success(
@@ -459,7 +458,7 @@ export function PriceListsPanel() {
             ? t(`已启用 ${pl.title}`, `Activated ${pl.title}`)
             : t(`已设为草稿 ${pl.title}`, `Set ${pl.title} to draft`)
         )
-        await loadPriceLists()
+        triggerMarketingScopeRefresh('price-lists')
       } catch (err) {
         toast.error(formatMarketingError(err, locale, 'write'))
       }
@@ -500,7 +499,7 @@ export function PriceListsPanel() {
         if (drawerInstanceRef.current === capturedInstanceId) {
           setSheetOpen(false)
         }
-        await loadPriceLists()
+        triggerMarketingScopeRefresh('price-lists')
       } catch (err) {
         if (drawerInstanceRef.current === capturedInstanceId) {
           setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
@@ -537,46 +536,89 @@ export function PriceListsPanel() {
     setPriceRowErrors({})
     setSavingInstanceId(capturedInstanceId)
 
-    const started = await runRecordWrite(targetId, async () => {
+    const isDeactivating =
+      targetBaseline.status === 'active' && metaCheck.payload.status === 'draft'
+
+    const started = await runMarketingRecordWrite('price-lists', targetId, async () => {
       let batchCommitted = false
+      let metaCommitted = false
       try {
-        // P0-3: ALWAYS commit price batch BEFORE metadata update / activation so a draft
-        // price list is NEVER activated with stale prices when batch returns 503!
-        if (priceDiff.hasChanges) {
-          await marketingApi.batchPriceListPrices(targetId, priceDiff.batch)
-          batchCommitted = true
+        // P0-2 (R2) & P0-3 (R1) Directional write ordering:
+        // - active -> draft: deactivate FIRST, then update prices (never publish new draft prices while still active!)
+        // - draft -> active (or status unchanged): update & verify prices FIRST, then update/activate metadata!
+        if (isDeactivating) {
+          if (metaCheck.hasMetadataChanges) {
+            await marketingApi.updatePriceList(targetId, metaCheck.payload!)
+            metaCommitted = true
+          }
+          if (priceDiff.hasChanges) {
+            await marketingApi.batchPriceListPrices(targetId, priceDiff.batch)
+            batchCommitted = true
+          }
+        } else {
+          if (priceDiff.hasChanges) {
+            await marketingApi.batchPriceListPrices(targetId, priceDiff.batch)
+            batchCommitted = true
+          }
+          if (metaCheck.hasMetadataChanges) {
+            await marketingApi.updatePriceList(targetId, metaCheck.payload!)
+            metaCommitted = true
+          }
         }
-        if (metaCheck.hasMetadataChanges) {
-          await marketingApi.updatePriceList(targetId, metaCheck.payload!)
-        }
+
         toast.success(
           t(`价目表「${metaCheck.payload!.title || targetBaseline.title}」已保存`, 'Price list saved')
         )
         if (drawerInstanceRef.current === capturedInstanceId) {
           setSheetOpen(false)
         }
-        await loadPriceLists()
+        triggerMarketingScopeRefresh('price-lists')
       } catch (err) {
-        if (batchCommitted) {
-          // Partial success: prices already changed on server, metadata failed -> hard-lock until reload!
-          void loadPriceLists()
+        const errText = formatMarketingError(err, locale, 'write')
+        if (batchCommitted || metaCommitted) {
+          // Partial success: step 1 succeeded, step 2 failed/unconfirmed -> hard-lock until reload!
+          triggerMarketingScopeRefresh('price-lists')
           if (drawerInstanceRef.current === capturedInstanceId) {
             setDetailState('error')
             setDetailErrorTitle(
               t(
-                '部分保存成功，已锁定保存请重新加载',
+                '部分保存成功，已锁定保存请重新加载核实',
                 'Partial Save — Writes Locked Until Reload'
               )
             )
             setDetailError(
+              metaCommitted
+                ? t(
+                    `价目表已停用/更新基本信息，但变体特价批量更新未能确认（${errText}）。请先点击「重新加载核实」同步最新数据。`,
+                    `Price list status/metadata updated, but variant price batch could not be confirmed (${errText}). Reload to verify before saving again.`
+                  )
+                : t(
+                    `变体特价已更新，但价目表基本信息/状态未能保存（${errText}）。请先点击「重新加载核实」同步最新数据。`,
+                    `Variant prices were updated, but price list metadata/status failed (${errText}). Reload to verify before saving again.`
+                  )
+            )
+          }
+        } else if (isUncertainWriteError(err)) {
+          // P1-1: Uncertain outcome (503 / timeout / unconfirmed batch response):
+          // NEVER allow blind retry of non-idempotent `create` or activation; hard-lock until reloaded!
+          triggerMarketingScopeRefresh('price-lists')
+          if (drawerInstanceRef.current === capturedInstanceId) {
+            setDetailState('error')
+            setDetailErrorTitle(
               t(
-                `变体特价已更新，但价目表基本信息/状态未能保存（${formatMarketingError(err, locale, 'write')}）。请先点击「重新加载」同步最新数据。`,
-                `Variant prices were updated, but price list metadata/status failed (${formatMarketingError(err, locale, 'write')}). Reload to sync before saving again.`
+                '结果待核实，已锁定保存请先重新加载',
+                'Outcome Uncertain — Writes Locked Until Reload'
+              )
+            )
+            setDetailError(
+              t(
+                `写入结果未能确认（${errText}），上游可能已写入，禁止直接重试或继续启用。请先点击「重新加载核实」。`,
+                `Write outcome could not be confirmed (${errText}). Upstream may have committed; direct retry and activation are locked until you reload to verify.`
               )
             )
           }
         } else if (drawerInstanceRef.current === capturedInstanceId) {
-          setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
+          setFieldErrors({ general: errText })
         }
       }
     })
@@ -594,12 +636,12 @@ export function PriceListsPanel() {
     const target = deleteTarget
     setDeleting(true)
     try {
-      await runRecordWrite(target.id, async () => {
+      await runMarketingRecordWrite('price-lists', target.id, async () => {
         try {
           await marketingApi.deletePriceList(target.id)
           toast.success(t(`已删除价目表「${target.title}」`, `Deleted ${target.title}`))
           setDeleteTarget(null)
-          await loadPriceLists()
+          triggerMarketingScopeRefresh('price-lists')
         } catch (err) {
           toast.error(formatMarketingError(err, locale, 'write'))
         }
