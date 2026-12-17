@@ -188,6 +188,18 @@ export function PaymentReturnClient() {
         }
         if (settledKeyRef.current === lookupKey) return
 
+        const enrichPaidCardDetails = (tokenToFetch: string) => {
+          void fetchPaymentCard(tokenToFetch)
+            .then((cardSnapshot) => {
+              if (mountedRef.current && requestSeqRef.current === seq) {
+                setPaidCardDetails(cardSnapshot)
+              }
+            })
+            .catch(() => {
+              // Non-blocking enrichment failure falls back cleanly to receipt scope note.
+            })
+        }
+
         if (outcome.kind === 'settled') {
           settledKeyRef.current = lookupKey
           setStatelessReceipt(outcome.receipt)
@@ -195,14 +207,7 @@ export function PaymentReturnClient() {
           setPhase('settled')
           if (localCtx?.card_token) {
             clearCapturedReviewLock(localCtx.card_token)
-            try {
-              const cardSnapshot = await fetchPaymentCard(localCtx.card_token)
-              if (mountedRef.current && requestSeqRef.current === seq) {
-                setPaidCardDetails(cardSnapshot)
-              }
-            } catch {
-              // Cross-origin or transient card fetch failure falls back cleanly to receipt scope note.
-            }
+            enrichPaidCardDetails(localCtx.card_token)
           }
           cleanupMatchedPayment(localCtx, {
             intentId: queryIntentId,
@@ -232,8 +237,8 @@ export function PaymentReturnClient() {
         }
 
         if (outcome.kind === 'failed') {
-          // Backend maps unallocated_needs_refund to HTTP 200 { status: 'failed' } on /returns/confirm.
-          // NEVER clear idempotency here; check persisted lock or read-only capture status if same-tab token exists.
+          // Backend distinguishes 200 { status: 'failed' } vs { status: 'unallocated_needs_refund' }.
+          // NEVER fire an extra POST /capture probe and NEVER clear idempotency here.
           const existingLock = localCtx?.card_token
             ? readCapturedReviewLock(localCtx.card_token)
             : null
@@ -242,66 +247,24 @@ export function PaymentReturnClient() {
             setMessage(existingLock.message)
             return
           }
-          if (localCtx?.card_token && localCtx?.intent_id) {
-            try {
-              const directCaptured = await captureCardPaymentIntent(
-                localCtx.card_token,
-                localCtx.intent_id
-              )
-              if (!mountedRef.current || requestSeqRef.current !== seq) return
-              if (isPaymentCardReceiptResponse(directCaptured)) {
-                settledKeyRef.current = lookupKey
-                clearCapturedReviewLock(localCtx.card_token)
-                setStatelessReceipt(directCaptured.receipt)
-                setReceipt(null)
-                setPhase('settled')
-                try {
-                  const cardSnapshot = await fetchPaymentCard(localCtx.card_token)
-                  if (mountedRef.current && requestSeqRef.current === seq) {
-                    setPaidCardDetails(cardSnapshot)
-                  }
-                } catch {
-                  // Ignore optional card detail fetch failure.
-                }
-                cleanupMatchedPayment(localCtx, {
-                  intentId: queryIntentId,
-                  ref: queryRef,
-                  orderId: queryOrderId,
-                })
-                return
-              }
-            } catch (captureErr) {
-              if (!mountedRef.current || requestSeqRef.current !== seq) return
-              if (captureErr instanceof StoreApiError) {
-                if (captureErr.code === 'UNALLOCATED_NEEDS_REFUND') {
-                  const unallocatedMsg = describeStoreError(captureErr, {
-                    phase: 'capture',
-                  })
-                  saveCapturedReviewLock(localCtx.card_token, {
-                    message: unallocatedMsg,
-                    reference: localCtx.card_no ?? '',
-                    created_at: new Date().toISOString(),
-                  })
-                  setPhase('unallocated')
-                  setMessage(unallocatedMsg)
-                  return
-                }
-                if (captureErr.code === 'CAPTURE_REFUNDED') {
-                  clearCapturedReviewLock(localCtx.card_token)
-                  setPhase('refunded')
-                  setMessage(describeStoreError(captureErr, { phase: 'capture' }))
-                  cleanupMatchedPayment(localCtx, {
-                    intentId: queryIntentId,
-                    ref: queryRef,
-                    orderId: queryOrderId,
-                  })
-                  return
-                }
-              }
-            }
-          }
           setPhase('failed')
           setMessage(outcome.message)
+          return
+        }
+
+        if (outcome.kind === 'refunded') {
+          if (localCtx?.card_token) {
+            clearCapturedReviewLock(localCtx.card_token, undefined, {
+              intentId: localCtx.intent_id,
+            })
+          }
+          setPhase('refunded')
+          setMessage(outcome.message)
+          cleanupMatchedPayment(localCtx, {
+            intentId: queryIntentId,
+            ref: queryRef,
+            orderId: queryOrderId,
+          })
           return
         }
 
@@ -310,6 +273,7 @@ export function PaymentReturnClient() {
             saveCapturedReviewLock(localCtx.card_token, {
               message: outcome.message,
               reference: localCtx.card_no ?? '',
+              intent_id: localCtx.intent_id,
               created_at: new Date().toISOString(),
             })
           }
@@ -398,22 +362,24 @@ export function PaymentReturnClient() {
         if (isPaymentCardReceiptResponse(captured)) {
           setStatelessReceipt(captured.receipt)
           setReceipt(null)
+          setPhase('settled')
           if (isCardFlow && cardToken) {
             clearCapturedReviewLock(cardToken)
-            try {
-              const cardSnapshot = await fetchPaymentCard(cardToken)
-              if (mountedRef.current && requestSeqRef.current === seq) {
-                setPaidCardDetails(cardSnapshot)
-              }
-            } catch {
-              // Ignore optional card detail fetch failure.
-            }
+            void fetchPaymentCard(cardToken)
+              .then((cardSnapshot) => {
+                if (mountedRef.current && requestSeqRef.current === seq) {
+                  setPaidCardDetails(cardSnapshot)
+                }
+              })
+              .catch(() => {
+                // Non-blocking enrichment failure falls back cleanly to receipt scope note.
+              })
           }
         } else {
           setReceipt(captured)
           setStatelessReceipt(null)
+          setPhase('settled')
         }
-        setPhase('settled')
         cleanupMatchedPayment(localCtx)
       } catch (err) {
         if (!mountedRef.current || requestSeqRef.current !== seq) {
@@ -443,6 +409,11 @@ export function PaymentReturnClient() {
             return
           }
           if (err.code === 'CAPTURE_REFUNDED') {
+            if (isCardFlow && cardToken) {
+              clearCapturedReviewLock(cardToken, undefined, {
+                intentId: effectiveIntentId,
+              })
+            }
             setPhase('refunded')
             setMessage(describeStoreError(err, { phase: 'capture' }))
             cleanupMatchedPayment(localCtx)
@@ -454,6 +425,7 @@ export function PaymentReturnClient() {
               saveCapturedReviewLock(cardToken, {
                 message: unallocatedMsg,
                 reference: localCtx.card_no ?? '',
+                intent_id: effectiveIntentId,
                 created_at: new Date().toISOString(),
               })
             }

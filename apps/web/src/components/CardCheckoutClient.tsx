@@ -12,6 +12,7 @@ import {
   buildSafeReturnPath,
   clearCapturedReviewLock,
   clearCardPaymentAttempt,
+  clearShippingConflictLock,
   createCardPaymentIntent,
   describeConflictReason,
   describeStoreError,
@@ -29,10 +30,12 @@ import {
   isShippingUpgrade,
   paymentTargetId,
   readCapturedReviewLock,
+  readShippingConflictLock,
   resolvePaymentCardItemReference,
   resolvePaymentCardItemTitle,
   saveCapturedReviewLock,
   savePaymentContext,
+  saveShippingConflictLock,
   shouldClearCardAttemptOnConflict,
   StoreApiError,
   submitOceanCheckoutForm,
@@ -75,23 +78,6 @@ const DEFAULT_BILLING: BillingAddressInput = {
   postal_code: '',
 }
 
-interface ShippingBillConflictState {
-  selectedSignature: string
-  cardItemsSignature: string
-  selectedShippingIds: string[]
-}
-
-function buildCardItemsSignature(items: PublicPaymentCardItem[]): string {
-  return JSON.stringify(
-    items
-      .map(
-        (item) =>
-          `${paymentTargetId(item)}:${item.amount_cents ?? item.suggested_amount_cents}:${item.allow_customer_deselect ? '1' : '0'}`
-      )
-      .sort()
-  )
-}
-
 function isTerminalCardState(data: PublicPaymentCard): boolean {
   return (
     data.effective_status === 'paid' ||
@@ -118,8 +104,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [shippingBillConflict, setShippingBillConflict] =
-    useState<ShippingBillConflictState | null>(null)
+  const [conflictedShippingIds, setConflictedShippingIds] = useState<string[]>(
+    []
+  )
   const [unallocatedCapture, setUnallocatedCapture] =
     useState<CapturedReviewLock | null>(null)
   const [conflicts, setConflicts] = useState<CombinedPaymentConflictItem[]>([])
@@ -130,7 +117,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const submitSeqRef = useRef(0)
   const activeTokenRef = useRef(token)
   const trackedCardNoRef = useRef<string | null>(null)
-  const shippingBillConflictRef = useRef<ShippingBillConflictState | null>(null)
+  const conflictedShippingIdsRef = useRef<string[]>([])
   const unallocatedCaptureRef = useRef<CapturedReviewLock | null>(null)
   const selectedIdsRef = useRef<string[]>([])
   const inMemoryAttemptsRef = useRef<Map<string, MemoryPaymentAttempt>>(
@@ -138,8 +125,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   )
 
   useEffect(() => {
-    shippingBillConflictRef.current = shippingBillConflict
-  }, [shippingBillConflict])
+    conflictedShippingIdsRef.current = conflictedShippingIds
+  }, [conflictedShippingIds])
 
   useEffect(() => {
     unallocatedCaptureRef.current = unallocatedCapture
@@ -208,7 +195,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
     const existingLock =
       readCapturedReviewLock(currentToken) ?? unallocatedCaptureRef.current
-    const priorConflict = shippingBillConflictRef.current
+    const persistedShippingConflict =
+      readShippingConflictLock(currentToken)?.conflictedShippingIds ??
+      conflictedShippingIdsRef.current
     const priorSelectedIds = selectedIdsRef.current
 
     setLoading(true)
@@ -236,8 +225,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         clearCapturedReviewLock(currentToken)
         setUnallocatedCapture(null)
         unallocatedCaptureRef.current = null
-        setShippingBillConflict(null)
-        shippingBillConflictRef.current = null
+        clearShippingConflictLock(currentToken)
+        setConflictedShippingIds([])
+        conflictedShippingIdsRef.current = []
         hydrateSelection(data)
         return
       }
@@ -249,20 +239,34 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         setUnallocatedCapture(activeLock)
       }
 
-      // Preserve stale shipping-bill conflict state across Refresh when the card is still open with identical items.
-      const nextItemsSig = buildCardItemsSignature(data.items)
-      if (
-        priorConflict &&
-        data.effective_status === 'open' &&
-        priorConflict.cardItemsSignature === nextItemsSig
-      ) {
-        setShippingBillConflict(priorConflict)
-        shippingBillConflictRef.current = priorConflict
-        hydrateSelection(data, priorSelectedIds)
-      } else {
-        setShippingBillConflict(null)
-        shippingBillConflictRef.current = null
+      // Preserve shipping-bill ID-level conflict lock across Refresh and full reload
+      // whenever the card is still open and any conflicted shipping bill IDs remain on the card.
+      if (data.effective_status !== 'open') {
+        clearShippingConflictLock(currentToken)
+        setConflictedShippingIds([])
+        conflictedShippingIdsRef.current = []
         hydrateSelection(data)
+      } else {
+        const presentShippingIds = new Set(
+          data.items.filter(isShippingFeeBillItem).map(paymentTargetId)
+        )
+        const activeConflictedIds = persistedShippingConflict.filter((id) =>
+          presentShippingIds.has(id)
+        )
+        if (activeConflictedIds.length > 0) {
+          saveShippingConflictLock(currentToken, {
+            conflictedShippingIds: activeConflictedIds,
+            created_at: new Date().toISOString(),
+          })
+          setConflictedShippingIds(activeConflictedIds)
+          conflictedShippingIdsRef.current = activeConflictedIds
+          hydrateSelection(data, priorSelectedIds)
+        } else {
+          clearShippingConflictLock(currentToken)
+          setConflictedShippingIds([])
+          conflictedShippingIdsRef.current = []
+          hydrateSelection(data)
+        }
       }
     } catch (err) {
       if (
@@ -298,8 +302,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     setCard(null)
     setConflicts([])
     setSubmitError(null)
-    setShippingBillConflict(null)
-    shippingBillConflictRef.current = null
+    const persistedShippingIds =
+      readShippingConflictLock(token)?.conflictedShippingIds ?? []
+    setConflictedShippingIds(persistedShippingIds)
+    conflictedShippingIdsRef.current = persistedShippingIds
     const persistedLock = readCapturedReviewLock(token)
     setUnallocatedCapture(persistedLock)
     unallocatedCaptureRef.current = persistedLock
@@ -428,30 +434,25 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     return { hasRecoverable, hasNonRecoverable }
   }, [conflicts, itemById])
 
-  const currentSelectionSignature = useMemo(
-    () => JSON.stringify([...selectedIds].sort()),
-    [selectedIds]
-  )
+  const selectedConflictedShippingItems = useMemo(() => {
+    if (conflictedShippingIds.length === 0 || !card) return []
+    const conflictedSet = new Set(conflictedShippingIds)
+    const selectedSet = new Set(selectedIds)
+    return card.items.filter((item) => {
+      if (!isShippingFeeBillItem(item)) return false
+      const targetId = paymentTargetId(item)
+      return conflictedSet.has(targetId) && selectedSet.has(targetId)
+    })
+  }, [conflictedShippingIds, card, selectedIds])
 
-  const isShippingConflictBlockingCurrentSelection = Boolean(
-    shippingBillConflict &&
-      shippingBillConflict.selectedSignature === currentSelectionSignature
-  )
+  const isShippingConflictBlockingCurrentSelection =
+    selectedConflictedShippingItems.length > 0
 
-  const conflictedShippingItems = useMemo(() => {
-    if (!shippingBillConflict || !card) return []
-    return card.items.filter(
-      (item) =>
-        isShippingFeeBillItem(item) &&
-        shippingBillConflict.selectedShippingIds.includes(paymentTargetId(item))
-    )
-  }, [shippingBillConflict, card])
-
-  const hasOptionalConflictedShipping = conflictedShippingItems.some(
+  const hasOptionalConflictedShipping = selectedConflictedShippingItems.some(
     (item) => item.allow_customer_deselect
   )
   const allConflictedShippingMandatory =
-    conflictedShippingItems.length > 0 && !hasOptionalConflictedShipping
+    selectedConflictedShippingItems.length > 0 && !hasOptionalConflictedShipping
 
   const toggleItem = (item: PublicPaymentCardItem) => {
     if (!item.allow_customer_deselect || submitting || unallocatedCapture) return
@@ -611,6 +612,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             { phase: 'capture' }
           ),
           reference: currentCard.card_no,
+          intent_id: intent.id,
           created_at: new Date().toISOString(),
         }
         saveCapturedReviewLock(currentToken, lock)
@@ -680,13 +682,18 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 sortedSelected.includes(paymentTargetId(item))
             )
             .map(paymentTargetId)
-          const nextConflict: ShippingBillConflictState = {
-            selectedSignature: JSON.stringify(sortedSelected),
-            cardItemsSignature: buildCardItemsSignature(currentCard.items),
-            selectedShippingIds,
-          }
-          shippingBillConflictRef.current = nextConflict
-          setShippingBillConflict(nextConflict)
+          const mergedConflictedIds = Array.from(
+            new Set([
+              ...conflictedShippingIdsRef.current,
+              ...selectedShippingIds,
+            ])
+          ).sort()
+          saveShippingConflictLock(currentToken, {
+            conflictedShippingIds: mergedConflictedIds,
+            created_at: new Date().toISOString(),
+          })
+          conflictedShippingIdsRef.current = mergedConflictedIds
+          setConflictedShippingIds(mergedConflictedIds)
         }
         if (err.code === 'UNALLOCATED_NEEDS_REFUND') {
           // NEVER clear idempotency; persist lock across Refresh & selection changes.
@@ -1230,11 +1237,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
                       const isShippingRowConflicted =
                         isShippingConflictBlockingCurrentSelection &&
-                        Boolean(
-                          shippingBillConflict?.selectedShippingIds.includes(
-                            targetId
-                          )
-                        )
+                        conflictedShippingIds.includes(targetId)
 
                       return (
                         <div

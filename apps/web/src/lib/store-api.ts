@@ -637,6 +637,7 @@ const PAYMENT_CTX_INTENT_PREFIX = 'd4u_pi_ctx:'
 const PAYMENT_CTX_REF_PREFIX = 'd4u_pi_ref:'
 const IDEMPOTENCY_PREFIX = 'd4u_idem:'
 const CAPTURED_REVIEW_LOCK_PREFIX = 'd4u_captured_review:'
+const SHIPPING_CONFLICT_LOCK_PREFIX = 'd4u_shipping_conflict:'
 const STORAGE_PROBE_KEY = '__d4u_storage_probe__'
 
 const ALLOWED_OCEAN_HOSTS = new Set([
@@ -1403,6 +1404,7 @@ export function clearPaymentAttempt(
 export interface CapturedReviewLock {
   message: string
   reference: string
+  intent_id?: string
   created_at: string
 }
 
@@ -1443,6 +1445,9 @@ export function readCapturedReviewLock(
     return {
       message: parsed.message,
       reference: typeof parsed.reference === 'string' ? parsed.reference : '',
+      ...(typeof parsed.intent_id === 'string' && parsed.intent_id.trim()
+        ? { intent_id: parsed.intent_id.trim() }
+        : {}),
       created_at:
         typeof parsed.created_at === 'string'
           ? parsed.created_at
@@ -1455,12 +1460,96 @@ export function readCapturedReviewLock(
 
 export function clearCapturedReviewLock(
   cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage(),
+  match?: { intentId?: string }
+): void {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return
+  try {
+    if (match?.intentId) {
+      const existing = readCapturedReviewLock(cleanToken, storage)
+      if (existing?.intent_id && existing.intent_id !== match.intentId) {
+        return
+      }
+    }
+    storage.removeItem(CAPTURED_REVIEW_LOCK_PREFIX + cleanToken)
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
+export interface ShippingConflictLock {
+  conflictedShippingIds: string[]
+  created_at: string
+}
+
+export function saveShippingConflictLock(
+  cardToken: string,
+  lock: ShippingConflictLock,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return
+  const cleanIds = Array.from(
+    new Set(
+      lock.conflictedShippingIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter(Boolean)
+    )
+  ).sort()
+  if (cleanIds.length === 0) return
+  try {
+    storage.setItem(
+      SHIPPING_CONFLICT_LOCK_PREFIX + cleanToken,
+      JSON.stringify({
+        conflictedShippingIds: cleanIds,
+        created_at: lock.created_at || new Date().toISOString(),
+      })
+    )
+  } catch {
+    // Ignore restricted WebView / private storage failures; component state lock still applies.
+  }
+}
+
+export function readShippingConflictLock(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): ShippingConflictLock | null {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return null
+  try {
+    const raw = storage.getItem(SHIPPING_CONFLICT_LOCK_PREFIX + cleanToken)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<ShippingConflictLock>
+    if (!parsed || !Array.isArray(parsed.conflictedShippingIds)) return null
+    const cleanIds = Array.from(
+      new Set(
+        parsed.conflictedShippingIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter(Boolean)
+      )
+    ).sort()
+    if (cleanIds.length === 0) return null
+    return {
+      conflictedShippingIds: cleanIds,
+      created_at:
+        typeof parsed.created_at === 'string'
+          ? parsed.created_at
+          : new Date().toISOString(),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function clearShippingConflictLock(
+  cardToken: string,
   storage: StorageLike | null = defaultSessionStorage()
 ): void {
   const cleanToken = cardToken.trim()
   if (!cleanToken || !storage) return
   try {
-    storage.removeItem(CAPTURED_REVIEW_LOCK_PREFIX + cleanToken)
+    storage.removeItem(SHIPPING_CONFLICT_LOCK_PREFIX + cleanToken)
   } catch {
     // Ignore storage removal errors.
   }
@@ -1944,6 +2033,7 @@ export type StatelessReturnCheckOutcome =
   | { kind: 'pending'; message: string; cleanupLocal: false }
   | { kind: 'cancelled'; message: string; cleanupLocal: boolean }
   | { kind: 'failed'; message: string; cleanupLocal: false }
+  | { kind: 'refunded'; message: string; cleanupLocal: true }
   | { kind: 'unallocated'; message: string; cleanupLocal: false }
   | { kind: 'auth_required'; error: StoreApiError }
   | { kind: 'error'; message: string; canRetry: boolean }
@@ -2031,6 +2121,17 @@ export async function runStatelessReturnCheck(
       err.code === 'AUTH_REQUIRED'
     ) {
       return { kind: 'auth_required', error: err }
+    }
+
+    if (
+      err instanceof StoreApiError &&
+      err.code === 'CAPTURE_REFUNDED'
+    ) {
+      return {
+        kind: 'refunded',
+        message: describeStoreError(err, { phase: 'capture' }),
+        cleanupLocal: true,
+      }
     }
 
     if (

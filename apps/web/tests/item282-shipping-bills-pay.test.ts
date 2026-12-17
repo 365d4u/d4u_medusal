@@ -13,6 +13,7 @@ import {
 } from '../../../packages/contracts/src/combined-payment.ts'
 import {
   clearCapturedReviewLock,
+  clearShippingConflictLock,
   describeStoreError,
   formatPaymentCardItemKind,
   formatShippingFeeBillBadge,
@@ -22,10 +23,12 @@ import {
   isShippingUpgrade,
   paymentTargetId,
   readCapturedReviewLock,
+  readShippingConflictLock,
   resolvePaymentCardItemReference,
   resolvePaymentCardItemTitle,
   runStatelessReturnCheck,
   saveCapturedReviewLock,
+  saveShippingConflictLock,
   shouldClearCardAttemptOnConflict,
   StoreApiError,
   type PaymentCardReceipt,
@@ -51,6 +54,8 @@ const UNALLOCATED_409_TOKEN = 'tok_item282_unalloc_409_0005'
 const UNALLOCATED_201_TOKEN = 'tok_item282_unalloc_201_0006'
 const UNALLOCATED_RETURN_TOKEN = 'tok_item282_unalloc_ret_0007'
 const OVERFLOW_MOBILE_TOKEN = 'tok_item282_mobile_375_0008'
+const REFUND_UNLOCK_TOKEN = 'tok_item282_refund_unlock_0009'
+const NONBLOCKING_RETURN_TOKEN = 'tok_item282_nonblocking_0010'
 
 // Strictly match backend regex /^rt_[A-Za-z0-9_-]{43}$/ (43 chars after rt_)
 const BACKEND_RETURN_REF_REGEX = /^rt_[A-Za-z0-9_-]{43}$/
@@ -64,6 +69,8 @@ const RETURN_REF_FAILED_REAL =
   'rt_item282failedreal00000000000000000000000004'
 const RETURN_REF_MOBILE =
   'rt_item282mobile000000000000000000000000000005'
+const RETURN_REF_UNALLOC_200 =
+  'rt_item282unalloc20000000000000000000000000006'
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>()
@@ -208,21 +215,50 @@ describe('Item 282 · Unit contracts, helpers & brand guardrails', () => {
     )
   })
 
-  it('persists captured-needs-review locks, preserves idempotency on UNALLOCATED_NEEDS_REFUND / failed return, and classifies captured-review intents', async () => {
+  it('persists captured-needs-review locks with intent_id matching, shipping-bill conflict locks, and preserves idempotency on UNALLOCATED_NEEDS_REFUND / failed return', async () => {
     const storage = createMemoryStorage()
     saveCapturedReviewLock(
       UNALLOCATED_409_TOKEN,
       {
         message: 'Captured — do not pay again.',
         reference: 'CC-282-UNALLOC',
+        intent_id: 'pi_intent_A',
         created_at: '2026-12-17T10:00:00.000Z',
       },
       storage
     )
     const loadedLock = readCapturedReviewLock(UNALLOCATED_409_TOKEN, storage)
     assert.equal(loadedLock?.reference, 'CC-282-UNALLOC')
-    clearCapturedReviewLock(UNALLOCATED_409_TOKEN, storage)
+    assert.equal(loadedLock?.intent_id, 'pi_intent_A')
+    // Clearing with a different intentId must NOT clear the lock
+    clearCapturedReviewLock(UNALLOCATED_409_TOKEN, storage, {
+      intentId: 'pi_other',
+    })
+    assert.ok(readCapturedReviewLock(UNALLOCATED_409_TOKEN, storage))
+    // Clearing with the matching intentId DOES clear the lock
+    clearCapturedReviewLock(UNALLOCATED_409_TOKEN, storage, {
+      intentId: 'pi_intent_A',
+    })
     assert.equal(readCapturedReviewLock(UNALLOCATED_409_TOKEN, storage), null)
+
+    saveShippingConflictLock(
+      NOT_PAYABLE_MANDATORY_TOKEN,
+      {
+        conflictedShippingIds: ['shp_b', 'shp_a', 'shp_b'],
+        created_at: '2026-12-17T10:00:00.000Z',
+      },
+      storage
+    )
+    assert.deepEqual(
+      readShippingConflictLock(NOT_PAYABLE_MANDATORY_TOKEN, storage)
+        ?.conflictedShippingIds,
+      ['shp_a', 'shp_b']
+    )
+    clearShippingConflictLock(NOT_PAYABLE_MANDATORY_TOKEN, storage)
+    assert.equal(
+      readShippingConflictLock(NOT_PAYABLE_MANDATORY_TOKEN, storage),
+      null
+    )
 
     assert.equal(
       isCapturedNeedsReviewIntent({ status: 'unallocated_needs_refund' }),
@@ -348,7 +384,9 @@ async function listen(server: Server) {
 
 interface MockState {
   cards: Map<string, PublicPaymentCard>
+  cardGetGates: Map<string, Promise<void>>
   intentCalls: Array<{ token: string; body: Record<string, unknown> }>
+  captureCalls: Array<{ token: string; intentId: string }>
   intentReplies: Map<string, { status: number; body: Record<string, unknown> }>
   captureReplies: Map<string, { status: number; body: Record<string, unknown> }>
   returnReplies: Map<string, { status: number; body: Record<string, unknown> }>
@@ -359,7 +397,9 @@ interface MockState {
 describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay/return, /pay/inv_..., /payit)', () => {
   const state: MockState = {
     cards: new Map(),
+    cardGetGates: new Map(),
     intentCalls: [],
+    captureCalls: [],
     intentReplies: new Map(),
     captureReplies: new Map(),
     returnReplies: new Map(),
@@ -476,7 +516,10 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       /^\/store\/payment-cards\/([^/]+)\/payment-intents\/([^/]+)\/capture$/
     )
     if (captureMatch && req.method === 'POST') {
-      const key = `${decodeURIComponent(captureMatch[1])}:${decodeURIComponent(captureMatch[2])}`
+      const token = decodeURIComponent(captureMatch[1])
+      const intentId = decodeURIComponent(captureMatch[2])
+      state.captureCalls.push({ token, intentId })
+      const key = `${token}:${intentId}`
       const reply = state.captureReplies.get(key)
       if (reply) {
         res.writeHead(reply.status).end(JSON.stringify(reply.body))
@@ -505,6 +548,10 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     const cardMatch = url.pathname.match(/^\/store\/payment-cards\/([^/]+)$/)
     if (cardMatch && req.method === 'GET') {
       const token = decodeURIComponent(cardMatch[1])
+      const gate = state.cardGetGates.get(token)
+      if (gate) {
+        await gate
+      }
       const card = state.cards.get(token)
       if (card) {
         res.end(JSON.stringify(card))
@@ -623,7 +670,9 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
 
   beforeEach(async () => {
     state.cards.clear()
+    state.cardGetGates.clear()
     state.intentCalls.length = 0
+    state.captureCalls.length = 0
     state.intentReplies.clear()
     state.captureReplies.clear()
     state.returnReplies.clear()
@@ -1048,9 +1097,8 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.getByTestId('card-unallocated-capture').waitFor()
     assert.equal(await page.getByTestId('card-pay-button').count(), 0)
 
-    // (3) Real backend return flow: POST /returns/confirm returns HTTP 200 { status: 'failed' }
-    // while same-tab /capture returns 409 UNALLOCATED_NEEDS_REFUND -> locks card token,
-    // preserves idempotency, hides Return-to-Card CTA, and never exposes raw rt_... in DOM or mailto.
+    // (3) R2 P2-1: Backend 03ea4c73 returns explicit 200 { status: 'unallocated_needs_refund' }
+    // vs 200 { status: 'failed' } on /returns/confirm — NEITHER fires an extra POST /capture!
     state.cards.set(UNALLOCATED_RETURN_TOKEN, {
       ...baseCard,
       card_no: 'CC-282-UNALLOC-RET',
@@ -1060,6 +1108,51 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       body: {
         id: 'pi_unalloc_ret_1',
         intent_no: 'd4u_ci_unalloc_ret_1',
+        return_ref: RETURN_REF_UNALLOC_200,
+        status: 'captured_pending_allocation',
+        amount_cents: 6500,
+        currency_code: 'usd',
+        payment_provider: 'paypal_ppcp',
+        expires_at: '2099-12-31T00:00:00.000Z',
+      },
+    })
+    state.returnReplies.set(RETURN_REF_UNALLOC_200, {
+      status: 200,
+      body: { status: 'unallocated_needs_refund' },
+    })
+
+    await page.goto(`/pay/${UNALLOCATED_RETURN_TOKEN}`)
+    await page.getByTestId('card-pay-button').click()
+    const returnUnallocated = page.getByTestId('return-unallocated-capture')
+    await returnUnallocated.waitFor()
+    const returnHtml = await returnUnallocated.innerHTML()
+    const returnText = await returnUnallocated.innerText()
+    assert.match(returnText, /Please Do Not Pay Again/i)
+    assert.match(returnText, /CC-282-UNALLOC-RET/)
+    assert.equal(returnHtml.includes(RETURN_REF_UNALLOC_200), false)
+    assert.equal(
+      await page.getByRole('link', { name: /Return to Payment Card/i }).count(),
+      0
+    )
+    // ZERO extra POST /capture calls on 200 unallocated_needs_refund
+    assert.equal(state.captureCalls.length, 0)
+
+    // Navigating back to /pay/[token] keeps the card locked (zero Pay button)
+    await page.goto(`/pay/${UNALLOCATED_RETURN_TOKEN}`)
+    await page.getByTestId('card-unallocated-capture').waitFor()
+    assert.equal(await page.getByTestId('card-pay-button').count(), 0)
+
+    // Same-tab 200 { status: 'failed' } also fires ZERO extra POST /capture (even on reload!)
+    const failedSameTabToken = 'tok_item282_failed_sametab'
+    state.cards.set(failedSameTabToken, {
+      ...baseCard,
+      card_no: 'CC-282-FAILED-200',
+    })
+    state.intentReplies.set(failedSameTabToken, {
+      status: 201,
+      body: {
+        id: 'pi_failed_200_1',
+        intent_no: 'd4u_ci_failed_200_1',
         return_ref: RETURN_REF_FAILED_REAL,
         status: 'captured_pending_allocation',
         amount_cents: 6500,
@@ -1072,77 +1165,82 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       status: 200,
       body: { status: 'failed' },
     })
-    state.captureReplies.set(`${UNALLOCATED_RETURN_TOKEN}:pi_unalloc_ret_1`, {
-      status: 409,
-      body: {
-        code: 'UNALLOCATED_NEEDS_REFUND',
-        message: 'Payment was captured and requires refund review',
-      },
-    })
-
-    await page.goto(`/pay/${UNALLOCATED_RETURN_TOKEN}`)
+    await page.goto(`/pay/${failedSameTabToken}`)
     await page.getByTestId('card-pay-button').click()
-    const returnUnallocated = page.getByTestId('return-unallocated-capture')
-    await returnUnallocated.waitFor()
-    const returnHtml = await returnUnallocated.innerHTML()
-    const returnText = await returnUnallocated.innerText()
-    assert.match(returnText, /Please Do Not Pay Again/i)
-    assert.match(returnText, /CC-282-UNALLOC-RET/)
-    assert.equal(returnHtml.includes(RETURN_REF_FAILED_REAL), false)
+    const failedSameTabCard = page.getByTestId('return-failed-notice')
+    await failedSameTabCard.waitFor()
+    assert.equal(
+      (await failedSameTabCard.innerHTML()).includes(RETURN_REF_FAILED_REAL),
+      false
+    )
     assert.equal(
       await page.getByRole('link', { name: /Return to Payment Card/i }).count(),
       0
     )
+    await page.reload()
+    await page.getByTestId('return-failed-notice').waitFor()
+    assert.equal(state.captureCalls.length, 0)
 
-    // Navigating back to /pay/[token] keeps the card locked (zero Pay button)
-    await page.goto(`/pay/${UNALLOCATED_RETURN_TOKEN}`)
+    // (4) R2 P2-2: 409 CAPTURE_REFUNDED clears the matching intent's captured-review lock
+    // so returning to the still-open card cleanly re-enables Pay!
+    state.cards.set(REFUND_UNLOCK_TOKEN, {
+      ...baseCard,
+      card_no: 'CC-282-REFUND-UNLOCK',
+    })
+    state.intentReplies.set(REFUND_UNLOCK_TOKEN, {
+      status: 201,
+      body: {
+        id: 'pi_refund_unlock_1',
+        intent_no: 'd4u_ci_refund_unlock_1',
+        return_ref: RETURN_REF_UNALLOCATED,
+        status: 'unallocated_needs_refund',
+        amount_cents: 6500,
+        currency_code: 'usd',
+        payment_provider: 'paypal_ppcp',
+        expires_at: '2099-12-31T00:00:00.000Z',
+      },
+    })
+    state.captureReplies.set(`${REFUND_UNLOCK_TOKEN}:pi_refund_unlock_1`, {
+      status: 409,
+      body: {
+        code: 'CAPTURE_REFUNDED',
+        message: 'The unallocated payment has been refunded',
+      },
+    })
+    await page.goto(`/pay/${REFUND_UNLOCK_TOKEN}`)
+    await page.getByTestId('card-pay-button').click()
     await page.getByTestId('card-unallocated-capture').waitFor()
     assert.equal(await page.getByTestId('card-pay-button').count(), 0)
 
-    // Cross-browser /pay/return with 200 { status: 'failed' } (no local token) also hides
-    // Return to Payment Card and never leaks raw rt_...
-    const crossPage = await browser.newPage({
-      baseURL: origin,
-      viewport: { width: 1280, height: 800 },
-    })
-    try {
-      await crossPage.goto(
-        `/pay/return?ref=${encodeURIComponent(RETURN_REF_FAILED_REAL)}&target=card`
-      )
-      const failedCard = crossPage.getByTestId('return-failed-notice')
-      await failedCard.waitFor()
-      assert.equal(
-        (await failedCard.innerHTML()).includes(RETURN_REF_FAILED_REAL),
-        false
-      )
-      assert.equal(
-        await crossPage
-          .getByRole('link', { name: /Return to Payment Card/i })
-          .count(),
-        0
-      )
-    } finally {
-      await crossPage.close()
-    }
+    // Visit /pay/return?intent_id=pi_refund_unlock_1 -> direct capture returns 409 CAPTURE_REFUNDED
+    await page.goto('/pay/return?intent_id=pi_refund_unlock_1&target=card')
+    await page.getByRole('heading', { name: 'Payment Already Refunded' }).waitFor()
+
+    // Click Return to Payment Card -> lock was cleared, open card re-enables Pay!
+    await page.getByRole('link', { name: 'Return to Payment Card' }).click()
+    await page.getByTestId('card-pay-button').waitFor()
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
   })
 
-  it('P1-2: blocks looping 409 SHIPPING_BILL_NOT_PAYABLE after Refresh for mandatory bills and allows recovery by deselecting optional bills', async () => {
-    // (1) Mandatory standalone shipping bill -> 409 -> Refresh still returns open -> Pay stays disabled
-    const mandatoryCard: PublicPaymentCard = {
-      card_no: 'CC-282-MAND-409',
+  it('R2 P1: locks by shipping_fee_bill ID across optional custom-order toggles [A,B]->[B]->[A,B] and full reload, while unchecking optional shipping bill re-enables Pay', async () => {
+    // (1) Mixed card with optional custom order A + MANDATORY shipping bill B:
+    // After 409 SHIPPING_BILL_NOT_PAYABLE, toggling A ([A,B] -> [B] -> [A,B]), Refresh,
+    // AND full browser reload MUST keep Pay disabled with zero extra POST payment-intents!
+    const mixedMandatoryCard: PublicPaymentCard = {
+      card_no: 'CC-282-MIXED-MAND-409',
       status: 'open',
       effective_status: 'open',
       masked_customer_email: 'm***@example.com',
       currency_code: 'usd',
-      total_amount_cents: 4500,
-      suggested_total_cents: 4500,
+      total_amount_cents: 149500,
+      suggested_total_cents: 149500,
       expires_at: '2099-12-31T00:00:00.000Z',
       ocean_over_limit: false,
       ocean_exempt: false,
-      items: [SAMPLE_STANDALONE_LEGACY_SHIPPING_ITEM],
+      items: [SAMPLE_CUSTOM_ITEM, SAMPLE_STANDALONE_LEGACY_SHIPPING_ITEM],
       receipt: null,
     }
-    state.cards.set(NOT_PAYABLE_MANDATORY_TOKEN, mandatoryCard)
+    state.cards.set(NOT_PAYABLE_MANDATORY_TOKEN, mixedMandatoryCard)
     state.intentReplies.set(NOT_PAYABLE_MANDATORY_TOKEN, {
       status: 409,
       body: {
@@ -1163,13 +1261,31 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
     assert.equal(state.intentCalls.length, 1)
 
-    // Refresh while card is STILL open with identical items -> conflict persists & Pay remains disabled (zero 409 loop!)
+    // Toggle optional custom order A: [A, B] -> [B] -> [A, B] -> Pay MUST stay disabled!
+    const customCheckbox = page
+      .getByTestId(`card-item-${SAMPLE_CUSTOM_ITEM.custom_order_id}`)
+      .locator('input[type="checkbox"]')
+    await customCheckbox.uncheck()
+    await page.getByTestId('shipping-bill-conflict-message').waitFor()
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+
+    await customCheckbox.check()
+    await page.getByTestId('shipping-bill-conflict-message').waitFor()
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+
+    // In-page Refresh keeps Pay disabled
     await page.getByTestId('refresh-shipping-bill-card').click()
+    await page.getByTestId('shipping-bill-conflict-message').waitFor()
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+
+    // Full browser reload STILL keeps Pay disabled (sessionStorage persistence!)
+    await page.reload()
     await page.getByTestId('shipping-bill-conflict-message').waitFor()
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
     assert.equal(state.intentCalls.length, 1)
 
-    // (2) Mixed card with optional shipping bill -> 409 -> Refresh keeps block -> unchecking optional bill re-enables Pay!
+    // (2) Mixed card with optional custom order A + OPTIONAL shipping bill B:
+    // After 409 + full reload -> still blocked; unchecking optional shipping bill B re-enables Pay!
     const optionalMixedCard: PublicPaymentCard = {
       card_no: 'CC-282-OPT-409',
       status: 'open',
@@ -1198,12 +1314,12 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.getByTestId('shipping-bill-conflict-message').waitFor()
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
 
-    // Refresh while still open -> still blocked for conflicted selection
-    await page.getByTestId('refresh-shipping-bill-card').click()
+    // Full reload keeps conflict lock intact while card is open
+    await page.reload()
     await page.getByTestId('shipping-bill-conflict-message').waitFor()
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
 
-    // Uncheck optional shipping bill -> Pay is cleanly re-enabled for the custom order alone
+    // Uncheck optional shipping bill B -> Pay is cleanly re-enabled for custom order A alone
     await page
       .getByTestId(`card-item-${SAMPLE_SHIPPING_UPGRADE_ITEM.shipping_fee_bill_id}`)
       .locator('input[type="checkbox"]')
@@ -1213,6 +1329,98 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       await page.getByTestId('card-summary-total').innerText(),
       /\$1,450\.00/
     )
+  })
+
+  it('R2 P2-3: renders settled return receipt immediately without blocking on hanging paid-card GET, then enriches deselected items asynchronously', async () => {
+    const receipt: PaymentCardReceipt = {
+      amount_cents: 145000,
+      currency_code: 'usd',
+      payment_method: 'paypal_ppcp',
+      masked_customer_email: 'n***@example.com',
+      paid_at: '2026-12-17T10:30:00.000Z',
+      items: [
+        {
+          item_type: 'custom_order',
+          order_no: SAMPLE_CUSTOM_ITEM.custom_order_no,
+          title: SAMPLE_CUSTOM_ITEM.label!,
+          amount_cents: 145000,
+        },
+      ],
+    }
+
+    const paidCard: PublicPaymentCard = {
+      card_no: 'CC-282-NONBLOCK',
+      status: 'paid',
+      effective_status: 'paid',
+      masked_customer_email: 'n***@example.com',
+      currency_code: 'usd',
+      total_amount_cents: 151500,
+      suggested_total_cents: 151500,
+      expires_at: '2099-12-31T00:00:00.000Z',
+      ocean_over_limit: false,
+      ocean_exempt: false,
+      items: [SAMPLE_CUSTOM_ITEM, SAMPLE_SHIPPING_UPGRADE_ITEM],
+      receipt,
+      settled_total_cents: 145000,
+      settled_items: [
+        {
+          custom_order_id: SAMPLE_CUSTOM_ITEM.custom_order_id,
+          custom_order_no: SAMPLE_CUSTOM_ITEM.custom_order_no,
+          allocated_amount_cents: 145000,
+        },
+      ],
+      deselected_order_ids: [SAMPLE_SHIPPING_UPGRADE_ITEM.shipping_fee_bill_id],
+    }
+
+    let releaseCardGet!: () => void
+    const cardGetGate = new Promise<void>((resolveGate) => {
+      releaseCardGet = resolveGate
+    })
+    state.cards.set(NONBLOCKING_RETURN_TOKEN, paidCard)
+    state.cardGetGates.set(NONBLOCKING_RETURN_TOKEN, cardGetGate)
+    state.captureReplies.set(`${NONBLOCKING_RETURN_TOKEN}:pi_nonblock_1`, {
+      status: 200,
+      body: { status: 'settled', receipt },
+    })
+
+    // Seed same-tab PendingPaymentContext without ref (tests direct capture fallback path)
+    await page.goto('/pay/return')
+    await page.evaluate((cardToken) => {
+      window.sessionStorage.setItem(
+        'd4u_pi_ctx:pi_nonblock_1',
+        JSON.stringify({
+          intent_id: 'pi_nonblock_1',
+          intent_no: 'd4u_ci_nonblock_1',
+          ref: '',
+          target: 'card',
+          card_token: cardToken,
+          card_no: 'CC-282-NONBLOCK',
+          amount_cents: 145000,
+          currency_code: 'usd',
+          payment_provider: 'paypal_ppcp',
+          created_at: new Date().toISOString(),
+        })
+      )
+    }, NONBLOCKING_RETURN_TOKEN)
+
+    // Navigate to /pay/return?intent_id=pi_nonblock_1 while GET card is intentionally hung!
+    await page.goto('/pay/return?intent_id=pi_nonblock_1&target=card')
+    await page.getByTestId('return-settled-receipt').waitFor()
+    assert.match(
+      await page.getByTestId('return-receipt-total').innerText(),
+      /\$1,450\.00/
+    )
+    // Scope note is visible while background card GET is still pending
+    await page.getByTestId('return-receipt-scope-note').waitFor()
+
+    // Release the hanging GET -> deselected unpaid shipping bill enriches seamlessly!
+    releaseCardGet()
+    await page.getByTestId('return-receipt-deselected').waitFor()
+    const enrichedText = await page
+      .getByTestId('return-receipt-deselected')
+      .innerText()
+    assert.match(enrichedText, /SHP-20261217-A1B2C3D4E5F6/)
+    assert.match(enrichedText, /remain unpaid/i)
   })
 
   it('P2-3: maintains zero horizontal overflow at 375px mobile viewport with 64-char source_order_no and 120-char shipping methods', async () => {
