@@ -163,6 +163,10 @@ function createStrictPhase4MockMedusa() {
   let heldShipmentStartedResolve: (() => void) | null = null
   let heldNativeGetResolve: (() => void) | null = null
   let heldNativeGetStartedResolve: (() => void) | null = null
+  let heldRefundResolve: (() => void) | null = null
+  let heldRefundStartedResolve: (() => void) | null = null
+  let heldFulfillResolve: (() => void) | null = null
+  let heldFulfillStartedResolve: (() => void) | null = null
 
   const state = {
     failNextNativeOrderGet503For: 'ord_std_1' as string | null,
@@ -172,8 +176,33 @@ function createStrictPhase4MockMedusa() {
     return202OnNextRefund: false,
     delayNextRefundMs: 0,
     injectAmbiguousConcurrentFulfillFor: null as string | null,
+    injectAlreadyShippedWithOtherUpsFor: null as string | null,
     omitFulfillmentsInCreateRespFor: null as string | null,
     omitFinanceFor: new Set<string>(['ord_std_refetch503']),
+    holdNextRefundFor: null as string | null,
+    heldRefundStartedPromise: null as Promise<void> | null,
+    releaseHeldRefund: () => {
+      heldRefundResolve?.()
+      heldRefundResolve = null
+    },
+    armHoldNextRefund(paymentId: string) {
+      this.holdNextRefundFor = paymentId
+      this.heldRefundStartedPromise = new Promise<void>(resolve => {
+        heldRefundStartedResolve = resolve
+      })
+    },
+    holdNextFulfillFor: null as string | null,
+    heldFulfillStartedPromise: null as Promise<void> | null,
+    releaseHeldFulfill: () => {
+      heldFulfillResolve?.()
+      heldFulfillResolve = null
+    },
+    armHoldNextFulfill(orderId: string) {
+      this.holdNextFulfillFor = orderId
+      this.heldFulfillStartedPromise = new Promise<void>(resolve => {
+        heldFulfillStartedResolve = resolve
+      })
+    },
     holdNextShipmentFor: null as string | null,
     heldShipmentStartedPromise: null as Promise<void> | null,
     releaseHeldShipment: () => {
@@ -1002,6 +1031,13 @@ function createStrictPhase4MockMedusa() {
       const nat = nativeOrders[id]
       if (!nat) return sendJson(404, { code: 'NOT_FOUND', message: 'Order not found' })
       const body = await readJsonBody(req)
+      if (state.holdNextFulfillFor === id) {
+        state.holdNextFulfillFor = null
+        heldFulfillStartedResolve?.()
+        await new Promise<void>(resolve => {
+          heldFulfillResolve = resolve
+        })
+      }
       if (state.delayNextFulfillMs > 0) {
         const ms = state.delayNextFulfillMs
         state.delayNextFulfillMs = 0
@@ -1037,7 +1073,37 @@ function createStrictPhase4MockMedusa() {
       }
 
       const newFulId = `ful_created_${++fulSeq}`
-      if (state.injectAmbiguousConcurrentFulfillFor === id) {
+      if (state.injectAlreadyShippedWithOtherUpsFor === id) {
+        state.injectAlreadyShippedWithOtherUpsFor = null
+        // R3 P1-2 exact reproduction: another operator created unlabeled UPS (unshipped),
+        // AND our newly created DHL (with matching client_fulfillment_ref) was ALREADY shipped!
+        nat.fulfillments.push({
+          id: 'ful_ups_unlabeled_other',
+          location_id: body.location_id.trim(),
+          packed_at: '2026-12-17T03:58:00.000Z',
+          shipped_at: null,
+          delivered_at: null,
+          canceled_at: null,
+          items: [{ id: `fi_ups_other_${fulSeq}`, line_item_id: items[0].id, quantity: 1 }],
+          labels: [],
+          metadata: { carrier: 'UPS' },
+        })
+        nat.fulfillments.push({
+          id: newFulId,
+          location_id: body.location_id.trim(),
+          packed_at: '2026-12-17T04:00:00.000Z',
+          shipped_at: '2026-12-17T04:00:30.000Z',
+          delivered_at: null,
+          canceled_at: null,
+          items: items.map((i, idx) => ({
+            id: `fi_${fulSeq}_${idx}`,
+            line_item_id: i.id,
+            quantity: i.quantity,
+          })),
+          labels: [{ tracking_number: 'OTHER-ALREADY-SHIPPED', tracking_url: '', label_url: '' }],
+          metadata: (body.metadata as Record<string, unknown> | undefined) ?? null,
+        })
+      } else if (state.injectAmbiguousConcurrentFulfillFor === id) {
         state.injectAmbiguousConcurrentFulfillFor = null
         // Simulate another operator concurrently creating a UPS package AND metadata stripped
         nat.fulfillments.push({
@@ -1192,6 +1258,14 @@ function createStrictPhase4MockMedusa() {
           state.refundPosts.push({ paymentId, status: 409, body, headerKey })
           return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Invalid refund note' })
         }
+      }
+
+      if (state.holdNextRefundFor === paymentId) {
+        state.holdNextRefundFor = null
+        heldRefundStartedResolve?.()
+        await new Promise<void>(resolve => {
+          heldRefundResolve = resolve
+        })
       }
 
       if (state.delayNextRefundMs > 0) {
@@ -1579,13 +1653,61 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="native-refund-dialog"]').waitFor({ state: 'hidden' })
 
+    // 6c. R3 P0-1: In-flight refund -> browser Back to Home (SPA unmount) -> return to /orders & reopen SAME #9101
+    // -> release delayed refund 200 -> reopened sheet MUST automatically reload fresh balance ($45.50 refunded / $194.50 refundable)
+    // and NEVER unlock with stale $20.50 refunded!
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+    await page.locator('a[href="/"]').first().click()
+    await page.waitForURL(u => u.pathname === '/')
+    await page.locator('a[href="/orders"]').first().click()
+    await page.waitForURL(u => u.pathname === '/orders')
+    await page.waitForSelector('[data-testid="order-row-#9101"]')
+    await page.click('[data-testid="order-row-#9101"]')
+    await page.waitForSelector('[data-testid="native-refund-open-btn"]')
+
+    await page.click('[data-testid="native-refund-open-btn"]')
+    await page.waitForSelector('[data-testid="native-refund-dialog"]')
+    await page.fill('[data-testid="native-refund-amount-input"]', '25.00')
+    await page.fill('[data-testid="native-refund-note-input"]', 'In-flight reopen guard')
+    state.armHoldNextRefund('pay_9101_paypal')
+    await page.click('[data-testid="native-refund-confirm-btn"]')
+    await state.heldRefundStartedPromise
+
+    // Browser Back to Home while refund POST is in flight (unmounts /orders & dialog/sheet!), then re-enter /orders and reopen #9101
+    await page.goBack()
+    await page.waitForURL(u => u.pathname === '/')
+    await page.locator('a[href="/orders"]').first().click()
+    await page.waitForSelector('[data-testid="order-row-#9101"]')
+    await page.click('[data-testid="order-row-#9101"]')
+    await page.waitForSelector('[data-testid="native-payment-row-pay_9101_paypal"]')
+
+    // While refund is STILL in flight, reopened #9101 MUST keep refund button HARD-LOCKED!
+    assert.equal(
+      await page.locator('[data-testid="native-refund-open-btn"]').isDisabled(),
+      true,
+      'Reopened sheet while refund is in flight MUST keep refund button disabled!'
+    )
+
+    // Release delayed $25.00 refund 200 -> reopened sheet MUST auto-reload to $45.50 refunded & $194.50 refundable!
+    state.releaseHeldRefund()
+    await page.waitForFunction(() => {
+      const row = document.querySelector('[data-testid="native-payment-row-pay_9101_paypal"]')
+      return Boolean(row && row.textContent?.includes('$45.50') && row.textContent?.includes('$194.50'))
+    })
+    assert.equal(
+      await page.locator('[data-testid="native-refund-open-btn"]').isDisabled(),
+      false,
+      'After authoritative auto-reload completes, refund button unlocks with fresh $194.50 balance'
+    )
+
     // 7. P0-1: Same-order close + reopen stale GET cannot overwrite newer balance
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
     state.armHoldNextNativeGet('ord_std_1', 99) // Stale response says $99.00 refunded
     await page.click('[data-testid="order-row-#9101"]')
     await state.heldNativeGetStartedPromise
-    // Close & reopen immediately so a newer GET succeeds with real $20.50 refunded
+    // Close & reopen immediately so a newer GET succeeds with real $45.50 refunded
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
     await page.click('[data-testid="order-row-#9101"]')
@@ -1595,7 +1717,7 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     const afterStaleRelease = await page
       .locator('[data-testid="native-payment-row-pay_9101_paypal"]')
       .textContent()
-    assert.ok(afterStaleRelease?.includes('$20.50'), 'Fresh balance must remain $20.50')
+    assert.ok(afterStaleRelease?.includes('$45.50'), 'Fresh balance must remain $45.50')
     assert.equal(afterStaleRelease?.includes('$99.00'), false, 'Stale reopen GET must be discarded')
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
@@ -1625,7 +1747,8 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
 
-    // 9b. R2 P1-2: Missing finance/allocations blocks refund + create 200 omitting fulfillments -> follow-up GET 503 enters hard write-lock!
+    // 9b. R2/R3 P1-2: Missing finance/allocations blocks refund + create 200 omitting fulfillments -> follow-up GET 503
+    // even across close & reopen while in flight MUST lock reopened sheet with Reload banner!
     await page.click('[data-testid="order-row-#9105"]')
     await page.waitForSelector('[data-testid="native-payment-evidence-pay_9105_paypal"]')
     assert.equal(
@@ -1635,36 +1758,82 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     )
     await page.waitForSelector('[data-testid="native-ship-location-select"]')
     await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-REFETCH-503')
+    state.armHoldNextFulfill('ord_std_refetch503')
     state.omitFulfillmentsInCreateRespFor = 'ord_std_refetch503'
-    state.failNextNativeOrderGet503For = 'ord_std_refetch503'
     const fulfillBefore503 = state.fulfillmentPosts.length
     await page.click('[data-testid="native-ship-submit-btn"]')
+    await state.heldFulfillStartedPromise
+
+    // Close & reopen #9105 WHILE create+refetch503 is in flight!
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+    await page.click('[data-testid="order-row-#9105"]')
+    await page.waitForSelector('[data-testid="native-ship-submit-btn"]')
+    assert.equal(await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(), true)
+
+    // Arm follow-up GET 503 right before releasing held create 200 -> reopened #9105 MUST show hard-lock banner & stay disabled!
+    state.failNextNativeOrderGet503For = 'ord_std_refetch503'
+    state.releaseHeldFulfill()
     await page.waitForSelector('[data-testid="native-refresh-lock-banner"]')
     assert.equal(state.fulfillmentPosts.length, fulfillBefore503 + 1)
     assert.equal(
       await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(),
       true,
-      'Follow-up GET 503 after fulfillment create MUST hard-lock ship button to prevent duplicate packages!'
+      'Follow-up GET 503 after fulfillment create MUST hard-lock reopened sheet to prevent duplicate packages!'
     )
-    await page.click('[data-testid="native-refresh-reload-btn"]')
-    await page.locator('[data-testid="native-refresh-lock-banner"]').waitFor({ state: 'hidden' })
+
+    // Even closing & reopening #9105 while backend GET is still 503 MUST keep it locked (cannot bypass lock!)
+    state.failNextNativeOrderGet503For = 'ord_std_refetch503'
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+    await page.click('[data-testid="order-row-#9105"]')
+    await page.waitForSelector('[data-testid="native-order-error"]')
+    assert.equal(await page.locator('[data-testid="native-ship-submit-btn"]').count(), 0)
+
+    // Once backend GET recovers, clicking Retry loads fresh state showing the unshipped fulfillment!
+    await page.click('[data-testid="native-order-retry-btn"]')
     await page.waitForSelector('[data-testid="native-unshipped-fulfillments"]')
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
 
-    // 9c. R2 P1-1: Concurrent package creation ambiguity MUST stop without shipping onto unrelated UPS package!
+    // 9c. R3 P1-1 & P1-2: First unit on #9106 held while closed+reopened -> auto-reloads with tracking & remaining=1;
+    // then second unit has create omit fulfillments + follow-up GET returns unlabeled UPS (unshipped) + own DHL (ALREADY SHIPPED)
+    // -> MUST NOT ship onto UPS and MUST hard-lock with Reload banner!
     await page.click('[data-testid="order-row-#9106"]')
     await page.waitForSelector('[data-testid="native-ship-location-select"]')
     await page.fill('[data-testid="native-fulfill-qty-orli_9106_a"]', '1')
-    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-AMBIG-1234')
-    state.injectAmbiguousConcurrentFulfillFor = 'ord_std_ambig'
-    const shipCountBeforeAmbig = state.shipmentPosts.length
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-REOPEN-01')
+    state.armHoldNextFulfill('ord_std_ambig')
+    await page.click('[data-testid="native-ship-submit-btn"]')
+    await state.heldFulfillStartedPromise
+
+    // Close & reopen #9106 while first partial fulfillment is in flight
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+    await page.click('[data-testid="order-row-#9106"]')
+    await page.waitForSelector('[data-testid="native-ship-submit-btn"]')
+    assert.equal(await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(), true)
+
+    // Release delayed fulfillment -> reopened #9106 MUST auto-reload showing DHL-REOPEN-01 & remaining=1!
+    state.releaseHeldFulfill()
+    await page.waitForSelector('[data-testid="native-tracking-list"]')
+    await page.waitForFunction(() => {
+      const list = document.querySelector('[data-testid="native-tracking-list"]')
+      const qty = document.querySelector('[data-testid="native-fulfill-qty-orli_9106_a"]') as HTMLInputElement | null
+      return Boolean(list?.textContent?.includes('DHL-REOPEN-01') && qty?.value === '1')
+    })
+
+    // Now test R3 P1-2 on remaining 1 unit: own DHL is already shipped, leaving only unlabeled UPS unshipped!
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-NEVER-ON-UPS')
+    state.omitFulfillmentsInCreateRespFor = 'ord_std_ambig'
+    state.injectAlreadyShippedWithOtherUpsFor = 'ord_std_ambig'
+    const shipCountBeforeAlreadyShipped = state.shipmentPosts.length
     await page.click('[data-testid="native-ship-submit-btn"]')
     await page.waitForSelector('[data-testid="native-refresh-lock-banner"]')
     assert.equal(
       state.shipmentPosts.length,
-      shipCountBeforeAmbig,
-      'Ambiguous concurrent fulfillment MUST NOT call POST /shipments on unrelated UPS package!'
+      shipCountBeforeAlreadyShipped,
+      'When own fulfillment is already shipped, MUST NEVER attach DHL tracking to remaining unlabeled UPS package!'
     )
     assert.equal(await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(), true)
     await page.keyboard.press('Escape')

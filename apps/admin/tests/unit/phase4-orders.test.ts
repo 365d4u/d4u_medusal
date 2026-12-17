@@ -6,10 +6,13 @@ import { fileURLToPath } from 'node:url'
 
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
+  acknowledgeNativeOrderReloadFailure,
+  acknowledgeNativeOrderReloadSuccess,
   buildStableRefundAttemptSignature,
   canPerformNativeStandardWrite,
   classifyFulfillmentState,
   clearPendingNativeRefundIntent,
+  completeNativeOrderWrite,
   computeUnfulfilledItems,
   deriveShipmentItemsForFulfillment,
   doesPaymentBelongToOrder,
@@ -21,6 +24,7 @@ import {
   formatPhase4OrderError,
   getCurrencyMinorDigits,
   getDisplaySafeTrackingUrl,
+  getNativeOrderCoordinationState,
   getNativeOrderInFlightAction,
   getOrCreatePendingNativeRefundIntent,
   isNativeOrderWriteInFlight,
@@ -284,8 +288,8 @@ test('P0-1 & P0-2: Payment ownership check and persistent sessionStorage idempot
   assert.equal(findPendingNativeRefundIntent(first.signature, storage), null)
 })
 
-test('R2 P0-1, P1-1 & P1-2: Unified per-order write mutex, strict fulfillment attribution & missing finance fail-closed', () => {
-  // P0-1: Module-level per-orderId unified mutex blocks ship + refund interleaving on same order
+test('R2/R3 P0-1, P1-1 & P1-2: Per-order coordination state machine, strict all-fulfillments ref matching & missing finance fail-closed', () => {
+  // R3 P0-1 & P1-1: Module-level per-orderId coordination state machine
   resetAllNativeOrderWriteLocksForTest()
   let notifyCount = 0
   const unsub = subscribeNativeOrderWriteLocks(() => {
@@ -298,14 +302,37 @@ test('R2 P0-1, P1-1 & P1-2: Unified per-order write mutex, strict fulfillment at
   assert.equal(tryAcquireNativeOrderWriteLock('ord_1', 'cancel'), false)
   // Different order remains independent
   assert.equal(tryAcquireNativeOrderWriteLock('ord_2', 'refund'), true)
-  releaseNativeOrderWriteLock('ord_1')
-  assert.equal(isNativeOrderWriteInFlight('ord_1'), false)
+
+  // Completing a write atomically bumps mutationEpoch + sets pendingReload=true BEFORE clearing inFlight
+  const afterComplete = completeNativeOrderWrite('ord_1', {
+    bumpEpoch: true,
+    pendingReload: true,
+    pendingError: null,
+  })
+  assert.equal(afterComplete.inFlight, false)
+  assert.equal(afterComplete.mutationEpoch, 1)
+  assert.equal(afterComplete.pendingReload, true)
+  // While pendingReload=true, new writes on ord_1 MUST STILL BE BLOCKED!
+  assert.equal(tryAcquireNativeOrderWriteLock('ord_1', 'refund'), false)
+  // Stale epoch (0) cannot unlock epoch 1!
+  assert.equal(acknowledgeNativeOrderReloadSuccess('ord_1', 0), false)
+  assert.equal(getNativeOrderCoordinationState('ord_1').pendingReload, true)
+  // Failed reload records pendingError and keeps pendingReload=true
+  acknowledgeNativeOrderReloadFailure('ord_1', 1, new AdminApiError(503, 'Down', 'UPSTREAM_UNAVAILABLE'))
+  assert.equal(getNativeOrderCoordinationState('ord_1').pendingReload, true)
+  assert.ok(getNativeOrderCoordinationState('ord_1').pendingError !== null)
+  assert.equal(tryAcquireNativeOrderWriteLock('ord_1', 'refund'), false)
+  // Matching epoch reload success unlocks writes cleanly
+  assert.equal(acknowledgeNativeOrderReloadSuccess('ord_1', 1), true)
+  assert.equal(getNativeOrderCoordinationState('ord_1').pendingReload, false)
+  assert.equal(getNativeOrderCoordinationState('ord_1').pendingError, null)
   assert.equal(tryAcquireNativeOrderWriteLock('ord_1', 'refund'), true)
+  releaseNativeOrderWriteLock('ord_1')
   unsub()
   resetAllNativeOrderWriteLocksForTest()
-  assert.ok(notifyCount >= 4)
+  assert.ok(notifyCount >= 6)
 
-  // P1-1: Strict fulfillment resolution NEVER guesses first unshipped package on concurrent creation
+  // R3 P1-2: Strict fulfillment resolution searches ALL fulfillments (including shipped!) for exact client_fulfillment_ref
   const beforeIds = new Set<string>(['ful_old_shipped'])
   const concurrentWithRef: NativeMedusaOrderDetail = {
     id: 'ord_conc',
@@ -326,33 +353,52 @@ test('R2 P0-1, P1-1 & P1-2: Unified per-order write mutex, strict fulfillment at
     assert.equal(exactMatch.fulfillment.id, 'ful_dhl_mine')
   }
 
-  // Without matching client_fulfillment_ref, 2 concurrent unshipped packages MUST fail as ambiguous!
-  const concurrentNoRef: NativeMedusaOrderDetail = {
+  // R3 P1-2 exact reproduction: our DHL package was ALREADY shipped by another operator,
+  // leaving ONLY someone else's unlabeled UPS unshipped package -> MUST return 'already_shipped', NEVER guess UPS!
+  const mineAlreadyShippedWithOtherUps: NativeMedusaOrderDetail = {
     id: 'ord_conc',
     fulfillments: [
-      { id: 'ful_old_shipped', shipped_at: '2026-12-15T00:00:00Z', canceled_at: null },
       { id: 'ful_ups_other', shipped_at: null, canceled_at: null, metadata: { carrier: 'UPS' } },
-      { id: 'ful_dhl_mine', shipped_at: null, canceled_at: null, metadata: { carrier: 'DHL' } },
-    ],
-  }
-  const ambiguous = resolveCreatedFulfillmentStrict(concurrentNoRef, beforeIds, 'fulref_123')
-  assert.deepEqual(ambiguous, { ok: false, reason: 'ambiguous' })
-
-  // Sole new fulfillment with conflicting client_fulfillment_ref MUST also fail as ambiguous!
-  const foreignSole: NativeMedusaOrderDetail = {
-    id: 'ord_conc',
-    fulfillments: [
       {
-        id: 'ful_ups_other',
-        shipped_at: null,
+        id: 'ful_dhl_mine',
+        shipped_at: '2026-12-17T04:01:00Z',
         canceled_at: null,
-        metadata: { client_fulfillment_ref: 'fulref_OTHER' },
+        metadata: { carrier: 'DHL', client_fulfillment_ref: 'fulref_123' },
       },
     ],
   }
-  assert.deepEqual(resolveCreatedFulfillmentStrict(foreignSole, beforeIds, 'fulref_123'), {
+  assert.deepEqual(
+    resolveCreatedFulfillmentStrict(mineAlreadyShippedWithOtherUps, beforeIds, 'fulref_123'),
+    { ok: false, reason: 'already_shipped' }
+  )
+
+  // Single unlabeled unshipped package (zero ref matches) MUST NOT be guessed!
+  const soleUnlabeled: NativeMedusaOrderDetail = {
+    id: 'ord_conc',
+    fulfillments: [
+      { id: 'ful_ups_other', shipped_at: null, canceled_at: null, metadata: { carrier: 'UPS' } },
+    ],
+  }
+  assert.deepEqual(resolveCreatedFulfillmentStrict(soleUnlabeled, beforeIds, 'fulref_123'), {
     ok: false,
     reason: 'ambiguous',
+  })
+
+  // Canceled matching package returns 'canceled'
+  const mineCanceled: NativeMedusaOrderDetail = {
+    id: 'ord_conc',
+    fulfillments: [
+      {
+        id: 'ful_dhl_mine',
+        shipped_at: null,
+        canceled_at: '2026-12-17T04:02:00Z',
+        metadata: { client_fulfillment_ref: 'fulref_123' },
+      },
+    ],
+  }
+  assert.deepEqual(resolveCreatedFulfillmentStrict(mineCanceled, beforeIds, 'fulref_123'), {
+    ok: false,
+    reason: 'canceled',
   })
 
   // Missing new fulfillment returns missing

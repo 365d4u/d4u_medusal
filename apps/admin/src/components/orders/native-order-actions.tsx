@@ -23,13 +23,14 @@ import {
   classifyFulfillmentState,
   clearPendingNativeRefundIntent,
   COMMON_SHIPPING_CARRIERS,
+  completeNativeOrderWrite,
   doesPaymentBelongToOrder,
   evaluateNativeActionGates,
   extractCarrierFromFulfillment,
   extractRefundablePayments,
   formatMinorToInput,
   formatPhase4OrderError,
-  getNativeOrderInFlightAction,
+  getNativeOrderCoordinationState,
   getOrCreatePendingNativeRefundIntent,
   isTerminalRefundRejectionStatus,
   listPendingNativeRefundIntentsForOrder,
@@ -38,7 +39,6 @@ import {
   NativeOrderPartialFulfillError,
   NativeRefundStorageError,
   phase4OrdersApi,
-  releaseNativeOrderWriteLock,
   resolveDefaultFulfillmentLocationId,
   subscribeNativeOrderWriteLocks,
   tryAcquireNativeOrderWriteLock,
@@ -85,14 +85,6 @@ interface NativeOrderActionsProps {
   sheetSessionId: number
   writeLocked: boolean
   onRequestReload: () => void
-  onRequireWriteLock: (targetOrderId: string, originSessionId: number, lockErr: unknown) => void
-  onOrderMutated: (
-    mutatedOrderId: string,
-    originSeq: number,
-    originSessionId: number,
-    updatedNativeOrder?: NativeMedusaOrderDetail,
-    options?: { forceCurrentSession?: boolean }
-  ) => Promise<void> | void
 }
 
 export function NativeOrderActions({
@@ -103,8 +95,6 @@ export function NativeOrderActions({
   sheetSessionId,
   writeLocked,
   onRequestReload,
-  onRequireWriteLock,
-  onOrderMutated,
 }: NativeOrderActionsProps) {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
@@ -203,14 +193,14 @@ export function NativeOrderActions({
   const [refundSubmitting, setRefundSubmitting] = React.useState(false)
   const [pendingIntents, setPendingIntents] = React.useState<PersistedNativeRefundIntent[]>([])
 
-  // P0-1: Subscribe to module-level per-orderId unified write mutex (covers Submit -> Refresh)
-  const inFlightAction = React.useSyncExternalStore(
+  // R3 P0-1 & P1-1: Subscribe to module-level per-orderId coordination state machine
+  // (covers Submit -> Reload across close/navigate/reopen with ZERO unlocked gap!)
+  const coord = React.useSyncExternalStore(
     subscribeNativeOrderWriteLocks,
-    () => getNativeOrderInFlightAction(nativeOrder.id),
-    () => null
+    () => getNativeOrderCoordinationState(nativeOrder.id),
+    () => getNativeOrderCoordinationState(null)
   )
-  const isAnyOrderWriteInFlight = inFlightAction !== null
-  const controlsLocked = writeLocked || isAnyOrderWriteInFlight
+  const controlsLocked = writeLocked || coord.inFlight || coord.pendingReload
 
   // Sync persisted pending/uncertain refund intents for this order (P0-2)
   const refreshPendingIntents = React.useCallback((orderId: string) => {
@@ -230,6 +220,11 @@ export function NativeOrderActions({
     setRefundNote('')
     refreshPendingIntents(nativeOrder.id)
   }, [nativeOrder.id, refreshPendingIntents])
+
+  // Keep pending refund banner in sync when a background write completes on this order
+  React.useEffect(() => {
+    refreshPendingIntents(nativeOrder.id)
+  }, [nativeOrder.id, coord.mutationEpoch, coord.inFlight, refreshPendingIntents])
 
   // Initialize default fulfillment item quantities whenever unfulfilled items change
   React.useEffect(() => {
@@ -378,6 +373,7 @@ export function NativeOrderActions({
     if (!tryAcquireNativeOrderWriteLock(targetOrderId, 'ship')) return
     setShipSubmitting(true)
     setShipError(null)
+    let finalized = false
     try {
       const result = await phase4OrdersApi.fulfillAndShipNativeOrder({
         order: nativeOrder,
@@ -389,41 +385,52 @@ export function NativeOrderActions({
         locationId: isCreatingNew ? validation.locationId : undefined,
         noNotification,
       })
-      if (!isStillCurrent(targetOrderId, originSeq)) return
-      setTrackingNumber('')
-      setTrackingUrl('')
-      toast.success(
-        result.createdNewFulfillment
-          ? t('已创建发货单并标记已发货', 'Fulfillment created and marked shipped')
-          : t('已补填单号并标记已发货', 'Tracking saved and marked shipped')
-      )
-      await onOrderMutated(targetOrderId, originSeq, originSessionId, result.order)
+      // Atomically bump mutationEpoch + set pendingReload=true BEFORE clearing inFlight
+      // so any currently mounted or reopened view reloads fresh state before unlocking writes!
+      completeNativeOrderWrite(targetOrderId, {
+        bumpEpoch: true,
+        pendingReload: true,
+        pendingError: null,
+      })
+      finalized = true
+      if (isStillCurrent(targetOrderId, originSeq)) {
+        setTrackingNumber('')
+        setTrackingUrl('')
+        toast.success(
+          result.createdNewFulfillment
+            ? t('已创建发货单并标记已发货', 'Fulfillment created and marked shipped')
+            : t('已补填单号并标记已发货', 'Tracking saved and marked shipped')
+        )
+      }
     } catch (err) {
-      if (!isSameSession(targetOrderId, originSessionId)) return
       if (err instanceof NativeOrderPartialFulfillError) {
-        if (err.requiresHardWriteLock) {
-          // P1-1 / P1-2: Ambiguous fulfillment ID or follow-up GET 503 -> hard write-lock + Reload!
-          setShipError(formatPhase4OrderError(err, locale))
-          onRequireWriteLock(targetOrderId, originSessionId, err)
-        } else {
+        completeNativeOrderWrite(targetOrderId, {
+          bumpEpoch: true,
+          pendingReload: true,
+          pendingError: err.requiresHardWriteLock ? err : null,
+        })
+        finalized = true
+        if (isSameSession(targetOrderId, originSessionId)) {
           setShipError(
-            t(
-              `发货单 ${err.createdFulfillmentId || ''} 已创建，但标记发货失败：${formatPhase4OrderError(err, locale)}`,
-              `Fulfillment ${err.createdFulfillmentId || ''} was created, but marking shipped failed: ${formatPhase4OrderError(err, locale)}`
-            )
-          )
-          await onOrderMutated(
-            targetOrderId,
-            originSeq,
-            originSessionId,
-            err.updatedOrder ?? undefined
+            err.requiresHardWriteLock
+              ? formatPhase4OrderError(err, locale)
+              : t(
+                  `发货单 ${err.createdFulfillmentId || ''} 已创建，但标记发货失败：${formatPhase4OrderError(err, locale)}`,
+                  `Fulfillment ${err.createdFulfillmentId || ''} was created, but marking shipped failed: ${formatPhase4OrderError(err, locale)}`
+                )
           )
         }
       } else {
-        setShipError(formatPhase4OrderError(err, locale))
+        completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+        finalized = true
+        if (isSameSession(targetOrderId, originSessionId)) {
+          setShipError(formatPhase4OrderError(err, locale))
+        }
       }
     } finally {
-      releaseNativeOrderWriteLock(targetOrderId)
+      if (!finalized) {
+        completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+      }
       if (isSameSession(targetOrderId, originSessionId)) {
         setShipSubmitting(false)
       }
@@ -440,17 +447,29 @@ export function NativeOrderActions({
     if (!tryAcquireNativeOrderWriteLock(targetOrderId, 'cancel')) return
     setCancelSubmitting(true)
     setCancelError(null)
+    let finalized = false
     try {
-      const updated = await phase4OrdersApi.cancelNativeOrder(targetOrderId)
-      if (!isStillCurrent(targetOrderId, originSeq)) return
-      setCancelDialogOpen(false)
-      toast.success(t('订单已取消', 'Order cancelled'))
-      await onOrderMutated(targetOrderId, originSeq, originSessionId, updated)
+      await phase4OrdersApi.cancelNativeOrder(targetOrderId)
+      completeNativeOrderWrite(targetOrderId, {
+        bumpEpoch: true,
+        pendingReload: true,
+        pendingError: null,
+      })
+      finalized = true
+      if (isStillCurrent(targetOrderId, originSeq)) {
+        setCancelDialogOpen(false)
+        toast.success(t('订单已取消', 'Order cancelled'))
+      }
     } catch (err) {
-      if (!isSameSession(targetOrderId, originSessionId)) return
-      setCancelError(formatPhase4OrderError(err, locale))
+      completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+      finalized = true
+      if (isSameSession(targetOrderId, originSessionId)) {
+        setCancelError(formatPhase4OrderError(err, locale))
+      }
     } finally {
-      releaseNativeOrderWriteLock(targetOrderId)
+      if (!finalized) {
+        completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+      }
       if (isSameSession(targetOrderId, originSessionId)) {
         setCancelSubmitting(false)
       }
@@ -461,7 +480,6 @@ export function NativeOrderActions({
     if (!canWrite || controlsLocked || !actionGates.refund.allowed) return
 
     const targetOrderId = nativeOrder.id
-    const originSeq = sheetSeq
     const originSessionId = sheetSessionId
     const lockedPayment = selectedRefundPayment
 
@@ -519,6 +537,7 @@ export function NativeOrderActions({
     refreshPendingIntents(targetOrderId)
     setRefundSubmitting(true)
     setRefundError(null)
+    let finalized = false
     try {
       const res = await phase4OrdersApi.refundNativePayment(lockedPayment.id, {
         amount: validation.amountMajor,
@@ -527,60 +546,71 @@ export function NativeOrderActions({
       })
 
       if (res.httpStatus === 202 || res.status === 'pending') {
-        // P0-2: HTTP 202 Accepted = pending confirmation; KEEP key and do NOT claim refunded!
+        // P0-2: HTTP 202 Accepted = pending confirmation; KEEP key and trigger reload!
         markPendingNativeRefundIntentStatus(intent.signature, 'pending_confirmation')
-        if (!isSameSession(targetOrderId, originSessionId)) return
-        refreshPendingIntents(targetOrderId)
-        setRefundDialogOpen(false)
-        toast.info(
-          t(
-            '退款已提交，等待渠道确认（HTTP 202），已保留幂等键，请刷新核账。',
-            'Refund submitted and pending provider confirmation (HTTP 202). Idempotency key preserved; refresh to reconcile.'
-          )
-        )
-        await onOrderMutated(targetOrderId, originSeq, originSessionId, undefined, {
-          forceCurrentSession: true,
+        completeNativeOrderWrite(targetOrderId, {
+          bumpEpoch: true,
+          pendingReload: true,
+          pendingError: null,
         })
+        finalized = true
+        if (isSameSession(targetOrderId, originSessionId)) {
+          refreshPendingIntents(targetOrderId)
+          setRefundDialogOpen(false)
+          toast.info(
+            t(
+              '退款已提交，等待渠道确认（HTTP 202），已保留幂等键，请刷新核账。',
+              'Refund submitted and pending provider confirmation (HTTP 202). Idempotency key preserved; refresh to reconcile.'
+            )
+          )
+        }
         return
       }
 
-      // Confirmed HTTP 200 completion: clear persisted idempotency key, close dialog & reconcile!
+      // Confirmed HTTP 200 completion: clear key, bump epoch & require reload BEFORE unlocking!
       clearPendingNativeRefundIntent(intent.signature)
-      if (!isSameSession(targetOrderId, originSessionId)) return
-      refreshPendingIntents(targetOrderId)
-      setRefundDialogOpen(false)
-      toast.success(
-        t(
-          `已原路退回 ${formatMinorAmount(validation.amountMinor, lockedPayment.currencyCode, lockedPayment.minorDigits)}`,
-          `Refunded ${formatMinorAmount(validation.amountMinor, lockedPayment.currencyCode, lockedPayment.minorDigits)}`
-        )
-      )
-      await onOrderMutated(targetOrderId, originSeq, originSessionId, undefined, {
-        forceCurrentSession: true,
+      completeNativeOrderWrite(targetOrderId, {
+        bumpEpoch: true,
+        pendingReload: true,
+        pendingError: null,
       })
-    } catch (err) {
-      if (err instanceof AdminApiError && isTerminalRefundRejectionStatus(err.status)) {
-        // Explicit parameter validation rejection (400 / 422): safe to clear key
-        clearPendingNativeRefundIntent(intent.signature)
-      } else {
-        // Ambiguous 409 (may be in-flight ORDER_ACTION_CONFLICT), 503, 5xx, or network error:
-        // KEEP key in sessionStorage for safe reconciliation & retry!
-        markPendingNativeRefundIntentStatus(intent.signature, 'uncertain')
-      }
-      if (!isSameSession(targetOrderId, originSessionId)) return
-      refreshPendingIntents(targetOrderId)
-      if (err instanceof AdminApiError && err.status === 409) {
-        setRefundError(
+      finalized = true
+      if (isSameSession(targetOrderId, originSessionId)) {
+        refreshPendingIntents(targetOrderId)
+        setRefundDialogOpen(false)
+        toast.success(
           t(
-            '原退款可能仍在处理中或订单状态冲突（409），已保留原幂等键，请刷新核账后再决定是否重试。',
-            'The original refund may still be processing or conflicted (409). Original idempotency key preserved; refresh to reconcile before retrying.'
+            `已原路退回 ${formatMinorAmount(validation.amountMinor, lockedPayment.currencyCode, lockedPayment.minorDigits)}`,
+            `Refunded ${formatMinorAmount(validation.amountMinor, lockedPayment.currencyCode, lockedPayment.minorDigits)}`
           )
         )
+      }
+    } catch (err) {
+      if (err instanceof AdminApiError && isTerminalRefundRejectionStatus(err.status)) {
+        clearPendingNativeRefundIntent(intent.signature)
       } else {
-        setRefundError(formatPhase4OrderError(err, locale))
+        // Ambiguous 409, 503, 5xx, or network error: KEEP key in sessionStorage!
+        markPendingNativeRefundIntentStatus(intent.signature, 'uncertain')
+      }
+      completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+      finalized = true
+      if (isSameSession(targetOrderId, originSessionId)) {
+        refreshPendingIntents(targetOrderId)
+        if (err instanceof AdminApiError && err.status === 409) {
+          setRefundError(
+            t(
+              '原退款可能仍在处理中或订单状态冲突（409），已保留原幂等键，请刷新核账后再决定是否重试。',
+              'The original refund may still be processing or conflicted (409). Original idempotency key preserved; refresh to reconcile before retrying.'
+            )
+          )
+        } else {
+          setRefundError(formatPhase4OrderError(err, locale))
+        }
       }
     } finally {
-      releaseNativeOrderWriteLock(targetOrderId)
+      if (!finalized) {
+        completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+      }
       if (isSameSession(targetOrderId, originSessionId)) {
         setRefundSubmitting(false)
       }

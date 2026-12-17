@@ -15,10 +15,14 @@ import {
 import { adminApi, AdminApiError } from '@/lib/api-client'
 import type { CustomOrderDetailResponse } from '@/lib/admin-types'
 import {
+  acknowledgeNativeOrderReloadFailure,
+  acknowledgeNativeOrderReloadSuccess,
   formatPhase4OrderError,
   getCurrencyMinorDigits,
+  getNativeOrderCoordinationState,
   majorToMinorSafe,
   phase4OrdersApi,
+  subscribeNativeOrderWriteLocks,
   type NativeMedusaOrderDetail,
   type OrderCenterDetailWithFinance,
 } from '@/lib/phase4-orders-api'
@@ -78,12 +82,13 @@ export function OrderDetailSheet({
   const [customIdUnresolved, setCustomIdUnresolved] = React.useState(false)
   const [reloadNonce, setReloadNonce] = React.useState(0)
 
-  // P0-1: Monotonic sheet sequence + session ID + active order & abort refs prevent ANY
-  // cross-order or stale reopen response from overwriting current state.
+  // P0-1 & P1-1: Monotonic sheet sequence + session ID + module-level per-orderId coordination state
   const sheetSeqRef = React.useRef(0)
   const [sheetSeq, setSheetSeq] = React.useState(0)
   const sheetSessionRef = React.useRef(0)
   const [sheetSessionId, setSheetSessionId] = React.useState(0)
+  const [loadedEpoch, setLoadedEpoch] = React.useState<number>(-1)
+  const autoReloadedEpochRef = React.useRef<string | null>(null)
   const activeOrderIdRef = React.useRef<string | null>(open && order ? order.id : null)
   const activeAbortRef = React.useRef<AbortController | null>(null)
   activeOrderIdRef.current = open && order ? order.id : null
@@ -93,11 +98,19 @@ export function OrderDetailSheet({
   const orderNoHint = order?.orderNo ?? ''
   const knownCustomOrderIdHint = order?.customOrderId || order?.customRecord?.id || null
 
+  const coord = React.useSyncExternalStore(
+    subscribeNativeOrderWriteLocks,
+    () => getNativeOrderCoordinationState(orderId),
+    () => getNativeOrderCoordinationState(null)
+  )
+
   React.useEffect(() => {
     const seq = ++sheetSeqRef.current
     const session = ++sheetSessionRef.current
     setSheetSeq(seq)
     setSheetSessionId(session)
+    setLoadedEpoch(-1)
+    autoReloadedEpochRef.current = null
     activeAbortRef.current?.abort()
     activeAbortRef.current = null
 
@@ -118,6 +131,8 @@ export function OrderDetailSheet({
     const controller = new AbortController()
     activeAbortRef.current = controller
     activeOrderIdRef.current = orderId
+    const startCoord = getNativeOrderCoordinationState(orderId)
+    const epochAtLoadStart = startCoord.inFlight ? -1 : startCoord.mutationEpoch
 
     const isStillValid = () =>
       !controller.signal.aborted &&
@@ -199,6 +214,22 @@ export function OrderDetailSheet({
             setNativeOrder(nat)
             setNativeStatus('loaded')
             setNativeErrorObj(null)
+
+            // R3 P0-1 / P1-1: Only mark this snapshot fresh & unlock pendingReload if NO write
+            // was in flight when the load began AND mutationEpoch did not advance during the load!
+            const endCoord = getNativeOrderCoordinationState(orderId)
+            if (
+              !endCoord.inFlight &&
+              epochAtLoadStart >= 0 &&
+              endCoord.mutationEpoch === epochAtLoadStart
+            ) {
+              acknowledgeNativeOrderReloadSuccess(orderId, epochAtLoadStart)
+              setLoadedEpoch(epochAtLoadStart)
+              setRefreshLockErrorObj(null)
+            } else {
+              // Stale snapshot read while a write was in flight or completing -> keep locked!
+              setLoadedEpoch(-1)
+            }
           } catch (natErr) {
             if (!isStillValid()) return
             if (natErr instanceof AdminApiError && natErr.status === 403) {
@@ -207,6 +238,9 @@ export function OrderDetailSheet({
             } else {
               setNativeStatus('error')
               setNativeErrorObj(natErr)
+              if (epochAtLoadStart >= 0) {
+                acknowledgeNativeOrderReloadFailure(orderId, epochAtLoadStart, natErr)
+              }
             }
           }
         } else {
@@ -215,6 +249,9 @@ export function OrderDetailSheet({
       } catch (err) {
         if (isStillValid()) {
           setErrorObj(err)
+          if (epochAtLoadStart >= 0) {
+            acknowledgeNativeOrderReloadFailure(orderId, epochAtLoadStart, err)
+          }
         }
       } finally {
         if (isStillValid()) setLoading(false)
@@ -227,52 +264,17 @@ export function OrderDetailSheet({
     }
   }, [open, orderId, orderKindHint, orderNoHint, knownCustomOrderIdHint, permissions.canAccessNativeOrders, reloadNonce])
 
-  const error = customIdUnresolved
-    ? t(
-        '无法解析该定制单的定制域主键（custom_order_id），请刷新后重试。',
-        'Could not resolve custom_order_id for this order. Please retry.'
-      )
-    : errorObj
-      ? formatPhase4OrderError(errorObj, locale)
-      : null
-  const nativeError = nativeErrorObj ? formatPhase4OrderError(nativeErrorObj, locale) : null
-  const refreshLockError = refreshLockErrorObj
-    ? formatPhase4OrderError(refreshLockErrorObj, locale)
-    : null
-  const isWriteLocked = Boolean(refreshLockErrorObj)
+  const effectiveKind: 'standard' | 'custom' | 'invoice' | undefined =
+    customDetail || orderCenterDetail?.order_kind === 'custom' || Boolean(orderCenterDetail?.custom)
+      ? 'custom'
+      : orderCenterDetail?.order_kind ?? order?.kind
 
-  const handleRequestReload = React.useCallback(() => {
-    setReloadNonce(n => n + 1)
-  }, [])
-
-  const handleRequireWriteLock = React.useCallback(
-    (targetOrderId: string, originSessionId: number, lockErr: unknown) => {
+  const runAuthoritativeStandardReload = React.useCallback(
+    async (targetOrderId: string, targetEpoch: number, originSessionId: number) => {
       if (
         !targetOrderId ||
         targetOrderId !== activeOrderIdRef.current ||
         originSessionId !== sheetSessionRef.current
-      ) {
-        return
-      }
-      setRefreshLockErrorObj(lockErr)
-    },
-    []
-  )
-
-  const handleStandardOrderMutated = React.useCallback(
-    async (
-      mutatedOrderId: string,
-      originSeq: number,
-      originSessionId: number,
-      updatedNative?: NativeMedusaOrderDetail,
-      options?: { forceCurrentSession?: boolean }
-    ) => {
-      // P0-1: Reject ANY cross-order or closed/reopened callback BEFORE mutating any state!
-      if (
-        !mutatedOrderId ||
-        mutatedOrderId !== activeOrderIdRef.current ||
-        originSessionId !== sheetSessionRef.current ||
-        (!options?.forceCurrentSession && originSeq !== sheetSeqRef.current)
       ) {
         return
       }
@@ -287,17 +289,11 @@ export function OrderDetailSheet({
         !refreshController.signal.aborted &&
         refreshSeq === sheetSeqRef.current &&
         originSessionId === sheetSessionRef.current &&
-        activeOrderIdRef.current === mutatedOrderId
-
-      if (updatedNative && updatedNative.id === mutatedOrderId && isRefreshValid()) {
-        setNativeOrder(updatedNative)
-        setNativeStatus('loaded')
-        setNativeErrorObj(null)
-      }
+        activeOrderIdRef.current === targetOrderId
 
       const [ocRes, natRes] = await Promise.allSettled([
-        adminApi.getOrderCenterDetail(mutatedOrderId, refreshController.signal),
-        phase4OrdersApi.getNativeOrderDetail(mutatedOrderId, refreshController.signal),
+        adminApi.getOrderCenterDetail(targetOrderId, refreshController.signal),
+        phase4OrdersApi.getNativeOrderDetail(targetOrderId, refreshController.signal),
       ])
 
       if (!isRefreshValid()) return
@@ -306,7 +302,7 @@ export function OrderDetailSheet({
 
       if (ocRes.status === 'fulfilled') {
         const oc = ocRes.value as OrderCenterDetailWithFinance
-        if (oc.order_id === mutatedOrderId) {
+        if (oc.order_id === targetOrderId) {
           setOrderCenterDetail(oc)
         } else {
           refreshError = new AdminApiError(
@@ -321,7 +317,7 @@ export function OrderDetailSheet({
 
       if (natRes.status === 'fulfilled') {
         const nat = natRes.value
-        if (nat.id === mutatedOrderId) {
+        if (nat.id === targetOrderId) {
           setNativeOrder(nat)
           setNativeStatus('loaded')
           setNativeErrorObj(null)
@@ -338,27 +334,87 @@ export function OrderDetailSheet({
         refreshError = refreshError ?? natRes.reason
       }
 
-      // P1-1: If EITHER post-write refresh GET failed, hard-lock all write actions until reload succeeds!
       if (refreshError) {
+        acknowledgeNativeOrderReloadFailure(targetOrderId, targetEpoch, refreshError)
         setRefreshLockErrorObj(refreshError)
       } else {
-        setRefreshLockErrorObj(null)
+        const unlocked = acknowledgeNativeOrderReloadSuccess(targetOrderId, targetEpoch)
+        if (unlocked) {
+          setLoadedEpoch(targetEpoch)
+          setRefreshLockErrorObj(null)
+        }
       }
 
-      onOrderMutated?.(mutatedOrderId)
+      onOrderMutated?.(targetOrderId)
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
-          new CustomEvent('admin:orders-mutated', { detail: { orderId: mutatedOrderId } })
+          new CustomEvent('admin:orders-mutated', { detail: { orderId: targetOrderId } })
         )
       }
     },
     [onOrderMutated]
   )
 
-  const effectiveKind: 'standard' | 'custom' | 'invoice' | undefined =
-    customDetail || orderCenterDetail?.order_kind === 'custom' || Boolean(orderCenterDetail?.custom)
-      ? 'custom'
-      : orderCenterDetail?.order_kind ?? order?.kind
+  // R3 P0-1 & P1-1: Whenever an in-flight write for this order finishes (even after close/navigate/reopen),
+  // automatically reload fresh dual-GET details before unlocking ANY write buttons!
+  React.useEffect(() => {
+    if (
+      !open ||
+      !orderId ||
+      loading ||
+      effectiveKind !== 'standard' ||
+      !permissions.canAccessNativeOrders ||
+      coord.inFlight ||
+      coord.pendingError !== null
+    ) {
+      return
+    }
+    const needsReload = coord.pendingReload || loadedEpoch < coord.mutationEpoch
+    if (!needsReload) return
+
+    const dedupeKey = `${orderId}:${sheetSessionId}:${coord.mutationEpoch}`
+    if (autoReloadedEpochRef.current === dedupeKey) return
+    autoReloadedEpochRef.current = dedupeKey
+
+    void runAuthoritativeStandardReload(orderId, coord.mutationEpoch, sheetSessionId)
+  }, [
+    open,
+    orderId,
+    loading,
+    effectiveKind,
+    permissions.canAccessNativeOrders,
+    coord.inFlight,
+    coord.pendingReload,
+    coord.pendingError,
+    coord.mutationEpoch,
+    loadedEpoch,
+    sheetSessionId,
+    runAuthoritativeStandardReload,
+  ])
+
+  const error = customIdUnresolved
+    ? t(
+        '无法解析该定制单的定制域主键（custom_order_id），请刷新后重试。',
+        'Could not resolve custom_order_id for this order. Please retry.'
+      )
+    : errorObj
+      ? formatPhase4OrderError(errorObj, locale)
+      : null
+  const nativeError = nativeErrorObj ? formatPhase4OrderError(nativeErrorObj, locale) : null
+  const effectiveRefreshLockErrorObj = refreshLockErrorObj ?? coord.pendingError
+  const refreshLockError = effectiveRefreshLockErrorObj
+    ? formatPhase4OrderError(effectiveRefreshLockErrorObj, locale)
+    : null
+  const isWriteLocked =
+    Boolean(effectiveRefreshLockErrorObj) ||
+    coord.inFlight ||
+    coord.pendingReload ||
+    loadedEpoch < coord.mutationEpoch
+
+  const handleRequestReload = React.useCallback(() => {
+    autoReloadedEpochRef.current = null
+    setReloadNonce(n => n + 1)
+  }, [])
 
   const unpricedLabel = t('待核对', 'Unpriced')
   const resolvedCustomIdForLink =
@@ -813,7 +869,7 @@ export function OrderDetailSheet({
                     </div>
                   </div>
 
-                  {isWriteLocked && (
+                  {Boolean(effectiveRefreshLockErrorObj) && (
                     <div
                       className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 flex items-center justify-between gap-2"
                       data-testid="native-refresh-lock-banner"
@@ -853,8 +909,6 @@ export function OrderDetailSheet({
                         sheetSessionId={sheetSessionId}
                         writeLocked={isWriteLocked}
                         onRequestReload={handleRequestReload}
-                        onRequireWriteLock={handleRequireWriteLock}
-                        onOrderMutated={handleStandardOrderMutated}
                       />
                     )}
                 </>

@@ -333,6 +333,8 @@ export type NativeOrderWriteAction = 'ship' | 'cancel' | 'refund'
 export type NativePartialFulfillReason =
   | 'shipment_failed'
   | 'ambiguous_fulfillment'
+  | 'already_shipped_fulfillment'
+  | 'canceled_fulfillment'
   | 'refetch_failed'
   | 'missing_fulfillment'
 
@@ -370,13 +372,27 @@ export class NativeRefundStorageError extends Error {
 }
 
 // ============================================================================
-// P0-1: Module-level per-orderId Unified Write Mutex (covers Submit -> Refresh)
+// P0-1 & P1-1: Module-level per-orderId Write & Pending-Reload State Machine
+// Covers Submit -> Reload across unmount/reopen so stale snapshots NEVER unlock!
 // ============================================================================
 
-const inFlightNativeOrderWrites = new Map<
-  string,
-  { action: NativeOrderWriteAction; startedAt: number }
->()
+export interface NativeOrderCoordinationState {
+  readonly inFlight: boolean
+  readonly inFlightAction: NativeOrderWriteAction | null
+  readonly mutationEpoch: number
+  readonly pendingReload: boolean
+  readonly pendingError: unknown | null
+}
+
+const DEFAULT_NATIVE_ORDER_COORD_STATE: NativeOrderCoordinationState = Object.freeze({
+  inFlight: false,
+  inFlightAction: null,
+  mutationEpoch: 0,
+  pendingReload: false,
+  pendingError: null,
+})
+
+const nativeOrderCoordinationMap = new Map<string, NativeOrderCoordinationState>()
 const nativeWriteLockListeners = new Set<() => void>()
 
 function emitNativeWriteLockChange() {
@@ -389,16 +405,21 @@ function emitNativeWriteLockChange() {
   }
 }
 
+export function getNativeOrderCoordinationState(
+  orderId: string | null | undefined
+): NativeOrderCoordinationState {
+  if (!orderId) return DEFAULT_NATIVE_ORDER_COORD_STATE
+  return nativeOrderCoordinationMap.get(orderId.trim()) ?? DEFAULT_NATIVE_ORDER_COORD_STATE
+}
+
 export function isNativeOrderWriteInFlight(orderId: string | null | undefined): boolean {
-  if (!orderId) return false
-  return inFlightNativeOrderWrites.has(orderId)
+  return getNativeOrderCoordinationState(orderId).inFlight
 }
 
 export function getNativeOrderInFlightAction(
   orderId: string | null | undefined
 ): NativeOrderWriteAction | null {
-  if (!orderId) return null
-  return inFlightNativeOrderWrites.get(orderId)?.action ?? null
+  return getNativeOrderCoordinationState(orderId).inFlightAction
 }
 
 export function tryAcquireNativeOrderWriteLock(
@@ -407,18 +428,120 @@ export function tryAcquireNativeOrderWriteLock(
 ): boolean {
   const clean = orderId.trim()
   if (!clean) return false
-  if (inFlightNativeOrderWrites.has(clean)) return false
-  inFlightNativeOrderWrites.set(clean, { action, startedAt: Date.now() })
+  const prev = getNativeOrderCoordinationState(clean)
+  if (prev.inFlight || prev.pendingReload) return false
+  nativeOrderCoordinationMap.set(
+    clean,
+    Object.freeze({
+      ...prev,
+      inFlight: true,
+      inFlightAction: action,
+    })
+  )
   emitNativeWriteLockChange()
   return true
 }
 
-export function releaseNativeOrderWriteLock(orderId: string): void {
+/**
+ * Atomically ends an in-flight write for `orderId`:
+ * - When `bumpEpoch` is true (default), increments `mutationEpoch` and sets `pendingReload = true`
+ *   BEFORE clearing `inFlight = false`, guaranteeing ZERO unlocked gap for any mounted or reopened view!
+ * - When `bumpEpoch` is false (pure terminal 400/422 rejection where server state did not mutate),
+ *   clears `inFlight` without forcing a reload.
+ */
+export function completeNativeOrderWrite(
+  orderId: string,
+  options: {
+    bumpEpoch?: boolean
+    pendingReload?: boolean
+    pendingError?: unknown | null
+  } = {}
+): NativeOrderCoordinationState {
+  const clean = orderId.trim()
+  if (!clean) return DEFAULT_NATIVE_ORDER_COORD_STATE
+  const prev = getNativeOrderCoordinationState(clean)
+  const bumpEpoch = options.bumpEpoch !== false
+  const next: NativeOrderCoordinationState = Object.freeze({
+    inFlight: false,
+    inFlightAction: null,
+    mutationEpoch: bumpEpoch ? prev.mutationEpoch + 1 : prev.mutationEpoch,
+    pendingReload: bumpEpoch ? (options.pendingReload ?? true) : prev.pendingReload,
+    pendingError: bumpEpoch ? (options.pendingError ?? null) : prev.pendingError,
+  })
+  nativeOrderCoordinationMap.set(clean, next)
+  emitNativeWriteLockChange()
+  return next
+}
+
+export function markNativeOrderPendingReload(
+  orderId: string,
+  pendingError: unknown | null = null
+): NativeOrderCoordinationState {
+  const clean = orderId.trim()
+  if (!clean) return DEFAULT_NATIVE_ORDER_COORD_STATE
+  const prev = getNativeOrderCoordinationState(clean)
+  const next: NativeOrderCoordinationState = Object.freeze({
+    ...prev,
+    mutationEpoch: prev.mutationEpoch + 1,
+    pendingReload: true,
+    pendingError,
+  })
+  nativeOrderCoordinationMap.set(clean, next)
+  emitNativeWriteLockChange()
+  return next
+}
+
+/**
+ * Unlocks `pendingReload` / `pendingError` ONLY when no write is currently in flight
+ * AND `mutationEpoch` has not advanced since the reload started.
+ */
+export function acknowledgeNativeOrderReloadSuccess(
+  orderId: string,
+  expectedEpoch: number
+): boolean {
+  const clean = orderId.trim()
+  if (!clean) return false
+  const prev = getNativeOrderCoordinationState(clean)
+  if (prev.inFlight || prev.mutationEpoch !== expectedEpoch) {
+    return false
+  }
+  if (!prev.pendingReload && prev.pendingError === null) {
+    return true
+  }
+  nativeOrderCoordinationMap.set(
+    clean,
+    Object.freeze({
+      ...prev,
+      pendingReload: false,
+      pendingError: null,
+    })
+  )
+  emitNativeWriteLockChange()
+  return true
+}
+
+export function acknowledgeNativeOrderReloadFailure(
+  orderId: string,
+  expectedEpoch: number,
+  error: unknown
+): void {
   const clean = orderId.trim()
   if (!clean) return
-  if (inFlightNativeOrderWrites.delete(clean)) {
-    emitNativeWriteLockChange()
-  }
+  const prev = getNativeOrderCoordinationState(clean)
+  if (prev.mutationEpoch !== expectedEpoch) return
+  nativeOrderCoordinationMap.set(
+    clean,
+    Object.freeze({
+      ...prev,
+      pendingReload: true,
+      pendingError: error,
+    })
+  )
+  emitNativeWriteLockChange()
+}
+
+export function releaseNativeOrderWriteLock(orderId: string): void {
+  completeNativeOrderWrite(orderId, { bumpEpoch: false })
 }
 
 export function subscribeNativeOrderWriteLocks(listener: () => void): () => void {
@@ -429,7 +552,7 @@ export function subscribeNativeOrderWriteLocks(listener: () => void): () => void
 }
 
 export function resetAllNativeOrderWriteLocksForTest(): void {
-  inFlightNativeOrderWrites.clear()
+  nativeOrderCoordinationMap.clear()
   emitNativeWriteLockChange()
 }
 
@@ -1568,12 +1691,12 @@ export function isTerminalRefundRejectionStatus(status: number): boolean {
 }
 
 /**
- * P1-1: Strictly resolves the newly created fulfillment from the creation response without EVER
- * guessing the first unshipped package when multiple concurrent fulfillments exist!
- * - First matches unique `metadata.client_fulfillment_ref === clientRef`.
- * - Falls back ONLY when the diff against `beforeIds` contains strictly 1 active unshipped fulfillment
- *   and its `client_fulfillment_ref` (if present) does not conflict with `clientRef`.
- * - Returns `{ ok: false, reason: 'ambiguous' | 'missing' }` otherwise.
+ * R3 P1-2: Strictly resolves the newly created fulfillment by searching ALL fulfillments
+ * (including already-shipped and canceled packages — NEVER pre-filtering out shipped ones!)
+ * for an EXACT unique `metadata.client_fulfillment_ref === clientRef` match.
+ * - NEVER falls back to guessing an unlabeled unshipped package (e.g. another operator's UPS package).
+ * - If the uniquely matched package is already shipped or canceled, stops immediately.
+ * - Returns `{ ok: false, reason: 'missing' | 'ambiguous' | 'already_shipped' | 'canceled' }` on any anomaly.
  */
 export function resolveCreatedFulfillmentStrict(
   afterFulfill: NativeMedusaOrderDetail,
@@ -1581,35 +1704,38 @@ export function resolveCreatedFulfillmentStrict(
   clientRef: string
 ):
   | { ok: true; fulfillment: NativeOrderFulfillment }
-  | { ok: false; reason: 'missing' | 'ambiguous' } {
-  const candidates = (afterFulfill.fulfillments || []).filter(
-    f => !beforeIds.has(f.id) && !f.canceled_at && !f.shipped_at
-  )
-  if (candidates.length === 0) {
-    return { ok: false, reason: 'missing' }
-  }
+  | { ok: false; reason: 'missing' | 'ambiguous' | 'already_shipped' | 'canceled' } {
+  const allFulfillments = Array.isArray(afterFulfill.fulfillments) ? afterFulfill.fulfillments : []
+  const newFulfillments = allFulfillments.filter(f => !beforeIds.has(f.id))
 
-  const refMatches = candidates.filter(
+  // Search ALL fulfillments (including shipped & canceled!) for exact client_fulfillment_ref
+  const refMatches = allFulfillments.filter(
     f =>
       typeof f.metadata?.client_fulfillment_ref === 'string' &&
       f.metadata.client_fulfillment_ref === clientRef
   )
-  if (refMatches.length === 1) {
-    return { ok: true, fulfillment: refMatches[0] }
-  }
+
   if (refMatches.length > 1) {
     return { ok: false, reason: 'ambiguous' }
   }
 
-  if (candidates.length === 1) {
-    const sole = candidates[0]
-    const soleRef = sole.metadata?.client_fulfillment_ref
-    if (typeof soleRef === 'string' && soleRef.trim() && soleRef !== clientRef) {
-      return { ok: false, reason: 'ambiguous' }
+  if (refMatches.length === 1) {
+    const target = refMatches[0]
+    if (target.shipped_at) {
+      return { ok: false, reason: 'already_shipped' }
     }
-    return { ok: true, fulfillment: sole }
+    if (target.canceled_at) {
+      return { ok: false, reason: 'canceled' }
+    }
+    return { ok: true, fulfillment: target }
   }
 
+  // Zero matches for client_fulfillment_ref:
+  // If response returned zero new fulfillments at all, treat as 'missing' (allows one follow-up GET).
+  // If response returned unlabeled new fulfillment(s), treat as 'ambiguous' — NEVER guess!
+  if (newFulfillments.length === 0) {
+    return { ok: false, reason: 'missing' }
+  }
   return { ok: false, reason: 'ambiguous' }
 }
 
@@ -1621,10 +1747,20 @@ export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-C
       : '浏览器本地会话存储不可用或空间已满，无法落盘退款幂等键，已阻止本次退款提交。'
   }
   if (err instanceof NativeOrderPartialFulfillError) {
+    if (err.reason === 'already_shipped_fulfillment') {
+      return isEn
+        ? 'The newly created fulfillment was already marked shipped by another operation. Writes are locked; reload to verify tracking records.'
+        : '本次新建的发货单已被其他操作标记发货，已停止写入运单并锁定操作，请重新加载核对。'
+    }
+    if (err.reason === 'canceled_fulfillment') {
+      return isEn
+        ? 'The newly created fulfillment was canceled before attaching tracking. Writes are locked; reload to inspect packages.'
+        : '本次新建的发货单已被作废，已停止写入运单并锁定操作，请重新加载核对。'
+    }
     if (err.reason === 'ambiguous_fulfillment') {
       return isEn
-        ? 'Fulfillment created, but multiple concurrent unshipped packages were found. Reload to select the exact package before attaching tracking.'
-        : '发货单已创建，但检测到多个并发待发包裹，无法唯一归属本次运单。已锁定写入，请重新加载后手动选择目标包裹。'
+        ? 'Fulfillment created, but target package identity could not be uniquely verified. Writes are locked; reload to select the exact package.'
+        : '发货单已创建，但无法凭唯一标识确认本次包裹归属（防止错绑他人包裹）。已锁定写入，请重新加载后手动选择目标包裹。'
     }
     if (err.reason === 'refetch_failed' || err.reason === 'missing_fulfillment') {
       return isEn
@@ -1940,20 +2076,56 @@ export const phase4OrdersApi = {
       signal
     )
 
-    // P1-1 & P1-2: Strictly resolve the uniquely created fulfillment ID (NEVER guess [0]!).
-    // If creation succeeded (200) but resolution is ambiguous or follow-up GET fails (e.g. 503),
-    // enter partial-success hard write-lock so the user reloads instead of creating duplicate packages!
+    // R3 P1-2: Strictly resolve the created fulfillment across ALL fulfillments (including shipped!)
+    // using exact unique `client_fulfillment_ref`. NEVER guess unlabeled packages!
+    const throwResolutionFailure = (
+      failureReason: 'missing' | 'ambiguous' | 'already_shipped' | 'canceled',
+      snapshot: NativeMedusaOrderDetail | null
+    ): never => {
+      if (failureReason === 'already_shipped') {
+        throw new NativeOrderPartialFulfillError(
+          409,
+          'Created fulfillment was already shipped by another operation; reload to verify.',
+          'FULFILLMENT_ALREADY_SHIPPED',
+          null,
+          snapshot,
+          { requiresHardWriteLock: true, reason: 'already_shipped_fulfillment' }
+        )
+      }
+      if (failureReason === 'canceled') {
+        throw new NativeOrderPartialFulfillError(
+          409,
+          'Created fulfillment was canceled before attaching tracking; reload to inspect.',
+          'FULFILLMENT_CANCELED',
+          null,
+          snapshot,
+          { requiresHardWriteLock: true, reason: 'canceled_fulfillment' }
+        )
+      }
+      if (failureReason === 'ambiguous') {
+        throw new NativeOrderPartialFulfillError(
+          409,
+          'Could not uniquely verify created fulfillment identity; reload to select the exact package.',
+          'AMBIGUOUS_FULFILLMENT_ID',
+          null,
+          snapshot,
+          { requiresHardWriteLock: true, reason: 'ambiguous_fulfillment' }
+        )
+      }
+      throw new NativeOrderPartialFulfillError(
+        502,
+        'Fulfillment was created but could not be uniquely identified; reload to inspect packages.',
+        'FULFILLMENT_ID_MISSING',
+        null,
+        snapshot,
+        { requiresHardWriteLock: true, reason: 'missing_fulfillment' }
+      )
+    }
+
     let resolved = resolveCreatedFulfillmentStrict(afterFulfill, beforeIds, clientRef)
 
-    if (!resolved.ok && resolved.reason === 'ambiguous') {
-      throw new NativeOrderPartialFulfillError(
-        409,
-        'Multiple concurrent unshipped fulfillments detected; reload to select the exact package before attaching tracking.',
-        'AMBIGUOUS_FULFILLMENT_ID',
-        null,
-        afterFulfill,
-        { requiresHardWriteLock: true, reason: 'ambiguous_fulfillment' }
-      )
+    if (!resolved.ok && resolved.reason !== 'missing') {
+      throwResolutionFailure(resolved.reason, afterFulfill)
     }
 
     if (!resolved.ok && resolved.reason === 'missing') {
@@ -1974,32 +2146,12 @@ export const phase4OrdersApi = {
 
       resolved = resolveCreatedFulfillmentStrict(afterFulfill, beforeIds, clientRef)
       if (!resolved.ok) {
-        throw new NativeOrderPartialFulfillError(
-          resolved.reason === 'ambiguous' ? 409 : 502,
-          resolved.reason === 'ambiguous'
-            ? 'Multiple concurrent unshipped fulfillments detected after refresh; reload to select the exact package.'
-            : 'Fulfillment was created but could not be uniquely identified; reload to inspect packages.',
-          resolved.reason === 'ambiguous' ? 'AMBIGUOUS_FULFILLMENT_ID' : 'FULFILLMENT_ID_MISSING',
-          null,
-          afterFulfill,
-          {
-            requiresHardWriteLock: true,
-            reason:
-              resolved.reason === 'ambiguous' ? 'ambiguous_fulfillment' : 'missing_fulfillment',
-          }
-        )
+        throwResolutionFailure(resolved.reason, afterFulfill)
       }
     }
 
     if (!resolved.ok) {
-      throw new NativeOrderPartialFulfillError(
-        502,
-        'Fulfillment was created but could not be uniquely identified; reload to inspect packages.',
-        'FULFILLMENT_ID_MISSING',
-        null,
-        afterFulfill,
-        { requiresHardWriteLock: true, reason: 'missing_fulfillment' }
-      )
+      throw throwResolutionFailure(resolved.reason, afterFulfill)
     }
 
     const createdFulfillment = resolved.fulfillment
