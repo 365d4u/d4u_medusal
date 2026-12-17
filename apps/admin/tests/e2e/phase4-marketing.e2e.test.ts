@@ -378,7 +378,10 @@ function createStrictMedusaMarketingMock() {
     failNextPriceListPrices503: false,
     failNextPriceListBatch503: false,
     returnEmptyBatchResultOnce: false,
+    returnStaleBatchAmountOnce: false,
     failNextPriceListMetaUpdate503: false,
+    ignoreNextDeactivateStatusOnce: false,
+    failNextPriceListCreate503AfterCommit: false,
     // P1-1 ID mismatch injection
     mismatchNextPromotionDetailId: false,
     mismatchNextPriceListDetailId: false,
@@ -765,6 +768,10 @@ function createStrictMedusaMarketingMock() {
         updated_at: now,
       }
       priceLists.unshift(created)
+      if (state.failNextPriceListCreate503AfterCommit) {
+        state.failNextPriceListCreate503AfterCommit = false
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Create committed then 503' })
+      }
       return sendJson(200, { price_list: structuredClone(created) })
     }
 
@@ -818,6 +825,15 @@ function createStrictMedusaMarketingMock() {
         return sendJson(200, {
           created: [],
           updated: [],
+          deleted: { ids: [], object: 'price', deleted: true },
+        })
+      }
+      if (state.returnStaleBatchAmountOnce) {
+        state.returnStaleBatchAmountOnce = false
+        // Return 200 with the SAME ID but OLD amount (never updated!)
+        return sendJson(200, {
+          created: [],
+          updated: structuredClone(pl.prices.slice(0, 1)),
           deleted: { ids: [], object: 'price', deleted: true },
         })
       }
@@ -912,6 +928,13 @@ function createStrictMedusaMarketingMock() {
         if (state.failNextPriceListMetaUpdate503) {
           state.failNextPriceListMetaUpdate503 = false
           return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Metadata update 503' })
+        }
+
+        if (state.ignoreNextDeactivateStatusOnce) {
+          state.ignoreNextDeactivateStatusOnce = false
+          const { prices: _omitPrices, ...staleMeta } = priceLists[idx]
+          // Return 200 but status remained 'active' instead of requested 'draft'!
+          return sendJson(200, { price_list: structuredClone(staleMeta) })
         }
 
         state.capturedPriceListUpdates.push({ id, body })
@@ -1363,6 +1386,21 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
       assert.equal(draftPl.status, 'draft', 'Draft must NEVER activate when batch returns empty updated: []')
       assert.equal(await page.locator('[data-testid="price-list-save-btn"]').isDisabled(), true)
 
+      // Reload, then test R3 P1-1 stale-amount batch 200 (same ID still 1099 when 77 requested) -> MUST NOT activate AND MUST hard-lock!
+      await page.click('[data-testid="price-list-detail-retry"]')
+      await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
+      await page.fill('[data-testid="pl-price-input-var_ring_6"]', '77')
+      await page.click('[data-testid="pl-status-select"]')
+      await page.getByRole('option', { name: /生效中/ }).click()
+
+      state.priceListWriteEvents.length = 0
+      state.returnStaleBatchAmountOnce = true
+      await page.click('[data-testid="price-list-save-btn"]')
+      await page.waitForSelector('[data-testid="price-list-detail-error"]')
+      assert.deepEqual(state.priceListWriteEvents, ['batch:plist_draft_activate'])
+      assert.equal(draftPl.status, 'draft', 'Draft must NEVER activate when batch returns stale amount 1099')
+      assert.equal(await page.locator('[data-testid="price-list-save-btn"]').isDisabled(), true)
+
       // 6c. P0-3 Partial success: reload, then batch succeeds (1099 -> 77), metadata update returns 503 -> MUST hard-lock Save until Reload!
       await page.click('[data-testid="price-list-detail-retry"]')
       await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
@@ -1390,9 +1428,25 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
 
-      // 6c-2. R2 P0-2 Directional ordering (active -> draft): MUST deactivate FIRST, then batch!
-      // When deactivation returns 503, batch MUST NOT run (never publish price 7 while still active!)
+      // 6c-2. R2 P0-2 & R3 P1-1 Directional ordering (active -> draft): MUST deactivate FIRST, then batch!
+      // Test A: deactivation returns 200 but status is STILL 'active' -> MUST abort before batch & lock!
       await page.click('[data-testid="price-list-edit-plist_holiday"]')
+      await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
+      await page.fill('[data-testid="pl-price-input-var_ring_6"]', '7')
+      await page.click('[data-testid="pl-status-select"]')
+      await page.getByRole('option', { name: /草稿/ }).click()
+
+      state.priceListWriteEvents.length = 0
+      state.ignoreNextDeactivateStatusOnce = true
+      await page.click('[data-testid="price-list-save-btn"]')
+      await page.waitForSelector('[data-testid="price-list-detail-error"]')
+      assert.deepEqual(state.priceListWriteEvents, ['meta:plist_holiday'])
+      const holidayPl = priceLists.find(p => p.id === 'plist_holiday')!
+      assert.equal(holidayPl.status, 'active')
+      assert.equal(holidayPl.prices[0].amount, 1099, 'Must NEVER run batch if deactivation response is still active!')
+
+      // Test B: deactivation returns 503 -> batch MUST NOT run!
+      await page.click('[data-testid="price-list-detail-retry"]')
       await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
       await page.fill('[data-testid="pl-price-input-var_ring_6"]', '7')
       await page.click('[data-testid="pl-status-select"]')
@@ -1403,11 +1457,69 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
       await page.click('[data-testid="price-list-save-btn"]')
       await page.waitForSelector('[data-testid="price-list-detail-error"]')
       assert.deepEqual(state.priceListWriteEvents, ['meta:plist_holiday'])
-      const holidayPl = priceLists.find(p => p.id === 'plist_holiday')!
       assert.equal(holidayPl.status, 'active')
       assert.equal(holidayPl.prices[0].amount, 1099, 'New draft price 7 must NEVER publish when deactivation fails!')
+
+      // Test C (R3 P1-2): deactivation succeeds (status -> draft), batch returns 503 -> Esc closes drawer ->
+      // list quick-toggle MUST stay DISABLED with 待核实 badge until user opens Edit and reloads full detail + prices!
+      await page.click('[data-testid="price-list-detail-retry"]')
+      await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
+      await page.fill('[data-testid="pl-price-input-var_ring_6"]', '7')
+      await page.click('[data-testid="pl-status-select"]')
+      await page.getByRole('option', { name: /草稿/ }).click()
+
+      state.priceListWriteEvents.length = 0
+      state.failNextPriceListBatch503 = true
+      await page.click('[data-testid="price-list-save-btn"]')
+      await page.waitForSelector('[data-testid="price-list-detail-error"]')
+      assert.deepEqual(state.priceListWriteEvents, ['meta:plist_holiday', 'batch:plist_holiday'])
+      assert.equal(holidayPl.status, 'draft')
+
+      // Press Esc -> back on list, quick-toggle MUST be disabled & 待核实 badge visible (even after refresh!)
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
+      await page.waitForSelector('[data-testid="price-list-unverified-badge-plist_holiday"]')
+      assert.equal(
+        await page.locator('[data-testid="price-list-toggle-plist_holiday"]').isDisabled(),
+        true,
+        'Quick activate MUST stay locked after Esc until detail+prices are reloaded'
+      )
+      await page.click('[data-testid="price-lists-refresh-btn"]')
+      await page.waitForSelector('[data-testid="price-list-unverified-badge-plist_holiday"]')
+      assert.equal(await page.locator('[data-testid="price-list-toggle-plist_holiday"]').isDisabled(), true)
+
+      // Open Edit -> full detail + prices reload succeeds -> clears unverified badge & unlocks quick-toggle!
+      await page.click('[data-testid="price-list-edit-plist_holiday"]')
+      await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
+      assert.equal(await page.locator('[data-testid="price-list-unverified-badge-plist_holiday"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="price-list-toggle-plist_holiday"]').isDisabled(), false)
+
+      // Restore plist_holiday back to active via quick toggle
+      await page.click('[data-testid="price-list-toggle-plist_holiday"]')
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="price-list-status-plist_holiday"]')?.textContent?.includes('生效中')
+      )
+
+      // Test D (R3 Create 503): Create price list returns 503 after upstream commit -> MUST lock submit button so no duplicate ID can be created!
+      const countBeforeCreate = priceLists.length
+      await page.click('[data-testid="create-price-list-btn"]')
+      await page.waitForSelector('[data-testid="pl-title-input"]')
+      await page.fill('[data-testid="pl-title-input"]', '新建503防重测试表')
+      await page.fill('[data-testid="pl-description-input"]', '验证503锁重提')
+      state.failNextPriceListCreate503AfterCommit = true
+      await page.click('[data-testid="price-list-save-btn"]')
+      await page.waitForSelector('[data-testid="price-list-create-uncertain-alert"]')
+      assert.equal(
+        await page.locator('[data-testid="price-list-save-btn"]').isDisabled(),
+        true,
+        'Create 503 must lock Save button to prevent duplicate ID creation'
+      )
+      assert.equal(priceLists.length, countBeforeCreate + 1, 'Upstream created exactly 1 price list')
+      await page.click('[data-testid="price-list-create-verify-close"]')
+      await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
+      await page.waitForSelector('[data-testid="price-lists-table"]')
 
       // 6d. P0-3 Timestamp precision preservation + P0-2 batch update/create/delete
       const prevUpdatesCount = state.capturedPriceListUpdates.length

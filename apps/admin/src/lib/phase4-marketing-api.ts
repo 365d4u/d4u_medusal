@@ -138,6 +138,48 @@ export async function runMarketingRecordWrite(
 }
 
 // ============================================================================
+// Module-Level Unverified Price List Registry (R3 P1-2)
+// Survives closing the drawer and switching tabs; only cleared after a full
+// detail + complete prices reload succeeds (or the price list is deleted).
+// ============================================================================
+
+const unverifiedPriceListIds = new Set<string>()
+const unverifiedPriceListListeners = new Set<() => void>()
+
+function notifyUnverifiedPriceLists() {
+  for (const fn of unverifiedPriceListListeners) {
+    try {
+      fn()
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+export function markPriceListUnverified(id: string): void {
+  if (!id || unverifiedPriceListIds.has(id)) return
+  unverifiedPriceListIds.add(id)
+  notifyUnverifiedPriceLists()
+}
+
+export function clearPriceListUnverified(id: string): void {
+  if (!id || !unverifiedPriceListIds.has(id)) return
+  unverifiedPriceListIds.delete(id)
+  notifyUnverifiedPriceLists()
+}
+
+export function getUnverifiedPriceListIds(): Set<string> {
+  return new Set(unverifiedPriceListIds)
+}
+
+export function subscribeUnverifiedPriceLists(listener: () => void): () => void {
+  unverifiedPriceListListeners.add(listener)
+  return () => {
+    unverifiedPriceListListeners.delete(listener)
+  }
+}
+
+// ============================================================================
 // Medusa 2.23.2 Contracts — Promotions & Price Lists
 // ============================================================================
 
@@ -1324,58 +1366,167 @@ export function verifyBatchPriceListPricesResponse(
   const reqUpdate = requested.update ?? []
   const reqDelete = requested.delete ?? []
 
+  if (!Array.isArray(response.created) || !Array.isArray(response.updated)) {
+    throw new AdminApiError(
+      502,
+      'Batch price response missing created/updated arrays.',
+      'BATCH_RESULT_UNCONFIRMED'
+    )
+  }
+
+  // Exact counts required for created, updated, and deleted (rejects both missing AND unexpected extra rows)
+  if (response.created.length !== reqCreate.length) {
+    throw new AdminApiError(
+      502,
+      `Batch create count mismatch: expected ${reqCreate.length}, got ${response.created.length}.`,
+      'BATCH_RESULT_UNCONFIRMED'
+    )
+  }
+  if (response.updated.length !== reqUpdate.length) {
+    throw new AdminApiError(
+      502,
+      `Batch update count mismatch: expected ${reqUpdate.length}, got ${response.updated.length}.`,
+      'BATCH_RESULT_UNCONFIRMED'
+    )
+  }
+
+  // Per-item exact verification for created prices (unique ID + exact variant_id, currency_code, amount)
   if (reqCreate.length > 0) {
-    const created = Array.isArray(response.created) ? response.created : []
-    const validCreatedIds = new Set(
-      created.filter(c => c && typeof c.id === 'string' && c.id.trim().length > 0).map(c => c.id)
-    )
-    if (validCreatedIds.size < reqCreate.length) {
-      throw new AdminApiError(
-        502,
-        `Batch create unconfirmed: expected ${reqCreate.length} created price(s), got ${validCreatedIds.size}.`,
-        'BATCH_RESULT_UNCONFIRMED'
-      )
+    const seenCreatedIds = new Set<string>()
+    const expectedCreateCounts = new Map<string, number>()
+    for (const c of reqCreate) {
+      const key = `${c.variant_id}::${c.currency_code.trim().toLowerCase()}::${Math.round(c.amount * 100)}`
+      expectedCreateCounts.set(key, (expectedCreateCounts.get(key) ?? 0) + 1)
+    }
+
+    for (const raw of response.created) {
+      const norm = normalizePriceListPrice(raw)
+      if (!norm || seenCreatedIds.has(norm.id)) {
+        throw new AdminApiError(
+          502,
+          'Batch create returned invalid or duplicate price item.',
+          'BATCH_RESULT_UNCONFIRMED'
+        )
+      }
+      seenCreatedIds.add(norm.id)
+      const key = `${norm.variant_id}::${norm.currency_code}::${Math.round(norm.amount * 100)}`
+      const remaining = expectedCreateCounts.get(key) ?? 0
+      if (remaining <= 0) {
+        throw new AdminApiError(
+          502,
+          `Batch create mismatch for variant ${norm.variant_id} (${norm.currency_code} ${norm.amount}).`,
+          'BATCH_RESULT_UNCONFIRMED'
+        )
+      }
+      expectedCreateCounts.set(key, remaining - 1)
     }
   }
 
+  // Per-item exact verification for updated prices (exact id, variant_id, currency_code, amount)
   if (reqUpdate.length > 0) {
-    const updated = Array.isArray(response.updated) ? response.updated : []
-    const updatedIds = new Set(
-      updated.filter(u => u && typeof u.id === 'string').map(u => u.id)
-    )
-    const missingIds = reqUpdate.filter(u => !updatedIds.has(u.id)).map(u => u.id)
-    if (missingIds.length > 0) {
-      throw new AdminApiError(
-        502,
-        `Batch update unconfirmed: missing updated price ID(s) ${missingIds.join(', ')}.`,
-        'BATCH_RESULT_UNCONFIRMED'
-      )
+    const updatedById = new Map<string, NormalizedPriceListPrice>()
+    for (const raw of response.updated) {
+      const norm = normalizePriceListPrice(raw)
+      if (!norm || updatedById.has(norm.id)) {
+        throw new AdminApiError(
+          502,
+          'Batch update returned invalid or duplicate price item.',
+          'BATCH_RESULT_UNCONFIRMED'
+        )
+      }
+      updatedById.set(norm.id, norm)
+    }
+
+    for (const reqItem of reqUpdate) {
+      const actual = updatedById.get(reqItem.id)
+      if (!actual) {
+        throw new AdminApiError(
+          502,
+          `Batch update unconfirmed: missing updated price ID ${reqItem.id}.`,
+          'BATCH_RESULT_UNCONFIRMED'
+        )
+      }
+      const expectedCurrency = reqItem.currency_code.trim().toLowerCase()
+      if (
+        actual.variant_id !== reqItem.variant_id ||
+        actual.currency_code !== expectedCurrency ||
+        Math.round(actual.amount * 100) !== Math.round(reqItem.amount * 100)
+      ) {
+        throw new AdminApiError(
+          502,
+          `Batch update value mismatch for price ${reqItem.id}: expected ${reqItem.variant_id} ${expectedCurrency} ${reqItem.amount}, got ${actual.variant_id} ${actual.currency_code} ${actual.amount}.`,
+          'BATCH_RESULT_UNCONFIRMED'
+        )
+      }
     }
   }
 
+  // Exact verification for deleted IDs
+  const resDeletedIds = Array.isArray(response.deleted?.ids) ? response.deleted.ids : []
   if (reqDelete.length > 0) {
-    const deletedIds = new Set(
-      Array.isArray(response.deleted?.ids) ? response.deleted.ids : []
-    )
-    const missingDelIds = reqDelete.filter(id => !deletedIds.has(id))
-    if (response.deleted?.deleted !== true || missingDelIds.length > 0) {
+    const uniqueDeletedIds = new Set(resDeletedIds)
+    const missingDelIds = reqDelete.filter(id => !uniqueDeletedIds.has(id))
+    if (
+      response.deleted?.deleted !== true ||
+      resDeletedIds.length !== reqDelete.length ||
+      uniqueDeletedIds.size !== reqDelete.length ||
+      missingDelIds.length > 0
+    ) {
       throw new AdminApiError(
         502,
-        `Batch delete unconfirmed: missing deleted price ID(s) ${missingDelIds.join(', ')}.`,
+        `Batch delete unconfirmed: expected ${reqDelete.length} exact ID(s), got ${resDeletedIds.length}.`,
         'BATCH_RESULT_UNCONFIRMED'
       )
     }
+  } else if (resDeletedIds.length > 0) {
+    throw new AdminApiError(
+      502,
+      `Batch delete unconfirmed: unexpected deleted price ID(s) returned (${resDeletedIds.length}).`,
+      'BATCH_RESULT_UNCONFIRMED'
+    )
+  }
+}
+
+/**
+ * Verifies that `POST /admin/price-lists/:id` actually returned the requested target record
+ * and applied requested status/type transitions (e.g. deactivation MUST confirm `status === "draft"`).
+ */
+export function verifyPriceListUpdateResponse(
+  targetId: string,
+  requested: AdminUpdatePriceListPayload,
+  returned: AdminPriceList | null | undefined
+): void {
+  if (!returned || typeof returned.id !== 'string' || returned.id !== targetId) {
+    throw new AdminApiError(
+      502,
+      `Price list update ID mismatch (expected ${targetId}, got ${returned?.id ?? 'none'}).`,
+      'META_UPDATE_UNCONFIRMED'
+    )
+  }
+  if (requested.status !== undefined && returned.status !== requested.status) {
+    throw new AdminApiError(
+      502,
+      `Price list status update unconfirmed: expected "${requested.status}", got "${returned.status}".`,
+      'META_UPDATE_UNCONFIRMED'
+    )
+  }
+  if (requested.type !== undefined && returned.type !== requested.type) {
+    throw new AdminApiError(
+      502,
+      `Price list type update unconfirmed: expected "${requested.type}", got "${returned.type}".`,
+      'META_UPDATE_UNCONFIRMED'
+    )
   }
 }
 
 /**
  * Returns true when a write error leaves server state uncertain (5xx, 408 timeout,
- * network error, or unconfirmed batch response), so the UI MUST lock writes and
+ * network error, or unconfirmed batch/metadata response), so the UI MUST lock writes and
  * require reloading instead of allowing blind retry of non-idempotent creates.
  */
 export function isUncertainWriteError(err: unknown): boolean {
   if (!(err instanceof AdminApiError)) return true
-  if (err.code === 'BATCH_RESULT_UNCONFIRMED') return true
+  if (err.code === 'BATCH_RESULT_UNCONFIRMED' || err.code === 'META_UPDATE_UNCONFIRMED') return true
   if (err.status === 408 || err.status >= 500) return true
   return false
 }
@@ -1618,6 +1769,11 @@ export function formatMarketingError(
         ? `Batch price write could not be confirmed (${err.message}); writes locked until reloaded.`
         : `批量改价结果未能确认（${err.message}），已锁定保存，请先重新加载核实。`
     }
+    if (err.code === 'META_UPDATE_UNCONFIRMED') {
+      return isEn
+        ? `Price list status/metadata update could not be confirmed (${err.message}); writes locked until reloaded.`
+        : `价目表状态/元数据更新未能确认（${err.message}），已锁定保存，请先重新加载核实。`
+    }
     if (err.code === 'INCOMPLETE_PROMOTIONS_SCAN') {
       return isEn
         ? `Incomplete promotions scan (${err.message}); please retry or refine search.`
@@ -1626,8 +1782,8 @@ export function formatMarketingError(
     if (err.status === 503) {
       if (context === 'write') {
         return isEn
-          ? 'Service unavailable (503). Changes were not applied; please retry.'
-          : '后端服务暂不可用（503），本次保存未生效，请稍后重试。'
+          ? 'Service unavailable (503). Request outcome is unconfirmed; reload to verify before acting.'
+          : '后端服务暂不可用（503），请求结果未确认，请先重新加载核实后再操作。'
       }
       return isEn
         ? 'Service unavailable (503). Writes are locked until data loads.'
@@ -1858,8 +2014,9 @@ export const marketingApi = {
       }
     )
     if (!res?.price_list) {
-      throw new AdminApiError(502, 'Price list update response missing price_list.', 'INVALID_RESPONSE')
+      throw new AdminApiError(502, 'Price list update response missing price_list.', 'META_UPDATE_UNCONFIRMED')
     }
+    verifyPriceListUpdateResponse(id, body, res.price_list)
     return res.price_list
   },
 

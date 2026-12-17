@@ -17,17 +17,21 @@ import type { AdminProductSummary, AdminProductVariant } from '@/lib/admin-types
 import { formatDateTime, formatMajorMoney } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import {
+  clearPriceListUnverified,
   diffPriceListPricesForBatch,
   fetchAllPriceListPricesStrict,
   formatMarketingError,
   getLockedMarketingRecordIds,
+  getUnverifiedPriceListIds,
   isUncertainWriteError,
+  markPriceListUnverified,
   marketingApi,
   normalizePriceListPrice,
   priceListToFormState,
   runMarketingRecordWrite,
   subscribeMarketingScopeRefresh,
   subscribeMarketingWriteLocks,
+  subscribeUnverifiedPriceLists,
   translatePriceListStatus,
   translatePriceListType,
   triggerMarketingScopeRefresh,
@@ -137,6 +141,17 @@ export function PriceListsPanel() {
     })
   }, [])
 
+  // Module-level cross-drawer / cross-tab unverified records (R3 P1-2)
+  const [unverifiedIds, setUnverifiedIds] = React.useState<Set<string>>(() =>
+    getUnverifiedPriceListIds()
+  )
+  React.useEffect(() => {
+    setUnverifiedIds(getUnverifiedPriceListIds())
+    return subscribeUnverifiedPriceLists(() => {
+      setUnverifiedIds(getUnverifiedPriceListIds())
+    })
+  }, [])
+
   const listSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
   const queryRef = React.useRef({ submittedQ, statusFilter, offset })
@@ -153,6 +168,8 @@ export function PriceListsPanel() {
   const [detailState, setDetailState] = React.useState<'idle' | 'loading' | 'loaded' | 'error'>('idle')
   const [detailErrorTitle, setDetailErrorTitle] = React.useState<string | null>(null)
   const [detailError, setDetailError] = React.useState<string | null>(null)
+  const [createUncertainLocked, setCreateUncertainLocked] = React.useState(false)
+  const [createUncertainError, setCreateUncertainError] = React.useState<string | null>(null)
   const [loadedPriceList, setLoadedPriceList] = React.useState<AdminPriceList | null>(null)
   const [form, setForm] = React.useState<PriceListFormState>(() => priceListToFormState(null))
   const [fieldErrors, setFieldErrors] = React.useState<
@@ -311,6 +328,8 @@ export function PriceListsPanel() {
         setPreservedNonEditableCount(preserved)
         setDraftRows(rows)
         setDetailState('loaded')
+        // R3 P1-2: Clear record-level unverified lock ONLY after full detail + complete prices reload succeeds
+        clearPriceListUnverified(id)
       } catch (err) {
         if (
           seq !== detailSeqRef.current ||
@@ -347,6 +366,8 @@ export function PriceListsPanel() {
     setDetailState('loaded')
     setDetailErrorTitle(null)
     setDetailError(null)
+    setCreateUncertainLocked(false)
+    setCreateUncertainError(null)
     setForm(priceListToFormState(null))
     setOriginalEditablePrices([])
     setPreservedNonEditableCount(0)
@@ -362,6 +383,8 @@ export function PriceListsPanel() {
     setDrawerInstanceId(nextInstance)
     setEditorMode('edit')
     setEditingId(pl.id)
+    setCreateUncertainLocked(false)
+    setCreateUncertainError(null)
     setSheetOpen(true)
     void loadPriceListDetail(pl.id, nextInstance)
   }
@@ -448,7 +471,7 @@ export function PriceListsPanel() {
   }
 
   const handleQuickToggleStatus = async (pl: AdminPriceList) => {
-    if (listState !== 'loaded') return
+    if (listState !== 'loaded' || getUnverifiedPriceListIds().has(pl.id)) return
     const nextStatus: PriceListStatus = pl.status === 'active' ? 'draft' : 'active'
     await runMarketingRecordWrite('price-lists', pl.id, async () => {
       try {
@@ -460,6 +483,10 @@ export function PriceListsPanel() {
         )
         triggerMarketingScopeRefresh('price-lists')
       } catch (err) {
+        if (isUncertainWriteError(err)) {
+          markPriceListUnverified(pl.id)
+          triggerMarketingScopeRefresh('price-lists')
+        }
         toast.error(formatMarketingError(err, locale, 'write'))
       }
     })
@@ -476,6 +503,7 @@ export function PriceListsPanel() {
     if (savingInstanceId === capturedInstanceId) return
 
     if (editorMode === 'create') {
+      if (createUncertainLocked) return
       const metaCheck = validateAndBuildPriceListPayload(form, locale)
       const priceDiff = diffPriceListPricesForBatch([], draftRows, locale)
       if (!metaCheck.valid || !metaCheck.payload || !priceDiff.valid) {
@@ -501,8 +529,21 @@ export function PriceListsPanel() {
         }
         triggerMarketingScopeRefresh('price-lists')
       } catch (err) {
-        if (drawerInstanceRef.current === capturedInstanceId) {
-          setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
+        const errText = formatMarketingError(err, locale, 'write')
+        if (isUncertainWriteError(err)) {
+          // R3: Lock Create submit on 503/uncertain outcome to prevent duplicate price list IDs
+          triggerMarketingScopeRefresh('price-lists')
+          if (drawerInstanceRef.current === capturedInstanceId) {
+            setCreateUncertainLocked(true)
+            setCreateUncertainError(
+              t(
+                `创建结果未确认（${errText}），上游可能已生成该价目表，已锁定提交防止重复创建。请刷新列表核实是否已生成。`,
+                `Creation outcome is unconfirmed (${errText}). The price list may already exist; submit is locked to prevent duplicates. Refresh the list to verify.`
+              )
+            )
+          }
+        } else if (drawerInstanceRef.current === capturedInstanceId) {
+          setFieldErrors({ general: errText })
         }
       } finally {
         setSavingInstanceId(prev => (prev === capturedInstanceId ? null : prev))
@@ -576,7 +617,8 @@ export function PriceListsPanel() {
       } catch (err) {
         const errText = formatMarketingError(err, locale, 'write')
         if (batchCommitted || metaCommitted) {
-          // Partial success: step 1 succeeded, step 2 failed/unconfirmed -> hard-lock until reload!
+          // Partial success: step 1 succeeded, step 2 failed/unconfirmed -> mark record unverified & hard-lock until full reload!
+          markPriceListUnverified(targetId)
           triggerMarketingScopeRefresh('price-lists')
           if (drawerInstanceRef.current === capturedInstanceId) {
             setDetailState('error')
@@ -589,18 +631,19 @@ export function PriceListsPanel() {
             setDetailError(
               metaCommitted
                 ? t(
-                    `价目表已停用/更新基本信息，但变体特价批量更新未能确认（${errText}）。请先点击「重新加载核实」同步最新数据。`,
-                    `Price list status/metadata updated, but variant price batch could not be confirmed (${errText}). Reload to verify before saving again.`
+                    `价目表已停用/更新基本信息，但变体特价批量更新未能确认（${errText}）。已锁定列表快捷启用，请点击「重新加载核实」同步最新价格明细。`,
+                    `Price list status/metadata updated, but variant price batch could not be confirmed (${errText}). Quick activation is locked until you reload details and prices.`
                   )
                 : t(
-                    `变体特价已更新，但价目表基本信息/状态未能保存（${errText}）。请先点击「重新加载核实」同步最新数据。`,
-                    `Variant prices were updated, but price list metadata/status failed (${errText}). Reload to verify before saving again.`
+                    `变体特价已更新，但价目表基本信息/状态未能保存（${errText}）。已锁定列表快捷启用，请点击「重新加载核实」同步最新数据。`,
+                    `Variant prices were updated, but price list metadata/status failed (${errText}). Quick activation is locked until you reload details and prices.`
                   )
             )
           }
         } else if (isUncertainWriteError(err)) {
-          // P1-1: Uncertain outcome (503 / timeout / unconfirmed batch response):
-          // NEVER allow blind retry of non-idempotent `create` or activation; hard-lock until reloaded!
+          // R3 P1-1 & P1-2: Uncertain outcome (503 / timeout / unconfirmed batch or status response):
+          // Mark record unverified across drawer close/tab switches & hard-lock until full reload!
+          markPriceListUnverified(targetId)
           triggerMarketingScopeRefresh('price-lists')
           if (drawerInstanceRef.current === capturedInstanceId) {
             setDetailState('error')
@@ -612,8 +655,8 @@ export function PriceListsPanel() {
             )
             setDetailError(
               t(
-                `写入结果未能确认（${errText}），上游可能已写入，禁止直接重试或继续启用。请先点击「重新加载核实」。`,
-                `Write outcome could not be confirmed (${errText}). Upstream may have committed; direct retry and activation are locked until you reload to verify.`
+                `写入结果未能确认（${errText}），上游可能已写入，禁止直接重试或快捷启用。请先点击「重新加载核实」。`,
+                `Write outcome could not be confirmed (${errText}). Upstream may have committed; direct retry and quick activation are locked until you reload to verify.`
               )
             )
           }
@@ -639,6 +682,7 @@ export function PriceListsPanel() {
       await runMarketingRecordWrite('price-lists', target.id, async () => {
         try {
           await marketingApi.deletePriceList(target.id)
+          clearPriceListUnverified(target.id)
           toast.success(t(`已删除价目表「${target.title}」`, `Deleted ${target.title}`))
           setDeleteTarget(null)
           triggerMarketingScopeRefresh('price-lists')
@@ -792,6 +836,7 @@ export function PriceListsPanel() {
                 <TableBody>
                   {priceLists.map(pl => {
                     const isBusy = busyIds.has(pl.id)
+                    const isUnverified = unverifiedIds.has(pl.id)
                     return (
                       <TableRow key={pl.id} data-testid={`price-list-row-${pl.id}`}>
                         <TableCell className="max-w-[280px] align-middle">
@@ -813,13 +858,28 @@ export function PriceListsPanel() {
                           {formatWindow(pl.starts_at, pl.ends_at, t)}
                         </TableCell>
                         <TableCell>
-                          <Badge
-                            variant={pl.status === 'active' ? 'default' : 'secondary'}
-                            className="text-[11px]"
-                            data-testid={`price-list-status-${pl.id}`}
-                          >
-                            {translatePriceListStatus(pl.status, locale)}
-                          </Badge>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              variant={pl.status === 'active' ? 'default' : 'secondary'}
+                              className="text-[11px]"
+                              data-testid={`price-list-status-${pl.id}`}
+                            >
+                              {translatePriceListStatus(pl.status, locale)}
+                            </Badge>
+                            {isUnverified && (
+                              <Badge
+                                variant="outline"
+                                className="border-amber-300 bg-amber-50 text-[10px] text-amber-800"
+                                data-testid={`price-list-unverified-badge-${pl.id}`}
+                                title={t(
+                                  '请点击编辑重新加载详情与全部价格明细核实',
+                                  'Open Edit to reload details and prices to verify'
+                                )}
+                              >
+                                {t('待核实', 'Unverified')}
+                              </Badge>
+                            )}
+                          </div>
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1.5">
@@ -828,9 +888,17 @@ export function PriceListsPanel() {
                               variant="outline"
                               size="sm"
                               className="h-7 px-2 text-xs"
-                              disabled={isBusy}
+                              disabled={isBusy || isUnverified}
                               onClick={() => void handleQuickToggleStatus(pl)}
                               data-testid={`price-list-toggle-${pl.id}`}
+                              title={
+                                isUnverified
+                                  ? t(
+                                      '价格状态待核实，请先打开编辑抽屉重载特价明细',
+                                      'Unverified price changes; open Edit to reload prices first'
+                                    )
+                                  : undefined
+                              }
                             >
                               {pl.status === 'active'
                                 ? t('转草稿', 'Set Draft')
@@ -949,6 +1017,30 @@ export function PriceListsPanel() {
                 </Alert>
               ) : (
                 <div className="space-y-5">
+                  {createUncertainLocked && createUncertainError && (
+                    <Alert variant="destructive" data-testid="price-list-create-uncertain-alert">
+                      <AlertTriangle className="h-4 w-4" />
+                      <AlertTitle>
+                        {t('创建结果未确认，已锁定重复提交', 'Creation Unconfirmed — Submit Locked')}
+                      </AlertTitle>
+                      <AlertDescription className="space-y-2">
+                        <p>{createUncertainError}</p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            triggerMarketingScopeRefresh('price-lists')
+                            handleCloseSheet(false)
+                          }}
+                          data-testid="price-list-create-verify-close"
+                        >
+                          {t('关闭并刷新列表核实', 'Close & Refresh List')}
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
                   {fieldErrors.general && (
                     <Alert variant="destructive" data-testid="price-list-form-error">
                       <AlertTriangle className="h-4 w-4" />
@@ -1293,7 +1385,12 @@ export function PriceListsPanel() {
                 type="submit"
                 size="sm"
                 className="bg-[#18181b] text-white hover:bg-zinc-800"
-                disabled={isCurrentDrawerSaving || isEditingTargetBusy || writeLockedInSheet}
+                disabled={
+                  isCurrentDrawerSaving ||
+                  isEditingTargetBusy ||
+                  writeLockedInSheet ||
+                  createUncertainLocked
+                }
                 data-testid="price-list-save-btn"
               >
                 {isCurrentDrawerSaving ? t('保存中...', 'Saving...') : t('保存', 'Save')}

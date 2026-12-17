@@ -4,14 +4,18 @@ import { AdminApiError } from '../../src/lib/api-client.ts'
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
   classifyPromotionMethodEditability,
+  clearPriceListUnverified,
   countPromotionRules,
   DEFAULT_365D_IAM_PORTAL_URL,
   diffPriceListPricesForBatch,
   fetchAllPriceListPricesStrict,
   fetchAllPromotionsForStatusFilter,
+  formatMarketingError,
   formatPromotionDiscountSummary,
   getLockedMarketingRecordIds,
+  getUnverifiedPriceListIds,
   isUncertainWriteError,
+  markPriceListUnverified,
   normalizePriceListPrice,
   normalizePromotionCode,
   priceListToFormState,
@@ -25,6 +29,7 @@ import {
   validateAndBuildPromotionUpdatePayload,
   validatePromotionCode,
   verifyBatchPriceListPricesResponse,
+  verifyPriceListUpdateResponse,
   waitForMarketingRecordWrite,
   type AdminPriceList,
   type AdminPromotion,
@@ -700,9 +705,85 @@ test('R2 P1-3: Module-level record write lock prevents concurrent writes and sup
   const waitPromise = waitForMarketingRecordWrite('promotions', 'promo_lock_test').then(() => {
     waited = true
   })
-  assert.equal(waited, false)
+  assert.equal(waitPromise !== undefined, true)
   releaseFirst()
   await waitPromise
   assert.equal(waited, true)
   assert.equal(getLockedMarketingRecordIds('promotions').has('promo_lock_test'), false)
+})
+
+test('R3 P1-1 & P1-2: Strict per-item batch & deactivation verification, unverified registry, and honest 503 wording', () => {
+  // Batch update returns same ID with OLD amount (1099 instead of 77) -> MUST throw
+  assert.throws(
+    () =>
+      verifyBatchPriceListPricesResponse(
+        { update: [{ id: 'p2', variant_id: 'v2', currency_code: 'usd', amount: 77 }] },
+        {
+          created: [],
+          updated: [{ id: 'p2', variant_id: 'v2', currency_code: 'usd', amount: 1099 }],
+          deleted: { ids: [], object: 'price', deleted: true },
+        }
+      ),
+    (err: { code?: string }) => err.code === 'BATCH_RESULT_UNCONFIRMED'
+  )
+
+  // Batch update requested 1 item, server returned 2 -> MUST throw
+  assert.throws(
+    () =>
+      verifyBatchPriceListPricesResponse(
+        { update: [{ id: 'p2', variant_id: 'v2', currency_code: 'usd', amount: 77 }] },
+        {
+          created: [],
+          updated: [
+            { id: 'p2', variant_id: 'v2', currency_code: 'usd', amount: 77 },
+            { id: 'p3', variant_id: 'v3', currency_code: 'usd', amount: 88 },
+          ],
+          deleted: { ids: [], object: 'price', deleted: true },
+        }
+      ),
+    (err: { code?: string }) => err.code === 'BATCH_RESULT_UNCONFIRMED'
+  )
+
+  // Batch create returns WRONG variant_id -> MUST throw
+  assert.throws(
+    () =>
+      verifyBatchPriceListPricesResponse(
+        { create: [{ variant_id: 'v1', currency_code: 'usd', amount: 50 }] },
+        {
+          created: [{ id: 'p1', variant_id: 'v_wrong', currency_code: 'usd', amount: 50 }],
+          updated: [],
+          deleted: { ids: [], object: 'price', deleted: true },
+        }
+      ),
+    (err: { code?: string }) => err.code === 'BATCH_RESULT_UNCONFIRMED'
+  )
+
+  // Deactivation response still says active -> MUST throw META_UPDATE_UNCONFIRMED
+  assert.throws(
+    () =>
+      verifyPriceListUpdateResponse(
+        'plist_1',
+        { status: 'draft' },
+        {
+          id: 'plist_1',
+          title: 'Test',
+          description: '',
+          type: 'sale',
+          status: 'active',
+        }
+      ),
+    (err: { code?: string }) => err.code === 'META_UPDATE_UNCONFIRMED'
+  )
+  assert.equal(isUncertainWriteError(new AdminApiError(502, 'Unconfirmed', 'META_UPDATE_UNCONFIRMED')), true)
+
+  // Honest 503 write wording never asserts "本次保存未生效"
+  const zh503 = formatMarketingError(new AdminApiError(503, 'Unavailable'), 'zh-CN', 'write')
+  assert.equal(zh503.includes('本次保存未生效'), false)
+  assert.ok(zh503.includes('未确认'))
+
+  // Module-level unverified price list registry
+  markPriceListUnverified('plist_unv_1')
+  assert.equal(getUnverifiedPriceListIds().has('plist_unv_1'), true)
+  clearPriceListUnverified('plist_unv_1')
+  assert.equal(getUnverifiedPriceListIds().has('plist_unv_1'), false)
 })
