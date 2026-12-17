@@ -475,7 +475,23 @@ export interface PaymentIntentResponse {
   payment_provider: CustomProvider
   expires_at: string
   return_ref?: string
+  failure_code?: string | null
+  failure_reason?: string | null
   session?: PaymentIntentSession
+}
+
+export function isCapturedNeedsReviewIntent(
+  intent: Pick<PaymentIntentResponse, 'status' | 'failure_code'>
+): boolean {
+  if (intent.status === 'unallocated_needs_refund') return true
+  if (
+    intent.status === 'captured_pending_allocation' &&
+    (intent.failure_code === 'UNALLOCATED_NEEDS_REFUND' ||
+      intent.failure_code === 'SHIPPING_BILL_NOT_PAYABLE')
+  ) {
+    return true
+  }
+  return false
 }
 
 export interface SingleOrderCaptureReceipt {
@@ -505,7 +521,15 @@ export interface StatelessPaymentReturnRequest {
 
 export type StatelessPaymentReturnResult =
   | { status: 'settled'; receipt: PaymentCardReceipt }
-  | { status: 'pending' | 'cancelled' | 'failed' }
+  | {
+      status: 'unallocated_needs_refund'
+      failure_code?: string | null
+      message?: string
+    }
+  | {
+      status: 'pending' | 'cancelled' | 'failed'
+      failure_code?: string | null
+    }
 
 export type CaptureIntentResponse =
   | SingleOrderCaptureReceipt
@@ -612,6 +636,7 @@ const LEGACY_CUSTOMER_EMAIL_KEY = 'd4u_custom_customer_email'
 const PAYMENT_CTX_INTENT_PREFIX = 'd4u_pi_ctx:'
 const PAYMENT_CTX_REF_PREFIX = 'd4u_pi_ref:'
 const IDEMPOTENCY_PREFIX = 'd4u_idem:'
+const CAPTURED_REVIEW_LOCK_PREFIX = 'd4u_captured_review:'
 const STORAGE_PROBE_KEY = '__d4u_storage_probe__'
 
 const ALLOWED_OCEAN_HOSTS = new Set([
@@ -1375,6 +1400,72 @@ export function clearPaymentAttempt(
   }
 }
 
+export interface CapturedReviewLock {
+  message: string
+  reference: string
+  created_at: string
+}
+
+export function saveCapturedReviewLock(
+  cardToken: string,
+  lock: CapturedReviewLock,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return
+  try {
+    storage.setItem(
+      CAPTURED_REVIEW_LOCK_PREFIX + cleanToken,
+      JSON.stringify(lock)
+    )
+  } catch {
+    // Ignore restricted WebView / private storage failures; component state lock still applies.
+  }
+}
+
+export function readCapturedReviewLock(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): CapturedReviewLock | null {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return null
+  try {
+    const raw = storage.getItem(CAPTURED_REVIEW_LOCK_PREFIX + cleanToken)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<CapturedReviewLock>
+    if (
+      !parsed ||
+      typeof parsed.message !== 'string' ||
+      !parsed.message.trim()
+    ) {
+      return null
+    }
+    return {
+      message: parsed.message,
+      reference: typeof parsed.reference === 'string' ? parsed.reference : '',
+      created_at:
+        typeof parsed.created_at === 'string'
+          ? parsed.created_at
+          : new Date().toISOString(),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function clearCapturedReviewLock(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return
+  try {
+    storage.removeItem(CAPTURED_REVIEW_LOCK_PREFIX + cleanToken)
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
 export interface MemoryPaymentAttempt {
   fingerprint: string
   idempotencyKey: string
@@ -1520,7 +1611,7 @@ export function describeStoreError(
       case 'UNALLOCATED_NEEDS_REFUND':
         return 'Your payment was captured — please do not submit another payment. Our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment. Please contact support@custom365d.com with your payment reference.'
       case 'CAPTURE_REFUNDED':
-        return 'This duplicate or unallocated payment has already been refunded to your original payment method.'
+        return 'This duplicate payment has already been refunded to your original payment method.'
       case 'PROVIDER_DISABLED':
         return 'This payment method is currently unavailable. Please choose another payment option.'
       case 'PAYMENT_CONFIG_UNAVAILABLE':
@@ -1852,8 +1943,8 @@ export type StatelessReturnCheckOutcome =
   | { kind: 'settled'; receipt: PaymentCardReceipt; cleanupLocal: true }
   | { kind: 'pending'; message: string; cleanupLocal: false }
   | { kind: 'cancelled'; message: string; cleanupLocal: boolean }
-  | { kind: 'failed'; message: string; cleanupLocal: true }
-  | { kind: 'unallocated'; message: string; cleanupLocal: true }
+  | { kind: 'failed'; message: string; cleanupLocal: false }
+  | { kind: 'unallocated'; message: string; cleanupLocal: false }
   | { kind: 'auth_required'; error: StoreApiError }
   | { kind: 'error'; message: string; canRetry: boolean }
 
@@ -1885,11 +1976,27 @@ export async function runStatelessReturnCheck(
       return { kind: 'settled', receipt: result.receipt, cleanupLocal: true }
     }
 
+    if (
+      result.status === 'unallocated_needs_refund' ||
+      (result.status === 'failed' &&
+        (result.failure_code === 'UNALLOCATED_NEEDS_REFUND' ||
+          result.failure_code === 'SHIPPING_BILL_NOT_PAYABLE'))
+    ) {
+      return {
+        kind: 'unallocated',
+        message: describeStoreError(
+          new StoreApiError(409, 'UNALLOCATED_NEEDS_REFUND', 'Unallocated'),
+          { phase: 'capture' }
+        ),
+        cleanupLocal: false,
+      }
+    }
+
     if (readOnly) {
       return {
         kind: 'cancelled',
         message: CANCELLED_CARD_RETURN_MESSAGE,
-        cleanupLocal: result.status === 'cancelled' || result.status === 'failed',
+        cleanupLocal: result.status === 'cancelled',
       }
     }
 
@@ -1914,8 +2021,8 @@ export async function runStatelessReturnCheck(
     return {
       kind: 'failed',
       message:
-        'This payment could not be settled. If you believe funds were debited, please contact support@custom365d.com before paying again.',
-      cleanupLocal: true,
+        'This payment could not be settled. Please do not submit another payment before checking with support@custom365d.com — if funds were captured, our team will assist with refund review.',
+      cleanupLocal: false,
     }
   } catch (err) {
     if (
@@ -1933,7 +2040,7 @@ export async function runStatelessReturnCheck(
       return {
         kind: 'unallocated',
         message: describeStoreError(err, { phase: 'capture' }),
-        cleanupLocal: true,
+        cleanupLocal: false,
       }
     }
 

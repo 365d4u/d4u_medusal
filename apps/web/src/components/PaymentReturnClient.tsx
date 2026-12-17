@@ -16,9 +16,11 @@ import {
   CANCELLED_NO_REF_RETURN_MESSAGE,
   CANCELLED_ORDER_RETURN_MESSAGE,
   captureCardPaymentIntent,
+  clearCapturedReviewLock,
   clearPaymentAttempt,
   clearPaymentContext,
   describeStoreError,
+  fetchPaymentCard,
   formatPaymentMethodLabel,
   formatShippingFeeBillBadge,
   formatShippingMethodTransition,
@@ -26,12 +28,16 @@ import {
   isPaymentCardReceiptResponse,
   isShippingFeeBillItem,
   isShippingUpgrade,
+  paymentTargetId,
+  readCapturedReviewLock,
   resolvePaymentContext,
   runStatelessReturnCheck,
+  saveCapturedReviewLock,
   StoreApiError,
   type CaptureIntentResponse,
   type PaymentCardReceipt,
   type PendingPaymentContext,
+  type PublicPaymentCard,
 } from '@/lib/store-api'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Badge } from '@/components/ui/Badge'
@@ -97,6 +103,8 @@ export function PaymentReturnClient() {
   const [receipt, setReceipt] = useState<CaptureIntentResponse | null>(null)
   const [statelessReceipt, setStatelessReceipt] =
     useState<PaymentCardReceipt | null>(null)
+  const [paidCardDetails, setPaidCardDetails] =
+    useState<PublicPaymentCard | null>(null)
   const [message, setMessage] = useState<string>('')
   const [canRetryError, setCanRetryError] = useState<boolean>(true)
   const [savedCardToken, setSavedCardToken] = useState<string | null>(null)
@@ -185,6 +193,17 @@ export function PaymentReturnClient() {
           setStatelessReceipt(outcome.receipt)
           setReceipt(null)
           setPhase('settled')
+          if (localCtx?.card_token) {
+            clearCapturedReviewLock(localCtx.card_token)
+            try {
+              const cardSnapshot = await fetchPaymentCard(localCtx.card_token)
+              if (mountedRef.current && requestSeqRef.current === seq) {
+                setPaidCardDetails(cardSnapshot)
+              }
+            } catch {
+              // Cross-origin or transient card fetch failure falls back cleanly to receipt scope note.
+            }
+          }
           cleanupMatchedPayment(localCtx, {
             intentId: queryIntentId,
             ref: queryRef,
@@ -213,24 +232,89 @@ export function PaymentReturnClient() {
         }
 
         if (outcome.kind === 'failed') {
+          // Backend maps unallocated_needs_refund to HTTP 200 { status: 'failed' } on /returns/confirm.
+          // NEVER clear idempotency here; check persisted lock or read-only capture status if same-tab token exists.
+          const existingLock = localCtx?.card_token
+            ? readCapturedReviewLock(localCtx.card_token)
+            : null
+          if (existingLock) {
+            setPhase('unallocated')
+            setMessage(existingLock.message)
+            return
+          }
+          if (localCtx?.card_token && localCtx?.intent_id) {
+            try {
+              const directCaptured = await captureCardPaymentIntent(
+                localCtx.card_token,
+                localCtx.intent_id
+              )
+              if (!mountedRef.current || requestSeqRef.current !== seq) return
+              if (isPaymentCardReceiptResponse(directCaptured)) {
+                settledKeyRef.current = lookupKey
+                clearCapturedReviewLock(localCtx.card_token)
+                setStatelessReceipt(directCaptured.receipt)
+                setReceipt(null)
+                setPhase('settled')
+                try {
+                  const cardSnapshot = await fetchPaymentCard(localCtx.card_token)
+                  if (mountedRef.current && requestSeqRef.current === seq) {
+                    setPaidCardDetails(cardSnapshot)
+                  }
+                } catch {
+                  // Ignore optional card detail fetch failure.
+                }
+                cleanupMatchedPayment(localCtx, {
+                  intentId: queryIntentId,
+                  ref: queryRef,
+                  orderId: queryOrderId,
+                })
+                return
+              }
+            } catch (captureErr) {
+              if (!mountedRef.current || requestSeqRef.current !== seq) return
+              if (captureErr instanceof StoreApiError) {
+                if (captureErr.code === 'UNALLOCATED_NEEDS_REFUND') {
+                  const unallocatedMsg = describeStoreError(captureErr, {
+                    phase: 'capture',
+                  })
+                  saveCapturedReviewLock(localCtx.card_token, {
+                    message: unallocatedMsg,
+                    reference: localCtx.card_no ?? '',
+                    created_at: new Date().toISOString(),
+                  })
+                  setPhase('unallocated')
+                  setMessage(unallocatedMsg)
+                  return
+                }
+                if (captureErr.code === 'CAPTURE_REFUNDED') {
+                  clearCapturedReviewLock(localCtx.card_token)
+                  setPhase('refunded')
+                  setMessage(describeStoreError(captureErr, { phase: 'capture' }))
+                  cleanupMatchedPayment(localCtx, {
+                    intentId: queryIntentId,
+                    ref: queryRef,
+                    orderId: queryOrderId,
+                  })
+                  return
+                }
+              }
+            }
+          }
           setPhase('failed')
           setMessage(outcome.message)
-          cleanupMatchedPayment(localCtx, {
-            intentId: queryIntentId,
-            ref: queryRef,
-            orderId: queryOrderId,
-          })
           return
         }
 
         if (outcome.kind === 'unallocated') {
+          if (localCtx?.card_token) {
+            saveCapturedReviewLock(localCtx.card_token, {
+              message: outcome.message,
+              reference: localCtx.card_no ?? '',
+              created_at: new Date().toISOString(),
+            })
+          }
           setPhase('unallocated')
           setMessage(outcome.message)
-          cleanupMatchedPayment(localCtx, {
-            intentId: queryIntentId,
-            ref: queryRef,
-            orderId: queryOrderId,
-          })
           return
         }
 
@@ -314,6 +398,17 @@ export function PaymentReturnClient() {
         if (isPaymentCardReceiptResponse(captured)) {
           setStatelessReceipt(captured.receipt)
           setReceipt(null)
+          if (isCardFlow && cardToken) {
+            clearCapturedReviewLock(cardToken)
+            try {
+              const cardSnapshot = await fetchPaymentCard(cardToken)
+              if (mountedRef.current && requestSeqRef.current === seq) {
+                setPaidCardDetails(cardSnapshot)
+              }
+            } catch {
+              // Ignore optional card detail fetch failure.
+            }
+          }
         } else {
           setReceipt(captured)
           setStatelessReceipt(null)
@@ -354,9 +449,16 @@ export function PaymentReturnClient() {
             return
           }
           if (err.code === 'UNALLOCATED_NEEDS_REFUND') {
+            const unallocatedMsg = describeStoreError(err, { phase: 'capture' })
+            if (isCardFlow && cardToken) {
+              saveCapturedReviewLock(cardToken, {
+                message: unallocatedMsg,
+                reference: localCtx.card_no ?? '',
+                created_at: new Date().toISOString(),
+              })
+            }
             setPhase('unallocated')
-            setMessage(describeStoreError(err, { phase: 'capture' }))
-            cleanupMatchedPayment(localCtx)
+            setMessage(unallocatedMsg)
             return
           }
         }
@@ -388,6 +490,7 @@ export function PaymentReturnClient() {
     isCardFlowRef.current = !isResumeReturn && queryTarget !== 'order'
     setReceipt(null)
     setStatelessReceipt(null)
+    setPaidCardDetails(null)
     setContext(null)
     setSavedCardToken(null)
     setSavedOrderId(null)
@@ -425,9 +528,20 @@ export function PaymentReturnClient() {
               : receiptHasShipping && receiptHasCustom
                 ? 'Settled Items'
                 : 'Settled Jewelry Pieces'
+          const paidCardItemsById = new Map(
+            (paidCardDetails?.items ?? []).map((cardItem) => [
+              paymentTargetId(cardItem),
+              cardItem,
+            ])
+          )
+          const deselectedIds = paidCardDetails?.deselected_order_ids ?? []
 
           return (
-            <Card padding="lg" className="space-y-6" data-testid="return-settled-receipt">
+            <Card
+              padding="lg"
+              className="space-y-6 min-w-0 overflow-hidden"
+              data-testid="return-settled-receipt"
+            >
               <div className="text-center space-y-3 border-b border-[#E5E5E5] pb-6">
                 <Badge variant="success">✓ Payment Confirmed</Badge>
                 <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.02em] text-[#0B0B0B]">
@@ -470,7 +584,7 @@ export function PaymentReturnClient() {
                           className="p-4 flex items-start justify-between gap-4 bg-[#F6F6F6]/60"
                           data-testid={`return-shipping-item-${item.bill_no}`}
                         >
-                          <div className="min-w-0 space-y-1.5">
+                          <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex flex-wrap items-center gap-2">
                               <Badge
                                 variant={isShippingUpgrade(item) ? 'dark' : 'neutral'}
@@ -482,13 +596,13 @@ export function PaymentReturnClient() {
                                 Separate shipping charge
                               </span>
                             </div>
-                            <p className="text-sm font-semibold text-[#0B0B0B]">
+                            <p className="text-sm font-semibold text-[#0B0B0B] break-words [overflow-wrap:anywhere]">
                               {item.title || formatShippingFeeBillBadge(item)}
                             </p>
-                            <p className="text-xs font-medium text-[#111111]">
+                            <p className="text-xs font-medium text-[#111111] break-words [overflow-wrap:anywhere]">
                               {formatShippingMethodTransition(item)}
                             </p>
-                            <p className="text-xs text-[#595959] tabular-nums">
+                            <p className="text-xs text-[#595959] tabular-nums break-words [overflow-wrap:anywhere]">
                               Order #{item.source_order_no} · Bill {item.bill_no}
                             </p>
                           </div>
@@ -529,6 +643,39 @@ export function PaymentReturnClient() {
                 )}
               </div>
 
+              {deselectedIds.length > 0 ? (
+                <Card
+                  tone="subtle"
+                  padding="sm"
+                  className="space-y-1"
+                  data-testid="return-receipt-deselected"
+                >
+                  <p className="text-xs font-semibold text-[#111111]">
+                    Items Not Included in This Payment
+                  </p>
+                  <p className="text-xs text-[#595959] tabular-nums break-words [overflow-wrap:anywhere]">
+                    {deselectedIds
+                      .map((id) => {
+                        const matched = paidCardItemsById.get(id)
+                        if (!matched) return id
+                        if (isShippingFeeBillItem(matched)) {
+                          return `${formatShippingFeeBillBadge(matched)} ${matched.bill_no} (Order #${matched.source_order_no})`
+                        }
+                        return `Order ${matched.custom_order_no}`
+                      })
+                      .join(', ')}{' '}
+                    — these deselected items remain unpaid.
+                  </p>
+                </Card>
+              ) : !paidCardDetails ? (
+                <p
+                  className="text-xs text-[#595959] leading-relaxed"
+                  data-testid="return-receipt-scope-note"
+                >
+                  This payment covers only the items listed above. Any other items or shipping fee bills not listed above remain unpaid.
+                </p>
+              ) : null}
+
               <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-xs sm:text-sm text-[#595959] leading-relaxed">
                 Order updates belong to{' '}
                 <span className="font-semibold text-[#0B0B0B]">
@@ -540,7 +687,12 @@ export function PaymentReturnClient() {
                   : ' Sign in with a one-time 6-digit email code to track 4-stage progress, approve 3D previews, and manage your order in My Account.'}
               </div>
 
-              {receiptHasCustom ? <ComplianceAssurance compact /> : null}
+              {receiptHasCustom ? (
+                <ComplianceAssurance
+                  compact
+                  includesShippingFee={receiptHasShipping}
+                />
+              ) : null}
 
               <div className="flex flex-col sm:flex-row gap-3 pt-2">
                 <ButtonLink
@@ -812,34 +964,36 @@ export function PaymentReturnClient() {
           </div>
         </Card>
       ) : phase === 'failed' ? (
-        <Card padding="lg" className="text-center space-y-5">
+        <Card
+          padding="lg"
+          className="text-center space-y-5"
+          data-testid="return-failed-notice"
+        >
           <Badge variant="danger">Payment Not Completed</Badge>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
             Payment Could Not Be Settled
           </h1>
           <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
             {message ||
-              'Your payment could not be completed by the payment provider. Please return to your payment card link to try another method or contact support@custom365d.com.'}
+              'This payment could not be settled. Please do not submit another payment before checking with support@custom365d.com — if funds were captured, our team will assist with refund review.'}
           </p>
+          {context?.card_no || context?.order_no ? (
+            <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
+              {context.card_no ? 'Payment Card: ' : 'Order: '}
+              <span className="font-semibold text-[#0B0B0B] tabular-nums">
+                {context.card_no ?? context.order_no}
+              </span>
+            </div>
+          ) : null}
           <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
-            {savedCardToken ? (
-              <ButtonLink
-                href={`/pay/${encodeURIComponent(savedCardToken)}`}
-                variant="primary"
-                className="w-full sm:w-auto"
-              >
-                Return to Payment Card
-              </ButtonLink>
-            ) : (
-              <ButtonLink
-                href="/contact"
-                prefetch={false}
-                variant="primary"
-                className="w-full sm:w-auto"
-              >
-                Contact Support
-              </ButtonLink>
-            )}
+            <ButtonLink
+              href="/contact"
+              prefetch={false}
+              variant="primary"
+              className="w-full sm:w-auto"
+            >
+              Contact Support
+            </ButtonLink>
             <ButtonLink
               href="/account/custom-orders"
               variant="secondary"
@@ -854,18 +1008,18 @@ export function PaymentReturnClient() {
           <div className="text-center space-y-3">
             <Badge variant="success">Refund Completed</Badge>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-              Duplicate or Unallocated Charge Refunded
+              Payment Already Refunded
             </h1>
             <p className="text-sm text-[#595959] leading-relaxed max-w-lg mx-auto">
               {message ||
-                'This duplicate or unallocated charge has already been refunded to your original payment method. Please allow standard bank processing time for the credit to appear on your statement.'}
+                'This duplicate payment has already been refunded to your original payment method. Please allow standard bank processing time for the credit to appear on your statement.'}
             </p>
           </div>
-          {context?.intent_no ? (
+          {context?.card_no || context?.order_no ? (
             <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
-              Reference Number:{' '}
+              {context.card_no ? 'Payment Card: ' : 'Order: '}
               <span className="font-semibold text-[#0B0B0B] tabular-nums">
-                {context.intent_no}
+                {context.card_no ?? context.order_no}
               </span>
             </div>
           ) : null}
@@ -901,50 +1055,70 @@ export function PaymentReturnClient() {
           </div>
         </Card>
       ) : phase === 'unallocated' ? (
-        <Card padding="lg" className="space-y-5" data-testid="return-unallocated-capture">
-          <div className="text-center space-y-3">
-            <Badge variant="warning">Payment Captured · Support Assistance</Badge>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-              Payment Captured — Please Do Not Pay Again
-            </h1>
-            <p className="text-sm text-[#595959] leading-relaxed max-w-lg mx-auto">
-              {message ||
-                'Your payment was captured — please do not submit another payment. Because an item on this payment card could no longer be allocated, our jewelry concierge and finance team have been notified automatically and will prioritize your refund or adjustment.'}
-            </p>
-          </div>
-          <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center space-y-1 text-xs text-[#595959]">
-            {context?.intent_no || queryRef ? (
-              <p>
-                Reference Number:{' '}
-                <span className="font-semibold text-[#0B0B0B] tabular-nums">
-                  {context?.intent_no ?? queryRef}
-                </span>
-              </p>
-            ) : null}
-            <p>
-              Please contact{' '}
-              <a
-                href={`mailto:support@custom365d.com?subject=${encodeURIComponent(`Payment Reference ${context?.intent_no ?? queryRef ?? 'Review'}`)}`}
-                className="font-semibold text-[#0B0B0B] underline underline-offset-4"
-              >
-                support@custom365d.com
-              </a>{' '}
-              with this reference if you need immediate assistance.
-            </p>
-          </div>
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-            <ButtonLink
-              href="/contact"
-              variant="primary"
-              className="w-full sm:w-auto"
+        (() => {
+          const publicRef = context?.card_no || context?.order_no || null
+          const mailSubject = publicRef
+            ? `Payment Support · ${publicRef}`
+            : 'Payment Support Request'
+          return (
+            <Card
+              padding="lg"
+              className="space-y-5"
+              data-testid="return-unallocated-capture"
             >
-              Contact Support
-            </ButtonLink>
-            <ButtonLink href="/" variant="secondary" className="w-full sm:w-auto">
-              Return to Studio Home
-            </ButtonLink>
-          </div>
-        </Card>
+              <div className="text-center space-y-3">
+                <Badge variant="warning">
+                  Payment Captured · Support Assistance
+                </Badge>
+                <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+                  Payment Captured — Please Do Not Pay Again
+                </h1>
+                <p className="text-sm text-[#595959] leading-relaxed max-w-lg mx-auto">
+                  {message ||
+                    'Your payment was captured — please do not submit another payment. Because an item on this payment card could no longer be settled, our jewelry concierge and finance team have been notified automatically and will prioritize your refund or adjustment.'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center space-y-1 text-xs text-[#595959]">
+                {publicRef ? (
+                  <p>
+                    {context?.card_no ? 'Payment Card: ' : 'Order: '}
+                    <span className="font-semibold text-[#0B0B0B] tabular-nums">
+                      {publicRef}
+                    </span>
+                  </p>
+                ) : null}
+                <p>
+                  Please contact{' '}
+                  <a
+                    href={`mailto:support@custom365d.com?subject=${encodeURIComponent(mailSubject)}`}
+                    className="font-semibold text-[#0B0B0B] underline underline-offset-4"
+                  >
+                    support@custom365d.com
+                  </a>{' '}
+                  {publicRef
+                    ? 'with this reference if you need immediate assistance.'
+                    : 'with your payment card number or order number if you need immediate assistance.'}
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                <ButtonLink
+                  href="/contact"
+                  variant="primary"
+                  className="w-full sm:w-auto"
+                >
+                  Contact Support
+                </ButtonLink>
+                <ButtonLink
+                  href="/"
+                  variant="secondary"
+                  className="w-full sm:w-auto"
+                >
+                  Return to Studio Home
+                </ButtonLink>
+              </div>
+            </Card>
+          )
+        })()
       ) : phase === 'auth_required' ? (
         <Card padding="lg" className="text-center space-y-5">
           <Badge variant="warning">Sign In Required</Badge>
