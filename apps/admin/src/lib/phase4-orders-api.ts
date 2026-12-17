@@ -836,17 +836,56 @@ export function computeUnfulfilledItems(order: NativeMedusaOrderDetail): Unfulfi
   return result
 }
 
+export type ExactFulfillmentItemsResult =
+  | { ok: true; items: Array<{ id: string; quantity: number }> }
+  | { ok: false; reason: 'empty' | 'incomplete_item' }
+
+/**
+ * R3 P1-3: Strictly validate & aggregate fulfillment.items with ZERO silent filtering
+ * and ZERO fallback to whole-order line items!
+ * Rejects empty arrays, missing/null line_item_id, and non-positive/non-integer quantities.
+ */
+export function validateExactFulfillmentItems(
+  fulfillment: NativeOrderFulfillment
+): ExactFulfillmentItemsResult {
+  const rawItems = fulfillment.items
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { ok: false, reason: 'empty' }
+  }
+  const grouped = new Map<string, number>()
+  for (const fi of rawItems) {
+    if (!fi || typeof fi !== 'object') {
+      return { ok: false, reason: 'incomplete_item' }
+    }
+    const lineItemId = typeof fi.line_item_id === 'string' ? fi.line_item_id.trim() : ''
+    if (!lineItemId) {
+      return { ok: false, reason: 'incomplete_item' }
+    }
+    const rawQty = fi.quantity
+    if (
+      typeof rawQty !== 'number' ||
+      !Number.isFinite(rawQty) ||
+      !Number.isInteger(rawQty) ||
+      rawQty <= 0
+    ) {
+      return { ok: false, reason: 'incomplete_item' }
+    }
+    grouped.set(lineItemId, (grouped.get(lineItemId) ?? 0) + rawQty)
+  }
+  if (grouped.size === 0) {
+    return { ok: false, reason: 'empty' }
+  }
+  return {
+    ok: true,
+    items: Array.from(grouped.entries()).map(([id, quantity]) => ({ id, quantity })),
+  }
+}
+
 export function extractExactFulfillmentItems(
   fulfillment: NativeOrderFulfillment
 ): Array<{ id: string; quantity: number }> {
-  const grouped = new Map<string, number>()
-  for (const fi of fulfillment.items || []) {
-    if (!fi.line_item_id) continue
-    const qty = Math.trunc(Number(fi.quantity || 0))
-    if (qty <= 0) continue
-    grouped.set(fi.line_item_id, (grouped.get(fi.line_item_id) ?? 0) + qty)
-  }
-  return Array.from(grouped.entries()).map(([id, quantity]) => ({ id, quantity }))
+  const res = validateExactFulfillmentItems(fulfillment)
+  return res.ok ? res.items : []
 }
 
 export function areShipmentItemSnapshotsEqual(
@@ -873,17 +912,12 @@ export function areShipmentItemSnapshotsEqual(
 }
 
 export function deriveShipmentItemsForFulfillment(
-  order: NativeMedusaOrderDetail,
+  _order: NativeMedusaOrderDetail,
   fulfillment: NativeOrderFulfillment
 ): Array<{ id: string; quantity: number }> {
-  const exact = extractExactFulfillmentItems(fulfillment)
-  if (exact.length > 0) {
-    return exact
-  }
-
-  return (order.items || [])
-    .filter(item => item.quantity > 0)
-    .map(item => ({ id: item.id, quantity: Math.trunc(item.quantity) }))
+  // R3 P1-3: NEVER fall back to whole-order items for an existing fulfillment!
+  const res = validateExactFulfillmentItems(fulfillment)
+  return res.ok ? res.items : []
 }
 
 export function extractCarrierFromFulfillment(fulfillment: NativeOrderFulfillment): string | null {
@@ -2356,10 +2390,31 @@ export const phase4OrdersApi = {
           ]
 
     if (existingFulfillment) {
+      // R3 P1-3: Require complete, valid fulfillment.items on EVERY existing-fulfillment shipment (normal AND override).
+      // NEVER fall back to whole-order quantities when items are missing or contain null line_item_id / invalid qty!
+      const exactCheck = validateExactFulfillmentItems(existingFulfillment)
+      if (!exactCheck.ok) {
+        throw new AdminApiError(
+          422,
+          'Fulfillment package item details are missing or incomplete; please reload and verify the package before shipping.',
+          'INCOMPLETE_FULFILLMENT_ITEMS'
+        )
+      }
+      if (
+        explicitShipmentItems &&
+        explicitShipmentItems.length > 0 &&
+        !areShipmentItemSnapshotsEqual(exactCheck.items, explicitShipmentItems)
+      ) {
+        throw new AdminApiError(
+          409,
+          'Fulfillment package item details changed since the original shipment request; please reload and verify.',
+          'FULFILLMENT_ITEMS_DIVERGED'
+        )
+      }
       const shipmentItems =
         explicitShipmentItems && explicitShipmentItems.length > 0
           ? explicitShipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) }))
-          : deriveShipmentItemsForFulfillment(order, existingFulfillment)
+          : exactCheck.items
       const shipmentSnapshot: NativeShipmentRequestSnapshot = {
         fulfillmentId: existingFulfillment.id,
         items: shipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) })),
@@ -2566,8 +2621,23 @@ export const phase4OrdersApi = {
 
     clearPendingFulfillmentIntent(pendingIntent.signature)
     const createdFulfillment = resolved.fulfillment
-    const exactCreatedItems = extractExactFulfillmentItems(createdFulfillment)
-    const shipmentItems = exactCreatedItems.length > 0 ? exactCreatedItems : fulfillItems
+    let shipmentItems: Array<{ id: string; quantity: number }>
+    if (Array.isArray(createdFulfillment.items) && createdFulfillment.items.length > 0) {
+      const createdCheck = validateExactFulfillmentItems(createdFulfillment)
+      if (!createdCheck.ok) {
+        throw new NativeOrderPartialFulfillError(
+          502,
+          'Created fulfillment contains incomplete item details; reload to inspect before shipping.',
+          'INCOMPLETE_FULFILLMENT_ITEMS',
+          createdFulfillment.id,
+          afterFulfill,
+          { requiresHardWriteLock: true, reason: 'missing_fulfillment', createdNewFulfillment: true }
+        )
+      }
+      shipmentItems = createdCheck.items
+    } else {
+      shipmentItems = fulfillItems
+    }
     const shipmentSnapshot: NativeShipmentRequestSnapshot = {
       fulfillmentId: createdFulfillment.id,
       items: shipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) })),

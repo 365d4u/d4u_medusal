@@ -393,6 +393,25 @@ function getSessionStorageStrict(): MinimalStorage | null {
 
 const SHIPPING_BILL_REFUND_KEY_REGEX = /^shpref_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 
+export function isValidShippingBillRefundSignature(sig: string): boolean {
+  if (typeof sig !== 'string' || sig.length === 0 || sig !== sig.trim()) return false
+  const firstSep = sig.indexOf('::')
+  if (firstSep <= 0) return false
+  const billId = sig.slice(0, firstSep)
+  if (!billId || billId !== billId.trim() || /\s/.test(billId)) return false
+  const secondSep = sig.indexOf('::', firstSep + 2)
+  if (secondSep <= firstSep + 2) return false
+  const amountStr = sig.slice(firstSep + 2, secondSep)
+  if (!/^[1-9]\d*$/.test(amountStr)) return false
+  const amountNum = Number(amountStr)
+  if (!Number.isSafeInteger(amountNum) || amountNum <= 0) return false
+  const reason = sig.slice(secondSep + 2)
+  if (!reason || reason !== reason.trim() || reason.length > MAX_SHIPPING_BILL_REASON_LENGTH) {
+    return false
+  }
+  return true
+}
+
 function readRefundKeyMapStrict(storage: MinimalStorage): Record<string, string> {
   let raw: string | null
   try {
@@ -428,6 +447,12 @@ function readRefundKeyMapStrict(storage: MinimalStorage): Record<string, string>
   }
   const map: Record<string, string> = {}
   for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!isValidShippingBillRefundSignature(k)) {
+      throw new ShippingBillRefundStorageError(
+        'STORAGE_CORRUPTED',
+        'Refund idempotency storage contains a corrupted signature key; please verify existing refunds before retrying.'
+      )
+    }
     if (typeof v !== 'string' || !SHIPPING_BILL_REFUND_KEY_REGEX.test(v)) {
       throw new ShippingBillRefundStorageError(
         'STORAGE_CORRUPTED',

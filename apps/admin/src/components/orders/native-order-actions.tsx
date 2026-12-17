@@ -52,6 +52,7 @@ import {
   resolveShipmentDraftTargetTransition,
   subscribeNativeOrderWriteLocks,
   tryAcquireNativeOrderWriteLock,
+  validateExactFulfillmentItems,
   validateFulfillItemsSelection,
   validateNativeRefundInput,
   validateShipmentInput,
@@ -498,6 +499,19 @@ export function NativeOrderActions({
     }
 
     const existingFulfillment = isCreatingNew ? null : selectedUnshippedFulfillment
+    if (existingFulfillment) {
+      // R3 P1-3: Block normal Add Shipment too when existing fulfillment items are empty or incomplete!
+      const pkgCheck = validateExactFulfillmentItems(existingFulfillment)
+      if (!pkgCheck.ok) {
+        setShipError(
+          t(
+            '当前包裹商品明细缺失或不完整（存在空商品 ID 或无效数量），已阻止发货，请先重新加载并核对包裹明细。',
+            'Package item details are missing or incomplete (missing line item ID or invalid quantity). Shipment blocked — please reload and verify.'
+          )
+        )
+        return
+      }
+    }
 
     const shipParams: Parameters<typeof phase4OrdersApi.fulfillAndShipNativeOrder>[0] = {
       order: nativeOrder,
@@ -744,10 +758,10 @@ export function NativeOrderActions({
       return
     }
 
-    const freshExactItems = extractExactFulfillmentItems(freshFulfillment)
+    const freshCheck = validateExactFulfillmentItems(freshFulfillment)
     if (
-      freshExactItems.length === 0 ||
-      !areShipmentItemSnapshotsEqual(freshExactItems, snapshot.items)
+      !freshCheck.ok ||
+      !areShipmentItemSnapshotsEqual(freshCheck.items, snapshot.items)
     ) {
       pendingOverrideRef.current = null
       setUnpaidOverrideOpen(false)
@@ -755,8 +769,8 @@ export function NativeOrderActions({
       setUnpaidOverrideError(null)
       setShipError(
         t(
-          '刷新后的包裹商品明细缺失或已变更，为防止错误扩大发货数量已停止强行放行，请人工核对包裹后再操作。',
-          'Refreshed package items are missing or changed since the warning; force-ship stopped to prevent shipping wrong quantities. Please review manually.'
+          '刷新后的包裹商品明细缺失、不完整或已变更，为防止错误扩大发货数量已停止强行放行，请重新加载并人工核对包裹后再操作。',
+          'Refreshed package items are missing, incomplete, or changed since the warning; force-ship stopped to prevent shipping wrong quantities. Please reload and review manually.'
         )
       )
       return
@@ -1386,6 +1400,36 @@ export function NativeOrderActions({
                 </Label>
               </div>
 
+              {fulfillmentState.mode === 'ship_existing' &&
+                selectedUnshippedFulfillment &&
+                !validateExactFulfillmentItems(selectedUnshippedFulfillment).ok && (
+                  <div
+                    className="rounded-md border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 flex items-center justify-between gap-2"
+                    data-testid="native-ship-incomplete-package-error"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        {t(
+                          '当前包裹商品明细缺失或不完整，无法提交发货，请先重新加载核对。',
+                          'Package item details are missing or incomplete. Reload and verify before shipping.'
+                        )}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs bg-background shrink-0"
+                      onClick={onRetryReloadInPlace ?? onRequestReload}
+                      data-testid="native-ship-incomplete-reload-btn"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>{t('重新加载', 'Reload')}</span>
+                    </Button>
+                  </div>
+                )}
+
               {shipError && (
                 <div
                   className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-start gap-2"
@@ -1405,7 +1449,10 @@ export function NativeOrderActions({
                     controlsLocked ||
                     !currentFulfillGate.allowed ||
                     (fulfillmentState.mode === 'create_and_ship' &&
-                      (locationsLoading || !selectedLocationId))
+                      (locationsLoading || !selectedLocationId)) ||
+                    (fulfillmentState.mode === 'ship_existing' &&
+                      Boolean(selectedUnshippedFulfillment) &&
+                      !validateExactFulfillmentItems(selectedUnshippedFulfillment!).ok)
                   }
                   className="bg-primary hover:bg-primary/90 text-primary-foreground"
                   data-testid="native-ship-submit-btn"

@@ -9,9 +9,11 @@ import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
 import {
   areShipmentItemSnapshotsEqual,
+  deriveShipmentItemsForFulfillment,
   extractExactFulfillmentItems,
   isUncertainFulfillmentMutationError,
   NativeOrderPartialFulfillError,
+  validateExactFulfillmentItems,
 } from '../../src/lib/phase4-orders-api.ts'
 import {
   buildShippingBillPaymentCardItem,
@@ -23,6 +25,7 @@ import {
   getTodayBeijingDate,
   isInvoiceVersionConflictError,
   isLowercaseUuid,
+  isValidShippingBillRefundSignature,
   normalizeNativeSourceOrderNo,
   parseShippingBillUsdToCents,
   ShippingBillRefundStorageError,
@@ -325,6 +328,21 @@ test('Shipping bill refund idempotency key persists with strict read-back verifi
       (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_CORRUPTED'
     )
   }
+
+  // R3 P0: Corrupted map KEYS (empty string, whitespace, bad amount, missing reason) -> HARD-BLOCK even with valid value!
+  assert.equal(isValidShippingBillRefundSignature('shp_01::500::Customer cancel'), true)
+  assert.equal(isValidShippingBillRefundSignature('shp_01::500::Reason::with::colons'), true)
+  for (const badKey of ['', '   ', 'malformed', 'shp_01::0::reason', 'shp_01::-5::reason', 'shp_01::500::', '::500::reason', 'shp 01::500::reason']) {
+    assert.equal(isValidShippingBillRefundSignature(badKey), false)
+    assert.throws(
+      () =>
+        getOrCreateShippingBillRefundKey('shp_01', 500, 'partial fee', {
+          getItem: () => JSON.stringify({ [badKey]: 'shpref_11111111-1111-4111-8111-111111111111' }),
+          setItem: () => {},
+        }),
+      (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_CORRUPTED'
+    )
+  }
 })
 
 test('P2-3: Shipping bill amount accepts >$1,000,000 positive safe integer cents (matching contracts)', () => {
@@ -393,12 +411,48 @@ test('P1-2: NativeOrderPartialFulfillError preserves unpaid_shipping_bills warni
   assert.equal(err.createdNewFulfillment, true)
   assert.ok(extractUnpaidShippingBillWarning(err))
 
-  // R2 P1-2: Strict exact fulfillment item extractor never falls back to whole-order items
+  // R2/R3 P1: Strict exact fulfillment item validator never silently filters null line_item_id or falls back to whole-order items
   assert.deepEqual(
     extractExactFulfillmentItems({
       id: 'ful_empty',
       items: [],
     }),
+    []
+  )
+  assert.deepEqual(
+    validateExactFulfillmentItems({
+      id: 'ful_empty',
+      items: [],
+    }),
+    { ok: false, reason: 'empty' }
+  )
+  assert.deepEqual(
+    validateExactFulfillmentItems({
+      id: 'ful_null_item',
+      items: [
+        { id: 'fi_1', line_item_id: 'oli_803', quantity: 1 },
+        { id: 'fi_bad', line_item_id: null as unknown as string, quantity: 1 },
+      ],
+    }),
+    { ok: false, reason: 'incomplete_item' }
+  )
+  assert.deepEqual(
+    validateExactFulfillmentItems({
+      id: 'ful_bad_qty',
+      items: [{ id: 'fi_1', line_item_id: 'oli_803', quantity: 0 }],
+    }),
+    { ok: false, reason: 'incomplete_item' }
+  )
+  assert.deepEqual(
+    deriveShipmentItemsForFulfillment(
+      {
+        id: 'ord_partial',
+        status: 'pending',
+        items: [{ id: 'oli_803', title: 'Bracelet', quantity: 2, unit_price: 310 }],
+        fulfillments: [],
+      },
+      { id: 'ful_empty', items: [] }
+    ),
     []
   )
   assert.deepEqual(

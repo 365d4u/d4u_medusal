@@ -133,10 +133,13 @@ function createItem282MockMedusa() {
     releaseDelayedInvoiceContactSaveOk: null as (() => void) | null,
     delayCustomOrdersForEmail: null as string | null,
     releaseDelayedCustomOrders: [] as Array<() => void>,
+    delayDraftCreateOnce: false,
+    releaseDelayedDraftCreate: null as (() => void) | null,
     delayBillCreateOnce: false,
     releaseDelayedBillCreate: null as (() => void) | null,
     returnPendingRefundOnceFor: null as string | null,
     stripFulfillmentItemsOnNextGetFor: null as string | null,
+    appendNullLineItemOnNextGetFor: null as string | null,
     failOrderCenterGetOnceFor: null as string | null,
     failInvoiceDetailGetOnceFor: null as string | null,
     failShippingBillsForEmail: null as string | null,
@@ -463,6 +466,60 @@ function createItem282MockMedusa() {
       fulfillments: [] as Array<Record<string, unknown>>,
       payment_collections: [],
     },
+    {
+      id: 'order_std_805',
+      display_id: 805,
+      status: 'pending',
+      fulfillment_status: 'partially_shipped',
+      payment_status: 'captured',
+      email: 'marcus.j@gmail.com',
+      currency_code: 'usd',
+      total: 620,
+      created_at: '2026-12-16T07:00:00.000Z',
+      updated_at: '2026-12-16T07:00:00.000Z',
+      canceled_at: null,
+      summary: {
+        paid_total: 620,
+        refunded_total: 0,
+        current_order_total: 620,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_marcus', email: 'marcus.j@gmail.com', first_name: 'Marcus', last_name: 'Jordan' },
+      items: [
+        {
+          id: 'oli_805',
+          title: 'S925 Rope Chain',
+          quantity: 2,
+          unit_price: 310,
+          variant_sku: 'RC-S925-22',
+          detail: { fulfilled_quantity: 1, shipped_quantity: 1, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Marcus',
+        last_name: 'Jordan',
+        address_1: '888 Sunset Blvd',
+        city: 'Los Angeles',
+        province: 'CA',
+        postal_code: '90069',
+        country_code: 'us',
+        phone: '+1-310-555-0199',
+      },
+      fulfillments: [
+        {
+          id: 'ful_805_shipped',
+          location_id: 'sloc_la',
+          packed_at: '2026-12-16T07:10:00.000Z',
+          shipped_at: '2026-12-16T07:20:00.000Z',
+          delivered_at: null,
+          canceled_at: null,
+          items: [{ id: 'fi_805_1', line_item_id: 'oli_805', quantity: 1 }],
+          labels: [{ tracking_number: 'DHL-805-PART1', tracking_url: '', label_url: '' }],
+          metadata: { carrier: 'DHL' },
+        },
+      ] as Array<Record<string, unknown>>,
+      payment_collections: [],
+    },
   ]
 
   const shippingBills: MockBill[] = [
@@ -775,6 +832,26 @@ function createItem282MockMedusa() {
       no_ocean_limit: false,
       notifications: [],
     },
+    {
+      id: 'order_inv_9105',
+      display_id: 9105,
+      created_at: '2026-12-17T06:00:00.000Z',
+      paid_at: null,
+      amount: 120,
+      currency_code: 'usd',
+      status: 'unpaid',
+      items: [{ title: 'R3 Reopen Serialization Fee', unit_price: 120, quantity: 1 }],
+      invoice_email: 'r3.old@example.com',
+      email: 'r3.old@example.com',
+      note: 'R3 reopen test',
+      customer_note: 'R3 reopen test',
+      contact_version: 1,
+      created_by: 'staff_super',
+      payment_path: '/pay/inv_70w.r3',
+      payment_url: 'https://365d4u.com/pay/inv_70w.r3',
+      no_ocean_limit: false,
+      notifications: [],
+    },
   ]
 
   const allBills = () => [...shippingBills, ...pagedCustomerBills]
@@ -931,6 +1008,12 @@ function createItem282MockMedusa() {
           body.intended_deposit_cents !== undefined ? Number(body.intended_deposit_cents) : null,
       }
       customOrders.unshift(created)
+      if (state.delayDraftCreateOnce) {
+        state.delayDraftCreateOnce = false
+        await new Promise<void>(resolve => {
+          state.releaseDelayedDraftCreate = resolve
+        })
+      }
       return sendJson(201, created)
     }
 
@@ -1148,6 +1231,16 @@ function createItem282MockMedusa() {
         const cloned = JSON.parse(JSON.stringify(nat)) as typeof nat
         for (const f of cloned.fulfillments as Array<Record<string, unknown>>) {
           if (!f.shipped_at) f.items = []
+        }
+        return sendJson(200, { order: cloned })
+      }
+      if (state.appendNullLineItemOnNextGetFor === nat.id) {
+        state.appendNullLineItemOnNextGetFor = null
+        const cloned = JSON.parse(JSON.stringify(nat)) as typeof nat
+        for (const f of cloned.fulfillments as Array<Record<string, unknown>>) {
+          if (!f.shipped_at && Array.isArray(f.items)) {
+            f.items.push({ id: 'fi_null_line', line_item_id: null, quantity: 1 })
+          }
         }
         return sendJson(200, { order: cloned })
       }
@@ -2519,6 +2612,164 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
       // Clicking Retry clears the refresh error banner cleanly
       await page.click('[data-testid="manual-invoice-detail-refresh-retry-btn"]')
       await page.locator('[data-testid="manual-invoice-detail-refresh-error"]').waitFor({ state: 'detached' })
+      await page.keyboard.press('Escape')
+    })
+
+    await t.test('11. R3 Codex Regressions: corrupted map key block, delayed draft POST + 2-draft deposit preservation, null line_item_id + normal Add Shipment block, and per-invoice close/reopen write serialization', async () => {
+      // 1. R3 P0: Corrupted empty signature KEY in sessionStorage with valid shpref_... value MUST hard-block refund POST!
+      await page.goto(`${baseUrl}/orders/payment-cards?tab=shipping-bills`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="shipping-bills-table"]')
+      const refundsBeforeR3P0 = state.capturedBillRefunds.length
+      await page.click('[data-testid="bill-refund-SHP-20261216-R2CORRUPT111"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-dialog"]')
+      await page.fill('[data-testid="refund-shipping-bill-amount-input"]', '5.00')
+      await page.fill('[data-testid="refund-shipping-bill-reason-input"]', 'R3 bad key test')
+
+      await page.evaluate(() => {
+        window.sessionStorage.setItem(
+          'd4u_admin_shipping_bill_refund_keys_v1',
+          JSON.stringify({ '': 'shpref_11111111-1111-4111-8111-111111111111' })
+        )
+      })
+      await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-error"]')
+      assert.equal(
+        state.capturedBillRefunds.length,
+        refundsBeforeR3P0,
+        'Corrupted empty signature key MUST hard-block refund POST'
+      )
+      await page.evaluate(() => window.sessionStorage.removeItem('d4u_admin_shipping_bill_refund_keys_v1'))
+      await page.keyboard.press('Escape')
+
+      // 2A. R3 P1-2: Delayed draft POST (already persisted in DB) + same-customer re-select MUST still apply $10.00 deposit!
+      await page.click('[data-testid="tab-custom-cards"]')
+      await page.fill('[data-testid="card-customer-search-input"]', 'marcus')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.click('[data-testid="customer-option-marcus.j@gmail.com"]')
+      await page.waitForSelector('[data-testid="payables-list"]')
+
+      state.delayDraftCreateOnce = true
+      await page.fill('[data-testid="draft-title-input"]', 'R3 Delayed POST Deposit')
+      await page.fill('[data-testid="draft-total-input"]', '100.00')
+      await page.fill('[data-testid="draft-deposit-input"]', '10.00')
+      await page.click('[data-testid="draft-create-submit"]')
+      await page.waitForTimeout(150)
+
+      // Re-select SAME customer (cus_marcus) while POST response is still delayed!
+      // The GET picks up the persisted draft CO-20261217-203 before POST resolves.
+      await page.fill('[data-testid="card-customer-search-input"]', 'marcus')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.click('[data-testid="customer-option-marcus.j@gmail.com"]')
+      await page.waitForSelector('[data-testid="payable-amount-CO-20261217-203"]')
+      // Issue button must be disabled while creatingDraft is in flight!
+      assert.equal(await page.locator('[data-testid="issue-payment-card-btn"]').isDisabled(), true)
+
+      // Release delayed POST -> deposit MUST update to 10.00 (NOT stay 100.00)!
+      const releaseDraft = state.releaseDelayedDraftCreate as (() => void) | null
+      state.releaseDelayedDraftCreate = null
+      releaseDraft?.()
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="payable-amount-CO-20261217-203"]') as HTMLInputElement | null)
+            ?.value === '10.00'
+      )
+
+      // 2B. R3 P1-2: Brand-new email, hold first GET, create Draft #1 ($100/$10), re-search, create Draft #2 ($100/$10) -> BOTH stay 10.00!
+      state.delayCustomOrdersForEmail = 'r3.two@example.com'
+      state.releaseDelayedCustomOrders = []
+      await page.fill('[data-testid="card-customer-search-input"]', 'r3.two@example.com')
+      await page.fill('[data-testid="draft-title-input"]', 'R3 Two Draft #1')
+      await page.fill('[data-testid="draft-total-input"]', '100.00')
+      await page.fill('[data-testid="draft-deposit-input"]', '10.00')
+      await page.click('[data-testid="draft-create-submit"]')
+      await page.waitForTimeout(150)
+
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.waitForTimeout(150)
+
+      await page.fill('[data-testid="draft-title-input"]', 'R3 Two Draft #2')
+      await page.fill('[data-testid="draft-total-input"]', '100.00')
+      await page.fill('[data-testid="draft-deposit-input"]', '10.00')
+      await page.click('[data-testid="draft-create-submit"]')
+      await page.waitForTimeout(150)
+
+      state.delayCustomOrdersForEmail = null
+      for (const rel of state.releaseDelayedCustomOrders) rel()
+      state.releaseDelayedCustomOrders = []
+
+      await page.waitForSelector('[data-testid="payable-amount-CO-20261217-204"]')
+      await page.waitForSelector('[data-testid="payable-amount-CO-20261217-205"]')
+      assert.equal(await page.inputValue('[data-testid="payable-amount-CO-20261217-204"]'), '10.00')
+      assert.equal(await page.inputValue('[data-testid="payable-amount-CO-20261217-205"]'), '10.00')
+
+      // 3. R3 P1-3: Null line_item_id in refreshed package MUST stop BOTH step-2 override AND normal Add Shipment!
+      await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="orders-table"]')
+      // Row 5 is #805 (2 qty, 1 shipped, 1 remaining)
+      await page.locator('[data-testid="orders-table"] tbody tr').nth(4).click()
+      await page.waitForSelector('[data-testid="order-detail-sheet"]')
+      await page.waitForSelector('[data-testid="native-ship-tracking-number"]')
+
+      state.step2ShipmentWarningOnceFor = 'order_std_805'
+      state.appendNullLineItemOnNextGetFor = 'order_std_805'
+      await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-805-NULLITEM')
+      await page.click('[data-testid="native-ship-submit-btn"]')
+      await page.waitForSelector('[data-testid="unpaid-shipping-bill-override-dialog"]')
+      await page.fill('[data-testid="force-ship-reason-input"]', 'Try override with null line_item_id')
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="confirm-force-ship-btn"]') as HTMLButtonElement | null
+        return Boolean(btn && !btn.disabled)
+      })
+      await page.click('[data-testid="confirm-force-ship-btn"]')
+      await page.locator('[data-testid="unpaid-shipping-bill-override-dialog"]').waitFor({ state: 'detached' })
+      await page.waitForTimeout(200)
+
+      // Override MUST have stopped (only 1 POST /shipments) AND normal Add Shipment MUST ALSO be disabled with incomplete-package banner!
+      assert.equal(
+        state.capturedNativeShipPosts.filter(p => p.orderId === 'order_std_805').length,
+        1,
+        'Refreshed fulfillment with null line_item_id MUST block step-2 override'
+      )
+      await page.waitForSelector('[data-testid="native-ship-incomplete-package-error"]')
+      assert.equal(
+        await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(),
+        true,
+        'Normal Add Shipment MUST also be disabled when existing package items are incomplete'
+      )
+
+      // 4. R3 P1-6 & P2-6: Close & reopen invoice #9105 while contact save is in flight MUST keep Save/Resend/Void disabled until save settles & refreshes!
+      await page.goto(`${baseUrl}/orders/payment-cards?tab=manual-invoices`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="manual-invoices-table"]')
+      await page.click('[data-testid="manual-invoice-row-9105"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-sheet"]')
+
+      state.delayInvoiceContactSaveOkNumber = '9105'
+      await page.fill('[data-testid="manual-invoice-edit-email-input"]', 'r3.new@example.com')
+      await page.click('[data-testid="manual-invoice-save-contact-btn"]')
+      await page.waitForTimeout(150)
+
+      // Close #9105 via Esc while save is still in flight, then IMMEDIATELY reopen #9105!
+      await page.keyboard.press('Escape')
+      await page.locator('[data-testid="manual-invoice-detail-sheet"]').waitFor({ state: 'detached' })
+      await page.click('[data-testid="manual-invoice-row-9105"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-sheet"]')
+      await page.waitForSelector('[data-testid="manual-invoice-resend-btn"]')
+
+      // ALL THREE actions MUST remain disabled while the in-flight save for #9105 has not settled!
+      assert.equal(await page.locator('[data-testid="manual-invoice-save-contact-btn"]').isDisabled(), true)
+      assert.equal(await page.locator('[data-testid="manual-invoice-resend-btn"]').isDisabled(), true)
+      assert.equal(await page.locator('[data-testid="manual-invoice-void-btn"]').isDisabled(), true)
+
+      // Release delayed save -> #9105 updates to r3.new@example.com, refreshes, and cleanly unlocks!
+      const releaseR3Save = state.releaseDelayedInvoiceContactSaveOk as (() => void) | null
+      state.releaseDelayedInvoiceContactSaveOk = null
+      releaseR3Save?.()
+      await page.waitForFunction(() => {
+        const recip = document.querySelector('[data-testid="manual-invoice-saved-recipient"]')?.textContent || ''
+        const resendBtn = document.querySelector('[data-testid="manual-invoice-resend-btn"]') as HTMLButtonElement | null
+        return recip.includes('r3.new@example.com') && Boolean(resendBtn && !resendBtn.disabled)
+      })
+      assert.equal(await page.locator('[data-testid="manual-invoice-void-btn"]').isDisabled(), false)
       await page.keyboard.press('Escape')
     })
 

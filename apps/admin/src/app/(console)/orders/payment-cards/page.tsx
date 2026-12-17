@@ -205,25 +205,32 @@ function PaymentCardsContent() {
   // Inline create shipping bill dialog (Tab 1)
   const [inlineBillDialogOpen, setInlineBillDialogOpen] = React.useState(false)
 
-  // Request sequence guards (P1-10) & coalesced pending auto-select preference (P1-5)
+  // Request sequence guards (P1-10), customer-context epoch (R3 P1-2) & coalesced pending auto-select preference (P1-5)
   const customerSeqRef = React.useRef(0)
+  const customerContextSeqRef = React.useRef(0)
   const customerAbortRef = React.useRef<AbortController | null>(null)
   const customerSearchSeqRef = React.useRef(0)
   const specSeqRef = React.useRef(0)
   const cardsSeqRef = React.useRef(0)
+  const activeCustomerRef = React.useRef<{ email: string; customerId?: string }>({
+    email: selectedCustomerEmail,
+    customerId: selectedCustomerId,
+  })
+  activeCustomerRef.current = { email: selectedCustomerEmail, customerId: selectedCustomerId }
   const pendingAutoSelectRef = React.useRef<{
     email: string
     orderId?: string
     billId?: string
     preferredAmountCents?: number | null
   } | null>(null)
-  // R2 P1-1: Keep explicit draft deposit keyed by created draft orderId until applied or switched to another customer
-  const draftDepositByOrderIdRef = React.useRef<Map<string, { email: string; amountCents: number }>>(
-    new Map()
-  )
+  // R2/R3 P1: Persistent explicit draft deposit map keyed by draft orderId (survives same-customer re-search & multi-draft creation)
+  const draftDepositByOrderIdRef = React.useRef<
+    Map<string, { email: string; customerId?: string; amountCents: number }>
+  >(new Map())
+  const userEditedOrderIdsRef = React.useRef<Set<string>>(new Set())
   // R2 P1-4: Bind inline shipping-bill creation callback to the dialog's active open session & customer context
   const inlineBillDialogCtxRef = React.useRef<{
-    customerSeq: number
+    customerContextSeq: number
     email: string
     customerId?: string
   } | null>(null)
@@ -548,27 +555,26 @@ function PaymentCardsContent() {
           return next
         })
 
-        // R2 P1-1: Apply explicit draft deposit preserved by draft orderId, and consume only once observed!
-        const matchedDraftDeposits = new Map<string, number>()
-        for (const item of eligibleOrders) {
-          const saved = draftDepositByOrderIdRef.current.get(item.orderId)
-          if (saved && saved.email === clean && saved.amountCents > 0) {
-            matchedDraftDeposits.set(item.orderId, saved.amountCents)
-          }
-        }
+        // R2/R3 P1: Apply explicit draft deposit preserved by draft orderId whenever user has not manually edited it.
+        // Keep entries in draftDepositByOrderIdRef until switching to a genuinely different customer (or manual edit),
+        // so same-customer re-searches, keyPrefix transitions, and multi-draft creation NEVER fall back to full total!
         setAmountByKey(prev => {
           const next = { ...prev }
           for (const item of eligibleOrders) {
             const k = `${keyPrefix}:${item.orderId}`
-            const savedDraftDepositCents = matchedDraftDeposits.get(item.orderId)
-            if (savedDraftDepositCents && savedDraftDepositCents > 0) {
-              if (next[k] === undefined) {
-                next[k] = formatCentsToInput(savedDraftDepositCents)
-              }
+            const savedDraft = draftDepositByOrderIdRef.current.get(item.orderId)
+            const hasSavedDraftDeposit =
+              savedDraft &&
+              savedDraft.email === clean &&
+              savedDraft.amountCents > 0 &&
+              !userEditedOrderIdsRef.current.has(item.orderId)
+            if (hasSavedDraftDeposit) {
+              next[k] = formatCentsToInput(savedDraft.amountCents)
             } else if (
               effectiveAutoSelectOrderId === item.orderId &&
               effectivePreferredAmountCents &&
-              effectivePreferredAmountCents > 0
+              effectivePreferredAmountCents > 0 &&
+              !userEditedOrderIdsRef.current.has(item.orderId)
             ) {
               next[k] = formatCentsToInput(effectivePreferredAmountCents)
             } else if (next[k] === undefined) {
@@ -577,9 +583,6 @@ function PaymentCardsContent() {
           }
           return next
         })
-        for (const oid of matchedDraftDeposits.keys()) {
-          draftDepositByOrderIdRef.current.delete(oid)
-        }
       } catch (err) {
         if (controller.signal.aborted || seq !== customerSeqRef.current) return
         setPayables([])
@@ -645,14 +648,18 @@ function PaymentCardsContent() {
   ) => {
     const clean = email.trim().toLowerCase()
     const incomingId = id?.trim() || undefined
+    const prevEmail = activeCustomerRef.current.email
+    const prevId = activeCustomerRef.current.customerId
     // If re-searching the SAME email without a resolved customer_id, preserve current selectedCustomerId
     // so keyPrefix stays stable and in-flight draft deposit preferences are never dropped.
-    const normalizedId =
-      incomingId ?? (clean === selectedCustomerEmail ? selectedCustomerId : undefined)
+    const normalizedId = incomingId ?? (clean === prevEmail ? prevId : undefined)
     const isSameCustomer =
-      clean === selectedCustomerEmail &&
-      ((normalizedId && normalizedId === selectedCustomerId) ||
-        (!normalizedId && !selectedCustomerId))
+      clean === prevEmail &&
+      ((normalizedId && normalizedId === prevId) || (!normalizedId && !prevId))
+    const isDifferentCustomer = Boolean(
+      prevEmail &&
+        (clean !== prevEmail || (incomingId && prevId && incomingId !== prevId))
+    )
 
     setCustomerInput(clean)
     setCustomerResults([])
@@ -664,26 +671,31 @@ function PaymentCardsContent() {
         billId: opts.autoSelectBillId,
         preferredAmountCents: opts.preferredAmountCents,
       }
-    } else if (!isSameCustomer) {
+    } else if (isDifferentCustomer) {
       pendingAutoSelectRef.current = null
     }
 
     if (isSameCustomer) {
-      void loadCustomerPayables(clean, normalizedId ?? selectedCustomerId, opts)
+      void loadCustomerPayables(clean, normalizedId ?? prevId, opts)
       return
     }
 
-    // Switching to a genuinely different customer: clear previous customer's draft deposit map
-    draftDepositByOrderIdRef.current.clear()
+    if (isDifferentCustomer) {
+      // Switching to a genuinely different customer: bump context epoch & clear previous customer's draft deposit map
+      customerContextSeqRef.current += 1
+      draftDepositByOrderIdRef.current.clear()
+      userEditedOrderIdsRef.current.clear()
+      setIssuedCard(null)
+      setExemptOcean(false)
+      resetInlineDraftForm()
+    }
     customerAbortRef.current?.abort()
     customerSeqRef.current += 1
+    activeCustomerRef.current = { email: clean, customerId: normalizedId }
     setPayables([])
     setPayablesError(null)
     setShippingBillsError(null)
     setPayablesTruncated(false)
-    setIssuedCard(null)
-    setExemptOcean(false)
-    resetInlineDraftForm()
     setSelectedCustomerEmail(clean)
     setSelectedCustomerId(normalizedId)
     setCardsOffset(0)
@@ -714,7 +726,7 @@ function PaymentCardsContent() {
 
   const handleRefProductChange = async (productId: string) => {
     const seq = ++specSeqRef.current
-    const startCustomerSeq = customerSeqRef.current
+    const startCustomerCtxSeq = customerContextSeqRef.current
     const prevAuto = { ...autoFilledRef.current }
 
     setRefProductId(productId)
@@ -747,7 +759,7 @@ function PaymentCardsContent() {
 
     try {
       const specRes = await adminApi.getProductPricingSpec(productId)
-      if (seq !== specSeqRef.current || startCustomerSeq !== customerSeqRef.current) return
+      if (seq !== specSeqRef.current || startCustomerCtxSeq !== customerContextSeqRef.current) return
       const rp = specRes.resolved_pricing
       if (rp?.pricing_mode === 'custom_quote') {
         let autoDeposit: string | null = null
@@ -823,7 +835,7 @@ function PaymentCardsContent() {
       return
     }
 
-    const submitSeq = customerSeqRef.current
+    const submitCustomerCtxSeq = customerContextSeqRef.current
     setCreatingDraft(true)
     try {
       const created: CustomOrderRecord & { intended_deposit_cents?: number | null } =
@@ -844,7 +856,17 @@ function PaymentCardsContent() {
           ...(draftNote.trim() ? { note: draftNote.trim() } : {}),
         })
 
-      if (submitSeq !== customerSeqRef.current) {
+      const createdEmail = created.customer_email.trim().toLowerCase()
+      const curCustomer = activeCustomerRef.current
+      const stillSameCustomer =
+        submitCustomerCtxSeq === customerContextSeqRef.current &&
+        (!curCustomer.email ||
+          (curCustomer.email === createdEmail &&
+            (!curCustomer.customerId ||
+              !created.customer_id ||
+              curCustomer.customerId === created.customer_id)))
+
+      if (!stillSameCustomer) {
         toast.info(
           t(
             `已为 ${created.customer_email} 创建草稿 ${created.order_no}（当前已切换其他客户）`,
@@ -859,13 +881,25 @@ function PaymentCardsContent() {
         created.intended_deposit_cents ??
         (created.product_total_cents || totalCents)
 
-      const createdEmail = created.customer_email.trim().toLowerCase()
-      const createdCustomerId = created.customer_id || selectedCustomerId
+      const createdCustomerId = created.customer_id || curCustomer.customerId
       if (preferredChargeCents > 0) {
         draftDepositByOrderIdRef.current.set(created.id, {
           email: createdEmail,
+          customerId: createdCustomerId,
           amountCents: preferredChargeCents,
         })
+        // R3 P1: Immediately apply explicit deposit even if an interleaved same-customer GET
+        // already loaded this draft with default full total while POST was in flight!
+        if (!userEditedOrderIdsRef.current.has(created.id)) {
+          const formatted = formatCentsToInput(preferredChargeCents)
+          const targetKey = `${createdCustomerId || createdEmail}:${created.id}`
+          const currentKey = `${curCustomer.customerId || curCustomer.email || createdEmail}:${created.id}`
+          setAmountByKey(prev => ({
+            ...prev,
+            [targetKey]: formatted,
+            ...(currentKey !== targetKey ? { [currentKey]: formatted } : {}),
+          }))
+        }
       }
       resetInlineDraftForm()
       toast.success(
@@ -874,8 +908,8 @@ function PaymentCardsContent() {
           `Created custom draft ${created.order_no} and selected it`
         )
       )
-      // P1-4 & P1-5 & R2 P1-1: Route through unified switchActiveCustomer; draftDepositByOrderIdRef
-      // retains the explicit deposit even if the same email/customer is re-searched before GET completes!
+      // P1-4, P1-5, R2/R3 P1: Route through unified switchActiveCustomer; persistent draftDepositByOrderIdRef
+      // retains the explicit deposit across same-customer re-search, concurrent POST, and multi-draft creation!
       switchActiveCustomer(createdEmail, createdCustomerId, {
         autoSelectOrderId: created.id,
         preferredAmountCents: preferredChargeCents,
@@ -889,7 +923,7 @@ function PaymentCardsContent() {
 
   const handleOpenInlineBillDialog = () => {
     inlineBillDialogCtxRef.current = {
-      customerSeq: customerSeqRef.current,
+      customerContextSeq: customerContextSeqRef.current,
       email: selectedCustomerEmail,
       customerId: selectedCustomerId,
     }
@@ -908,9 +942,9 @@ function PaymentCardsContent() {
     const ctx = inlineBillDialogCtxRef.current
     if (
       !ctx ||
-      ctx.customerSeq !== customerSeqRef.current ||
-      ctx.email !== selectedCustomerEmail ||
-      ctx.customerId !== selectedCustomerId
+      ctx.customerContextSeq !== customerContextSeqRef.current ||
+      ctx.email !== activeCustomerRef.current.email ||
+      ctx.customerId !== activeCustomerRef.current.customerId
     ) {
       return
     }
@@ -1459,9 +1493,11 @@ function PaymentCardsContent() {
                                 </Label>
                                 <Input
                                   value={amountVal}
-                                  onChange={e =>
+                                  onChange={e => {
+                                    userEditedOrderIdsRef.current.add(item.orderId)
+                                    draftDepositByOrderIdRef.current.delete(item.orderId)
                                     setAmountByKey(prev => ({ ...prev, [k]: e.target.value }))
-                                  }
+                                  }}
                                   className="w-28 h-8 text-xs tabular-nums"
                                   data-testid={`payable-amount-${item.orderNo}`}
                                 />
@@ -1733,6 +1769,7 @@ function PaymentCardsContent() {
                       type="button"
                       onClick={() => void handleIssueCard()}
                       disabled={
+                        creatingDraft ||
                         issuingCard ||
                         loadingPayables ||
                         selectedItems.length === 0 ||

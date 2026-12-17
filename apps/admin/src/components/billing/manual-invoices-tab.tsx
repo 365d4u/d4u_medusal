@@ -131,13 +131,69 @@ export function ManualInvoicesTab() {
   // Contact edit state & P2-1 conflict refresh lock
   const [editEmail, setEditEmail] = React.useState('')
   const [editNote, setEditNote] = React.useState('')
-  const [savingContact, setSavingContact] = React.useState(false)
   const [contactError, setContactError] = React.useState<string | null>(null)
   const [contactLockedByConflict, setContactLockedByConflict] = React.useState(false)
   const [contactRefreshError, setContactRefreshError] = React.useState<string | null>(null)
 
+  // R3 P1 + P2: Per-invoice display_id write serialization & monotonic writeEpoch surviving Sheet close/reopen!
+  type InvoiceWriteKind = 'save_contact' | 'resend' | 'void'
+  interface InvoiceWriteCoord {
+    inFlightKind: InvoiceWriteKind | null
+    writeEpoch: number
+    terminalStatus?: 'canceled' | 'paid'
+  }
+  const mountedRef = React.useRef(true)
+  const invoiceWriteCoordRef = React.useRef<Map<string, InvoiceWriteCoord>>(new Map())
+  const [, setWriteCoordTick] = React.useState(0)
+
+  const getInvoiceCoord = React.useCallback((displayId: string): InvoiceWriteCoord => {
+    return invoiceWriteCoordRef.current.get(displayId) ?? { inFlightKind: null, writeEpoch: 0 }
+  }, [])
+
+  const beginInvoiceWrite = React.useCallback(
+    (displayId: string, kind: InvoiceWriteKind): number | null => {
+      const cur = invoiceWriteCoordRef.current.get(displayId) ?? { inFlightKind: null, writeEpoch: 0 }
+      if (cur.inFlightKind !== null) return null
+      if (cur.terminalStatus === 'canceled' || cur.terminalStatus === 'paid') return null
+      const nextEpoch = cur.writeEpoch + 1
+      invoiceWriteCoordRef.current.set(displayId, {
+        inFlightKind: kind,
+        writeEpoch: nextEpoch,
+        terminalStatus: cur.terminalStatus,
+      })
+      if (mountedRef.current) setWriteCoordTick(t => t + 1)
+      return nextEpoch
+    },
+    []
+  )
+
+  const markInvoiceTerminal = React.useCallback(
+    (displayId: string, status: 'canceled' | 'paid') => {
+      const cur = invoiceWriteCoordRef.current.get(displayId) ?? { inFlightKind: null, writeEpoch: 0 }
+      invoiceWriteCoordRef.current.set(displayId, {
+        ...cur,
+        terminalStatus: status,
+      })
+      if (mountedRef.current) setWriteCoordTick(t => t + 1)
+    },
+    []
+  )
+
+  const finishInvoiceWrite = React.useCallback(
+    (displayId: string, expectedEpoch: number, terminalStatus?: 'canceled' | 'paid') => {
+      const cur = invoiceWriteCoordRef.current.get(displayId)
+      if (!cur || cur.writeEpoch !== expectedEpoch) return
+      invoiceWriteCoordRef.current.set(displayId, {
+        inFlightKind: null,
+        writeEpoch: cur.writeEpoch,
+        terminalStatus: terminalStatus ?? cur.terminalStatus,
+      })
+      if (mountedRef.current) setWriteCoordTick(t => t + 1)
+    },
+    []
+  )
+
   // Resend & immutable Void snapshot state (P0-1)
-  const [resending, setResending] = React.useState(false)
   const resendIdempRef = React.useRef<{ sig: string; key: string } | null>(null)
   const [voidSnapshot, setVoidSnapshot] = React.useState<{
     openSessionSeq: number
@@ -145,7 +201,6 @@ export function ManualInvoicesTab() {
     amount: number
     currencyCode: string
   } | null>(null)
-  const [voiding, setVoiding] = React.useState(false)
   const [voidError, setVoidError] = React.useState<string | null>(null)
 
   const isActiveDetailSession = React.useCallback(
@@ -168,16 +223,15 @@ export function ManualInvoicesTab() {
     setContactError(null)
     setContactLockedByConflict(false)
     setContactRefreshError(null)
-    setSavingContact(false)
-    setResending(false)
     resendIdempRef.current = null
     setVoidSnapshot(null)
-    setVoiding(false)
     setVoidError(null)
   }, [])
 
   React.useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       detailAbortRef.current?.abort()
       detailSessionRef.current += 1
       activeDisplayIdRef.current = null
@@ -241,9 +295,17 @@ export function ManualInvoicesTab() {
           if (!opts?.preserveExistingDetailOnError) setDetailError(mismatchMsg)
           return { ok: false, error: mismatchMsg }
         }
-        setDetail(res)
-        setEditEmail(res.invoice.invoice_email ?? '')
-        setEditNote(res.invoice.note ?? '')
+        const coord = getInvoiceCoord(invoiceNumber)
+        if (res.invoice.status === 'canceled' || res.invoice.status === 'paid') {
+          markInvoiceTerminal(invoiceNumber, res.invoice.status)
+        }
+        const normalizedRes =
+          coord.terminalStatus === 'canceled' && res.invoice.status === 'unpaid'
+            ? { ...res, invoice: { ...res.invoice, status: 'canceled' as const } }
+            : res
+        setDetail(normalizedRes)
+        setEditEmail(normalizedRes.invoice.invoice_email ?? '')
+        setEditNote(normalizedRes.invoice.note ?? '')
         setContactLockedByConflict(false)
         setContactRefreshError(null)
         setDetailRefreshError(null)
@@ -264,7 +326,7 @@ export function ManualInvoicesTab() {
         }
       }
     },
-    [isActiveDetailSession, t]
+    [getInvoiceCoord, isActiveDetailSession, markInvoiceTerminal, t]
   )
 
   const openDetail = (inv: LegacyInvoiceRecord) => {
@@ -280,10 +342,7 @@ export function ManualInvoicesTab() {
     setContactError(null)
     setContactLockedByConflict(false)
     setContactRefreshError(null)
-    setSavingContact(false)
-    setResending(false)
     setVoidSnapshot(null)
-    setVoiding(false)
     setVoidError(null)
     resendIdempRef.current = null
     void loadInvoiceDetail(num, session)
@@ -385,37 +444,57 @@ export function ManualInvoicesTab() {
     if (!detail || !selectedNumber || contactLockedByConflict) return
     const targetNumber = selectedNumber
     if (String(detail.invoice.display_id) !== targetNumber) return
-    const session = detailSessionRef.current
+    const writeEpoch = beginInvoiceWrite(targetNumber, 'save_contact')
+    if (writeEpoch === null) return
+
     const version = Number(detail.invoice.contact_version ?? 0)
-    setSavingContact(true)
+    const emailPayload = editEmail.trim()
+    const notePayload = editNote.trim()
     setContactError(null)
     setContactRefreshError(null)
     try {
       const { invoice } = await adminApi.updateManualInvoiceContact(targetNumber, {
-        email: editEmail.trim(),
-        note: editNote.trim(),
+        email: emailPayload,
+        note: notePayload,
         contact_version: version,
       })
-      if (!isActiveDetailSession(session, targetNumber)) return
+      void loadInvoices()
+      if (!mountedRef.current) return
+      const curCoord = getInvoiceCoord(targetNumber)
+      // R3 P2: Never allow a stale writeEpoch or non-terminal save response to overwrite a canceled/paid invoice!
+      if (
+        curCoord.writeEpoch !== writeEpoch ||
+        curCoord.terminalStatus === 'canceled' ||
+        curCoord.terminalStatus === 'paid'
+      ) {
+        return
+      }
+      if (activeDisplayIdRef.current !== targetNumber) return
       toast.success(t('账单收件邮箱与备注已更新', 'Invoice contact updated'))
       resendIdempRef.current = null
-      setDetail(prev =>
-        prev && String(prev.invoice.display_id) === targetNumber
-          ? { ...prev, invoice: { ...prev.invoice, ...invoice } }
-          : prev
-      )
+      setDetail(prev => {
+        if (!prev || String(prev.invoice.display_id) !== targetNumber) return prev
+        if (prev.invoice.status === 'canceled' || prev.invoice.status === 'paid') return prev
+        return { ...prev, invoice: { ...prev.invoice, ...invoice } }
+      })
       setEditEmail(invoice.invoice_email ?? '')
       setEditNote(invoice.note ?? '')
-      void loadInvoices()
+      // Refresh full detail (including if Sheet was closed & reopened during in-flight save) BEFORE unlocking!
+      await loadInvoiceDetail(targetNumber, detailSessionRef.current, {
+        preserveExistingDetailOnError: true,
+      })
     } catch (err) {
-      if (!isActiveDetailSession(session, targetNumber)) return
+      if (!mountedRef.current) return
+      const curCoord = getInvoiceCoord(targetNumber)
+      if (curCoord.writeEpoch !== writeEpoch || activeDisplayIdRef.current !== targetNumber) return
       if (isInvoiceVersionConflictError(err)) {
         // P2-1: Lock contact editing until the follow-up detail GET actually succeeds!
         setContactLockedByConflict(true)
-        const refreshRes = await loadInvoiceDetail(targetNumber, session, {
+        const currentSession = detailSessionRef.current
+        const refreshRes = await loadInvoiceDetail(targetNumber, currentSession, {
           preserveExistingDetailOnError: true,
         })
-        if (!isActiveDetailSession(session, targetNumber)) return
+        if (!isActiveDetailSession(currentSession, targetNumber)) return
         if (refreshRes.ok) {
           toast.warning(
             t(
@@ -434,9 +513,7 @@ export function ManualInvoicesTab() {
         setContactError(err instanceof Error ? err.message : t('保存失败', 'Update failed'))
       }
     } finally {
-      if (isActiveDetailSession(session, targetNumber)) {
-        setSavingContact(false)
-      }
+      finishInvoiceWrite(targetNumber, writeEpoch)
     }
   }
 
@@ -475,14 +552,16 @@ export function ManualInvoicesTab() {
   }
 
   const handleResendEmail = async () => {
-    if (!detail || !selectedNumber || contactLockedByConflict || savingContact) return
+    if (!detail || !selectedNumber || contactLockedByConflict) return
     const targetNumber = selectedNumber
     if (String(detail.invoice.display_id) !== targetNumber) return
-    const session = detailSessionRef.current
     const recipient = (detail.invoice.invoice_email || '').trim()
-    // R2 P1-5: Never resend while email input has unsaved changes or contact save is in flight!
+    // R2/R3 P1: Never resend while email input has unsaved changes or any write is in flight (even across reopen)!
     if (!recipient || editEmail.trim() !== recipient) return
+    const writeEpoch = beginInvoiceWrite(targetNumber, 'resend')
+    if (writeEpoch === null) return
 
+    const session = detailSessionRef.current
     const sig = `${targetNumber}:${recipient}:${detail.invoice.contact_version ?? 0}`
     let idempotencyKey: string
     if (resendIdempRef.current && resendIdempRef.current.sig === sig) {
@@ -492,13 +571,12 @@ export function ManualInvoicesTab() {
       resendIdempRef.current = { sig, key: idempotencyKey }
     }
 
-    setResending(true)
     try {
       await adminApi.resendManualInvoiceEmail(targetNumber, idempotencyKey)
-      if (!isActiveDetailSession(session, targetNumber)) return
+      if (!mountedRef.current || activeDisplayIdRef.current !== targetNumber) return
       resendIdempRef.current = null
       toast.success(t(`已加入重发队列 (${recipient})`, `Resend queued for ${recipient}`))
-      const refreshRes = await loadInvoiceDetail(targetNumber, session, {
+      const refreshRes = await loadInvoiceDetail(targetNumber, detailSessionRef.current, {
         preserveExistingDetailOnError: true,
       })
       if (!isActiveDetailSession(session, targetNumber)) return
@@ -509,19 +587,25 @@ export function ManualInvoicesTab() {
         )
       }
     } catch (err) {
-      if (!isActiveDetailSession(session, targetNumber)) return
+      if (!mountedRef.current || activeDisplayIdRef.current !== targetNumber) return
       toast.error(err instanceof Error ? err.message : t('重发邮件失败', 'Resend failed'))
     } finally {
-      if (isActiveDetailSession(session, targetNumber)) {
-        setResending(false)
-      }
+      finishInvoiceWrite(targetNumber, writeEpoch)
     }
   }
 
   const handleOpenVoidDialog = () => {
     if (!detail || !selectedNumber) return
     const displayId = String(detail.invoice.display_id)
-    if (displayId !== selectedNumber || detail.invoice.status !== 'unpaid') return
+    const coord = getInvoiceCoord(displayId)
+    if (
+      displayId !== selectedNumber ||
+      detail.invoice.status !== 'unpaid' ||
+      coord.inFlightKind !== null ||
+      coord.terminalStatus === 'canceled'
+    ) {
+      return
+    }
     setVoidError(null)
     setVoidSnapshot({
       openSessionSeq: detailSessionRef.current,
@@ -544,16 +628,25 @@ export function ManualInvoicesTab() {
       toast.error(t('账单会话已变更，已取消作废操作', 'Invoice context changed; void cancelled'))
       return
     }
-    setVoiding(true)
+    const writeEpoch = beginInvoiceWrite(displayId, 'void')
+    if (writeEpoch === null) {
+      toast.error(
+        t('当前账单有正在进行的操作，请稍候完成后再试', 'Another action is in progress for this invoice')
+      )
+      return
+    }
     setVoidError(null)
+    let markedCanceled = false
     try {
       const { invoice } = await adminApi.voidManualInvoice(displayId)
+      markedCanceled = true
+      markInvoiceTerminal(displayId, 'canceled')
       void loadInvoices()
-      if (!isActiveDetailSession(openSessionSeq, displayId)) return
-      // R2 P2: Apply returned canceled invoice state IMMEDIATELY so status & Void button update even if detail GET returns 503!
+      if (!mountedRef.current || activeDisplayIdRef.current !== displayId) return
+      // R2/R3 P2: Apply returned canceled invoice state IMMEDIATELY so status & Void button update even if detail GET returns 503!
       setDetail(prev =>
         prev && String(prev.invoice.display_id) === displayId
-          ? { ...prev, invoice: { ...prev.invoice, ...invoice } }
+          ? { ...prev, invoice: { ...prev.invoice, ...invoice, status: 'canceled' } }
           : prev
       )
       setVoidSnapshot(null)
@@ -561,10 +654,10 @@ export function ManualInvoicesTab() {
       setContactRefreshError(null)
       setDetailRefreshError(null)
       toast.success(t(`已作废账单 #${invoice.display_id}`, `Voided invoice #${invoice.display_id}`))
-      const refreshRes = await loadInvoiceDetail(displayId, openSessionSeq, {
+      const refreshRes = await loadInvoiceDetail(displayId, detailSessionRef.current, {
         preserveExistingDetailOnError: true,
       })
-      if (!isActiveDetailSession(openSessionSeq, displayId)) return
+      if (!mountedRef.current || activeDisplayIdRef.current !== displayId) return
       if (!refreshRes.ok && !refreshRes.aborted) {
         setDetailRefreshError(
           refreshRes.error ||
@@ -575,12 +668,11 @@ export function ManualInvoicesTab() {
         )
       }
     } catch (err) {
-      if (!isActiveDetailSession(openSessionSeq, displayId)) return
-      setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
-    } finally {
-      if (isActiveDetailSession(openSessionSeq, displayId)) {
-        setVoiding(false)
+      if (mountedRef.current && isActiveDetailSession(openSessionSeq, displayId)) {
+        setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
       }
+    } finally {
+      finishInvoiceWrite(displayId, writeEpoch, markedCanceled ? 'canceled' : undefined)
     }
   }
 
@@ -596,6 +688,12 @@ export function ManualInvoicesTab() {
     detail && selectedNumber && String(detail.invoice.display_id) === selectedNumber
       ? detail.invoice
       : null
+  const activeWriteCoord = selectedNumber ? getInvoiceCoord(selectedNumber) : null
+  const invoiceWriteInFlight =
+    activeWriteCoord !== null && activeWriteCoord.inFlightKind !== null
+  const savingContact = activeWriteCoord?.inFlightKind === 'save_contact'
+  const resending = activeWriteCoord?.inFlightKind === 'resend'
+  const voiding = activeWriteCoord?.inFlightKind === 'void'
   const detailLink = detailInvoice ? getInvoiceLink(detailInvoice) : null
   const canEditDetail =
     Boolean(detailInvoice) &&
@@ -1268,7 +1366,7 @@ export function ManualInvoicesTab() {
                           onChange={e => setEditEmail(e.target.value)}
                           placeholder="customer@example.com"
                           className="h-8 text-xs"
-                          disabled={contactLockedByConflict || savingContact}
+                          disabled={contactLockedByConflict || invoiceWriteInFlight}
                           data-testid="manual-invoice-edit-email-input"
                         />
                       </div>
@@ -1279,7 +1377,7 @@ export function ManualInvoicesTab() {
                           onChange={e => setEditNote(e.target.value)}
                           maxLength={MAX_MANUAL_INVOICE_NOTE_LENGTH}
                           className="min-h-[60px] text-xs"
-                          disabled={contactLockedByConflict || savingContact}
+                          disabled={contactLockedByConflict || invoiceWriteInFlight}
                           data-testid="manual-invoice-edit-note-input"
                         />
                       </div>
@@ -1292,7 +1390,7 @@ export function ManualInvoicesTab() {
                         <Button
                           type="submit"
                           size="sm"
-                          disabled={savingContact || contactLockedByConflict || detailLoading}
+                          disabled={invoiceWriteInFlight || contactLockedByConflict || detailLoading}
                           data-testid="manual-invoice-save-contact-btn"
                         >
                           {savingContact ? t('保存中...', 'Saving...') : t('保存修改', 'Save Contact')}
@@ -1302,8 +1400,7 @@ export function ManualInvoicesTab() {
                           variant="outline"
                           size="sm"
                           disabled={
-                            resending ||
-                            savingContact ||
+                            invoiceWriteInFlight ||
                             contactLockedByConflict ||
                             !(detailInvoice.invoice_email || '').trim() ||
                             editEmail.trim() !== (detailInvoice.invoice_email || '').trim()
@@ -1319,7 +1416,7 @@ export function ManualInvoicesTab() {
                           variant="outline"
                           size="sm"
                           className="text-red-600 hover:text-red-700 dark:text-red-400 ml-auto"
-                          disabled={detailLoading}
+                          disabled={detailLoading || invoiceWriteInFlight}
                           onClick={handleOpenVoidDialog}
                           data-testid="manual-invoice-void-btn"
                         >
