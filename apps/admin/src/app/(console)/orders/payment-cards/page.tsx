@@ -217,6 +217,16 @@ function PaymentCardsContent() {
     billId?: string
     preferredAmountCents?: number | null
   } | null>(null)
+  // R2 P1-1: Keep explicit draft deposit keyed by created draft orderId until applied or switched to another customer
+  const draftDepositByOrderIdRef = React.useRef<Map<string, { email: string; amountCents: number }>>(
+    new Map()
+  )
+  // R2 P1-4: Bind inline shipping-bill creation callback to the dialog's active open session & customer context
+  const inlineBillDialogCtxRef = React.useRef<{
+    customerSeq: number
+    email: string
+    customerId?: string
+  } | null>(null)
 
   // Reference products & inline draft form with per-field dirty tracking (P1-10 & P1-11)
   // Shipping input intentionally removed: shipping fee upgrades are billed via Shipping Fee Bills.
@@ -501,8 +511,16 @@ function PaymentCardsContent() {
         setPayablesTruncated(ordersRes.truncated || billsRes.truncated)
         setPayablesTotalScanned(ordersRes.orders.length + billsRes.bills.length)
 
-        // Consume pendingAutoSelectRef ONLY now that load succeeded without being aborted!
-        if (pendingPref && pendingAutoSelectRef.current === pendingPref) {
+        // Consume pendingAutoSelectRef ONLY now that load succeeded without being aborted
+        // AND the expected newly created order/bill (if any) was observed in this payload!
+        const observedPendingTarget =
+          !pendingPref ||
+          (pendingPref.orderId
+            ? eligibleOrders.some(o => o.orderId === pendingPref.orderId)
+            : pendingPref.billId
+              ? eligibleBills.some(b => b.billId === pendingPref.billId)
+              : true)
+        if (pendingPref && observedPendingTarget && pendingAutoSelectRef.current === pendingPref) {
           pendingAutoSelectRef.current = null
         }
 
@@ -530,11 +548,24 @@ function PaymentCardsContent() {
           return next
         })
 
+        // R2 P1-1: Apply explicit draft deposit preserved by draft orderId, and consume only once observed!
+        const matchedDraftDeposits = new Map<string, number>()
+        for (const item of eligibleOrders) {
+          const saved = draftDepositByOrderIdRef.current.get(item.orderId)
+          if (saved && saved.email === clean && saved.amountCents > 0) {
+            matchedDraftDeposits.set(item.orderId, saved.amountCents)
+          }
+        }
         setAmountByKey(prev => {
           const next = { ...prev }
           for (const item of eligibleOrders) {
             const k = `${keyPrefix}:${item.orderId}`
-            if (
+            const savedDraftDepositCents = matchedDraftDeposits.get(item.orderId)
+            if (savedDraftDepositCents && savedDraftDepositCents > 0) {
+              if (next[k] === undefined) {
+                next[k] = formatCentsToInput(savedDraftDepositCents)
+              }
+            } else if (
               effectiveAutoSelectOrderId === item.orderId &&
               effectivePreferredAmountCents &&
               effectivePreferredAmountCents > 0
@@ -546,6 +577,9 @@ function PaymentCardsContent() {
           }
           return next
         })
+        for (const oid of matchedDraftDeposits.keys()) {
+          draftDepositByOrderIdRef.current.delete(oid)
+        }
       } catch (err) {
         if (controller.signal.aborted || seq !== customerSeqRef.current) return
         setPayables([])
@@ -610,7 +644,11 @@ function PaymentCardsContent() {
     }
   ) => {
     const clean = email.trim().toLowerCase()
-    const normalizedId = id?.trim() || undefined
+    const incomingId = id?.trim() || undefined
+    // If re-searching the SAME email without a resolved customer_id, preserve current selectedCustomerId
+    // so keyPrefix stays stable and in-flight draft deposit preferences are never dropped.
+    const normalizedId =
+      incomingId ?? (clean === selectedCustomerEmail ? selectedCustomerId : undefined)
     const isSameCustomer =
       clean === selectedCustomerEmail &&
       ((normalizedId && normalizedId === selectedCustomerId) ||
@@ -626,7 +664,7 @@ function PaymentCardsContent() {
         billId: opts.autoSelectBillId,
         preferredAmountCents: opts.preferredAmountCents,
       }
-    } else {
+    } else if (!isSameCustomer) {
       pendingAutoSelectRef.current = null
     }
 
@@ -635,6 +673,8 @@ function PaymentCardsContent() {
       return
     }
 
+    // Switching to a genuinely different customer: clear previous customer's draft deposit map
+    draftDepositByOrderIdRef.current.clear()
     customerAbortRef.current?.abort()
     customerSeqRef.current += 1
     setPayables([])
@@ -821,6 +861,12 @@ function PaymentCardsContent() {
 
       const createdEmail = created.customer_email.trim().toLowerCase()
       const createdCustomerId = created.customer_id || selectedCustomerId
+      if (preferredChargeCents > 0) {
+        draftDepositByOrderIdRef.current.set(created.id, {
+          email: createdEmail,
+          amountCents: preferredChargeCents,
+        })
+      }
       resetInlineDraftForm()
       toast.success(
         t(
@@ -828,8 +874,8 @@ function PaymentCardsContent() {
           `Created custom draft ${created.order_no} and selected it`
         )
       )
-      // P1-4 & P1-5: Route through unified switchActiveCustomer so new-email customer switching
-      // coalesces into a single load and preserves the explicit deposit amount!
+      // P1-4 & P1-5 & R2 P1-1: Route through unified switchActiveCustomer; draftDepositByOrderIdRef
+      // retains the explicit deposit even if the same email/customer is re-searched before GET completes!
       switchActiveCustomer(createdEmail, createdCustomerId, {
         autoSelectOrderId: created.id,
         preferredAmountCents: preferredChargeCents,
@@ -841,7 +887,33 @@ function PaymentCardsContent() {
     }
   }
 
+  const handleOpenInlineBillDialog = () => {
+    inlineBillDialogCtxRef.current = {
+      customerSeq: customerSeqRef.current,
+      email: selectedCustomerEmail,
+      customerId: selectedCustomerId,
+    }
+    setInlineBillDialogOpen(true)
+  }
+
+  const handleInlineBillDialogOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      inlineBillDialogCtxRef.current = null
+    }
+    setInlineBillDialogOpen(nextOpen)
+  }
+
   const handleInlineShippingBillCreated = (bill: ShippingFeeBillDTO) => {
+    // R2 P1-4: Only update active customer payables if the dialog stayed open on the SAME customer context!
+    const ctx = inlineBillDialogCtxRef.current
+    if (
+      !ctx ||
+      ctx.customerSeq !== customerSeqRef.current ||
+      ctx.email !== selectedCustomerEmail ||
+      ctx.customerId !== selectedCustomerId
+    ) {
+      return
+    }
     const cleanEmail = bill.customer_email.trim().toLowerCase()
     const targetCustomerId =
       bill.customer_id || (cleanEmail === selectedCustomerEmail ? selectedCustomerId : undefined)
@@ -1185,7 +1257,7 @@ function PaymentCardsContent() {
                           variant="outline"
                           size="sm"
                           className="h-7 px-2.5 text-xs"
-                          onClick={() => setInlineBillDialogOpen(true)}
+                          onClick={handleOpenInlineBillDialog}
                           data-testid="tab1-create-shipping-bill-btn"
                         >
                           <Plus className="h-3.5 w-3.5" />
@@ -1946,7 +2018,7 @@ function PaymentCardsContent() {
 
             <CreateShippingBillDialog
               open={inlineBillDialogOpen}
-              onOpenChange={setInlineBillDialogOpen}
+              onOpenChange={handleInlineBillDialogOpenChange}
               defaultCustomerEmail={selectedCustomerEmail || customerInput}
               defaultCustomerId={selectedCustomerId}
               onCreated={handleInlineShippingBillCreated}

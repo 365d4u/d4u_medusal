@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { AlertTriangle, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, RefreshCw, ShieldAlert } from 'lucide-react'
 import type { UnpaidShippingBillWarning } from '@/lib/admin-types'
 import { formatMoney } from '@/lib/format'
 import { MAX_FORCE_SHIP_REASON_LENGTH } from '@/lib/shipping-bills-helpers'
@@ -23,6 +23,9 @@ export function UnpaidShippingBillOverrideDialog({
   warning,
   open,
   submitting,
+  confirmDisabled = false,
+  reloadPending = false,
+  onRetryReload,
   error,
   onOpenChange,
   onConfirm,
@@ -30,6 +33,9 @@ export function UnpaidShippingBillOverrideDialog({
   warning: UnpaidShippingBillWarning | null
   open: boolean
   submitting: boolean
+  confirmDisabled?: boolean
+  reloadPending?: boolean
+  onRetryReload?: () => void
   error?: string | null
   onOpenChange: (open: boolean) => void
   onConfirm: (reason: string) => void | Promise<void>
@@ -119,6 +125,33 @@ export function UnpaidShippingBillOverrideDialog({
           />
         </div>
 
+        {reloadPending && !submitting && (
+          <div
+            className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 flex items-center justify-between gap-2"
+            data-testid="override-reload-pending-banner"
+          >
+            <span>
+              {t(
+                '订单状态正在同步或刷新失败，确认放行前需完成最新状态加载。',
+                'Order state is refreshing or refresh failed. Reload before confirming override.'
+              )}
+            </span>
+            {onRetryReload && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs bg-background shrink-0"
+                onClick={onRetryReload}
+                data-testid="override-retry-reload-btn"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>{t('重新加载', 'Retry Reload')}</span>
+              </Button>
+            )}
+          </div>
+        )}
+
         {error && (
           <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
             {error}
@@ -131,13 +164,14 @@ export function UnpaidShippingBillOverrideDialog({
             variant="outline"
             onClick={() => onOpenChange(false)}
             disabled={submitting}
+            data-testid="cancel-force-ship-btn"
           >
             {t('取消', 'Cancel')}
           </Button>
           <Button
             type="button"
             variant="destructive"
-            disabled={!valid || submitting}
+            disabled={!valid || submitting || confirmDisabled}
             onClick={() => void onConfirm(trimmed)}
             data-testid="confirm-force-ship-btn"
           >

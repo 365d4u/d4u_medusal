@@ -123,6 +123,7 @@ export function ManualInvoicesTab() {
   const [detail, setDetail] = React.useState<ManualInvoiceDetailResponse | null>(null)
   const [detailLoading, setDetailLoading] = React.useState(false)
   const [detailError, setDetailError] = React.useState<string | null>(null)
+  const [detailRefreshError, setDetailRefreshError] = React.useState<string | null>(null)
   const detailSessionRef = React.useRef(0)
   const activeDisplayIdRef = React.useRef<string | null>(null)
   const detailAbortRef = React.useRef<AbortController | null>(null)
@@ -163,6 +164,7 @@ export function ManualInvoicesTab() {
     setDetail(null)
     setDetailLoading(false)
     setDetailError(null)
+    setDetailRefreshError(null)
     setContactError(null)
     setContactLockedByConflict(false)
     setContactRefreshError(null)
@@ -244,6 +246,7 @@ export function ManualInvoicesTab() {
         setEditNote(res.invoice.note ?? '')
         setContactLockedByConflict(false)
         setContactRefreshError(null)
+        setDetailRefreshError(null)
         return { ok: true }
       } catch (err) {
         if (controller.signal.aborted || !isActiveDetailSession(expectedSession, invoiceNumber)) {
@@ -273,6 +276,7 @@ export function ManualInvoicesTab() {
     setSelectedNumber(num)
     setDetail(null)
     setDetailError(null)
+    setDetailRefreshError(null)
     setContactError(null)
     setContactLockedByConflict(false)
     setContactRefreshError(null)
@@ -453,13 +457,31 @@ export function ManualInvoicesTab() {
     }
   }
 
+  const handleRetryDetailRefresh = async () => {
+    if (!selectedNumber) return
+    const session = detailSessionRef.current
+    const targetNumber = selectedNumber
+    const refreshRes = await loadInvoiceDetail(targetNumber, session, {
+      preserveExistingDetailOnError: true,
+    })
+    if (!isActiveDetailSession(session, targetNumber)) return
+    if (refreshRes.ok) {
+      toast.success(t('已刷新最新账单详情', 'Refreshed latest invoice details'))
+    } else if (!refreshRes.aborted) {
+      setDetailRefreshError(
+        refreshRes.error || t('刷新账单详情失败，请重试', 'Failed to refresh invoice detail, please retry')
+      )
+    }
+  }
+
   const handleResendEmail = async () => {
-    if (!detail || !selectedNumber || contactLockedByConflict) return
+    if (!detail || !selectedNumber || contactLockedByConflict || savingContact) return
     const targetNumber = selectedNumber
     if (String(detail.invoice.display_id) !== targetNumber) return
     const session = detailSessionRef.current
     const recipient = (detail.invoice.invoice_email || '').trim()
-    if (!recipient) return
+    // R2 P1-5: Never resend while email input has unsaved changes or contact save is in flight!
+    if (!recipient || editEmail.trim() !== recipient) return
 
     const sig = `${targetNumber}:${recipient}:${detail.invoice.contact_version ?? 0}`
     let idempotencyKey: string
@@ -476,7 +498,16 @@ export function ManualInvoicesTab() {
       if (!isActiveDetailSession(session, targetNumber)) return
       resendIdempRef.current = null
       toast.success(t(`已加入重发队列 (${recipient})`, `Resend queued for ${recipient}`))
-      await loadInvoiceDetail(targetNumber, session, { preserveExistingDetailOnError: true })
+      const refreshRes = await loadInvoiceDetail(targetNumber, session, {
+        preserveExistingDetailOnError: true,
+      })
+      if (!isActiveDetailSession(session, targetNumber)) return
+      if (!refreshRes.ok && !refreshRes.aborted) {
+        setDetailRefreshError(
+          refreshRes.error ||
+            t('重发已提交，但刷新最新详情失败，请重试。', 'Resend queued, but refreshing detail failed. Please retry.')
+        )
+      }
     } catch (err) {
       if (!isActiveDetailSession(session, targetNumber)) return
       toast.error(err instanceof Error ? err.message : t('重发邮件失败', 'Resend failed'))
@@ -519,9 +550,30 @@ export function ManualInvoicesTab() {
       const { invoice } = await adminApi.voidManualInvoice(displayId)
       void loadInvoices()
       if (!isActiveDetailSession(openSessionSeq, displayId)) return
-      toast.success(t(`已作废账单 #${invoice.display_id}`, `Voided invoice #${invoice.display_id}`))
+      // R2 P2: Apply returned canceled invoice state IMMEDIATELY so status & Void button update even if detail GET returns 503!
+      setDetail(prev =>
+        prev && String(prev.invoice.display_id) === displayId
+          ? { ...prev, invoice: { ...prev.invoice, ...invoice } }
+          : prev
+      )
       setVoidSnapshot(null)
-      await loadInvoiceDetail(displayId, openSessionSeq, { preserveExistingDetailOnError: true })
+      setContactLockedByConflict(false)
+      setContactRefreshError(null)
+      setDetailRefreshError(null)
+      toast.success(t(`已作废账单 #${invoice.display_id}`, `Voided invoice #${invoice.display_id}`))
+      const refreshRes = await loadInvoiceDetail(displayId, openSessionSeq, {
+        preserveExistingDetailOnError: true,
+      })
+      if (!isActiveDetailSession(openSessionSeq, displayId)) return
+      if (!refreshRes.ok && !refreshRes.aborted) {
+        setDetailRefreshError(
+          refreshRes.error ||
+            t(
+              '账单已作废，但刷新完整详情失败，请点击重试。',
+              'Invoice voided, but refreshing full detail failed. Please retry.'
+            )
+        )
+      }
     } catch (err) {
       if (!isActiveDetailSession(openSessionSeq, displayId)) return
       setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
@@ -1070,6 +1122,26 @@ export function ManualInvoicesTab() {
                   </div>
                 )}
 
+                {detailRefreshError && (
+                  <div
+                    className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 flex items-center justify-between gap-2"
+                    data-testid="manual-invoice-detail-refresh-error"
+                  >
+                    <span>{detailRefreshError}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] bg-background shrink-0"
+                      disabled={detailLoading}
+                      onClick={() => void handleRetryDetailRefresh()}
+                      data-testid="manual-invoice-detail-refresh-retry-btn"
+                    >
+                      {t('重试刷新', 'Retry')}
+                    </Button>
+                  </div>
+                )}
+
                 {/* Overview & Amounts */}
                 <div className="grid grid-cols-3 gap-2.5 rounded-lg border border-border p-3 tabular-nums">
                   <div>
@@ -1173,7 +1245,23 @@ export function ManualInvoicesTab() {
                   {canEditDetail ? (
                     <form onSubmit={handleSaveContact} className="space-y-2.5 pt-1">
                       <div className="space-y-1">
-                        <Label className="text-[11px]">{t('账单收件邮箱', 'Recipient Email')}</Label>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <Label className="text-[11px]">{t('账单收件邮箱', 'Recipient Email')}</Label>
+                          <span
+                            className="text-[11px] text-muted-foreground truncate"
+                            data-testid="manual-invoice-saved-recipient"
+                          >
+                            {t('已保存收件人：', 'Saved: ')}
+                            <span className="font-medium text-foreground">
+                              {(detailInvoice.invoice_email || '').trim() || '—'}
+                            </span>
+                            {editEmail.trim() !== (detailInvoice.invoice_email || '').trim() && (
+                              <span className="ml-1 text-amber-700 dark:text-amber-400">
+                                {t('（未保存）', '(unsaved)')}
+                              </span>
+                            )}
+                          </span>
+                        </div>
                         <Input
                           type="email"
                           value={editEmail}
@@ -1215,8 +1303,10 @@ export function ManualInvoicesTab() {
                           size="sm"
                           disabled={
                             resending ||
+                            savingContact ||
                             contactLockedByConflict ||
-                            !(detailInvoice.invoice_email || '').trim()
+                            !(detailInvoice.invoice_email || '').trim() ||
+                            editEmail.trim() !== (detailInvoice.invoice_email || '').trim()
                           }
                           onClick={() => void handleResendEmail()}
                           data-testid="manual-invoice-resend-btn"

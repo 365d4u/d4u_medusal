@@ -8,11 +8,14 @@ import { AdminApiError } from '../../src/lib/api-client.ts'
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
 import {
+  areShipmentItemSnapshotsEqual,
+  extractExactFulfillmentItems,
   isUncertainFulfillmentMutationError,
   NativeOrderPartialFulfillError,
 } from '../../src/lib/phase4-orders-api.ts'
 import {
   buildShippingBillPaymentCardItem,
+  buildShippingBillRefundSignature,
   clearShippingBillRefundKey,
   extractUnpaidShippingBillWarning,
   generateLowercaseUuid,
@@ -297,6 +300,31 @@ test('Shipping bill refund idempotency key persists with strict read-back verifi
       }),
     (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_WRITE_FAILED'
   )
+
+  // R2 P0: Empty string or whitespace raw storage is corrupted (ONLY null is empty store!)
+  for (const badRaw of ['', '   ', '\n\t']) {
+    assert.throws(
+      () =>
+        getOrCreateShippingBillRefundKey('shp_01', 500, 'test', {
+          getItem: () => badRaw,
+          setItem: () => {},
+        }),
+      (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_CORRUPTED'
+    )
+  }
+
+  // R2 P0: Existing map containing matching signature with null, empty, whitespace, or malformed value -> HARD-BLOCK!
+  const sig = buildShippingBillRefundSignature('shp_01', 500, 'partial fee')
+  for (const badVal of [null, '', '   ', 12345, 'not-a-valid-key', 'shpref_invalid']) {
+    assert.throws(
+      () =>
+        getOrCreateShippingBillRefundKey('shp_01', 500, 'partial fee', {
+          getItem: () => JSON.stringify({ [sig]: badVal }),
+          setItem: () => {},
+        }),
+      (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_CORRUPTED'
+    )
+  }
 })
 
 test('P2-3: Shipping bill amount accepts >$1,000,000 positive safe integer cents (matching contracts)', () => {
@@ -349,13 +377,46 @@ test('P1-2: NativeOrderPartialFulfillError preserves unpaid_shipping_bills warni
     {
       reason: 'shipment_unpaid_bill_warning',
       unpaidShippingBillWarning: warning,
+      shipmentRequestSnapshot: {
+        fulfillmentId: 'ful_802_1',
+        items: [{ id: 'oli_802', quantity: 1 }],
+        labels: [{ tracking_number: 'DHL-802', tracking_url: '', label_url: '' }],
+      },
+      createdNewFulfillment: true,
       data: warning,
     }
   )
   assert.equal(err.reason, 'shipment_unpaid_bill_warning')
   assert.equal(err.createdFulfillmentId, 'ful_802_1')
   assert.equal(err.unpaidShippingBillWarning?.unpaid_shipping_bills[0].bill_no, 'SHP-20261217-STEP2')
+  assert.deepEqual(err.shipmentRequestSnapshot?.items, [{ id: 'oli_802', quantity: 1 }])
+  assert.equal(err.createdNewFulfillment, true)
   assert.ok(extractUnpaidShippingBillWarning(err))
+
+  // R2 P1-2: Strict exact fulfillment item extractor never falls back to whole-order items
+  assert.deepEqual(
+    extractExactFulfillmentItems({
+      id: 'ful_empty',
+      items: [],
+    }),
+    []
+  )
+  assert.deepEqual(
+    extractExactFulfillmentItems({
+      id: 'ful_partial',
+      items: [{ id: 'fi_1', line_item_id: 'oli_803', quantity: 1 }],
+    }),
+    [{ id: 'oli_803', quantity: 1 }]
+  )
+  assert.equal(
+    areShipmentItemSnapshotsEqual([{ id: 'oli_803', quantity: 1 }], [{ id: 'oli_803', quantity: 1 }]),
+    true
+  )
+  assert.equal(
+    areShipmentItemSnapshotsEqual([{ id: 'oli_803', quantity: 2 }], [{ id: 'oli_803', quantity: 1 }]),
+    false
+  )
+  assert.equal(areShipmentItemSnapshotsEqual([], [{ id: 'oli_803', quantity: 1 }]), false)
 })
 
 test('Bilingual translators for shipping bills and manual invoices cover all enums', () => {

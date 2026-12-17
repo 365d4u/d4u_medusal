@@ -418,6 +418,21 @@ export function OrderDetailSheet({
     setReloadNonce(n => n + 1)
   }, [])
 
+  const handleRetryStandardReloadInPlace = React.useCallback(() => {
+    if (!orderId || effectiveKind !== 'standard') {
+      handleRequestReload()
+      return
+    }
+    void runAuthoritativeStandardReload(orderId, coord.mutationEpoch, sheetSessionId)
+  }, [
+    orderId,
+    effectiveKind,
+    coord.mutationEpoch,
+    sheetSessionId,
+    runAuthoritativeStandardReload,
+    handleRequestReload,
+  ])
+
   const unpricedLabel = t('待核对', 'Unpriced')
   const resolvedCustomIdForLink =
     customDetail?.order.id ||
@@ -939,6 +954,7 @@ export function OrderDetailSheet({
                         sheetSessionId={sheetSessionId}
                         writeLocked={isWriteLocked}
                         onRequestReload={handleRequestReload}
+                        onRetryReloadInPlace={handleRetryStandardReloadInPlace}
                       />
                     )}
                 </>

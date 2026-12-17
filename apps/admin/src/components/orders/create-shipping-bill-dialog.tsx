@@ -89,6 +89,8 @@ export function CreateShippingBillDialog({
   const lookupAbortRef = React.useRef<AbortController | null>(null)
   const activeSourceTypeRef = React.useRef<ShippingFeeBillSourceOrderType>('native_order')
   const activeCandidateIdRef = React.useRef<string | null>(null)
+  const mountedRef = React.useRef(true)
+  const openSessionRef = React.useRef(0)
   const isOpenRef = React.useRef(open)
   isOpenRef.current = open
 
@@ -106,7 +108,9 @@ export function CreateShippingBillDialog({
   const isBound = Boolean(boundOrder)
 
   React.useEffect(() => {
+    openSessionRef.current += 1
     cancelAllLookups()
+    setSubmitting(false)
     if (!open) return
     setFormError(null)
     setOrderSearchQuery('')
@@ -137,7 +141,11 @@ export function CreateShippingBillDialog({
   }, [open, boundOrder, defaultCustomerEmail, defaultCustomerId, cancelAllLookups])
 
   React.useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
+      isOpenRef.current = false
+      openSessionRef.current += 1
       cancelAllLookups()
     }
   }, [cancelAllLookups])
@@ -308,19 +316,37 @@ export function CreateShippingBillDialog({
       return
     }
 
+    const submitSession = openSessionRef.current
     setSubmitting(true)
     setFormError(null)
     try {
       const { bill } = await adminApi.createShippingFeeBill(check.payload)
+      // P1-4: Bind callback strictly to the active open dialog session!
+      // If staff closed/reopened the dialog (or switched context) while POST was in flight,
+      // do NOT call onCreated or close a newly opened dialog.
+      if (!mountedRef.current || !isOpenRef.current || submitSession !== openSessionRef.current) {
+        toast.info(
+          t(
+            `已创建物流账单 ${bill.bill_no}（原建单窗口已关闭）`,
+            `Created shipping bill ${bill.bill_no} (dialog was closed)`
+          )
+        )
+        return
+      }
       toast.success(t(`已创建物流账单 ${bill.bill_no}`, `Created shipping bill ${bill.bill_no}`))
       onCreated(bill)
       onOpenChange(false)
     } catch (err) {
+      if (!mountedRef.current || !isOpenRef.current || submitSession !== openSessionRef.current) {
+        return
+      }
       setFormError(
         err instanceof Error ? err.message : t('创建物流账单失败', 'Failed to create shipping bill')
       )
     } finally {
-      setSubmitting(false)
+      if (mountedRef.current && isOpenRef.current && submitSession === openSessionRef.current) {
+        setSubmitting(false)
+      }
     }
   }
 

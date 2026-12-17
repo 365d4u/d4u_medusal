@@ -391,6 +391,8 @@ function getSessionStorageStrict(): MinimalStorage | null {
   return null
 }
 
+const SHIPPING_BILL_REFUND_KEY_REGEX = /^shpref_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
+
 function readRefundKeyMapStrict(storage: MinimalStorage): Record<string, string> {
   let raw: string | null
   try {
@@ -401,27 +403,38 @@ function readRefundKeyMapStrict(storage: MinimalStorage): Record<string, string>
       'Unable to read refund idempotency storage.'
     )
   }
-  if (!raw) return {}
+  // Only treat an absent key (null) as an empty store; empty/whitespace strings are corrupted!
+  if (raw === null) return {}
+  if (raw.trim().length === 0) {
+    throw new ShippingBillRefundStorageError(
+      'STORAGE_CORRUPTED',
+      'Refund idempotency storage is empty or corrupted; please verify existing refunds before retrying.'
+    )
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
     throw new ShippingBillRefundStorageError(
       'STORAGE_CORRUPTED',
-      'Refund idempotency storage is corrupted.'
+      'Refund idempotency storage is corrupted; please verify existing refunds before retrying.'
     )
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new ShippingBillRefundStorageError(
       'STORAGE_CORRUPTED',
-      'Refund idempotency storage has invalid format.'
+      'Refund idempotency storage has invalid format; please verify existing refunds before retrying.'
     )
   }
   const map: Record<string, string> = {}
   for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-    if (typeof v === 'string' && v.trim()) {
-      map[k] = v
+    if (typeof v !== 'string' || !SHIPPING_BILL_REFUND_KEY_REGEX.test(v)) {
+      throw new ShippingBillRefundStorageError(
+        'STORAGE_CORRUPTED',
+        'Existing refund idempotency entry is corrupted; please verify existing refunds before retrying.'
+      )
     }
+    map[k] = v
   }
   return map
 }

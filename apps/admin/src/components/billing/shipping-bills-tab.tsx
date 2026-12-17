@@ -309,12 +309,17 @@ export function ShippingBillsTab({
       idempotencyKey = getOrCreateShippingBillRefundKey(refundTarget.id, amountCents, reason)
     } catch (storageErr) {
       const msg =
-        storageErr instanceof ShippingBillRefundStorageError
+        storageErr instanceof ShippingBillRefundStorageError && storageErr.code === 'STORAGE_CORRUPTED'
           ? t(
-              '浏览器会话存储不可用、损坏或空间已满，无法持久化退款幂等键，已阻止本次退款提交。',
-              'Browser sessionStorage is unavailable, corrupted, or full. Refund submission blocked to prevent duplicates.'
+              '浏览器退款幂等存储数据异常或已损坏，为防止重复退款已阻止提交，请先核对已有退款记录。',
+              'Refund idempotency storage is corrupted. Submission blocked to prevent duplicates — please verify existing refunds first.'
             )
-          : t('无法持久化退款幂等键，已阻止本次退款提交。', 'Failed to persist refund idempotency key; submission blocked.')
+          : storageErr instanceof ShippingBillRefundStorageError
+            ? t(
+                '浏览器会话存储不可用或空间已满，无法持久化退款幂等键，已阻止本次退款提交。',
+                'Browser sessionStorage is unavailable or full. Refund submission blocked to prevent duplicates.'
+              )
+            : t('无法持久化退款幂等键，已阻止本次退款提交。', 'Failed to persist refund idempotency key; submission blocked.')
       setRefundError(msg)
       toast.error(msg)
       return

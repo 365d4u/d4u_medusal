@@ -361,12 +361,21 @@ export interface ShipmentDraftTargetTransitionResult {
   reason: 'none' | 'target_changed' | 'target_shipped_or_removed' | 'post_mutation_verify'
 }
 
+export interface NativeShipmentRequestSnapshot {
+  fulfillmentId: string
+  items: Array<{ id: string; quantity: number }>
+  labels: Array<{ tracking_number: string; tracking_url: string; label_url: string }>
+  noNotification?: boolean
+}
+
 export class NativeOrderPartialFulfillError extends AdminApiError {
   readonly createdFulfillmentId: string | null
   readonly updatedOrder: NativeMedusaOrderDetail | null
   readonly requiresHardWriteLock: boolean
   readonly reason: NativePartialFulfillReason
   readonly unpaidShippingBillWarning: UnpaidShippingBillWarning | null
+  readonly shipmentRequestSnapshot: NativeShipmentRequestSnapshot | null
+  readonly createdNewFulfillment: boolean
 
   constructor(
     status: number,
@@ -378,6 +387,8 @@ export class NativeOrderPartialFulfillError extends AdminApiError {
       requiresHardWriteLock?: boolean
       reason?: NativePartialFulfillReason
       unpaidShippingBillWarning?: UnpaidShippingBillWarning | null
+      shipmentRequestSnapshot?: NativeShipmentRequestSnapshot | null
+      createdNewFulfillment?: boolean
       data?: Record<string, unknown>
     } = {}
   ) {
@@ -388,6 +399,8 @@ export class NativeOrderPartialFulfillError extends AdminApiError {
     this.requiresHardWriteLock = options.requiresHardWriteLock === true
     this.reason = options.reason ?? 'shipment_failed'
     this.unpaidShippingBillWarning = options.unpaidShippingBillWarning ?? null
+    this.shipmentRequestSnapshot = options.shipmentRequestSnapshot ?? null
+    this.createdNewFulfillment = options.createdNewFulfillment ?? true
   }
 }
 
@@ -823,8 +836,7 @@ export function computeUnfulfilledItems(order: NativeMedusaOrderDetail): Unfulfi
   return result
 }
 
-export function deriveShipmentItemsForFulfillment(
-  order: NativeMedusaOrderDetail,
+export function extractExactFulfillmentItems(
   fulfillment: NativeOrderFulfillment
 ): Array<{ id: string; quantity: number }> {
   const grouped = new Map<string, number>()
@@ -834,9 +846,39 @@ export function deriveShipmentItemsForFulfillment(
     if (qty <= 0) continue
     grouped.set(fi.line_item_id, (grouped.get(fi.line_item_id) ?? 0) + qty)
   }
+  return Array.from(grouped.entries()).map(([id, quantity]) => ({ id, quantity }))
+}
 
-  if (grouped.size > 0) {
-    return Array.from(grouped.entries()).map(([id, quantity]) => ({ id, quantity }))
+export function areShipmentItemSnapshotsEqual(
+  a: ReadonlyArray<{ id: string; quantity: number }>,
+  b: ReadonlyArray<{ id: string; quantity: number }>
+): boolean {
+  const mapA = new Map<string, number>()
+  for (const item of a) {
+    const qty = Math.trunc(Number(item.quantity || 0))
+    if (!item.id || qty <= 0) return false
+    mapA.set(item.id, (mapA.get(item.id) ?? 0) + qty)
+  }
+  const mapB = new Map<string, number>()
+  for (const item of b) {
+    const qty = Math.trunc(Number(item.quantity || 0))
+    if (!item.id || qty <= 0) return false
+    mapB.set(item.id, (mapB.get(item.id) ?? 0) + qty)
+  }
+  if (mapA.size === 0 || mapA.size !== mapB.size) return false
+  for (const [id, qty] of mapA.entries()) {
+    if (mapB.get(id) !== qty) return false
+  }
+  return true
+}
+
+export function deriveShipmentItemsForFulfillment(
+  order: NativeMedusaOrderDetail,
+  fulfillment: NativeOrderFulfillment
+): Array<{ id: string; quantity: number }> {
+  const exact = extractExactFulfillmentItems(fulfillment)
+  if (exact.length > 0) {
+    return exact
   }
 
   return (order.items || [])
@@ -2250,6 +2292,8 @@ export const phase4OrdersApi = {
     order: NativeMedusaOrderDetail
     existingFulfillment?: NativeOrderFulfillment | null
     selectedItems?: Array<{ id: string; quantity: number }>
+    explicitShipmentItems?: Array<{ id: string; quantity: number }>
+    explicitLabels?: Array<{ tracking_number: string; tracking_url: string; label_url: string }>
     carrier?: string
     trackingNumber: string
     trackingUrl?: string
@@ -2269,6 +2313,8 @@ export const phase4OrdersApi = {
       order,
       existingFulfillment,
       selectedItems,
+      explicitShipmentItems,
+      explicitLabels,
       carrier = '',
       trackingNumber,
       trackingUrl = '',
@@ -2298,16 +2344,28 @@ export const phase4OrdersApi = {
           }
         : {}
 
-    const labels = [
-      {
-        tracking_number: trackingNumber.trim(),
-        tracking_url: trackingUrl.trim(),
-        label_url: '',
-      },
-    ]
+    const labels =
+      explicitLabels && explicitLabels.length > 0
+        ? explicitLabels.map(l => ({ ...l }))
+        : [
+            {
+              tracking_number: trackingNumber.trim(),
+              tracking_url: trackingUrl.trim(),
+              label_url: '',
+            },
+          ]
 
     if (existingFulfillment) {
-      const shipmentItems = deriveShipmentItemsForFulfillment(order, existingFulfillment)
+      const shipmentItems =
+        explicitShipmentItems && explicitShipmentItems.length > 0
+          ? explicitShipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) }))
+          : deriveShipmentItemsForFulfillment(order, existingFulfillment)
+      const shipmentSnapshot: NativeShipmentRequestSnapshot = {
+        fulfillmentId: existingFulfillment.id,
+        items: shipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) })),
+        labels: labels.map(l => ({ ...l })),
+        noNotification,
+      }
       try {
         const updated = await phase4OrdersApi.createOrderShipment(
           order.id,
@@ -2326,6 +2384,24 @@ export const phase4OrdersApi = {
           createdNewFulfillment: false,
         }
       } catch (err) {
+        const warning = extractUnpaidShippingBillWarning(err)
+        if (warning) {
+          throw new NativeOrderPartialFulfillError(
+            409,
+            warning.message,
+            'UNPAID_SHIPPING_BILL_WARNING',
+            existingFulfillment.id,
+            null,
+            {
+              requiresHardWriteLock: false,
+              reason: 'shipment_unpaid_bill_warning',
+              unpaidShippingBillWarning: warning,
+              shipmentRequestSnapshot: shipmentSnapshot,
+              createdNewFulfillment: false,
+              data: err instanceof AdminApiError ? err.data : undefined,
+            }
+          )
+        }
         if (isUncertainFulfillmentMutationError(err)) {
           const status = err instanceof AdminApiError ? err.status : 503
           const code = err instanceof AdminApiError ? err.code : 'SHIPMENT_OUTCOME_UNCERTAIN'
@@ -2336,7 +2412,7 @@ export const phase4OrdersApi = {
             code,
             existingFulfillment.id,
             null,
-            { requiresHardWriteLock: false, reason: 'shipment_uncertain' }
+            { requiresHardWriteLock: false, reason: 'shipment_uncertain', createdNewFulfillment: false }
           )
         }
         throw err
@@ -2490,13 +2566,20 @@ export const phase4OrdersApi = {
 
     clearPendingFulfillmentIntent(pendingIntent.signature)
     const createdFulfillment = resolved.fulfillment
-    const shipmentItems = deriveShipmentItemsForFulfillment(afterFulfill, createdFulfillment)
+    const exactCreatedItems = extractExactFulfillmentItems(createdFulfillment)
+    const shipmentItems = exactCreatedItems.length > 0 ? exactCreatedItems : fulfillItems
+    const shipmentSnapshot: NativeShipmentRequestSnapshot = {
+      fulfillmentId: createdFulfillment.id,
+      items: shipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) })),
+      labels: labels.map(l => ({ ...l })),
+      noNotification,
+    }
     try {
       const shipped = await phase4OrdersApi.createOrderShipment(
         order.id,
         createdFulfillment.id,
         {
-          items: shipmentItems.length > 0 ? shipmentItems : fulfillItems,
+          items: shipmentItems,
           labels,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
           ...shipOverrideFields,
@@ -2511,7 +2594,7 @@ export const phase4OrdersApi = {
     } catch (err) {
       const warning = extractUnpaidShippingBillWarning(err)
       if (warning) {
-        // P1-2: Preserve BOTH the created fulfillment ID AND the unpaid_shipping_bills warning payload!
+        // P1-2: Preserve created fulfillment ID, exact step-2 shipment request snapshot, AND unpaid_shipping_bills!
         throw new NativeOrderPartialFulfillError(
           409,
           warning.message,
@@ -2522,6 +2605,8 @@ export const phase4OrdersApi = {
             requiresHardWriteLock: false,
             reason: 'shipment_unpaid_bill_warning',
             unpaidShippingBillWarning: warning,
+            shipmentRequestSnapshot: shipmentSnapshot,
+            createdNewFulfillment: true,
             data: err instanceof AdminApiError ? err.data : undefined,
           }
         )

@@ -129,6 +129,15 @@ function createItem282MockMedusa() {
     releaseDelayedCardPost: null as (() => void) | null,
     delayInvoiceContactSaveNumber: null as string | null,
     releaseDelayedInvoiceContactSave: null as (() => void) | null,
+    delayInvoiceContactSaveOkNumber: null as string | null,
+    releaseDelayedInvoiceContactSaveOk: null as (() => void) | null,
+    delayCustomOrdersForEmail: null as string | null,
+    releaseDelayedCustomOrders: [] as Array<() => void>,
+    delayBillCreateOnce: false,
+    releaseDelayedBillCreate: null as (() => void) | null,
+    returnPendingRefundOnceFor: null as string | null,
+    stripFulfillmentItemsOnNextGetFor: null as string | null,
+    failOrderCenterGetOnceFor: null as string | null,
     failInvoiceDetailGetOnceFor: null as string | null,
     failShippingBillsForEmail: null as string | null,
     step2ShipmentWarningOnceFor: 'order_std_802' as string | null,
@@ -358,6 +367,102 @@ function createItem282MockMedusa() {
       fulfillments: [] as Array<Record<string, unknown>>,
       payment_collections: [],
     },
+    {
+      id: 'order_std_803',
+      display_id: 803,
+      status: 'pending',
+      fulfillment_status: 'partially_shipped',
+      payment_status: 'captured',
+      email: 'marcus.j@gmail.com',
+      currency_code: 'usd',
+      total: 620,
+      created_at: '2026-12-16T09:00:00.000Z',
+      updated_at: '2026-12-16T09:00:00.000Z',
+      canceled_at: null,
+      summary: {
+        paid_total: 620,
+        refunded_total: 0,
+        current_order_total: 620,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_marcus', email: 'marcus.j@gmail.com', first_name: 'Marcus', last_name: 'Jordan' },
+      items: [
+        {
+          id: 'oli_803',
+          title: 'S925 Cuban Bracelet',
+          quantity: 2,
+          unit_price: 310,
+          variant_sku: 'CB-S925-8',
+          detail: { fulfilled_quantity: 1, shipped_quantity: 1, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Marcus',
+        last_name: 'Jordan',
+        address_1: '888 Sunset Blvd',
+        city: 'Los Angeles',
+        province: 'CA',
+        postal_code: '90069',
+        country_code: 'us',
+        phone: '+1-310-555-0199',
+      },
+      fulfillments: [
+        {
+          id: 'ful_803_shipped',
+          location_id: 'sloc_la',
+          packed_at: '2026-12-16T09:10:00.000Z',
+          shipped_at: '2026-12-16T09:20:00.000Z',
+          delivered_at: null,
+          canceled_at: null,
+          items: [{ id: 'fi_803_1', line_item_id: 'oli_803', quantity: 1 }],
+          labels: [{ tracking_number: 'DHL-803-PART1', tracking_url: '', label_url: '' }],
+          metadata: { carrier: 'DHL' },
+        },
+      ] as Array<Record<string, unknown>>,
+      payment_collections: [],
+    },
+    {
+      id: 'order_std_804',
+      display_id: 804,
+      status: 'pending',
+      fulfillment_status: 'not_fulfilled',
+      payment_status: 'captured',
+      email: 'marcus.j@gmail.com',
+      currency_code: 'usd',
+      total: 250,
+      created_at: '2026-12-16T08:00:00.000Z',
+      updated_at: '2026-12-16T08:00:00.000Z',
+      canceled_at: null,
+      summary: {
+        paid_total: 250,
+        refunded_total: 0,
+        current_order_total: 250,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_marcus', email: 'marcus.j@gmail.com', first_name: 'Marcus', last_name: 'Jordan' },
+      items: [
+        {
+          id: 'oli_804',
+          title: 'S925 Moissanite Studs',
+          quantity: 1,
+          unit_price: 250,
+          variant_sku: 'MS-S925-1',
+          detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Marcus',
+        last_name: 'Jordan',
+        address_1: '888 Sunset Blvd',
+        city: 'Los Angeles',
+        province: 'CA',
+        postal_code: '90069',
+        country_code: 'us',
+        phone: '+1-310-555-0199',
+      },
+      fulfillments: [] as Array<Record<string, unknown>>,
+      payment_collections: [],
+    },
   ]
 
   const shippingBills: MockBill[] = [
@@ -482,6 +587,37 @@ function createItem282MockMedusa() {
       created_by_staff_id: 'staff_super',
       version: 2,
       created_at: '2026-12-16T11:30:00.000Z',
+      updated_at: '2026-12-16T12:00:00.000Z',
+      deleted_at: null,
+    },
+    {
+      id: 'shp_r2_corrupt',
+      bill_no: 'SHP-20261216-R2CORRUPT111',
+      status: 'paid',
+      source_order_type: 'native_order',
+      source_order_id: 'order_std_804',
+      source_order_no: '804',
+      customer_email: 'marcus.j@gmail.com',
+      customer_id: 'cus_marcus',
+      currency_code: 'usd',
+      original_shipping_method: 'Standard Free',
+      requested_shipping_method: 'FedEx Priority',
+      amount_cents: 4500,
+      shipping_address_json: null,
+      note: 'R2 P0 corrupted key test',
+      paid_total_cents: 4500,
+      refunded_total_cents: 0,
+      paid_payment_card_id: 'pc_hist_02',
+      provider: 'paypal_ppcp',
+      provider_payment_id: 'CAP-R2-1',
+      paid_at: '2026-12-16T12:00:00.000Z',
+      cancelled_at: null,
+      cancelled_by_staff_id: null,
+      cancel_reason: null,
+      override_ship_audit_json: null,
+      created_by_staff_id: 'staff_super',
+      version: 2,
+      created_at: '2026-12-16T11:45:00.000Z',
       updated_at: '2026-12-16T12:00:00.000Z',
       deleted_at: null,
     },
@@ -747,6 +883,11 @@ function createItem282MockMedusa() {
     // Custom Orders
     if (pathname === '/admin/custom-orders' && method === 'GET') {
       const email = (url.searchParams.get('customer_email') || '').toLowerCase()
+      if (state.delayCustomOrdersForEmail && email === state.delayCustomOrdersForEmail) {
+        await new Promise<void>(resolve => {
+          state.releaseDelayedCustomOrders.push(resolve)
+        })
+      }
       const list = email ? customOrders.filter(o => o.customer_email === email) : customOrders
       return sendJson(200, { orders: list, count: list.length, limit: 100, offset: 0 })
     }
@@ -944,10 +1085,21 @@ function createItem282MockMedusa() {
 
     const ocNativeMatch = /^\/admin\/order-center\/orders\/(order_std_\d+)$/.exec(pathname)
     if (ocNativeMatch && method === 'GET') {
+      if (state.failOrderCenterGetOnceFor === ocNativeMatch[1]) {
+        state.failOrderCenterGetOnceFor = null
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Temporary 503 refreshing order center' })
+      }
       const nat = nativeOrders.find(o => o.id === ocNativeMatch[1])
       if (!nat) return sendJson(404, { code: 'NOT_FOUND' })
-      const shipped = (nat.fulfillments as Array<Record<string, unknown>>).some(f => Boolean(f.shipped_at))
-      const packed = (nat.fulfillments as Array<unknown>).length > 0
+      const fulList = nat.fulfillments as Array<Record<string, unknown>>
+      const natItems = nat.items as Array<{
+        quantity: number
+        detail: { fulfilled_quantity: number }
+      }>
+      const allItemsFulfilled = natItems.every(i => i.detail.fulfilled_quantity >= i.quantity)
+      const allFulfillmentsShipped = fulList.length > 0 && fulList.every(f => Boolean(f.shipped_at))
+      const shipped = allItemsFulfilled && allFulfillmentsShipped
+      const packed = fulList.length > 0
       return sendJson(200, {
         order: {
           order_id: String(nat.id),
@@ -990,6 +1142,14 @@ function createItem282MockMedusa() {
         await new Promise<void>(resolve => {
           state.releaseDelayedNativeOrderGet = resolve
         })
+      }
+      if (state.stripFulfillmentItemsOnNextGetFor === nat.id) {
+        state.stripFulfillmentItemsOnNextGetFor = null
+        const cloned = JSON.parse(JSON.stringify(nat)) as typeof nat
+        for (const f of cloned.fulfillments as Array<Record<string, unknown>>) {
+          if (!f.shipped_at) f.items = []
+        }
+        return sendJson(200, { order: cloned })
       }
       return sendJson(200, { order: nat })
     }
@@ -1044,25 +1204,35 @@ function createItem282MockMedusa() {
         }
       }
       const meta = (body.metadata as Record<string, unknown>) || {}
-      const fulId = `ful_${nat.display_id}_1`
+      const fulList = nat.fulfillments as Array<Record<string, unknown>>
+      const fulId = `ful_${nat.display_id}_${fulList.length + 1}`
       const lineItems = nat.items as Array<{
         id: string
         quantity: number
         detail: { fulfilled_quantity: number; shipped_quantity: number; written_off_quantity: number }
       }>
-      const lineItemId = (lineItems[0] || { id: 'oli_1' }).id
-      for (const li of lineItems) {
-        li.detail.fulfilled_quantity = li.quantity
+      const reqItems = Array.isArray(body.items)
+        ? (body.items as Array<{ id: string; quantity: number }>)
+        : lineItems.map(li => ({ id: li.id, quantity: Math.max(1, li.quantity - li.detail.fulfilled_quantity) }))
+      for (const reqItem of reqItems) {
+        const li = lineItems.find(x => x.id === reqItem.id)
+        if (li) {
+          li.detail.fulfilled_quantity = Math.min(li.quantity, li.detail.fulfilled_quantity + Number(reqItem.quantity || 0))
+        }
       }
       nat.fulfillment_status = 'fulfilled'
-      ;(nat.fulfillments as Array<Record<string, unknown>>).push({
+      fulList.push({
         id: fulId,
         location_id: String(body.location_id || 'sloc_la'),
         packed_at: '2026-12-17T10:15:00.000Z',
         shipped_at: null,
         delivered_at: null,
         canceled_at: null,
-        items: [{ id: `fi_${nat.display_id}`, line_item_id: lineItemId, quantity: 1 }],
+        items: reqItems.map((ri, idx) => ({
+          id: `fi_${nat.display_id}_${fulList.length + 1}_${idx}`,
+          line_item_id: ri.id,
+          quantity: Number(ri.quantity || 1),
+        })),
         labels: [],
         metadata: meta,
       })
@@ -1143,6 +1313,12 @@ function createItem282MockMedusa() {
     }
 
     if (pathname === '/admin/shipping-fee-bills' && method === 'POST') {
+      if (state.delayBillCreateOnce) {
+        state.delayBillCreateOnce = false
+        await new Promise<void>(resolve => {
+          state.releaseDelayedBillCreate = resolve
+        })
+      }
       const body = await readJsonBody(req)
       state.capturedBillCreates.push(body)
       billSeq += 1
@@ -1206,8 +1382,11 @@ function createItem282MockMedusa() {
       state.capturedBillRefunds.push({ id: bill.id, body })
       refundCalls += 1
       const amountCents = Number(body.amount_cents)
-      // 1st refund call returns HTTP 200 with refund.status = 'pending'; 2nd retry with same key returns 'succeeded'
-      if (refundCalls === 1) {
+      // 1st refund call (or explicitly requested bill) returns HTTP 200 with refund.status = 'pending'
+      if (refundCalls === 1 || state.returnPendingRefundOnceFor === bill.id) {
+        if (state.returnPendingRefundOnceFor === bill.id) {
+          state.returnPendingRefundOnceFor = null
+        }
         return sendJson(200, {
           bill,
           refund: {
@@ -1465,6 +1644,12 @@ function createItem282MockMedusa() {
           state.releaseDelayedInvoiceContactSave = resolve
         })
         return sendJson(409, { code: 'CONFLICT', message: 'Delayed 409 conflict on closed invoice' })
+      }
+      if (state.delayInvoiceContactSaveOkNumber === invNumberMatch[1]) {
+        state.delayInvoiceContactSaveOkNumber = null
+        await new Promise<void>(resolve => {
+          state.releaseDelayedInvoiceContactSaveOk = resolve
+        })
       }
       // Trigger a 409 conflict once on #9102 to verify auto-refresh!
       if (inv.display_id === 9102 && invoiceContactConflictOnce) {
@@ -2093,6 +2278,248 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
       await page.waitForTimeout(300)
       assert.equal(await page.locator('[data-testid="payment-workbench-denied"]').isVisible(), true)
       state.actorMode = 'superadmin'
+    })
+
+    await t.test('10. R2 Codex Regressions: corrupted refund key hard-block, re-search preserves $10 deposit, step-2 missing-items stop, 503 refresh modal escape+retry, delayed inline bill isolation, resend unsaved guard & void-200 + GET-503', async () => {
+      // 1. R2 P0: Corrupted existing refund key (null / empty string) MUST hard-block retry instead of minting a fresh key!
+      await page.goto(`${baseUrl}/orders/payment-cards?tab=shipping-bills`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="shipping-bills-table"]')
+      state.returnPendingRefundOnceFor = 'shp_r2_corrupt'
+      const refundsBeforeP0 = state.capturedBillRefunds.length
+      await page.click('[data-testid="bill-refund-SHP-20261216-R2CORRUPT111"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-dialog"]')
+      await page.fill('[data-testid="refund-shipping-bill-amount-input"]', '5.00')
+      await page.fill('[data-testid="refund-shipping-bill-reason-input"]', 'R2 corrupt test')
+      await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-outcome"]')
+      assert.equal(state.capturedBillRefunds.length, refundsBeforeP0 + 1)
+
+      // Corrupt the matching signature value in sessionStorage to null -> retry MUST be hard-blocked (ZERO 2nd POST)!
+      await page.evaluate(() => {
+        const key = 'd4u_admin_shipping_bill_refund_keys_v1'
+        const raw = window.sessionStorage.getItem(key)
+        const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+        for (const k of Object.keys(parsed)) {
+          if (k.startsWith('shp_r2_corrupt::')) {
+            parsed[k] = null
+          }
+        }
+        window.sessionStorage.setItem(key, JSON.stringify(parsed))
+      })
+      await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-error"]')
+      assert.equal(
+        state.capturedBillRefunds.length,
+        refundsBeforeP0 + 1,
+        'Corrupted null refund key MUST NOT fire a second refund POST with a fresh key'
+      )
+
+      // Also test empty-string raw storage -> MUST hard-block!
+      await page.evaluate(() => {
+        window.sessionStorage.setItem('d4u_admin_shipping_bill_refund_keys_v1', '   ')
+      })
+      await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-error"]')
+      assert.equal(state.capturedBillRefunds.length, refundsBeforeP0 + 1)
+      await page.evaluate(() => window.sessionStorage.removeItem('d4u_admin_shipping_bill_refund_keys_v1'))
+      await page.keyboard.press('Escape')
+
+      // 2. R2 P1-1: Re-searching the SAME email while first GET is in flight MUST preserve $10.00 deposit (not reset to $100.00)!
+      await page.click('[data-testid="tab-custom-cards"]')
+      await page.waitForSelector('[data-testid="draft-create-submit"]')
+      state.delayCustomOrdersForEmail = 'r2.deposit@example.com'
+      state.releaseDelayedCustomOrders = []
+      await page.fill('[data-testid="card-customer-search-input"]', 'r2.deposit@example.com')
+      await page.fill('[data-testid="draft-title-input"]', 'R2 Custom Deposit Guard')
+      await page.fill('[data-testid="draft-total-input"]', '100.00')
+      await page.fill('[data-testid="draft-deposit-input"]', '10.00')
+      await page.click('[data-testid="draft-create-submit"]')
+      await page.waitForTimeout(150)
+
+      // Re-search same email BEFORE the first GET returns!
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.waitForTimeout(150)
+
+      // Release all held GETs -> amount input MUST still be '10.00' (NOT '100.00')!
+      state.delayCustomOrdersForEmail = null
+      for (const rel of state.releaseDelayedCustomOrders) rel()
+      state.releaseDelayedCustomOrders = []
+
+      const r2DepositInput = page.locator('[data-testid="payable-amount-CO-20261217-202"]')
+      await r2DepositInput.waitFor({ state: 'visible' })
+      await page.waitForTimeout(200)
+      assert.equal(
+        await r2DepositInput.inputValue(),
+        '10.00',
+        'Re-searching same email before GET completes MUST preserve explicit $10.00 deposit'
+      )
+
+      // 3. R2 P1-4: Late POST /admin/shipping-fee-bills after Esc-closing dialog & switching to Customer B MUST NOT overwrite B's list!
+      await page.fill('[data-testid="card-customer-search-input"]', 'marcus')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.click('[data-testid="customer-option-marcus.j@gmail.com"]')
+      await page.waitForSelector('[data-testid="payables-list"]')
+
+      await page.click('[data-testid="tab1-create-shipping-bill-btn"]')
+      await page.waitForSelector('[data-testid="create-shipping-bill-dialog"]')
+      await page.click('[data-testid="shipping-bill-source-type-select"]')
+      await page.getByRole('option', { name: /老系统历史单|Legacy/i }).click()
+      await page.fill('[data-testid="shipping-bill-source-no-input"]', '55999')
+      await page.fill('[data-testid="shipping-bill-email-input"]', 'marcus.j@gmail.com')
+      await page.fill('[data-testid="shipping-bill-amount-input"]', '25.00')
+
+      state.delayBillCreateOnce = true
+      await page.click('[data-testid="shipping-bill-submit-btn"]')
+      await page.waitForTimeout(150)
+
+      // Close dialog via Esc and switch to Customer B (paged.bills@example.com with 101 bills!)
+      await page.keyboard.press('Escape')
+      await page.locator('[data-testid="create-shipping-bill-dialog"]').waitFor({ state: 'detached' })
+      await page.fill('[data-testid="card-customer-search-input"]', 'paged.bills@example.com')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.click('[data-testid="customer-option-paged.bills@example.com"]')
+      await page.waitForSelector('[data-testid="payable-shipping-bill-SHP-20261217-PG0101AABB"]')
+
+      // Release Marcus's late POST -> Customer B's banner & 101st bill MUST remain untouched!
+      const releaseBill = state.releaseDelayedBillCreate as (() => void) | null
+      state.releaseDelayedBillCreate = null
+      releaseBill?.()
+      await page.waitForTimeout(300)
+      const activeBanner = (await page.locator('[data-testid="selected-customer-banner"]').textContent()) || ''
+      assert.ok(
+        activeBanner.includes('paged.bills@example.com'),
+        `Active customer must remain Customer B, got: ${activeBanner}`
+      )
+      assert.equal(
+        await page.locator('[data-testid="payable-shipping-bill-SHP-20261217-PG0101AABB"]').count(),
+        1,
+        'Late bill create callback MUST NOT overwrite Customer B payables list'
+      )
+
+      // 4. R2 P1-2: Partial 1-of-2 native package step-2 409 followed by missing package items after refresh MUST STOP override (never expand qty 1 -> 2)!
+      await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="orders-table"]')
+      // Row 3 is #803 (2 qty, 1 already shipped, 1 remaining)
+      await page.locator('[data-testid="orders-table"] tbody tr').nth(2).click()
+      await page.waitForSelector('[data-testid="order-detail-sheet"]')
+      await page.waitForSelector('[data-testid="native-ship-tracking-number"]')
+
+      // Arm step-2 409 AND post-409 missing package items ONLY AFTER initial drawer load completed!
+      state.step2ShipmentWarningOnceFor = 'order_std_803'
+      state.stripFulfillmentItemsOnNextGetFor = 'order_std_803'
+      await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-803-PART2')
+      await page.click('[data-testid="native-ship-submit-btn"]')
+      await page.waitForSelector('[data-testid="unpaid-shipping-bill-override-dialog"]')
+      await page.fill('[data-testid="force-ship-reason-input"]', 'Attempt override after missing pkg items')
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="confirm-force-ship-btn"]') as HTMLButtonElement | null
+        return Boolean(btn && !btn.disabled)
+      })
+
+      const ship803BeforeConfirm = state.capturedNativeShipPosts.filter(p => p.orderId === 'order_std_803').length
+      assert.equal(ship803BeforeConfirm, 1)
+      // Verify original step-2 sent exact quantity 1 (not 2)
+      const origItems = state.capturedNativeShipPosts.find(p => p.orderId === 'order_std_803')?.body.items as Array<{ quantity: number }>
+      assert.equal(origItems[0].quantity, 1)
+
+      // Confirm -> because refreshed fulfillment has missing items: [], override MUST stop cleanly with ZERO 2nd POST!
+      await page.click('[data-testid="confirm-force-ship-btn"]')
+      await page.locator('[data-testid="unpaid-shipping-bill-override-dialog"]').waitFor({ state: 'detached' })
+      await page.waitForTimeout(250)
+      assert.equal(
+        state.capturedNativeShipPosts.filter(p => p.orderId === 'order_std_803').length,
+        1,
+        'Missing refreshed package items MUST stop step-2 override instead of recomputing qty 2!'
+      )
+
+      // 5. R2 P1-3: Step-2 409 followed by 503 Order Center refresh MUST NOT trap user in modal; Cancel/Esc enabled + Retry Reload works!
+      await page.keyboard.press('Escape')
+      await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'detached' })
+      // Row 4 is #804
+      await page.locator('[data-testid="orders-table"] tbody tr').nth(3).click()
+      await page.waitForSelector('[data-testid="order-detail-sheet"]')
+      await page.waitForSelector('[data-testid="native-ship-tracking-number"]')
+
+      // Arm step-2 409 AND post-409 Order Center 503 ONLY AFTER initial drawer load completed!
+      state.step2ShipmentWarningOnceFor = 'order_std_804'
+      state.failOrderCenterGetOnceFor = 'order_std_804'
+      await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-804-503')
+      await page.click('[data-testid="native-ship-submit-btn"]')
+      await page.waitForSelector('[data-testid="unpaid-shipping-bill-override-dialog"]')
+      await page.waitForSelector('[data-testid="override-reload-pending-banner"]')
+
+      // Verify Cancel is NOT disabled and Confirm does NOT say "提交中..." / "Submitting..."
+      assert.equal(await page.locator('[data-testid="cancel-force-ship-btn"]').isDisabled(), false)
+      const confirmTxt = (await page.locator('[data-testid="confirm-force-ship-btn"]').textContent()) || ''
+      assert.ok(!confirmTxt.includes('提交中') && !confirmTxt.includes('Submitting'), `Should not be stuck submitting, got: ${confirmTxt}`)
+
+      // Retry reload inside dialog -> unlocks confirm & clears banner!
+      await page.click('[data-testid="override-retry-reload-btn"]')
+      await page.locator('[data-testid="override-reload-pending-banner"]').waitFor({ state: 'detached' })
+      // Cancel/Esc dismisses dialog cleanly without getting trapped!
+      await page.click('[data-testid="cancel-force-ship-btn"]')
+      await page.locator('[data-testid="unpaid-shipping-bill-override-dialog"]').waitFor({ state: 'detached' })
+
+      // 6. R2 P1-5 & P2: Manual invoice Resend disabled on unsaved email / in-flight save + Void 200 applied immediately on detail GET 503!
+      await page.goto(`${baseUrl}/orders/payment-cards?tab=manual-invoices`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="manual-invoices-table"]')
+      await page.click('[data-testid="manual-invoice-row-9103"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-sheet"]')
+
+      // Saved recipient is clearly displayed
+      const savedRecip = (await page.locator('[data-testid="manual-invoice-saved-recipient"]').textContent()) || ''
+      assert.ok(savedRecip.includes('resize.buyer@example.com'), `Expected saved recipient display, got: ${savedRecip}`)
+      assert.equal(await page.locator('[data-testid="manual-invoice-resend-btn"]').isDisabled(), false)
+
+      // Typing a new unsaved email immediately disables Resend!
+      await page.fill('[data-testid="manual-invoice-edit-email-input"]', 'new.r2.buyer@example.com')
+      assert.equal(
+        await page.locator('[data-testid="manual-invoice-resend-btn"]').isDisabled(),
+        true,
+        'Resend MUST be disabled when email input has unsaved changes'
+      )
+
+      // Trigger delayed contact save -> Resend MUST stay disabled while save is in flight!
+      state.delayInvoiceContactSaveOkNumber = '9103'
+      await page.click('[data-testid="manual-invoice-save-contact-btn"]')
+      await page.waitForTimeout(150)
+      assert.equal(
+        await page.locator('[data-testid="manual-invoice-resend-btn"]').isDisabled(),
+        true,
+        'Resend MUST be disabled while contact save is in flight'
+      )
+      const releaseSaveOk = state.releaseDelayedInvoiceContactSaveOk as (() => void) | null
+      state.releaseDelayedInvoiceContactSaveOk = null
+      releaseSaveOk?.()
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="manual-invoice-saved-recipient"]')?.textContent || '').includes(
+          'new.r2.buyer@example.com'
+        )
+      )
+      assert.equal(await page.locator('[data-testid="manual-invoice-resend-btn"]').isDisabled(), false)
+
+      // R2 P2: Void returns 200 canceled while follow-up detail GET returns 503 -> MUST apply canceled immediately & show refresh-error + Retry!
+      state.failInvoiceDetailGetOnceFor = '9103'
+      await page.click('[data-testid="manual-invoice-void-btn"]')
+      await page.waitForSelector('[data-testid="void-manual-invoice-dialog"]')
+      await page.click('[data-testid="void-manual-invoice-confirm-btn"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-refresh-error"]')
+
+      const sheetTextAfterVoid = (await page.locator('[data-testid="manual-invoice-detail-sheet"]').textContent()) || ''
+      assert.ok(
+        sheetTextAfterVoid.includes('已作废') || sheetTextAfterVoid.includes('Canceled'),
+        `Detail sheet must immediately show canceled status after Void 200, got: ${sheetTextAfterVoid}`
+      )
+      assert.equal(
+        await page.locator('[data-testid="manual-invoice-void-btn"]').count(),
+        0,
+        'Void button must disappear immediately after Void 200 even if detail GET returned 503'
+      )
+
+      // Clicking Retry clears the refresh error banner cleanly
+      await page.click('[data-testid="manual-invoice-detail-refresh-retry-btn"]')
+      await page.locator('[data-testid="manual-invoice-detail-refresh-error"]').waitFor({ state: 'detached' })
+      await page.keyboard.press('Escape')
     })
 
     await context.close()
