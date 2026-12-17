@@ -6,32 +6,47 @@ import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  Clock,
   CreditCard,
   ExternalLink,
   Loader2,
   Lock,
+  MapPin,
   PackageCheck,
+  RefreshCw,
   RotateCcw,
   Truck,
 } from 'lucide-react'
+import { AdminApiError } from '@/lib/api-client'
 import {
-  buildStableRefundAttemptSignature,
   canPerformNativeStandardWrite,
   classifyFulfillmentState,
+  clearPendingNativeRefundIntent,
   COMMON_SHIPPING_CARRIERS,
-  evaluateNativeOrderCancelEligibility,
+  doesPaymentBelongToOrder,
+  evaluateNativeActionGates,
+  extractCarrierFromFulfillment,
   extractRefundablePayments,
   formatMinorToInput,
   formatPhase4OrderError,
+  getOrCreatePendingNativeRefundIntent,
+  isTerminalRefundRejectionStatus,
+  listPendingNativeRefundIntentsForOrder,
+  markPendingNativeRefundIntentStatus,
+  MAX_NATIVE_REFUND_NOTE_LENGTH,
   NativeOrderPartialFulfillError,
   phase4OrdersApi,
+  resolveDefaultFulfillmentLocationId,
+  validateFulfillItemsSelection,
   validateNativeRefundInput,
   validateShipmentInput,
   type NativeMedusaOrderDetail,
+  type OrderCenterDetailWithFinance,
+  type PersistedNativeRefundIntent,
   type RefundableNativePayment,
+  type StockLocationSummary,
 } from '@/lib/phase4-orders-api'
-import type { OrderCenterDetail } from '@/lib/admin-types'
-import { formatDateTime, formatMinorAmount, generateIdempotencyKey } from '@/lib/format'
+import { formatDateTime, formatMinorAmount } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { Badge } from '@/components/ui/badge'
@@ -55,50 +70,106 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { Textarea } from '@/components/ui/textarea'
 import { StatusDotPill } from './order-visuals'
 
 interface NativeOrderActionsProps {
-  orderKind: 'standard' | 'custom' | 'invoice'
   orderNo: string
   nativeOrder: NativeMedusaOrderDetail
-  orderCenterDetail: OrderCenterDetail
-  onOrderMutated: (updatedNativeOrder?: NativeMedusaOrderDetail) => Promise<void> | void
+  orderCenterDetail: OrderCenterDetailWithFinance
+  sheetSeq: number
+  sheetSessionId: number
+  writeLocked: boolean
+  onRequestReload: () => void
+  onOrderMutated: (
+    mutatedOrderId: string,
+    originSeq: number,
+    updatedNativeOrder?: NativeMedusaOrderDetail
+  ) => Promise<void> | void
 }
 
 export function NativeOrderActions({
-  orderKind,
   orderNo,
   nativeOrder,
   orderCenterDetail,
+  sheetSeq,
+  sheetSessionId,
+  writeLocked,
+  onRequestReload,
   onOrderMutated,
 }: NativeOrderActionsProps) {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
 
-  // Hard guard: NEVER expose native standard fulfillment/refund/cancel on custom or legacy invoice orders
-  const isStandardOrder = orderKind === 'standard'
-  const canWrite = canPerformNativeStandardWrite(orderKind, permissions.isSuperAdmin)
+  // P1-3 Hard Guard: rely strictly on authoritative orderCenterDetail.order_kind === 'standard'
+  const isAuthoritativeStandard =
+    orderCenterDetail.order_kind === 'standard' &&
+    !orderCenterDetail.custom &&
+    nativeOrder.id === orderCenterDetail.order_id
+  const canWrite = canPerformNativeStandardWrite(
+    isAuthoritativeStandard ? orderCenterDetail.order_kind : null,
+    permissions.isSuperAdmin
+  )
 
   const fulfillmentState = React.useMemo(
     () => classifyFulfillmentState(nativeOrder, orderCenterDetail),
     [nativeOrder, orderCenterDetail]
   )
 
-  const cancelEligibility = React.useMemo(
-    () => evaluateNativeOrderCancelEligibility(nativeOrder, orderCenterDetail, locale),
+  const actionGates = React.useMemo(
+    () => evaluateNativeActionGates(nativeOrder, orderCenterDetail, locale),
     [nativeOrder, orderCenterDetail, locale]
   )
 
   const payments = React.useMemo(
-    () => extractRefundablePayments(nativeOrder, orderCenterDetail.minor_digits, locale),
-    [nativeOrder, orderCenterDetail.minor_digits, locale]
+    () => extractRefundablePayments(nativeOrder, orderCenterDetail, locale),
+    [nativeOrder, orderCenterDetail, locale]
   )
 
-  const refundablePayments = React.useMemo(
-    () => payments.filter(p => p.refundableMinor > 0),
+  const eligibleRefundPayments = React.useMemo(
+    () => payments.filter(p => p.canNativeRefund),
     [payments]
   )
+
+  // Track active mounted order + sheet session + sequence for stale-response rejection (P0-1)
+  const mountedContextRef = React.useRef({
+    mounted: true,
+    orderId: nativeOrder.id,
+    sheetSeq,
+    sheetSessionId,
+  })
+  mountedContextRef.current.orderId = nativeOrder.id
+  mountedContextRef.current.sheetSeq = sheetSeq
+  mountedContextRef.current.sheetSessionId = sheetSessionId
+  React.useEffect(() => {
+    mountedContextRef.current.mounted = true
+    return () => {
+      mountedContextRef.current.mounted = false
+    }
+  }, [])
+
+  const isStillCurrent = React.useCallback((expectedOrderId: string, expectedSeq: number) => {
+    const ctx = mountedContextRef.current
+    return ctx.mounted && ctx.orderId === expectedOrderId && ctx.sheetSeq === expectedSeq
+  }, [])
+
+  const isSameSession = React.useCallback((expectedOrderId: string, expectedSessionId: number) => {
+    const ctx = mountedContextRef.current
+    return (
+      ctx.mounted &&
+      ctx.orderId === expectedOrderId &&
+      ctx.sheetSessionId === expectedSessionId
+    )
+  }, [])
+
+  // Stock locations for creating new fulfillments (P1-2)
+  const [locations, setLocations] = React.useState<StockLocationSummary[]>([])
+  const [locationsLoading, setLocationsLoading] = React.useState(false)
+  const [locationsError, setLocationsError] = React.useState<string | null>(null)
+  const [locationReloadNonce, setLocationReloadNonce] = React.useState(0)
+  const [selectedLocationId, setSelectedLocationId] = React.useState<string>('')
+
+  // Per-item quantity selection for partial fulfillment (P1-2)
+  const [itemQuantities, setItemQuantities] = React.useState<Record<string, string>>({})
 
   // Shipment form state
   const [selectedFulfillmentId, setSelectedFulfillmentId] = React.useState<string>('')
@@ -121,16 +192,18 @@ export function NativeOrderActions({
   const [refundNote, setRefundNote] = React.useState<string>('')
   const [refundError, setRefundError] = React.useState<string | null>(null)
   const [refundSubmitting, setRefundSubmitting] = React.useState(false)
+  const [pendingIntents, setPendingIntents] = React.useState<PersistedNativeRefundIntent[]>([])
 
-  // Concurrency mutex locks (prevent double-click duplicate fulfillments / cancels / refunds)
+  // Concurrency mutex locks
   const shipLockRef = React.useRef(false)
   const cancelLockRef = React.useRef(false)
   const refundLockRef = React.useRef(false)
 
-  // Stable idempotency key per refund attempt (preserved across retries of same parameters)
-  const refundIdempRef = React.useRef<{ signature: string; key: string } | null>(null)
+  // Sync persisted pending/uncertain refund intents for this order (P0-2)
+  const refreshPendingIntents = React.useCallback((orderId: string) => {
+    setPendingIntents(listPendingNativeRefundIntentsForOrder(orderId))
+  }, [])
 
-  // Reset form state when switching to a different order
   React.useEffect(() => {
     setCarrier('DHL')
     setTrackingNumber('')
@@ -142,8 +215,17 @@ export function NativeOrderActions({
     setRefundDialogOpen(false)
     setRefundError(null)
     setRefundNote('')
-    refundIdempRef.current = null
-  }, [nativeOrder.id])
+    refreshPendingIntents(nativeOrder.id)
+  }, [nativeOrder.id, refreshPendingIntents])
+
+  // Initialize default fulfillment item quantities whenever unfulfilled items change
+  React.useEffect(() => {
+    const next: Record<string, string> = {}
+    for (const item of fulfillmentState.unfulfilledItems) {
+      next[item.id] = String(item.quantity)
+    }
+    setItemQuantities(next)
+  }, [fulfillmentState.unfulfilledItems])
 
   // Sync default unshipped fulfillment selection
   React.useEffect(() => {
@@ -155,44 +237,122 @@ export function NativeOrderActions({
     )
   }, [fulfillmentState.unshippedFulfillments])
 
-  // Keep selected refund payment valid
+  // Fetch stock locations only when super_admin can actually create a new fulfillment (P1-2)
+  React.useEffect(() => {
+    if (!canWrite || fulfillmentState.mode !== 'create_and_ship' || !actionGates.fulfill.allowed) {
+      return
+    }
+    const controller = new AbortController()
+    setLocationsLoading(true)
+    setLocationsError(null)
+
+    const run = async () => {
+      const res = await phase4OrdersApi.listFulfillmentLocations(controller.signal)
+      if (controller.signal.aborted) return
+      setLocations(res.locations)
+      const resolvedDefault = resolveDefaultFulfillmentLocationId(
+        nativeOrder,
+        res.locations,
+        res.defaultLocationId
+      )
+      setSelectedLocationId(prev =>
+        prev && res.locations.some(loc => loc.id === prev) ? prev : resolvedDefault
+      )
+      if (res.error) {
+        setLocationsError(formatPhase4OrderError(res.error, locale))
+      } else {
+        setLocationsError(null)
+      }
+      setLocationsLoading(false)
+    }
+
+    void run()
+    return () => controller.abort()
+  }, [
+    canWrite,
+    fulfillmentState.mode,
+    actionGates.fulfill.allowed,
+    nativeOrder,
+    locationReloadNonce,
+    locale,
+  ])
+
+  // Keep selected refund payment valid & bound to this order
   const selectedRefundPayment: RefundableNativePayment | null = React.useMemo(() => {
-    if (refundablePayments.length === 0) return null
-    return refundablePayments.find(p => p.id === refundPaymentId) ?? refundablePayments[0]
-  }, [refundablePayments, refundPaymentId])
+    if (eligibleRefundPayments.length === 0) return null
+    return eligibleRefundPayments.find(p => p.id === refundPaymentId) ?? eligibleRefundPayments[0]
+  }, [eligibleRefundPayments, refundPaymentId])
 
   const openRefundDialog = (preferredPaymentId?: string) => {
+    if (writeLocked || !canWrite || !actionGates.refund.allowed) return
     const target =
-      (preferredPaymentId && refundablePayments.find(p => p.id === preferredPaymentId)) ||
-      refundablePayments[0] ||
+      (preferredPaymentId && eligibleRefundPayments.find(p => p.id === preferredPaymentId)) ||
+      eligibleRefundPayments[0] ||
       null
     if (!target) return
     setRefundPaymentId(target.id)
     setRefundAmountInput(formatMinorToInput(target.refundableMinor, target.minorDigits))
     setRefundNote('')
     setRefundError(null)
-    refundIdempRef.current = null
     setRefundDialogOpen(true)
   }
 
   const handleSelectRefundPayment = (nextId: string) => {
     setRefundPaymentId(nextId)
-    const found = refundablePayments.find(p => p.id === nextId)
+    const found = eligibleRefundPayments.find(p => p.id === nextId)
     if (found) {
       setRefundAmountInput(formatMinorToInput(found.refundableMinor, found.minorDigits))
     }
     setRefundError(null)
-    refundIdempRef.current = null
   }
+
+  const selectedUnshippedFulfillment = React.useMemo(() => {
+    if (fulfillmentState.mode !== 'ship_existing') return null
+    return (
+      fulfillmentState.unshippedFulfillments.find(f => f.id === selectedFulfillmentId) ??
+      fulfillmentState.unshippedFulfillments[0] ??
+      null
+    )
+  }, [fulfillmentState, selectedFulfillmentId])
+
+  const existingPackageCarrier = selectedUnshippedFulfillment
+    ? extractCarrierFromFulfillment(selectedUnshippedFulfillment)
+    : null
+
+  const currentFulfillGate =
+    fulfillmentState.mode === 'ship_existing' ? actionGates.ship : actionGates.fulfill
 
   const handleFulfillAndShip = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!canWrite || shipLockRef.current) return
+    if (!canWrite || writeLocked || !currentFulfillGate.allowed || shipLockRef.current) return
+
+    const targetOrderId = nativeOrder.id
+    const originSeq = sheetSeq
+    const originSessionId = sheetSessionId
+    if (targetOrderId !== orderCenterDetail.order_id) return
+
+    const isCreatingNew = fulfillmentState.mode === 'create_and_ship'
+    let selectedItems: Array<{ id: string; quantity: number }> | undefined
+
+    if (isCreatingNew) {
+      const itemsCheck = validateFulfillItemsSelection(
+        fulfillmentState.unfulfilledItems,
+        itemQuantities,
+        locale
+      )
+      if (!itemsCheck.ok) {
+        setShipError(itemsCheck.error)
+        return
+      }
+      selectedItems = itemsCheck.items
+    }
 
     const validation = validateShipmentInput({
-      carrier,
+      carrier: isCreatingNew ? carrier : '',
       trackingNumber,
       trackingUrl,
+      locationId: isCreatingNew ? selectedLocationId : '',
+      requireLocationId: isCreatingNew,
       locale,
     })
     if (!validation.ok) {
@@ -200,12 +360,7 @@ export function NativeOrderActions({
       return
     }
 
-    const existingFulfillment =
-      fulfillmentState.mode === 'ship_existing'
-        ? fulfillmentState.unshippedFulfillments.find(f => f.id === selectedFulfillmentId) ??
-          fulfillmentState.unshippedFulfillments[0] ??
-          null
-        : null
+    const existingFulfillment = isCreatingNew ? null : selectedUnshippedFulfillment
 
     shipLockRef.current = true
     setShipSubmitting(true)
@@ -214,11 +369,14 @@ export function NativeOrderActions({
       const result = await phase4OrdersApi.fulfillAndShipNativeOrder({
         order: nativeOrder,
         existingFulfillment,
-        carrier: validation.carrier,
+        selectedItems,
+        carrier: isCreatingNew ? validation.carrier : undefined,
         trackingNumber: validation.trackingNumber,
         trackingUrl: validation.trackingUrl,
+        locationId: isCreatingNew ? validation.locationId : undefined,
         noNotification,
       })
+      if (!isStillCurrent(targetOrderId, originSeq)) return
       setTrackingNumber('')
       setTrackingUrl('')
       toast.success(
@@ -226,97 +384,158 @@ export function NativeOrderActions({
           ? t('已创建发货单并标记已发货', 'Fulfillment created and marked shipped')
           : t('已补填单号并标记已发货', 'Tracking saved and marked shipped')
       )
-      await onOrderMutated(result.order)
+      await onOrderMutated(targetOrderId, originSeq, result.order)
     } catch (err) {
+      if (!isStillCurrent(targetOrderId, originSeq)) return
       if (err instanceof NativeOrderPartialFulfillError) {
-        // Step 1 succeeded, step 2 failed: refresh immediately so retry targets existing fulfillment
         setShipError(
           t(
             `发货单 ${err.createdFulfillmentId} 已创建，但标记发货失败：${formatPhase4OrderError(err, locale)}`,
             `Fulfillment ${err.createdFulfillmentId} was created, but marking shipped failed: ${formatPhase4OrderError(err, locale)}`
           )
         )
-        await onOrderMutated(err.updatedOrder)
+        await onOrderMutated(targetOrderId, originSeq, err.updatedOrder)
       } else {
         setShipError(formatPhase4OrderError(err, locale))
       }
     } finally {
       shipLockRef.current = false
-      setShipSubmitting(false)
+      if (isSameSession(targetOrderId, originSessionId)) {
+        setShipSubmitting(false)
+      }
     }
   }
 
   const handleConfirmCancel = async () => {
-    if (!canWrite || !cancelEligibility.allowed || cancelLockRef.current) return
+    if (!canWrite || writeLocked || !actionGates.cancel.allowed || cancelLockRef.current) return
+    const targetOrderId = nativeOrder.id
+    const originSeq = sheetSeq
+    const originSessionId = sheetSessionId
+    if (targetOrderId !== orderCenterDetail.order_id) return
+
     cancelLockRef.current = true
     setCancelSubmitting(true)
     setCancelError(null)
     try {
-      const updated = await phase4OrdersApi.cancelNativeOrder(nativeOrder.id)
+      const updated = await phase4OrdersApi.cancelNativeOrder(targetOrderId)
+      if (!isStillCurrent(targetOrderId, originSeq)) return
       setCancelDialogOpen(false)
       toast.success(t('订单已取消', 'Order cancelled'))
-      await onOrderMutated(updated)
+      await onOrderMutated(targetOrderId, originSeq, updated)
     } catch (err) {
+      if (!isStillCurrent(targetOrderId, originSeq)) return
       setCancelError(formatPhase4OrderError(err, locale))
     } finally {
       cancelLockRef.current = false
-      setCancelSubmitting(false)
+      if (isSameSession(targetOrderId, originSessionId)) {
+        setCancelSubmitting(false)
+      }
     }
   }
 
   const handleConfirmRefund = async () => {
-    if (!canWrite || refundLockRef.current) return
+    if (!canWrite || writeLocked || !actionGates.refund.allowed || refundLockRef.current) return
+
+    const targetOrderId = nativeOrder.id
+    const originSeq = sheetSeq
+    const originSessionId = sheetSessionId
+    const lockedPayment = selectedRefundPayment
+
+    // P0-1 strict ownership verification: order & payment must belong together
+    if (
+      targetOrderId !== orderCenterDetail.order_id ||
+      !lockedPayment ||
+      !doesPaymentBelongToOrder(nativeOrder, lockedPayment.id)
+    ) {
+      setRefundError(
+        t(
+          '当前支付单与订单归属校验不一致，已阻止提交，请刷新后重试。',
+          'Payment ownership mismatch with current order; submission blocked. Please reload.'
+        )
+      )
+      return
+    }
+
     const validation = validateNativeRefundInput({
-      payment: selectedRefundPayment,
+      payment: lockedPayment,
       rawAmount: refundAmountInput,
       note: refundNote,
       locale,
     })
-    if (!validation.ok || !selectedRefundPayment) {
-      setRefundError(validation.ok ? t('请选择支付单', 'Select a payment') : validation.error)
+    if (!validation.ok) {
+      setRefundError(validation.error)
       return
     }
 
-    const signature = buildStableRefundAttemptSignature(
-      selectedRefundPayment.id,
-      validation.amountMinor,
-      validation.note
-    )
-    if (!refundIdempRef.current || refundIdempRef.current.signature !== signature) {
-      refundIdempRef.current = {
-        signature,
-        key: generateIdempotencyKey('natref'),
-      }
-    }
-    const idempotencyKey = refundIdempRef.current.key
+    // P0-2 Persist idempotency key in sessionStorage BEFORE firing network call
+    const intent = getOrCreatePendingNativeRefundIntent({
+      orderId: targetOrderId,
+      paymentId: lockedPayment.id,
+      amountMinor: validation.amountMinor,
+      amountMajor: validation.amountMajor,
+      currencyCode: lockedPayment.currencyCode,
+      note: validation.note,
+    })
+    refreshPendingIntents(targetOrderId)
 
     refundLockRef.current = true
     setRefundSubmitting(true)
     setRefundError(null)
     try {
-      await phase4OrdersApi.refundNativePayment(selectedRefundPayment.id, {
+      const res = await phase4OrdersApi.refundNativePayment(lockedPayment.id, {
         amount: validation.amountMajor,
         note: validation.note || undefined,
-        idempotency_key: idempotencyKey,
+        idempotency_key: intent.idempotencyKey,
       })
-      refundIdempRef.current = null
+
+      if (res.httpStatus === 202 || res.status === 'pending') {
+        // P0-2: HTTP 202 Accepted = pending confirmation; KEEP key and do NOT claim refunded!
+        markPendingNativeRefundIntentStatus(intent.signature, 'pending_confirmation')
+        if (!isStillCurrent(targetOrderId, originSeq)) return
+        refreshPendingIntents(targetOrderId)
+        setRefundDialogOpen(false)
+        toast.info(
+          t(
+            '退款已提交，等待渠道确认（HTTP 202），已保留幂等键，请刷新核账。',
+            'Refund submitted and pending provider confirmation (HTTP 202). Idempotency key preserved; refresh to reconcile.'
+          )
+        )
+        await onOrderMutated(targetOrderId, originSeq)
+        return
+      }
+
+      // Confirmed HTTP 200 completion: clear persisted idempotency key
+      clearPendingNativeRefundIntent(intent.signature)
+      if (!isStillCurrent(targetOrderId, originSeq)) return
+      refreshPendingIntents(targetOrderId)
       setRefundDialogOpen(false)
       toast.success(
         t(
-          `已原路退回 ${formatMinorAmount(validation.amountMinor, selectedRefundPayment.currencyCode, selectedRefundPayment.minorDigits)}`,
-          `Refunded ${formatMinorAmount(validation.amountMinor, selectedRefundPayment.currencyCode, selectedRefundPayment.minorDigits)}`
+          `已原路退回 ${formatMinorAmount(validation.amountMinor, lockedPayment.currencyCode, lockedPayment.minorDigits)}`,
+          `Refunded ${formatMinorAmount(validation.amountMinor, lockedPayment.currencyCode, lockedPayment.minorDigits)}`
         )
       )
-      await onOrderMutated()
+      await onOrderMutated(targetOrderId, originSeq)
     } catch (err) {
+      if (err instanceof AdminApiError && isTerminalRefundRejectionStatus(err.status)) {
+        // Explicit business/client rejection (400/403/404/409/422): safe to clear key
+        clearPendingNativeRefundIntent(intent.signature)
+      } else {
+        // 503 / 5xx / network error: KEEP key in sessionStorage for safe cross-reopen retry
+        markPendingNativeRefundIntentStatus(intent.signature, 'uncertain')
+      }
+      if (!isStillCurrent(targetOrderId, originSeq)) return
+      refreshPendingIntents(targetOrderId)
       setRefundError(formatPhase4OrderError(err, locale))
     } finally {
       refundLockRef.current = false
-      setRefundSubmitting(false)
+      if (isSameSession(targetOrderId, originSessionId)) {
+        setRefundSubmitting(false)
+      }
     }
   }
 
-  if (!isStandardOrder) return null
+  if (!isAuthoritativeStandard) return null
 
   const refundPreviewValidation = validateNativeRefundInput({
     payment: selectedRefundPayment,
@@ -398,7 +617,12 @@ export function NativeOrderActions({
                   </div>
                 </div>
                 {rec.trackingUrl && (
-                  <Button variant="outline" size="sm" className="h-7 px-2 text-[11px] shrink-0" asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-[11px] shrink-0"
+                    asChild
+                  >
                     <a href={rec.trackingUrl} target="_blank" rel="noreferrer">
                       <span>{t('查询物流', 'Track')}</span>
                       <ExternalLink className="h-3 w-3" />
@@ -440,76 +664,218 @@ export function NativeOrderActions({
               className="rounded-xl border border-border bg-[#fafafa] p-3.5 space-y-3"
               data-testid="native-ship-form"
             >
-              {fulfillmentState.mode === 'ship_existing' &&
-                fulfillmentState.unshippedFulfillments.length > 1 && (
+              {/* Action-level gate block notice aligned with order-center allowed_actions */}
+              {!currentFulfillGate.allowed && currentFulfillGate.reason && (
+                <div
+                  className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2"
+                  data-testid="native-fulfill-blocked-reason"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700" />
+                  <span>{currentFulfillGate.reason}</span>
+                </div>
+              )}
+
+              {/* Existing unshipped fulfillment selector + honest read-only carrier info */}
+              {fulfillmentState.mode === 'ship_existing' && (
+                <div className="space-y-2">
+                  {fulfillmentState.unshippedFulfillments.length > 1 && (
+                    <div className="space-y-1">
+                      <Label htmlFor="native-fulfillment-select" className="text-xs">
+                        {t('目标发货单', 'Target Fulfillment')}
+                      </Label>
+                      <Select
+                        value={selectedFulfillmentId}
+                        onValueChange={setSelectedFulfillmentId}
+                        disabled={shipSubmitting || writeLocked}
+                      >
+                        <SelectTrigger
+                          id="native-fulfillment-select"
+                          className="h-8 bg-white text-xs font-mono"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {fulfillmentState.unshippedFulfillments.map(f => (
+                            <SelectItem key={f.id} value={f.id} className="text-xs font-mono">
+                              {f.id}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                  {existingPackageCarrier && (
+                    <div
+                      className="text-[11px] text-muted-foreground"
+                      data-testid="native-existing-package-carrier"
+                    >
+                      {t('已记录承运商', 'Recorded Carrier')}:{' '}
+                      <span className="font-medium text-foreground">{existingPackageCarrier}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Create-and-ship: mandatory stock location selector + per-item quantity selection (P1-2) */}
+              {fulfillmentState.mode === 'create_and_ship' && (
+                <div className="space-y-3">
+                  {/* Mandatory Stock Location (location_id) */}
+                  {currentFulfillGate.allowed && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label
+                          htmlFor="native-ship-location-select"
+                          className="text-xs flex items-center gap-1"
+                        >
+                          <MapPin className="h-3 w-3 text-muted-foreground" />
+                          <span>{t('出库仓库', 'Stock Location')} *</span>
+                        </Label>
+                        {locationsError && (
+                          <button
+                            type="button"
+                            onClick={() => setLocationReloadNonce(n => n + 1)}
+                            className="text-[11px] underline text-foreground hover:text-zinc-600 cursor-pointer"
+                            data-testid="native-locations-retry-btn"
+                          >
+                            {t('重试加载仓库', 'Retry locations')}
+                          </button>
+                        )}
+                      </div>
+                      {locationsLoading ? (
+                        <div className="h-8 rounded-md border border-border bg-white px-2.5 flex items-center gap-2 text-xs text-muted-foreground">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>{t('加载仓库列表…', 'Loading stock locations…')}</span>
+                        </div>
+                      ) : locations.length > 0 ? (
+                        <Select
+                          value={selectedLocationId}
+                          onValueChange={val => {
+                            setSelectedLocationId(val)
+                            setShipError(null)
+                          }}
+                          disabled={shipSubmitting || writeLocked}
+                        >
+                          <SelectTrigger
+                            id="native-ship-location-select"
+                            data-testid="native-ship-location-select"
+                            className="h-8 bg-white text-xs"
+                          >
+                            <SelectValue placeholder={t('选择出库仓库', 'Select stock location')} />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {locations.map(loc => (
+                              <SelectItem key={loc.id} value={loc.id} className="text-xs">
+                                {loc.name} ({loc.id})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <div
+                          className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700"
+                          data-testid="native-locations-empty-error"
+                        >
+                          {locationsError ||
+                            t(
+                              '未获取到可用仓库（location_id），无法新建发货单。',
+                              'No stock locations available; cannot create fulfillment.'
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Per-item partial fulfillment quantity selection */}
+                  <div className="space-y-1.5" data-testid="native-fulfill-items-selector">
+                    <div className="text-xs font-medium text-foreground">
+                      {t('发货商品与数量', 'Items & Quantities')}
+                    </div>
+                    <div className="rounded-lg border border-border bg-white divide-y divide-border">
+                      {fulfillmentState.unfulfilledItems.map(item => (
+                        <div
+                          key={item.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          data-testid={`native-fulfill-item-${item.id}`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{item.title}</div>
+                            <div className="text-[11px] text-muted-foreground tabular-nums">
+                              {t(`剩余未发 ${item.quantity} 件`, `Remaining: ${item.quantity}`)}
+                              {item.variant_sku ? ` · ${item.variant_sku}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <Label
+                              htmlFor={`native-fulfill-qty-${item.id}`}
+                              className="text-[11px] text-muted-foreground"
+                            >
+                              {t('本次发', 'Qty')}
+                            </Label>
+                            <Input
+                              id={`native-fulfill-qty-${item.id}`}
+                              data-testid={`native-fulfill-qty-${item.id}`}
+                              type="number"
+                              min={0}
+                              max={item.quantity}
+                              step={1}
+                              value={itemQuantities[item.id] ?? String(item.quantity)}
+                              onChange={e => {
+                                setItemQuantities(prev => ({ ...prev, [item.id]: e.target.value }))
+                                setShipError(null)
+                              }}
+                              disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
+                              className="h-7 w-16 bg-white text-xs text-right font-mono tabular-nums"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Carrier (only when creating a new fulfillment) + Tracking Number */}
+              <div
+                className={
+                  fulfillmentState.mode === 'create_and_ship'
+                    ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
+                    : 'space-y-2.5'
+                }
+              >
+                {fulfillmentState.mode === 'create_and_ship' && (
                   <div className="space-y-1">
-                    <Label htmlFor="native-fulfillment-select" className="text-xs">
-                      {t('目标发货单', 'Target Fulfillment')}
+                    <Label htmlFor="native-ship-carrier" className="text-xs">
+                      {t('承运商', 'Carrier')}
                     </Label>
                     <Select
-                      value={selectedFulfillmentId}
-                      onValueChange={setSelectedFulfillmentId}
-                      disabled={shipSubmitting}
+                      value={
+                        (COMMON_SHIPPING_CARRIERS as readonly string[]).includes(carrier)
+                          ? carrier
+                          : 'DHL'
+                      }
+                      onValueChange={val => {
+                        setCarrier(val)
+                        setShipError(null)
+                      }}
+                      disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
                     >
                       <SelectTrigger
-                        id="native-fulfillment-select"
-                        className="h-8 bg-white text-xs font-mono"
+                        id="native-ship-carrier"
+                        data-testid="native-ship-carrier"
+                        className="h-8 bg-white text-xs"
                       >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {fulfillmentState.unshippedFulfillments.map(f => (
-                          <SelectItem key={f.id} value={f.id} className="text-xs font-mono">
-                            {f.id}
+                        {COMMON_SHIPPING_CARRIERS.map(c => (
+                          <SelectItem key={c} value={c} className="text-xs">
+                            {c}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
                 )}
-
-              {fulfillmentState.mode === 'create_and_ship' && (
-                <div className="text-[11px] text-muted-foreground tabular-nums">
-                  {t(
-                    `待发商品：${fulfillmentState.unfulfilledItems.reduce((s, i) => s + i.quantity, 0)} 件（${fulfillmentState.unfulfilledItems.length} 项）`,
-                    `Items to fulfill: ${fulfillmentState.unfulfilledItems.reduce((s, i) => s + i.quantity, 0)} unit(s) (${fulfillmentState.unfulfilledItems.length} line(s))`
-                  )}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <Label htmlFor="native-ship-carrier" className="text-xs">
-                    {t('承运商', 'Carrier')}
-                  </Label>
-                  <Select
-                    value={
-                      (COMMON_SHIPPING_CARRIERS as readonly string[]).includes(carrier)
-                        ? carrier
-                        : 'DHL'
-                    }
-                    onValueChange={val => {
-                      setCarrier(val)
-                      setShipError(null)
-                    }}
-                    disabled={shipSubmitting}
-                  >
-                    <SelectTrigger
-                      id="native-ship-carrier"
-                      data-testid="native-ship-carrier"
-                      className="h-8 bg-white text-xs"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {COMMON_SHIPPING_CARRIERS.map(c => (
-                        <SelectItem key={c} value={c} className="text-xs">
-                          {c}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
 
                 <div className="space-y-1">
                   <Label htmlFor="native-ship-tracking-number" className="text-xs">
@@ -525,7 +891,7 @@ export function NativeOrderActions({
                     }}
                     placeholder="DHL123456789"
                     className="h-8 bg-white text-xs font-mono"
-                    disabled={shipSubmitting}
+                    disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
                     maxLength={120}
                   />
                 </div>
@@ -545,7 +911,7 @@ export function NativeOrderActions({
                   }}
                   placeholder="https://track.example.com/..."
                   className="h-8 bg-white text-xs"
-                  disabled={shipSubmitting}
+                  disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
                 />
               </div>
 
@@ -554,7 +920,7 @@ export function NativeOrderActions({
                   id="native-ship-no-notification"
                   checked={noNotification}
                   onCheckedChange={checked => setNoNotification(checked === true)}
-                  disabled={shipSubmitting}
+                  disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
                 />
                 <Label
                   htmlFor="native-ship-no-notification"
@@ -578,7 +944,13 @@ export function NativeOrderActions({
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={shipSubmitting}
+                  disabled={
+                    shipSubmitting ||
+                    writeLocked ||
+                    !currentFulfillGate.allowed ||
+                    (fulfillmentState.mode === 'create_and_ship' &&
+                      (locationsLoading || !selectedLocationId))
+                  }
                   className="bg-[#18181b] hover:bg-zinc-800 text-white"
                   data-testid="native-ship-submit-btn"
                 >
@@ -603,12 +975,13 @@ export function NativeOrderActions({
             <CreditCard className="h-3.5 w-3.5 text-muted-foreground" />
             <span>{t('支付流水与原路退款', 'Payments & Refunds')}</span>
           </h4>
-          {canWrite && refundablePayments.length > 0 && (
+          {canWrite && eligibleRefundPayments.length > 0 && actionGates.refund.allowed && (
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="h-7 px-2.5 text-xs"
+              disabled={writeLocked}
               onClick={() => openRefundDialog()}
               data-testid="native-refund-open-btn"
             >
@@ -617,6 +990,63 @@ export function NativeOrderActions({
             </Button>
           )}
         </div>
+
+        {/* Pending / Uncertain Refund Intent Banner (P0-2) */}
+        {pendingIntents.length > 0 && (
+          <div
+            className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2"
+            data-testid="native-refund-pending-banner"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <Clock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-semibold">
+                    {pendingIntents.some(i => i.status === 'pending_confirmation')
+                      ? t(
+                          '退款已提交，等待渠道确认（Pending confirmation）',
+                          'Refund submitted, awaiting provider confirmation'
+                        )
+                      : t(
+                          '存在未确认终态的退款请求（已保留原幂等键）',
+                          'Unconfirmed refund attempt detected (idempotency key preserved)'
+                        )}
+                  </div>
+                  <div className="text-[11px] text-amber-900">
+                    {t(
+                      '请先刷新核账确认渠道是否已入账；若仍需重试，使用相同参数提交将自动复用同一幂等键，防止重复退款。',
+                      'Refresh to reconcile first. Retrying with identical parameters automatically reuses the same idempotency key.'
+                    )}
+                  </div>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-[11px] bg-white shrink-0"
+                onClick={onRequestReload}
+                data-testid="native-refund-reconcile-btn"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>{t('刷新核账', 'Reconcile')}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Order-center refund block notice when payments exist but refund gate is blocked */}
+        {canWrite &&
+          payments.length > 0 &&
+          !actionGates.refund.allowed &&
+          actionGates.refund.reason && (
+            <div
+              className="rounded-md border border-border bg-[#fafafa] px-3 py-2 text-[11px] text-muted-foreground"
+              data-testid="native-refund-blocked-reason"
+            >
+              {actionGates.refund.reason}
+            </div>
+          )}
 
         {payments.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
@@ -639,7 +1069,15 @@ export function NativeOrderActions({
                       {payment.id}
                     </span>
                   </div>
-                  {payment.refundableMinor > 0 ? (
+                  {payment.isUnsupportedNativeRefund ? (
+                    <Badge variant="outline" className="text-[11px]">
+                      {t('不支持自动退款', 'Manual Portal Refund')}
+                    </Badge>
+                  ) : !payment.hasCompleteEvidence ? (
+                    <Badge variant="outline" className="text-[11px]">
+                      {t('凭据待核对', 'Audit Required')}
+                    </Badge>
+                  ) : payment.refundableMinor > 0 ? (
                     <Badge variant="outline" className="tabular-nums text-[11px]">
                       {t('可退', 'Refundable')}{' '}
                       {formatMinorAmount(
@@ -673,24 +1111,57 @@ export function NativeOrderActions({
                   <div>
                     {t('已退', 'Refunded')}:{' '}
                     <span className="text-foreground font-medium">
-                      {formatMinorAmount(
-                        payment.refundedMinor,
-                        payment.currencyCode,
-                        payment.minorDigits
-                      )}
+                      {payment.hasCompleteEvidence
+                        ? formatMinorAmount(
+                            payment.refundedMinor,
+                            payment.currencyCode,
+                            payment.minorDigits
+                          )
+                        : '—'}
                     </span>
                   </div>
                   <div>
                     {t('可退余额', 'Balance')}:{' '}
                     <span className="text-foreground font-medium">
-                      {formatMinorAmount(
-                        payment.refundableMinor,
-                        payment.currencyCode,
-                        payment.minorDigits
-                      )}
+                      {payment.hasCompleteEvidence
+                        ? formatMinorAmount(
+                            payment.refundableMinor,
+                            payment.currencyCode,
+                            payment.minorDigits
+                          )
+                        : '—'}
                     </span>
                   </div>
                 </div>
+
+                {payment.reservedMinor > 0 && (
+                  <div className="text-[11px] text-amber-800 tabular-nums">
+                    {t('处理中预留', 'Reserved Pending')}:{' '}
+                    {formatMinorAmount(
+                      payment.reservedMinor,
+                      payment.currencyCode,
+                      payment.minorDigits
+                    )}
+                  </div>
+                )}
+
+                {payment.unsupportedRefundReason && (
+                  <div
+                    className="text-[11px] text-amber-800"
+                    data-testid={`native-payment-unsupported-${payment.id}`}
+                  >
+                    {payment.unsupportedRefundReason}
+                  </div>
+                )}
+
+                {!payment.unsupportedRefundReason && payment.evidenceBlockReason && (
+                  <div
+                    className="text-[11px] text-amber-800"
+                    data-testid={`native-payment-evidence-${payment.id}`}
+                  >
+                    {payment.evidenceBlockReason}
+                  </div>
+                )}
 
                 {payment.refunds.length > 0 && (
                   <div className="rounded-md bg-[#fafafa] border border-border/70 px-2.5 py-1.5 space-y-1">
@@ -700,8 +1171,7 @@ export function NativeOrderActions({
                         className="flex items-center justify-between gap-2 text-[11px]"
                       >
                         <span className="text-muted-foreground truncate">
-                          {t('退款', 'Refund')} ·{' '}
-                          <span className="font-mono">{rf.id}</span>
+                          {t('退款', 'Refund')} · <span className="font-mono">{rf.id}</span>
                           {rf.note ? ` · ${rf.note}` : ''}
                         </span>
                         <span className="tabular-nums font-medium text-foreground shrink-0">
@@ -734,12 +1204,12 @@ export function NativeOrderActions({
               <div className="text-xs font-semibold text-foreground">
                 {t('取消现货订单', 'Cancel Standard Order')}
               </div>
-              {!cancelEligibility.allowed && cancelEligibility.reason && (
+              {!actionGates.cancel.allowed && actionGates.cancel.reason && (
                 <div
                   className="text-[11px] text-amber-800"
                   data-testid="native-cancel-disabled-reason"
                 >
-                  {cancelEligibility.reason}
+                  {actionGates.cancel.reason}
                 </div>
               )}
             </div>
@@ -747,7 +1217,7 @@ export function NativeOrderActions({
               type="button"
               variant="destructive"
               size="sm"
-              disabled={!cancelEligibility.allowed}
+              disabled={!actionGates.cancel.allowed || writeLocked}
               onClick={() => {
                 setCancelError(null)
                 setCancelDialogOpen(true)
@@ -763,7 +1233,10 @@ export function NativeOrderActions({
       )}
 
       {/* High-Risk Cancel Order Confirmation Dialog */}
-      <Dialog open={cancelDialogOpen} onOpenChange={open => !cancelSubmitting && setCancelDialogOpen(open)}>
+      <Dialog
+        open={cancelDialogOpen}
+        onOpenChange={open => !cancelSubmitting && setCancelDialogOpen(open)}
+      >
         <DialogContent className="sm:max-w-md bg-white" data-testid="native-cancel-dialog">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-700">
@@ -802,7 +1275,7 @@ export function NativeOrderActions({
               type="button"
               variant="destructive"
               size="sm"
-              disabled={cancelSubmitting}
+              disabled={cancelSubmitting || writeLocked}
               onClick={handleConfirmCancel}
               data-testid="native-cancel-confirm-btn"
             >
@@ -814,7 +1287,10 @@ export function NativeOrderActions({
       </Dialog>
 
       {/* High-Risk Original-Route Refund Confirmation Dialog */}
-      <Dialog open={refundDialogOpen} onOpenChange={open => !refundSubmitting && setRefundDialogOpen(open)}>
+      <Dialog
+        open={refundDialogOpen}
+        onOpenChange={open => !refundSubmitting && setRefundDialogOpen(open)}
+      >
         <DialogContent className="sm:max-w-md bg-white" data-testid="native-refund-dialog">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -838,7 +1314,7 @@ export function NativeOrderActions({
               <Select
                 value={selectedRefundPayment?.id ?? ''}
                 onValueChange={handleSelectRefundPayment}
-                disabled={refundSubmitting || refundablePayments.length <= 1}
+                disabled={refundSubmitting || eligibleRefundPayments.length <= 1}
               >
                 <SelectTrigger
                   id="native-refund-payment-select"
@@ -848,7 +1324,7 @@ export function NativeOrderActions({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {refundablePayments.map(p => (
+                  {eligibleRefundPayments.map(p => (
                     <SelectItem key={p.id} value={p.id} className="text-xs">
                       {p.providerLabel} · {p.id} ({t('可退', 'Max')}{' '}
                       {formatMinorAmount(p.refundableMinor, p.currencyCode, p.minorDigits)})
@@ -937,12 +1413,17 @@ export function NativeOrderActions({
               />
             </div>
 
-            {/* Note input */}
+            {/* Single-line note input strictly <= 256 chars, no newlines/control chars (P1-4) */}
             <div className="space-y-1">
-              <Label htmlFor="native-refund-note-input" className="text-xs">
-                {t('退款原因 / 备注（选填）', 'Refund Reason / Note (Optional)')}
-              </Label>
-              <Textarea
+              <div className="flex items-center justify-between">
+                <Label htmlFor="native-refund-note-input" className="text-xs">
+                  {t('退款原因 / 备注（选填，单行 ≤256 字）', 'Refund Note (Optional, single-line ≤256)')}
+                </Label>
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  {refundNote.trim().length}/{MAX_NATIVE_REFUND_NOTE_LENGTH}
+                </span>
+              </div>
+              <Input
                 id="native-refund-note-input"
                 data-testid="native-refund-note-input"
                 value={refundNote}
@@ -950,9 +1431,8 @@ export function NativeOrderActions({
                   setRefundNote(e.target.value)
                   setRefundError(null)
                 }}
-                rows={2}
-                maxLength={500}
-                className="bg-white text-xs resize-none"
+                maxLength={MAX_NATIVE_REFUND_NOTE_LENGTH}
+                className="h-9 bg-white text-xs"
                 disabled={refundSubmitting}
               />
             </div>
@@ -976,7 +1456,9 @@ export function NativeOrderActions({
             )}
 
             {/* Inline validation or server error */}
-            {(refundError || (!refundPreviewValidation.ok && refundAmountInput.trim() !== '')) && (
+            {(refundError ||
+              (!refundPreviewValidation.ok &&
+                (refundAmountInput.trim() !== '' || refundNote !== ''))) && (
               <div
                 className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-start gap-2"
                 data-testid="native-refund-error"
@@ -1003,7 +1485,7 @@ export function NativeOrderActions({
               type="button"
               variant="destructive"
               size="sm"
-              disabled={refundSubmitting || !refundPreviewValidation.ok}
+              disabled={refundSubmitting || writeLocked || !refundPreviewValidation.ok}
               onClick={handleConfirmRefund}
               data-testid="native-refund-confirm-btn"
             >

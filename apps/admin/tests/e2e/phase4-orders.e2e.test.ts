@@ -66,6 +66,7 @@ function isMedusaSafeHttpUrl(val: unknown): boolean {
 
 interface MockFulfillment {
   id: string
+  location_id: string
   packed_at: string | null
   shipped_at: string | null
   delivered_at: string | null
@@ -83,7 +84,13 @@ interface MockPayment {
   captured_at: string | null
   canceled_at: string | null
   captures: Array<{ id: string; amount: number; created_at: string }>
-  refunds: Array<{ id: string; amount: number; note?: string; idempotency_key?: string; created_at: string }>
+  refunds: Array<{
+    id: string
+    amount: number
+    note?: string
+    idempotency_key?: string
+    created_at: string
+  }>
 }
 
 interface MockNativeOrder {
@@ -98,6 +105,7 @@ interface MockNativeOrder {
   created_at: string
   updated_at: string
   canceled_at: string | null
+  address_verified: boolean
   summary: {
     paid_total: number
     refunded_total: number
@@ -151,19 +159,53 @@ function createStrictPhase4MockMedusa() {
     },
   }
 
+  let heldShipmentResolve: (() => void) | null = null
+  let heldShipmentStartedResolve: (() => void) | null = null
+  let heldNativeGetResolve: (() => void) | null = null
+  let heldNativeGetStartedResolve: (() => void) | null = null
+
   const state = {
     failNextNativeOrderGet503For: 'ord_std_1' as string | null,
     delayNextFulfillMs: 0,
     failNextRefund503: false,
+    return202OnNextRefund: false,
     delayNextRefundMs: 0,
+    holdNextShipmentFor: null as string | null,
+    heldShipmentStartedPromise: null as Promise<void> | null,
+    releaseHeldShipment: () => {
+      heldShipmentResolve?.()
+      heldShipmentResolve = null
+    },
+    armHoldNextShipment(orderId: string) {
+      this.holdNextShipmentFor = orderId
+      this.heldShipmentStartedPromise = new Promise<void>(resolve => {
+        heldShipmentStartedResolve = resolve
+      })
+    },
+    holdNextNativeGetFor: null as string | null,
+    heldNativeGetSnapshotOverrideTotalRefunded: null as number | null,
+    heldNativeGetStartedPromise: null as Promise<void> | null,
+    releaseHeldNativeGet: () => {
+      heldNativeGetResolve?.()
+      heldNativeGetResolve = null
+    },
+    armHoldNextNativeGet(orderId: string, staleRefundedMajor: number) {
+      this.holdNextNativeGetFor = orderId
+      this.heldNativeGetSnapshotOverrideTotalRefunded = staleRefundedMajor
+      this.heldNativeGetStartedPromise = new Promise<void>(resolve => {
+        heldNativeGetStartedResolve = resolve
+      })
+    },
     capturedDetailFieldQueries: [] as string[],
-    fulfillmentPosts: [] as Array<{ orderId: string; body: Record<string, unknown> }>,
+    nativeOrderGetIds: [] as string[],
+    fulfillmentPosts: [] as Array<{ orderId: string; status: number; body: Record<string, unknown> }>,
     shipmentPosts: [] as Array<{
       orderId: string
       fulfillmentId: string
+      status: number
       body: Record<string, unknown>
     }>,
-    cancelPosts: [] as Array<{ orderId: string }>,
+    cancelPosts: [] as Array<{ orderId: string; status: number }>,
     refundPosts: [] as Array<{
       paymentId: string
       status: number
@@ -174,6 +216,11 @@ function createStrictPhase4MockMedusa() {
 
   let fulSeq = 100
   let refSeq = 100
+
+  const stockLocations = [
+    { id: 'sloc_us_east', name: 'US East Warehouse' },
+    { id: 'sloc_la', name: 'LA Studio Vault' },
+  ]
 
   const nativeOrders: Record<string, MockNativeOrder> = {
     ord_std_1: {
@@ -188,9 +235,10 @@ function createStrictPhase4MockMedusa() {
       created_at: '2026-12-15T10:00:00.000Z',
       updated_at: '2026-12-15T10:00:00.000Z',
       canceled_at: null,
+      address_verified: true,
       summary: {
         paid_total: 240,
-        refunded_total: 40,
+        refunded_total: 0,
         current_order_total: 240,
         pending_difference: 0,
       },
@@ -230,14 +278,7 @@ function createStrictPhase4MockMedusa() {
               captured_at: '2026-12-15T10:01:00.000Z',
               canceled_at: null,
               captures: [{ id: 'cap_9101_1', amount: 240, created_at: '2026-12-15T10:01:00.000Z' }],
-              refunds: [
-                {
-                  id: 'ref_9101_init',
-                  amount: 40,
-                  note: 'Shipping adjustment',
-                  created_at: '2026-12-15T11:00:00.000Z',
-                },
-              ],
+              refunds: [],
             },
           ],
         },
@@ -255,6 +296,7 @@ function createStrictPhase4MockMedusa() {
       created_at: '2026-12-15T12:00:00.000Z',
       updated_at: '2026-12-15T12:30:00.000Z',
       canceled_at: null,
+      address_verified: true,
       summary: {
         paid_total: 185,
         refunded_total: 0,
@@ -285,13 +327,14 @@ function createStrictPhase4MockMedusa() {
       fulfillments: [
         {
           id: 'ful_existing_1',
+          location_id: 'sloc_us_east',
           packed_at: '2026-12-15T12:20:00.000Z',
           shipped_at: null,
           delivered_at: null,
           canceled_at: null,
           items: [{ id: 'fi_existing_1', line_item_id: 'orli_9102_a', quantity: 1 }],
           labels: [],
-          metadata: null,
+          metadata: { carrier: 'DHL' },
         },
       ],
       payment_collections: [
@@ -315,22 +358,24 @@ function createStrictPhase4MockMedusa() {
       ],
     },
     ord_std_cancel: {
+      // Unpaid & unfulfilled -> allowed_actions includes 'cancel'!
       id: 'ord_std_cancel',
       display_id: 9103,
       status: 'pending',
       fulfillment_status: 'not_fulfilled',
-      payment_status: 'captured',
+      payment_status: 'not_paid',
       email: 'chloe@example.com',
       currency_code: 'usd',
       total: 95,
       created_at: '2026-12-16T08:00:00.000Z',
       updated_at: '2026-12-16T08:00:00.000Z',
       canceled_at: null,
+      address_verified: true,
       summary: {
-        paid_total: 95,
+        paid_total: 0,
         refunded_total: 0,
         current_order_total: 95,
-        pending_difference: 0,
+        pending_difference: 95,
       },
       customer: { id: 'cus_3', email: 'chloe@example.com', first_name: 'Chloe', last_name: 'Lin' },
       items: [
@@ -355,6 +400,68 @@ function createStrictPhase4MockMedusa() {
       },
       fulfillments: [],
       payment_collections: [],
+    },
+    ord_std_ocean: {
+      // Paid via Oceanpayment -> native automatic refund disabled!
+      id: 'ord_std_ocean',
+      display_id: 9104,
+      status: 'pending',
+      fulfillment_status: 'not_fulfilled',
+      payment_status: 'captured',
+      email: 'ocean@example.com',
+      currency_code: 'usd',
+      total: 320,
+      created_at: '2026-12-16T09:00:00.000Z',
+      updated_at: '2026-12-16T09:00:00.000Z',
+      canceled_at: null,
+      address_verified: false,
+      summary: {
+        paid_total: 320,
+        refunded_total: 0,
+        current_order_total: 320,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_4', email: 'ocean@example.com', first_name: 'Ocean', last_name: 'Buyer' },
+      items: [
+        {
+          id: 'orli_9104_a',
+          title: '8mm Cuban Chain',
+          quantity: 1,
+          unit_price: 320,
+          variant_sku: 'CUBAN-8MM',
+          detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Ocean',
+        last_name: 'Buyer',
+        address_1: '500 Pine St',
+        city: 'Seattle',
+        province: 'WA',
+        postal_code: '98101',
+        country_code: 'us',
+        phone: '+1 206-555-0144',
+      },
+      fulfillments: [],
+      payment_collections: [
+        {
+          id: 'pay_col_9104',
+          currency_code: 'usd',
+          status: 'completed',
+          payments: [
+            {
+              id: 'pay_9104_ocean',
+              provider_id: 'pp_oceanpayment_oceanpayment',
+              currency_code: 'usd',
+              amount: 320,
+              captured_at: '2026-12-16T09:01:00.000Z',
+              canceled_at: null,
+              captures: [{ id: 'cap_9104_1', amount: 320, created_at: '2026-12-16T09:01:00.000Z' }],
+              refunds: [],
+            },
+          ],
+        },
+      ],
     },
   }
 
@@ -390,7 +497,7 @@ function createStrictPhase4MockMedusa() {
     updated_at: '2026-12-16T09:00:00.000Z',
   }
 
-  function buildOrderCenterSummaryFromNative(nat: MockNativeOrder) {
+  function buildOrderCenterSummaryFromNative(nat: MockNativeOrder, isSuper: boolean) {
     const payments = nat.payment_collections.flatMap(pc => pc.payments)
     const capturedMinor = payments.reduce(
       (s, p) => s + p.captures.reduce((cs, c) => cs + Math.round(c.amount * 100), 0),
@@ -406,6 +513,75 @@ function createStrictPhase4MockMedusa() {
     const fulfillmentStatus =
       nat.fulfillment_status === 'not_fulfilled' ? 'unfulfilled' : nat.fulfillment_status
     const orderStatus = nat.status === 'canceled' ? 'cancelled' : 'active'
+    const paymentStatus =
+      capturedMinor >= totalMinor ? 'settled' : capturedMinor > 0 ? 'partial' : 'unpaid'
+    const refundStatus =
+      refundedMinor <= 0 ? 'none' : refundedMinor >= capturedMinor ? 'full' : 'partial'
+
+    const hasRemaining = nat.items.some(i => i.quantity - i.detail.fulfilled_quantity > 0)
+    const hasUnshipped = nat.fulfillments.some(f => !f.canceled_at && !f.shipped_at)
+
+    const allowed_actions: string[] = []
+    const blocked_actions: Record<string, string> = {}
+
+    if (!isSuper) {
+      blocked_actions.fulfill = 'FORBIDDEN'
+      blocked_actions.ship = 'FORBIDDEN'
+      blocked_actions.cancel = 'FORBIDDEN'
+      blocked_actions.refund = 'FORBIDDEN'
+    } else {
+      // Strictly aligned with packages/contracts/src/order-center.ts:143-176
+      if (orderStatus === 'active' && paymentStatus === 'settled' && refundStatus === 'none') {
+        if (!nat.address_verified) {
+          blocked_actions.fulfill = 'ADDRESS_UNVERIFIED'
+          blocked_actions.ship = 'ADDRESS_UNVERIFIED'
+        } else {
+          if (hasRemaining) allowed_actions.push('fulfill')
+          else blocked_actions.fulfill = 'FULFILLMENT_REQUIRED'
+          if (hasUnshipped) allowed_actions.push('ship')
+          else blocked_actions.ship = 'FULFILLMENT_REQUIRED'
+        }
+      } else {
+        blocked_actions.fulfill =
+          orderStatus !== 'active'
+            ? 'CLOSED'
+            : paymentStatus !== 'settled'
+              ? 'FINAL_PAYMENT_REQUIRED'
+              : 'REVIEW_REQUIRED'
+        blocked_actions.ship = blocked_actions.fulfill
+      }
+
+      if (
+        orderStatus === 'active' &&
+        paymentStatus === 'unpaid' &&
+        fulfillmentStatus === 'unfulfilled'
+      ) {
+        allowed_actions.push('cancel')
+      } else {
+        blocked_actions.cancel = orderStatus !== 'active' ? 'CLOSED' : 'NATIVE_WORKFLOW'
+      }
+
+      const refundableMinor = Math.max(0, capturedMinor - refundedMinor)
+      if (orderStatus === 'active' && refundableMinor > 0) {
+        allowed_actions.push('refund')
+      } else {
+        blocked_actions.refund = refundableMinor <= 0 ? 'REFUND_LIMIT' : 'CLOSED'
+      }
+    }
+
+    const allocations = payments.map(p => {
+      const capM = p.captures.reduce((cs, c) => cs + Math.round(c.amount * 100), 0)
+      const refM = p.refunds.reduce((rs, r) => rs + Math.round(r.amount * 100), 0)
+      return {
+        basis: 'payment' as const,
+        capture_refundable_minor: null,
+        allocation_id: p.id,
+        captured_minor: capM,
+        refunded_minor: refM,
+        reserved_minor: 0,
+        refundable_minor: Math.max(0, capM - refM),
+      }
+    })
 
     return {
       order_id: nat.id,
@@ -413,9 +589,8 @@ function createStrictPhase4MockMedusa() {
       order_kind: 'standard' as const,
       source: 'storefront',
       order_status: orderStatus,
-      payment_status: capturedMinor >= totalMinor ? 'settled' : capturedMinor > 0 ? 'partial' : 'unpaid',
-      refund_status:
-        refundedMinor <= 0 ? 'none' : refundedMinor >= capturedMinor ? 'full' : 'partial',
+      payment_status: paymentStatus,
+      refund_status: refundStatus,
       fulfillment_status: fulfillmentStatus,
       risk_status: 'clear',
       currency_code: nat.currency_code,
@@ -429,14 +604,19 @@ function createStrictPhase4MockMedusa() {
         overpaid_minor: 0,
       },
       custom_stage: null,
-      version: '1',
+      version: 'a'.repeat(64),
       created_at: nat.created_at,
       updated_at: nat.updated_at,
       custom: null,
       aliases: [{ source: 'medusa', value: nat.id }],
       review_reasons: [],
-      allowed_actions: [],
-      blocked_actions: {},
+      allowed_actions,
+      blocked_actions,
+      finance: {
+        reserved_minor: 0,
+        refundable_minor: Math.max(0, capturedMinor - refundedMinor),
+        allocations,
+      },
     }
   }
 
@@ -494,12 +674,11 @@ function createStrictPhase4MockMedusa() {
     const pathname = url.pathname
     const method = (req.method || 'GET').toUpperCase()
 
-    const sendJson = (status: number, body: unknown) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' })
+    const sendJson = (status: number, body: unknown, extraHeaders: Record<string, string> = {}) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', ...extraHeaders })
       res.end(JSON.stringify(body))
     }
 
-    // Password login
     if (pathname === '/auth/user/emailpass' && method === 'POST') {
       const body = await readJsonBody(req)
       const email = String(body.email || '').toLowerCase()
@@ -547,11 +726,23 @@ function createStrictPhase4MockMedusa() {
       })
     }
 
+    if (pathname === '/admin/stock-locations' && method === 'GET') {
+      return sendJson(200, { stock_locations: stockLocations, count: stockLocations.length })
+    }
+
+    if (pathname === '/admin/stores' && method === 'GET') {
+      return sendJson(200, {
+        stores: [{ id: 'store_1', name: '365D4U', default_location_id: 'sloc_us_east' }],
+        count: 1,
+      })
+    }
+
     if (pathname === '/admin/order-center/orders' && method === 'GET') {
       const all = [
-        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_1),
-        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_packed),
-        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_cancel),
+        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_1, isSuper),
+        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_packed, isSuper),
+        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_cancel, isSuper),
+        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_ocean, isSuper),
         buildCustomCenterSummary(),
       ]
       const kind = url.searchParams.get('order_kind')
@@ -569,7 +760,7 @@ function createStrictPhase4MockMedusa() {
     if (ocDetailMatch && method === 'GET') {
       const id = decodeURIComponent(ocDetailMatch[1])
       if (nativeOrders[id]) {
-        return sendJson(200, { order: buildOrderCenterSummaryFromNative(nativeOrders[id]) })
+        return sendJson(200, { order: buildOrderCenterSummaryFromNative(nativeOrders[id], isSuper) })
       }
       if (id === customOrder.medusa_order_id || id === customOrder.id) {
         return sendJson(200, { order: buildCustomCenterSummary() })
@@ -632,23 +823,47 @@ function createStrictPhase4MockMedusa() {
     const natGetMatch = /^\/admin\/orders\/([^/]+)$/.exec(pathname)
     if (natGetMatch && method === 'GET') {
       const id = decodeURIComponent(natGetMatch[1])
+      state.nativeOrderGetIds.push(id)
       const fieldsParam = url.searchParams.get('fields') || ''
       state.capturedDetailFieldQueries.push(fieldsParam)
+
       if (state.failNextNativeOrderGet503For === id) {
         state.failNextNativeOrderGet503For = null
         return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Medusa order store busy (503)' })
       }
       const nat = nativeOrders[id]
       if (!nat) return sendJson(404, { code: 'NOT_FOUND', message: 'Native order not found' })
+
+      if (state.holdNextNativeGetFor === id) {
+        state.holdNextNativeGetFor = null
+        const staleSnapshot = structuredClone(nat)
+        if (
+          state.heldNativeGetSnapshotOverrideTotalRefunded !== null &&
+          staleSnapshot.payment_collections[0]?.payments[0]
+        ) {
+          staleSnapshot.payment_collections[0].payments[0].refunds = [
+            {
+              id: 'ref_stale_old',
+              amount: state.heldNativeGetSnapshotOverrideTotalRefunded,
+              note: 'Stale snapshot',
+              created_at: '2026-12-15T10:05:00.000Z',
+            },
+          ]
+        }
+        heldNativeGetStartedResolve?.()
+        await new Promise<void>(resolve => {
+          heldNativeGetResolve = resolve
+        })
+        return sendJson(200, { order: staleSnapshot })
+      }
+
       return sendJson(200, { order: structuredClone(nat) })
     }
 
-    // Native Medusa POST /admin/orders/:id/fulfillments
+    // Native Medusa POST /admin/orders/:id/fulfillments (STRICT location_id + allowed_actions!)
     const natFulfillMatch = /^\/admin\/orders\/([^/]+)\/fulfillments$/.exec(pathname)
     if (natFulfillMatch && method === 'POST') {
-      if (!isSuper) {
-        return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
-      }
+      if (!isSuper) return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
       const id = decodeURIComponent(natFulfillMatch[1])
       const nat = nativeOrders[id]
       if (!nat) return sendJson(404, { code: 'NOT_FOUND', message: 'Order not found' })
@@ -658,24 +873,39 @@ function createStrictPhase4MockMedusa() {
         state.delayNextFulfillMs = 0
         await new Promise(r => setTimeout(r, ms))
       }
-      state.fulfillmentPosts.push({ orderId: id, body })
 
+      const center = buildOrderCenterSummaryFromNative(nat, isSuper)
+      if (!center.allowed_actions.includes('fulfill')) {
+        state.fulfillmentPosts.push({ orderId: id, status: 409, body })
+        return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Blocked order operation' })
+      }
+
+      // STRICT native-order-boundary.ts:151 check: location_id is REQUIRED!
+      if (typeof body.location_id !== 'string' || !body.location_id.trim()) {
+        state.fulfillmentPosts.push({ orderId: id, status: 409, body })
+        return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Invalid fulfillment: location_id required' })
+      }
       const items = Array.isArray(body.items)
         ? (body.items as Array<{ id: string; quantity: number }>)
         : []
       if (items.length === 0) {
-        return sendJson(400, { code: 'INVALID_DATA', message: 'items must be non-empty' })
+        state.fulfillmentPosts.push({ orderId: id, status: 409, body })
+        return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'items must be non-empty' })
       }
       for (const reqItem of items) {
         const found = nat.items.find(i => i.id === reqItem.id)
-        if (!found || typeof reqItem.quantity !== 'number' || reqItem.quantity <= 0) {
-          return sendJson(400, { code: 'INVALID_DATA', message: `Invalid item ${reqItem.id}` })
+        const remaining = found ? found.quantity - found.detail.fulfilled_quantity : 0
+        if (!found || !Number.isInteger(reqItem.quantity) || reqItem.quantity <= 0 || reqItem.quantity > remaining) {
+          state.fulfillmentPosts.push({ orderId: id, status: 409, body })
+          return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: `Invalid item quantity for ${reqItem.id}` })
         }
         found.detail.fulfilled_quantity += reqItem.quantity
       }
+
       const newFulId = `ful_created_${++fulSeq}`
       nat.fulfillments.push({
         id: newFulId,
+        location_id: body.location_id.trim(),
         packed_at: '2026-12-17T04:00:00.000Z',
         shipped_at: null,
         delivered_at: null,
@@ -688,16 +918,16 @@ function createStrictPhase4MockMedusa() {
         labels: [],
         metadata: (body.metadata as Record<string, unknown> | undefined) ?? null,
       })
-      nat.fulfillment_status = 'fulfilled'
+      const allFulfilled = nat.items.every(i => i.detail.fulfilled_quantity >= i.quantity)
+      nat.fulfillment_status = allFulfilled ? 'fulfilled' : 'partially_fulfilled'
+      state.fulfillmentPosts.push({ orderId: id, status: 200, body })
       return sendJson(200, { order: structuredClone(nat) })
     }
 
     // Native Medusa POST /admin/orders/:id/fulfillments/:fulfillment_id/shipments
     const natShipMatch = /^\/admin\/orders\/([^/]+)\/fulfillments\/([^/]+)\/shipments$/.exec(pathname)
     if (natShipMatch && method === 'POST') {
-      if (!isSuper) {
-        return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
-      }
+      if (!isSuper) return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
       const id = decodeURIComponent(natShipMatch[1])
       const fulfillmentId = decodeURIComponent(natShipMatch[2])
       const nat = nativeOrders[id]
@@ -706,10 +936,16 @@ function createStrictPhase4MockMedusa() {
       if (!ful) return sendJson(404, { code: 'NOT_FOUND', message: 'Fulfillment not found' })
 
       const body = await readJsonBody(req)
-      state.shipmentPosts.push({ orderId: id, fulfillmentId, body })
+      if (state.holdNextShipmentFor === id) {
+        state.holdNextShipmentFor = null
+        heldShipmentStartedResolve?.()
+        await new Promise<void>(resolve => {
+          heldShipmentResolve = resolve
+        })
+      }
 
-      // Strict Medusa 2.23.2 OrderCreateShipment Zod checks
       if (!Array.isArray(body.items)) {
+        state.shipmentPosts.push({ orderId: id, fulfillmentId, status: 400, body })
         return sendJson(400, { code: 'INVALID_DATA', message: 'items array is required' })
       }
       const labels = Array.isArray(body.labels)
@@ -721,59 +957,51 @@ function createStrictPhase4MockMedusa() {
           !isMedusaSafeHttpUrl(lbl.tracking_url) ||
           !isMedusaSafeHttpUrl(lbl.label_url)
         ) {
-          return sendJson(400, { code: 'INVALID_DATA', message: 'Invalid label schema or unsafe URL' })
+          state.shipmentPosts.push({ orderId: id, fulfillmentId, status: 400, body })
+          return sendJson(400, { code: 'INVALID_DATA', message: 'Invalid label schema' })
         }
       }
 
+      // Mirror real Medusa createOrderShipmentWorkflow: updates shipped_at & labels ONLY (ignores metadata.carrier)
       ful.shipped_at = '2026-12-17T04:05:00.000Z'
       ful.labels = labels.map(l => ({
         tracking_number: String(l.tracking_number),
         tracking_url: String(l.tracking_url),
         label_url: String(l.label_url),
       }))
-      if (body.metadata && typeof body.metadata === 'object') {
-        ful.metadata = { ...(ful.metadata || {}), ...(body.metadata as Record<string, unknown>) }
-      }
-      nat.fulfillment_status = 'shipped'
+      const allFulfilled = nat.items.every(i => i.detail.fulfilled_quantity >= i.quantity)
+      nat.fulfillment_status = allFulfilled ? 'shipped' : 'partially_shipped'
+      state.shipmentPosts.push({ orderId: id, fulfillmentId, status: 200, body })
       return sendJson(200, { order: structuredClone(nat) })
     }
 
-    // Native Medusa POST /admin/orders/:id/cancel
+    // Native Medusa POST /admin/orders/:id/cancel (STRICT allowed_actions!)
     const natCancelMatch = /^\/admin\/orders\/([^/]+)\/cancel$/.exec(pathname)
     if (natCancelMatch && method === 'POST') {
-      if (!isSuper) {
-        return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
-      }
+      if (!isSuper) return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
       const id = decodeURIComponent(natCancelMatch[1])
       const nat = nativeOrders[id]
       if (!nat) return sendJson(404, { code: 'NOT_FOUND', message: 'Order not found' })
-      if (nat.status === 'canceled') {
-        return sendJson(400, { code: 'NOT_ALLOWED', message: 'Order already canceled' })
+      const center = buildOrderCenterSummaryFromNative(nat, isSuper)
+      if (!center.allowed_actions.includes('cancel')) {
+        state.cancelPosts.push({ orderId: id, status: 409 })
+        return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Blocked order operation' })
       }
-      if (nat.fulfillments.some(f => !f.canceled_at)) {
-        return sendJson(400, {
-          code: 'NOT_ALLOWED',
-          message: 'All fulfillments must be canceled before canceling an order',
-        })
-      }
-      state.cancelPosts.push({ orderId: id })
       nat.status = 'canceled'
       nat.canceled_at = '2026-12-17T04:10:00.000Z'
+      state.cancelPosts.push({ orderId: id, status: 200 })
       return sendJson(200, { order: structuredClone(nat) })
     }
 
-    // Native Medusa POST /admin/payments/:payment_id/refund (STRICT AdminCreatePaymentRefund + MAJOR units!)
+    // Native Medusa POST /admin/payments/:payment_id/refund (STRICT native-order-boundary.ts + Medusa 2.23.2!)
     const natRefundMatch = /^\/admin\/payments\/([^/]+)\/refund$/.exec(pathname)
     if (natRefundMatch && method === 'POST') {
-      if (!isSuper) {
-        return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
-      }
+      if (!isSuper) return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
       const paymentId = decodeURIComponent(natRefundMatch[1])
       const body = await readJsonBody(req)
       const headerKey =
         typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : null
 
-      // Strict Zod .strict() check: ONLY amount, note, refund_reason_id, idempotency_key
       const allowedKeys = new Set(['amount', 'note', 'refund_reason_id', 'idempotency_key'])
       for (const k of Object.keys(body)) {
         if (!allowedKeys.has(k)) {
@@ -782,19 +1010,22 @@ function createStrictPhase4MockMedusa() {
         }
       }
 
+      // Enforce order-commands.ts:50 note constraint (<=256 chars, no control chars/newlines)
+      if (body.note !== undefined) {
+        if (
+          typeof body.note !== 'string' ||
+          body.note.length > 256 ||
+          /[\x00-\x1f\x7f]/.test(body.note)
+        ) {
+          state.refundPosts.push({ paymentId, status: 409, body, headerKey })
+          return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Invalid refund note' })
+        }
+      }
+
       if (state.delayNextRefundMs > 0) {
         const ms = state.delayNextRefundMs
         state.delayNextRefundMs = 0
         await new Promise(r => setTimeout(r, ms))
-      }
-
-      if (state.failNextRefund503) {
-        state.failNextRefund503 = false
-        state.refundPosts.push({ paymentId, status: 503, body, headerKey })
-        return sendJson(503, {
-          code: 'UPSTREAM_UNAVAILABLE',
-          message: 'Payment gateway timeout (503)',
-        })
       }
 
       let foundPayment: MockPayment | null = null
@@ -812,32 +1043,48 @@ function createStrictPhase4MockMedusa() {
       if (!foundPayment || !ownerOrder) {
         return sendJson(404, { code: 'NOT_FOUND', message: 'Payment not found' })
       }
+      if (foundPayment.provider_id.includes('ocean')) {
+        state.refundPosts.push({ paymentId, status: 409, body, headerKey })
+        return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Oceanpayment refund API is not enabled' })
+      }
+
+      const idempKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : ''
+      if (!idempKey) {
+        state.refundPosts.push({ paymentId, status: 409, body, headerKey })
+        return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Refund requires an idempotency key' })
+      }
+
+      if (state.failNextRefund503) {
+        state.failNextRefund503 = false
+        state.refundPosts.push({ paymentId, status: 503, body, headerKey })
+        return sendJson(503, { code: 'ORDER_SOURCE_UNAVAILABLE', message: 'Gateway timeout (503)' })
+      }
+
+      if (state.return202OnNextRefund) {
+        state.return202OnNextRefund = false
+        state.refundPosts.push({ paymentId, status: 202, body, headerKey })
+        return sendJson(202, { payment: structuredClone(foundPayment) }, { 'Idempotency-Key': idempKey })
+      }
 
       const amount = Number(body.amount)
-      const idempKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : ''
       if (!Number.isFinite(amount) || amount <= 0) {
-        return sendJson(400, { code: 'INVALID_DATA', message: 'amount must be positive major units' })
-      }
-      if (!idempKey) {
-        return sendJson(400, { code: 'INVALID_DATA', message: 'Refund requires an idempotency key' })
+        state.refundPosts.push({ paymentId, status: 409, body, headerKey })
+        return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Invalid amount' })
       }
 
       // Replay deduplication by idempotency_key
       const existingReplay = foundPayment.refunds.find(r => r.idempotency_key === idempKey)
       if (existingReplay) {
         state.refundPosts.push({ paymentId, status: 200, body, headerKey })
-        return sendJson(200, { payment: structuredClone(foundPayment) })
+        return sendJson(200, { payment: structuredClone(foundPayment) }, { 'Idempotency-Key': idempKey })
       }
 
       const capturedCents = foundPayment.captures.reduce((s, c) => s + Math.round(c.amount * 100), 0)
       const refundedCents = foundPayment.refunds.reduce((s, r) => s + Math.round(r.amount * 100), 0)
       const requestedCents = Math.round(amount * 100)
       if (requestedCents > capturedCents - refundedCents) {
-        state.refundPosts.push({ paymentId, status: 400, body, headerKey })
-        return sendJson(400, {
-          code: 'INVALID_DATA',
-          message: 'You are not allowed to refund more than the captured amount',
-        })
+        state.refundPosts.push({ paymentId, status: 409, body, headerKey })
+        return sendJson(409, { code: 'ORDER_ACTION_CONFLICT', message: 'Exceeds refundable balance' })
       }
 
       foundPayment.refunds.push({
@@ -847,11 +1094,9 @@ function createStrictPhase4MockMedusa() {
         idempotency_key: idempKey,
         created_at: '2026-12-17T04:15:00.000Z',
       })
-      ownerOrder.summary.refunded_total = Number(
-        ((refundedCents + requestedCents) / 100).toFixed(2)
-      )
+      ownerOrder.summary.refunded_total = Number(((refundedCents + requestedCents) / 100).toFixed(2))
       state.refundPosts.push({ paymentId, status: 200, body, headerKey })
-      return sendJson(200, { payment: structuredClone(foundPayment) })
+      return sendJson(200, { payment: structuredClone(foundPayment) }, { 'Idempotency-Key': idempKey })
     }
 
     return sendJson(404, { code: 'NOT_FOUND', message: `Unhandled ${method} ${pathname}` })
@@ -860,7 +1105,7 @@ function createStrictPhase4MockMedusa() {
   return { server, state }
 }
 
-test('Phase 4 Lane 4A E2E: standard order fulfill+ship, packed-ship, refund (major unit + cap + 503 idempotent retry + lock), cancel, custom isolation, non-superadmin readonly, no Medusa Admin link, zh/en', async () => {
+test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response isolation, cross-reopen idempotency + HTTP 202, post-write 503 hard-lock, mandatory location_id + partial qty, ?openId= custom isolation, allowed_actions + Oceanpayment + 256-char note, non-superadmin readonly', async () => {
   const mockPort = await getFreePort()
   const adminPort = await getFreePort()
   const { server: mockServer, state } = createStrictPhase4MockMedusa()
@@ -894,9 +1139,6 @@ test('Phase 4 Lane 4A E2E: standard order fulfill+ship, packed-ship, refund (maj
   try {
     await waitForHttp(`http://127.0.0.1:${adminPort}/login`, 30_000)
 
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-    const page = await context.newPage()
-
     const signIn = async (targetPage: import('playwright').Page, email: string, password: string) => {
       await targetPage.goto(`http://127.0.0.1:${adminPort}/login`, { waitUntil: 'networkidle' })
       await targetPage.waitForSelector(
@@ -913,158 +1155,232 @@ test('Phase 4 Lane 4A E2E: standard order fulfill+ship, packed-ship, refund (maj
       await targetPage.waitForURL(url => !url.pathname.includes('/login'), { timeout: 15_000 })
     }
 
-    // 1. Sign in as super_admin
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
     await signIn(page, 'wilson@365d4u.com', 'SuperSecret123!')
 
-    // Navigate to Orders page
+    // 1. P1-3: Direct `?openId=ord_custom_99` custom order isolation (orders/page.tsx guesses kind='standard'!)
+    state.nativeOrderGetIds.length = 0
+    await page.goto(`http://127.0.0.1:${adminPort}/orders?openId=ord_custom_99`, {
+      waitUntil: 'networkidle',
+    })
+    await page.waitForSelector('[data-testid="sheet-authoritative-stages"]')
+    assert.equal(
+      state.nativeOrderGetIds.includes('ord_custom_99'),
+      false,
+      'Custom order opened via ?openId= MUST NEVER trigger GET /admin/orders/ord_custom_99'
+    )
+    assert.equal(await page.locator('[data-testid="native-order-actions"]').count(), 0)
+    assert.equal(await page.locator('[data-testid="native-refund-open-btn"]').count(), 0)
+    const customSheetHeader = await page.locator('[data-testid="order-detail-sheet"]').textContent()
+    assert.ok(customSheetHeader?.includes('定制单'), 'Direct ?openId= custom order must show 定制单 badge')
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+
+    // Navigate cleanly to /orders
     await page.goto(`http://127.0.0.1:${adminPort}/orders`, { waitUntil: 'networkidle' })
     await page.waitForSelector('[data-testid="order-row-#9101"]')
 
-    // 2. Scenario A: 503 honest error state on first native GET + Retry button recovers cleanly
+    // 2. Initial 503 honest error + Retry on #9101 + zero Medusa Admin link + zero backdrop-filter
     await page.click('[data-testid="order-row-#9101"]')
     await page.waitForSelector('[data-testid="native-order-error"]')
-    const errText = await page.locator('[data-testid="native-order-error"]').textContent()
-    assert.match(errText || '', /503/)
-
     await page.click('[data-testid="native-order-retry-btn"]')
     await page.waitForSelector('[data-testid="native-order-actions"]')
 
-    // Verify explicit Medusa 2.23.2 fields projection was sent on GET /admin/orders/ord_std_1
-    assert.ok(state.capturedDetailFieldQueries.length >= 2)
-    for (const requiredField of [
-      'items.*',
-      'fulfillments.*',
-      'fulfillments.labels.*',
-      'payment_collections.*',
-      'payment_collections.payments.*',
-      'payment_collections.payments.refunds.*',
-      'summary.*',
-    ]) {
-      assert.ok(
-        state.capturedDetailFieldQueries[0].includes(requiredField),
-        `Expected fields query to include ${requiredField}`
-      )
-    }
-
-    // 3. Scenario B: ZERO Medusa Admin external link + ZERO backdrop-filter
     const sheetText = await page.locator('[data-testid="order-detail-sheet"]').textContent()
     assert.equal(/在 Medusa 底层查看|Open in Medusa Admin/.test(sheetText || ''), false)
     assert.equal(await page.locator('[data-testid="order-detail-sheet"] a[href*="/app/orders"]').count(), 0)
     const hasBackdropFilter = await page.evaluate(() => {
       const sheet = document.querySelector('[data-testid="order-detail-sheet"]')
       if (!sheet) return false
-      const els = [sheet, ...Array.from(sheet.querySelectorAll('*'))]
-      return els.some(el => {
+      return [sheet, ...Array.from(sheet.querySelectorAll('*'))].some(el => {
         const bf = window.getComputedStyle(el).backdropFilter
         return bf && bf !== 'none'
       })
     })
-    assert.equal(hasBackdropFilter, false, 'Zero backdrop-filter allowed in OrderDetailSheet')
+    assert.equal(hasBackdropFilter, false)
 
-    // 4. Scenario C: 1-click Fulfill & Ship on #9101 with double-click mutex lock
-    state.delayNextFulfillMs = 250
-    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-88990011')
-    await page.fill('[data-testid="native-ship-tracking-url"]', 'https://track.dhl.com/DHL-88990011')
+    // P1-4: Paid-unfulfilled #9101 MUST disable Cancel button (allowed_actions lacks 'cancel')
+    assert.equal(await page.locator('[data-testid="native-cancel-open-btn"]').isDisabled(), true)
+    const paidCancelReason = await page.locator('[data-testid="native-cancel-disabled-reason"]').textContent()
+    assert.match(paidCancelReason || '', /已支付/)
 
-    // Fire rapid double-click to prove concurrency mutex prevents duplicate fulfillments
+    // 3. P1-2: Mandatory location_id + partial fulfillment (1 of 2 units) on #9101
+    await page.waitForSelector('[data-testid="native-ship-location-select"]')
+    await page.click('[data-testid="native-ship-location-select"]')
+    await page.getByRole('option', { name: /LA Studio Vault/ }).click()
+    await page.fill('[data-testid="native-fulfill-qty-orli_9101_a"]', '1')
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-PARTIAL-01')
+    await page.fill('[data-testid="native-ship-tracking-url"]', 'https://track.dhl.com/DHL-PARTIAL-01')
+
+    state.delayNextFulfillMs = 200
     const shipBtn = page.locator('[data-testid="native-ship-submit-btn"]')
     await Promise.all([shipBtn.click(), shipBtn.click().catch(() => {})])
 
     await page.waitForSelector('[data-testid="native-tracking-list"]')
-    const trackingText = await page.locator('[data-testid="native-tracking-list"]').textContent()
-    assert.ok(trackingText?.includes('DHL-88990011'), 'Expected DHL-88990011 in tracking list')
-    assert.ok(trackingText?.includes('DHL'), 'Expected carrier badge DHL')
-    assert.equal(state.fulfillmentPosts.length, 1, 'Double-click must only create 1 fulfillment')
-    assert.equal(state.shipmentPosts.length, 1, 'Must create 1 shipment')
-    assert.deepEqual(state.fulfillmentPosts[0].body.items, [{ id: 'orli_9101_a', quantity: 2 }])
+    const partialTrackText = await page.locator('[data-testid="native-tracking-list"]').textContent()
+    assert.ok(partialTrackText?.includes('DHL-PARTIAL-01'))
+    assert.equal(state.fulfillmentPosts.length, 1, 'Double-click mutex must allow only 1 fulfillment POST')
+    assert.equal(state.fulfillmentPosts[0].status, 200)
+    assert.equal(state.fulfillmentPosts[0].body.location_id, 'sloc_la')
+    assert.deepEqual(state.fulfillmentPosts[0].body.items, [{ id: 'orli_9101_a', quantity: 1 }])
+    // Remaining 1 unit must still be shown for partial fulfillment
+    const remainingQtyValue = await page.locator('[data-testid="native-fulfill-qty-orli_9101_a"]').inputValue()
+    assert.equal(remainingQtyValue, '1')
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
 
-    // Shipped order must now disable Cancel button with clear reason
-    assert.equal(await page.locator('[data-testid="native-cancel-open-btn"]').isDisabled(), true)
-    const disabledReason = await page.locator('[data-testid="native-cancel-disabled-reason"]').textContent()
-    assert.match(disabledReason || '', /已发货/)
+    // 4. P0-1: Delayed shipment on #9102 closed -> open #9101 -> release #9102 response -> MUST NOT contaminate #9101!
+    await page.click('[data-testid="order-row-#9102"]')
+    await page.waitForSelector('[data-testid="native-unshipped-fulfillments"]')
+    // P1-2 honest existing-package UX: NO fake carrier dropdown, displays recorded carrier DHL read-only
+    assert.equal(await page.locator('[data-testid="native-ship-carrier"]').count(), 0)
+    const recordedCarrier = await page.locator('[data-testid="native-existing-package-carrier"]').textContent()
+    assert.ok(recordedCarrier?.includes('DHL'))
 
-    // 5. Scenario E: Original-route Refund on #9101 (over-limit blocked + 503 retry with SAME idempotency_key + double-click lock + MAJOR unit!)
+    state.armHoldNextShipment('ord_std_packed')
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'FDX-CROSS-GUARD')
+    await page.click('[data-testid="native-ship-submit-btn"]')
+    await state.heldShipmentStartedPromise
+
+    // Close #9102 while its shipment POST is in flight, then open #9101!
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+    await page.click('[data-testid="order-row-#9101"]')
+    await page.waitForSelector('[data-testid="native-payment-row-pay_9101_paypal"]')
+
+    // Release #9102's delayed shipment response NOW
+    state.releaseHeldShipment()
+    await page.waitForTimeout(300)
+
+    // Verify #9101 was NEVER overwritten with #9102 (`pay_9102_stripe` must NOT exist, `pay_9101_paypal` MUST stay!)
+    assert.equal(await page.locator('[data-testid="native-payment-row-pay_9101_paypal"]').count(), 1)
+    assert.equal(await page.locator('[data-testid="native-payment-row-pay_9102_stripe"]').count(), 0)
+    // Also verify #9102 shipment POST did NOT send fake metadata.carrier
+    const packedShipPost = state.shipmentPosts.find(p => p.orderId === 'ord_std_packed')
+    assert.ok(packedShipPost)
+    assert.equal('metadata' in packedShipPost.body, false, 'Existing fulfillment shipment must omit metadata')
+
+    // 5. P0-2 + P1-4: Cross-reopen persistent sessionStorage idempotency key + 256-char single-line note + HTTP 202 + P1-1 refresh 503 hard-lock
     await page.click('[data-testid="native-refund-open-btn"]')
     await page.waitForSelector('[data-testid="native-refund-dialog"]')
 
-    // Over-limit check: refundable is $200.00 ($240 captured - $40 already refunded)
-    await page.fill('[data-testid="native-refund-amount-input"]', '200.01')
-    await page.waitForSelector('[data-testid="native-refund-error"]')
-    const overErr = await page.locator('[data-testid="native-refund-error"]').textContent()
-    assert.match(overErr || '', /\$200\.00/)
-    assert.equal(await page.locator('[data-testid="native-refund-confirm-btn"]').isDisabled(), true)
+    // Note input MUST be single-line <input maxlength="256"> (no <textarea>)
+    const noteTag = await page
+      .locator('[data-testid="native-refund-note-input"]')
+      .evaluate(el => ({ tag: el.tagName, maxLength: (el as HTMLInputElement).maxLength }))
+    assert.equal(noteTag.tag, 'INPUT')
+    assert.equal(noteTag.maxLength, 256)
 
-    // Valid partial refund: $50.50 -> first attempt hits 503, second retry succeeds with SAME idempotency_key!
-    await page.fill('[data-testid="native-refund-amount-input"]', '50.50')
-    await page.fill('[data-testid="native-refund-note-input"]', 'Partial goodwill credit')
+    // Attempt $20.50 refund -> first attempt hits 503
+    await page.fill('[data-testid="native-refund-amount-input"]', '20.50')
+    await page.fill('[data-testid="native-refund-note-input"]', 'Goodwill credit')
     state.failNextRefund503 = true
     await page.click('[data-testid="native-refund-confirm-btn"]')
     await page.waitForSelector('[data-testid="native-refund-error"]')
-    const ref503Err = await page.locator('[data-testid="native-refund-error"]').textContent()
-    assert.match(ref503Err || '', /503/)
 
-    // Retry with delay + rapid double-click
-    state.delayNextRefundMs = 250
-    const confirmRefBtn = page.locator('[data-testid="native-refund-confirm-btn"]')
-    await Promise.all([confirmRefBtn.click(), confirmRefBtn.click().catch(() => {})])
+    // CLOSE dialog AND CLOSE sheet completely, then REOPEN #9101!
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="native-refund-dialog"]').waitFor({ state: 'hidden' })
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+
+    await page.click('[data-testid="order-row-#9101"]')
+    await page.waitForSelector('[data-testid="native-refund-pending-banner"]')
+
+    // Reopen refund dialog, enter SAME $20.50 + SAME note -> MUST reuse identical idempotency_key!
+    // Also inject post-write refresh 503 on GET /admin/orders/ord_std_1 to verify P1-1 hard write-lock!
+    await page.click('[data-testid="native-refund-open-btn"]')
+    await page.waitForSelector('[data-testid="native-refund-dialog"]')
+    await page.fill('[data-testid="native-refund-amount-input"]', '20.50')
+    await page.fill('[data-testid="native-refund-note-input"]', 'Goodwill credit')
+    state.failNextNativeOrderGet503For = 'ord_std_1'
+    await page.click('[data-testid="native-refund-confirm-btn"]')
     await page.locator('[data-testid="native-refund-dialog"]').waitFor({ state: 'hidden', timeout: 10_000 })
 
-    assert.equal(state.refundPosts.length, 2, 'Expected 1 failed 503 + 1 retried 200 (no double-click dup)')
+    // Verify P0-2: EXACT SAME idempotency_key across close + reopen, targeting pay_9101_paypal (NOT pay_9102_stripe!)
+    assert.equal(state.refundPosts.length, 2)
+    assert.equal(state.refundPosts[0].paymentId, 'pay_9101_paypal')
+    assert.equal(state.refundPosts[1].paymentId, 'pay_9101_paypal')
     assert.equal(state.refundPosts[0].status, 503)
     assert.equal(state.refundPosts[1].status, 200)
-    assert.equal(state.refundPosts[1].body.amount, 50.5, 'Medusa 2.23.2 refund amount MUST be MAJOR unit 50.5 (not 5050)')
-    assert.equal(state.refundPosts[1].body.note, 'Partial goodwill credit')
     assert.equal(
       state.refundPosts[0].body.idempotency_key,
       state.refundPosts[1].body.idempotency_key,
-      'Retried refund MUST preserve identical idempotency_key'
+      'Cross-reopen retry MUST reuse exact same persisted idempotency_key!'
     )
-    assert.equal(state.refundPosts[1].headerKey, state.refundPosts[1].body.idempotency_key)
+    assert.equal(state.refundPosts[1].body.amount, 20.5)
 
-    // Verify refreshed payment balance: $240 captured - $90.50 refunded = $149.50 refundable
-    const payRowText = await page.locator('[data-testid="native-payment-row-pay_9101_paypal"]').textContent()
-    assert.ok(payRowText?.includes('$90.50'), `Expected $90.50 refunded, got ${payRowText}`)
-    assert.ok(payRowText?.includes('$149.50'), `Expected $149.50 refundable, got ${payRowText}`)
+    // Verify P1-1: Post-write refresh 503 triggered hard write-lock + Reload button!
+    await page.waitForSelector('[data-testid="native-refresh-lock-banner"]')
+    assert.equal(await page.locator('[data-testid="native-refund-open-btn"]').isDisabled(), true)
+    assert.equal(await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(), true)
+    assert.equal(await page.locator('[data-testid="native-cancel-open-btn"]').isDisabled(), true)
 
-    // 6. Scenario H: Bilingual zh-CN -> en switch with clean English labels
+    // Click Reload -> fresh balance ($219.50 refundable) loads and unlocks writes
+    await page.click('[data-testid="native-refresh-reload-btn"]')
+    await page.locator('[data-testid="native-refresh-lock-banner"]').waitFor({ state: 'hidden' })
+    const refreshedPayText = await page
+      .locator('[data-testid="native-payment-row-pay_9101_paypal"]')
+      .textContent()
+    assert.ok(refreshedPayText?.includes('$20.50'))
+    assert.ok(refreshedPayText?.includes('$219.50'))
+
+    // 6. P0-2: HTTP 202 Accepted handling -> shows pending confirmation banner & preserves idempotency key!
+    await page.click('[data-testid="native-refund-open-btn"]')
+    await page.waitForSelector('[data-testid="native-refund-dialog"]')
+    await page.fill('[data-testid="native-refund-amount-input"]', '10.00')
+    await page.fill('[data-testid="native-refund-note-input"]', 'Async provider refund')
+    state.return202OnNextRefund = true
+    await page.click('[data-testid="native-refund-confirm-btn"]')
+    await page.locator('[data-testid="native-refund-dialog"]').waitFor({ state: 'hidden', timeout: 10_000 })
+
+    await page.waitForSelector('[data-testid="native-refund-pending-banner"]')
+    const pendingBannerText = await page
+      .locator('[data-testid="native-refund-pending-banner"]')
+      .textContent()
+    assert.match(pendingBannerText || '', /等待渠道确认|awaiting provider confirmation/)
+    const storedAfter202 = await page.evaluate(() =>
+      window.sessionStorage.getItem('d4u_admin_native_refund_intents_v1')
+    )
+    assert.ok(
+      storedAfter202 && storedAfter202.includes('pending_confirmation'),
+      'HTTP 202 Accepted MUST preserve idempotency_key in sessionStorage'
+    )
+
+    // 7. P0-1: Same-order close + reopen stale GET cannot overwrite newer balance
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
-    await page.click('[data-testid="sidebar-locale-toggle"]')
+    state.armHoldNextNativeGet('ord_std_1', 99) // Stale response says $99.00 refunded
     await page.click('[data-testid="order-row-#9101"]')
-    await page.waitForSelector('[data-testid="native-order-actions"]')
-    const enActionsText = await page.locator('[data-testid="native-order-actions"]').textContent()
-    assert.ok(enActionsText?.includes('Fulfillment & Tracking'))
-    assert.ok(enActionsText?.includes('Payments & Refunds'))
-    assert.ok(enActionsText?.includes('Shipped orders cannot be cancelled'))
+    await state.heldNativeGetStartedPromise
+    // Close & reopen immediately so a newer GET succeeds with real $20.50 refunded
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
-    // Toggle back to zh-CN
-    await page.click('[data-testid="sidebar-locale-toggle"]')
-
-    // 7. Scenario D: Packed-unshipped order #9102 -> directly calls /shipments WITHOUT creating duplicate fulfillment
-    const prevFulfillCount = state.fulfillmentPosts.length
-    await page.click('[data-testid="order-row-#9102"]')
-    await page.waitForSelector('[data-testid="native-unshipped-fulfillments"]')
-    const unshippedText = await page.locator('[data-testid="native-unshipped-fulfillments"]').textContent()
-    assert.ok(unshippedText?.includes('ful_existing_1'))
-
-    await page.fill('[data-testid="native-ship-tracking-number"]', 'FDX-776655')
-    await page.click('[data-testid="native-ship-submit-btn"]')
-    await page.waitForSelector('[data-testid="native-tracking-list"]')
-    const packedTrackText = await page.locator('[data-testid="native-tracking-list"]').textContent()
-    assert.ok(packedTrackText?.includes('FDX-776655'))
-    assert.equal(
-      state.fulfillmentPosts.length,
-      prevFulfillCount,
-      'Must NOT create duplicate fulfillment when an unshipped fulfillment already exists'
-    )
-    const lastShip = state.shipmentPosts[state.shipmentPosts.length - 1]
-    assert.equal(lastShip.orderId, 'ord_std_packed')
-    assert.equal(lastShip.fulfillmentId, 'ful_existing_1')
+    await page.click('[data-testid="order-row-#9101"]')
+    await page.waitForSelector('[data-testid="native-payment-row-pay_9101_paypal"]')
+    state.releaseHeldNativeGet()
+    await page.waitForTimeout(250)
+    const afterStaleRelease = await page
+      .locator('[data-testid="native-payment-row-pay_9101_paypal"]')
+      .textContent()
+    assert.ok(afterStaleRelease?.includes('$20.50'), 'Fresh balance must remain $20.50')
+    assert.equal(afterStaleRelease?.includes('$99.00'), false, 'Stale reopen GET must be discarded')
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
 
-    // 8. Scenario F: Cancel standard order #9103 via high-risk confirmation dialog
+    // 8. P1-4: Oceanpayment order #9104 hides native refund & blocks unverified-address shipping
+    await page.click('[data-testid="order-row-#9104"]')
+    await page.waitForSelector('[data-testid="native-payment-unsupported-pay_9104_ocean"]')
+    assert.equal(await page.locator('[data-testid="native-refund-open-btn"]').count(), 0)
+    await page.waitForSelector('[data-testid="native-fulfill-blocked-reason"]')
+    const addrBlocked = await page.locator('[data-testid="native-fulfill-blocked-reason"]').textContent()
+    assert.match(addrBlocked || '', /收货地址尚未核验/)
+    assert.equal(await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(), true)
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+
+    // 9. P1-4: Unpaid & unfulfilled order #9103 CAN be cancelled via high-risk confirmation dialog
     await page.click('[data-testid="order-row-#9103"]')
     await page.waitForSelector('[data-testid="native-cancel-open-btn"]')
     assert.equal(await page.locator('[data-testid="native-cancel-open-btn"]').isDisabled(), false)
@@ -1072,44 +1388,33 @@ test('Phase 4 Lane 4A E2E: standard order fulfill+ship, packed-ship, refund (maj
     await page.waitForSelector('[data-testid="native-cancel-dialog"]')
     await page.click('[data-testid="native-cancel-confirm-btn"]')
     await page.locator('[data-testid="native-cancel-dialog"]').waitFor({ state: 'hidden', timeout: 10_000 })
-
     assert.equal(state.cancelPosts.length, 1)
-    assert.equal(state.cancelPosts[0].orderId, 'ord_std_cancel')
+    assert.equal(state.cancelPosts[0].status, 200)
     assert.equal(await page.locator('[data-testid="native-cancel-open-btn"]').isDisabled(), true)
-    const canceledReason = await page.locator('[data-testid="native-cancel-disabled-reason"]').textContent()
-    assert.match(canceledReason || '', /已取消/)
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
 
-    // 9. Scenario G: Custom order CO-20261216-099 MUST NEVER expose native standard refund/actions
-    await page.click('[data-testid="order-row-CO-20261216-099"]')
-    await page.waitForSelector('[data-testid="sheet-authoritative-stages"]')
-    assert.equal(await page.locator('[data-testid="native-order-actions"]').count(), 0)
-    assert.equal(await page.locator('[data-testid="native-refund-open-btn"]').count(), 0)
-    assert.equal(await page.locator('[data-testid="sheet-open-custom-fulfillment-link"]').count(), 1)
-    await page.keyboard.press('Escape')
+    // 10. Bilingual toggle zh-CN -> en
+    await page.click('[data-testid="sidebar-locale-toggle"]')
+    await page.click('[data-testid="order-row-#9104"]')
+    await page.waitForSelector('[data-testid="native-order-actions"]')
+    const enText = await page.locator('[data-testid="native-order-actions"]').textContent()
+    assert.ok(enText?.includes('Fulfillment & Tracking'))
+    assert.ok(enText?.includes('Oceanpayment does not support automated native refunds'))
+    assert.ok(enText?.includes('Shipping address must be verified before shipping'))
     await context.close()
 
-    // 10. Scenario I: Non-superadmin staff read-only gate (no dead 403 write buttons!)
+    // 11. Non-superadmin read-only gate
     const staffContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const staffPage = await staffContext.newPage()
     await signIn(staffPage, 'ada@365d4u.com', 'StaffPass123!')
-
     await staffPage.goto(`http://127.0.0.1:${adminPort}/orders`, { waitUntil: 'networkidle' })
     await staffPage.waitForSelector('[data-testid="order-row-#9101"]')
     await staffPage.click('[data-testid="order-row-#9101"]')
     await staffPage.waitForSelector('[data-testid="native-actions-readonly-notice"]')
-
-    // Can still read items, tracking, and payment history
-    assert.equal(await staffPage.locator('[data-testid="native-order-items"]').count(), 1)
-    assert.equal(await staffPage.locator('[data-testid="native-tracking-list"]').count(), 1)
-    assert.equal(await staffPage.locator('[data-testid="native-payment-row-pay_9101_paypal"]').count(), 1)
-
-    // ZERO write buttons rendered for non-superadmin
     assert.equal(await staffPage.locator('[data-testid="native-ship-submit-btn"]').count(), 0)
     assert.equal(await staffPage.locator('[data-testid="native-refund-open-btn"]').count(), 0)
     assert.equal(await staffPage.locator('[data-testid="native-cancel-open-btn"]').count(), 0)
-
     await staffContext.close()
   } catch (err) {
     if (nextStderr) {

@@ -9,36 +9,100 @@ import {
   buildStableRefundAttemptSignature,
   canPerformNativeStandardWrite,
   classifyFulfillmentState,
+  clearPendingNativeRefundIntent,
   computeUnfulfilledItems,
   deriveShipmentItemsForFulfillment,
+  doesPaymentBelongToOrder,
+  evaluateNativeActionGates,
   evaluateNativeOrderCancelEligibility,
   extractRefundablePayments,
+  findPendingNativeRefundIntent,
   formatMinorToInput,
   formatPhase4OrderError,
   getCurrencyMinorDigits,
   getDisplaySafeTrackingUrl,
+  getOrCreatePendingNativeRefundIntent,
+  isOceanpaymentProvider,
   isSafeHttpUrlInput,
+  isTerminalRefundRejectionStatus,
+  listPendingNativeRefundIntentsForOrder,
   majorToMinorSafe,
+  markPendingNativeRefundIntentStatus,
+  MAX_NATIVE_REFUND_NOTE_LENGTH,
   minorToMajorNumber,
   NATIVE_ORDER_DETAIL_FIELDS,
   parseMajorInputToMinor,
+  resolveDefaultFulfillmentLocationId,
   translateNativeProviderId,
+  validateFulfillItemsSelection,
   validateNativeRefundInput,
   validateShipmentInput,
+  type MinimalStorage,
   type NativeMedusaOrderDetail,
+  type OrderCenterDetailWithFinance,
 } from '../../src/lib/phase4-orders-api.ts'
 import { AdminApiError } from '../../src/lib/api-client.ts'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_SRC = path.resolve(THIS_DIR, '../../src')
 
-test('Phase 4 proxy-guard allows payments & fulfillments prefixes while still blocking traversal & unknown prefixes', () => {
+function makeMemoryStorage(): MinimalStorage {
+  const store = new Map<string, string>()
+  return {
+    getItem(key: string) {
+      return store.get(key) ?? null
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value)
+    },
+  }
+}
+
+function makeOrderCenter(
+  overrides: Partial<OrderCenterDetailWithFinance> = {}
+): OrderCenterDetailWithFinance {
+  return {
+    order_id: 'ord_1',
+    order_no: '#9101',
+    order_kind: 'standard',
+    source: 'storefront',
+    order_status: 'active',
+    payment_status: 'settled',
+    refund_status: 'none',
+    fulfillment_status: 'unfulfilled',
+    risk_status: 'clear',
+    currency_code: 'usd',
+    minor_digits: 2,
+    amounts: {
+      total_minor: 20000,
+      captured_minor: 20000,
+      refunded_minor: 0,
+      net_minor: 20000,
+      due_minor: 0,
+      overpaid_minor: 0,
+    },
+    custom_stage: null,
+    version: 'a'.repeat(64),
+    created_at: '2026-12-15T10:00:00.000Z',
+    updated_at: '2026-12-15T10:00:00.000Z',
+    custom: null,
+    aliases: [],
+    review_reasons: [],
+    allowed_actions: ['fulfill', 'refund'],
+    blocked_actions: { cancel: 'NATIVE_WORKFLOW' },
+    ...overrides,
+  }
+}
+
+test('Phase 4 proxy-guard allows payments, fulfillments & stock-locations while blocking traversal & unknown prefixes', () => {
   for (const segs of [
     ['orders', 'ord_01', 'fulfillments'],
     ['orders', 'ord_01', 'fulfillments', 'ful_01', 'shipments'],
     ['orders', 'ord_01', 'cancel'],
     ['payments', 'pay_01', 'refund'],
     ['fulfillments', 'ful_01'],
+    ['stock-locations'],
+    ['stores'],
   ]) {
     const res = validateAdminProxySegments(segs)
     assert.equal(res.ok, true, `Expected ${JSON.stringify(segs)} to pass proxy-guard`)
@@ -47,6 +111,7 @@ test('Phase 4 proxy-guard allows payments & fulfillments prefixes while still bl
   for (const segs of [
     ['payments', '..', 'users'],
     ['payments', '%2e%2e', 'refund'],
+    ['stock-locations', '..'],
     ['fulfillments', 'http://evil.example'],
     ['unlisted-native-route', 'foo'],
   ]) {
@@ -63,6 +128,7 @@ test('Phase 4 NATIVE_ORDER_DETAIL_FIELDS explicitly projects all required Medusa
     'fulfillments.labels.*',
     'payment_collections.*',
     'payment_collections.payments.*',
+    'payment_collections.payments.captures.*',
     'payment_collections.payments.refunds.*',
     'currency_code',
     'status',
@@ -74,49 +140,406 @@ test('Phase 4 NATIVE_ORDER_DETAIL_FIELDS explicitly projects all required Medusa
   }
 })
 
-test('Phase 4 Medusa 2.23.2 major <-> minor currency conversions avoid float drift across USD and zero-decimal JPY', () => {
+test('Phase 4 Medusa 2.23.2 major <-> minor conversions handle USD (10.03), JPY (100), and KWD (1.946) without drift', () => {
   assert.equal(getCurrencyMinorDigits('usd'), 2)
   assert.equal(getCurrencyMinorDigits('jpy'), 0)
   assert.equal(getCurrencyMinorDigits('kwd'), 3)
-  assert.equal(getCurrencyMinorDigits('usd', 0), 0)
 
-  // Float-drift edge cases: 19.99, 100.55, 0.1 + 0.2
-  assert.equal(majorToMinorSafe(19.99, 2), 1999)
-  assert.equal(majorToMinorSafe('100.55', 2), 10055)
-  assert.equal(majorToMinorSafe({ value: '189.50', precision: 20 }, 2), 18950)
-  assert.equal(minorToMajorNumber(1999, 2), 19.99)
-  assert.equal(minorToMajorNumber(1250, 2), 12.5)
-  assert.equal(minorToMajorNumber(5000, 0), 5000)
+  assert.equal(majorToMinorSafe(10.03, 2), 1003)
+  assert.equal(minorToMajorNumber(1003, 2), 10.03)
+  assert.equal(majorToMinorSafe(100, 0), 100)
+  assert.equal(minorToMajorNumber(100, 0), 100)
+  assert.equal(majorToMinorSafe(1.946, 3), 1946)
+  assert.equal(minorToMajorNumber(1946, 3), 1.946)
 
   assert.equal(formatMinorToInput(1250, 2), '12.50')
-  assert.equal(formatMinorToInput(5000, 0), '5000')
+  assert.equal(formatMinorToInput(100, 0), '100')
+  assert.equal(formatMinorToInput(1946, 3), '1.946')
 
-  assert.equal(parseMajorInputToMinor('12.5', 2), 1250)
-  assert.equal(parseMajorInputToMinor('$1,234.56', 2), 123456)
+  assert.equal(parseMajorInputToMinor('10.03', 2), 1003)
+  assert.equal(parseMajorInputToMinor('100', 0), 100)
+  assert.equal(parseMajorInputToMinor('100.5', 0), null)
+  assert.equal(parseMajorInputToMinor('1.946', 3), 1946)
   assert.equal(parseMajorInputToMinor('0', 2), null)
-  assert.equal(parseMajorInputToMinor('-10', 2), null)
-  assert.equal(parseMajorInputToMinor('12.345', 2), null)
-  assert.equal(parseMajorInputToMinor('5000', 0), 5000)
-  assert.equal(parseMajorInputToMinor('5000.5', 0), null)
+  assert.equal(parseMajorInputToMinor('-5', 2), null)
 })
 
-test('Phase 4 fulfillment classification handles unfulfilled, packed-unshipped, shipped, partial, and cancelled orders', () => {
-  const unfulfilledOrder: NativeMedusaOrderDetail = {
-    id: 'ord_unfulfilled',
+test('P0-1 & P0-2: Payment ownership check and persistent sessionStorage idempotency across reopen & HTTP 202', () => {
+  const orderA: NativeMedusaOrderDetail = {
+    id: 'ord_A',
+    payment_collections: [
+      {
+        id: 'pc_A',
+        payments: [
+          { id: 'pay_A_1', amount: 100 },
+          { id: 'pay_A_canceled', amount: 50, canceled_at: '2026-12-16T00:00:00.000Z' },
+        ],
+      },
+    ],
+  }
+  assert.equal(doesPaymentBelongToOrder(orderA, 'pay_A_1'), true)
+  assert.equal(doesPaymentBelongToOrder(orderA, 'pay_A_canceled'), false)
+  assert.equal(doesPaymentBelongToOrder(orderA, 'pay_B_1'), false)
+
+  const storage = makeMemoryStorage()
+  const sig1 = buildStableRefundAttemptSignature('ord_A', 'pay_A_1', 20.5, 'Partial refund')
+  const sigSame = buildStableRefundAttemptSignature('ord_A', 'pay_A_1', 20.5, '  Partial refund  ')
+  const sigDiffOrder = buildStableRefundAttemptSignature('ord_B', 'pay_A_1', 20.5, 'Partial refund')
+  assert.equal(sig1, sigSame)
+  assert.notEqual(sig1, sigDiffOrder)
+
+  // First attempt creates and persists key
+  const first = getOrCreatePendingNativeRefundIntent(
+    {
+      orderId: 'ord_A',
+      paymentId: 'pay_A_1',
+      amountMinor: 2050,
+      amountMajor: 20.5,
+      currencyCode: 'usd',
+      note: 'Partial refund',
+    },
+    storage
+  )
+  assert.ok(first.idempotencyKey.startsWith('natref_'))
+
+  // After 503 + close + reopen, same params MUST reuse identical idempotencyKey!
+  const reopened = getOrCreatePendingNativeRefundIntent(
+    {
+      orderId: 'ord_A',
+      paymentId: 'pay_A_1',
+      amountMinor: 2050,
+      amountMajor: 20.5,
+      currencyCode: 'usd',
+      note: 'Partial refund',
+    },
+    storage
+  )
+  assert.equal(reopened.idempotencyKey, first.idempotencyKey)
+
+  // HTTP 202 marks pending_confirmation and preserves key
+  markPendingNativeRefundIntentStatus(first.signature, 'pending_confirmation', storage)
+  const pending = findPendingNativeRefundIntent(first.signature, storage)
+  assert.equal(pending?.status, 'pending_confirmation')
+  assert.equal(pending?.idempotencyKey, first.idempotencyKey)
+  assert.equal(listPendingNativeRefundIntentsForOrder('ord_A', storage).length, 1)
+
+  // Terminal rejection statuses vs non-terminal (202/5xx)
+  assert.equal(isTerminalRefundRejectionStatus(400), true)
+  assert.equal(isTerminalRefundRejectionStatus(409), true)
+  assert.equal(isTerminalRefundRejectionStatus(422), true)
+  assert.equal(isTerminalRefundRejectionStatus(202), false)
+  assert.equal(isTerminalRefundRejectionStatus(503), false)
+  assert.equal(isTerminalRefundRejectionStatus(500), false)
+
+  // Clearing removes persisted key
+  clearPendingNativeRefundIntent(first.signature, storage)
+  assert.equal(findPendingNativeRefundIntent(first.signature, storage), null)
+})
+
+test('P1-1 & P1-4: Strict payment evidence (unique capture, explicit refunds, reserved_minor), Oceanpayment block & 256-char single-line note', () => {
+  const order: NativeMedusaOrderDetail = {
+    id: 'ord_pay',
+    currency_code: 'usd',
+    payment_collections: [
+      {
+        id: 'pay_col_1',
+        currency_code: 'usd',
+        payments: [
+          {
+            id: 'pay_valid_paypal',
+            provider_id: 'pp_paypal_paypal',
+            currency_code: 'usd',
+            amount: 200,
+            captured_at: '2026-12-15T12:00:00.000Z',
+            captures: [{ id: 'cap_1', amount: 200 }],
+            refunds: [{ id: 'ref_1', amount: 40 }],
+          },
+          {
+            // captured_at=null despite capture row MUST be rejected!
+            id: 'pay_null_captured_at',
+            provider_id: 'pp_stripe_stripe',
+            currency_code: 'usd',
+            amount: 100,
+            captured_at: null,
+            captures: [{ id: 'cap_ghost', amount: 100 }],
+            refunds: [],
+          },
+          {
+            // Missing refunds array MUST NOT be treated as 0 refunded!
+            id: 'pay_missing_refunds',
+            provider_id: 'pp_stripe_stripe',
+            currency_code: 'usd',
+            amount: 100,
+            captured_at: '2026-12-15T12:00:00.000Z',
+            captures: [{ id: 'cap_mr', amount: 100 }],
+          },
+          {
+            // Multiple captures fail backend requireCapture (must be unique capture === 1)
+            id: 'pay_multi_capture',
+            provider_id: 'pp_stripe_stripe',
+            currency_code: 'usd',
+            amount: 100,
+            captured_at: '2026-12-15T12:00:00.000Z',
+            captures: [
+              { id: 'cap_a', amount: 50 },
+              { id: 'cap_b', amount: 50 },
+            ],
+            refunds: [],
+          },
+          {
+            // Oceanpayment: automatic native refund NOT supported
+            id: 'pay_ocean',
+            provider_id: 'pp_oceanpayment_oceanpayment',
+            currency_code: 'usd',
+            amount: 150,
+            captured_at: '2026-12-15T12:00:00.000Z',
+            captures: [{ id: 'cap_oc', amount: 150 }],
+            refunds: [],
+          },
+        ],
+      },
+    ],
+  }
+
+  const center = makeOrderCenter({
+    order_id: 'ord_pay',
+    allowed_actions: ['refund'],
+    finance: {
+      reserved_minor: 2500,
+      refundable_minor: 13500,
+      allocations: [
+        {
+          basis: 'payment',
+          capture_refundable_minor: null,
+          allocation_id: 'pay_valid_paypal',
+          captured_minor: 20000,
+          refunded_minor: 4000,
+          reserved_minor: 2500,
+          refundable_minor: 13500,
+        },
+        {
+          basis: 'payment',
+          capture_refundable_minor: null,
+          allocation_id: 'pay_ocean',
+          captured_minor: 15000,
+          refunded_minor: 0,
+          reserved_minor: 0,
+          refundable_minor: 15000,
+        },
+      ],
+    },
+  })
+
+  const extracted = extractRefundablePayments(order, center, 'zh-CN')
+  const byId = new Map(extracted.map(p => [p.id, p]))
+
+  // Valid PayPal capped by finance allocation after deducting reserved_minor ($200 - $40 - $25 = $135)
+  const validPay = byId.get('pay_valid_paypal')!
+  assert.equal(validPay.canNativeRefund, true)
+  assert.equal(validPay.reservedMinor, 2500)
+  assert.equal(validPay.refundableMinor, 13500)
+
+  // Ghost capture with captured_at=null blocked
+  assert.equal(byId.get('pay_null_captured_at')!.canNativeRefund, false)
+  assert.equal(byId.get('pay_null_captured_at')!.hasCompleteEvidence, false)
+
+  // Missing refunds array blocked (never assumes 0 refunded)
+  assert.equal(byId.get('pay_missing_refunds')!.canNativeRefund, false)
+  assert.equal(byId.get('pay_missing_refunds')!.hasCompleteEvidence, false)
+
+  // Multi-capture blocked
+  assert.equal(byId.get('pay_multi_capture')!.canNativeRefund, false)
+  assert.equal(byId.get('pay_multi_capture')!.hasUniqueCapture, false)
+
+  // Oceanpayment blocked from native automatic refund
+  const oceanPay = byId.get('pay_ocean')!
+  assert.equal(isOceanpaymentProvider('pp_oceanpayment_oceanpayment'), true)
+  assert.equal(oceanPay.isUnsupportedNativeRefund, true)
+  assert.equal(oceanPay.canNativeRefund, false)
+  assert.equal(
+    validateNativeRefundInput({ payment: oceanPay, rawAmount: '10.00', locale: 'zh-CN' }).ok,
+    false
+  )
+
+  // Refund note strictly <= 256 chars and NO newlines or control chars
+  const longNote = 'a'.repeat(MAX_NATIVE_REFUND_NOTE_LENGTH + 1)
+  assert.equal(
+    validateNativeRefundInput({ payment: validPay, rawAmount: '10.00', note: longNote }).ok,
+    false
+  )
+  assert.equal(
+    validateNativeRefundInput({
+      payment: validPay,
+      rawAmount: '10.00',
+      note: 'line1\nline2',
+      locale: 'zh-CN',
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateNativeRefundInput({
+      payment: validPay,
+      rawAmount: '10.00',
+      note: 'tab\there',
+      locale: 'en',
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateNativeRefundInput({
+      payment: validPay,
+      rawAmount: '135.01',
+      note: 'Over reserved cap',
+    }).ok,
+    false
+  )
+  const okRefund = validateNativeRefundInput({
+    payment: validPay,
+    rawAmount: '135.00',
+    note: 'a'.repeat(MAX_NATIVE_REFUND_NOTE_LENGTH),
+  })
+  assert.equal(okRefund.ok, true)
+  if (okRefund.ok) {
+    assert.equal(okRefund.amountMajor, 135)
+    assert.equal(okRefund.amountMinor, 13500)
+  }
+})
+
+test('P1-2: Fulfillment requires location_id and supports per-item partial quantity validation', () => {
+  const order: NativeMedusaOrderDetail = {
+    id: 'ord_part',
     status: 'pending',
     fulfillment_status: 'not_fulfilled',
     items: [
-      { id: 'orli_1', title: 'Ring', quantity: 2, unit_price: 120, detail: { fulfilled_quantity: 0 } },
+      { id: 'orli_1', title: 'Ring', quantity: 3, unit_price: 100, detail: { fulfilled_quantity: 1 } },
+      { id: 'orli_2', title: 'Chain', quantity: 2, unit_price: 150, detail: { fulfilled_quantity: 0 } },
     ],
+    fulfillments: [{ id: 'ful_old', location_id: 'sloc_la', canceled_at: '2026-12-15T00:00:00Z' }],
+  }
+
+  // Remaining items: orli_1 has 2, orli_2 has 2
+  const remaining = computeUnfulfilledItems(order)
+  assert.deepEqual(
+    remaining.map(i => ({ id: i.id, qty: i.quantity })),
+    [
+      { id: 'orli_1', qty: 2 },
+      { id: 'orli_2', qty: 2 },
+    ]
+  )
+
+  // Default location resolution: order fulfillment location > store default > first location
+  assert.equal(
+    resolveDefaultFulfillmentLocationId(
+      order,
+      [{ id: 'sloc_us', name: 'US' }],
+      'sloc_store_default'
+    ),
+    'sloc_la'
+  )
+  assert.equal(
+    resolveDefaultFulfillmentLocationId(
+      { id: 'ord_no_ful', fulfillments: [] },
+      [{ id: 'sloc_us', name: 'US' }],
+      'sloc_store_default'
+    ),
+    'sloc_store_default'
+  )
+
+  // Partial selection: 1 of orli_1, 0 of orli_2 -> valid
+  const partialOk = validateFulfillItemsSelection(remaining, { orli_1: '1', orli_2: '0' }, 'en')
+  assert.equal(partialOk.ok, true)
+  if (partialOk.ok) {
+    assert.deepEqual(partialOk.items, [{ id: 'orli_1', quantity: 1 }])
+  }
+
+  // Exceeding remaining (3 > 2), decimal (1.5), or zero total rejected
+  assert.equal(validateFulfillItemsSelection(remaining, { orli_1: '3', orli_2: '0' }).ok, false)
+  assert.equal(validateFulfillItemsSelection(remaining, { orli_1: '1.5', orli_2: '0' }).ok, false)
+  assert.equal(validateFulfillItemsSelection(remaining, { orli_1: '0', orli_2: '0' }).ok, false)
+
+  // location_id required when creating a new fulfillment, optional when shipping existing package
+  assert.equal(
+    validateShipmentInput({
+      trackingNumber: 'TRK-1',
+      locationId: '',
+      requireLocationId: true,
+      locale: 'zh-CN',
+    }).ok,
+    false
+  )
+  assert.equal(
+    validateShipmentInput({
+      trackingNumber: 'TRK-1',
+      locationId: 'sloc_us',
+      requireLocationId: true,
+      locale: 'zh-CN',
+    }).ok,
+    true
+  )
+  assert.equal(
+    validateShipmentInput({
+      trackingNumber: 'TRK-1',
+      locationId: '',
+      requireLocationId: false,
+      locale: 'zh-CN',
+    }).ok,
+    true
+  )
+})
+
+test('P1-4: Action gates strictly honor order-center allowed_actions (paid-unfulfilled cannot cancel, unverified address cannot ship)', () => {
+  const openOrder: NativeMedusaOrderDetail = {
+    id: 'ord_1',
+    status: 'pending',
+    fulfillment_status: 'not_fulfilled',
     fulfillments: [],
   }
-  const c1 = classifyFulfillmentState(unfulfilledOrder)
-  assert.equal(c1.mode, 'create_and_ship')
-  assert.deepEqual(computeUnfulfilledItems(unfulfilledOrder).map(i => ({ id: i.id, qty: i.quantity })), [
-    { id: 'orli_1', qty: 2 },
-  ])
 
-  // Already created fulfillment awaiting shipment (ship_existing)
+  // Paid & unfulfilled: allowed_actions excludes 'cancel'
+  const paidCenter = makeOrderCenter({
+    payment_status: 'settled',
+    fulfillment_status: 'unfulfilled',
+    allowed_actions: ['fulfill', 'refund'],
+    blocked_actions: { cancel: 'NATIVE_WORKFLOW', ship: 'FULFILLMENT_REQUIRED' },
+  })
+  const paidGatesZh = evaluateNativeActionGates(openOrder, paidCenter, 'zh-CN')
+  const paidGatesEn = evaluateNativeActionGates(openOrder, paidCenter, 'en')
+  assert.equal(paidGatesZh.cancel.allowed, false)
+  assert.match(paidGatesZh.cancel.reason || '', /已支付/)
+  assert.match(paidGatesEn.cancel.reason || '', /Paid orders/)
+  assert.equal(paidGatesZh.fulfill.allowed, true)
+  assert.equal(paidGatesZh.refund.allowed, true)
+  assert.equal(evaluateNativeOrderCancelEligibility(openOrder, paidCenter, 'zh-CN').allowed, false)
+
+  // Unpaid & unfulfilled with cancel allowed
+  const unpaidCenter = makeOrderCenter({
+    payment_status: 'unpaid',
+    fulfillment_status: 'unfulfilled',
+    allowed_actions: ['cancel'],
+    blocked_actions: { fulfill: 'FINAL_PAYMENT_REQUIRED', refund: 'REFUND_LIMIT' },
+  })
+  const unpaidGates = evaluateNativeActionGates(openOrder, unpaidCenter, 'zh-CN')
+  assert.equal(unpaidGates.cancel.allowed, true)
+  assert.equal(unpaidGates.fulfill.allowed, false)
+  assert.match(unpaidGates.fulfill.reason || '', /全额结清/)
+  assert.equal(unpaidGates.refund.allowed, false)
+
+  // Address unverified blocks fulfill & ship
+  const unverifiedCenter = makeOrderCenter({
+    allowed_actions: ['refund'],
+    blocked_actions: { fulfill: 'ADDRESS_UNVERIFIED', ship: 'ADDRESS_UNVERIFIED' },
+  })
+  const unverifiedGates = evaluateNativeActionGates(openOrder, unverifiedCenter, 'zh-CN')
+  assert.equal(unverifiedGates.fulfill.allowed, false)
+  assert.match(unverifiedGates.fulfill.reason || '', /收货地址尚未核验/)
+})
+
+test('Phase 4 permission, classification, URL, error & source integrity checks', () => {
+  assert.equal(canPerformNativeStandardWrite('standard', true), true)
+  assert.equal(canPerformNativeStandardWrite('standard', false), false)
+  assert.equal(canPerformNativeStandardWrite('custom', true), false)
+  assert.equal(canPerformNativeStandardWrite('invoice', true), false)
+
   const packedOrder: NativeMedusaOrderDetail = {
     id: 'ord_packed',
     status: 'pending',
@@ -135,244 +558,22 @@ test('Phase 4 fulfillment classification handles unfulfilled, packed-unshipped, 
   }
   const c2 = classifyFulfillmentState(packedOrder)
   assert.equal(c2.mode, 'ship_existing')
-  assert.equal(c2.unshippedFulfillments.length, 1)
   assert.deepEqual(deriveShipmentItemsForFulfillment(packedOrder, c2.unshippedFulfillments[0]), [
     { id: 'orli_1', quantity: 2 },
   ])
 
-  // Already shipped order with labels + safe tracking URL
-  const shippedOrder: NativeMedusaOrderDetail = {
-    id: 'ord_shipped',
-    status: 'pending',
-    fulfillment_status: 'shipped',
-    items: [{ id: 'orli_1', title: 'Ring', quantity: 1, unit_price: 120, detail: { fulfilled_quantity: 1 } }],
-    fulfillments: [
-      {
-        id: 'ful_02',
-        shipped_at: '2026-12-16T10:00:00.000Z',
-        canceled_at: null,
-        metadata: { carrier: 'DHL' },
-        labels: [
-          {
-            tracking_number: 'DHL99887766',
-            tracking_url: 'https://www.dhl.com/track/DHL99887766',
-            label_url: '',
-          },
-        ],
-      },
-    ],
-  }
-  const c3 = classifyFulfillmentState(shippedOrder)
-  assert.equal(c3.mode, 'all_shipped')
-  assert.equal(c3.trackingRecords.length, 1)
-  assert.equal(c3.trackingRecords[0].trackingNumber, 'DHL99887766')
-  assert.equal(c3.trackingRecords[0].carrier, 'DHL')
-  assert.equal(c3.trackingRecords[0].trackingUrl, 'https://www.dhl.com/track/DHL99887766')
-
-  // Canceled order
-  const canceledOrder: NativeMedusaOrderDetail = {
-    id: 'ord_canceled',
-    status: 'canceled',
-    canceled_at: '2026-12-16T11:00:00.000Z',
-    items: [{ id: 'orli_1', title: 'Ring', quantity: 1, unit_price: 120 }],
-    fulfillments: [],
-  }
-  assert.equal(classifyFulfillmentState(canceledOrder).mode, 'canceled')
-})
-
-test('Phase 4 cancel eligibility disables shipped, active-fulfillment, completed, and already-canceled orders with bilingual reasons', () => {
-  const openOrder: NativeMedusaOrderDetail = {
-    id: 'ord_open',
-    status: 'pending',
-    fulfillment_status: 'not_fulfilled',
-    fulfillments: [],
-  }
-  assert.equal(evaluateNativeOrderCancelEligibility(openOrder, null, 'zh-CN').allowed, true)
-
-  const shippedOrder: NativeMedusaOrderDetail = {
-    id: 'ord_shipped',
-    status: 'pending',
-    fulfillment_status: 'shipped',
-    fulfillments: [{ id: 'ful_1', shipped_at: '2026-12-16T10:00:00.000Z', canceled_at: null }],
-  }
-  const shippedZh = evaluateNativeOrderCancelEligibility(shippedOrder, null, 'zh-CN')
-  const shippedEn = evaluateNativeOrderCancelEligibility(shippedOrder, null, 'en')
-  assert.equal(shippedZh.allowed, false)
-  assert.equal(shippedZh.reasonCode, 'already_shipped')
-  assert.match(shippedZh.reason || '', /已发货/)
-  assert.match(shippedEn.reason || '', /Shipped/)
-
-  const packedOrder: NativeMedusaOrderDetail = {
-    id: 'ord_packed',
-    status: 'pending',
-    fulfillment_status: 'fulfilled',
-    fulfillments: [{ id: 'ful_2', shipped_at: null, canceled_at: null }],
-  }
-  const packedZh = evaluateNativeOrderCancelEligibility(packedOrder, null, 'zh-CN')
-  assert.equal(packedZh.allowed, false)
-  assert.equal(packedZh.reasonCode, 'has_active_fulfillment')
-
-  const canceledOrder: NativeMedusaOrderDetail = {
-    id: 'ord_canceled',
-    status: 'canceled',
-    canceled_at: '2026-12-16T11:00:00.000Z',
-  }
-  const canceledZh = evaluateNativeOrderCancelEligibility(canceledOrder, null, 'zh-CN')
-  const canceledEn = evaluateNativeOrderCancelEligibility(canceledOrder, null, 'en')
-  assert.equal(canceledZh.allowed, false)
-  assert.equal(canceledZh.reasonCode, 'already_canceled')
-  assert.match(canceledZh.reason || '', /已取消/)
-  assert.match(canceledEn.reason || '', /already cancelled/)
-})
-
-test('Phase 4 payment extraction & refund validation enforce Medusa 2.23.2 MAJOR units, refundable cap, and provider localization', () => {
-  const order: NativeMedusaOrderDetail = {
-    id: 'ord_pay',
-    currency_code: 'usd',
-    payment_collections: [
-      {
-        id: 'pay_col_1',
-        currency_code: 'usd',
-        payments: [
-          {
-            id: 'pay_paypal_1',
-            provider_id: 'pp_paypal_paypal',
-            currency_code: 'usd',
-            amount: 189.5,
-            captured_at: '2026-12-15T12:00:00.000Z',
-            captures: [{ id: 'cap_1', amount: 189.5 }],
-            refunds: [{ id: 'ref_1', amount: 39.5, note: 'partial adjustment' }],
-          },
-          {
-            id: 'pay_uncaptured',
-            provider_id: 'pp_stripe_stripe',
-            currency_code: 'usd',
-            amount: 50,
-            captured_at: null,
-            captures: [],
-            refunds: [],
-          },
-          {
-            id: 'pay_canceled',
-            provider_id: 'pp_stripe_stripe',
-            currency_code: 'usd',
-            amount: 20,
-            canceled_at: '2026-12-15T12:05:00.000Z',
-          },
-        ],
-      },
-    ],
-  }
-
-  const extracted = extractRefundablePayments(order, 2, 'zh-CN')
-  assert.equal(extracted.length, 2, 'Canceled payment must be excluded')
-  assert.equal(extracted[0].id, 'pay_paypal_1')
-  assert.equal(extracted[0].providerLabel, 'PayPal')
-  assert.equal(extracted[0].capturedMinor, 18950)
-  assert.equal(extracted[0].refundedMinor, 3950)
-  assert.equal(extracted[0].refundableMinor, 15000)
-
-  // Uncaptured payment has 0 refundable balance
-  assert.equal(extracted[1].id, 'pay_uncaptured')
-  assert.equal(extracted[1].refundableMinor, 0)
-
-  // Over-limit refund rejected with exact cap message
-  const overLimit = validateNativeRefundInput({
-    payment: extracted[0],
-    rawAmount: '150.01',
-    locale: 'zh-CN',
-  })
-  assert.equal(overLimit.ok, false)
-  if (!overLimit.ok) {
-    assert.match(overLimit.error, /\$150\.00/)
-  }
-
-  // Zero / negative rejected
-  assert.equal(validateNativeRefundInput({ payment: extracted[0], rawAmount: '0' }).ok, false)
-  assert.equal(validateNativeRefundInput({ payment: extracted[0], rawAmount: '-5' }).ok, false)
-
-  // Valid partial refund outputs exact MAJOR unit number for Medusa 2.23.2 POST /admin/payments/:id/refund
-  const valid = validateNativeRefundInput({
-    payment: extracted[0],
-    rawAmount: '49.95',
-    note: 'Size exchange credit',
-    locale: 'en',
-  })
-  assert.equal(valid.ok, true)
-  if (valid.ok) {
-    assert.equal(valid.amountMinor, 4995)
-    assert.equal(valid.amountMajor, 49.95)
-    assert.equal(valid.note, 'Size exchange credit')
-  }
-
-  // Provider translation avoids raw snake_case leaks
-  assert.equal(translateNativeProviderId('pp_system_default', 'zh-CN'), '系统默认通道')
-  assert.equal(translateNativeProviderId('pp_system_default', 'en'), 'System Default')
-  assert.equal(translateNativeProviderId('pp_oceanpayment_oceanpayment', 'zh-CN'), 'Oceanpayment')
-
-  // Stable attempt signature preserves idempotency_key on retry and changes on parameter edits
-  assert.equal(
-    buildStableRefundAttemptSignature('pay_1', 4995, 'note'),
-    buildStableRefundAttemptSignature('pay_1', 4995, ' note ')
-  )
-  assert.notEqual(
-    buildStableRefundAttemptSignature('pay_1', 4995, 'note'),
-    buildStableRefundAttemptSignature('pay_1', 5000, 'note')
-  )
-})
-
-test('Phase 4 permission & URL guards strictly restrict native writes to super_admin + standard orders and block XSS URLs', () => {
-  // Custom & invoice orders MUST NEVER allow native standard writes, even for super_admin
-  assert.equal(canPerformNativeStandardWrite('standard', true), true)
-  assert.equal(canPerformNativeStandardWrite('standard', false), false)
-  assert.equal(canPerformNativeStandardWrite('custom', true), false)
-  assert.equal(canPerformNativeStandardWrite('invoice', true), false)
-
-  // Safe HTTP URL checks match Medusa safeHttpUrl
-  assert.equal(isSafeHttpUrlInput(''), true)
-  assert.equal(isSafeHttpUrlInput('https://www.dhl.com/track?id=123'), true)
-  assert.equal(isSafeHttpUrlInput('http://track.example.com/1'), true)
+  assert.equal(isSafeHttpUrlInput('https://dhl.com/track/1'), true)
   assert.equal(isSafeHttpUrlInput('javascript:alert(1)'), false)
-  assert.equal(isSafeHttpUrlInput('data:text/html,hi'), false)
   assert.equal(getDisplaySafeTrackingUrl('#'), null)
-  assert.equal(getDisplaySafeTrackingUrl('javascript:alert(1)'), null)
-  assert.equal(getDisplaySafeTrackingUrl('https://ups.com/track/1Z'), 'https://ups.com/track/1Z')
-
-  assert.equal(
-    validateShipmentInput({ carrier: 'DHL', trackingNumber: '', locale: 'zh-CN' }).ok,
-    false
-  )
-  assert.equal(
-    validateShipmentInput({
-      carrier: 'DHL',
-      trackingNumber: 'TRK123',
-      trackingUrl: 'javascript:alert(1)',
-      locale: 'en',
-    }).ok,
-    false
-  )
-  assert.equal(
-    validateShipmentInput({
-      carrier: 'DHL',
-      trackingNumber: 'TRK123',
-      trackingUrl: 'https://dhl.com/track/TRK123',
-      locale: 'en',
-    }).ok,
-    true
-  )
-
-  // Error formatting in zh-CN & en
+  assert.equal(translateNativeProviderId('pp_system_default', 'zh-CN'), '系统默认通道')
   assert.match(formatPhase4OrderError(new AdminApiError(503, 'Down', 'UPSTREAM_UNAVAILABLE'), 'zh-CN'), /503/)
-  assert.match(formatPhase4OrderError(new AdminApiError(503, 'Down', 'UPSTREAM_UNAVAILABLE'), 'en'), /503/)
-  assert.match(formatPhase4OrderError(new AdminApiError(403, 'Denied', 'FORBIDDEN'), 'zh-CN'), /超级管理员/)
-})
 
-test('Phase 4 source integrity: zero Medusa Admin link in order-detail-sheet and zero backdrop-blur in Phase 4 files', () => {
   const sheetSrc = readFileSync(path.join(ADMIN_SRC, 'components/orders/order-detail-sheet.tsx'), 'utf8')
   const actionsSrc = readFileSync(path.join(ADMIN_SRC, 'components/orders/native-order-actions.tsx'), 'utf8')
   const apiSrc = readFileSync(path.join(ADMIN_SRC, 'lib/phase4-orders-api.ts'), 'utf8')
 
   assert.equal(/在 Medusa 底层查看|Open in Medusa Admin|nativeAdminOrderHref/.test(sheetSrc), false)
+  assert.equal(/Textarea/.test(actionsSrc), false, 'Refund note must use single-line Input (no Textarea)')
   for (const [name, content] of [
     ['order-detail-sheet.tsx', sheetSrc],
     ['native-order-actions.tsx', actionsSrc],

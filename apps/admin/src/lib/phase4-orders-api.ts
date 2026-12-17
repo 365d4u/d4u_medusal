@@ -1,6 +1,7 @@
 import { AdminApiError } from './api-client'
+import type { OrderCenterDetail } from './admin-types'
 import { withBasePath } from './base-path'
-import { formatMinorAmount } from './format'
+import { formatMinorAmount, generateIdempotencyKey } from './format'
 import type { AdminLocale } from './i18n'
 
 /**
@@ -43,6 +44,10 @@ export const COMMON_SHIPPING_CARRIERS = [
   'SF Express',
   'EMS',
 ] as const
+
+export const MAX_NATIVE_REFUND_NOTE_LENGTH = 256
+export const NATIVE_REFUND_NOTE_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+export const NATIVE_REFUND_INTENTS_STORAGE_KEY = 'd4u_admin_native_refund_intents_v1'
 
 export interface MedusaRawAmount {
   value: string | number
@@ -190,6 +195,32 @@ export interface NativeMedusaOrderDetail {
   payment_collections?: NativePaymentCollection[]
 }
 
+export interface OrderCenterFinanceAllocation {
+  basis: 'payment' | 'custom_tranche' | string
+  capture_refundable_minor: number | null
+  allocation_id: string
+  captured_minor: number
+  refunded_minor: number
+  reserved_minor: number
+  refundable_minor: number
+}
+
+export interface OrderCenterFinanceSummary {
+  approved_difference_minor?: number
+  reserved_minor: number
+  refundable_minor: number
+  allocations: OrderCenterFinanceAllocation[]
+}
+
+export interface OrderCenterDetailWithFinance extends OrderCenterDetail {
+  finance?: OrderCenterFinanceSummary | null
+}
+
+export interface StockLocationSummary {
+  id: string
+  name: string
+}
+
 export interface UnfulfilledOrderItem {
   id: string
   title: string
@@ -228,11 +259,25 @@ export type NativeCancelBlockReasonCode =
   | 'already_completed'
   | 'already_shipped'
   | 'has_active_fulfillment'
+  | 'blocked_by_order_center'
 
 export interface NativeCancelEligibility {
   allowed: boolean
   reason: string | null
   reasonCode: NativeCancelBlockReasonCode | null
+}
+
+export interface NativeActionGate {
+  allowed: boolean
+  reason: string | null
+  blockCode: string | null
+}
+
+export interface NativeOrderActionGates {
+  fulfill: NativeActionGate
+  ship: NativeActionGate
+  cancel: NativeActionGate
+  refund: NativeActionGate
 }
 
 export interface RefundableNativePayment {
@@ -245,15 +290,42 @@ export interface RefundableNativePayment {
   authorizedMinor: number
   capturedMinor: number
   refundedMinor: number
+  reservedMinor: number
   refundableMinor: number
   capturedAt: string | null
   createdAt: string | null
+  hasUniqueCapture: boolean
+  hasCompleteEvidence: boolean
+  evidenceBlockReason: string | null
+  isUnsupportedNativeRefund: boolean
+  unsupportedRefundReason: string | null
+  canNativeRefund: boolean
   refunds: Array<{
     id: string
     amountMinor: number
     note: string | null
     createdAt: string | null
   }>
+}
+
+export interface PersistedNativeRefundIntent {
+  signature: string
+  orderId: string
+  paymentId: string
+  amountMinor: number
+  amountMajor: number
+  currencyCode: string
+  note: string
+  idempotencyKey: string
+  status: 'uncertain' | 'pending_confirmation'
+  updatedAt: string
+}
+
+export interface NativeRefundResponse {
+  payment: NativeOrderPayment
+  status: 'completed' | 'pending'
+  httpStatus: 200 | 202
+  idempotencyKey: string
 }
 
 export class NativeOrderPartialFulfillError extends AdminApiError {
@@ -415,17 +487,38 @@ export function getDisplaySafeTrackingUrl(raw: string | null | undefined): strin
 }
 
 /**
- * Strictly aligned with `apps/backend/src/lib/staff-access.ts`:
- * - Native standard write endpoints (`/admin/orders/:id/fulfillments`, `/shipments`, `/cancel`,
- *   `/admin/payments/:id/refund`) require `super_admin === true`.
- * - Custom orders (`custom`) MUST NEVER use native standard fulfillment or native refund.
- * - Legacy read-only invoices (`invoice`) MUST NEVER use native standard writes.
+ * Strictly aligned with `apps/backend/src/lib/staff-access.ts` and `native-order-boundary.ts`:
+ * - Native standard write endpoints require `super_admin === true`.
+ * - Authoritative order kind MUST be `'standard'` (NEVER `'custom'` or `'invoice'`),
+ *   even if the caller entered via `?openId=` with a guessed placeholder row!
  */
 export function canPerformNativeStandardWrite(
-  orderKind: 'standard' | 'custom' | 'invoice' | undefined | null,
+  authoritativeOrderKind: 'standard' | 'custom' | 'invoice' | string | undefined | null,
   isSuperAdmin: boolean
 ): boolean {
-  return orderKind === 'standard' && isSuperAdmin === true
+  return authoritativeOrderKind === 'standard' && isSuperAdmin === true
+}
+
+/**
+ * Verifies that `paymentId` strictly belongs to `order.payment_collections[].payments[]`
+ * (P0-1 cross-order refund guard).
+ */
+export function doesPaymentBelongToOrder(
+  order: NativeMedusaOrderDetail | null | undefined,
+  paymentId: string | null | undefined
+): boolean {
+  if (!order || !paymentId) return false
+  for (const col of order.payment_collections || []) {
+    for (const p of col.payments || []) {
+      if (p?.id === paymentId && !p.canceled_at) return true
+    }
+  }
+  return false
+}
+
+export function isOceanpaymentProvider(providerId: string | null | undefined): boolean {
+  if (!providerId) return false
+  return providerId.trim().toLowerCase().includes('ocean')
 }
 
 export function isNativeOrderCanceled(
@@ -517,6 +610,25 @@ export function extractCarrierFromFulfillment(fulfillment: NativeOrderFulfillmen
   return null
 }
 
+export function resolveDefaultFulfillmentLocationId(
+  order: NativeMedusaOrderDetail,
+  locations: readonly StockLocationSummary[],
+  storeDefaultLocationId: string | null | undefined
+): string {
+  for (const f of order.fulfillments || []) {
+    if (typeof f.location_id === 'string' && f.location_id.trim()) {
+      return f.location_id.trim()
+    }
+  }
+  if (typeof storeDefaultLocationId === 'string' && storeDefaultLocationId.trim()) {
+    return storeDefaultLocationId.trim()
+  }
+  if (locations.length > 0 && locations[0].id.trim()) {
+    return locations[0].id.trim()
+  }
+  return ''
+}
+
 export function classifyFulfillmentState(
   order: NativeMedusaOrderDetail,
   orderCenterStatus?: { order_status?: string | null } | null
@@ -581,16 +693,153 @@ export function classifyFulfillmentState(
   }
 }
 
+export function translateOrderActionBlockReason(
+  action: 'fulfill' | 'ship' | 'cancel' | 'refund',
+  blockCode: string | null | undefined,
+  orderCenterDetail: OrderCenterDetailWithFinance | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const isEn = locale === 'en'
+  const code = (blockCode || '').toUpperCase()
+
+  if (action === 'cancel') {
+    if (orderCenterDetail?.order_status === 'cancelled') {
+      return isEn ? 'Order is already cancelled.' : '订单已取消，不可重复取消。'
+    }
+    if (orderCenterDetail?.order_status === 'completed') {
+      return isEn ? 'Completed orders cannot be cancelled.' : '已完成订单不可取消。'
+    }
+    if (
+      orderCenterDetail &&
+      ['shipped', 'partially_shipped', 'delivered', 'partially_delivered'].includes(
+        orderCenterDetail.fulfillment_status
+      )
+    ) {
+      return isEn ? 'Shipped orders cannot be cancelled.' : '已发货订单不可直接取消。'
+    }
+    if (
+      orderCenterDetail &&
+      ['fulfilled', 'partially_fulfilled'].includes(orderCenterDetail.fulfillment_status)
+    ) {
+      return isEn
+        ? 'Active fulfillment exists; cancel fulfillment first.'
+        : '存在未作废的发货单，暂不可直接取消。'
+    }
+    if (orderCenterDetail && orderCenterDetail.payment_status !== 'unpaid') {
+      return isEn
+        ? 'Paid orders cannot be cancelled directly; process refund first.'
+        : '已支付订单不可直接取消，请先处理退款。'
+    }
+  }
+
+  switch (code) {
+    case 'ADDRESS_UNVERIFIED':
+      return isEn
+        ? 'Shipping address must be verified before shipping.'
+        : '收货地址尚未核验，暂不可发货。'
+    case 'FINAL_PAYMENT_REQUIRED':
+      return isEn
+        ? 'Order must be fully settled before shipping.'
+        : '订单尚未全额结清，暂不可发货。'
+    case 'REVIEW_REQUIRED':
+      return isEn
+        ? 'Blocked by pending refund, risk review, or order conflict.'
+        : '订单存在待复核/处理中退款，暂不可执行该操作。'
+    case 'FULFILLMENT_REQUIRED':
+      return action === 'ship'
+        ? isEn
+          ? 'No packed unshipped fulfillment available.'
+          : '暂无待发货的配货单。'
+        : isEn
+          ? 'No remaining items available to fulfill.'
+          : '暂无可发货的剩余商品。'
+    case 'REFUND_LIMIT':
+      return isEn ? 'No refundable balance available.' : '当前无可退余额。'
+    case 'CLOSED':
+      return isEn ? 'Order is closed or cancelled.' : '订单已关闭或已取消。'
+    case 'FORBIDDEN':
+      return isEn
+        ? 'Super Admin permission required for this action.'
+        : '当前账号无权执行该操作（需超级管理员）。'
+    case 'NATIVE_WORKFLOW':
+      return action === 'cancel'
+        ? isEn
+          ? 'Only unpaid, unfulfilled standard orders can be cancelled.'
+          : '仅未支付且未发货的现货订单可直接取消。'
+        : isEn
+          ? 'Action blocked by order-center policy.'
+          : '当前订单状态不满足该操作条件。'
+    default:
+      return isEn
+        ? 'Action unavailable for current order state.'
+        : '当前订单状态暂不允许该操作。'
+  }
+}
+
+/**
+ * Evaluates authoritative `orderCenterDetail.allowed_actions` & `blocked_actions`
+ * aligned with `packages/contracts/src/order-center.ts:143-176`.
+ * Fail-closed: if `allowed_actions` is absent or does not include the action, the gate is disabled.
+ */
+export function evaluateNativeActionGates(
+  order: NativeMedusaOrderDetail,
+  orderCenterDetail: OrderCenterDetailWithFinance | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): NativeOrderActionGates {
+  const allowedList = Array.isArray(orderCenterDetail?.allowed_actions)
+    ? orderCenterDetail.allowed_actions
+    : []
+  const blockedMap =
+    orderCenterDetail?.blocked_actions && typeof orderCenterDetail.blocked_actions === 'object'
+      ? orderCenterDetail.blocked_actions
+      : {}
+
+  const makeGate = (action: 'fulfill' | 'ship' | 'cancel' | 'refund'): NativeActionGate => {
+    if (!orderCenterDetail || orderCenterDetail.order_kind !== 'standard') {
+      return {
+        allowed: false,
+        blockCode: 'FORBIDDEN',
+        reason: translateOrderActionBlockReason(action, 'FORBIDDEN', orderCenterDetail, locale),
+      }
+    }
+    if (allowedList.includes(action)) {
+      return { allowed: true, blockCode: null, reason: null }
+    }
+    const blockCode = typeof blockedMap[action] === 'string' ? blockedMap[action] : null
+    return {
+      allowed: false,
+      blockCode,
+      reason: translateOrderActionBlockReason(action, blockCode, orderCenterDetail, locale),
+    }
+  }
+
+  const cancelEligibility = evaluateNativeOrderCancelEligibility(order, orderCenterDetail, locale)
+  const cancelCenterGate = makeGate('cancel')
+
+  return {
+    fulfill: makeGate('fulfill'),
+    ship: makeGate('ship'),
+    refund: makeGate('refund'),
+    cancel:
+      cancelEligibility.allowed && cancelCenterGate.allowed
+        ? { allowed: true, blockCode: null, reason: null }
+        : {
+            allowed: false,
+            blockCode: cancelCenterGate.blockCode ?? cancelEligibility.reasonCode,
+            reason: !cancelEligibility.allowed
+              ? cancelEligibility.reason
+              : cancelCenterGate.reason,
+          },
+  }
+}
+
 export function evaluateNativeOrderCancelEligibility(
   order: NativeMedusaOrderDetail,
-  orderCenterStatus?: {
-    order_status?: string | null
-    fulfillment_status?: string | null
-  } | null,
+  orderCenterDetail?: OrderCenterDetailWithFinance | null,
   locale: AdminLocale = 'zh-CN'
 ): NativeCancelEligibility {
   const isEn = locale === 'en'
-  if (isNativeOrderCanceled(order, orderCenterStatus)) {
+  if (isNativeOrderCanceled(order, orderCenterDetail)) {
     return {
       allowed: false,
       reasonCode: 'already_canceled',
@@ -599,7 +848,7 @@ export function evaluateNativeOrderCancelEligibility(
   }
 
   const statusLower = (order.status || '').toLowerCase()
-  const centerStatusLower = (orderCenterStatus?.order_status || '').toLowerCase()
+  const centerStatusLower = (orderCenterDetail?.order_status || '').toLowerCase()
   if (statusLower === 'completed' || centerStatusLower === 'completed') {
     return {
       allowed: false,
@@ -608,10 +857,10 @@ export function evaluateNativeOrderCancelEligibility(
     }
   }
 
-  const classification = classifyFulfillmentState(order, orderCenterStatus)
+  const classification = classifyFulfillmentState(order, orderCenterDetail)
   const fulfillStatusLower = (
     order.fulfillment_status ||
-    orderCenterStatus?.fulfillment_status ||
+    orderCenterDetail?.fulfillment_status ||
     ''
   ).toLowerCase()
 
@@ -636,6 +885,20 @@ export function evaluateNativeOrderCancelEligibility(
       reason: isEn
         ? 'Active fulfillment exists; cancel fulfillment before cancelling order.'
         : '存在未作废的配货/发货单，暂不可直接取消订单。',
+    }
+  }
+
+  if (orderCenterDetail) {
+    const allowedList = Array.isArray(orderCenterDetail.allowed_actions)
+      ? orderCenterDetail.allowed_actions
+      : []
+    if (!allowedList.includes('cancel')) {
+      const blockCode = orderCenterDetail.blocked_actions?.cancel ?? null
+      return {
+        allowed: false,
+        reasonCode: 'blocked_by_order_center',
+        reason: translateOrderActionBlockReason('cancel', blockCode, orderCenterDetail, locale),
+      }
     }
   }
 
@@ -665,12 +928,38 @@ export function translateNativeProviderId(
     .join(' ')
 }
 
+/**
+ * Strictly extracts payments and refundable headroom aligned with
+ * `apps/backend/src/adapters/order-center-native.ts:requireCapture` and
+ * `apps/backend/src/lib/native-order-boundary.ts:143-149`:
+ * - Requires `captured_at != null` and `canceled_at == null`
+ * - Requires a unique confirmed capture (`captures.length === 1`)
+ * - Requires explicit `refunds` array (never assumes missing `refunds` means 0 refunded!)
+ * - Caps by order-center `finance.allocations` (deducting `reserved_minor`) and `finance.refundable_minor`
+ * - Blocks Oceanpayment native automatic refunds (`oceanpayment/service.ts:82`)
+ */
 export function extractRefundablePayments(
   order: NativeMedusaOrderDetail,
-  explicitMinorDigits?: number | null,
+  orderCenterDetail?: OrderCenterDetailWithFinance | null,
   locale: AdminLocale = 'zh-CN'
 ): RefundableNativePayment[] {
+  const isEn = locale === 'en'
   const collections = Array.isArray(order.payment_collections) ? order.payment_collections : []
+  const explicitMinorDigits = orderCenterDetail?.minor_digits ?? null
+  const finance = orderCenterDetail?.finance ?? null
+  const allocationById = new Map<string, OrderCenterFinanceAllocation>()
+  if (finance && Array.isArray(finance.allocations)) {
+    for (const alloc of finance.allocations) {
+      if (alloc?.allocation_id) {
+        allocationById.set(alloc.allocation_id, alloc)
+      }
+    }
+  }
+  const orderRefundAllowed =
+    !orderCenterDetail ||
+    (Array.isArray(orderCenterDetail.allowed_actions) &&
+      orderCenterDetail.allowed_actions.includes('refund'))
+
   const out: RefundableNativePayment[] = []
 
   for (const col of collections) {
@@ -683,26 +972,99 @@ export function extractRefundablePayments(
       const minorDigits = getCurrencyMinorDigits(currencyCode, explicitMinorDigits)
 
       const authorizedMinor = majorToMinorSafe(payment.raw_amount ?? payment.amount, minorDigits)
+      const hasCapturesArray = Array.isArray(payment.captures)
+      const hasRefundsArray = Array.isArray(payment.refunds)
+      const hasUniqueCapture =
+        Boolean(payment.captured_at) && hasCapturesArray && payment.captures!.length === 1
 
-      let capturedMinor = 0
-      if (Array.isArray(payment.captures) && payment.captures.length > 0) {
-        capturedMinor = payment.captures.reduce(
-          (sum, c) => sum + majorToMinorSafe(c.raw_amount ?? c.amount, minorDigits),
-          0
-        )
-      } else if (payment.captured_at) {
-        capturedMinor = authorizedMinor
-      }
+      const capturedMinor = hasCapturesArray
+        ? payment.captures!.reduce(
+            (sum, c) => sum + majorToMinorSafe(c.raw_amount ?? c.amount, minorDigits),
+            0
+          )
+        : 0
 
-      const refundsList = (Array.isArray(payment.refunds) ? payment.refunds : []).map(r => ({
-        id: r.id,
-        amountMinor: majorToMinorSafe(r.raw_amount ?? r.amount, minorDigits),
-        note: r.note ?? null,
-        createdAt: r.created_at ?? null,
-      }))
+      const refundsList = hasRefundsArray
+        ? payment.refunds!.map(r => ({
+            id: r.id,
+            amountMinor: majorToMinorSafe(r.raw_amount ?? r.amount, minorDigits),
+            note: r.note ?? null,
+            createdAt: r.created_at ?? null,
+          }))
+        : []
 
       const refundedMinor = refundsList.reduce((sum, r) => sum + r.amountMinor, 0)
-      const refundableMinor = Math.max(0, capturedMinor - refundedMinor)
+
+      let hasCompleteEvidence = true
+      let evidenceBlockReason: string | null = null
+
+      if (!payment.captured_at) {
+        hasCompleteEvidence = false
+        evidenceBlockReason = isEn
+          ? 'Payment is not captured yet.'
+          : '支付单尚未入账，不可退款。'
+      } else if (!hasCapturesArray || payment.captures!.length !== 1) {
+        hasCompleteEvidence = false
+        evidenceBlockReason = isEn
+          ? 'Unique confirmed capture is required before native refund.'
+          : '缺少唯一确认的捕获记录，无法发起原生退款。'
+      } else if (!hasRefundsArray) {
+        hasCompleteEvidence = false
+        evidenceBlockReason = isEn
+          ? 'Refund ledger details missing; reload before refunding.'
+          : '缺少完整退款明细，禁止估算余额。'
+      }
+
+      let reservedMinor = 0
+      let refundableMinor = hasCompleteEvidence ? Math.max(0, capturedMinor - refundedMinor) : 0
+
+      if (finance) {
+        const alloc = allocationById.get(payment.id)
+        if (alloc) {
+          reservedMinor = Math.max(0, Math.trunc(Number(alloc.reserved_minor || 0)))
+          const allocHeadroom = Math.max(
+            0,
+            Math.trunc(Number(alloc.captured_minor || 0)) -
+              Math.trunc(Number(alloc.refunded_minor || 0)) -
+              reservedMinor
+          )
+          const explicitAllocRefundable = Number.isSafeInteger(alloc.refundable_minor)
+            ? Math.max(0, alloc.refundable_minor)
+            : allocHeadroom
+          refundableMinor = Math.min(refundableMinor, allocHeadroom, explicitAllocRefundable)
+        } else if (Array.isArray(finance.allocations)) {
+          // Finance allocations were provided by backend, but this payment has no allocation entry
+          hasCompleteEvidence = false
+          refundableMinor = 0
+          evidenceBlockReason =
+            evidenceBlockReason ||
+            (isEn
+              ? 'Payment allocation not found in authoritative order ledger.'
+              : '账本未匹配到该支付分配记录，暂不可退款。')
+        }
+        if (Number.isSafeInteger(finance.refundable_minor)) {
+          refundableMinor = Math.min(refundableMinor, Math.max(0, finance.refundable_minor))
+        }
+      } else if (orderCenterDetail?.amounts) {
+        const centerHeadroom = Math.max(
+          0,
+          orderCenterDetail.amounts.captured_minor - orderCenterDetail.amounts.refunded_minor
+        )
+        refundableMinor = Math.min(refundableMinor, centerHeadroom)
+      }
+
+      const unsupportedOcean = isOceanpaymentProvider(payment.provider_id)
+      const unsupportedRefundReason = unsupportedOcean
+        ? isEn
+          ? 'Oceanpayment does not support automated native refunds; refund in merchant portal and reconcile.'
+          : 'Oceanpayment 暂未开通原路自动退款，请前往商户后台处理并对账。'
+        : null
+
+      const canNativeRefund =
+        hasCompleteEvidence &&
+        !unsupportedOcean &&
+        orderRefundAllowed &&
+        refundableMinor > 0
 
       out.push({
         id: payment.id,
@@ -714,9 +1076,16 @@ export function extractRefundablePayments(
         authorizedMinor,
         capturedMinor,
         refundedMinor,
+        reservedMinor,
         refundableMinor,
         capturedAt: payment.captured_at ?? null,
         createdAt: payment.created_at ?? null,
+        hasUniqueCapture,
+        hasCompleteEvidence,
+        evidenceBlockReason,
+        isUnsupportedNativeRefund: unsupportedOcean,
+        unsupportedRefundReason,
+        canNativeRefund,
         refunds: refundsList,
       })
     }
@@ -725,19 +1094,83 @@ export function extractRefundablePayments(
   return out
 }
 
+export function validateFulfillItemsSelection(
+  unfulfilledItems: readonly UnfulfilledOrderItem[],
+  quantitiesByItemId: Readonly<Record<string, number | string>>,
+  locale: AdminLocale = 'zh-CN'
+):
+  | { ok: true; items: Array<{ id: string; quantity: number }> }
+  | { ok: false; error: string } {
+  const isEn = locale === 'en'
+  const selected: Array<{ id: string; quantity: number }> = []
+
+  for (const item of unfulfilledItems) {
+    const raw = quantitiesByItemId[item.id]
+    if (raw === undefined || raw === null || raw === '') continue
+    const num = typeof raw === 'number' ? raw : Number(String(raw).trim())
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0) {
+      return {
+        ok: false,
+        error: isEn
+          ? `Quantity for "${item.title}" must be a non-negative integer.`
+          : `商品「${item.title}」的发货数量必须为非负整数。`,
+      }
+    }
+    if (num > item.quantity) {
+      return {
+        ok: false,
+        error: isEn
+          ? `Quantity for "${item.title}" cannot exceed remaining (${item.quantity}).`
+          : `商品「${item.title}」的发货数量不能超过剩余未发数量（${item.quantity}）。`,
+      }
+    }
+    if (num > 0) {
+      selected.push({ id: item.id, quantity: num })
+    }
+  }
+
+  if (selected.length === 0) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'Select at least 1 unit to fulfill.'
+        : '请至少选择 1 件待发商品。',
+    }
+  }
+
+  return { ok: true, items: selected }
+}
+
 export function validateShipmentInput(params: {
-  carrier: string
+  carrier?: string
   trackingNumber: string
   trackingUrl?: string
+  locationId?: string
+  requireLocationId?: boolean
   locale?: AdminLocale
 }):
-  | { ok: true; carrier: string; trackingNumber: string; trackingUrl: string }
+  | {
+      ok: true
+      carrier: string
+      trackingNumber: string
+      trackingUrl: string
+      locationId: string
+    }
   | { ok: false; error: string } {
   const isEn = params.locale === 'en'
   const carrier = (params.carrier || '').trim()
   const trackingNumber = (params.trackingNumber || '').trim()
   const trackingUrl = (params.trackingUrl || '').trim()
+  const locationId = (params.locationId || '').trim()
 
+  if (params.requireLocationId && !locationId) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'Stock location is required to create a fulfillment.'
+        : '新建发货单必须选择有效的出库仓库（location_id）。',
+    }
+  }
   if (!trackingNumber) {
     return {
       ok: false,
@@ -766,7 +1199,7 @@ export function validateShipmentInput(params: {
         : '物流追踪链接必须使用 http:// 或 https:// 协议。',
     }
   }
-  return { ok: true, carrier, trackingNumber, trackingUrl }
+  return { ok: true, carrier, trackingNumber, trackingUrl, locationId }
 }
 
 export function validateNativeRefundInput(params: {
@@ -783,6 +1216,26 @@ export function validateNativeRefundInput(params: {
     return {
       ok: false,
       error: isEn ? 'Select a target payment first.' : '请选择要退款的支付单。',
+    }
+  }
+  if (payment.isUnsupportedNativeRefund) {
+    return {
+      ok: false,
+      error:
+        payment.unsupportedRefundReason ||
+        (isEn
+          ? 'This payment provider does not support native automatic refunds.'
+          : '该支付通道不支持原路自动退款。'),
+    }
+  }
+  if (!payment.hasCompleteEvidence) {
+    return {
+      ok: false,
+      error:
+        payment.evidenceBlockReason ||
+        (isEn
+          ? 'Payment refund evidence is incomplete; reload before refunding.'
+          : '支付退款凭据不完整，请刷新后再试。'),
     }
   }
   if (payment.refundableMinor <= 0) {
@@ -816,11 +1269,22 @@ export function validateNativeRefundInput(params: {
     }
   }
 
-  const note = (params.note || '').trim()
-  if (note.length > 500) {
+  const rawNote = params.note ?? ''
+  if (NATIVE_REFUND_NOTE_CONTROL_CHAR_RE.test(rawNote)) {
     return {
       ok: false,
-      error: isEn ? 'Refund note must be 500 characters or fewer.' : '退款备注不能超过 500 字。',
+      error: isEn
+        ? 'Refund note cannot contain line breaks or control characters.'
+        : '退款备注不支持换行或控制字符。',
+    }
+  }
+  const note = rawNote.trim()
+  if (note.length > MAX_NATIVE_REFUND_NOTE_LENGTH) {
+    return {
+      ok: false,
+      error: isEn
+        ? `Refund note must be ${MAX_NATIVE_REFUND_NOTE_LENGTH} characters or fewer.`
+        : `退款备注不能超过 ${MAX_NATIVE_REFUND_NOTE_LENGTH} 个字符。`,
     }
   }
 
@@ -832,29 +1296,172 @@ export function validateNativeRefundInput(params: {
   }
 }
 
+// ============================================================================
+// Persistent Idempotency Store for Pending / Uncertain Native Refunds (P0-2)
+// ============================================================================
+
+export type MinimalStorage = Pick<Storage, 'getItem' | 'setItem'>
+
+function getDefaultStorage(): MinimalStorage | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
 export function buildStableRefundAttemptSignature(
+  orderId: string,
   paymentId: string,
-  amountMinor: number,
+  amountMajor: number,
   note: string
 ): string {
-  return `${paymentId}:${amountMinor}:${note.trim()}`
+  return `${orderId.trim()}::${paymentId.trim()}::${String(amountMajor)}::${note.trim()}`
+}
+
+export function readPendingNativeRefundIntents(
+  storage: MinimalStorage | null = getDefaultStorage()
+): Record<string, PersistedNativeRefundIntent> {
+  if (!storage) return {}
+  try {
+    const raw = storage.getItem(NATIVE_REFUND_INTENTS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, PersistedNativeRefundIntent>
+  } catch {
+    return {}
+  }
+}
+
+function writePendingNativeRefundIntents(
+  map: Record<string, PersistedNativeRefundIntent>,
+  storage: MinimalStorage | null = getDefaultStorage()
+): void {
+  if (!storage) return
+  try {
+    storage.setItem(NATIVE_REFUND_INTENTS_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // Ignore storage quota/security errors
+  }
+}
+
+export function findPendingNativeRefundIntent(
+  signature: string,
+  storage: MinimalStorage | null = getDefaultStorage()
+): PersistedNativeRefundIntent | null {
+  const map = readPendingNativeRefundIntents(storage)
+  return map[signature] ?? null
+}
+
+export function listPendingNativeRefundIntentsForOrder(
+  orderId: string,
+  storage: MinimalStorage | null = getDefaultStorage()
+): PersistedNativeRefundIntent[] {
+  const map = readPendingNativeRefundIntents(storage)
+  return Object.values(map).filter(intent => intent.orderId === orderId)
+}
+
+export function getOrCreatePendingNativeRefundIntent(
+  params: {
+    orderId: string
+    paymentId: string
+    amountMinor: number
+    amountMajor: number
+    currencyCode: string
+    note: string
+  },
+  storage: MinimalStorage | null = getDefaultStorage()
+): PersistedNativeRefundIntent {
+  const signature = buildStableRefundAttemptSignature(
+    params.orderId,
+    params.paymentId,
+    params.amountMajor,
+    params.note
+  )
+  const map = readPendingNativeRefundIntents(storage)
+  const existing = map[signature]
+  if (existing && existing.idempotencyKey) {
+    return existing
+  }
+  const created: PersistedNativeRefundIntent = {
+    signature,
+    orderId: params.orderId,
+    paymentId: params.paymentId,
+    amountMinor: params.amountMinor,
+    amountMajor: params.amountMajor,
+    currencyCode: params.currencyCode,
+    note: params.note.trim(),
+    idempotencyKey: generateIdempotencyKey('natref'),
+    status: 'uncertain',
+    updatedAt: new Date().toISOString(),
+  }
+  map[signature] = created
+  writePendingNativeRefundIntents(map, storage)
+  return created
+}
+
+export function markPendingNativeRefundIntentStatus(
+  signature: string,
+  status: 'uncertain' | 'pending_confirmation',
+  storage: MinimalStorage | null = getDefaultStorage()
+): void {
+  const map = readPendingNativeRefundIntents(storage)
+  const existing = map[signature]
+  if (!existing) return
+  map[signature] = {
+    ...existing,
+    status,
+    updatedAt: new Date().toISOString(),
+  }
+  writePendingNativeRefundIntents(map, storage)
+}
+
+export function clearPendingNativeRefundIntent(
+  signature: string,
+  storage: MinimalStorage | null = getDefaultStorage()
+): void {
+  const map = readPendingNativeRefundIntents(storage)
+  if (!(signature in map)) return
+  delete map[signature]
+  writePendingNativeRefundIntents(map, storage)
+}
+
+/**
+ * Only clear a persisted refund idempotency key on confirmed HTTP 200 completion
+ * or explicit terminal business/client rejection (400/403/404/409/422).
+ * NEVER clear on 202 Accepted, 5xx, or network/timeout errors.
+ */
+export function isTerminalRefundRejectionStatus(status: number): boolean {
+  return status === 400 || status === 403 || status === 404 || status === 409 || status === 422
 }
 
 export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-CN'): string {
   const isEn = locale === 'en'
   if (err instanceof AdminApiError) {
-    if (err.status === 503 || err.code === 'UPSTREAM_UNAVAILABLE') {
+    if (err.status === 503 || err.code === 'UPSTREAM_UNAVAILABLE' || err.code === 'ORDER_SOURCE_UNAVAILABLE') {
       return isEn
         ? 'Backend service is temporarily unavailable (503). Please retry.'
         : '后端服务暂不可用（503），请稍后重试。'
     }
-    if (err.status === 403 || err.code === 'FORBIDDEN' || err.code === 'PROXY_PREFIX_FORBIDDEN') {
+    if (
+      err.status === 403 ||
+      err.code === 'FORBIDDEN' ||
+      err.code === 'PROXY_PREFIX_FORBIDDEN' ||
+      err.code === 'ORDER_ACCESS_DENIED'
+    ) {
       return isEn
         ? 'You do not have permission for this native order action (Super Admin required).'
         : '当前账号无权执行该原生订单写操作（仅限超级管理员）。'
     }
     if (err.status === 401 || err.code === 'UNAUTHORIZED') {
       return isEn ? 'Session expired. Please sign in again.' : '登录会话已过期，请重新登录。'
+    }
+    if (err.code === 'ORDER_ACTION_CONFLICT') {
+      return isEn
+        ? 'Order state conflict (409). Reload order details before retrying.'
+        : '订单状态或库存/金额校验冲突（409），请刷新详情后核对。'
     }
     if (err.message && err.message.trim()) {
       return err.message.trim()
@@ -867,7 +1474,7 @@ export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-C
   return isEn ? 'Network request failed.' : '网络请求失败，请检查服务连接。'
 }
 
-async function phase4Request<T>(
+async function phase4RequestWithStatus<T>(
   url: string,
   options: {
     method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
@@ -875,7 +1482,7 @@ async function phase4Request<T>(
     headers?: Record<string, string>
     signal?: AbortSignal
   } = {}
-): Promise<T> {
+): Promise<{ status: number; data: T; headers: Headers }> {
   const { method = 'GET', body, headers = {}, signal } = options
   const requestUrl = withBasePath(url)
   const res = await fetch(requestUrl, {
@@ -906,7 +1513,20 @@ async function phase4Request<T>(
         : `Request failed (${res.status})`
     throw new AdminApiError(res.status, rawMsg, code)
   }
-  return parsed as T
+  return { status: res.status, data: parsed as T, headers: res.headers }
+}
+
+async function phase4Request<T>(
+  url: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
+    body?: Record<string, unknown>
+    headers?: Record<string, string>
+    signal?: AbortSignal
+  } = {}
+): Promise<T> {
+  const { data } = await phase4RequestWithStatus<T>(url, options)
+  return data
 }
 
 function buildDetailFieldsQuery(): string {
@@ -928,16 +1548,73 @@ export const phase4OrdersApi = {
     return res.order
   },
 
+  async listFulfillmentLocations(signal?: AbortSignal): Promise<{
+    locations: StockLocationSummary[]
+    defaultLocationId: string | null
+    error: unknown
+  }> {
+    const [locRes, storeRes] = await Promise.allSettled([
+      phase4Request<{ stock_locations?: Array<{ id?: string; name?: string | null }> }>(
+        '/api/admin/stock-locations?limit=50',
+        { signal }
+      ),
+      phase4Request<{ stores?: Array<{ id?: string; default_location_id?: string | null }> }>(
+        '/api/admin/stores?limit=10',
+        { signal }
+      ),
+    ])
+
+    const locations: StockLocationSummary[] = []
+    const seen = new Set<string>()
+    if (locRes.status === 'fulfilled' && Array.isArray(locRes.value.stock_locations)) {
+      for (const raw of locRes.value.stock_locations) {
+        const id = typeof raw?.id === 'string' ? raw.id.trim() : ''
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        const name = typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : id
+        locations.push({ id, name })
+      }
+    }
+
+    let defaultLocationId: string | null = null
+    if (storeRes.status === 'fulfilled' && Array.isArray(storeRes.value.stores)) {
+      for (const st of storeRes.value.stores) {
+        if (typeof st?.default_location_id === 'string' && st.default_location_id.trim()) {
+          defaultLocationId = st.default_location_id.trim()
+          if (!seen.has(defaultLocationId)) {
+            seen.add(defaultLocationId)
+            locations.unshift({ id: defaultLocationId, name: defaultLocationId })
+          }
+          break
+        }
+      }
+    }
+
+    const error =
+      locations.length === 0
+        ? locRes.status === 'rejected'
+          ? locRes.reason
+          : storeRes.status === 'rejected'
+            ? storeRes.reason
+            : null
+        : null
+
+    return { locations, defaultLocationId, error }
+  },
+
   async createOrderFulfillment(
     orderId: string,
     body: {
       items: Array<{ id: string; quantity: number }>
-      location_id?: string | null
+      location_id: string
       no_notification?: boolean
       metadata?: Record<string, unknown>
     },
     signal?: AbortSignal
   ): Promise<NativeMedusaOrderDetail> {
+    if (!body.location_id || !body.location_id.trim()) {
+      throw new AdminApiError(400, 'location_id is required', 'LOCATION_REQUIRED')
+    }
     const res = await phase4Request<{ order?: NativeMedusaOrderDetail }>(
       `/api/admin/orders/${encodeURIComponent(orderId)}/fulfillments${buildDetailFieldsQuery()}`,
       { method: 'POST', body, signal }
@@ -959,7 +1636,6 @@ export const phase4OrdersApi = {
       items: Array<{ id: string; quantity: number }>
       labels: Array<{ tracking_number: string; tracking_url: string; label_url: string }>
       no_notification?: boolean
-      metadata?: Record<string, unknown>
     },
     signal?: AbortSignal
   ): Promise<NativeMedusaOrderDetail> {
@@ -975,16 +1651,17 @@ export const phase4OrdersApi = {
 
   /**
    * 1-click Fulfill & Ship orchestration:
-   * - If `existingFulfillment` is present (already packed, unshipped), directly attaches tracking labels and marks shipped.
-   * - Otherwise creates a fulfillment for all unfulfilled line items first, resolves the new fulfillment ID,
-   *   and then creates the shipment with tracking labels.
-   * - If fulfillment succeeds but shipment fails (e.g. 503), throws `NativeOrderPartialFulfillError` carrying
-   *   the updated order so the caller refreshes state and subsequent retries go straight to shipment creation.
+   * - If `existingFulfillment` is present (already packed, unshipped), directly attaches tracking labels
+   *   and marks shipped WITHOUT sending fake `metadata.carrier` (Medusa shipment workflow ignores it).
+   * - Otherwise requires a valid `locationId` (enforced by `native-order-boundary.ts:151`) and explicit
+   *   `selectedItems` (supporting partial fulfillment), creates the fulfillment with `location_id` and
+   *   `metadata: { carrier }`, resolves the new fulfillment ID, and then creates the shipment.
    */
   async fulfillAndShipNativeOrder(params: {
     order: NativeMedusaOrderDetail
     existingFulfillment?: NativeOrderFulfillment | null
-    carrier: string
+    selectedItems?: Array<{ id: string; quantity: number }>
+    carrier?: string
     trackingNumber: string
     trackingUrl?: string
     locationId?: string | null
@@ -998,7 +1675,8 @@ export const phase4OrdersApi = {
     const {
       order,
       existingFulfillment,
-      carrier,
+      selectedItems,
+      carrier = '',
       trackingNumber,
       trackingUrl = '',
       locationId,
@@ -1006,7 +1684,6 @@ export const phase4OrdersApi = {
       signal,
     } = params
 
-    const metadata = carrier.trim() ? { carrier: carrier.trim() } : undefined
     const labels = [
       {
         tracking_number: trackingNumber.trim(),
@@ -1024,7 +1701,6 @@ export const phase4OrdersApi = {
           items: shipmentItems,
           labels,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
-          ...(metadata ? { metadata } : {}),
         },
         signal
       )
@@ -1035,19 +1711,32 @@ export const phase4OrdersApi = {
       }
     }
 
-    const unfulfilled = computeUnfulfilledItems(order)
-    if (unfulfilled.length === 0) {
+    const cleanLocationId = (locationId || '').trim()
+    if (!cleanLocationId) {
+      throw new AdminApiError(
+        400,
+        'Stock location (location_id) is required to create a fulfillment',
+        'LOCATION_REQUIRED'
+      )
+    }
+
+    const fulfillItems =
+      selectedItems && selectedItems.length > 0
+        ? selectedItems
+        : computeUnfulfilledItems(order).map(i => ({ id: i.id, quantity: i.quantity }))
+
+    if (fulfillItems.length === 0) {
       throw new AdminApiError(400, 'No unfulfilled items available to ship', 'NO_UNFULFILLED_ITEMS')
     }
 
+    const metadata = carrier.trim() ? { carrier: carrier.trim() } : undefined
     const beforeIds = new Set((order.fulfillments || []).map(f => f.id))
-    const fulfillItems = unfulfilled.map(i => ({ id: i.id, quantity: i.quantity }))
 
     let afterFulfill = await phase4OrdersApi.createOrderFulfillment(
       order.id,
       {
         items: fulfillItems,
-        ...(locationId ? { location_id: locationId } : {}),
+        location_id: cleanLocationId,
         ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
         ...(metadata ? { metadata } : {}),
       },
@@ -1082,7 +1771,6 @@ export const phase4OrdersApi = {
           items: shipmentItems.length > 0 ? shipmentItems : fulfillItems,
           labels,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
-          ...(metadata ? { metadata } : {}),
         },
         signal
       )
@@ -1122,8 +1810,10 @@ export const phase4OrdersApi = {
   /**
    * Medusa 2.23.2 `POST /admin/payments/:payment_id/refund`
    * Strictly sends ONLY `AdminCreatePaymentRefund.strict()` fields:
-   * `amount` (MAJOR units, positive number), optional `note`, optional `refund_reason_id`,
-   * and `idempotency_key` (required by PayPal provider and used by Medusa workflow replay detection).
+   * `amount` (MAJOR units, positive number), optional `note` (<= 256 chars, no control chars),
+   * optional `refund_reason_id`, and `idempotency_key`.
+   * Recognizes HTTP 202 Accepted (`native-order-boundary.ts:197`) as `status: 'pending'`
+   * rather than misreporting as completed!
    */
   async refundNativePayment(
     paymentId: string,
@@ -1134,7 +1824,7 @@ export const phase4OrdersApi = {
       idempotency_key: string
     },
     signal?: AbortSignal
-  ): Promise<NativeOrderPayment> {
+  ): Promise<NativeRefundResponse> {
     const strictPayload: Record<string, unknown> = {
       amount: body.amount,
       idempotency_key: body.idempotency_key,
@@ -1146,20 +1836,26 @@ export const phase4OrdersApi = {
       strictPayload.refund_reason_id = body.refund_reason_id.trim()
     }
 
-    const res = await phase4Request<{ payment?: NativeOrderPayment }>(
-      `/api/admin/payments/${encodeURIComponent(paymentId)}/refund`,
-      {
-        method: 'POST',
-        body: strictPayload,
-        headers: {
-          'Idempotency-Key': body.idempotency_key,
-        },
-        signal,
-      }
-    )
-    if (!res?.payment || res.payment.id !== paymentId) {
+    const { status, data, headers } = await phase4RequestWithStatus<{
+      payment?: NativeOrderPayment
+    }>(`/api/admin/payments/${encodeURIComponent(paymentId)}/refund`, {
+      method: 'POST',
+      body: strictPayload,
+      headers: {
+        'Idempotency-Key': body.idempotency_key,
+      },
+      signal,
+    })
+    if (!data?.payment || data.payment.id !== paymentId) {
       throw new AdminApiError(502, 'Payment refund response mismatch', 'INVALID_REFUND_RESPONSE')
     }
-    return res.payment
+    const isPending = status === 202
+    const echoedKey = headers.get('idempotency-key')?.trim() || body.idempotency_key
+    return {
+      payment: data.payment,
+      status: isPending ? 'pending' : 'completed',
+      httpStatus: isPending ? 202 : 200,
+      idempotencyKey: echoedKey,
+    }
   },
 }

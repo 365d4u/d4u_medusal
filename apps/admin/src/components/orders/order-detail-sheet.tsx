@@ -13,13 +13,14 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 import { adminApi, AdminApiError } from '@/lib/api-client'
-import type { CustomOrderDetailResponse, OrderCenterDetail } from '@/lib/admin-types'
+import type { CustomOrderDetailResponse } from '@/lib/admin-types'
 import {
   formatPhase4OrderError,
   getCurrencyMinorDigits,
   majorToMinorSafe,
   phase4OrdersApi,
   type NativeMedusaOrderDetail,
+  type OrderCenterDetailWithFinance,
 } from '@/lib/phase4-orders-api'
 import {
   formatDateTime,
@@ -31,7 +32,7 @@ import {
   translateOrderStatus,
   translatePaymentStatus,
 } from '@/lib/format'
-import { resolveCustomOrderId } from '@/lib/order-id-resolver'
+import { extractCustomOrderIdFromCenterDetail, resolveCustomOrderId } from '@/lib/order-id-resolver'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { Badge } from '@/components/ui/badge'
@@ -65,33 +66,67 @@ export function OrderDetailSheet({
   const { permissions } = useStaffSession()
   const [loading, setLoading] = React.useState(false)
   const [customDetail, setCustomDetail] = React.useState<CustomOrderDetailResponse | null>(null)
-  const [orderCenterDetail, setOrderCenterDetail] = React.useState<OrderCenterDetail | null>(null)
+  const [orderCenterDetail, setOrderCenterDetail] =
+    React.useState<OrderCenterDetailWithFinance | null>(null)
   const [nativeOrder, setNativeOrder] = React.useState<NativeMedusaOrderDetail | null>(null)
   const [nativeStatus, setNativeStatus] = React.useState<'idle' | 'loaded' | 'forbidden' | 'error'>(
     'idle'
   )
   const [nativeErrorObj, setNativeErrorObj] = React.useState<unknown>(null)
+  const [refreshLockErrorObj, setRefreshLockErrorObj] = React.useState<unknown>(null)
   const [errorObj, setErrorObj] = React.useState<unknown>(null)
   const [customIdUnresolved, setCustomIdUnresolved] = React.useState(false)
   const [reloadNonce, setReloadNonce] = React.useState(0)
-  const activeOrderIdRef = React.useRef<string | null>(order?.id ?? null)
+
+  // P0-1: Monotonic sheet sequence + session ID + active order & abort refs prevent ANY
+  // cross-order or stale reopen response from overwriting current state.
+  const sheetSeqRef = React.useRef(0)
+  const [sheetSeq, setSheetSeq] = React.useState(0)
+  const sheetSessionRef = React.useRef(0)
+  const [sheetSessionId, setSheetSessionId] = React.useState(0)
+  const activeOrderIdRef = React.useRef<string | null>(open && order ? order.id : null)
+  const activeAbortRef = React.useRef<AbortController | null>(null)
   activeOrderIdRef.current = open && order ? order.id : null
 
+  const orderId = order?.id ?? null
+  const orderKindHint = order?.kind ?? null
+  const orderNoHint = order?.orderNo ?? ''
+  const knownCustomOrderIdHint = order?.customOrderId || order?.customRecord?.id || null
+
   React.useEffect(() => {
-    if (!open || !order) {
+    const seq = ++sheetSeqRef.current
+    const session = ++sheetSessionRef.current
+    setSheetSeq(seq)
+    setSheetSessionId(session)
+    activeAbortRef.current?.abort()
+    activeAbortRef.current = null
+
+    if (!open || !orderId) {
+      activeOrderIdRef.current = null
+      setLoading(false)
       setCustomDetail(null)
       setOrderCenterDetail(null)
       setNativeOrder(null)
       setNativeStatus('idle')
       setNativeErrorObj(null)
+      setRefreshLockErrorObj(null)
       setErrorObj(null)
       setCustomIdUnresolved(false)
       return
     }
 
     const controller = new AbortController()
+    activeAbortRef.current = controller
+    activeOrderIdRef.current = orderId
+
+    const isStillValid = () =>
+      !controller.signal.aborted &&
+      seq === sheetSeqRef.current &&
+      activeOrderIdRef.current === orderId
+
     setLoading(true)
     setErrorObj(null)
+    setRefreshLockErrorObj(null)
     setCustomIdUnresolved(false)
     setCustomDetail(null)
     setOrderCenterDetail(null)
@@ -99,65 +134,98 @@ export function OrderDetailSheet({
     setNativeStatus('idle')
     setNativeErrorObj(null)
 
+    const loadCustomOrderFlow = async (knownCustomId: string | null) => {
+      const resolvedCustomId = await resolveCustomOrderId(
+        {
+          nativeOrderId: orderId,
+          knownCustomOrderId: knownCustomId,
+          orderNo: orderNoHint,
+        },
+        controller.signal
+      )
+      if (!isStillValid()) return
+      if (!resolvedCustomId) {
+        setCustomIdUnresolved(true)
+        return
+      }
+      const res = await adminApi.getCustomOrderDetail(resolvedCustomId, controller.signal)
+      if (!isStillValid()) return
+      setCustomDetail(res)
+    }
+
     const run = async () => {
       try {
-        if (order.kind === 'custom') {
-          // P1-08: Strictly resolve true custom_order_id (NEVER pass native Medusa order_id directly!)
-          const resolvedCustomId = await resolveCustomOrderId(
-            {
-              nativeOrderId: order.id,
-              knownCustomOrderId: order.customOrderId || order.customRecord?.id || null,
-              orderNo: order.orderNo,
-            },
-            controller.signal
-          )
-          if (controller.signal.aborted) return
-          if (!resolvedCustomId) {
-            setCustomIdUnresolved(true)
-            return
-          }
-          const res = await adminApi.getCustomOrderDetail(resolvedCustomId, controller.signal)
-          if (!controller.signal.aborted) setCustomDetail(res)
-        } else {
-          const oc = await adminApi.getOrderCenterDetail(order.id, controller.signal)
-          if (controller.signal.aborted) return
-          setOrderCenterDetail(oc)
+        if (orderKindHint === 'custom') {
+          await loadCustomOrderFlow(knownCustomOrderIdHint)
+          return
+        }
 
-          if (permissions.canAccessNativeOrders && order.kind === 'standard') {
-            try {
-              const nat = await phase4OrdersApi.getNativeOrderDetail(order.id, controller.signal)
-              if (!controller.signal.aborted) {
-                setNativeOrder(nat)
-                setNativeStatus('loaded')
-                setNativeErrorObj(null)
-              }
-            } catch (natErr) {
-              if (!controller.signal.aborted) {
-                if (natErr instanceof AdminApiError && natErr.status === 403) {
-                  setNativeStatus('forbidden')
-                  setNativeErrorObj(null)
-                } else {
-                  setNativeStatus('error')
-                  setNativeErrorObj(natErr)
-                }
-              }
+        // P1-3: Always fetch authoritative OrderCenterDetail FIRST before touching native Medusa APIs!
+        const oc = (await adminApi.getOrderCenterDetail(
+          orderId,
+          controller.signal
+        )) as OrderCenterDetailWithFinance
+        if (!isStillValid()) return
+        if (oc.order_id !== orderId) {
+          setErrorObj(new AdminApiError(502, 'Order detail ID mismatch', 'INVALID_ORDER_RESPONSE'))
+          return
+        }
+        setOrderCenterDetail(oc)
+
+        // P1-3: Authoritative custom order isolation (covers ?openId= direct links where initial row guessed 'standard'!)
+        if (oc.order_kind === 'custom' || Boolean(oc.custom)) {
+          const authCustomId =
+            oc.custom?.custom_order_id || extractCustomOrderIdFromCenterDetail(oc)
+          await loadCustomOrderFlow(authCustomId)
+          return
+        }
+
+        // Only authoritative standard orders may fetch native Medusa order details
+        if (oc.order_kind !== 'standard') {
+          return
+        }
+
+        if (permissions.canAccessNativeOrders) {
+          try {
+            const nat = await phase4OrdersApi.getNativeOrderDetail(orderId, controller.signal)
+            if (!isStillValid()) return
+            if (nat.id !== orderId) {
+              setNativeStatus('error')
+              setNativeErrorObj(
+                new AdminApiError(502, 'Native order detail ID mismatch', 'INVALID_ORDER_RESPONSE')
+              )
+              return
             }
-          } else if (!permissions.canAccessNativeOrders) {
-            setNativeStatus('forbidden')
+            setNativeOrder(nat)
+            setNativeStatus('loaded')
+            setNativeErrorObj(null)
+          } catch (natErr) {
+            if (!isStillValid()) return
+            if (natErr instanceof AdminApiError && natErr.status === 403) {
+              setNativeStatus('forbidden')
+              setNativeErrorObj(null)
+            } else {
+              setNativeStatus('error')
+              setNativeErrorObj(natErr)
+            }
           }
+        } else {
+          setNativeStatus('forbidden')
         }
       } catch (err) {
-        if (!controller.signal.aborted) {
+        if (isStillValid()) {
           setErrorObj(err)
         }
       } finally {
-        if (!controller.signal.aborted) setLoading(false)
+        if (isStillValid()) setLoading(false)
       }
     }
 
     void run()
-    return () => controller.abort()
-  }, [open, order, permissions.canAccessNativeOrders, reloadNonce])
+    return () => {
+      controller.abort()
+    }
+  }, [open, orderId, orderKindHint, orderNoHint, knownCustomOrderIdHint, permissions.canAccessNativeOrders, reloadNonce])
 
   const error = customIdUnresolved
     ? t(
@@ -168,43 +236,118 @@ export function OrderDetailSheet({
       ? formatPhase4OrderError(errorObj, locale)
       : null
   const nativeError = nativeErrorObj ? formatPhase4OrderError(nativeErrorObj, locale) : null
+  const refreshLockError = refreshLockErrorObj
+    ? formatPhase4OrderError(refreshLockErrorObj, locale)
+    : null
+  const isWriteLocked = Boolean(refreshLockErrorObj)
+
+  const handleRequestReload = React.useCallback(() => {
+    setReloadNonce(n => n + 1)
+  }, [])
 
   const handleStandardOrderMutated = React.useCallback(
-    async (updatedNative?: NativeMedusaOrderDetail) => {
-      if (!order || order.kind !== 'standard') return
-      const targetId = order.id
-      if (updatedNative && updatedNative.id === targetId) {
+    async (
+      mutatedOrderId: string,
+      originSeq: number,
+      updatedNative?: NativeMedusaOrderDetail
+    ) => {
+      // P0-1: Reject ANY stale/cross-order callback BEFORE mutating any state!
+      if (
+        !mutatedOrderId ||
+        mutatedOrderId !== activeOrderIdRef.current ||
+        originSeq !== sheetSeqRef.current
+      ) {
+        return
+      }
+
+      const refreshSeq = ++sheetSeqRef.current
+      setSheetSeq(refreshSeq)
+      activeAbortRef.current?.abort()
+      const refreshController = new AbortController()
+      activeAbortRef.current = refreshController
+
+      const isRefreshValid = () =>
+        !refreshController.signal.aborted &&
+        refreshSeq === sheetSeqRef.current &&
+        activeOrderIdRef.current === mutatedOrderId
+
+      if (updatedNative && updatedNative.id === mutatedOrderId && isRefreshValid()) {
         setNativeOrder(updatedNative)
         setNativeStatus('loaded')
         setNativeErrorObj(null)
       }
 
       const [ocRes, natRes] = await Promise.allSettled([
-        adminApi.getOrderCenterDetail(targetId),
-        phase4OrdersApi.getNativeOrderDetail(targetId),
+        adminApi.getOrderCenterDetail(mutatedOrderId, refreshController.signal),
+        phase4OrdersApi.getNativeOrderDetail(mutatedOrderId, refreshController.signal),
       ])
 
-      if (activeOrderIdRef.current !== targetId) return
+      if (!isRefreshValid()) return
+
+      let refreshError: unknown = null
 
       if (ocRes.status === 'fulfilled') {
-        setOrderCenterDetail(ocRes.value)
-      }
-      if (natRes.status === 'fulfilled') {
-        setNativeOrder(natRes.value)
-        setNativeStatus('loaded')
-        setNativeErrorObj(null)
+        const oc = ocRes.value as OrderCenterDetailWithFinance
+        if (oc.order_id === mutatedOrderId) {
+          setOrderCenterDetail(oc)
+        } else {
+          refreshError = new AdminApiError(
+            502,
+            'Order detail ID mismatch during refresh',
+            'INVALID_ORDER_RESPONSE'
+          )
+        }
+      } else {
+        refreshError = ocRes.reason
       }
 
-      onOrderMutated?.(targetId)
+      if (natRes.status === 'fulfilled') {
+        const nat = natRes.value
+        if (nat.id === mutatedOrderId) {
+          setNativeOrder(nat)
+          setNativeStatus('loaded')
+          setNativeErrorObj(null)
+        } else {
+          refreshError =
+            refreshError ??
+            new AdminApiError(
+              502,
+              'Native order ID mismatch during refresh',
+              'INVALID_ORDER_RESPONSE'
+            )
+        }
+      } else {
+        refreshError = refreshError ?? natRes.reason
+      }
+
+      // P1-1: If EITHER post-write refresh GET failed, hard-lock all write actions until reload succeeds!
+      if (refreshError) {
+        setRefreshLockErrorObj(refreshError)
+      } else {
+        setRefreshLockErrorObj(null)
+      }
+
+      onOrderMutated?.(mutatedOrderId)
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('admin:orders-mutated', { detail: { orderId: targetId } }))
+        window.dispatchEvent(
+          new CustomEvent('admin:orders-mutated', { detail: { orderId: mutatedOrderId } })
+        )
       }
     },
-    [order, onOrderMutated]
+    [onOrderMutated]
   )
 
+  const effectiveKind: 'standard' | 'custom' | 'invoice' | undefined =
+    customDetail || orderCenterDetail?.order_kind === 'custom' || Boolean(orderCenterDetail?.custom)
+      ? 'custom'
+      : orderCenterDetail?.order_kind ?? order?.kind
+
   const unpricedLabel = t('待核对', 'Unpriced')
-  const resolvedCustomIdForLink = customDetail?.order.id || order?.customOrderId || null
+  const resolvedCustomIdForLink =
+    customDetail?.order.id ||
+    orderCenterDetail?.custom?.custom_order_id ||
+    order?.customOrderId ||
+    null
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -218,11 +361,11 @@ export function OrderDetailSheet({
             <SheetTitle className="tabular-nums">
               {customDetail?.order.order_no || orderCenterDetail?.order_no || order?.orderNo || '—'}
             </SheetTitle>
-            {order && (
-              <Badge variant={order.kind === 'custom' ? 'default' : 'secondary'}>
-                {order.kind === 'custom'
+            {effectiveKind && (
+              <Badge variant={effectiveKind === 'custom' ? 'default' : 'secondary'}>
+                {effectiveKind === 'custom'
                   ? t('定制单', 'Custom')
-                  : order.kind === 'invoice'
+                  : effectiveKind === 'invoice'
                     ? t('老账单', 'Invoice')
                     : t('现货单', 'Standard')}
               </Badge>
@@ -263,7 +406,7 @@ export function OrderDetailSheet({
                 {t('重试', 'Retry')}
               </Button>
             </div>
-          ) : order?.kind === 'custom' && customDetail ? (
+          ) : effectiveKind === 'custom' && customDetail ? (
             <div className="space-y-4">
               {/* Authoritative Payment Pool Card (Net of Refunds) */}
               <div className="rounded-xl border border-border bg-[#fafafa] p-3.5 space-y-2.5">
@@ -652,15 +795,49 @@ export function OrderDetailSheet({
                     </div>
                   </div>
 
-                  {order?.kind === 'standard' && (
-                    <NativeOrderActions
-                      orderKind={order.kind}
-                      orderNo={orderCenterDetail.order_no || order.orderNo}
-                      nativeOrder={nativeOrder}
-                      orderCenterDetail={orderCenterDetail}
-                      onOrderMutated={handleStandardOrderMutated}
-                    />
+                  {isWriteLocked && (
+                    <div
+                      className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 flex items-center justify-between gap-2"
+                      data-testid="native-refresh-lock-banner"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <span>
+                          {t(
+                            `操作后刷新最新账本失败，已锁定全部写操作以防基于过期余额重复提交：${refreshLockError || ''}`,
+                            `Post-action refresh failed; all write actions are locked to prevent stale-balance writes: ${refreshLockError || ''}`
+                          )}
+                        </span>
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="bg-white shrink-0"
+                        onClick={handleRequestReload}
+                        data-testid="native-refresh-reload-btn"
+                      >
+                        {t('重新加载', 'Reload')}
+                      </Button>
+                    </div>
                   )}
+
+                  {effectiveKind === 'standard' &&
+                    orderCenterDetail.order_kind === 'standard' &&
+                    !orderCenterDetail.custom &&
+                    order?.id === nativeOrder.id &&
+                    nativeOrder.id === orderCenterDetail.order_id && (
+                      <NativeOrderActions
+                        key={`${nativeOrder.id}:${sheetSessionId}`}
+                        orderNo={orderCenterDetail.order_no || order.orderNo}
+                        nativeOrder={nativeOrder}
+                        orderCenterDetail={orderCenterDetail}
+                        sheetSeq={sheetSeq}
+                        sheetSessionId={sheetSessionId}
+                        writeLocked={isWriteLocked}
+                        onRequestReload={handleRequestReload}
+                        onOrderMutated={handleStandardOrderMutated}
+                      />
+                    )}
                 </>
               ) : nativeStatus === 'forbidden' ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 flex items-start gap-2">
@@ -703,7 +880,7 @@ export function OrderDetailSheet({
         </ScrollArea>
 
         <SheetFooter>
-          {order?.kind === 'custom' ? (
+          {effectiveKind === 'custom' ? (
             <div className="flex w-full items-center justify-between gap-2">
               {customDetail?.order.customer_email && (
                 <Button variant="outline" size="sm" asChild>
