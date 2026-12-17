@@ -1,8 +1,9 @@
 import { AdminApiError } from './api-client'
-import type { OrderCenterDetail } from './admin-types'
+import type { OrderCenterDetail, UnpaidShippingBillWarning } from './admin-types'
 import { withBasePath } from './base-path'
 import { formatMinorAmount, generateIdempotencyKey } from './format'
 import type { AdminLocale } from './i18n'
+import { extractUnpaidShippingBillWarning } from './shipping-bills-helpers'
 
 /**
  * Explicit Medusa 2.23.2 `GET /admin/orders/:id` projection covering line items,
@@ -336,6 +337,7 @@ export type NativeOrderWriteAction = 'ship' | 'cancel' | 'refund'
 export type NativePartialFulfillReason =
   | 'shipment_failed'
   | 'shipment_uncertain'
+  | 'shipment_unpaid_bill_warning'
   | 'create_uncertain'
   | 'ambiguous_fulfillment'
   | 'already_shipped_fulfillment'
@@ -359,11 +361,21 @@ export interface ShipmentDraftTargetTransitionResult {
   reason: 'none' | 'target_changed' | 'target_shipped_or_removed' | 'post_mutation_verify'
 }
 
+export interface NativeShipmentRequestSnapshot {
+  fulfillmentId: string
+  items: Array<{ id: string; quantity: number }>
+  labels: Array<{ tracking_number: string; tracking_url: string; label_url: string }>
+  noNotification?: boolean
+}
+
 export class NativeOrderPartialFulfillError extends AdminApiError {
   readonly createdFulfillmentId: string | null
   readonly updatedOrder: NativeMedusaOrderDetail | null
   readonly requiresHardWriteLock: boolean
   readonly reason: NativePartialFulfillReason
+  readonly unpaidShippingBillWarning: UnpaidShippingBillWarning | null
+  readonly shipmentRequestSnapshot: NativeShipmentRequestSnapshot | null
+  readonly createdNewFulfillment: boolean
 
   constructor(
     status: number,
@@ -371,14 +383,24 @@ export class NativeOrderPartialFulfillError extends AdminApiError {
     code: string | undefined,
     createdFulfillmentId: string | null,
     updatedOrder: NativeMedusaOrderDetail | null,
-    options: { requiresHardWriteLock?: boolean; reason?: NativePartialFulfillReason } = {}
+    options: {
+      requiresHardWriteLock?: boolean
+      reason?: NativePartialFulfillReason
+      unpaidShippingBillWarning?: UnpaidShippingBillWarning | null
+      shipmentRequestSnapshot?: NativeShipmentRequestSnapshot | null
+      createdNewFulfillment?: boolean
+      data?: Record<string, unknown>
+    } = {}
   ) {
-    super(status, message, code)
+    super(status, message, code, undefined, options.data)
     this.name = 'NativeOrderPartialFulfillError'
     this.createdFulfillmentId = createdFulfillmentId
     this.updatedOrder = updatedOrder
     this.requiresHardWriteLock = options.requiresHardWriteLock === true
     this.reason = options.reason ?? 'shipment_failed'
+    this.unpaidShippingBillWarning = options.unpaidShippingBillWarning ?? null
+    this.shipmentRequestSnapshot = options.shipmentRequestSnapshot ?? null
+    this.createdNewFulfillment = options.createdNewFulfillment ?? true
   }
 }
 
@@ -814,25 +836,88 @@ export function computeUnfulfilledItems(order: NativeMedusaOrderDetail): Unfulfi
   return result
 }
 
-export function deriveShipmentItemsForFulfillment(
-  order: NativeMedusaOrderDetail,
+export type ExactFulfillmentItemsResult =
+  | { ok: true; items: Array<{ id: string; quantity: number }> }
+  | { ok: false; reason: 'empty' | 'incomplete_item' }
+
+/**
+ * R3 P1-3: Strictly validate & aggregate fulfillment.items with ZERO silent filtering
+ * and ZERO fallback to whole-order line items!
+ * Rejects empty arrays, missing/null line_item_id, and non-positive/non-integer quantities.
+ */
+export function validateExactFulfillmentItems(
+  fulfillment: NativeOrderFulfillment
+): ExactFulfillmentItemsResult {
+  const rawItems = fulfillment.items
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { ok: false, reason: 'empty' }
+  }
+  const grouped = new Map<string, number>()
+  for (const fi of rawItems) {
+    if (!fi || typeof fi !== 'object') {
+      return { ok: false, reason: 'incomplete_item' }
+    }
+    const lineItemId = typeof fi.line_item_id === 'string' ? fi.line_item_id.trim() : ''
+    if (!lineItemId) {
+      return { ok: false, reason: 'incomplete_item' }
+    }
+    const rawQty = fi.quantity
+    if (
+      typeof rawQty !== 'number' ||
+      !Number.isFinite(rawQty) ||
+      !Number.isInteger(rawQty) ||
+      rawQty <= 0
+    ) {
+      return { ok: false, reason: 'incomplete_item' }
+    }
+    grouped.set(lineItemId, (grouped.get(lineItemId) ?? 0) + rawQty)
+  }
+  if (grouped.size === 0) {
+    return { ok: false, reason: 'empty' }
+  }
+  return {
+    ok: true,
+    items: Array.from(grouped.entries()).map(([id, quantity]) => ({ id, quantity })),
+  }
+}
+
+export function extractExactFulfillmentItems(
   fulfillment: NativeOrderFulfillment
 ): Array<{ id: string; quantity: number }> {
-  const grouped = new Map<string, number>()
-  for (const fi of fulfillment.items || []) {
-    if (!fi.line_item_id) continue
-    const qty = Math.trunc(Number(fi.quantity || 0))
-    if (qty <= 0) continue
-    grouped.set(fi.line_item_id, (grouped.get(fi.line_item_id) ?? 0) + qty)
-  }
+  const res = validateExactFulfillmentItems(fulfillment)
+  return res.ok ? res.items : []
+}
 
-  if (grouped.size > 0) {
-    return Array.from(grouped.entries()).map(([id, quantity]) => ({ id, quantity }))
+export function areShipmentItemSnapshotsEqual(
+  a: ReadonlyArray<{ id: string; quantity: number }>,
+  b: ReadonlyArray<{ id: string; quantity: number }>
+): boolean {
+  const mapA = new Map<string, number>()
+  for (const item of a) {
+    const qty = Math.trunc(Number(item.quantity || 0))
+    if (!item.id || qty <= 0) return false
+    mapA.set(item.id, (mapA.get(item.id) ?? 0) + qty)
   }
+  const mapB = new Map<string, number>()
+  for (const item of b) {
+    const qty = Math.trunc(Number(item.quantity || 0))
+    if (!item.id || qty <= 0) return false
+    mapB.set(item.id, (mapB.get(item.id) ?? 0) + qty)
+  }
+  if (mapA.size === 0 || mapA.size !== mapB.size) return false
+  for (const [id, qty] of mapA.entries()) {
+    if (mapB.get(id) !== qty) return false
+  }
+  return true
+}
 
-  return (order.items || [])
-    .filter(item => item.quantity > 0)
-    .map(item => ({ id: item.id, quantity: Math.trunc(item.quantity) }))
+export function deriveShipmentItemsForFulfillment(
+  _order: NativeMedusaOrderDetail,
+  fulfillment: NativeOrderFulfillment
+): Array<{ id: string; quantity: number }> {
+  // R3 P1-3: NEVER fall back to whole-order items for an existing fulfillment!
+  const res = validateExactFulfillmentItems(fulfillment)
+  return res.ok ? res.items : []
 }
 
 export function extractCarrierFromFulfillment(fulfillment: NativeOrderFulfillment): string | null {
@@ -1769,6 +1854,7 @@ export function resolveShipmentDraftTargetTransition(params: {
 export function isUncertainFulfillmentMutationError(err: unknown): boolean {
   if (err instanceof NativeOrderPartialFulfillError) return true
   if (err instanceof AdminApiError) {
+    if (err.code === 'UNPAID_SHIPPING_BILL_WARNING') return false
     return err.status >= 500 || err.status === 408 || err.status === 409 || err.status === 429
   }
   return true
@@ -2086,7 +2172,7 @@ async function phase4RequestWithStatus<T>(
       typeof parsed.message === 'string' && parsed.message.trim()
         ? parsed.message.trim()
         : `Request failed (${res.status})`
-    throw new AdminApiError(res.status, rawMsg, code)
+    throw new AdminApiError(res.status, rawMsg, code, undefined, parsed)
   }
   return { status: res.status, data: parsed as T, headers: res.headers }
 }
@@ -2184,6 +2270,8 @@ export const phase4OrdersApi = {
       location_id: string
       no_notification?: boolean
       metadata?: Record<string, unknown>
+      force_ship_with_unpaid_shipping_bill?: boolean
+      force_ship_reason?: string
     },
     signal?: AbortSignal
   ): Promise<NativeMedusaOrderDetail> {
@@ -2211,6 +2299,8 @@ export const phase4OrdersApi = {
       items: Array<{ id: string; quantity: number }>
       labels: Array<{ tracking_number: string; tracking_url: string; label_url: string }>
       no_notification?: boolean
+      force_ship_with_unpaid_shipping_bill?: boolean
+      force_ship_reason?: string
     },
     signal?: AbortSignal
   ): Promise<NativeMedusaOrderDetail> {
@@ -2236,11 +2326,17 @@ export const phase4OrdersApi = {
     order: NativeMedusaOrderDetail
     existingFulfillment?: NativeOrderFulfillment | null
     selectedItems?: Array<{ id: string; quantity: number }>
+    explicitShipmentItems?: Array<{ id: string; quantity: number }>
+    explicitLabels?: Array<{ tracking_number: string; tracking_url: string; label_url: string }>
     carrier?: string
     trackingNumber: string
     trackingUrl?: string
     locationId?: string | null
     noNotification?: boolean
+    forceFulfillWithUnpaidShippingBill?: boolean
+    forceFulfillReason?: string
+    forceShipWithUnpaidShippingBill?: boolean
+    forceShipReason?: string
     signal?: AbortSignal
   }): Promise<{
     order: NativeMedusaOrderDetail
@@ -2251,24 +2347,80 @@ export const phase4OrdersApi = {
       order,
       existingFulfillment,
       selectedItems,
+      explicitShipmentItems,
+      explicitLabels,
       carrier = '',
       trackingNumber,
       trackingUrl = '',
       locationId,
       noNotification,
+      forceFulfillWithUnpaidShippingBill,
+      forceFulfillReason,
+      forceShipWithUnpaidShippingBill,
+      forceShipReason,
       signal,
     } = params
 
-    const labels = [
-      {
-        tracking_number: trackingNumber.trim(),
-        tracking_url: trackingUrl.trim(),
-        label_url: '',
-      },
-    ]
+    // P1-2: Separate step-1 (fulfillment) and step-2 (shipment) override fields so step-1 override
+    // is NEVER blindly forwarded onto step-2 unless step-2 itself triggered a 409 warning!
+    const fulfillOverrideFields =
+      forceFulfillWithUnpaidShippingBill && forceFulfillReason?.trim()
+        ? {
+            force_ship_with_unpaid_shipping_bill: true as const,
+            force_ship_reason: forceFulfillReason.trim(),
+          }
+        : {}
+    const shipOverrideFields =
+      forceShipWithUnpaidShippingBill && forceShipReason?.trim()
+        ? {
+            force_ship_with_unpaid_shipping_bill: true as const,
+            force_ship_reason: forceShipReason.trim(),
+          }
+        : {}
+
+    const labels =
+      explicitLabels && explicitLabels.length > 0
+        ? explicitLabels.map(l => ({ ...l }))
+        : [
+            {
+              tracking_number: trackingNumber.trim(),
+              tracking_url: trackingUrl.trim(),
+              label_url: '',
+            },
+          ]
 
     if (existingFulfillment) {
-      const shipmentItems = deriveShipmentItemsForFulfillment(order, existingFulfillment)
+      // R3 P1-3: Require complete, valid fulfillment.items on EVERY existing-fulfillment shipment (normal AND override).
+      // NEVER fall back to whole-order quantities when items are missing or contain null line_item_id / invalid qty!
+      const exactCheck = validateExactFulfillmentItems(existingFulfillment)
+      if (!exactCheck.ok) {
+        throw new AdminApiError(
+          422,
+          'Fulfillment package item details are missing or incomplete; please reload and verify the package before shipping.',
+          'INCOMPLETE_FULFILLMENT_ITEMS'
+        )
+      }
+      if (
+        explicitShipmentItems &&
+        explicitShipmentItems.length > 0 &&
+        !areShipmentItemSnapshotsEqual(exactCheck.items, explicitShipmentItems)
+      ) {
+        throw new AdminApiError(
+          409,
+          'Fulfillment package item details changed since the original shipment request; please reload and verify.',
+          'FULFILLMENT_ITEMS_DIVERGED'
+        )
+      }
+      const shipmentItems =
+        explicitShipmentItems && explicitShipmentItems.length > 0
+          ? explicitShipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) }))
+          : exactCheck.items
+      const shipmentSnapshot: NativeShipmentRequestSnapshot = {
+        fulfillmentId: existingFulfillment.id,
+        items: shipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) })),
+        labels: labels.map(l => ({ ...l })),
+        noNotification,
+      }
       try {
         const updated = await phase4OrdersApi.createOrderShipment(
           order.id,
@@ -2277,6 +2429,7 @@ export const phase4OrdersApi = {
             items: shipmentItems,
             labels,
             ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
+            ...shipOverrideFields,
           },
           signal
         )
@@ -2286,6 +2439,24 @@ export const phase4OrdersApi = {
           createdNewFulfillment: false,
         }
       } catch (err) {
+        const warning = extractUnpaidShippingBillWarning(err)
+        if (warning) {
+          throw new NativeOrderPartialFulfillError(
+            409,
+            warning.message,
+            'UNPAID_SHIPPING_BILL_WARNING',
+            existingFulfillment.id,
+            null,
+            {
+              requiresHardWriteLock: false,
+              reason: 'shipment_unpaid_bill_warning',
+              unpaidShippingBillWarning: warning,
+              shipmentRequestSnapshot: shipmentSnapshot,
+              createdNewFulfillment: false,
+              data: err instanceof AdminApiError ? err.data : undefined,
+            }
+          )
+        }
         if (isUncertainFulfillmentMutationError(err)) {
           const status = err instanceof AdminApiError ? err.status : 503
           const code = err instanceof AdminApiError ? err.code : 'SHIPMENT_OUTCOME_UNCERTAIN'
@@ -2296,7 +2467,7 @@ export const phase4OrdersApi = {
             code,
             existingFulfillment.id,
             null,
-            { requiresHardWriteLock: false, reason: 'shipment_uncertain' }
+            { requiresHardWriteLock: false, reason: 'shipment_uncertain', createdNewFulfillment: false }
           )
         }
         throw err
@@ -2343,10 +2514,15 @@ export const phase4OrdersApi = {
           location_id: cleanLocationId,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
           metadata,
+          ...fulfillOverrideFields,
         },
         signal
       )
     } catch (err) {
+      if (extractUnpaidShippingBillWarning(err)) {
+        // P1-1: Preserve pendingIntent so step-1 override retry reuses the EXACT client_fulfillment_ref!
+        throw err
+      }
       if (isUncertainFulfillmentMutationError(err)) {
         // R4 P1-2: Keep clientRef & force lock + dual-GET reload to verify whether server created the fulfillment!
         const status = err instanceof AdminApiError ? err.status : 503
@@ -2445,15 +2621,38 @@ export const phase4OrdersApi = {
 
     clearPendingFulfillmentIntent(pendingIntent.signature)
     const createdFulfillment = resolved.fulfillment
-    const shipmentItems = deriveShipmentItemsForFulfillment(afterFulfill, createdFulfillment)
+    let shipmentItems: Array<{ id: string; quantity: number }>
+    if (Array.isArray(createdFulfillment.items) && createdFulfillment.items.length > 0) {
+      const createdCheck = validateExactFulfillmentItems(createdFulfillment)
+      if (!createdCheck.ok) {
+        throw new NativeOrderPartialFulfillError(
+          502,
+          'Created fulfillment contains incomplete item details; reload to inspect before shipping.',
+          'INCOMPLETE_FULFILLMENT_ITEMS',
+          createdFulfillment.id,
+          afterFulfill,
+          { requiresHardWriteLock: true, reason: 'missing_fulfillment', createdNewFulfillment: true }
+        )
+      }
+      shipmentItems = createdCheck.items
+    } else {
+      shipmentItems = fulfillItems
+    }
+    const shipmentSnapshot: NativeShipmentRequestSnapshot = {
+      fulfillmentId: createdFulfillment.id,
+      items: shipmentItems.map(i => ({ id: i.id, quantity: Math.trunc(i.quantity) })),
+      labels: labels.map(l => ({ ...l })),
+      noNotification,
+    }
     try {
       const shipped = await phase4OrdersApi.createOrderShipment(
         order.id,
         createdFulfillment.id,
         {
-          items: shipmentItems.length > 0 ? shipmentItems : fulfillItems,
+          items: shipmentItems,
           labels,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
+          ...shipOverrideFields,
         },
         signal
       )
@@ -2463,6 +2662,25 @@ export const phase4OrdersApi = {
         createdNewFulfillment: true,
       }
     } catch (err) {
+      const warning = extractUnpaidShippingBillWarning(err)
+      if (warning) {
+        // P1-2: Preserve created fulfillment ID, exact step-2 shipment request snapshot, AND unpaid_shipping_bills!
+        throw new NativeOrderPartialFulfillError(
+          409,
+          warning.message,
+          'UNPAID_SHIPPING_BILL_WARNING',
+          createdFulfillment.id,
+          afterFulfill,
+          {
+            requiresHardWriteLock: false,
+            reason: 'shipment_unpaid_bill_warning',
+            unpaidShippingBillWarning: warning,
+            shipmentRequestSnapshot: shipmentSnapshot,
+            createdNewFulfillment: true,
+            data: err instanceof AdminApiError ? err.data : undefined,
+          }
+        )
+      }
       const status = err instanceof AdminApiError ? err.status : 500
       const code = err instanceof AdminApiError ? err.code : undefined
       const msg = err instanceof Error ? err.message : 'Shipment creation failed'
@@ -2472,7 +2690,10 @@ export const phase4OrdersApi = {
         code,
         createdFulfillment.id,
         afterFulfill,
-        { requiresHardWriteLock: false, reason: 'shipment_failed' }
+        {
+          requiresHardWriteLock: false,
+          reason: isUncertainFulfillmentMutationError(err) ? 'shipment_uncertain' : 'shipment_failed',
+        }
       )
     }
   },

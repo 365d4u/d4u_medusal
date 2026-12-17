@@ -17,7 +17,11 @@ import type {
   ArtifactKind,
   CustomOrderDetailResponse,
   CustomOrderSpecs,
+  UnpaidShippingBillWarning,
 } from '@/lib/admin-types'
+import { extractUnpaidShippingBillWarning } from '@/lib/shipping-bills-helpers'
+import { LinkedShippingBillsCard } from './linked-shipping-bills-card'
+import { UnpaidShippingBillOverrideDialog } from './unpaid-shipping-bill-override-dialog'
 import {
   formatCentsToInput,
   formatDateTime,
@@ -108,6 +112,19 @@ export function CustomFulfillmentSheet({
   const [carrier, setCarrier] = React.useState('DHL')
   const [trackingNo, setTrackingNo] = React.useState('')
   const [shippingNote, setShippingNote] = React.useState('')
+  const [shippingBillsRefreshKey, setShippingBillsRefreshKey] = React.useState(0)
+  const [unpaidWarning, setUnpaidWarning] = React.useState<UnpaidShippingBillWarning | null>(null)
+  const [unpaidOverrideOpen, setUnpaidOverrideOpen] = React.useState(false)
+  const [unpaidOverrideError, setUnpaidOverrideError] = React.useState<string | null>(null)
+  const pendingShipPayloadRef = React.useRef<{
+    orderId: string
+    body: {
+      expected_version?: number
+      shipping_carrier: string
+      tracking_number: string
+      shipping_note?: string
+    }
+  } | null>(null)
 
   // Specs state (craftsmanship_notes & note strictly separated for P1-14)
   const [specForm, setSpecForm] = React.useState<SpecFormSnapshot>(EMPTY_SPECS)
@@ -134,6 +151,10 @@ export function CustomFulfillmentSheet({
     setCarrier('DHL')
     setTrackingNo('')
     setShippingNote('')
+    setUnpaidWarning(null)
+    setUnpaidOverrideOpen(false)
+    setUnpaidOverrideError(null)
+    pendingShipPayloadRef.current = null
     setSpecForm(EMPTY_SPECS)
     origSpecsRef.current = EMPTY_SPECS
     setArtKind('cad_3d_render')
@@ -550,22 +571,63 @@ export function CustomFulfillmentSheet({
       return
     }
     const targetId = detail.order.id
+    const body = {
+      expected_version: detail.order.version,
+      shipping_carrier: carrier.trim(),
+      tracking_number: trackingNo.trim(),
+      shipping_note: shippingNote.trim() || undefined,
+    }
     setSubmitting(true)
+    setUnpaidOverrideError(null)
     try {
-      await adminApi.shipCustomOrder(targetId, {
-        expected_version: detail.order.version,
-        shipping_carrier: carrier.trim(),
-        tracking_number: trackingNo.trim(),
-        shipping_note: shippingNote.trim() || undefined,
-      })
+      await adminApi.shipCustomOrder(targetId, body)
       toast.success(t('定制单已标记发货', 'Order marked as shipped'))
       if (activeOrderIdRef.current === targetId) {
         setTrackingNo('')
         setShippingNote('')
+        setShippingBillsRefreshKey(n => n + 1)
       }
       await refreshAfterMutation(targetId)
     } catch (err) {
+      const warning = extractUnpaidShippingBillWarning(err)
+      if (warning) {
+        if (activeOrderIdRef.current === targetId) {
+          pendingShipPayloadRef.current = { orderId: targetId, body }
+          setUnpaidWarning(warning)
+          setUnpaidOverrideOpen(true)
+        }
+        return
+      }
       toast.error(err instanceof Error ? err.message : t('发货失败', 'Shipment failed'))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleConfirmForceShip = async (reason: string) => {
+    const pending = pendingShipPayloadRef.current
+    if (!pending || activeOrderIdRef.current !== pending.orderId) return
+    setSubmitting(true)
+    setUnpaidOverrideError(null)
+    try {
+      await adminApi.shipCustomOrder(pending.orderId, {
+        ...pending.body,
+        force_ship_with_unpaid_shipping_bill: true,
+        force_ship_reason: reason,
+      })
+      toast.success(t('定制单已强行放行发货并留审计记录', 'Order force-shipped with audit recorded'))
+      if (activeOrderIdRef.current === pending.orderId) {
+        setUnpaidOverrideOpen(false)
+        setUnpaidWarning(null)
+        pendingShipPayloadRef.current = null
+        setTrackingNo('')
+        setShippingNote('')
+        setShippingBillsRefreshKey(n => n + 1)
+      }
+      await refreshAfterMutation(pending.orderId)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('强行放行发货失败', 'Force-ship failed')
+      setUnpaidOverrideError(msg)
     } finally {
       setSubmitting(false)
     }
@@ -677,6 +739,16 @@ export function CustomFulfillmentSheet({
                   </Button>
                 </div>
               </div>
+
+              {/* Linked Shipping Fee Bills */}
+              <LinkedShippingBillsCard
+                sourceOrderType="custom_order"
+                sourceOrderId={detail.order.id}
+                sourceOrderNo={detail.order.order_no}
+                customerEmail={detail.order.customer_email}
+                customerId={detail.order.customer_id}
+                refreshKey={shippingBillsRefreshKey}
+              />
 
               <Tabs defaultValue="stages">
                 <TabsList className="w-full grid grid-cols-4">
@@ -1276,6 +1348,20 @@ export function CustomFulfillmentSheet({
             </div>
           )}
         </ScrollArea>
+
+        <UnpaidShippingBillOverrideDialog
+          warning={unpaidWarning}
+          open={unpaidOverrideOpen}
+          submitting={submitting}
+          error={unpaidOverrideError}
+          onOpenChange={next => {
+            if (!next && !submitting) {
+              setUnpaidOverrideOpen(false)
+              setUnpaidOverrideError(null)
+            }
+          }}
+          onConfirm={handleConfirmForceShip}
+        />
       </SheetContent>
     </Sheet>
   )

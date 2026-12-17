@@ -335,6 +335,12 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       return sendJson(200, { custom_orders: [], count: 0, limit: 20, offset: 0 })
     }
 
+    if (pathname === '/admin/shipping-fee-bills' && method === 'GET') {
+      const limit = Number(url.searchParams.get('limit') || 20)
+      const offset = Number(url.searchParams.get('offset') || 0)
+      return sendJson(200, { bills: [], count: 0, limit, offset })
+    }
+
     if (pathname === '/admin/payment-cards' && method === 'GET') {
       return sendJson(200, { payment_cards: [], count: 0, limit: 20, offset: 0 })
     }

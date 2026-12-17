@@ -18,7 +18,11 @@ import {
   Truck,
 } from 'lucide-react'
 import { AdminApiError } from '@/lib/api-client'
+import type { UnpaidShippingBillWarning } from '@/lib/admin-types'
+import { extractUnpaidShippingBillWarning } from '@/lib/shipping-bills-helpers'
+import { UnpaidShippingBillOverrideDialog } from './unpaid-shipping-bill-override-dialog'
 import {
+  areShipmentItemSnapshotsEqual,
   canPerformNativeStandardWrite,
   classifyFulfillmentState,
   clearPendingNativeRefundIntent,
@@ -28,6 +32,7 @@ import {
   doesPaymentBelongToOrder,
   evaluateNativeActionGates,
   extractCarrierFromFulfillment,
+  extractExactFulfillmentItems,
   extractRefundablePayments,
   formatMinorToInput,
   formatPhase4OrderError,
@@ -47,10 +52,12 @@ import {
   resolveShipmentDraftTargetTransition,
   subscribeNativeOrderWriteLocks,
   tryAcquireNativeOrderWriteLock,
+  validateExactFulfillmentItems,
   validateFulfillItemsSelection,
   validateNativeRefundInput,
   validateShipmentInput,
   type NativeMedusaOrderDetail,
+  type NativeShipmentRequestSnapshot,
   type OrderCenterDetailWithFinance,
   type PersistedNativeRefundIntent,
   type RefundableNativePayment,
@@ -90,6 +97,7 @@ interface NativeOrderActionsProps {
   sheetSessionId: number
   writeLocked: boolean
   onRequestReload: () => void
+  onRetryReloadInPlace?: () => void
 }
 
 export function NativeOrderActions({
@@ -100,6 +108,7 @@ export function NativeOrderActions({
   sheetSessionId,
   writeLocked,
   onRequestReload,
+  onRetryReloadInPlace,
 }: NativeOrderActionsProps) {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
@@ -185,6 +194,23 @@ export function NativeOrderActions({
   const [draftResetNotice, setDraftResetNotice] = React.useState<string | null>(null)
   const [shipSubmitting, setShipSubmitting] = React.useState(false)
 
+  // Unpaid shipping bill 409 soft-guard override dialog state (P1-1 & R2 P1-2: step-isolated exact snapshot)
+  type PendingShippingOverride =
+    | {
+        stage: 'create_fulfillment'
+        orderId: string
+        shipParams: Parameters<typeof phase4OrdersApi.fulfillAndShipNativeOrder>[0]
+      }
+    | {
+        stage: 'ship_existing'
+        orderId: string
+        shipmentSnapshot: NativeShipmentRequestSnapshot
+      }
+  const [unpaidWarning, setUnpaidWarning] = React.useState<UnpaidShippingBillWarning | null>(null)
+  const [unpaidOverrideOpen, setUnpaidOverrideOpen] = React.useState(false)
+  const [unpaidOverrideError, setUnpaidOverrideError] = React.useState<string | null>(null)
+  const pendingOverrideRef = React.useRef<PendingShippingOverride | null>(null)
+
   // R4 P1-1: Bind tracking draft strictly to a specific target fulfillment ID
   const draftFulfillmentIdRef = React.useRef<string>('')
   const trackingNumberRef = React.useRef<string>('')
@@ -230,6 +256,10 @@ export function NativeOrderActions({
     setDraftResetNotice(null)
     setNoNotification(false)
     setShipError(null)
+    setUnpaidWarning(null)
+    setUnpaidOverrideOpen(false)
+    setUnpaidOverrideError(null)
+    pendingOverrideRef.current = null
     setCancelDialogOpen(false)
     setCancelError(null)
     setRefundDialogOpen(false)
@@ -469,24 +499,48 @@ export function NativeOrderActions({
     }
 
     const existingFulfillment = isCreatingNew ? null : selectedUnshippedFulfillment
+    if (existingFulfillment) {
+      // R3 P1-3: Block normal Add Shipment too when existing fulfillment items are empty or incomplete!
+      const pkgCheck = validateExactFulfillmentItems(existingFulfillment)
+      if (!pkgCheck.ok) {
+        setShipError(
+          t(
+            '当前包裹商品明细缺失或不完整（存在空商品 ID 或无效数量），已阻止发货，请先重新加载并核对包裹明细。',
+            'Package item details are missing or incomplete (missing line item ID or invalid quantity). Shipment blocked — please reload and verify.'
+          )
+        )
+        return
+      }
+    }
 
+    const shipParams: Parameters<typeof phase4OrdersApi.fulfillAndShipNativeOrder>[0] = {
+      order: nativeOrder,
+      existingFulfillment,
+      selectedItems,
+      carrier: isCreatingNew ? validation.carrier : undefined,
+      trackingNumber: validation.trackingNumber,
+      trackingUrl: validation.trackingUrl,
+      locationId: isCreatingNew ? validation.locationId : undefined,
+      noNotification,
+    }
+
+    await executeFulfillAndShip(shipParams, targetOrderId, originSeq, originSessionId, false)
+  }
+
+  const executeFulfillAndShip = async (
+    shipParams: Parameters<typeof phase4OrdersApi.fulfillAndShipNativeOrder>[0],
+    targetOrderId: string,
+    originSeq: number,
+    originSessionId: number,
+    isOverrideRetry: boolean
+  ) => {
     if (!tryAcquireNativeOrderWriteLock(targetOrderId, 'ship')) return
     setShipSubmitting(true)
     setShipError(null)
+    setUnpaidOverrideError(null)
     let finalized = false
     try {
-      const result = await phase4OrdersApi.fulfillAndShipNativeOrder({
-        order: nativeOrder,
-        existingFulfillment,
-        selectedItems,
-        carrier: isCreatingNew ? validation.carrier : undefined,
-        trackingNumber: validation.trackingNumber,
-        trackingUrl: validation.trackingUrl,
-        locationId: isCreatingNew ? validation.locationId : undefined,
-        noNotification,
-      })
-      // Atomically bump mutationEpoch + set pendingReload=true BEFORE clearing inFlight
-      // so any currently mounted or reopened view reloads fresh state before unlocking writes!
+      const result = await phase4OrdersApi.fulfillAndShipNativeOrder(shipParams)
       completeNativeOrderWrite(targetOrderId, {
         bumpEpoch: true,
         pendingReload: true,
@@ -500,6 +554,9 @@ export function NativeOrderActions({
         trackingUrlRef.current = ''
         draftFulfillmentIdRef.current = ''
         setDraftResetNotice(null)
+        setUnpaidOverrideOpen(false)
+        setUnpaidWarning(null)
+        pendingOverrideRef.current = null
         toast.success(
           result.createdNewFulfillment
             ? t('已创建发货单并标记已发货', 'Fulfillment created and marked shipped')
@@ -507,9 +564,85 @@ export function NativeOrderActions({
         )
       }
     } catch (err) {
+      // P1-2 & R2 P1-2: Step-2 shipment returned 409 UNPAID_SHIPPING_BILL_WARNING!
+      // Preserve exact original shipment snapshot (fulfillmentId, exact item quantities, labels).
+      // If step-1 created a new fulfillment, keep reload lock; if direct existing fulfillment, no reload needed.
+      if (
+        err instanceof NativeOrderPartialFulfillError &&
+        err.reason === 'shipment_unpaid_bill_warning' &&
+        err.unpaidShippingBillWarning &&
+        err.createdFulfillmentId &&
+        err.shipmentRequestSnapshot
+      ) {
+        if (err.createdNewFulfillment) {
+          draftFulfillmentIdRef.current = err.createdFulfillmentId
+          completeNativeOrderWrite(targetOrderId, {
+            bumpEpoch: true,
+            pendingReload: true,
+            pendingError: null,
+          })
+        } else {
+          completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+        }
+        finalized = true
+        if (isSameSession(targetOrderId, originSessionId)) {
+          pendingOverrideRef.current = {
+            stage: 'ship_existing',
+            orderId: targetOrderId,
+            shipmentSnapshot: err.shipmentRequestSnapshot,
+          }
+          setUnpaidWarning(err.unpaidShippingBillWarning)
+          setUnpaidOverrideOpen(true)
+          setUnpaidOverrideError(isOverrideRetry ? formatPhase4OrderError(err, locale) : null)
+        }
+        return
+      }
+
+      const shippingWarning = extractUnpaidShippingBillWarning(err)
+      if (shippingWarning) {
+        completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+        finalized = true
+        if (isSameSession(targetOrderId, originSessionId)) {
+          if (shipParams.existingFulfillment) {
+            const exactItems =
+              shipParams.explicitShipmentItems && shipParams.explicitShipmentItems.length > 0
+                ? shipParams.explicitShipmentItems
+                : extractExactFulfillmentItems(shipParams.existingFulfillment)
+            pendingOverrideRef.current = {
+              stage: 'ship_existing',
+              orderId: targetOrderId,
+              shipmentSnapshot: {
+                fulfillmentId: shipParams.existingFulfillment.id,
+                items: exactItems,
+                labels: shipParams.explicitLabels || [
+                  {
+                    tracking_number: shipParams.trackingNumber.trim(),
+                    tracking_url: (shipParams.trackingUrl || '').trim(),
+                    label_url: '',
+                  },
+                ],
+                noNotification: shipParams.noNotification,
+              },
+            }
+          } else {
+            pendingOverrideRef.current = {
+              stage: 'create_fulfillment',
+              orderId: targetOrderId,
+              shipParams,
+            }
+          }
+          setUnpaidWarning(shippingWarning)
+          setUnpaidOverrideOpen(true)
+          if (isOverrideRetry) {
+            setUnpaidOverrideError(formatPhase4OrderError(err, locale))
+          }
+        }
+        return
+      }
+
+      // P1-1: On ANY partial success, uncertain 503, or non-warning error, discard old override retry snapshot
+      // and close override dialog so user recovers strictly from authoritative reloaded server state!
       if (err instanceof NativeOrderPartialFulfillError) {
-        // R4 P1-1 & P1-2: Bind draft to the exact attempted fulfillment (or post-mutation sentinel)
-        // and force dual-GET reload before unlocking writes!
         draftFulfillmentIdRef.current =
           err.reason === 'create_uncertain' || !err.createdFulfillmentId
             ? POST_MUTATION_VERIFY_TARGET_ID
@@ -521,19 +654,24 @@ export function NativeOrderActions({
         })
         finalized = true
         if (isSameSession(targetOrderId, originSessionId)) {
-          setShipError(
+          pendingOverrideRef.current = null
+          setUnpaidOverrideOpen(false)
+          setUnpaidWarning(null)
+          setUnpaidOverrideError(null)
+          const msg =
             err.requiresHardWriteLock ||
-              err.reason === 'create_uncertain' ||
-              err.reason === 'shipment_uncertain'
+            err.reason === 'create_uncertain' ||
+            err.reason === 'shipment_uncertain'
               ? formatPhase4OrderError(err, locale)
               : t(
                   `发货单 ${err.createdFulfillmentId || ''} 已创建，但标记发货失败：${formatPhase4OrderError(err, locale)}`,
                   `Fulfillment ${err.createdFulfillmentId || ''} was created, but marking shipped failed: ${formatPhase4OrderError(err, locale)}`
                 )
-          )
+          setShipError(msg)
         }
       } else if (isUncertainFulfillmentMutationError(err)) {
-        draftFulfillmentIdRef.current = existingFulfillment?.id || POST_MUTATION_VERIFY_TARGET_ID
+        draftFulfillmentIdRef.current =
+          shipParams.existingFulfillment?.id || POST_MUTATION_VERIFY_TARGET_ID
         completeNativeOrderWrite(targetOrderId, {
           bumpEpoch: true,
           pendingReload: true,
@@ -541,13 +679,19 @@ export function NativeOrderActions({
         })
         finalized = true
         if (isSameSession(targetOrderId, originSessionId)) {
+          pendingOverrideRef.current = null
+          setUnpaidOverrideOpen(false)
+          setUnpaidWarning(null)
+          setUnpaidOverrideError(null)
           setShipError(formatPhase4OrderError(err, locale))
         }
       } else {
         completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
         finalized = true
         if (isSameSession(targetOrderId, originSessionId)) {
-          setShipError(formatPhase4OrderError(err, locale))
+          const msg = formatPhase4OrderError(err, locale)
+          setShipError(msg)
+          if (isOverrideRetry) setUnpaidOverrideError(msg)
         }
       }
     } finally {
@@ -558,6 +702,100 @@ export function NativeOrderActions({
         setShipSubmitting(false)
       }
     }
+  }
+
+  const handleConfirmForceShip = async (reason: string) => {
+    const pending = pendingOverrideRef.current
+    if (!pending || pending.orderId !== nativeOrder.id || !canWrite || controlsLocked) return
+
+    if (pending.stage === 'create_fulfillment') {
+      if (fulfillmentState.mode !== 'create_and_ship' || !actionGates.fulfill.allowed) {
+        pendingOverrideRef.current = null
+        setUnpaidOverrideOpen(false)
+        setUnpaidWarning(null)
+        setShipError(
+          t(
+            '订单履约状态已变更，已放弃旧建单重试，请按当前最新包裹状态操作。',
+            'Order fulfillment state changed; discarded stale retry.'
+          )
+        )
+        return
+      }
+      await executeFulfillAndShip(
+        {
+          ...pending.shipParams,
+          order: nativeOrder,
+          forceFulfillWithUnpaidShippingBill: true,
+          forceFulfillReason: reason,
+          forceShipWithUnpaidShippingBill: false,
+          forceShipReason: undefined,
+        },
+        nativeOrder.id,
+        sheetSeq,
+        sheetSessionId,
+        true
+      )
+      return
+    }
+
+    // stage === 'ship_existing': strictly verify refreshed package items match the original step-2 snapshot!
+    // NEVER fall back to recomputing whole-order quantities when package items are missing or diverged (R2 P1-2).
+    const snapshot = pending.shipmentSnapshot
+    const freshFulfillment = (nativeOrder.fulfillments || []).find(
+      f => f.id === snapshot.fulfillmentId && !f.shipped_at && !f.canceled_at
+    )
+    if (!freshFulfillment || !actionGates.ship.allowed) {
+      pendingOverrideRef.current = null
+      setUnpaidOverrideOpen(false)
+      setUnpaidWarning(null)
+      setUnpaidOverrideError(null)
+      setShipError(
+        t(
+          '目标发货单已发货、作废或不再可发，已停止重试，请核对当前包裹状态。',
+          'Target fulfillment is no longer shippable; retry cancelled.'
+        )
+      )
+      return
+    }
+
+    const freshCheck = validateExactFulfillmentItems(freshFulfillment)
+    if (
+      !freshCheck.ok ||
+      !areShipmentItemSnapshotsEqual(freshCheck.items, snapshot.items)
+    ) {
+      pendingOverrideRef.current = null
+      setUnpaidOverrideOpen(false)
+      setUnpaidWarning(null)
+      setUnpaidOverrideError(null)
+      setShipError(
+        t(
+          '刷新后的包裹商品明细缺失、不完整或已变更，为防止错误扩大发货数量已停止强行放行，请重新加载并人工核对包裹后再操作。',
+          'Refreshed package items are missing, incomplete, or changed since the warning; force-ship stopped to prevent shipping wrong quantities. Please reload and review manually.'
+        )
+      )
+      return
+    }
+
+    const primaryLabel = snapshot.labels[0] || { tracking_number: '', tracking_url: '', label_url: '' }
+    await executeFulfillAndShip(
+      {
+        order: nativeOrder,
+        existingFulfillment: freshFulfillment,
+        explicitShipmentItems: snapshot.items,
+        explicitLabels: snapshot.labels,
+        trackingNumber: primaryLabel.tracking_number,
+        trackingUrl: primaryLabel.tracking_url,
+        noNotification: snapshot.noNotification,
+        forceFulfillWithUnpaidShippingBill: false,
+        forceFulfillReason: undefined,
+        forceShipWithUnpaidShippingBill: true,
+        forceShipReason: reason,
+      },
+      nativeOrder.id,
+      sheetSeq,
+      sheetSessionId,
+      true
+    )
   }
 
   const handleConfirmCancel = async () => {
@@ -1162,6 +1400,36 @@ export function NativeOrderActions({
                 </Label>
               </div>
 
+              {fulfillmentState.mode === 'ship_existing' &&
+                selectedUnshippedFulfillment &&
+                !validateExactFulfillmentItems(selectedUnshippedFulfillment).ok && (
+                  <div
+                    className="rounded-md border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 flex items-center justify-between gap-2"
+                    data-testid="native-ship-incomplete-package-error"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        {t(
+                          '当前包裹商品明细缺失或不完整，无法提交发货，请先重新加载核对。',
+                          'Package item details are missing or incomplete. Reload and verify before shipping.'
+                        )}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs bg-background shrink-0"
+                      onClick={onRetryReloadInPlace ?? onRequestReload}
+                      data-testid="native-ship-incomplete-reload-btn"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>{t('重新加载', 'Reload')}</span>
+                    </Button>
+                  </div>
+                )}
+
               {shipError && (
                 <div
                   className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-start gap-2"
@@ -1181,7 +1449,10 @@ export function NativeOrderActions({
                     controlsLocked ||
                     !currentFulfillGate.allowed ||
                     (fulfillmentState.mode === 'create_and_ship' &&
-                      (locationsLoading || !selectedLocationId))
+                      (locationsLoading || !selectedLocationId)) ||
+                    (fulfillmentState.mode === 'ship_existing' &&
+                      Boolean(selectedUnshippedFulfillment) &&
+                      !validateExactFulfillmentItems(selectedUnshippedFulfillment!).ok)
                   }
                   className="bg-primary hover:bg-primary/90 text-primary-foreground"
                   data-testid="native-ship-submit-btn"
@@ -1728,6 +1999,24 @@ export function NativeOrderActions({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <UnpaidShippingBillOverrideDialog
+        warning={unpaidWarning}
+        open={unpaidOverrideOpen}
+        submitting={shipSubmitting}
+        confirmDisabled={controlsLocked}
+        reloadPending={controlsLocked && !shipSubmitting}
+        onRetryReload={onRetryReloadInPlace ?? onRequestReload}
+        error={unpaidOverrideError}
+        onOpenChange={open => {
+          if (!open && !shipSubmitting) {
+            pendingOverrideRef.current = null
+            setUnpaidOverrideOpen(false)
+            setUnpaidWarning(null)
+            setUnpaidOverrideError(null)
+          }
+        }}
+        onConfirm={handleConfirmForceShip}
+      />
     </div>
   )
 }

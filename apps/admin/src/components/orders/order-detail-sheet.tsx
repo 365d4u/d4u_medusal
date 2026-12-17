@@ -53,7 +53,9 @@ import {
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { NativeOrderActions } from './native-order-actions'
+import { LinkedShippingBillsCard } from './linked-shipping-bills-card'
 import { PaymentPoolBar, StatusDotPill, type UnifiedOrderRow } from './order-visuals'
+import { normalizeNativeSourceOrderNo } from '@/lib/shipping-bills-helpers'
 
 export function OrderDetailSheet({
   order,
@@ -416,6 +418,21 @@ export function OrderDetailSheet({
     setReloadNonce(n => n + 1)
   }, [])
 
+  const handleRetryStandardReloadInPlace = React.useCallback(() => {
+    if (!orderId || effectiveKind !== 'standard') {
+      handleRequestReload()
+      return
+    }
+    void runAuthoritativeStandardReload(orderId, coord.mutationEpoch, sheetSessionId)
+  }, [
+    orderId,
+    effectiveKind,
+    coord.mutationEpoch,
+    sheetSessionId,
+    runAuthoritativeStandardReload,
+    handleRequestReload,
+  ])
+
   const unpricedLabel = t('待核对', 'Unpriced')
   const resolvedCustomIdForLink =
     customDetail?.order.id ||
@@ -535,6 +552,16 @@ export function OrderDetailSheet({
                   </div>
                 </div>
               </div>
+
+              {/* Linked Shipping Fee Bills (Custom Order) */}
+              <LinkedShippingBillsCard
+                sourceOrderType="custom_order"
+                sourceOrderId={customDetail.order.id}
+                sourceOrderNo={customDetail.order.order_no}
+                customerEmail={customDetail.order.customer_email}
+                customerId={customDetail.order.customer_id}
+                refreshKey={reloadNonce}
+              />
 
               {/* Authoritative 4-Stage Watermark Gate */}
               <div className="space-y-2">
@@ -869,6 +896,24 @@ export function OrderDetailSheet({
                     </div>
                   </div>
 
+                  {/* Linked Shipping Fee Bills (Native Standard Order) */}
+                  <LinkedShippingBillsCard
+                    sourceOrderType="native_order"
+                    sourceOrderId={nativeOrder.id}
+                    sourceOrderNo={normalizeNativeSourceOrderNo(
+                      nativeOrder.display_id,
+                      orderCenterDetail.order_no || order?.orderNo
+                    )}
+                    customerEmail={
+                      nativeOrder.email ||
+                      nativeOrder.customer?.email ||
+                      order?.customerEmail ||
+                      ''
+                    }
+                    customerId={nativeOrder.customer?.id || null}
+                    refreshKey={coord.mutationEpoch + reloadNonce}
+                  />
+
                   {Boolean(effectiveRefreshLockErrorObj) && (
                     <div
                       className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-center justify-between gap-2"
@@ -909,6 +954,7 @@ export function OrderDetailSheet({
                         sheetSessionId={sheetSessionId}
                         writeLocked={isWriteLocked}
                         onRequestReload={handleRequestReload}
+                        onRetryReloadInPlace={handleRetryStandardReloadInPlace}
                       />
                     )}
                 </>
