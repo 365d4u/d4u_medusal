@@ -174,13 +174,25 @@ export default function ProductsAndCategoriesPage() {
     setSalesChannelsStatus('loading')
     setSalesChannelsError(null)
     try {
-      const [storesRes, channelsRes] = await Promise.all([
-        phase4CatalogApi.listStores(),
-        phase4CatalogApi.listSalesChannels(),
-      ])
+      const storesRes = await phase4CatalogApi.listStores()
       if (seq !== channelSeqRef.current) return
-      setStores(storesRes.stores || [])
-      setSalesChannels(channelsRes.sales_channels || [])
+      const fetchedStores = storesRes.stores || []
+      const { defaultSalesChannelId } = resolveStoreDefaults(fetchedStores)
+      const channelsRes = await phase4CatalogApi.listAllSalesChannelsWithDefault(
+        defaultSalesChannelId
+      )
+      if (seq !== channelSeqRef.current) return
+      const fetchedChannels = channelsRes.sales_channels || []
+      if (
+        defaultSalesChannelId &&
+        !fetchedChannels.some(sc => sc.id === defaultSalesChannelId)
+      ) {
+        throw new Error(
+          `Default sales channel (${defaultSalesChannelId}) was not found in sales channels.`
+        )
+      }
+      setStores(fetchedStores)
+      setSalesChannels(fetchedChannels)
       setSalesChannelsStatus('loaded')
     } catch (err) {
       if (seq !== channelSeqRef.current) return

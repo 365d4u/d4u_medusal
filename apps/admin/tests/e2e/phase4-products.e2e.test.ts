@@ -99,10 +99,13 @@ function createPhase4MockMedusa() {
     failNextVariantsInventory503: false,
     failNextInventoryItemsGet503: false,
     corruptNextProductDetailForId: null as string | null,
+    omitNextProductDetailKey: null as { id: string; key: 'subtitle' | 'description' | 'thumbnail' } | null,
+    stallVariantsPaginationForId: null as string | null,
     delayNextStoresGet: false,
     releaseDelayedStoresGet: null as (() => void) | null,
     failNextStoresGet503: false,
     delayNextInventoryPostKey: null as string | null,
+    returnStaleSnapshotForDelayedInventoryPost: false,
     releaseDelayedInventoryPost: null as (() => void) | null,
     capturedProductGetFields: [] as Array<{ id: string; fields: string | null }>,
     capturedProductCreates: [] as Array<Record<string, unknown>>,
@@ -151,8 +154,14 @@ function createPhase4MockMedusa() {
     },
   ]
 
+  // P1-C: 101 sales channels so default channel `sc_365d_storefront` lives on page 2 (index 100 / #101)!
   const salesChannels = [
     { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: false },
+    ...Array.from({ length: 99 }, (_, i) => ({
+      id: `sc_filler_${String(i + 1).padStart(3, '0')}`,
+      name: `Regional Channel ${i + 1}`,
+      is_disabled: false,
+    })),
     { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: false },
   ]
 
@@ -226,6 +235,51 @@ function createPhase4MockMedusa() {
           stocked_quantity: 12,
           reserved_quantity: 2,
           available_quantity: 10,
+        },
+      ],
+    },
+    iitem_r2_loc: {
+      id: 'iitem_r2_loc',
+      sku: 'R2-LOC-SKU',
+      title: 'Cross Location Test',
+      location_levels: [
+        {
+          id: 'ilev_r2_a',
+          inventory_item_id: 'iitem_r2_loc',
+          location_id: 'sloc_365d_wh',
+          stocked_quantity: 12,
+          reserved_quantity: 0,
+          available_quantity: 12,
+        },
+      ],
+    },
+    iitem_r2_nosku: {
+      id: 'iitem_r2_nosku',
+      sku: '',
+      title: 'No SKU 33',
+      location_levels: [
+        {
+          id: 'ilev_r2_nosku',
+          inventory_item_id: 'iitem_r2_nosku',
+          location_id: 'sloc_365d_wh',
+          stocked_quantity: 33,
+          reserved_quantity: 0,
+          available_quantity: 33,
+        },
+      ],
+    },
+    iitem_r2_shared_other: {
+      id: 'iitem_r2_shared_other',
+      sku: 'OTHER-COMPONENT-SKU',
+      title: 'Shared Component 25',
+      location_levels: [
+        {
+          id: 'ilev_r2_shared',
+          inventory_item_id: 'iitem_r2_shared_other',
+          location_id: 'sloc_365d_wh',
+          stocked_quantity: 25,
+          reserved_quantity: 0,
+          available_quantity: 25,
         },
       ],
     },
@@ -419,6 +473,76 @@ function createPhase4MockMedusa() {
       variants: bulk101Variants,
       metadata: {},
     },
+    {
+      // P1-A + P1-B: Cross-location race, no-SKU 33 units, cross-SKU qty=2 25 units, unrecoverable no-SKU
+      id: 'prod_r2_edge',
+      title: 'R2 Edge Case Product',
+      subtitle: null,
+      handle: 'r2-edge-case-product',
+      status: 'published',
+      description: null,
+      thumbnail: null,
+      images: [],
+      categories: [],
+      tags: [],
+      sales_channels: [{ id: 'sc_365d_storefront', name: '365D4U Storefront' }],
+      options: [
+        {
+          id: 'opt_r2_kind',
+          title: 'Kind',
+          is_exclusive: true,
+          values: [
+            { id: 'ov_r2_1', value: 'LocRace' },
+            { id: 'ov_r2_2', value: 'NoSku' },
+            { id: 'ov_r2_3', value: 'CrossSku' },
+            { id: 'ov_r2_4', value: 'UnrecNoSku' },
+          ],
+        },
+      ],
+      variants: [
+        {
+          id: 'var_r2_cross_loc',
+          title: 'LocRace Variant',
+          sku: 'R2-LOC-SKU',
+          manage_inventory: true,
+          allow_backorder: false,
+          options: [{ id: 'ov_r2_1', value: 'LocRace', option_id: 'opt_r2_kind', option: { id: 'opt_r2_kind', title: 'Kind' } }],
+          prices: [{ id: 'pr_r2_1', currency_code: 'usd', amount: 120 }],
+          inventory_items: [{ variant_id: 'var_r2_cross_loc', inventory_item_id: 'iitem_r2_loc', required_quantity: 1 }],
+        },
+        {
+          id: 'var_r2_nosku',
+          title: 'No SKU Variant',
+          sku: null,
+          manage_inventory: true,
+          allow_backorder: false,
+          options: [{ id: 'ov_r2_2', value: 'NoSku', option_id: 'opt_r2_kind', option: { id: 'opt_r2_kind', title: 'Kind' } }],
+          prices: [{ id: 'pr_r2_2', currency_code: 'usd', amount: 150 }],
+          inventory_items: [{ variant_id: 'var_r2_nosku', inventory_item_id: 'iitem_r2_nosku', required_quantity: 1 }],
+        },
+        {
+          id: 'var_r2_cross_sku',
+          title: 'Cross SKU Bundle',
+          sku: 'BUNDLE-CROSS',
+          manage_inventory: true,
+          allow_backorder: false,
+          options: [{ id: 'ov_r2_3', value: 'CrossSku', option_id: 'opt_r2_kind', option: { id: 'opt_r2_kind', title: 'Kind' } }],
+          prices: [{ id: 'pr_r2_3', currency_code: 'usd', amount: 220 }],
+          inventory_items: [{ variant_id: 'var_r2_cross_sku', inventory_item_id: 'iitem_r2_shared_other', required_quantity: 2 }],
+        },
+        {
+          id: 'var_r2_unrec_nosku',
+          title: 'Pre-Disabled No SKU',
+          sku: null,
+          manage_inventory: false,
+          allow_backorder: false,
+          options: [{ id: 'ov_r2_4', value: 'UnrecNoSku', option_id: 'opt_r2_kind', option: { id: 'opt_r2_kind', title: 'Kind' } }],
+          prices: [{ id: 'pr_r2_4', currency_code: 'usd', amount: 90 }],
+          inventory_items: [],
+        },
+      ],
+      metadata: {},
+    },
   ]
 
   function parseActor(req: http.IncomingMessage): { role: 'superadmin' | 'staff' | null; email: string } {
@@ -511,7 +635,20 @@ function createPhase4MockMedusa() {
       return sendJson(200, { stores, count: stores.length })
     }
     if (pathname === '/admin/sales-channels' && method === 'GET') {
-      return sendJson(200, { sales_channels: salesChannels, count: salesChannels.length })
+      const limit = Math.min(100, Number(url.searchParams.get('limit') || '100'))
+      const offset = Number(url.searchParams.get('offset') || '0')
+      return sendJson(200, {
+        sales_channels: salesChannels.slice(offset, offset + limit),
+        count: salesChannels.length,
+        limit,
+        offset,
+      })
+    }
+    const scOneMatch = /^\/admin\/sales-channels\/([^/]+)$/.exec(pathname)
+    if (scOneMatch && method === 'GET') {
+      const found = salesChannels.find(sc => sc.id === scOneMatch[1])
+      if (!found) return sendJson(404, { message: 'Sales channel not found' })
+      return sendJson(200, { sales_channel: found })
     }
 
     // Stock Locations (requires super_admin or inventory page grant!)
@@ -688,6 +825,13 @@ function createPhase4MockMedusa() {
           product: { id: found.id, categories: found.categories, tags: found.tags, metadata: {} },
         })
       }
+      if (state.omitNextProductDetailKey && state.omitNextProductDetailKey.id === prodMatch[1]) {
+        const keyToOmit = state.omitNextProductDetailKey.key
+        state.omitNextProductDetailKey = null
+        const projected = applyMedusaProductFieldParser(found, fieldsParam)
+        delete projected[keyToOmit]
+        return sendJson(200, { product: projected })
+      }
       return sendJson(200, { product: applyMedusaProductFieldParser(found, fieldsParam) })
     }
     if (prodMatch && method === 'POST') {
@@ -820,6 +964,14 @@ function createPhase4MockMedusa() {
       })
       const limit = Math.min(100, Number(url.searchParams.get('limit') || '100'))
       const offset = Number(url.searchParams.get('offset') || '0')
+      if (state.stallVariantsPaginationForId === variantsListMatch[1]) {
+        return sendJson(200, {
+          variants: offset === 0 ? allVars.slice(0, limit) : [],
+          count: 150,
+          limit,
+          offset,
+        })
+      }
       return sendJson(200, {
         variants: allVars.slice(offset, offset + limit),
         count: allVars.length,
@@ -1023,6 +1175,12 @@ function createPhase4MockMedusa() {
         return sendJson(400, { message: 'Invalid location level payload' })
       }
       state.capturedInventoryLevelCreates.push({ inventoryItemId: itemId, body })
+      if (item.location_levels.some(l => l.location_id === body.location_id)) {
+        return sendJson(400, {
+          code: 'DUPLICATE_LOCATION_LEVEL',
+          message: `Inventory level already exists for location ${body.location_id}`,
+        })
+      }
       item.location_levels.push({
         id: `ilev_${seq++}`,
         inventory_item_id: itemId,
@@ -1043,23 +1201,35 @@ function createPhase4MockMedusa() {
       }
       const body = await readJsonBody(req)
       const [, itemId, locationId] = invUpdateMatch
-      const delayKey = `${itemId}:${locationId}`
-      if (state.delayNextInventoryPostKey === delayKey) {
-        state.delayNextInventoryPostKey = null
-        await new Promise<void>(resolve => {
-          state.releaseDelayedInventoryPost = resolve
-        })
-      }
       const item = inventoryItems[itemId]
       if (!item) return sendJson(404, { message: 'Inventory item not found' })
       if (typeof body.stocked_quantity !== 'number' || body.stocked_quantity < 0) {
         return sendJson(400, { message: 'Invalid stocked_quantity' })
+      }
+      // Capture pre-delay snapshot if testing P1-A stale whole-item snapshot race across locations!
+      const staleSnapshotLevels = item.location_levels.map(l => ({ ...l }))
+      const delayKey = `${itemId}:${locationId}`
+      let returnStale = false
+      if (state.delayNextInventoryPostKey === delayKey) {
+        state.delayNextInventoryPostKey = null
+        returnStale = state.returnStaleSnapshotForDelayedInventoryPost
+        state.returnStaleSnapshotForDelayedInventoryPost = false
+        await new Promise<void>(resolve => {
+          state.releaseDelayedInventoryPost = resolve
+        })
       }
       state.capturedInventoryLevelUpdates.push({ inventoryItemId: itemId, locationId, body })
       const lvl = item.location_levels.find(l => l.location_id === locationId)
       if (!lvl) return sendJson(404, { message: 'Location level not found' })
       lvl.stocked_quantity = body.stocked_quantity
       lvl.available_quantity = Math.max(0, body.stocked_quantity - lvl.reserved_quantity)
+      if (returnStale) {
+        // Stale snapshot has updated `locationId`, but omits levels concurrently created at OTHER locations!
+        const staleLevels = staleSnapshotLevels.map(l =>
+          l.location_id === locationId ? { ...lvl } : l
+        )
+        return sendJson(200, { inventory_item: { ...item, location_levels: staleLevels } })
+      }
       return sendJson(200, { inventory_item: item })
     }
 
@@ -1241,8 +1411,8 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
     })
 
-    // 2. P0-1: Strict FieldParser verification + incomplete detail hard-lock
-    await t.test('2. P0-1 Detail GET uses modifier-only fields (preserving subtitle/description/status/thumbnail) & incomplete detail hard-locks writes', async () => {
+    // 2. P0-1: Strict FieldParser verification + missing subtitle/description/thumbnail hard-lock
+    await t.test('2. P0-1 Detail GET uses modifier-only fields & missing subtitle/description/thumbnail each hard-lock saves', async () => {
       // Incomplete product payload missing title/status MUST hard-lock basic & media saves!
       state.corruptNextProductDetailForId = 'prod_tennis'
       await page.click('[data-testid="edit-product-btn-prod_tennis"]')
@@ -1251,6 +1421,25 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
       assert.equal(await page.locator('[data-testid="save-product-media-btn"]').count(), 0)
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // Omitting ONLY subtitle, ONLY description, or ONLY thumbnail MUST EACH hard-lock basic & media saves!
+      for (const omittedKey of ['subtitle', 'description', 'thumbnail'] as const) {
+        state.omitNextProductDetailKey = { id: 'prod_tennis', key: omittedKey }
+        await page.click('[data-testid="edit-product-btn-prod_tennis"]')
+        await page.waitForSelector('[data-testid="product-editor-error"]')
+        assert.equal(
+          await page.locator('[data-testid="save-product-basic-btn"]').count(),
+          0,
+          `Missing ${omittedKey} must hard-lock basic save`
+        )
+        assert.equal(
+          await page.locator('[data-testid="save-product-media-btn"]').count(),
+          0,
+          `Missing ${omittedKey} must hard-lock media save`
+        )
+        await page.keyboard.press('Escape')
+        await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+      }
 
       // Normal GET under strict Medusa FieldParser preserves ALL default base fields!
       await page.click('[data-testid="edit-product-btn-prod_tennis"]')
@@ -1557,6 +1746,115 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
       assert.deepEqual(state.forbiddenHits, [], 'Non-superadmin must not fire doomed 403 requests')
 
       await staffCtx.close()
+    })
+
+    // 8. R2 Edge Cases: P1-A cross-location stale snapshot, P1-B no-SKU & cross-SKU qty=2 restore + block, P1-D incomplete pagination hard-lock
+    await t.test('8. R2 Edge Cases: P1-A cross-location level merge, P1-B exact (item, qty) restore & block, P1-D incomplete pagination hard-lock', async () => {
+      await page.click('[data-testid="edit-product-btn-prod_r2_edge"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      // Verify explicit null subtitle/description/thumbnail loaded cleanly (not blocked as missing keys!)
+      assert.equal(await page.locator('[data-testid="product-title-input"]').inputValue(), 'R2 Edge Case Product')
+
+      await page.click('[data-testid="product-sheet-tab-variants"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_r2_cross_loc-sloc_365d_wh"]')
+
+      // P1-A: Delay Location A (12 -> 25) returning STALE snapshot omitting Location B, while creating Location B (14)!
+      state.delayNextInventoryPostKey = 'iitem_r2_loc:sloc_365d_wh'
+      state.returnStaleSnapshotForDelayedInventoryPost = true
+      await page.fill('[data-testid="stock-qty-input-var_r2_cross_loc-sloc_365d_wh"]', '25')
+      await page.click('[data-testid="stock-qty-save-var_r2_cross_loc-sloc_365d_wh"]')
+      await page.waitForSelector('[data-testid="stock-inflight-var_r2_cross_loc-sloc_365d_wh"]')
+
+      // Create Location B (14) while Location A is in-flight
+      await page.fill('[data-testid="stock-qty-input-var_r2_cross_loc-sloc_secondary"]', '14')
+      await page.click('[data-testid="stock-qty-save-var_r2_cross_loc-sloc_secondary"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_r2_cross_loc-sloc_secondary"]')
+
+      // Release delayed Location A (returning stale snapshot WITHOUT Location B!) -> Location B MUST stay 14!
+      state.releaseDelayedInventoryPost?.()
+      state.releaseDelayedInventoryPost = null
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="stock-level-stats-var_r2_cross_loc-sloc_365d_wh"]')
+        return Boolean(el && el.textContent?.includes('25'))
+      })
+      const locBStatsAfterStaleA = await page
+        .locator('[data-testid="stock-level-stats-var_r2_cross_loc-sloc_secondary"]')
+        .innerText()
+      assert.ok(
+        locBStatsAfterStaleA.includes('14'),
+        `Location B MUST stay 14 after stale Location A snapshot, got: ${locBStatsAfterStaleA}`
+      )
+
+      // Manual Refresh + update Location B 14 -> 33 MUST use UPDATE (zero duplicate CREATE 400!)
+      const createsBeforeLocBUpdate = state.capturedInventoryLevelCreates.length
+      await page.click('[data-testid="variant-inventory-refresh-btn"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_r2_cross_loc-sloc_secondary"]')
+      await page.fill('[data-testid="stock-qty-input-var_r2_cross_loc-sloc_secondary"]', '33')
+      await page.click('[data-testid="stock-qty-save-var_r2_cross_loc-sloc_secondary"]')
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="stock-level-stats-var_r2_cross_loc-sloc_secondary"]')
+        return Boolean(el && el.textContent?.includes('33'))
+      })
+      assert.equal(
+        state.capturedInventoryLevelCreates.length,
+        createsBeforeLocBUpdate,
+        'Updating Location B 14->33 must call UPDATE, never duplicate CREATE!'
+      )
+
+      // P1-B Case 1: No-SKU variant (33 units) OFF -> ON restores exact iitem_r2_nosku with 33 units!
+      await page.click('[data-testid="edit-variant-btn-var_r2_nosku"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForTimeout(250)
+
+      await page.click('[data-testid="edit-variant-btn-var_r2_nosku"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_r2_nosku-sloc_365d_wh"]')
+      const noSkuRestored = await page
+        .locator('[data-testid="stock-level-stats-var_r2_nosku-sloc_365d_wh"]')
+        .innerText()
+      assert.ok(noSkuRestored.includes('33'), `No-SKU variant must retain 33 units, got: ${noSkuRestored}`)
+
+      // P1-B Case 2: Cross-SKU shared variant (required_quantity=2, 25 units) OFF -> ON restores exact item & required_quantity=2!
+      await page.click('[data-testid="edit-variant-btn-var_r2_cross_sku"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForTimeout(250)
+
+      await page.click('[data-testid="edit-variant-btn-var_r2_cross_sku"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_r2_cross_sku-sloc_365d_wh"]')
+      const lastLink = state.capturedVariantInventoryLinks[state.capturedVariantInventoryLinks.length - 1]
+      assert.deepEqual(lastLink.body, {
+        inventory_item_id: 'iitem_r2_shared_other',
+        required_quantity: 2,
+      })
+
+      // P1-B Case 3: Pre-disabled no-SKU variant without prior link history -> BLOCKED from auto-creating empty item!
+      const updatesBeforeBlock = state.capturedVariantUpdates.length
+      await page.click('[data-testid="edit-variant-btn-var_r2_unrec_nosku"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForSelector('[data-testid="variant-form-restore-blocked-error"]')
+      assert.equal(
+        state.capturedVariantUpdates.length,
+        updatesBeforeBlock,
+        'Unrecoverable no-SKU variant must NOT send manage_inventory: true'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="variant-form-dialog"]', { state: 'detached' })
+
+      // P1-D: Incomplete/stalled variant pagination (`count: 150`, page 2 empty) MUST throw & hard-lock writes!
+      state.stallVariantsPaginationForId = 'prod_r2_edge'
+      await page.click('[data-testid="variant-inventory-refresh-btn"]')
+      await page.waitForSelector('[data-testid="variant-inventory-load-error"]')
+      assert.equal(await page.locator('[data-testid="stock-qty-input-var_r2_cross_loc-sloc_365d_wh"]').count(), 0)
+      state.stallVariantsPaginationForId = null
+
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
     })
 
     // Sanity-check prod_tennis still has its edited relations intact

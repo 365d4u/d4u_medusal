@@ -106,6 +106,12 @@ export interface StoreDefaultsResolution {
   defaultLocationId: string | null
 }
 
+export interface RememberedVariantInventoryLink {
+  inventory_item_id: string
+  required_quantity: number
+  sku: string | null
+}
+
 // P0-1: EVERY token in Medusa `fields=` MUST carry a modifier (`*` or `+`), NEVER a bare
 // field/subfield. In Medusa 2.23.2 `FieldParser.shouldReplaceDefaults()`, any bare token
 // replaces the entire default scalar field set (`title`, `subtitle`, `handle`, `status`,
@@ -123,7 +129,7 @@ export const PHASE4_VARIANT_INVENTORY_FIELDS =
   '*options,*prices,*inventory_items,*inventory_items.inventory,*inventory_items.inventory.location_levels,+inventory_quantity,+manage_inventory,+allow_backorder'
 
 export const MAX_INVENTORY_QUANTITY = 999_999_999
-const MAX_PAGINATION_PAGES = 50
+export const DEFAULT_MAX_PAGINATION_PAGES = 200
 
 // ============================================================================
 // P0-1: Medusa FieldParser Guard & Product Detail Integrity Validator
@@ -154,10 +160,13 @@ export type ProductDetailIntegrityResult =
   | { ok: true; product: Phase4ProductDetail }
   | { ok: false; missingFields: string[] }
 
+const REQUIRED_NULLABLE_PRODUCT_SCALAR_KEYS = ['subtitle', 'description', 'thumbnail'] as const
+
 /**
- * P0-1 safety net: verifies critical scalar base fields are present on a `GET /admin/products/:id`
- * response before hydrating the editor form. Prevents blanking `subtitle`, `description`,
- * `status`, or `thumbnail` if an upstream projection ever omits defaults.
+ * P0-1 safety net: verifies all 6 critical scalar base fields (`title`, `status`, `handle`,
+ * `subtitle`, `description`, `thumbnail`) are present on a `GET /admin/products/:id` response.
+ * Strictly distinguishes a valid `null` value (key present with value `null`) from an omitted
+ * key (`!hasOwnProperty`) so saving basic info or media NEVER blanks omitted server fields!
  */
 export function validateProductDetailIntegrity(
   raw: unknown,
@@ -173,6 +182,14 @@ export function validateProductDetailIntegrity(
   if (typeof prod.status !== 'string' || !prod.status.trim()) missing.push('status')
   if (typeof prod.handle !== 'string') missing.push('handle')
 
+  for (const key of REQUIRED_NULLABLE_PRODUCT_SCALAR_KEYS) {
+    const hasKey = Object.prototype.hasOwnProperty.call(prod, key)
+    const val = prod[key]
+    if (!hasKey || (val !== null && typeof val !== 'string')) {
+      missing.push(key)
+    }
+  }
+
   if (missing.length > 0) {
     return { ok: false, missingFields: missing }
   }
@@ -180,7 +197,7 @@ export function validateProductDetailIntegrity(
 }
 
 // ============================================================================
-// P0-2: Cross-Instance Module-Level Serial Queue for Inventory Level Writes
+// P0-2 + P1-A: Cross-Instance Inventory Write Queue & Location-Scoped Merge
 // ============================================================================
 
 export type InventoryWriteEvent =
@@ -190,6 +207,7 @@ export type InventoryWriteEvent =
       key: string
       inventoryItemId: string
       locationId: string
+      updatedLevel?: AdminInventoryLocationLevel
       updatedItem?: AdminInventoryItem
     }
 
@@ -200,6 +218,108 @@ const inventoryWriteListeners = new Set<(event: InventoryWriteEvent) => void>()
 
 export function makeInventoryWriteKey(inventoryItemId: string, locationId: string): string {
   return `${inventoryItemId}:${locationId}`
+}
+
+/**
+ * P1-A: Merges ONLY the single `targetLocationId` level from `incomingItem` into `currentItem`,
+ * so a delayed response for Location A NEVER wipes a level created concurrently at Location B!
+ */
+export function mergeInventoryLevelByLocation(
+  currentItem: AdminInventoryItem | null | undefined,
+  incomingItem: AdminInventoryItem | null | undefined,
+  targetLocationId: string
+): AdminInventoryItem | undefined {
+  if (!incomingItem && !currentItem) return undefined
+  if (!incomingItem) return currentItem ?? undefined
+
+  const incomingLevels = Array.isArray(incomingItem.location_levels)
+    ? incomingItem.location_levels
+    : []
+  const targetLevel = incomingLevels.find(lvl => lvl.location_id === targetLocationId)
+
+  if (!currentItem) {
+    return {
+      ...incomingItem,
+      location_levels: targetLevel ? [targetLevel] : incomingLevels,
+    }
+  }
+
+  const prevLevels = Array.isArray(currentItem.location_levels)
+    ? currentItem.location_levels
+    : []
+  if (!targetLevel) {
+    return currentItem
+  }
+
+  const exists = prevLevels.some(lvl => lvl.location_id === targetLocationId)
+  const nextLevels = exists
+    ? prevLevels.map(lvl => (lvl.location_id === targetLocationId ? targetLevel : lvl))
+    : [...prevLevels, targetLevel]
+
+  return {
+    ...currentItem,
+    sku: incomingItem.sku !== undefined ? incomingItem.sku : currentItem.sku,
+    title: incomingItem.title !== undefined ? incomingItem.title : currentItem.title,
+    location_levels: nextLevels,
+  }
+}
+
+/**
+ * P1-A: Refreshes/invalidates cached `latestConfirmedInventoryItems` from an authoritative
+ * `GET /admin/inventory-items` snapshot while preserving any location currently in-flight.
+ */
+export function syncConfirmedInventoryItemsFromAuthoritativeGet(
+  items: readonly AdminInventoryItem[]
+): void {
+  for (const item of items) {
+    if (!item?.id) continue
+    const prev = latestConfirmedInventoryItems.get(item.id)
+    const inFlightKeys = getInFlightInventoryWriteKeysForItemIds([item.id])
+    if (inFlightKeys.length === 0 || !prev) {
+      latestConfirmedInventoryItems.set(item.id, {
+        ...item,
+        location_levels: Array.isArray(item.location_levels) ? [...item.location_levels] : [],
+      })
+      continue
+    }
+
+    // Preserve any location currently in-flight; adopt authoritative server snapshot for all others
+    const inFlightLocs = new Set(
+      inFlightKeys.map(k => {
+        const sep = k.indexOf(':')
+        return sep >= 0 ? k.slice(sep + 1) : ''
+      })
+    )
+    const authLevels = Array.isArray(item.location_levels) ? item.location_levels : []
+    const prevLevels = Array.isArray(prev.location_levels) ? prev.location_levels : []
+    const mergedLevels: AdminInventoryLocationLevel[] = []
+    const seen = new Set<string>()
+    for (const lvl of authLevels) {
+      if (inFlightLocs.has(lvl.location_id)) {
+        const keep = prevLevels.find(p => p.location_id === lvl.location_id)
+        if (keep) {
+          mergedLevels.push(keep)
+          seen.add(keep.location_id)
+          continue
+        }
+      }
+      mergedLevels.push(lvl)
+      seen.add(lvl.location_id)
+    }
+    for (const lvl of prevLevels) {
+      if (inFlightLocs.has(lvl.location_id) && !seen.has(lvl.location_id)) {
+        mergedLevels.push(lvl)
+        seen.add(lvl.location_id)
+      }
+    }
+    latestConfirmedInventoryItems.set(item.id, { ...item, location_levels: mergedLevels })
+  }
+}
+
+export function getLatestConfirmedInventoryItem(
+  inventoryItemId: string
+): AdminInventoryItem | undefined {
+  return latestConfirmedInventoryItems.get(inventoryItemId)
 }
 
 function emitInventoryWriteEvent(event: InventoryWriteEvent): void {
@@ -262,7 +382,6 @@ export async function awaitInFlightInventoryWritesForItemIds(
     }
     if (pending.length === 0) return
     await Promise.allSettled(pending)
-    // Check if another write chained while we awaited; if none remain in map, loop ends
     let stillPending = false
     for (const key of inFlightInventoryWriteTails.keys()) {
       const sep = key.indexOf(':')
@@ -278,8 +397,8 @@ export async function awaitInFlightInventoryWritesForItemIds(
 
 /**
  * Module-level serial write queue keyed by `${inventoryItemId}:${locationId}`.
- * Survives tab switches, drawer close/reopen, and switching between products that share
- * the same `inventory_item_id`, preventing out-of-order overwrites.
+ * Merges ONLY the settled `locationId` level into `latestConfirmedInventoryItems` and broadcasts
+ * a location-scoped `settled` event so concurrent writes at other locations are NEVER overwritten!
  */
 export function enqueueInventoryLevelWrite<T extends { inventory_item?: AdminInventoryItem }>(
   inventoryItemId: string,
@@ -292,14 +411,23 @@ export function enqueueInventoryLevelWrite<T extends { inventory_item?: AdminInv
   inFlightInventoryWriteCounts.set(key, (inFlightInventoryWriteCounts.get(key) ?? 0) + 1)
   emitInventoryWriteEvent({ type: 'queued', key, inventoryItemId, locationId })
 
-  let settledItem: AdminInventoryItem | undefined
+  let settledLevel: AdminInventoryLocationLevel | undefined
+  let mergedItem: AdminInventoryItem | undefined
   const runPromise: Promise<T> = prevTail
     .catch(() => undefined)
     .then(() => task())
     .then(res => {
-      settledItem = res?.inventory_item
-      if (settledItem?.id) {
-        latestConfirmedInventoryItems.set(settledItem.id, settledItem)
+      const incoming = res?.inventory_item
+      if (incoming?.id) {
+        settledLevel = (incoming.location_levels || []).find(l => l.location_id === locationId)
+        mergedItem = mergeInventoryLevelByLocation(
+          latestConfirmedInventoryItems.get(incoming.id),
+          incoming,
+          locationId
+        )
+        if (mergedItem) {
+          latestConfirmedInventoryItems.set(incoming.id, mergedItem)
+        }
       }
       return res
     })
@@ -319,15 +447,135 @@ export function enqueueInventoryLevelWrite<T extends { inventory_item?: AdminInv
       key,
       inventoryItemId,
       locationId,
-      updatedItem: settledItem,
+      updatedLevel: settledLevel,
+      updatedItem: mergedItem,
     })
   })
 
-  // Prevent unhandled rejection warnings on the internal tail reference
   cleanupTail.catch(() => undefined)
   inFlightInventoryWriteTails.set(key, cleanupTail)
 
   return runPromise
+}
+
+// ============================================================================
+// P1-B: Remembered Variant Inventory Links & Exact Restore Planner
+// ============================================================================
+
+const rememberedVariantLinksByVariantId = new Map<string, RememberedVariantInventoryLink[]>()
+
+export function rememberVariantInventoryLinks(
+  variant: Pick<Phase4ProductVariant, 'id' | 'inventory_items'>
+): void {
+  if (!variant?.id) return
+  const rawLinks = Array.isArray(variant.inventory_items) ? variant.inventory_items : []
+  const normalized: RememberedVariantInventoryLink[] = []
+  const seen = new Set<string>()
+  for (const link of rawLinks) {
+    const iid = link?.inventory?.id || link?.inventory_item_id || ''
+    if (!iid || seen.has(iid)) continue
+    seen.add(iid)
+    const qty =
+      typeof link.required_quantity === 'number' &&
+      Number.isInteger(link.required_quantity) &&
+      link.required_quantity > 0
+        ? link.required_quantity
+        : 1
+    normalized.push({
+      inventory_item_id: iid,
+      required_quantity: qty,
+      sku: link.inventory?.sku ?? null,
+    })
+  }
+  if (normalized.length > 0) {
+    rememberedVariantLinksByVariantId.set(variant.id, normalized)
+  }
+}
+
+export function getRememberedVariantInventoryLinks(
+  variantId: string
+): RememberedVariantInventoryLink[] {
+  return rememberedVariantLinksByVariantId.get(variantId) || []
+}
+
+export type VariantInventoryRestorePlan =
+  | { kind: 'already_linked' }
+  | {
+      kind: 'restore_links'
+      source: 'remembered' | 'single_sku_match'
+      links: Array<{ inventory_item_id: string; required_quantity: number }>
+    }
+  | {
+      kind: 'block'
+      reason:
+        | 'remembered_item_missing'
+        | 'no_sku_and_no_history'
+        | 'ambiguous_sku_match'
+        | 'unconfirmed_original_link'
+    }
+
+/**
+ * P1-B: Resolves how to safely re-enable `manage_inventory: false -> true` on an existing variant:
+ * 1. If the variant already has linked `inventory_items`, nothing to relink (`already_linked`).
+ * 2. If we recorded original `(inventory_item_id, required_quantity)` links before tracking was
+ *    disabled (handles no-SKU variants, cross-SKU shared items, and `required_quantity > 1`),
+ *    verify all remembered IDs still exist on server and restore every exact pair!
+ * 3. Without prior history: only allow relinking when `sku` uniquely matches 1 existing inventory
+ *    item (`single_sku_match`). Block auto-creating an empty item for no-SKU variants, ambiguous
+ *    SKUs, or unmatched SKUs (which may belong to a cross-SKU shared item with custom quantity).
+ */
+export function resolveVariantInventoryRestorePlan(params: {
+  variant: Pick<Phase4ProductVariant, 'id' | 'sku' | 'inventory_items'>
+  effectiveSku: string | null
+  rememberedLinks: readonly RememberedVariantInventoryLink[]
+  verifiedRememberedItemsById?: ReadonlyMap<string, AdminInventoryItem>
+  skuLookupItems?: readonly AdminInventoryItem[]
+}): VariantInventoryRestorePlan {
+  const currentLinks = Array.isArray(params.variant.inventory_items)
+    ? params.variant.inventory_items.filter(l => Boolean(l?.inventory?.id || l?.inventory_item_id))
+    : []
+  if (currentLinks.length > 0) {
+    return { kind: 'already_linked' }
+  }
+
+  if (params.rememberedLinks.length > 0) {
+    if (params.verifiedRememberedItemsById) {
+      const allExist = params.rememberedLinks.every(l =>
+        params.verifiedRememberedItemsById!.has(l.inventory_item_id)
+      )
+      if (!allExist) {
+        return { kind: 'block', reason: 'remembered_item_missing' }
+      }
+    }
+    return {
+      kind: 'restore_links',
+      source: 'remembered',
+      links: params.rememberedLinks.map(l => ({
+        inventory_item_id: l.inventory_item_id,
+        required_quantity: l.required_quantity,
+      })),
+    }
+  }
+
+  const cleanSku = (params.effectiveSku || '').trim()
+  if (!cleanSku) {
+    return { kind: 'block', reason: 'no_sku_and_no_history' }
+  }
+
+  const exactMatches = (params.skuLookupItems || []).filter(
+    item => item?.id && (item.sku || '').trim() === cleanSku
+  )
+  if (exactMatches.length === 1) {
+    return {
+      kind: 'restore_links',
+      source: 'single_sku_match',
+      links: [{ inventory_item_id: exactMatches[0].id, required_quantity: 1 }],
+    }
+  }
+  if (exactMatches.length > 1) {
+    return { kind: 'block', reason: 'ambiguous_sku_match' }
+  }
+  return { kind: 'block', reason: 'unconfirmed_original_link' }
 }
 
 export function resetInventoryWriteQueueForTests(): void {
@@ -335,6 +583,83 @@ export function resetInventoryWriteQueueForTests(): void {
   inFlightInventoryWriteCounts.clear()
   latestConfirmedInventoryItems.clear()
   inventoryWriteListeners.clear()
+  rememberedVariantLinksByVariantId.clear()
+}
+
+// ============================================================================
+// P1-D: Strict Count-Checked Pagination (Never Silently Truncate!)
+// ============================================================================
+
+export async function paginateAllByCount<T>(params: {
+  fetchPage: (offset: number, limit: number) => Promise<{ items: T[]; count?: number }>
+  getId: (item: T) => string | undefined
+  pageSize?: number
+  maxPages?: number
+  resourceLabel: string
+}): Promise<{ items: T[]; count: number }> {
+  const pageSize = params.pageSize ?? 100
+  const maxPages = params.maxPages ?? DEFAULT_MAX_PAGINATION_PAGES
+  const collected: T[] = []
+  const seen = new Set<string>()
+  let offset = 0
+  let totalCount: number | null = null
+
+  for (let page = 0; page < maxPages; page++) {
+    const res = await params.fetchPage(offset, pageSize)
+    const batch = Array.isArray(res.items) ? res.items : []
+    if (typeof res.count === 'number' && Number.isFinite(res.count)) {
+      totalCount = res.count
+    }
+
+    let addedInPage = 0
+    for (const item of batch) {
+      const id = params.getId(item)
+      if (id && !seen.has(id)) {
+        seen.add(id)
+        collected.push(item)
+        addedInPage += 1
+      }
+    }
+
+    if (totalCount !== null && collected.length >= totalCount) {
+      return { items: collected, count: totalCount }
+    }
+
+    if (batch.length === 0) {
+      if (totalCount !== null && collected.length < totalCount) {
+        throw new AdminApiError(
+          502,
+          `${params.resourceLabel}分页提前中断（仅加载 ${collected.length} / 共 ${totalCount} 条），已锁定写入以防数据截断 / Incomplete ${params.resourceLabel} pagination (${collected.length}/${totalCount}); writes locked.`,
+          'PAGINATION_INCOMPLETE'
+        )
+      }
+      return { items: collected, count: collected.length }
+    }
+
+    if (addedInPage === 0) {
+      throw new AdminApiError(
+        502,
+        `${params.resourceLabel}分页无进展（已加载 ${collected.length}${totalCount !== null ? ` / 共 ${totalCount}` : ''} 条），已锁定写入 / Stalled ${params.resourceLabel} pagination; writes locked.`,
+        'PAGINATION_NO_PROGRESS'
+      )
+    }
+
+    if (totalCount === null && batch.length < pageSize) {
+      return { items: collected, count: collected.length }
+    }
+
+    offset += batch.length
+  }
+
+  if (totalCount !== null && collected.length < totalCount) {
+    throw new AdminApiError(
+      502,
+      `${params.resourceLabel}超过分页上限（已加载 ${collected.length} / 共 ${totalCount} 条），已锁定写入以防静默截断 / ${params.resourceLabel} pagination hit safety cap (${collected.length}/${totalCount}); writes locked.`,
+      'PAGINATION_CAP_EXCEEDED'
+    )
+  }
+
+  return { items: collected, count: totalCount ?? collected.length }
 }
 
 // ============================================================================
@@ -406,11 +731,6 @@ export interface CreateProductVariantDraft {
   prices: Array<{ currency_code: string; amount: number }>
 }
 
-/**
- * Builds initial variants from a comma-separated option values string (e.g., "16 inch, 18 inch, 20 inch")
- * for `POST /admin/products`. Single value preserves the exact SKU; multiple values generate unique
- * suffixed SKUs when a base SKU prefix is provided.
- */
 export function buildCreateProductInitialVariants(params: {
   optionTitle: string
   rawValues: string
@@ -459,16 +779,6 @@ export function buildCreateProductInitialVariants(params: {
   return { optionTitle, values, variants }
 }
 
-/**
- * P0-5 & P1-3 protection:
- * - `variants_and_options_only`: merges ONLY `variants` and `options` from stripped Medusa
- *   variant/option responses without ever wiping `categories`, `tags`, `sales_channels`,
- *   `images`, or `metadata`.
- * - `full_preserving_undefined`: merges a full update response while preserving unmodified
- *   relations that were omitted; optional `submittedOverrides` guarantees an explicitly edited
- *   relation (such as `categories` A -> B) NEVER reverts to stale pre-save state if the server
- *   omitted that relation from its response!
- */
 export function mergePartialProductPreservingRelations(
   current: Phase4ProductDetail | null,
   incoming: Partial<Phase4ProductDetail> | null | undefined,
@@ -524,10 +834,6 @@ export interface OptionValuesBatchDiff {
   hasChanges: boolean
 }
 
-/**
- * Computes the diff payload for Medusa 2.23.2 `POST /admin/products/:id/options/batch`
- * `update: [{ product_option_id, add, remove }]`.
- */
 export function buildOptionValuesBatchDiff(
   option: Pick<AdminProductOption, 'values'>,
   desiredValues: readonly string[]
@@ -558,10 +864,6 @@ export function buildOptionValuesBatchDiff(
   }
 }
 
-/**
- * Converts Medusa's `variant.options` array into the `{ [optionTitle]: value }` record
- * required by `POST /admin/products/:id/variants` and `POST /admin/products/:id/variants/:vid`.
- */
 export function extractVariantOptionMap(
   variant: Pick<Phase4ProductVariant, 'options'>,
   productOptions?: readonly AdminProductOption[] | null
@@ -590,17 +892,6 @@ export type LosslessVariantUpdateBuildResult =
   | { ok: true; payload: Record<string, unknown> }
   | { ok: false; reason: 'empty_title' | 'ambiguous_usd' | 'protected_non_usd_prices' }
 
-/**
- * Builds a strict Medusa 2.23.2 `UpdateProductVariant` payload while enforcing P0-1 & P1-1:
- * - Omitting `newBaseUsdAmount` omits `prices` completely so all existing prices stay untouched.
- * - Omitting `manage_inventory` omits `manage_inventory` completely so Medusa never runs
- *   `dismissProductVariantsInventoryStep` or `createProductVariantsDefaultInventoryStep` unless
- *   explicitly toggled by the operator.
- * - Updating `newBaseUsdAmount` delegates to `buildVariantPriceUpdatePayload` to preserve all
- *   EUR/JPY/regional/tiered/rule prices and base USD `id`.
- * - For variants with zero existing prices (`[]`), safely adds the initial USD base price.
- * - For variants with ambiguous or non-USD/rule-only prices, blocks price overwrite.
- */
 export function buildLosslessVariantUpdatePayload(
   variant: Pick<Phase4ProductVariant, 'prices'>,
   patch: {
@@ -696,10 +987,6 @@ export function extractVariantPrimaryInventoryItem(
   return null
 }
 
-/**
- * Overlays authoritative `AdminInventoryItem` records fetched from `GET /admin/inventory-items`
- * onto each variant's `inventory_items` links.
- */
 export function mergeAuthoritativeInventoryItemsIntoVariants(
   variants: readonly Phase4ProductVariant[],
   itemsById: ReadonlyMap<string, AdminInventoryItem>
@@ -834,9 +1121,58 @@ export const phase4CatalogApi = {
   },
 
   listSalesChannels(
+    params: { limit?: number; offset?: number } = {},
     signal?: AbortSignal
   ): Promise<{ sales_channels: AdminSalesChannel[]; count?: number }> {
-    return phase4Request(`/api/admin/sales-channels${qs({ limit: 100 })}`, { signal })
+    return phase4Request(
+      `/api/admin/sales-channels${qs({
+        limit: params.limit ?? 100,
+        offset: params.offset ?? 0,
+      })}`,
+      { signal }
+    )
+  },
+
+  getSalesChannel(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<{ sales_channel?: AdminSalesChannel }> {
+    return phase4Request(`/api/admin/sales-channels/${encodeURIComponent(id)}`, { signal })
+  },
+
+  // P1-C: Full pagination across all sales channels + direct lookup fallback for store's
+  // `default_sales_channel_id` so a default channel at position #101+ is NEVER missed!
+  async listAllSalesChannelsWithDefault(
+    defaultSalesChannelId: string | null,
+    signal?: AbortSignal,
+    pageSize = 100,
+    maxPages = DEFAULT_MAX_PAGINATION_PAGES
+  ): Promise<{ sales_channels: AdminSalesChannel[]; count: number }> {
+    const paged = await paginateAllByCount<AdminSalesChannel>({
+      fetchPage: async (offset, limit) => {
+        const res = await this.listSalesChannels({ limit, offset }, signal)
+        return { items: res.sales_channels || [], count: res.count }
+      },
+      getId: sc => sc?.id,
+      pageSize,
+      maxPages,
+      resourceLabel: '销售渠道 / sales channels',
+    })
+
+    const channels = [...paged.items]
+    if (defaultSalesChannelId && !channels.some(sc => sc.id === defaultSalesChannelId)) {
+      const direct = await this.getSalesChannel(defaultSalesChannelId, signal)
+      if (!direct?.sales_channel?.id) {
+        throw new AdminApiError(
+          502,
+          `无法解析店铺默认销售渠道（${defaultSalesChannelId}），请重试 / Default sales channel (${defaultSalesChannelId}) could not be resolved.`,
+          'DEFAULT_SALES_CHANNEL_UNRESOLVED'
+        )
+      }
+      channels.unshift(direct.sales_channel)
+    }
+
+    return { sales_channels: channels, count: Math.max(paged.count, channels.length) }
   },
 
   listStockLocations(
@@ -851,32 +1187,23 @@ export const phase4CatalogApi = {
 
   async listAllStockLocations(
     signal?: AbortSignal,
-    pageSize = 100
+    pageSize = 100,
+    maxPages = DEFAULT_MAX_PAGINATION_PAGES
   ): Promise<{ stock_locations: AdminStockLocation[]; count: number }> {
-    const collected: AdminStockLocation[] = []
-    const seen = new Set<string>()
-    let offset = 0
-    let totalCount: number | null = null
-
-    for (let page = 0; page < MAX_PAGINATION_PAGES; page++) {
-      const res = await this.listStockLocations({ limit: pageSize, offset }, signal)
-      const batch = res.stock_locations || []
-      if (typeof res.count === 'number') totalCount = res.count
-      for (const loc of batch) {
-        if (loc?.id && !seen.has(loc.id)) {
-          seen.add(loc.id)
-          collected.push(loc)
-        }
-      }
-      if (batch.length === 0) break
-      if (totalCount !== null ? collected.length >= totalCount : batch.length < pageSize) break
-      offset += batch.length
-    }
-
-    return { stock_locations: collected, count: totalCount ?? collected.length }
+    const paged = await paginateAllByCount<AdminStockLocation>({
+      fetchPage: async (offset, limit) => {
+        const res = await this.listStockLocations({ limit, offset }, signal)
+        return { items: res.stock_locations || [], count: res.count }
+      },
+      getId: loc => loc?.id,
+      pageSize,
+      maxPages,
+      resourceLabel: '仓库 / stock locations',
+    })
+    return { stock_locations: paged.items, count: paged.count }
   },
 
-  // P0-1: Product Detail with modifier-only fields (* / +) + strict integrity check
+  // P0-1: Product Detail with modifier-only fields (* / +) + strict 6-field integrity check
   async getProductDetail(id: string, signal?: AbortSignal): Promise<Phase4ProductDetail> {
     const res = await phase4Request<{ product?: unknown }>(
       `/api/admin/products/${encodeURIComponent(id)}${qs({
@@ -928,45 +1255,36 @@ export const phase4CatalogApi = {
     )
   },
 
-  // P1-5: Full pagination loop across all pages until server `count` is satisfied (never truncate at 100!)
+  // P1-D: Full count-checked pagination — NEVER silently truncates at 50 pages or on empty page!
   async listAllProductVariantsWithInventory(
     productId: string,
     signal?: AbortSignal,
-    pageSize = 100
+    pageSize = 100,
+    maxPages = DEFAULT_MAX_PAGINATION_PAGES
   ): Promise<{ variants: Phase4ProductVariant[]; count: number }> {
-    const collected: Phase4ProductVariant[] = []
-    const seen = new Set<string>()
-    let offset = 0
-    let totalCount: number | null = null
-
-    for (let page = 0; page < MAX_PAGINATION_PAGES; page++) {
-      const res = await this.listProductVariantsWithInventory(
-        productId,
-        { limit: pageSize, offset },
-        signal
-      )
-      const batch = res.variants || []
-      if (typeof res.count === 'number') totalCount = res.count
-      for (const variant of batch) {
-        if (variant?.id && !seen.has(variant.id)) {
-          seen.add(variant.id)
-          collected.push(variant)
-        }
-      }
-      if (batch.length === 0) break
-      if (totalCount !== null ? collected.length >= totalCount : batch.length < pageSize) break
-      offset += batch.length
-    }
-
-    return { variants: collected, count: totalCount ?? collected.length }
+    const paged = await paginateAllByCount<Phase4ProductVariant>({
+      fetchPage: async (offset, limit) => {
+        const res = await this.listProductVariantsWithInventory(
+          productId,
+          { limit, offset },
+          signal
+        )
+        return { items: res.variants || [], count: res.count }
+      },
+      getId: v => v?.id,
+      pageSize,
+      maxPages,
+      resourceLabel: '商品变体 / product variants',
+    })
+    return { variants: paged.items, count: paged.count }
   },
 
-  // P1-1: Real `GET /admin/inventory-items` authoritative reader (supports id[], sku[], pagination)
-  listInventoryItems(
+  // P1-1 + P1-A: Real `GET /admin/inventory-items` authoritative reader (refreshes cache!)
+  async listInventoryItems(
     params: { id?: string[]; sku?: string[]; limit?: number; offset?: number } = {},
     signal?: AbortSignal
   ): Promise<{ inventory_items: AdminInventoryItem[]; count?: number }> {
-    return phase4Request(
+    const res = await phase4Request<{ inventory_items: AdminInventoryItem[]; count?: number }>(
       `/api/admin/inventory-items${qs({
         'id[]': params.id,
         'sku[]': params.sku,
@@ -976,12 +1294,17 @@ export const phase4CatalogApi = {
       })}`,
       { signal }
     )
+    if (Array.isArray(res.inventory_items)) {
+      syncConfirmedInventoryItemsFromAuthoritativeGet(res.inventory_items)
+    }
+    return res
   },
 
   async listInventoryItemsByIds(
     ids: readonly string[],
     signal?: AbortSignal,
-    chunkSize = 50
+    chunkSize = 50,
+    maxPagesPerChunk = DEFAULT_MAX_PAGINATION_PAGES
   ): Promise<Map<string, AdminInventoryItem>> {
     const uniqueIds = Array.from(new Set(ids.filter(Boolean)))
     const map = new Map<string, AdminInventoryItem>()
@@ -989,23 +1312,18 @@ export const phase4CatalogApi = {
 
     for (let i = 0; i < uniqueIds.length; i += chunkSize) {
       const chunk = uniqueIds.slice(i, i + chunkSize)
-      let offset = 0
-      let totalCount: number | null = null
-      for (let page = 0; page < MAX_PAGINATION_PAGES; page++) {
-        const res = await this.listInventoryItems(
-          { id: chunk, limit: chunkSize, offset },
-          signal
-        )
-        const batch = res.inventory_items || []
-        if (typeof res.count === 'number') totalCount = res.count
-        for (const item of batch) {
-          if (item?.id) map.set(item.id, item)
-        }
-        if (batch.length === 0) break
-        if (totalCount !== null ? offset + batch.length >= totalCount : batch.length < chunkSize) {
-          break
-        }
-        offset += batch.length
+      const paged = await paginateAllByCount<AdminInventoryItem>({
+        fetchPage: async (offset, limit) => {
+          const res = await this.listInventoryItems({ id: chunk, limit, offset }, signal)
+          return { items: res.inventory_items || [], count: res.count }
+        },
+        getId: it => it?.id,
+        pageSize: chunkSize,
+        maxPages: maxPagesPerChunk,
+        resourceLabel: '库存项 / inventory items',
+      })
+      for (const item of paged.items) {
+        if (item?.id) map.set(item.id, item)
       }
     }
 

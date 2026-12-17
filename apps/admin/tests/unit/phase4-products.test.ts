@@ -12,20 +12,27 @@ import {
   enqueueInventoryLevelWrite,
   extractVariantOptionMap,
   extractVariantPrimaryInventoryItem,
+  getLatestConfirmedInventoryItem,
+  getRememberedVariantInventoryLinks,
   hasBareFieldToken,
   isInventoryWriteInFlight,
   mergeAuthoritativeInventoryItemsIntoVariants,
+  mergeInventoryLevelByLocation,
   mergePartialProductPreservingRelations,
   orderLocationsWithDefaultFirst,
+  paginateAllByCount,
   parseCommaSeparatedOptionValues,
   parseNonNegativeInventoryQuantity,
   PHASE4_PRODUCT_DETAIL_FIELDS,
   PHASE4_VARIANT_INVENTORY_FIELDS,
+  rememberVariantInventoryLinks,
   resetInventoryWriteQueueForTests,
   resolveDefaultCreateSalesChannelIds,
   resolveInventoryLevelMutation,
   resolveStoreDefaults,
+  resolveVariantInventoryRestorePlan,
   subscribeInventoryWriteEvents,
+  syncConfirmedInventoryItemsFromAuthoritativeGet,
   validateProductDetailIntegrity,
   type AdminInventoryItem,
   type AdminSalesChannel,
@@ -383,20 +390,55 @@ test('P0-1: PHASE4_PRODUCT_DETAIL_FIELDS & PHASE4_VARIANT_INVENTORY_FIELDS conta
     'Bare subfield token must be detected'
   )
 
-  const okRes = validateProductDetailIntegrity(
-    { id: 'prod_1', title: 'Chain', status: 'published', handle: 'chain' },
+  // Valid product with explicit null nullable scalar keys passes (null !== missing key!)
+  const okNullRes = validateProductDetailIntegrity(
+    {
+      id: 'prod_1',
+      title: 'Chain',
+      status: 'published',
+      handle: 'chain',
+      subtitle: null,
+      description: null,
+      thumbnail: null,
+    },
     'prod_1'
   )
-  assert.equal(okRes.ok, true)
+  assert.equal(okNullRes.ok, true)
 
-  // Stripped Medusa response when bare field broke FieldParser (missing title/status/handle!)
+  // Missing ANY of subtitle / description / thumbnail MUST fail integrity check!
+  for (const omittedKey of ['subtitle', 'description', 'thumbnail'] as const) {
+    const partial: Record<string, unknown> = {
+      id: 'prod_1',
+      title: 'Chain',
+      status: 'published',
+      handle: 'chain',
+      subtitle: 'Sub',
+      description: 'Desc',
+      thumbnail: 'https://img.3654u.top/a.png',
+    }
+    delete partial[omittedKey]
+    const check = validateProductDetailIntegrity(partial, 'prod_1')
+    assert.equal(check.ok, false, `Omitting "${omittedKey}" must fail integrity check`)
+    if (!check.ok) {
+      assert.deepEqual(check.missingFields, [omittedKey])
+    }
+  }
+
+  // Stripped Medusa response when bare field broke FieldParser (missing all 6 base scalar keys!)
   const strippedRes = validateProductDetailIntegrity(
     { id: 'prod_1', categories: [], tags: [], variants: [], metadata: {} },
     'prod_1'
   )
   assert.equal(strippedRes.ok, false)
   if (!strippedRes.ok) {
-    assert.deepEqual(strippedRes.missingFields, ['title', 'status', 'handle'])
+    assert.deepEqual(strippedRes.missingFields, [
+      'title',
+      'status',
+      'handle',
+      'subtitle',
+      'description',
+      'thumbnail',
+    ])
   }
 })
 
@@ -522,5 +564,262 @@ test('P1-1 & P1-3: mergeAuthoritativeInventoryItemsIntoVariants overlays GET /ad
     mergedAfterSave?.categories?.map(c => c.id),
     ['pcat_B'],
     'Edited category B must NOT revert to stale pre-save category A'
+  )
+})
+
+test('P1-A: Cross-location delayed response merges strictly by location_id and authoritative GET invalidates stale level cache', async () => {
+  resetInventoryWriteQueueForTests()
+
+  // Seed cache with Location A (12)
+  syncConfirmedInventoryItemsFromAuthoritativeGet([
+    {
+      id: 'iitem_multi_loc',
+      location_levels: [
+        {
+          id: 'ilev_a',
+          inventory_item_id: 'iitem_multi_loc',
+          location_id: 'sloc_A',
+          stocked_quantity: 12,
+          reserved_quantity: 0,
+          available_quantity: 12,
+        },
+      ],
+    },
+  ])
+
+  let releaseA!: () => void
+  const gateA = new Promise<void>(resolve => {
+    releaseA = resolve
+  })
+
+  // Start Location A write (delayed) that will eventually return a STALE whole-item snapshot omitting B!
+  const writeA = enqueueInventoryLevelWrite('iitem_multi_loc', 'sloc_A', async () => {
+    await gateA
+    return {
+      inventory_item: {
+        id: 'iitem_multi_loc',
+        location_levels: [
+          {
+            id: 'ilev_a',
+            inventory_item_id: 'iitem_multi_loc',
+            location_id: 'sloc_A',
+            stocked_quantity: 25,
+            reserved_quantity: 0,
+            available_quantity: 25,
+          },
+        ],
+      },
+    }
+  })
+
+  // Concurrently create Location B (14) which finishes FIRST!
+  await enqueueInventoryLevelWrite('iitem_multi_loc', 'sloc_B', async () => ({
+    inventory_item: {
+      id: 'iitem_multi_loc',
+      location_levels: [
+        {
+          id: 'ilev_a',
+          inventory_item_id: 'iitem_multi_loc',
+          location_id: 'sloc_A',
+          stocked_quantity: 12,
+          reserved_quantity: 0,
+          available_quantity: 12,
+        },
+        {
+          id: 'ilev_b',
+          inventory_item_id: 'iitem_multi_loc',
+          location_id: 'sloc_B',
+          stocked_quantity: 14,
+          reserved_quantity: 0,
+          available_quantity: 14,
+        },
+      ],
+    },
+  }))
+
+  // Release delayed Location A stale snapshot -> MUST keep Location B (14) AND update Location A (25)!
+  releaseA()
+  await writeA
+
+  const cached = getLatestConfirmedInventoryItem('iitem_multi_loc')
+  assert.ok(cached)
+  assert.equal(cached.location_levels?.length, 2, 'Location B must NOT be wiped by Location A stale snapshot')
+  assert.equal(cached.location_levels?.find(l => l.location_id === 'sloc_A')?.stocked_quantity, 25)
+  assert.equal(cached.location_levels?.find(l => l.location_id === 'sloc_B')?.stocked_quantity, 14)
+
+  // Next edit on Location B MUST resolve as UPDATE (not duplicate CREATE!)
+  const nextMut = resolveInventoryLevelMutation(cached, 'sloc_B', 33)
+  assert.equal(nextMut.mode, 'update')
+
+  // Direct merge helper also preserves untouched locations
+  const directMerged = mergeInventoryLevelByLocation(
+    cached,
+    {
+      id: 'iitem_multi_loc',
+      location_levels: [
+        {
+          id: 'ilev_a',
+          inventory_item_id: 'iitem_multi_loc',
+          location_id: 'sloc_A',
+          stocked_quantity: 40,
+          reserved_quantity: 0,
+          available_quantity: 40,
+        },
+      ],
+    },
+    'sloc_A'
+  )
+  assert.equal(directMerged?.location_levels?.find(l => l.location_id === 'sloc_B')?.stocked_quantity, 14)
+  assert.equal(directMerged?.location_levels?.find(l => l.location_id === 'sloc_A')?.stocked_quantity, 40)
+
+  resetInventoryWriteQueueForTests()
+})
+
+test('P1-B: Remembered variant inventory links restore exact (inventory_item_id, required_quantity) and block unconfirmed auto-rebind', () => {
+  resetInventoryWriteQueueForTests()
+
+  // 1. No-SKU variant remembered before disabling -> restores exact original inventory_item_id!
+  const noSkuVar: Phase4ProductVariant = {
+    id: 'var_nosku',
+    title: 'No SKU Piece',
+    sku: null,
+    inventory_items: [{ variant_id: 'var_nosku', inventory_item_id: 'iitem_nosku_33', required_quantity: 1 }],
+  }
+  rememberVariantInventoryLinks(noSkuVar)
+  assert.equal(getRememberedVariantInventoryLinks('var_nosku')[0].inventory_item_id, 'iitem_nosku_33')
+
+  const noSkuRestore = resolveVariantInventoryRestorePlan({
+    variant: { id: 'var_nosku', sku: null, inventory_items: [] },
+    effectiveSku: null,
+    rememberedLinks: getRememberedVariantInventoryLinks('var_nosku'),
+    verifiedRememberedItemsById: new Map([['iitem_nosku_33', { id: 'iitem_nosku_33', location_levels: [] }]]),
+  })
+  assert.deepEqual(noSkuRestore, {
+    kind: 'restore_links',
+    source: 'remembered',
+    links: [{ inventory_item_id: 'iitem_nosku_33', required_quantity: 1 }],
+  })
+
+  // 2. Cross-SKU shared variant with required_quantity: 2 -> restores exact ID and quantity 2!
+  const crossSkuVar: Phase4ProductVariant = {
+    id: 'var_cross',
+    title: 'Pair Bundle',
+    sku: 'BUNDLE-PAIR',
+    inventory_items: [
+      {
+        variant_id: 'var_cross',
+        inventory_item_id: 'iitem_shared_other_sku',
+        required_quantity: 2,
+        inventory: { id: 'iitem_shared_other_sku', sku: 'SINGLE-ITEM-SKU' },
+      },
+    ],
+  }
+  rememberVariantInventoryLinks(crossSkuVar)
+  const crossRestore = resolveVariantInventoryRestorePlan({
+    variant: { id: 'var_cross', sku: 'BUNDLE-PAIR', inventory_items: [] },
+    effectiveSku: 'BUNDLE-PAIR',
+    rememberedLinks: getRememberedVariantInventoryLinks('var_cross'),
+    verifiedRememberedItemsById: new Map([
+      ['iitem_shared_other_sku', { id: 'iitem_shared_other_sku', sku: 'SINGLE-ITEM-SKU', location_levels: [] }],
+    ]),
+  })
+  assert.deepEqual(crossRestore, {
+    kind: 'restore_links',
+    source: 'remembered',
+    links: [{ inventory_item_id: 'iitem_shared_other_sku', required_quantity: 2 }],
+  })
+
+  // 3. No-SKU variant with NO history -> blocked from auto-creating empty item!
+  const blockedNoSku = resolveVariantInventoryRestorePlan({
+    variant: { id: 'var_unknown_nosku', sku: null, inventory_items: [] },
+    effectiveSku: null,
+    rememberedLinks: [],
+  })
+  assert.deepEqual(blockedNoSku, { kind: 'block', reason: 'no_sku_and_no_history' })
+
+  // 4. Cross-SKU variant with NO history and zero SKU match -> blocked!
+  const blockedCrossSku = resolveVariantInventoryRestorePlan({
+    variant: { id: 'var_unknown_cross', sku: 'BUNDLE-UNKNOWN', inventory_items: [] },
+    effectiveSku: 'BUNDLE-UNKNOWN',
+    rememberedLinks: [],
+    skuLookupItems: [],
+  })
+  assert.deepEqual(blockedCrossSku, { kind: 'block', reason: 'unconfirmed_original_link' })
+
+  // 5. Remembered item missing on server -> blocked!
+  const blockedMissing = resolveVariantInventoryRestorePlan({
+    variant: { id: 'var_nosku', sku: null, inventory_items: [] },
+    effectiveSku: null,
+    rememberedLinks: getRememberedVariantInventoryLinks('var_nosku'),
+    verifiedRememberedItemsById: new Map(),
+  })
+  assert.deepEqual(blockedMissing, { kind: 'block', reason: 'remembered_item_missing' })
+
+  resetInventoryWriteQueueForTests()
+})
+
+test('P1-D: paginateAllByCount reads all pages and throws explicit errors on cap exceeded, empty stall, or no progress', async () => {
+  // 5,001 items across 51 pages succeeds when maxPages >= 51
+  const full5001 = await paginateAllByCount<{ id: string }>({
+    fetchPage: async (offset, limit) => {
+      const end = Math.min(5001, offset + limit)
+      const items: Array<{ id: string }> = []
+      for (let i = offset; i < end; i++) items.push({ id: `v_${i}` })
+      return { items, count: 5001 }
+    },
+    getId: x => x.id,
+    pageSize: 100,
+    maxPages: 60,
+    resourceLabel: 'variants',
+  })
+  assert.equal(full5001.items.length, 5001)
+  assert.equal(full5001.count, 5001)
+
+  // Hitting maxPages (50) with 5,001 items MUST throw PAGINATION_CAP_EXCEEDED (never silently truncate to 5,000!)
+  await assert.rejects(
+    () =>
+      paginateAllByCount<{ id: string }>({
+        fetchPage: async (offset, limit) => {
+          const end = Math.min(5001, offset + limit)
+          const items: Array<{ id: string }> = []
+          for (let i = offset; i < end; i++) items.push({ id: `v_${i}` })
+          return { items, count: 5001 }
+        },
+        getId: x => x.id,
+        pageSize: 100,
+        maxPages: 50,
+        resourceLabel: 'variants',
+      }),
+    (err: unknown) => (err as { code?: string })?.code === 'PAGINATION_CAP_EXCEEDED'
+  )
+
+  // Empty page before reaching count MUST throw PAGINATION_INCOMPLETE
+  await assert.rejects(
+    () =>
+      paginateAllByCount<{ id: string }>({
+        fetchPage: async offset => ({
+          items: offset === 0 ? [{ id: 'v_1' }] : [],
+          count: 5,
+        }),
+        getId: x => x.id,
+        pageSize: 100,
+        resourceLabel: 'variants',
+      }),
+    (err: unknown) => (err as { code?: string })?.code === 'PAGINATION_INCOMPLETE'
+  )
+
+  // Repeated duplicate IDs without progress MUST throw PAGINATION_NO_PROGRESS
+  await assert.rejects(
+    () =>
+      paginateAllByCount<{ id: string }>({
+        fetchPage: async () => ({
+          items: [{ id: 'v_dup' }],
+          count: 5,
+        }),
+        getId: x => x.id,
+        pageSize: 100,
+        resourceLabel: 'variants',
+      }),
+    (err: unknown) => (err as { code?: string })?.code === 'PAGINATION_NO_PROGRESS'
   )
 })

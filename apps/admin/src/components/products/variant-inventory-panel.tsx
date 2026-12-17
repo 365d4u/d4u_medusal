@@ -28,13 +28,17 @@ import {
   extractVariantOptionMap,
   extractVariantPrimaryInventoryItem,
   getInFlightInventoryWriteKeysForItemIds,
+  getRememberedVariantInventoryLinks,
   isInventoryWriteInFlight,
   makeInventoryWriteKey,
   mergeAuthoritativeInventoryItemsIntoVariants,
+  mergeInventoryLevelByLocation,
   orderLocationsWithDefaultFirst,
   parseCommaSeparatedOptionValues,
   parseNonNegativeInventoryQuantity,
   phase4CatalogApi,
+  rememberVariantInventoryLinks,
+  resolveVariantInventoryRestorePlan,
   subscribeInventoryWriteEvents,
   type AdminInventoryItem,
   type AdminProductOption,
@@ -134,6 +138,7 @@ export function VariantInventoryPanel({
   const [varOptions, setVarOptions] = React.useState<Record<string, string>>({})
   const [varUsdInput, setVarUsdInput] = React.useState('')
   const [varInitialUsdInput, setVarInitialUsdInput] = React.useState('')
+  const [variantFormError, setVariantFormError] = React.useState<string | null>(null)
   const [savingVariant, setSavingVariant] = React.useState(false)
   const [confirmDeleteVariantId, setConfirmDeleteVariantId] = React.useState<string | null>(null)
   const [deletingVariantId, setDeletingVariantId] = React.useState<string | null>(null)
@@ -231,6 +236,11 @@ export function VariantInventoryPanel({
         locationsForbidden = 'forbidden' in locationsRes && Boolean(locationsRes.forbidden)
       }
 
+      // P1-B: Remember every tracked variant's original `(inventory_item_id, required_quantity)`
+      for (const rv of fetchedVariants) {
+        rememberVariantInventoryLinks(rv)
+      }
+
       setRichVariants(fetchedVariants)
       setStockLocations(fetchedLocations)
       syncStockInputsFromVariants(fetchedVariants, fetchedLocations)
@@ -258,50 +268,49 @@ export function VariantInventoryPanel({
     }
   }, [loadInventoryData])
 
-  // P0-2: Subscribe to module-level inventory write events so every variant sharing an
-  // `inventory_item_id` stays locked while queued and refreshes immediately upon settlement!
+  // P0-2 + P1-A: Subscribe to module-level inventory write events.
+  // Merge ONLY the settled `event.locationId` level so a delayed response on Location A
+  // NEVER overwrites or wipes a level created concurrently at Location B!
   React.useEffect(() => {
     return subscribeInventoryWriteEvents(event => {
       if (!mountedRef.current) return
       setQueueTick(n => n + 1)
       if (event.type === 'settled' && event.updatedItem?.id) {
-        const updated = event.updatedItem
+        const incoming = event.updatedItem
+        const targetLoc = event.locationId
         setRichVariants(prev => {
           let touched = false
           const next = prev.map(rv => {
             const links = rv.inventory_items || []
             const matches = links.some(
-              l => l.inventory?.id === updated.id || l.inventory_item_id === updated.id
+              l => l.inventory?.id === incoming.id || l.inventory_item_id === incoming.id
             )
             if (!matches) return rv
             touched = true
             return {
               ...rv,
-              inventory_items: links.map(l =>
-                l.inventory?.id === updated.id || l.inventory_item_id === updated.id
-                  ? { ...l, inventory_item_id: updated.id, inventory: updated }
-                  : l
-              ),
+              inventory_items: links.map(l => {
+                if (l.inventory?.id !== incoming.id && l.inventory_item_id !== incoming.id) {
+                  return l
+                }
+                const mergedInv =
+                  mergeInventoryLevelByLocation(l.inventory, incoming, targetLoc) || incoming
+                return { ...l, inventory_item_id: incoming.id, inventory: mergedInv }
+              }),
             }
           })
-          if (touched) {
-            const updatedLevel = (updated.location_levels || []).find(
-              l => l.location_id === event.locationId
-            )
-            if (updatedLevel) {
-              setStockInputs(prevInputs => {
-                const nextInputs = { ...prevInputs }
-                for (const rv of next) {
-                  const inv = extractVariantPrimaryInventoryItem(rv)
-                  if (inv?.id === updated.id) {
-                    nextInputs[`${rv.id}:${event.locationId}`] = String(
-                      updatedLevel.stocked_quantity
-                    )
-                  }
+          if (touched && event.updatedLevel) {
+            const qtyStr = String(event.updatedLevel.stocked_quantity)
+            setStockInputs(prevInputs => {
+              const nextInputs = { ...prevInputs }
+              for (const rv of next) {
+                const inv = extractVariantPrimaryInventoryItem(rv)
+                if (inv?.id === incoming.id) {
+                  nextInputs[`${rv.id}:${targetLoc}`] = qtyStr
                 }
-                return nextInputs
-              })
-            }
+              }
+              return nextInputs
+            })
           }
           return touched ? next : prev
         })
@@ -439,11 +448,13 @@ export function VariantInventoryPanel({
     setVarOptions(defaults)
     setVarUsdInput('')
     setVarInitialUsdInput('')
+    setVariantFormError(null)
     setVariantDialogOpen(true)
   }
 
   const openEditVariant = (v: Phase4ProductVariant) => {
     if (!canWrite) return
+    rememberVariantInventoryLinks(v)
     setEditingVariant(v)
     setVarTitle(v.title || '')
     setVarSku(v.sku || '')
@@ -459,6 +470,7 @@ export function VariantInventoryPanel({
         : ''
     setVarUsdInput(initialUsd)
     setVarInitialUsdInput(initialUsd)
+    setVariantFormError(null)
     setVariantDialogOpen(true)
   }
 
@@ -506,6 +518,7 @@ export function VariantInventoryPanel({
       cleanOptions[opt.title] = val
     }
 
+    setVariantFormError(null)
     setSavingVariant(true)
     try {
       if (!editingVariant) {
@@ -570,28 +583,68 @@ export function VariantInventoryPanel({
           return
         }
 
-        // P1-1: When re-enabling `manage_inventory: false -> true`, reuse an existing orphaned
-        // inventory item matching the SKU to prevent Medusa's `IDX_inventory_item_sku` conflict!
-        if (
-          manageChanged &&
-          !varInitialManageInventory &&
-          varManageInventory &&
-          cleanSku &&
-          canReadInventoryApi &&
-          !extractVariantPrimaryInventoryItem(editingVariant)
-        ) {
-          const existingRes = await phase4CatalogApi.listInventoryItems({
-            sku: [cleanSku],
-            limit: 5,
-          })
-          const exactItem = (existingRes.inventory_items || []).find(
-            it => (it.sku || '').trim() === cleanSku
-          )
-          if (exactItem?.id) {
-            await phase4CatalogApi.linkVariantInventoryItem(product.id, editingVariant.id, {
-              inventory_item_id: exactItem.id,
-              required_quantity: 1,
+        // P1-B: Preserve exact original `(inventory_item_id, required_quantity)` before turning off,
+        // and restore exact links (or block auto-creating an empty item when original link cannot be verified)!
+        if (manageChanged && varInitialManageInventory && !varManageInventory) {
+          rememberVariantInventoryLinks(editingVariant)
+        }
+
+        if (manageChanged && !varInitialManageInventory && varManageInventory) {
+          const remembered = getRememberedVariantInventoryLinks(editingVariant.id)
+          let verifiedRememberedItemsById: Map<string, AdminInventoryItem> | undefined
+          let skuLookupItems: AdminInventoryItem[] | undefined
+
+          if (remembered.length > 0 && canReadInventoryApi) {
+            verifiedRememberedItemsById = await phase4CatalogApi.listInventoryItemsByIds(
+              remembered.map(l => l.inventory_item_id)
+            )
+          } else if (remembered.length === 0 && cleanSku && canReadInventoryApi) {
+            const existingRes = await phase4CatalogApi.listInventoryItems({
+              sku: [cleanSku],
+              limit: 5,
             })
+            skuLookupItems = existingRes.inventory_items || []
+          }
+
+          const restorePlan = resolveVariantInventoryRestorePlan({
+            variant: editingVariant,
+            effectiveSku: cleanSku,
+            rememberedLinks: remembered,
+            verifiedRememberedItemsById,
+            skuLookupItems,
+          })
+
+          if (restorePlan.kind === 'block') {
+            const blockMsg =
+              restorePlan.reason === 'no_sku_and_no_history'
+                ? t(
+                    '无 SKU 变体缺少原库存项记录，已阻止自动新建空库存项（请先核对原库存项关联）。',
+                    'No-SKU variant lacks original inventory link history; auto-creating an empty item is blocked.'
+                  )
+                : restorePlan.reason === 'remembered_item_missing'
+                  ? t(
+                      '原关联库存项在服务端已不存在，已阻止自动重绑空库存项。',
+                      'Original inventory item no longer exists on server; auto-rebind blocked.'
+                    )
+                  : restorePlan.reason === 'ambiguous_sku_match'
+                    ? t(
+                        '存在多个相同 SKU 的库存项，无法唯一确认原关联，已阻止自动重绑。',
+                        'Multiple inventory items match this SKU; auto-rebind blocked.'
+                      )
+                    : t(
+                        '无法确认该变体原关联库存项 ID 与用量（可能为异 SKU 共享库存），已阻止自动新建空库存项。',
+                        'Cannot confirm original inventory item ID & required quantity (e.g. cross-SKU shared item); auto-creating an empty item is blocked.'
+                      )
+            setVariantFormError(blockMsg)
+            toast.error(blockMsg)
+            setSavingVariant(false)
+            return
+          }
+
+          if (restorePlan.kind === 'restore_links') {
+            for (const link of restorePlan.links) {
+              await phase4CatalogApi.linkVariantInventoryItem(product.id, editingVariant.id, link)
+            }
           }
         }
 
@@ -1417,6 +1470,12 @@ export function VariantInventoryPanel({
                     'Inventory unavailable; inventory tracking switch is locked to protect SKU links.'
                   )}
                 </p>
+              )}
+              {variantFormError && (
+                <Alert variant="destructive" data-testid="variant-form-restore-blocked-error">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertDescription className="text-xs">{variantFormError}</AlertDescription>
+                </Alert>
               )}
             </div>
 

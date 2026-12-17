@@ -59,6 +59,7 @@ import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
   phase4CatalogApi,
+  validateProductDetailIntegrity,
   type AdminSalesChannel,
   type Phase4ProductDetail,
 } from '@/lib/phase4-catalog-api'
@@ -576,9 +577,16 @@ export function ProductEditorSheet({
     [pricingForm, locale]
   )
 
+  const isProductIntegrityValid = React.useMemo(() => {
+    if (!activeId) return true
+    return Boolean(product && validateProductDetailIntegrity(product, activeId).ok)
+  }, [activeId, product])
+
   const isProductLoaded =
     !activeId ||
-    (productLoadState.status === 'loaded' && productLoadState.loadedProductId === activeId)
+    (productLoadState.status === 'loaded' &&
+      productLoadState.loadedProductId === activeId &&
+      isProductIntegrityValid)
   const isPricingLoaded =
     Boolean(activeId) &&
     pricingLoadState.status === 'loaded' &&
@@ -614,9 +622,17 @@ export function ProductEditorSheet({
     selectedSalesChannelIds.length,
   ])
 
+  const defaultChannelUnresolved = Boolean(
+    !activeId &&
+      salesChannelsStatus === 'loaded' &&
+      defaultSalesChannelId &&
+      !salesChannels.some(sc => sc.id === defaultSalesChannelId)
+  )
   const createBlockedByChannelsLoading = !activeId && salesChannelsStatus === 'loading'
   const createBlockedByChannelsError =
-    !activeId && salesChannelsStatus === 'error' && !allowCreateWithoutChannels
+    !activeId &&
+    (salesChannelsStatus === 'error' || defaultChannelUnresolved) &&
+    !allowCreateWithoutChannels
 
   React.useEffect(() => {
     if (!lastDeletedTagId) return
@@ -688,11 +704,11 @@ export function ProductEditorSheet({
         )
         return
       }
-      if (salesChannelsStatus === 'error' && !allowCreateWithoutChannels) {
+      if (createBlockedByChannelsError) {
         toast.error(
           t(
-            '销售渠道加载失败，请先重试或勾选确认无渠道创建',
-            'Sales channels failed to load. Retry or confirm creating without channels.'
+            '店铺默认销售渠道未能解析，请先重试或勾选确认无渠道创建',
+            'Store default sales channel could not be resolved. Retry or confirm creating without channels.'
           )
         )
         return
