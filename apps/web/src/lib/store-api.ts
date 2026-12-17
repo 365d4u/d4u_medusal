@@ -50,8 +50,14 @@ export interface CombinedPaymentConflictItem {
 export type PaymentCardTargetType =
   | 'custom_draft'
   | 'custom_order'
+  | 'shipping_fee_bill'
   | 'standard_draft'
   | 'standard_order'
+
+export type ShippingFeeBillSourceOrderType =
+  | 'native_order'
+  | 'custom_order'
+  | 'legacy_order'
 
 /**
  * Strictly matches backend `billingKeys` in apps/backend/src/workflows/customization/intents.ts.
@@ -250,28 +256,131 @@ export function resolveTimelineStageState(
   }
 }
 
-export interface PublicPaymentCardItem {
+export interface PublicCustomOrderCardItem {
+  item_type?: 'custom_order'
   target_type?: PaymentCardTargetType
   custom_order_no: string
   custom_order_id: string
+  shipping_fee_bill_id?: never
   amount_cents: number
   suggested_amount_cents: number
   allow_customer_deselect: boolean
+  allow_amount_edit?: false
   item_kind?: 'new_draft_deposit' | 'active_order_installment' | 'active_order_balance'
   label?: string
 }
 
+export interface ShippingFeeBillCardMetadata {
+  item_type: 'shipping_fee_bill'
+  shipping_fee_bill_id: string
+  bill_no: string
+  source_order_type: ShippingFeeBillSourceOrderType
+  source_order_id: string | null
+  source_order_no: string
+  original_shipping_method: string | null
+  requested_shipping_method: string
+  custom_order_id?: never
+  custom_order_no?: never
+}
+
+export interface PublicShippingFeeBillCardItem extends ShippingFeeBillCardMetadata {
+  target_type: 'shipping_fee_bill'
+  item_kind: 'shipping_fee_bill'
+  amount_cents: number
+  suggested_amount_cents: number
+  allow_customer_deselect: boolean
+  allow_amount_edit?: false
+  label?: string
+}
+
+export type PublicPaymentCardItem =
+  | PublicCustomOrderCardItem
+  | PublicShippingFeeBillCardItem
+
+export function isShippingFeeBillItem<T extends { item_type?: string }>(
+  item: T
+): item is Extract<T, { item_type: 'shipping_fee_bill' }> {
+  return item.item_type === 'shipping_fee_bill'
+}
+
+export function paymentTargetId(
+  item:
+    | Pick<PublicCustomOrderCardItem, 'item_type' | 'custom_order_id'>
+    | Pick<PublicShippingFeeBillCardItem, 'item_type' | 'shipping_fee_bill_id'>
+): string {
+  return item.item_type === 'shipping_fee_bill'
+    ? item.shipping_fee_bill_id
+    : item.custom_order_id
+}
+
+export function isShippingUpgrade(item: {
+  original_shipping_method?: string | null
+  requested_shipping_method?: string | null
+}): boolean {
+  const original = item.original_shipping_method?.trim() ?? ''
+  const requested = item.requested_shipping_method?.trim() ?? ''
+  return Boolean(
+    original && requested && original.toLowerCase() !== requested.toLowerCase()
+  )
+}
+
+export function formatShippingFeeBillBadge(item: {
+  original_shipping_method?: string | null
+  requested_shipping_method?: string | null
+}): 'Logistics Upgrade' | 'Shipping Fee' {
+  return isShippingUpgrade(item) ? 'Logistics Upgrade' : 'Shipping Fee'
+}
+
+export function formatShippingMethodTransition(item: {
+  original_shipping_method?: string | null
+  requested_shipping_method?: string | null
+}): string {
+  const original = item.original_shipping_method?.trim() ?? ''
+  const requested = item.requested_shipping_method?.trim() ?? ''
+  if (original && requested) {
+    return `${original} → ${requested}`
+  }
+  return requested || original
+}
+
+export function resolvePaymentCardItemReference(
+  item:
+    | Pick<PublicCustomOrderCardItem, 'item_type' | 'custom_order_no'>
+    | Pick<PublicShippingFeeBillCardItem, 'item_type' | 'bill_no'>
+): string {
+  return item.item_type === 'shipping_fee_bill'
+    ? item.bill_no
+    : item.custom_order_no
+}
+
 export function resolvePaymentCardItemTitle(
-  item: Pick<PublicPaymentCardItem, 'label' | 'custom_order_no'>
+  item:
+    | Pick<PublicCustomOrderCardItem, 'item_type' | 'label' | 'custom_order_no'>
+    | Pick<
+        PublicShippingFeeBillCardItem,
+        | 'item_type'
+        | 'label'
+        | 'bill_no'
+        | 'original_shipping_method'
+        | 'requested_shipping_method'
+      >
 ): string {
   const trimmedLabel = typeof item.label === 'string' ? item.label.trim() : ''
-  return trimmedLabel || item.custom_order_no
+  if (trimmedLabel) return trimmedLabel
+  if (item.item_type === 'shipping_fee_bill') {
+    const badge = formatShippingFeeBillBadge(item)
+    const method = item.requested_shipping_method?.trim()
+    return method ? `${badge} · ${method}` : item.bill_no
+  }
+  return item.custom_order_no
 }
 
 export function formatPaymentCardItemKind(
   kind?: PublicPaymentCardItem['item_kind'] | string
 ): string {
   switch (kind) {
+    case 'shipping_fee_bill':
+      return 'Shipping Fee'
     case 'new_draft_deposit':
       return 'Draft Deposit'
     case 'active_order_installment':
@@ -283,17 +392,29 @@ export function formatPaymentCardItemKind(
   }
 }
 
-export interface PublicSettledItem {
-  custom_order_id: string
-  custom_order_no: string
-  allocated_amount_cents: number
-}
+export type PublicSettledItem =
+  | {
+      item_type?: 'custom_order'
+      custom_order_id: string
+      custom_order_no: string
+      allocated_amount_cents: number
+    }
+  | (ShippingFeeBillCardMetadata & {
+      allocated_amount_cents: number
+    })
 
-export interface PaymentCardReceiptItem {
-  order_no: string
-  title: string
-  amount_cents: number
-}
+export type PaymentCardReceiptItem =
+  | {
+      item_type?: 'custom_order'
+      order_no: string
+      title: string
+      amount_cents: number
+    }
+  | (ShippingFeeBillCardMetadata & {
+      order_no: string
+      title: string
+      amount_cents: number
+    })
 
 export interface PaymentCardReceipt {
   amount_cents: number
@@ -1390,12 +1511,14 @@ export function describeStoreError(
         return 'This payment amount exceeds the single-transaction limit for Credit Card and Apple Pay. Please select PayPal or contact your jewelry advisor.'
       case 'COMBINED_PAYMENT_CONFLICT':
         return 'One or more pieces on this payment card have updated balances or statuses. Review the details below before retrying.'
+      case 'SHIPPING_BILL_NOT_PAYABLE':
+        return 'This shipping fee bill is no longer payable — it may have already been settled or updated.'
       case 'PAYMENT_PENDING':
         return 'Your payment is still being confirmed by the payment provider. Please wait a moment and click Retry Verification below.'
       case 'SESSION_NOT_READY':
         return 'Your payment confirmation is still finalizing with the provider. Please try again in a few seconds.'
       case 'UNALLOCATED_NEEDS_REFUND':
-        return 'Your funds have been safely recorded, and our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment.'
+        return 'Your payment was captured — please do not submit another payment. Our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment. Please contact support@custom365d.com with your payment reference.'
       case 'CAPTURE_REFUNDED':
         return 'This duplicate or unallocated payment has already been refunded to your original payment method.'
       case 'PROVIDER_DISABLED':
@@ -1730,6 +1853,7 @@ export type StatelessReturnCheckOutcome =
   | { kind: 'pending'; message: string; cleanupLocal: false }
   | { kind: 'cancelled'; message: string; cleanupLocal: boolean }
   | { kind: 'failed'; message: string; cleanupLocal: true }
+  | { kind: 'unallocated'; message: string; cleanupLocal: true }
   | { kind: 'auth_required'; error: StoreApiError }
   | { kind: 'error'; message: string; canRetry: boolean }
 
@@ -1800,6 +1924,17 @@ export async function runStatelessReturnCheck(
       err.code === 'AUTH_REQUIRED'
     ) {
       return { kind: 'auth_required', error: err }
+    }
+
+    if (
+      err instanceof StoreApiError &&
+      err.code === 'UNALLOCATED_NEEDS_REFUND'
+    ) {
+      return {
+        kind: 'unallocated',
+        message: describeStoreError(err, { phase: 'capture' }),
+        cleanupLocal: true,
+      }
     }
 
     if (readOnly) {

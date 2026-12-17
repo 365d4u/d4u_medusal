@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
+import { Truck } from 'lucide-react'
 import { formatDateTime, formatMilestoneFundingLabel } from '@/lib/format'
 import { captureBffOrderPaymentIntent } from '@/lib/account-api'
 import {
@@ -19,8 +20,12 @@ import {
   clearPaymentContext,
   describeStoreError,
   formatPaymentMethodLabel,
+  formatShippingFeeBillBadge,
+  formatShippingMethodTransition,
   isCombinedCardCaptureReceipt,
   isPaymentCardReceiptResponse,
+  isShippingFeeBillItem,
+  isShippingUpgrade,
   resolvePaymentContext,
   runStatelessReturnCheck,
   StoreApiError,
@@ -218,6 +223,17 @@ export function PaymentReturnClient() {
           return
         }
 
+        if (outcome.kind === 'unallocated') {
+          setPhase('unallocated')
+          setMessage(outcome.message)
+          cleanupMatchedPayment(localCtx, {
+            intentId: queryIntentId,
+            ref: queryRef,
+            orderId: queryOrderId,
+          })
+          return
+        }
+
         if (outcome.kind === 'error') {
           setCanRetryError(outcome.canRetry)
           setPhase('error')
@@ -396,100 +412,166 @@ export function PaymentReturnClient() {
           </p>
         </Card>
       ) : phase === 'settled' && statelessReceipt ? (
-        <Card padding="lg" className="space-y-6">
-          <div className="text-center space-y-3 border-b border-[#E5E5E5] pb-6">
-            <Badge variant="success">✓ Payment Confirmed</Badge>
-            <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.02em] text-[#0B0B0B]">
-              Payment Confirmed Receipt
-            </h1>
-            <p className="text-3xl sm:text-4xl font-bold text-[#0B0B0B] tabular-nums">
-              <MoneyText
-                cents={statelessReceipt.amount_cents}
-                currencyCode={statelessReceipt.currency_code}
-              />
-            </p>
-            <p className="text-xs text-[#595959] tabular-nums">
-              {formatPaymentMethodLabel(statelessReceipt.payment_method)}
-              {statelessReceipt.paid_at
-                ? ` · Paid ${formatDateTime(statelessReceipt.paid_at)}`
-                : ''}
-            </p>
-          </div>
+        (() => {
+          const receiptHasShipping = statelessReceipt.items.some(
+            isShippingFeeBillItem
+          )
+          const receiptHasCustom = statelessReceipt.items.some(
+            (item) => !isShippingFeeBillItem(item)
+          )
+          const settledHeading =
+            receiptHasShipping && !receiptHasCustom
+              ? 'Settled Shipping Fee'
+              : receiptHasShipping && receiptHasCustom
+                ? 'Settled Items'
+                : 'Settled Jewelry Pieces'
 
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959]">
-                Settled Jewelry Pieces
-              </h2>
-              {statelessReceipt.masked_customer_email ? (
-                <span className="text-xs text-[#737373] font-mono">
-                  {statelessReceipt.masked_customer_email}
-                </span>
-              ) : null}
-            </div>
-            {statelessReceipt.items.length > 0 ? (
-              <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
-                {statelessReceipt.items.map((item, idx) => (
-                  <div
-                    key={`${item.order_no}-${idx}`}
-                    className="p-4 flex items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="text-sm font-semibold text-[#0B0B0B]">
-                        {item.title || item.order_no}
-                      </p>
-                      <p className="text-xs text-[#595959] tabular-nums">
-                        Order {item.order_no} · Insured Physical Delivery
-                      </p>
-                    </div>
-                    <p className="text-sm font-semibold text-[#15803D] shrink-0">
-                      <MoneyText
-                        cents={item.amount_cents}
-                        currencyCode={statelessReceipt.currency_code}
-                      />
-                    </p>
-                  </div>
-                ))}
+          return (
+            <Card padding="lg" className="space-y-6" data-testid="return-settled-receipt">
+              <div className="text-center space-y-3 border-b border-[#E5E5E5] pb-6">
+                <Badge variant="success">✓ Payment Confirmed</Badge>
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.02em] text-[#0B0B0B]">
+                  Payment Confirmed Receipt
+                </h1>
+                <p
+                  className="text-3xl sm:text-4xl font-bold text-[#0B0B0B] tabular-nums"
+                  data-testid="return-receipt-total"
+                >
+                  <MoneyText
+                    cents={statelessReceipt.amount_cents}
+                    currencyCode={statelessReceipt.currency_code}
+                  />
+                </p>
+                <p className="text-xs text-[#595959] tabular-nums">
+                  {formatPaymentMethodLabel(statelessReceipt.payment_method)}
+                  {statelessReceipt.paid_at
+                    ? ` · Paid ${formatDateTime(statelessReceipt.paid_at)}`
+                    : ''}
+                </p>
               </div>
-            ) : (
-              <p className="text-sm text-[#595959]">
-                Your payment has been confirmed and applied to the associated fine jewelry order(s).
-              </p>
-            )}
-          </div>
 
-          <div className="rounded-xl border border-[#C9A96E]/45 bg-[#FAF7F0] p-4 text-xs sm:text-sm text-[#595959] leading-relaxed">
-            Order updates belong to{' '}
-            <span className="font-semibold text-[#0D0D0D]">
-              {statelessReceipt.masked_customer_email || 'the order owner'}
-            </span>
-            . Sign in with a one-time 6-digit email code to track 4-stage progress, approve 3D previews, and manage your order in My Account.
-          </div>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959]">
+                    {settledHeading}
+                  </h2>
+                  {statelessReceipt.masked_customer_email ? (
+                    <span className="text-xs text-[#737373] font-mono">
+                      {statelessReceipt.masked_customer_email}
+                    </span>
+                  ) : null}
+                </div>
+                {statelessReceipt.items.length > 0 ? (
+                  <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
+                    {statelessReceipt.items.map((item, idx) =>
+                      isShippingFeeBillItem(item) ? (
+                        <div
+                          key={`${item.bill_no}-${idx}`}
+                          className="p-4 flex items-start justify-between gap-4 bg-[#F6F6F6]/60"
+                          data-testid={`return-shipping-item-${item.bill_no}`}
+                        >
+                          <div className="min-w-0 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge
+                                variant={isShippingUpgrade(item) ? 'dark' : 'neutral'}
+                              >
+                                <Truck className="h-3 w-3" aria-hidden="true" />
+                                {formatShippingFeeBillBadge(item)}
+                              </Badge>
+                              <span className="text-xs text-[#737373]">
+                                Separate shipping charge
+                              </span>
+                            </div>
+                            <p className="text-sm font-semibold text-[#0B0B0B]">
+                              {item.title || formatShippingFeeBillBadge(item)}
+                            </p>
+                            <p className="text-xs font-medium text-[#111111]">
+                              {formatShippingMethodTransition(item)}
+                            </p>
+                            <p className="text-xs text-[#595959] tabular-nums">
+                              Order #{item.source_order_no} · Bill {item.bill_no}
+                            </p>
+                          </div>
+                          <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
+                            <MoneyText
+                              cents={item.amount_cents}
+                              currencyCode={statelessReceipt.currency_code}
+                            />
+                          </p>
+                        </div>
+                      ) : (
+                        <div
+                          key={`${item.order_no}-${idx}`}
+                          className="p-4 flex items-center justify-between gap-4"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-sm font-semibold text-[#0B0B0B]">
+                              {item.title || item.order_no}
+                            </p>
+                            <p className="text-xs text-[#595959] tabular-nums">
+                              Order {item.order_no} · Insured Physical Delivery
+                            </p>
+                          </div>
+                          <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
+                            <MoneyText
+                              cents={item.amount_cents}
+                              currencyCode={statelessReceipt.currency_code}
+                            />
+                          </p>
+                        </div>
+                      )
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm text-[#595959]">
+                    Your payment has been confirmed and recorded.
+                  </p>
+                )}
+              </div>
 
-          <ComplianceAssurance compact />
+              <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-xs sm:text-sm text-[#595959] leading-relaxed">
+                Order updates belong to{' '}
+                <span className="font-semibold text-[#0B0B0B]">
+                  {statelessReceipt.masked_customer_email || 'the order owner'}
+                </span>
+                .
+                {receiptHasShipping && !receiptHasCustom
+                  ? ' Your shipping fee payment has been applied to your delivery arrangements. Sign in with your email to review your order history in My Account.'
+                  : ' Sign in with a one-time 6-digit email code to track 4-stage progress, approve 3D previews, and manage your order in My Account.'}
+              </div>
 
-          <div className="flex flex-col sm:flex-row gap-3 pt-2">
-            <ButtonLink
-              href="/account/custom-orders"
-              variant="primary"
-              className="flex-1 bg-[#0D0D0D] hover:bg-[#262626]"
-            >
-              Manage your order in My Account
-            </ButtonLink>
-            {savedCardToken ? (
-              <ButtonLink
-                href={`/pay/${encodeURIComponent(savedCardToken)}`}
-                variant="secondary"
-              >
-                View Payment Card
-              </ButtonLink>
-            ) : (
-              <ButtonLink href="/" variant="secondary" prefetch={false}>
-                Continue Shopping
-              </ButtonLink>
-            )}
-          </div>
-        </Card>
+              {receiptHasCustom ? <ComplianceAssurance compact /> : null}
+
+              <div className="flex flex-col sm:flex-row gap-3 pt-2">
+                <ButtonLink
+                  href={
+                    receiptHasShipping && !receiptHasCustom
+                      ? '/account/orders'
+                      : '/account/custom-orders'
+                  }
+                  variant="primary"
+                  className="flex-1 bg-[#0B0B0B] hover:bg-[#262626]"
+                >
+                  {receiptHasShipping && !receiptHasCustom
+                    ? 'View My Orders in My Account'
+                    : 'Manage your order in My Account'}
+                </ButtonLink>
+                {savedCardToken ? (
+                  <ButtonLink
+                    href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                    variant="secondary"
+                  >
+                    View Payment Card
+                  </ButtonLink>
+                ) : (
+                  <ButtonLink href="/" variant="secondary" prefetch={false}>
+                    Continue Shopping
+                  </ButtonLink>
+                )}
+              </div>
+            </Card>
+          )
+        })()
       ) : phase === 'settled' && receipt ? (
         <Card padding="lg" className="space-y-6">
           <div className="text-center space-y-3 border-b border-[#E5E5E5] pb-6">
@@ -819,32 +901,44 @@ export function PaymentReturnClient() {
           </div>
         </Card>
       ) : phase === 'unallocated' ? (
-        <Card padding="lg" className="space-y-5">
+        <Card padding="lg" className="space-y-5" data-testid="return-unallocated-capture">
           <div className="text-center space-y-3">
-            <Badge variant="warning">Priority Concierge Assistance</Badge>
+            <Badge variant="warning">Payment Captured · Support Assistance</Badge>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-              Funds Safely Recorded · Concierge &amp; Finance Notified
+              Payment Captured — Please Do Not Pay Again
             </h1>
             <p className="text-sm text-[#595959] leading-relaxed max-w-lg mx-auto">
               {message ||
-                'Your funds have been safely recorded. Because an order balance or status changed during checkout, our jewelry concierge and finance team have been notified automatically and will prioritize your refund or adjustment.'}
+                'Your payment was captured — please do not submit another payment. Because an item on this payment card could no longer be allocated, our jewelry concierge and finance team have been notified automatically and will prioritize your refund or adjustment.'}
             </p>
           </div>
-          {context?.intent_no ? (
-            <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
-              Reference Number:{' '}
-              <span className="font-semibold text-[#0B0B0B] tabular-nums">
-                {context.intent_no}
-              </span>
-            </div>
-          ) : null}
+          <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center space-y-1 text-xs text-[#595959]">
+            {context?.intent_no || queryRef ? (
+              <p>
+                Reference Number:{' '}
+                <span className="font-semibold text-[#0B0B0B] tabular-nums">
+                  {context?.intent_no ?? queryRef}
+                </span>
+              </p>
+            ) : null}
+            <p>
+              Please contact{' '}
+              <a
+                href={`mailto:support@custom365d.com?subject=${encodeURIComponent(`Payment Reference ${context?.intent_no ?? queryRef ?? 'Review'}`)}`}
+                className="font-semibold text-[#0B0B0B] underline underline-offset-4"
+              >
+                support@custom365d.com
+              </a>{' '}
+              with this reference if you need immediate assistance.
+            </p>
+          </div>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             <ButtonLink
-              href="/account/custom-orders"
+              href="/contact"
               variant="primary"
               className="w-full sm:w-auto"
             >
-              View My Custom Orders
+              Contact Support
             </ButtonLink>
             <ButtonLink href="/" variant="secondary" className="w-full sm:w-auto">
               Return to Studio Home
