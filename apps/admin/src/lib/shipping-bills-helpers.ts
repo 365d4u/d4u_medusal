@@ -18,6 +18,27 @@ export const MAX_MANUAL_INVOICE_NOTE_LENGTH = 2000
 export const MAX_FORCE_SHIP_REASON_LENGTH = 500
 export const MAX_SHIPPING_BILL_REASON_LENGTH = 1000
 
+export class ShippingBillRefundStorageError extends Error {
+  readonly code: 'STORAGE_UNAVAILABLE' | 'STORAGE_CORRUPTED' | 'STORAGE_WRITE_FAILED'
+
+  constructor(
+    code: 'STORAGE_UNAVAILABLE' | 'STORAGE_CORRUPTED' | 'STORAGE_WRITE_FAILED',
+    message?: string
+  ) {
+    super(message || code)
+    this.name = 'ShippingBillRefundStorageError'
+    this.code = code
+  }
+}
+
+/**
+ * Parses a positive USD dollar input into exact positive safe integer cents
+ * matching `packages/contracts/src/shipping-fee-bill.ts` (no artificial $1M cap).
+ */
+export function parseShippingBillUsdToCents(raw: string): number | null {
+  return parseMajorToCents(raw, { allowZero: false, maxCents: Number.MAX_SAFE_INTEGER })
+}
+
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const LOWERCASE_UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const HTTPS_URL_RE = /^https:\/\/[^\s]+$/
@@ -206,7 +227,7 @@ export function validateCreateShippingBillDraft(
         : '请填写升级/目标物流方式（1–120 个字符）。',
     }
   }
-  const amountCents = parseMajorToCents(draft.amount_usd)
+  const amountCents = parseShippingBillUsdToCents(draft.amount_usd)
   if (amountCents === null) {
     return {
       ok: false,
@@ -350,7 +371,8 @@ export function validateManualInvoiceDraft(
 }
 
 // ============================================================================
-// sessionStorage Idempotency Key Store for Shipping Fee Bill Refunds
+// Strict sessionStorage Idempotency Key Store for Shipping Fee Bill Refunds
+// NEVER swallows storage read/parse/write failures; requires read-back verification.
 // ============================================================================
 
 interface MinimalStorage {
@@ -358,17 +380,50 @@ interface MinimalStorage {
   setItem(key: string, value: string): void
 }
 
-const memoryRefundKeyMap = new Map<string, string>()
-
-function getSessionStorageSafe(): MinimalStorage | null {
+function getSessionStorageStrict(): MinimalStorage | null {
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       return window.sessionStorage
     }
   } catch {
-    // Ignore restricted storage
+    return null
   }
   return null
+}
+
+function readRefundKeyMapStrict(storage: MinimalStorage): Record<string, string> {
+  let raw: string | null
+  try {
+    raw = storage.getItem(SHIPPING_BILL_REFUND_KEYS_STORAGE)
+  } catch {
+    throw new ShippingBillRefundStorageError(
+      'STORAGE_UNAVAILABLE',
+      'Unable to read refund idempotency storage.'
+    )
+  }
+  if (!raw) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new ShippingBillRefundStorageError(
+      'STORAGE_CORRUPTED',
+      'Refund idempotency storage is corrupted.'
+    )
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ShippingBillRefundStorageError(
+      'STORAGE_CORRUPTED',
+      'Refund idempotency storage has invalid format.'
+    )
+  }
+  const map: Record<string, string> = {}
+  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof v === 'string' && v.trim()) {
+      map[k] = v
+    }
+  }
+  return map
 }
 
 export function buildShippingBillRefundSignature(
@@ -383,37 +438,36 @@ export function getOrCreateShippingBillRefundKey(
   billId: string,
   amountCents: number,
   reason: string,
-  storage: MinimalStorage | null = getSessionStorageSafe()
+  storage: MinimalStorage | null = getSessionStorageStrict()
 ): string {
-  const sig = buildShippingBillRefundSignature(billId, amountCents, reason)
-  const map: Record<string, string> = {}
-  for (const [k, v] of memoryRefundKeyMap.entries()) map[k] = v
-  if (storage) {
-    try {
-      const raw = storage.getItem(SHIPPING_BILL_REFUND_KEYS_STORAGE)
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>
-        for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === 'string' && v) {
-            map[k] = v
-            memoryRefundKeyMap.set(k, v)
-          }
-        }
-      }
-    } catch {
-      // Ignore parse failures
-    }
+  if (!storage) {
+    throw new ShippingBillRefundStorageError(
+      'STORAGE_UNAVAILABLE',
+      'Browser sessionStorage is unavailable; refund submission blocked.'
+    )
   }
+  const sig = buildShippingBillRefundSignature(billId, amountCents, reason)
+  const map = readRefundKeyMapStrict(storage)
   if (map[sig]) return map[sig]
+
   const key = `shpref_${generateLowercaseUuid()}`
-  map[sig] = key
-  memoryRefundKeyMap.set(sig, key)
-  if (storage) {
-    try {
-      storage.setItem(SHIPPING_BILL_REFUND_KEYS_STORAGE, JSON.stringify(map))
-    } catch {
-      // Memory fallback still holds key
-    }
+  const nextMap = { ...map, [sig]: key }
+  try {
+    storage.setItem(SHIPPING_BILL_REFUND_KEYS_STORAGE, JSON.stringify(nextMap))
+  } catch {
+    throw new ShippingBillRefundStorageError(
+      'STORAGE_WRITE_FAILED',
+      'Failed to persist refund idempotency key to sessionStorage (quota exceeded or blocked).'
+    )
+  }
+
+  // Strict read-back verification before allowing network POST
+  const verified = readRefundKeyMapStrict(storage)
+  if (verified[sig] !== key) {
+    throw new ShippingBillRefundStorageError(
+      'STORAGE_WRITE_FAILED',
+      'Refund idempotency key read-back verification failed.'
+    )
   }
   return key
 }
@@ -422,20 +476,19 @@ export function clearShippingBillRefundKey(
   billId: string,
   amountCents: number,
   reason: string,
-  storage: MinimalStorage | null = getSessionStorageSafe()
+  storage: MinimalStorage | null = getSessionStorageStrict()
 ): void {
-  const sig = buildShippingBillRefundSignature(billId, amountCents, reason)
-  memoryRefundKeyMap.delete(sig)
   if (!storage) return
+  const sig = buildShippingBillRefundSignature(billId, amountCents, reason)
   try {
     const raw = storage.getItem(SHIPPING_BILL_REFUND_KEYS_STORAGE)
     if (!raw) return
     const parsed = JSON.parse(raw) as Record<string, string>
-    if (!(sig in parsed)) return
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !(sig in parsed)) return
     delete parsed[sig]
     storage.setItem(SHIPPING_BILL_REFUND_KEYS_STORAGE, JSON.stringify(parsed))
   } catch {
-    // Ignore storage failures
+    // Best-effort cleanup after confirmed completion
   }
 }
 

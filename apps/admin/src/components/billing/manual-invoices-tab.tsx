@@ -118,25 +118,69 @@ export function ManualInvoicesTab() {
   const [createError, setCreateError] = React.useState<string | null>(null)
   const createIdempRef = React.useRef<{ fingerprint: string; key: string } | null>(null)
 
-  // Detail Sheet state
+  // Detail Sheet state with strict (openSessionSeq, display_id) + AbortController isolation (P0-1)
   const [selectedNumber, setSelectedNumber] = React.useState<string | null>(null)
   const [detail, setDetail] = React.useState<ManualInvoiceDetailResponse | null>(null)
   const [detailLoading, setDetailLoading] = React.useState(false)
   const [detailError, setDetailError] = React.useState<string | null>(null)
-  const detailSeqRef = React.useRef(0)
+  const detailSessionRef = React.useRef(0)
+  const activeDisplayIdRef = React.useRef<string | null>(null)
+  const detailAbortRef = React.useRef<AbortController | null>(null)
 
-  // Contact edit state
+  // Contact edit state & P2-1 conflict refresh lock
   const [editEmail, setEditEmail] = React.useState('')
   const [editNote, setEditNote] = React.useState('')
   const [savingContact, setSavingContact] = React.useState(false)
   const [contactError, setContactError] = React.useState<string | null>(null)
+  const [contactLockedByConflict, setContactLockedByConflict] = React.useState(false)
+  const [contactRefreshError, setContactRefreshError] = React.useState<string | null>(null)
 
-  // Resend & Void state
+  // Resend & immutable Void snapshot state (P0-1)
   const [resending, setResending] = React.useState(false)
   const resendIdempRef = React.useRef<{ sig: string; key: string } | null>(null)
-  const [voidDialogOpen, setVoidDialogOpen] = React.useState(false)
+  const [voidSnapshot, setVoidSnapshot] = React.useState<{
+    openSessionSeq: number
+    displayId: string
+    amount: number
+    currencyCode: string
+  } | null>(null)
   const [voiding, setVoiding] = React.useState(false)
   const [voidError, setVoidError] = React.useState<string | null>(null)
+
+  const isActiveDetailSession = React.useCallback(
+    (expectedSession: number, expectedDisplayId: string) =>
+      expectedSession === detailSessionRef.current &&
+      activeDisplayIdRef.current === expectedDisplayId,
+    []
+  )
+
+  const closeDetailSheet = React.useCallback(() => {
+    detailAbortRef.current?.abort()
+    detailAbortRef.current = null
+    detailSessionRef.current += 1
+    activeDisplayIdRef.current = null
+    setSelectedNumber(null)
+    setDetail(null)
+    setDetailLoading(false)
+    setDetailError(null)
+    setContactError(null)
+    setContactLockedByConflict(false)
+    setContactRefreshError(null)
+    setSavingContact(false)
+    setResending(false)
+    resendIdempRef.current = null
+    setVoidSnapshot(null)
+    setVoiding(false)
+    setVoidError(null)
+  }, [])
+
+  React.useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort()
+      detailSessionRef.current += 1
+      activeDisplayIdRef.current = null
+    }
+  }, [])
 
   const loadInvoices = React.useCallback(async () => {
     if (!permissions.canAccessManualInvoices) return
@@ -170,37 +214,75 @@ export function ManualInvoicesTab() {
   }, [loadInvoices])
 
   const loadInvoiceDetail = React.useCallback(
-    async (invoiceNumber: string) => {
-      const seq = ++detailSeqRef.current
+    async (
+      invoiceNumber: string,
+      expectedSession: number,
+      opts?: { preserveExistingDetailOnError?: boolean }
+    ): Promise<{ ok: boolean; aborted?: boolean; error?: string }> => {
+      if (!isActiveDetailSession(expectedSession, invoiceNumber)) {
+        return { ok: false, aborted: true }
+      }
+      detailAbortRef.current?.abort()
+      const controller = new AbortController()
+      detailAbortRef.current = controller
+
       setDetailLoading(true)
       setDetailError(null)
       setContactError(null)
       try {
-        const res = await adminApi.getManualInvoiceDetail(invoiceNumber)
-        if (seq !== detailSeqRef.current) return
+        const res = await adminApi.getManualInvoiceDetail(invoiceNumber, controller.signal)
+        if (controller.signal.aborted || !isActiveDetailSession(expectedSession, invoiceNumber)) {
+          return { ok: false, aborted: true }
+        }
+        if (String(res.invoice.display_id) !== invoiceNumber) {
+          const mismatchMsg = t('账单详情编号不匹配，已忽略响应', 'Invoice detail number mismatch')
+          if (!opts?.preserveExistingDetailOnError) setDetailError(mismatchMsg)
+          return { ok: false, error: mismatchMsg }
+        }
         setDetail(res)
         setEditEmail(res.invoice.invoice_email ?? '')
         setEditNote(res.invoice.note ?? '')
+        setContactLockedByConflict(false)
+        setContactRefreshError(null)
+        return { ok: true }
       } catch (err) {
-        if (seq !== detailSeqRef.current) return
-        setDetailError(
+        if (controller.signal.aborted || !isActiveDetailSession(expectedSession, invoiceNumber)) {
+          return { ok: false, aborted: true }
+        }
+        const msg =
           err instanceof Error ? err.message : t('加载账单详情失败', 'Failed to load invoice detail')
-        )
+        if (!opts?.preserveExistingDetailOnError) {
+          setDetailError(msg)
+        }
+        return { ok: false, error: msg }
       } finally {
-        if (seq === detailSeqRef.current) setDetailLoading(false)
+        if (isActiveDetailSession(expectedSession, invoiceNumber)) {
+          setDetailLoading(false)
+        }
       }
     },
-    [t]
+    [isActiveDetailSession, t]
   )
 
   const openDetail = (inv: LegacyInvoiceRecord) => {
     const num = String(inv.display_id)
+    detailAbortRef.current?.abort()
+    detailAbortRef.current = null
+    const session = ++detailSessionRef.current
+    activeDisplayIdRef.current = num
     setSelectedNumber(num)
     setDetail(null)
-    setVoidDialogOpen(false)
+    setDetailError(null)
+    setContactError(null)
+    setContactLockedByConflict(false)
+    setContactRefreshError(null)
+    setSavingContact(false)
+    setResending(false)
+    setVoidSnapshot(null)
+    setVoiding(false)
     setVoidError(null)
     resendIdempRef.current = null
-    void loadInvoiceDetail(num)
+    void loadInvoiceDetail(num, session)
   }
 
   const handleCopy = async (id: string, url: string) => {
@@ -296,45 +378,90 @@ export function ManualInvoicesTab() {
 
   const handleSaveContact = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!detail || !selectedNumber) return
+    if (!detail || !selectedNumber || contactLockedByConflict) return
+    const targetNumber = selectedNumber
+    if (String(detail.invoice.display_id) !== targetNumber) return
+    const session = detailSessionRef.current
     const version = Number(detail.invoice.contact_version ?? 0)
     setSavingContact(true)
     setContactError(null)
+    setContactRefreshError(null)
     try {
-      const { invoice } = await adminApi.updateManualInvoiceContact(selectedNumber, {
+      const { invoice } = await adminApi.updateManualInvoiceContact(targetNumber, {
         email: editEmail.trim(),
         note: editNote.trim(),
         contact_version: version,
       })
+      if (!isActiveDetailSession(session, targetNumber)) return
       toast.success(t('账单收件邮箱与备注已更新', 'Invoice contact updated'))
       resendIdempRef.current = null
-      setDetail(prev => (prev ? { ...prev, invoice: { ...prev.invoice, ...invoice } } : prev))
+      setDetail(prev =>
+        prev && String(prev.invoice.display_id) === targetNumber
+          ? { ...prev, invoice: { ...prev.invoice, ...invoice } }
+          : prev
+      )
       setEditEmail(invoice.invoice_email ?? '')
       setEditNote(invoice.note ?? '')
-      await loadInvoices()
+      void loadInvoices()
     } catch (err) {
+      if (!isActiveDetailSession(session, targetNumber)) return
       if (isInvoiceVersionConflictError(err)) {
-        toast.warning(
-          t(
-            '账单信息已被其他页面修改，已自动刷新最新数据，请核对后再保存。',
-            'Invoice was updated elsewhere; refreshed latest version.'
+        // P2-1: Lock contact editing until the follow-up detail GET actually succeeds!
+        setContactLockedByConflict(true)
+        const refreshRes = await loadInvoiceDetail(targetNumber, session, {
+          preserveExistingDetailOnError: true,
+        })
+        if (!isActiveDetailSession(session, targetNumber)) return
+        if (refreshRes.ok) {
+          toast.warning(
+            t(
+              '账单信息已被其他页面修改，已自动刷新最新数据，请核对后再保存。',
+              'Invoice was updated elsewhere; refreshed latest version.'
+            )
           )
-        )
-        await loadInvoiceDetail(selectedNumber)
+        } else if (!refreshRes.aborted) {
+          const errMsg =
+            refreshRes.error ||
+            t('刷新最新账单版本失败，已锁定保存以防覆盖，请点击重试。', 'Failed to refresh latest invoice version; saving is locked until refreshed.')
+          setContactRefreshError(errMsg)
+          toast.error(errMsg)
+        }
       } else {
         setContactError(err instanceof Error ? err.message : t('保存失败', 'Update failed'))
       }
     } finally {
-      setSavingContact(false)
+      if (isActiveDetailSession(session, targetNumber)) {
+        setSavingContact(false)
+      }
+    }
+  }
+
+  const handleRetryConflictRefresh = async () => {
+    if (!selectedNumber) return
+    const session = detailSessionRef.current
+    const targetNumber = selectedNumber
+    const refreshRes = await loadInvoiceDetail(targetNumber, session, {
+      preserveExistingDetailOnError: true,
+    })
+    if (!isActiveDetailSession(session, targetNumber)) return
+    if (refreshRes.ok) {
+      toast.success(t('已刷新最新账单数据，可重新保存。', 'Refreshed latest invoice version.'))
+    } else if (!refreshRes.aborted) {
+      setContactRefreshError(
+        refreshRes.error || t('刷新失败，请重试', 'Refresh failed, please retry')
+      )
     }
   }
 
   const handleResendEmail = async () => {
-    if (!detail || !selectedNumber) return
+    if (!detail || !selectedNumber || contactLockedByConflict) return
+    const targetNumber = selectedNumber
+    if (String(detail.invoice.display_id) !== targetNumber) return
+    const session = detailSessionRef.current
     const recipient = (detail.invoice.invoice_email || '').trim()
     if (!recipient) return
 
-    const sig = `${selectedNumber}:${recipient}:${detail.invoice.contact_version ?? 0}`
+    const sig = `${targetNumber}:${recipient}:${detail.invoice.contact_version ?? 0}`
     let idempotencyKey: string
     if (resendIdempRef.current && resendIdempRef.current.sig === sig) {
       idempotencyKey = resendIdempRef.current.key
@@ -345,30 +472,63 @@ export function ManualInvoicesTab() {
 
     setResending(true)
     try {
-      await adminApi.resendManualInvoiceEmail(selectedNumber, idempotencyKey)
+      await adminApi.resendManualInvoiceEmail(targetNumber, idempotencyKey)
+      if (!isActiveDetailSession(session, targetNumber)) return
       resendIdempRef.current = null
       toast.success(t(`已加入重发队列 (${recipient})`, `Resend queued for ${recipient}`))
-      await loadInvoiceDetail(selectedNumber)
+      await loadInvoiceDetail(targetNumber, session, { preserveExistingDetailOnError: true })
     } catch (err) {
+      if (!isActiveDetailSession(session, targetNumber)) return
       toast.error(err instanceof Error ? err.message : t('重发邮件失败', 'Resend failed'))
     } finally {
-      setResending(false)
+      if (isActiveDetailSession(session, targetNumber)) {
+        setResending(false)
+      }
     }
   }
 
+  const handleOpenVoidDialog = () => {
+    if (!detail || !selectedNumber) return
+    const displayId = String(detail.invoice.display_id)
+    if (displayId !== selectedNumber || detail.invoice.status !== 'unpaid') return
+    setVoidError(null)
+    setVoidSnapshot({
+      openSessionSeq: detailSessionRef.current,
+      displayId,
+      amount: detail.invoice.amount,
+      currencyCode: detail.invoice.currency_code,
+    })
+  }
+
   const handleConfirmVoid = async () => {
-    if (!selectedNumber) return
+    if (!voidSnapshot) return
+    const { openSessionSeq, displayId } = voidSnapshot
+    // P0-1: Strict verification that active session, active displayId, and rendered detail all match the immutable confirmation snapshot!
+    if (
+      !isActiveDetailSession(openSessionSeq, displayId) ||
+      !detail ||
+      String(detail.invoice.display_id) !== displayId
+    ) {
+      setVoidSnapshot(null)
+      toast.error(t('账单会话已变更，已取消作废操作', 'Invoice context changed; void cancelled'))
+      return
+    }
     setVoiding(true)
     setVoidError(null)
     try {
-      const { invoice } = await adminApi.voidManualInvoice(selectedNumber)
+      const { invoice } = await adminApi.voidManualInvoice(displayId)
+      void loadInvoices()
+      if (!isActiveDetailSession(openSessionSeq, displayId)) return
       toast.success(t(`已作废账单 #${invoice.display_id}`, `Voided invoice #${invoice.display_id}`))
-      setVoidDialogOpen(false)
-      await Promise.all([loadInvoiceDetail(selectedNumber), loadInvoices()])
+      setVoidSnapshot(null)
+      await loadInvoiceDetail(displayId, openSessionSeq, { preserveExistingDetailOnError: true })
     } catch (err) {
+      if (!isActiveDetailSession(openSessionSeq, displayId)) return
       setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
     } finally {
-      setVoiding(false)
+      if (isActiveDetailSession(openSessionSeq, displayId)) {
+        setVoiding(false)
+      }
     }
   }
 
@@ -380,7 +540,10 @@ export function ManualInvoicesTab() {
 
   if (!permissions.canAccessManualInvoices) return null
 
-  const detailInvoice = detail?.invoice ?? null
+  const detailInvoice =
+    detail && selectedNumber && String(detail.invoice.display_id) === selectedNumber
+      ? detail.invoice
+      : null
   const detailLink = detailInvoice ? getInvoiceLink(detailInvoice) : null
   const canEditDetail =
     Boolean(detailInvoice) &&
@@ -806,10 +969,7 @@ export function ManualInvoicesTab() {
         open={Boolean(selectedNumber)}
         onOpenChange={open => {
           if (!open) {
-            setSelectedNumber(null)
-            setDetail(null)
-            setDetailError(null)
-            setVoidDialogOpen(false)
+            closeDetailSheet()
           }
         }}
       >
@@ -839,28 +999,38 @@ export function ManualInvoicesTab() {
                 </Badge>
               )}
             </div>
-            <SheetDescription className="tabular-nums">
-              {detailInvoice
-                ? `${formatMajorMoney(detailInvoice.amount, detailInvoice.currency_code)} · ${formatDateTime(detailInvoice.created_at, locale)}`
-                : ''}
+            <SheetDescription className="tabular-nums space-y-0.5">
+              <div>
+                {detailInvoice
+                  ? `${formatMajorMoney(detailInvoice.amount, detailInvoice.currency_code)} · ${formatDateTime(detailInvoice.created_at, locale)}`
+                  : ''}
+              </div>
+              {detailInvoice && (
+                <div
+                  className="font-mono text-[11px] text-muted-foreground"
+                  data-testid="manual-invoice-detail-id"
+                >
+                  ID: {detailInvoice.id}
+                </div>
+              )}
             </SheetDescription>
           </SheetHeader>
 
           <ScrollArea className="flex-1 px-6 py-4">
-            {detailLoading && !detail ? (
+            {detailLoading && !detailInvoice ? (
               <div className="space-y-3">
                 <Skeleton className="h-20 w-full rounded-lg" />
                 <Skeleton className="h-32 w-full rounded-lg" />
                 <Skeleton className="h-28 w-full rounded-lg" />
               </div>
-            ) : detailError && !detail ? (
+            ) : detailError && !detailInvoice ? (
               <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 space-y-2">
                 <div>{detailError}</div>
                 {selectedNumber && (
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => void loadInvoiceDetail(selectedNumber)}
+                    onClick={() => void loadInvoiceDetail(selectedNumber, detailSessionRef.current)}
                   >
                     {t('重试', 'Retry')}
                   </Button>
@@ -968,6 +1138,38 @@ export function ManualInvoicesTab() {
                     </div>
                   </div>
 
+                  {detailInvoice.customer_note && (
+                    <div
+                      className="rounded border border-border bg-muted/30 px-2.5 py-1.5 text-[11px]"
+                      data-testid="manual-invoice-customer-note"
+                    >
+                      <span className="text-muted-foreground">{t('客户可见备注：', 'Customer Note: ')}</span>
+                      <span className="text-foreground whitespace-pre-wrap">
+                        {detailInvoice.customer_note}
+                      </span>
+                    </div>
+                  )}
+
+                  {contactLockedByConflict && contactRefreshError && (
+                    <div
+                      className="rounded border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-center justify-between gap-2"
+                      data-testid="manual-invoice-conflict-refresh-error"
+                    >
+                      <span>{contactRefreshError}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px] bg-background shrink-0"
+                        disabled={detailLoading}
+                        onClick={() => void handleRetryConflictRefresh()}
+                        data-testid="manual-invoice-conflict-retry-btn"
+                      >
+                        {t('重试刷新', 'Retry')}
+                      </Button>
+                    </div>
+                  )}
+
                   {canEditDetail ? (
                     <form onSubmit={handleSaveContact} className="space-y-2.5 pt-1">
                       <div className="space-y-1">
@@ -978,6 +1180,7 @@ export function ManualInvoicesTab() {
                           onChange={e => setEditEmail(e.target.value)}
                           placeholder="customer@example.com"
                           className="h-8 text-xs"
+                          disabled={contactLockedByConflict || savingContact}
                           data-testid="manual-invoice-edit-email-input"
                         />
                       </div>
@@ -988,6 +1191,7 @@ export function ManualInvoicesTab() {
                           onChange={e => setEditNote(e.target.value)}
                           maxLength={MAX_MANUAL_INVOICE_NOTE_LENGTH}
                           className="min-h-[60px] text-xs"
+                          disabled={contactLockedByConflict || savingContact}
                           data-testid="manual-invoice-edit-note-input"
                         />
                       </div>
@@ -1000,7 +1204,7 @@ export function ManualInvoicesTab() {
                         <Button
                           type="submit"
                           size="sm"
-                          disabled={savingContact}
+                          disabled={savingContact || contactLockedByConflict || detailLoading}
                           data-testid="manual-invoice-save-contact-btn"
                         >
                           {savingContact ? t('保存中...', 'Saving...') : t('保存修改', 'Save Contact')}
@@ -1009,7 +1213,11 @@ export function ManualInvoicesTab() {
                           type="button"
                           variant="outline"
                           size="sm"
-                          disabled={resending || !(detailInvoice.invoice_email || '').trim()}
+                          disabled={
+                            resending ||
+                            contactLockedByConflict ||
+                            !(detailInvoice.invoice_email || '').trim()
+                          }
                           onClick={() => void handleResendEmail()}
                           data-testid="manual-invoice-resend-btn"
                         >
@@ -1021,10 +1229,8 @@ export function ManualInvoicesTab() {
                           variant="outline"
                           size="sm"
                           className="text-red-600 hover:text-red-700 dark:text-red-400 ml-auto"
-                          onClick={() => {
-                            setVoidError(null)
-                            setVoidDialogOpen(true)
-                          }}
+                          disabled={detailLoading}
+                          onClick={handleOpenVoidDialog}
                           data-testid="manual-invoice-void-btn"
                         >
                           <Ban className="h-3.5 w-3.5" />
@@ -1182,16 +1388,24 @@ export function ManualInvoicesTab() {
         </SheetContent>
       </Sheet>
 
-      {/* Void Confirmation Dialog */}
-      <Dialog open={voidDialogOpen} onOpenChange={open => !voiding && setVoidDialogOpen(open)}>
+      {/* Void Confirmation Dialog bound to immutable snapshot (P0-1) */}
+      <Dialog
+        open={Boolean(voidSnapshot)}
+        onOpenChange={open => {
+          if (!open && !voiding) {
+            setVoidSnapshot(null)
+            setVoidError(null)
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-md" data-testid="void-manual-invoice-dialog">
           <DialogHeader>
             <DialogTitle>{t('确认作废人工账单', 'Confirm Void Invoice')}</DialogTitle>
-            <DialogDescription className="tabular-nums">
-              {detailInvoice
+            <DialogDescription className="tabular-nums" data-testid="void-manual-invoice-description">
+              {voidSnapshot
                 ? t(
-                    `将作废账单 #${detailInvoice.display_id}（${formatMajorMoney(detailInvoice.amount, detailInvoice.currency_code)}），作废后支付链接将失效。`,
-                    `Void invoice #${detailInvoice.display_id} (${formatMajorMoney(detailInvoice.amount, detailInvoice.currency_code)}). Its payment link will stop working.`
+                    `将作废账单 #${voidSnapshot.displayId}（${formatMajorMoney(voidSnapshot.amount, voidSnapshot.currencyCode)}），作废后支付链接将失效。`,
+                    `Void invoice #${voidSnapshot.displayId} (${formatMajorMoney(voidSnapshot.amount, voidSnapshot.currencyCode)}). Its payment link will stop working.`
                   )
                 : ''}
             </DialogDescription>
@@ -1206,14 +1420,14 @@ export function ManualInvoicesTab() {
               type="button"
               variant="outline"
               disabled={voiding}
-              onClick={() => setVoidDialogOpen(false)}
+              onClick={() => setVoidSnapshot(null)}
             >
               {t('取消', 'Cancel')}
             </Button>
             <Button
               type="button"
               variant="destructive"
-              disabled={voiding}
+              disabled={voiding || !voidSnapshot}
               onClick={() => void handleConfirmVoid()}
               data-testid="void-manual-invoice-confirm-btn"
             >

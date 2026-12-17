@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url'
 import { AdminApiError } from '../../src/lib/api-client.ts'
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
-import { isUncertainFulfillmentMutationError } from '../../src/lib/phase4-orders-api.ts'
+import {
+  isUncertainFulfillmentMutationError,
+  NativeOrderPartialFulfillError,
+} from '../../src/lib/phase4-orders-api.ts'
 import {
   buildShippingBillPaymentCardItem,
   clearShippingBillRefundKey,
@@ -18,6 +21,8 @@ import {
   isInvoiceVersionConflictError,
   isLowercaseUuid,
   normalizeNativeSourceOrderNo,
+  parseShippingBillUsdToCents,
+  ShippingBillRefundStorageError,
   translateManualInvoiceStatus,
   translateShippingBillStatus,
   translateSourceOrderType,
@@ -236,7 +241,7 @@ test('validateManualInvoiceDraft enforces item bounds, HTTPS thumbnail, $1,000,0
   )
 })
 
-test('Shipping bill refund idempotency key persists per (billId, amountCents, reason) and clears cleanly', () => {
+test('Shipping bill refund idempotency key persists with strict read-back verification and NEVER swallows storage errors (P0-2)', () => {
   const store = new Map<string, string>()
   const fakeStorage = {
     getItem: (k: string) => store.get(k) ?? null,
@@ -254,6 +259,103 @@ test('Shipping bill refund idempotency key persists per (billId, amountCents, re
   clearShippingBillRefundKey('shp_01', 3500, 'Customer cancel', fakeStorage)
   const k4 = getOrCreateShippingBillRefundKey('shp_01', 3500, 'Customer cancel', fakeStorage)
   assert.notEqual(k4, k1)
+
+  // Null storage -> hard throw
+  assert.throws(
+    () => getOrCreateShippingBillRefundKey('shp_01', 500, 'test', null),
+    (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_UNAVAILABLE'
+  )
+
+  // QuotaExceededError on setItem -> hard throw
+  assert.throws(
+    () =>
+      getOrCreateShippingBillRefundKey('shp_01', 500, 'test', {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('QuotaExceededError')
+        },
+      }),
+    (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_WRITE_FAILED'
+  )
+
+  // Corrupted JSON -> hard throw
+  assert.throws(
+    () =>
+      getOrCreateShippingBillRefundKey('shp_01', 500, 'test', {
+        getItem: () => '{broken json',
+        setItem: () => {},
+      }),
+    (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_CORRUPTED'
+  )
+
+  // Silent drop on setItem (read-back verification fails) -> hard throw
+  assert.throws(
+    () =>
+      getOrCreateShippingBillRefundKey('shp_01', 500, 'test', {
+        getItem: () => null,
+        setItem: () => {},
+      }),
+    (err: unknown) => err instanceof ShippingBillRefundStorageError && err.code === 'STORAGE_WRITE_FAILED'
+  )
+})
+
+test('P2-3: Shipping bill amount accepts >$1,000,000 positive safe integer cents (matching contracts)', () => {
+  assert.equal(parseShippingBillUsdToCents('1000000.01'), 100_000_001)
+  assert.equal(parseShippingBillUsdToCents('0'), null)
+  assert.equal(parseShippingBillUsdToCents('-10'), null)
+  assert.equal(parseShippingBillUsdToCents('10.123'), null)
+
+  const bigBill = validateCreateShippingBillDraft({
+    source_order_type: 'legacy_order',
+    source_order_id: '',
+    source_order_no: 'WC-HIGH',
+    customer_email: 'vip@example.com',
+    original_shipping_method: '',
+    requested_shipping_method: 'Armored Courier',
+    amount_usd: '1000000.01',
+    note: '',
+  })
+  assert.equal(bigBill.ok, true)
+  if (bigBill.ok) {
+    assert.equal(bigBill.payload.amount_cents, 100_000_001)
+  }
+})
+
+test('P1-2: NativeOrderPartialFulfillError preserves unpaid_shipping_bills warning on step-2 shipment 409', () => {
+  const warning = {
+    code: 'UNPAID_SHIPPING_BILL_WARNING' as const,
+    message: 'Unpaid shipping bill on shipment',
+    unpaid_shipping_bills: [
+      {
+        id: 'shp_step2',
+        bill_no: 'SHP-20261217-STEP2',
+        status: 'unpaid' as const,
+        amount_cents: 4000,
+        currency_code: 'usd',
+        source_order_type: 'native_order' as const,
+        source_order_id: 'order_802',
+        source_order_no: '802',
+        original_shipping_method: 'Standard',
+        requested_shipping_method: 'DHL Express',
+      },
+    ],
+  }
+  const err = new NativeOrderPartialFulfillError(
+    409,
+    warning.message,
+    'UNPAID_SHIPPING_BILL_WARNING',
+    'ful_802_1',
+    null,
+    {
+      reason: 'shipment_unpaid_bill_warning',
+      unpaidShippingBillWarning: warning,
+      data: warning,
+    }
+  )
+  assert.equal(err.reason, 'shipment_unpaid_bill_warning')
+  assert.equal(err.createdFulfillmentId, 'ful_802_1')
+  assert.equal(err.unpaidShippingBillWarning?.unpaid_shipping_bills[0].bill_no, 'SHP-20261217-STEP2')
+  assert.ok(extractUnpaidShippingBillWarning(err))
 })
 
 test('Bilingual translators for shipping bills and manual invoices cover all enums', () => {

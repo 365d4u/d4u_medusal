@@ -52,11 +52,23 @@ export function LinkedShippingBillsCard({
   const [localRefresh, setLocalRefresh] = React.useState(0)
 
   const seqRef = React.useRef(0)
+  const cardSessionRef = React.useRef(0)
+  const mountedRef = React.useRef(true)
   const activeKeyRef = React.useRef(`${sourceOrderType}:${sourceOrderId}`)
   activeKeyRef.current = `${sourceOrderType}:${sourceOrderId}`
 
   React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cardSessionRef.current += 1
+    }
+  }, [])
+
+  React.useEffect(() => {
     const seq = ++seqRef.current
+    cardSessionRef.current += 1
+    setIssuingBillId(null)
     const expectedKey = `${sourceOrderType}:${sourceOrderId}`
     const controller = new AbortController()
 
@@ -116,6 +128,8 @@ export function LinkedShippingBillsCard({
 
   const handleQuickIssueCard = async (bill: ShippingFeeBillDTO) => {
     if (!permissions.canAccessCustomOrders || issuingBillId) return
+    const startSession = cardSessionRef.current
+    const expectedKey = `${sourceOrderType}:${sourceOrderId}`
     setIssuingBillId(bill.id)
     try {
       const card = await adminApi.createPaymentCard({
@@ -124,22 +138,40 @@ export function LinkedShippingBillsCard({
         currency_code: 'usd',
         items: [buildShippingBillPaymentCardItem(bill.id, false)],
       })
+      // P1-6: Guard mount state AND active (sourceOrderType, sourceOrderId) session BEFORE touching clipboard or toast!
+      if (!mountedRef.current || startSession !== cardSessionRef.current || activeKeyRef.current !== expectedKey) {
+        return
+      }
       const share = buildPaymentCardShareTarget(card, null, publicStorefrontUrl)
       if (share) {
         setIssuedUrls(prev => ({ ...prev, [bill.id]: share.url }))
         try {
           await navigator.clipboard.writeText(share.url)
+          if (!mountedRef.current || startSession !== cardSessionRef.current || activeKeyRef.current !== expectedKey) {
+            return
+          }
           setCopiedBillId(bill.id)
-          setTimeout(() => setCopiedBillId(prev => (prev === bill.id ? null : prev)), 2000)
+          setTimeout(() => {
+            if (mountedRef.current && cardSessionRef.current === startSession) {
+              setCopiedBillId(prev => (prev === bill.id ? null : prev))
+            }
+          }, 2000)
           toast.success(t(`已生成收款卡 ${card.card_no} 并复制链接`, `Issued ${card.card_no} & copied link`))
         } catch {
-          toast.success(t(`已生成收款卡 ${card.card_no}`, `Issued card ${card.card_no}`))
+          if (mountedRef.current && startSession === cardSessionRef.current && activeKeyRef.current === expectedKey) {
+            toast.success(t(`已生成收款卡 ${card.card_no}`, `Issued card ${card.card_no}`))
+          }
         }
       }
     } catch (err) {
+      if (!mountedRef.current || startSession !== cardSessionRef.current || activeKeyRef.current !== expectedKey) {
+        return
+      }
       toast.error(err instanceof Error ? err.message : t('生成收款卡失败', 'Failed to issue card'))
     } finally {
-      setIssuingBillId(null)
+      if (mountedRef.current && startSession === cardSessionRef.current && activeKeyRef.current === expectedKey) {
+        setIssuingBillId(null)
+      }
     }
   }
 

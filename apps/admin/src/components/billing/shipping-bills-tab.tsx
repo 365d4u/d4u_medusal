@@ -28,7 +28,6 @@ import {
   formatCentsToInput,
   formatDateTime,
   formatMoney,
-  parseMajorToCents,
   translateRefundStatus,
 } from '@/lib/format'
 import {
@@ -37,6 +36,8 @@ import {
   clearShippingBillRefundKey,
   getOrCreateShippingBillRefundKey,
   MAX_SHIPPING_BILL_REASON_LENGTH,
+  parseShippingBillUsdToCents,
+  ShippingBillRefundStorageError,
   translateShippingBillStatus,
   translateSourceOrderType,
 } from '@/lib/shipping-bills-helpers'
@@ -286,7 +287,7 @@ export function ShippingBillsTab({
       0,
       refundTarget.paid_total_cents - refundTarget.refunded_total_cents
     )
-    const amountCents = parseMajorToCents(refundAmountUsd)
+    const amountCents = parseShippingBillUsdToCents(refundAmountUsd)
     if (amountCents === null || amountCents > maxRefundableCents) {
       setRefundError(
         t(
@@ -302,29 +303,52 @@ export function ShippingBillsTab({
       return
     }
 
-    const idempotencyKey = getOrCreateShippingBillRefundKey(refundTarget.id, amountCents, reason)
+    // P0-2: Persist and read-back verify idempotency_key BEFORE firing POST; hard-block on storage failure!
+    let idempotencyKey: string
+    try {
+      idempotencyKey = getOrCreateShippingBillRefundKey(refundTarget.id, amountCents, reason)
+    } catch (storageErr) {
+      const msg =
+        storageErr instanceof ShippingBillRefundStorageError
+          ? t(
+              '浏览器会话存储不可用、损坏或空间已满，无法持久化退款幂等键，已阻止本次退款提交。',
+              'Browser sessionStorage is unavailable, corrupted, or full. Refund submission blocked to prevent duplicates.'
+            )
+          : t('无法持久化退款幂等键，已阻止本次退款提交。', 'Failed to persist refund idempotency key; submission blocked.')
+      setRefundError(msg)
+      toast.error(msg)
+      return
+    }
+
+    const targetBillId = refundTarget.id
     setRefunding(true)
     setRefundError(null)
     try {
-      const res = await adminApi.refundShippingFeeBill(refundTarget.id, {
+      const res = await adminApi.refundShippingFeeBill(targetBillId, {
         amount_cents: amountCents,
         reason,
         idempotency_key: idempotencyKey,
       })
-      setRefundOutcome(res)
-      setRefundTarget(res.bill)
       if (detailBill?.id === res.bill.id) setDetailBill(res.bill)
 
       if (res.refund.status === 'succeeded') {
-        clearShippingBillRefundKey(refundTarget.id, amountCents, reason)
+        clearShippingBillRefundKey(targetBillId, amountCents, reason)
+        // P0-2: Close refund dialog / terminate operation immediately on success so repeated clicks
+        // cannot accidentally fire a second partial refund with a brand-new key!
+        setRefundTarget(null)
+        setRefundOutcome(null)
+        setRefundAmountUsd('')
+        setRefundReason('')
         toast.success(
           t(
             `退款成功 ${res.refund.refund_no} (${formatMoney(res.refund.amount_cents, res.refund.currency_code)})`,
-            `Refund ${res.refund.refund_no} succeeded`
+            `Refund ${res.refund.refund_no} succeeded (${formatMoney(res.refund.amount_cents, res.refund.currency_code)})`
           )
         )
       } else if (res.refund.status === 'pending') {
         // Keep idempotency key in sessionStorage while pending so identical retries stay idempotent
+        setRefundOutcome(res)
+        setRefundTarget(res.bill)
         toast.info(
           t(
             `退款已提交，当前状态：处理中 (${res.refund.refund_no})`,
@@ -332,7 +356,9 @@ export function ShippingBillsTab({
           )
         )
       } else {
-        clearShippingBillRefundKey(refundTarget.id, amountCents, reason)
+        clearShippingBillRefundKey(targetBillId, amountCents, reason)
+        setRefundOutcome(res)
+        setRefundTarget(res.bill)
         toast.error(
           t(
             `退款失败 (${res.refund.refund_no})：${res.refund.failure_reason || '渠道拒绝'}`,
@@ -343,7 +369,7 @@ export function ShippingBillsTab({
       await loadBills()
     } catch (err) {
       if (err instanceof AdminApiError && (err.status === 400 || err.status === 422)) {
-        clearShippingBillRefundKey(refundTarget.id, amountCents, reason)
+        clearShippingBillRefundKey(targetBillId, amountCents, reason)
       }
       setRefundError(err instanceof Error ? err.message : t('退款提交失败', 'Refund request failed'))
     } finally {
@@ -850,7 +876,10 @@ export function ShippingBillsTab({
                 />
               </div>
               {refundError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+                <div
+                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                  data-testid="refund-shipping-bill-error"
+                >
                   {refundError}
                 </div>
               )}

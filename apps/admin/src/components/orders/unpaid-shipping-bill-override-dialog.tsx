@@ -48,7 +48,10 @@ export function UnpaidShippingBillOverrideDialog({
 
   return (
     <Dialog open={open} onOpenChange={next => !submitting && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-lg" data-testid="unpaid-shipping-bill-override-dialog">
+      <DialogContent
+        className="sm:max-w-lg max-h-[90vh] flex flex-col"
+        data-testid="unpaid-shipping-bill-override-dialog"
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -64,7 +67,7 @@ export function UnpaidShippingBillOverrideDialog({
 
         {warning && (
           <div
-            className="rounded-lg border border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/40 divide-y divide-amber-200/70 dark:divide-amber-900/50 text-xs"
+            className="max-h-[40vh] overflow-y-auto rounded-lg border border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/40 divide-y divide-amber-200/70 dark:divide-amber-900/50 text-xs"
             data-testid="unpaid-shipping-bills-warning-list"
           >
             {warning.unpaid_shipping_bills.map(bill => (

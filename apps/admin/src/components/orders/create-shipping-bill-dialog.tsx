@@ -79,21 +79,40 @@ export function CreateShippingBillDialog({
   const [submitting, setSubmitting] = React.useState(false)
   const [formError, setFormError] = React.useState<string | null>(null)
 
-  // Order lookup for unbound native / custom orders
+  // Order lookup for unbound native / custom orders with strict AbortController + monotonic seq guards (P1-3)
   const [orderSearchQuery, setOrderSearchQuery] = React.useState('')
   const [searchingOrders, setSearchingOrders] = React.useState(false)
   const [orderCandidates, setOrderCandidates] = React.useState<OrderCandidate[]>([])
   const searchSeqRef = React.useRef(0)
+  const searchAbortRef = React.useRef<AbortController | null>(null)
+  const lookupSeqRef = React.useRef(0)
+  const lookupAbortRef = React.useRef<AbortController | null>(null)
+  const activeSourceTypeRef = React.useRef<ShippingFeeBillSourceOrderType>('native_order')
+  const activeCandidateIdRef = React.useRef<string | null>(null)
+  const isOpenRef = React.useRef(open)
+  isOpenRef.current = open
+
+  const cancelAllLookups = React.useCallback(() => {
+    searchAbortRef.current?.abort()
+    searchAbortRef.current = null
+    searchSeqRef.current += 1
+    setSearchingOrders(false)
+    lookupAbortRef.current?.abort()
+    lookupAbortRef.current = null
+    lookupSeqRef.current += 1
+    activeCandidateIdRef.current = null
+  }, [])
 
   const isBound = Boolean(boundOrder)
 
   React.useEffect(() => {
+    cancelAllLookups()
     if (!open) return
     setFormError(null)
     setOrderSearchQuery('')
     setOrderCandidates([])
-    searchSeqRef.current += 1
     if (boundOrder) {
+      activeSourceTypeRef.current = boundOrder.source_order_type
       setSourceType(boundOrder.source_order_type)
       setSourceOrderId(boundOrder.source_order_id || '')
       setSourceOrderNo(
@@ -104,6 +123,7 @@ export function CreateShippingBillDialog({
       setCustomerEmail(boundOrder.customer_email || '')
       setCustomerId(boundOrder.customer_id || null)
     } else {
+      activeSourceTypeRef.current = 'native_order'
       setSourceType('native_order')
       setSourceOrderId('')
       setSourceOrderNo('')
@@ -114,32 +134,54 @@ export function CreateShippingBillDialog({
     setRequestedMethod('DHL Express')
     setAmountUsd('')
     setNote('')
-  }, [open, boundOrder, defaultCustomerEmail, defaultCustomerId])
+  }, [open, boundOrder, defaultCustomerEmail, defaultCustomerId, cancelAllLookups])
+
+  React.useEffect(() => {
+    return () => {
+      cancelAllLookups()
+    }
+  }, [cancelAllLookups])
 
   const handleSourceTypeChange = (next: ShippingFeeBillSourceOrderType) => {
+    cancelAllLookups()
+    activeSourceTypeRef.current = next
     setSourceType(next)
     setSourceOrderId('')
     setSourceOrderNo('')
+    setCustomerId(null)
     setOrderSearchQuery('')
     setOrderCandidates([])
     setFormError(null)
-    searchSeqRef.current += 1
   }
 
   const handleSearchOrders = async () => {
+    searchAbortRef.current?.abort()
+    const controller = new AbortController()
+    searchAbortRef.current = controller
     const seq = ++searchSeqRef.current
+    const expectedType = sourceType
     const q = orderSearchQuery.trim()
     setSearchingOrders(true)
     setFormError(null)
     try {
-      if (sourceType === 'custom_order') {
+      if (expectedType === 'custom_order') {
         const cleanEmail = (q.includes('@') ? q : customerEmail).trim().toLowerCase()
-        const res = await adminApi.listCustomOrders({
-          ...(cleanEmail && cleanEmail.includes('@') && !q ? { customer_email: cleanEmail } : {}),
-          ...(q.includes('@') ? { customer_email: q.toLowerCase() } : {}),
-          limit: 50,
-        })
-        if (seq !== searchSeqRef.current) return
+        const res = await adminApi.listCustomOrders(
+          {
+            ...(cleanEmail && cleanEmail.includes('@') && !q ? { customer_email: cleanEmail } : {}),
+            ...(q.includes('@') ? { customer_email: q.toLowerCase() } : {}),
+            limit: 50,
+          },
+          controller.signal
+        )
+        if (
+          controller.signal.aborted ||
+          !isOpenRef.current ||
+          seq !== searchSeqRef.current ||
+          activeSourceTypeRef.current !== expectedType
+        ) {
+          return
+        }
         const qLower = q.toLowerCase()
         const list = (res.orders || [])
           .filter(o => {
@@ -160,13 +202,23 @@ export function CreateShippingBillDialog({
             subtitle: o.title,
           }))
         setOrderCandidates(list)
-      } else if (sourceType === 'native_order') {
-        const res = await adminApi.listOrderCenterOrders({
-          order_kind: 'standard',
-          ...(q ? { q } : {}),
-          limit: 8,
-        })
-        if (seq !== searchSeqRef.current) return
+      } else if (expectedType === 'native_order') {
+        const res = await adminApi.listOrderCenterOrders(
+          {
+            order_kind: 'standard',
+            ...(q ? { q } : {}),
+            limit: 8,
+          },
+          controller.signal
+        )
+        if (
+          controller.signal.aborted ||
+          !isOpenRef.current ||
+          seq !== searchSeqRef.current ||
+          activeSourceTypeRef.current !== expectedType
+        ) {
+          return
+        }
         const list: OrderCandidate[] = (res.orders || []).map(o => ({
           id: o.order_id,
           orderNo: normalizeNativeSourceOrderNo(null, o.order_no),
@@ -177,7 +229,14 @@ export function CreateShippingBillDialog({
         setOrderCandidates(list)
       }
     } catch (err) {
-      if (seq !== searchSeqRef.current) return
+      if (
+        controller.signal.aborted ||
+        !isOpenRef.current ||
+        seq !== searchSeqRef.current ||
+        activeSourceTypeRef.current !== expectedType
+      ) {
+        return
+      }
       setOrderCandidates([])
       setFormError(err instanceof Error ? err.message : t('搜索订单失败', 'Order lookup failed'))
     } finally {
@@ -186,6 +245,12 @@ export function CreateShippingBillDialog({
   }
 
   const handleSelectCandidate = async (candidate: OrderCandidate) => {
+    lookupAbortRef.current?.abort()
+    lookupAbortRef.current = null
+    const seq = ++lookupSeqRef.current
+    const expectedType = sourceType
+    activeCandidateIdRef.current = candidate.id
+
     setSourceOrderId(candidate.id)
     setSourceOrderNo(candidate.orderNo)
     setOrderCandidates([])
@@ -195,16 +260,29 @@ export function CreateShippingBillDialog({
       setCustomerId(candidate.customerId || null)
       return
     }
-    if (sourceType === 'native_order') {
+    // Clear stale customerId from any previously selected order/customer before async native lookup
+    setCustomerId(null)
+    if (expectedType === 'native_order') {
+      const controller = new AbortController()
+      lookupAbortRef.current = controller
       try {
-        const nat = await adminApi.getNativeOrder(candidate.id)
+        const nat = await adminApi.getNativeOrder(candidate.id, controller.signal)
+        if (
+          controller.signal.aborted ||
+          !isOpenRef.current ||
+          seq !== lookupSeqRef.current ||
+          activeSourceTypeRef.current !== expectedType ||
+          activeCandidateIdRef.current !== candidate.id
+        ) {
+          return
+        }
         const exactNo = normalizeNativeSourceOrderNo(nat.display_id, candidate.orderNo)
         setSourceOrderNo(exactNo)
         const email = (nat.email || nat.customer?.email || '').trim().toLowerCase()
         if (email) setCustomerEmail(email)
         setCustomerId(nat.customer?.id || null)
       } catch {
-        // Keep selected order id/no and let staff verify email manually
+        // Ignore aborted or failed lookup; staff can enter email manually
       }
     }
   }
@@ -359,7 +437,12 @@ export function CreateShippingBillDialog({
                   </Label>
                   <Input
                     value={sourceOrderNo}
-                    onChange={e => setSourceOrderNo(e.target.value)}
+                    onChange={e => {
+                      lookupAbortRef.current?.abort()
+                      lookupSeqRef.current += 1
+                      activeCandidateIdRef.current = null
+                      setSourceOrderNo(e.target.value)
+                    }}
                     placeholder={
                       sourceType === 'legacy_order'
                         ? '55102'
@@ -379,7 +462,12 @@ export function CreateShippingBillDialog({
                   </Label>
                   <Input
                     value={sourceOrderId}
-                    onChange={e => setSourceOrderId(e.target.value)}
+                    onChange={e => {
+                      lookupAbortRef.current?.abort()
+                      lookupSeqRef.current += 1
+                      activeCandidateIdRef.current = null
+                      setSourceOrderId(e.target.value)
+                    }}
                     placeholder={sourceType === 'legacy_order' ? 'wc_55102' : 'order_... / co_...'}
                     className="font-mono text-xs"
                     data-testid="shipping-bill-source-id-input"
@@ -392,7 +480,14 @@ export function CreateShippingBillDialog({
                 <Input
                   type="email"
                   value={customerEmail}
-                  onChange={e => setCustomerEmail(e.target.value)}
+                  onChange={e => {
+                    // P1-3: Editing email invalidates in-flight detail lookup AND clears stale customer_id!
+                    lookupAbortRef.current?.abort()
+                    lookupSeqRef.current += 1
+                    activeCandidateIdRef.current = null
+                    setCustomerId(null)
+                    setCustomerEmail(e.target.value)
+                  }}
                   placeholder="customer@example.com"
                   data-testid="shipping-bill-email-input"
                 />

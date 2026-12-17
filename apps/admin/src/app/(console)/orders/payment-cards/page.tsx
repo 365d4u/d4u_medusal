@@ -164,7 +164,10 @@ function PaymentCardsContent() {
     else if (param === 'manual-invoices' && canManualInvoices) setActiveTab('manual-invoices')
   }, [searchParams, canCustomCards, canShippingBills, canManualInvoices])
 
+  const hasAnyTab = canCustomCards || canShippingBills || canManualInvoices
+
   React.useEffect(() => {
+    if (!hasAnyTab) return
     if (activeTab === 'custom-cards' && !canCustomCards) {
       setActiveTab(canShippingBills ? 'shipping-bills' : 'manual-invoices')
     } else if (activeTab === 'shipping-bills' && !canShippingBills) {
@@ -172,7 +175,7 @@ function PaymentCardsContent() {
     } else if (activeTab === 'manual-invoices' && !canManualInvoices) {
       setActiveTab(canCustomCards ? 'custom-cards' : 'shipping-bills')
     }
-  }, [activeTab, canCustomCards, canShippingBills, canManualInvoices])
+  }, [hasAnyTab, activeTab, canCustomCards, canShippingBills, canManualInvoices])
 
   // Context loading state (P1-11: SKU pending / error retry)
   const [context, setContext] = React.useState<WorkbenchContext | null>(null)
@@ -191,6 +194,7 @@ function PaymentCardsContent() {
   // Payable items (custom orders + unpaid shipping fee bills)
   const [loadingPayables, setLoadingPayables] = React.useState(false)
   const [payablesError, setPayablesError] = React.useState<string | null>(null)
+  const [shippingBillsError, setShippingBillsError] = React.useState<string | null>(null)
   const [payablesTruncated, setPayablesTruncated] = React.useState(false)
   const [payablesTotalScanned, setPayablesTotalScanned] = React.useState(0)
   const [payables, setPayables] = React.useState<PayableItem[]>([])
@@ -201,12 +205,18 @@ function PaymentCardsContent() {
   // Inline create shipping bill dialog (Tab 1)
   const [inlineBillDialogOpen, setInlineBillDialogOpen] = React.useState(false)
 
-  // Request sequence guards (P1-10)
+  // Request sequence guards (P1-10) & coalesced pending auto-select preference (P1-5)
   const customerSeqRef = React.useRef(0)
   const customerAbortRef = React.useRef<AbortController | null>(null)
   const customerSearchSeqRef = React.useRef(0)
   const specSeqRef = React.useRef(0)
   const cardsSeqRef = React.useRef(0)
+  const pendingAutoSelectRef = React.useRef<{
+    email: string
+    orderId?: string
+    billId?: string
+    preferredAmountCents?: number | null
+  } | null>(null)
 
   // Reference products & inline draft form with per-field dirty tracking (P1-10 & P1-11)
   // Shipping input intentionally removed: shipping fee upgrades are billed via Shipping Fee Bills.
@@ -334,6 +344,7 @@ function PaymentCardsContent() {
       if (!clean) {
         setPayables([])
         setPayablesError(null)
+        setShippingBillsError(null)
         setPayablesTruncated(false)
         setPayablesTotalScanned(0)
         setLoadingPayables(false)
@@ -344,7 +355,19 @@ function PaymentCardsContent() {
       customerAbortRef.current = controller
       setLoadingPayables(true)
       setPayablesError(null)
+      setShippingBillsError(null)
       setPayablesTruncated(false)
+
+      const pendingPref =
+        pendingAutoSelectRef.current && pendingAutoSelectRef.current.email === clean
+          ? pendingAutoSelectRef.current
+          : null
+      const effectiveAutoSelectOrderId = opts?.autoSelectOrderId ?? pendingPref?.orderId
+      const effectiveAutoSelectBillId = opts?.autoSelectBillId ?? pendingPref?.billId
+      const effectivePreferredAmountCents =
+        opts?.preferredAmountCents !== undefined
+          ? opts.preferredAmountCents
+          : pendingPref?.preferredAmountCents
 
       try {
         // 1. Paginate custom orders
@@ -374,8 +397,12 @@ function PaymentCardsContent() {
           return { orders: fetchedAll, truncated }
         }
 
-        // 2. Paginate unpaid shipping fee bills (non-fatal if endpoint unavailable in legacy mocks)
-        const fetchUnpaidBills = async (): Promise<{ bills: ShippingFeeBillDTO[]; truncated: boolean }> => {
+        // 2. Paginate unpaid shipping fee bills (P2-2: NEVER swallow errors silently — surface incomplete-results error!)
+        const fetchUnpaidBills = async (): Promise<{
+          bills: ShippingFeeBillDTO[]
+          truncated: boolean
+          error: string | null
+        }> => {
           const fetchedBills: ShippingFeeBillDTO[] = []
           let offset = 0
           let totalReported = 0
@@ -387,7 +414,7 @@ function PaymentCardsContent() {
                 controller.signal
               )
               if (controller.signal.aborted || seq !== customerSeqRef.current) {
-                return { bills: fetchedBills, truncated }
+                return { bills: fetchedBills, truncated, error: null }
               }
               const batch = res.bills || []
               fetchedBills.push(...batch)
@@ -398,10 +425,20 @@ function PaymentCardsContent() {
                 truncated = true
               }
             }
-          } catch {
-            // Keep custom orders usable even if shipping-fee-bills fails transiently
+            return { bills: fetchedBills, truncated, error: null }
+          } catch (err) {
+            if (controller.signal.aborted || seq !== customerSeqRef.current) {
+              return { bills: fetchedBills, truncated, error: null }
+            }
+            return {
+              bills: fetchedBills,
+              truncated,
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Failed to load unpaid shipping fee bills',
+            }
           }
-          return { bills: fetchedBills, truncated }
         }
 
         const [ordersRes, billsRes] = await Promise.all([fetchCustomOrders(), fetchUnpaidBills()])
@@ -460,24 +497,33 @@ function PaymentCardsContent() {
         const combined: PayableItem[] = [...eligibleOrders, ...eligibleBills]
         const keyPrefix = customerIdOverride || selectedCustomerId || clean
         setPayables(combined)
+        setShippingBillsError(billsRes.error)
         setPayablesTruncated(ordersRes.truncated || billsRes.truncated)
         setPayablesTotalScanned(ordersRes.orders.length + billsRes.bills.length)
 
+        // Consume pendingAutoSelectRef ONLY now that load succeeded without being aborted!
+        if (pendingPref && pendingAutoSelectRef.current === pendingPref) {
+          pendingAutoSelectRef.current = null
+        }
+
+        const activeCustomerId = customerIdOverride || selectedCustomerId || null
         setSelectedByKey(prev => {
           const next = { ...prev }
           for (const item of combined) {
             const k = `${keyPrefix}:${item.targetId}`
+            const matchesActiveCustomerId =
+              !activeCustomerId || !item.customerId || item.customerId === activeCustomerId
             if (item.kind === 'custom_order') {
-              if (opts?.autoSelectOrderId === item.orderId) {
+              if (effectiveAutoSelectOrderId === item.orderId && matchesActiveCustomerId) {
                 next[k] = true
               } else if (next[k] === undefined) {
-                next[k] = item.isDraft || item.refundedCents === 0
+                next[k] = matchesActiveCustomerId && (item.isDraft || item.refundedCents === 0)
               }
             } else {
-              if (opts?.autoSelectBillId === item.billId) {
+              if (effectiveAutoSelectBillId === item.billId && matchesActiveCustomerId) {
                 next[k] = true
               } else if (next[k] === undefined) {
-                next[k] = true
+                next[k] = matchesActiveCustomerId
               }
             }
           }
@@ -489,11 +535,11 @@ function PaymentCardsContent() {
           for (const item of eligibleOrders) {
             const k = `${keyPrefix}:${item.orderId}`
             if (
-              opts?.autoSelectOrderId === item.orderId &&
-              opts.preferredAmountCents &&
-              opts.preferredAmountCents > 0
+              effectiveAutoSelectOrderId === item.orderId &&
+              effectivePreferredAmountCents &&
+              effectivePreferredAmountCents > 0
             ) {
-              next[k] = formatCentsToInput(opts.preferredAmountCents)
+              next[k] = formatCentsToInput(effectivePreferredAmountCents)
             } else if (next[k] === undefined) {
               next[k] = formatCentsToInput(item.remainingNetCents)
             }
@@ -554,17 +600,38 @@ function PaymentCardsContent() {
     if (canCustomCards) void loadCards()
   }, [canCustomCards, loadCards])
 
-  const switchActiveCustomer = (email: string, id?: string) => {
+  const switchActiveCustomer = (
+    email: string,
+    id?: string,
+    opts?: {
+      autoSelectOrderId?: string
+      autoSelectBillId?: string
+      preferredAmountCents?: number | null
+    }
+  ) => {
     const clean = email.trim().toLowerCase()
+    const normalizedId = id?.trim() || undefined
     const isSameCustomer =
       clean === selectedCustomerEmail &&
-      ((id && id === selectedCustomerId) || (!id && !selectedCustomerId))
+      ((normalizedId && normalizedId === selectedCustomerId) ||
+        (!normalizedId && !selectedCustomerId))
 
     setCustomerInput(clean)
     setCustomerResults([])
 
+    if (opts?.autoSelectOrderId || opts?.autoSelectBillId) {
+      pendingAutoSelectRef.current = {
+        email: clean,
+        orderId: opts.autoSelectOrderId,
+        billId: opts.autoSelectBillId,
+        preferredAmountCents: opts.preferredAmountCents,
+      }
+    } else {
+      pendingAutoSelectRef.current = null
+    }
+
     if (isSameCustomer) {
-      void loadCustomerPayables(clean, id ?? selectedCustomerId)
+      void loadCustomerPayables(clean, normalizedId ?? selectedCustomerId, opts)
       return
     }
 
@@ -572,12 +639,13 @@ function PaymentCardsContent() {
     customerSeqRef.current += 1
     setPayables([])
     setPayablesError(null)
+    setShippingBillsError(null)
     setPayablesTruncated(false)
     setIssuedCard(null)
     setExemptOcean(false)
     resetInlineDraftForm()
     setSelectedCustomerEmail(clean)
-    setSelectedCustomerId(id)
+    setSelectedCustomerId(normalizedId)
     setCardsOffset(0)
   }
 
@@ -751,7 +819,8 @@ function PaymentCardsContent() {
         created.intended_deposit_cents ??
         (created.product_total_cents || totalCents)
 
-      setSelectedCustomerEmail(created.customer_email.toLowerCase())
+      const createdEmail = created.customer_email.trim().toLowerCase()
+      const createdCustomerId = created.customer_id || selectedCustomerId
       resetInlineDraftForm()
       toast.success(
         t(
@@ -759,7 +828,9 @@ function PaymentCardsContent() {
           `Created custom draft ${created.order_no} and selected it`
         )
       )
-      await loadCustomerPayables(created.customer_email, selectedCustomerId, {
+      // P1-4 & P1-5: Route through unified switchActiveCustomer so new-email customer switching
+      // coalesces into a single load and preserves the explicit deposit amount!
+      switchActiveCustomer(createdEmail, createdCustomerId, {
         autoSelectOrderId: created.id,
         preferredAmountCents: preferredChargeCents,
       })
@@ -772,13 +843,10 @@ function PaymentCardsContent() {
 
   const handleInlineShippingBillCreated = (bill: ShippingFeeBillDTO) => {
     const cleanEmail = bill.customer_email.trim().toLowerCase()
-    if (!selectedCustomerEmail || selectedCustomerEmail !== cleanEmail) {
-      setCustomerInput(cleanEmail)
-      setCustomerResults([])
-      setSelectedCustomerEmail(cleanEmail)
-      setSelectedCustomerId(bill.customer_id || undefined)
-    }
-    void loadCustomerPayables(cleanEmail, bill.customer_id || selectedCustomerId, {
+    const targetCustomerId =
+      bill.customer_id || (cleanEmail === selectedCustomerEmail ? selectedCustomerId : undefined)
+    // P1-4: Always route through unified switchActiveCustomer so switching customer clears old card/draft/exemption!
+    switchActiveCustomer(cleanEmail, targetCustomerId, {
       autoSelectBillId: bill.id,
     })
   }
@@ -794,11 +862,23 @@ function PaymentCardsContent() {
     const currencies = new Set<string>()
     const customerIds = new Set<string>()
     const customerEmails = new Set<string>()
+    let activeCustomerMismatch = false
+
+    const activeEmail = selectedCustomerEmail.trim().toLowerCase()
+    const activeId = selectedCustomerId?.trim() || null
 
     for (const item of selectedItems) {
       currencies.add(item.currencyCode)
+      const itemEmail = (item.customerEmail || '').trim().toLowerCase()
       if (item.customerId) customerIds.add(item.customerId)
-      if (item.customerEmail) customerEmails.add(item.customerEmail.trim().toLowerCase())
+      if (itemEmail) customerEmails.add(itemEmail)
+      // P1-4: Verify EVERY selected item matches the active customer's email AND known customer_id!
+      if (activeEmail && itemEmail && itemEmail !== activeEmail) {
+        activeCustomerMismatch = true
+      }
+      if (activeId && item.customerId && item.customerId !== activeId) {
+        activeCustomerMismatch = true
+      }
       if (item.kind === 'shipping_fee_bill') {
         totalCents += item.amountCents
       } else {
@@ -812,11 +892,11 @@ function PaymentCardsContent() {
     }
 
     const currencyMismatch = currencies.size > 1
-    const customerMismatch = customerIds.size > 1 || customerEmails.size > 1
+    const customerMismatch = activeCustomerMismatch || customerIds.size > 1 || customerEmails.size > 1
     const cardCurrency = selectedItems[0]?.currencyCode || 'usd'
 
     return { totalCents, hasInvalid, currencyMismatch, customerMismatch, cardCurrency }
-  }, [selectedItems, amountByKey, itemKey])
+  }, [selectedItems, amountByKey, itemKey, selectedCustomerEmail, selectedCustomerId])
 
   const oceanPolicy = context?.ocean_policy
   const oceanPolicyEnabled = oceanPolicy?.enabled === true
@@ -877,8 +957,8 @@ function PaymentCardsContent() {
     const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString()
     const submitSeq = customerSeqRef.current
     const resolvedCustomerId =
-      selectedItems.find(i => i.customerId)?.customerId || selectedCustomerId
-    const resolvedEmail = selectedItems[0]?.customerEmail || selectedCustomerEmail
+      selectedCustomerId || selectedItems.find(i => i.customerId)?.customerId
+    const resolvedEmail = selectedCustomerEmail.trim().toLowerCase()
 
     setIssuingCard(true)
     try {
@@ -949,9 +1029,9 @@ function PaymentCardsContent() {
     ? buildPaymentCardShareTarget(issuedCard, context?.storefront_origin, publicStorefrontUrl)
     : null
 
-  if (!canCustomCards && !canShippingBills && !canManualInvoices) {
+  if (!hasAnyTab) {
     return (
-      <Card className="max-w-xl">
+      <Card className="max-w-xl" data-testid="payment-workbench-denied">
         <CardHeader>
           <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
             <ShieldAlert className="h-5 w-5" />
@@ -1135,6 +1215,35 @@ function PaymentCardsContent() {
                       </Alert>
                     )}
 
+                    {shippingBillsError && (
+                      <Alert variant="warning" data-testid="payables-shipping-bills-error">
+                        <AlertTriangle className="h-4 w-4" />
+                        <AlertTitle>
+                          {t('物流账单加载不完整', 'Shipping Bills Load Incomplete')}
+                        </AlertTitle>
+                        <AlertDescription className="flex items-center justify-between gap-2">
+                          <span>
+                            {t(
+                              `未支付物流账单查询失败（${shippingBillsError}），当前列表可能缺少待付物流账单。`,
+                              `Failed to load unpaid shipping bills (${shippingBillsError}); list may be incomplete.`
+                            )}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="bg-background shrink-0"
+                            onClick={() =>
+                              void loadCustomerPayables(selectedCustomerEmail, selectedCustomerId)
+                            }
+                            data-testid="payables-shipping-bills-retry-btn"
+                          >
+                            {t('重试', 'Retry')}
+                          </Button>
+                        </AlertDescription>
+                      </Alert>
+                    )}
+
                     {loadingPayables ? (
                       <div className="space-y-2">
                         <Skeleton className="h-14 w-full" />
@@ -1159,14 +1268,16 @@ function PaymentCardsContent() {
                         </AlertDescription>
                       </Alert>
                     ) : payables.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
-                        {selectedCustomerEmail
-                          ? t(
-                              '该客户暂无可收款项目，可在下方新建定制草稿或创建物流账单。',
-                              'No eligible payable items. Create a custom draft or shipping bill.'
-                            )
-                          : t('请先选择客户邮箱。', 'Select a customer above first.')}
-                      </div>
+                      shippingBillsError ? null : (
+                        <div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
+                          {selectedCustomerEmail
+                            ? t(
+                                '该客户暂无可收款项目，可在下方新建定制草稿或创建物流账单。',
+                                'No eligible payable items. Create a custom draft or shipping bill.'
+                              )
+                            : t('请先选择客户邮箱。', 'Select a customer above first.')}
+                        </div>
+                      )
                     ) : (
                       <div className="space-y-2.5" data-testid="payables-list">
                         {payables.map(item => {

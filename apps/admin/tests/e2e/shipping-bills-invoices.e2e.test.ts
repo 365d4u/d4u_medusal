@@ -115,12 +115,24 @@ interface MockInvoice {
 function createItem282MockMedusa() {
   let billSeq = 10
   let cardSeq = 10
+  let customDraftSeq = 200
   let invoiceDisplaySeq = 9200
   let refundCalls = 0
   let invoiceCreateFailOnce = true
   let invoiceContactConflictOnce = true
 
   const state = {
+    actorMode: 'superadmin' as 'superadmin' | 'products_only',
+    delayNativeOrderGetId: null as string | null,
+    releaseDelayedNativeOrderGet: null as (() => void) | null,
+    delayCardPostOnce: false,
+    releaseDelayedCardPost: null as (() => void) | null,
+    delayInvoiceContactSaveNumber: null as string | null,
+    releaseDelayedInvoiceContactSave: null as (() => void) | null,
+    failInvoiceDetailGetOnceFor: null as string | null,
+    failShippingBillsForEmail: null as string | null,
+    step2ShipmentWarningOnceFor: 'order_std_802' as string | null,
+    inject13UnpaidBillsOnCustomOrderId: null as string | null,
     capturedCardPosts: [] as Array<Record<string, unknown>>,
     capturedBillCreates: [] as Array<Record<string, unknown>>,
     capturedBillCancels: [] as Array<{ id: string; body: Record<string, unknown> }>,
@@ -129,7 +141,8 @@ function createItem282MockMedusa() {
     capturedInvoiceContactUpdates: [] as Array<{ number: string; body: Record<string, unknown> }>,
     capturedInvoiceResends: [] as Array<{ number: string; key: string | null }>,
     capturedInvoiceVoids: [] as string[],
-    capturedNativeFulfillPosts: [] as Array<Record<string, unknown>>,
+    capturedNativeFulfillPosts: [] as Array<{ orderId: string; body: Record<string, unknown> }>,
+    capturedNativeShipPosts: [] as Array<{ orderId: string; fulfillmentId: string; body: Record<string, unknown> }>,
     capturedCustomShipPosts: [] as Array<Record<string, unknown>>,
   }
 
@@ -196,6 +209,68 @@ function createItem282MockMedusa() {
       created_at: '2026-12-16T08:00:00.000Z',
       updated_at: '2026-12-16T08:00:00.000Z',
     },
+    {
+      id: 'co_dup_a',
+      order_no: 'CO-20261217-DUPA',
+      bundle_group_no: null,
+      medusa_order_id: null,
+      customer_id: 'cus_dup_a',
+      customer_email: 'dup@example.com',
+      title: 'Duplicate Email Owner A Pendant',
+      status: 'draft',
+      current_stage: 1,
+      stage_started: false,
+      product_id: 'prod_custom',
+      variant_id: 'var_custom',
+      sku: 'CUSTOM-JEWELRY-GENERIC',
+      product_classification: 'physical',
+      requires_shipping: true,
+      is_billable_digital_good: false,
+      currency_code: 'usd',
+      product_total_cents: 30000,
+      shipping_fee_cents: 0,
+      paid_total_cents: 0,
+      refunded_total_cents: 0,
+      threshold_policy_code: 'POLICY_B',
+      spec_json: null,
+      staff_id: 'staff_super',
+      version: 1,
+      promoted_at: null,
+      cancelled_at: null,
+      created_at: '2026-12-16T09:00:00.000Z',
+      updated_at: '2026-12-16T09:00:00.000Z',
+    },
+    {
+      id: 'co_many_bills',
+      order_no: 'CO-20261217-MANY',
+      bundle_group_no: null,
+      medusa_order_id: null,
+      customer_id: 'cus_marcus',
+      customer_email: 'marcus.j@gmail.com',
+      title: '18K Cuban Link 13-Bill Test',
+      status: 'active',
+      current_stage: 4,
+      stage_started: true,
+      product_id: 'prod_custom',
+      variant_id: 'var_custom',
+      sku: 'CUSTOM-JEWELRY-GENERIC',
+      product_classification: 'physical',
+      requires_shipping: true,
+      is_billable_digital_good: false,
+      currency_code: 'usd',
+      product_total_cents: 90000,
+      shipping_fee_cents: 0,
+      paid_total_cents: 90000,
+      refunded_total_cents: 0,
+      threshold_policy_code: 'POLICY_B',
+      spec_json: null,
+      staff_id: 'staff_super',
+      version: 2,
+      promoted_at: '2026-12-10T08:00:00.000Z',
+      cancelled_at: null,
+      created_at: '2026-12-10T08:00:00.000Z',
+      updated_at: '2026-12-16T08:00:00.000Z',
+    },
   ]
 
   const nativeOrders: Array<Record<string, unknown>> = [
@@ -225,6 +300,48 @@ function createItem282MockMedusa() {
           quantity: 1,
           unit_price: 420,
           variant_sku: 'TC-S925-20',
+          detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Marcus',
+        last_name: 'Jordan',
+        address_1: '888 Sunset Blvd',
+        city: 'Los Angeles',
+        province: 'CA',
+        postal_code: '90069',
+        country_code: 'us',
+        phone: '+1-310-555-0199',
+      },
+      fulfillments: [] as Array<Record<string, unknown>>,
+      payment_collections: [],
+    },
+    {
+      id: 'order_std_802',
+      display_id: 802,
+      status: 'pending',
+      fulfillment_status: 'not_fulfilled',
+      payment_status: 'captured',
+      email: 'marcus.j@gmail.com',
+      currency_code: 'usd',
+      total: 310,
+      created_at: '2026-12-16T10:00:00.000Z',
+      updated_at: '2026-12-16T10:00:00.000Z',
+      canceled_at: null,
+      summary: {
+        paid_total: 310,
+        refunded_total: 0,
+        current_order_total: 310,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_marcus', email: 'marcus.j@gmail.com', first_name: 'Marcus', last_name: 'Jordan' },
+      items: [
+        {
+          id: 'oli_802',
+          title: 'S925 Iced Signet Ring',
+          quantity: 1,
+          unit_price: 310,
+          variant_sku: 'SR-S925-9',
           detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
         },
       ],
@@ -337,9 +454,38 @@ function createItem282MockMedusa() {
       updated_at: '2026-12-16T12:00:00.000Z',
       deleted_at: null,
     },
+    {
+      id: 'shp_paid_partial',
+      bill_no: 'SHP-20261216-DD0011223344',
+      status: 'paid',
+      source_order_type: 'native_order',
+      source_order_id: 'order_std_802',
+      source_order_no: '802',
+      customer_email: 'marcus.j@gmail.com',
+      customer_id: 'cus_marcus',
+      currency_code: 'usd',
+      original_shipping_method: 'Standard Free',
+      requested_shipping_method: 'DHL Express',
+      amount_cents: 4500,
+      shipping_address_json: null,
+      note: 'Bill for partial refund & storage test',
+      paid_total_cents: 4500,
+      refunded_total_cents: 0,
+      paid_payment_card_id: 'pc_hist_01',
+      provider: 'paypal_ppcp',
+      provider_payment_id: 'CAP-PARTIAL-1',
+      paid_at: '2026-12-16T12:00:00.000Z',
+      cancelled_at: null,
+      cancelled_by_staff_id: null,
+      cancel_reason: null,
+      override_ship_audit_json: null,
+      created_by_staff_id: 'staff_super',
+      version: 2,
+      created_at: '2026-12-16T11:30:00.000Z',
+      updated_at: '2026-12-16T12:00:00.000Z',
+      deleted_at: null,
+    },
   ]
-
-  // Paginated customer (>100 unpaid shipping bills) to verify pagination by count
   const pagedCustomerBills: MockBill[] = Array.from({ length: 101 }, (_, idx) => ({
     id: `shp_paged_${idx + 1}`,
     bill_no: `SHP-20261217-PG${String(idx + 1).padStart(4, '0')}AABB`,
@@ -465,11 +611,31 @@ function createItem282MockMedusa() {
       invoice_email: 'pending.buyer@example.com',
       email: 'pending.buyer@example.com',
       note: 'Initial note',
-      customer_note: 'Initial note',
+      customer_note: 'Customer visible engraving note',
       contact_version: 2,
       created_by: 'staff_super',
       payment_path: '/pay/inv_70u.xyz789',
       payment_url: 'https://365d4u.com/pay/inv_70u.xyz789',
+      no_ocean_limit: false,
+      notifications: [],
+    },
+    {
+      id: 'order_inv_9103',
+      display_id: 9103,
+      created_at: '2026-12-17T05:30:00.000Z',
+      paid_at: null,
+      amount: 95,
+      currency_code: 'usd',
+      status: 'unpaid',
+      items: [{ title: 'Ring Resizing Fee', unit_price: 95, quantity: 1 }],
+      invoice_email: 'resize.buyer@example.com',
+      email: 'resize.buyer@example.com',
+      note: 'Resize #9 to #10',
+      customer_note: 'Resize #9 to #10',
+      contact_version: 1,
+      created_by: 'staff_super',
+      payment_path: '/pay/inv_70v.resize',
+      payment_url: 'https://365d4u.com/pay/inv_70v.resize',
       no_ocean_limit: false,
       notifications: [],
     },
@@ -505,16 +671,26 @@ function createItem282MockMedusa() {
       })
     }
     if (pathname === '/admin/staff-access/me' && method === 'GET') {
+      const isProductsOnly = state.actorMode === 'products_only'
       return sendJson(200, {
         authenticated: true,
-        grant: {
-          enabled: true,
-          super_admin: true,
-          pages: ['orders', 'custom-orders', 'invoices', 'products', 'customers'],
-          create_invoices: true,
-          manage_payment_limit: true,
-          custom_order_role: 'admin',
-        },
+        grant: isProductsOnly
+          ? {
+              enabled: true,
+              super_admin: false,
+              pages: ['products'],
+              create_invoices: false,
+              manage_payment_limit: false,
+              custom_order_role: 'staff',
+            }
+          : {
+              enabled: true,
+              super_admin: true,
+              pages: ['orders', 'custom-orders', 'invoices', 'products', 'customers'],
+              create_invoices: true,
+              manage_payment_limit: true,
+              custom_order_role: 'admin',
+            },
         auth_provider: 'password_emergency',
         iam_profile: {
           subject: 'staff_super',
@@ -522,11 +698,13 @@ function createItem282MockMedusa() {
           email: 'super@365d4u.com',
           avatar_url: null,
         },
-        pages: [
-          { id: 'orders', label: 'Orders' },
-          { id: 'custom-orders', label: 'Custom Orders' },
-          { id: 'invoices', label: 'Invoices' },
-        ],
+        pages: isProductsOnly
+          ? [{ id: 'products', label: 'Products' }]
+          : [
+              { id: 'orders', label: 'Orders' },
+              { id: 'custom-orders', label: 'Custom Orders' },
+              { id: 'invoices', label: 'Invoices' },
+            ],
       })
     }
 
@@ -558,6 +736,8 @@ function createItem282MockMedusa() {
       const all = [
         { id: 'cus_marcus', email: 'marcus.j@gmail.com', first_name: 'Marcus', last_name: 'Jordan' },
         { id: 'cus_paged', email: 'paged.bills@example.com', first_name: 'Paged', last_name: 'Bills' },
+        { id: 'cus_dup_a', email: 'dup@example.com', first_name: 'Dup', last_name: 'OwnerA' },
+        { id: 'cus_dup_b', email: 'dup@example.com', first_name: 'Dup', last_name: 'OwnerB' },
       ]
       return sendJson(200, {
         customers: all.filter(c => !q || c.email.includes(q) || c.first_name.toLowerCase().includes(q)),
@@ -569,6 +749,48 @@ function createItem282MockMedusa() {
       const email = (url.searchParams.get('customer_email') || '').toLowerCase()
       const list = email ? customOrders.filter(o => o.customer_email === email) : customOrders
       return sendJson(200, { orders: list, count: list.length, limit: 100, offset: 0 })
+    }
+
+    if (pathname === '/admin/custom-orders' && method === 'POST') {
+      const body = await readJsonBody(req)
+      customDraftSeq += 1
+      const email = String(body.customer_email || '').trim().toLowerCase()
+      const totalCents = Number(body.estimated_product_total_cents || 0)
+      const created = {
+        id: `co_draft_${customDraftSeq}`,
+        order_no: `CO-20261217-${customDraftSeq}`,
+        bundle_group_no: null,
+        medusa_order_id: null,
+        customer_id: String(body.customer_id || `cus_auto_${customDraftSeq}`),
+        customer_email: email,
+        title: String(body.title || 'Custom Draft'),
+        status: 'draft',
+        current_stage: 1,
+        stage_started: false,
+        product_id: 'prod_custom',
+        variant_id: 'var_custom',
+        sku: String(body.sku || 'CUSTOM-JEWELRY-GENERIC'),
+        product_classification: 'physical',
+        requires_shipping: true,
+        is_billable_digital_good: false,
+        currency_code: 'usd',
+        product_total_cents: totalCents,
+        shipping_fee_cents: 0,
+        paid_total_cents: 0,
+        refunded_total_cents: 0,
+        threshold_policy_code: 'POLICY_B',
+        spec_json: null,
+        staff_id: 'staff_super',
+        version: 1,
+        promoted_at: null,
+        cancelled_at: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        intended_deposit_cents:
+          body.intended_deposit_cents !== undefined ? Number(body.intended_deposit_cents) : null,
+      }
+      customOrders.unshift(created)
+      return sendJson(201, created)
     }
 
     const customDetailMatch = /^\/admin\/custom-orders\/([^/]+)$/.exec(pathname)
@@ -624,6 +846,24 @@ function createItem282MockMedusa() {
       if (!order) return sendJson(404, { code: 'NOT_FOUND' })
       const body = await readJsonBody(req)
       state.capturedCustomShipPosts.push(body)
+      if (state.inject13UnpaidBillsOnCustomOrderId === order.id && !body.force_ship_with_unpaid_shipping_bill) {
+        return sendJson(409, {
+          code: 'UNPAID_SHIPPING_BILL_WARNING',
+          message: '13 unpaid shipping fee bills exist.',
+          unpaid_shipping_bills: Array.from({ length: 13 }, (_, idx) => ({
+            id: `shp_many_${idx + 1}`,
+            bill_no: `SHP-20261217-MANY${String(idx + 1).padStart(2, '0')}AABB`,
+            status: 'unpaid',
+            amount_cents: 1500 + idx * 100,
+            currency_code: 'usd',
+            source_order_type: 'custom_order',
+            source_order_id: order.id,
+            source_order_no: order.order_no,
+            original_shipping_method: 'Standard Free',
+            requested_shipping_method: `DHL Express #${idx + 1}`,
+          })),
+        })
+      }
       const unpaid = shippingBills.filter(
         b => b.source_order_type === 'custom_order' && b.source_order_id === order.id && b.status === 'unpaid'
       )
@@ -667,60 +907,65 @@ function createItem282MockMedusa() {
     // Order Center & Native Orders
     if (pathname === '/admin/order-center/orders' && method === 'GET') {
       const orderKind = url.searchParams.get('order_kind')
-      const rows = [
-        {
-          order_id: 'order_std_801',
-          order_no: '#801',
-          order_kind: 'standard',
-          source: 'medusa',
-          order_status: 'active',
-          payment_status: 'settled',
-          refund_status: 'none',
-          fulfillment_status: (nativeOrders[0].fulfillments as Array<unknown>).length > 0 ? 'shipped' : 'unfulfilled',
-          risk_status: 'clear',
-          currency_code: 'usd',
-          minor_digits: 2,
-          amounts: {
-            total_minor: 42000,
-            captured_minor: 42000,
-            refunded_minor: 0,
-            net_minor: 42000,
-            due_minor: 0,
-            overpaid_minor: 0,
-          },
-          custom_stage: null,
-          allowed_actions: ['fulfill', 'ship'],
-          blocked_actions: {},
-          version: '1',
-          created_at: '2026-12-15T10:00:00.000Z',
-          updated_at: '2026-12-15T10:00:00.000Z',
+      const rows = nativeOrders.map(nat => ({
+        order_id: String(nat.id),
+        order_no: `#${nat.display_id}`,
+        order_kind: 'standard',
+        source: 'medusa',
+        order_status: 'active',
+        payment_status: 'settled',
+        refund_status: 'none',
+        fulfillment_status: (nat.fulfillments as Array<Record<string, unknown>>).some(f => Boolean(f.shipped_at))
+          ? 'shipped'
+          : (nat.fulfillments as Array<unknown>).length > 0
+            ? 'fulfilled'
+            : 'unfulfilled',
+        risk_status: 'clear',
+        currency_code: 'usd',
+        minor_digits: 2,
+        amounts: {
+          total_minor: Number(nat.total) * 100,
+          captured_minor: Number(nat.total) * 100,
+          refunded_minor: 0,
+          net_minor: Number(nat.total) * 100,
+          due_minor: 0,
+          overpaid_minor: 0,
         },
-      ]
+        custom_stage: null,
+        allowed_actions: ['fulfill', 'ship'],
+        blocked_actions: {},
+        version: '1',
+        created_at: String(nat.created_at),
+        updated_at: String(nat.updated_at),
+      }))
       const filtered = orderKind ? rows.filter(r => r.order_kind === orderKind) : rows
       return sendJson(200, { orders: filtered, count: filtered.length, limit: 20, offset: 0 })
     }
 
-    if (pathname === '/admin/order-center/orders/order_std_801' && method === 'GET') {
-      const nat = nativeOrders[0]
+    const ocNativeMatch = /^\/admin\/order-center\/orders\/(order_std_\d+)$/.exec(pathname)
+    if (ocNativeMatch && method === 'GET') {
+      const nat = nativeOrders.find(o => o.id === ocNativeMatch[1])
+      if (!nat) return sendJson(404, { code: 'NOT_FOUND' })
       const shipped = (nat.fulfillments as Array<Record<string, unknown>>).some(f => Boolean(f.shipped_at))
+      const packed = (nat.fulfillments as Array<unknown>).length > 0
       return sendJson(200, {
         order: {
-          order_id: 'order_std_801',
-          order_no: '#801',
+          order_id: String(nat.id),
+          order_no: `#${nat.display_id}`,
           order_kind: 'standard',
           source: 'medusa',
           order_status: 'active',
           payment_status: 'settled',
           refund_status: 'none',
-          fulfillment_status: shipped ? 'shipped' : 'unfulfilled',
+          fulfillment_status: shipped ? 'shipped' : packed ? 'fulfilled' : 'unfulfilled',
           risk_status: 'clear',
           currency_code: 'usd',
           minor_digits: 2,
           amounts: {
-            total_minor: 42000,
-            captured_minor: 42000,
+            total_minor: Number(nat.total) * 100,
+            captured_minor: Number(nat.total) * 100,
             refunded_minor: 0,
-            net_minor: 42000,
+            net_minor: Number(nat.total) * 100,
             due_minor: 0,
             overpaid_minor: 0,
           },
@@ -731,14 +976,22 @@ function createItem282MockMedusa() {
           allowed_actions: shipped ? [] : ['fulfill', 'ship'],
           blocked_actions: {},
           version: '1',
-          created_at: '2026-12-15T10:00:00.000Z',
-          updated_at: '2026-12-15T10:00:00.000Z',
+          created_at: String(nat.created_at),
+          updated_at: String(nat.updated_at),
         },
       })
     }
 
-    if (pathname === '/admin/orders/order_std_801' && method === 'GET') {
-      return sendJson(200, { order: nativeOrders[0] })
+    const nativeGetMatch = /^\/admin\/orders\/(order_std_\d+)$/.exec(pathname)
+    if (nativeGetMatch && method === 'GET') {
+      const nat = nativeOrders.find(o => o.id === nativeGetMatch[1])
+      if (!nat) return sendJson(404, { code: 'NOT_FOUND' })
+      if (state.delayNativeOrderGetId === nat.id) {
+        await new Promise<void>(resolve => {
+          state.releaseDelayedNativeOrderGet = resolve
+        })
+      }
+      return sendJson(200, { order: nat })
     }
 
     if (pathname === '/admin/stock-locations' && method === 'GET') {
@@ -748,16 +1001,20 @@ function createItem282MockMedusa() {
       return sendJson(200, { stores: [{ id: 'store_1', default_location_id: 'sloc_la' }] })
     }
 
-    if (pathname === '/admin/orders/order_std_801/fulfillments' && method === 'POST') {
+    const nativeFulfillMatch = /^\/admin\/orders\/(order_std_\d+)\/fulfillments$/.exec(pathname)
+    if (nativeFulfillMatch && method === 'POST') {
+      const targetId = nativeFulfillMatch[1]
+      const nat = nativeOrders.find(o => o.id === targetId)
+      if (!nat) return sendJson(404, { code: 'NOT_FOUND' })
       const body = await readJsonBody(req)
-      state.capturedNativeFulfillPosts.push(body)
+      state.capturedNativeFulfillPosts.push({ orderId: targetId, body })
       const unpaid = shippingBills.filter(
-        b => b.source_order_type === 'native_order' && b.source_order_id === 'order_std_801' && b.status === 'unpaid'
+        b => b.source_order_type === 'native_order' && b.source_order_id === targetId && b.status === 'unpaid'
       )
       if (unpaid.length > 0 && !body.force_ship_with_unpaid_shipping_bill) {
         return sendJson(409, {
           code: 'UNPAID_SHIPPING_BILL_WARNING',
-          message: 'Unpaid shipping fee bill exists for order #801',
+          message: `Unpaid shipping fee bill exists for order #${nat.display_id}`,
           unpaid_shipping_bills: unpaid.map(b => ({
             id: b.id,
             bill_no: b.bill_no,
@@ -778,7 +1035,7 @@ function createItem282MockMedusa() {
             ...(b.override_ship_audit_json || []),
             {
               action: 'fulfill',
-              action_id: 'ful_801_1',
+              action_id: `ful_${nat.display_id}_1`,
               staff_id: 'staff_super',
               reason: String(body.force_ship_reason || ''),
               at: '2026-12-17T10:15:00.000Z',
@@ -786,26 +1043,63 @@ function createItem282MockMedusa() {
           ]
         }
       }
-      const nat = nativeOrders[0]
       const meta = (body.metadata as Record<string, unknown>) || {}
+      const fulId = `ful_${nat.display_id}_1`
+      const lineItems = nat.items as Array<{
+        id: string
+        quantity: number
+        detail: { fulfilled_quantity: number; shipped_quantity: number; written_off_quantity: number }
+      }>
+      const lineItemId = (lineItems[0] || { id: 'oli_1' }).id
+      for (const li of lineItems) {
+        li.detail.fulfilled_quantity = li.quantity
+      }
+      nat.fulfillment_status = 'fulfilled'
       ;(nat.fulfillments as Array<Record<string, unknown>>).push({
-        id: 'ful_801_1',
+        id: fulId,
         location_id: String(body.location_id || 'sloc_la'),
         packed_at: '2026-12-17T10:15:00.000Z',
         shipped_at: null,
         delivered_at: null,
         canceled_at: null,
-        items: [{ id: 'fi_1', line_item_id: 'oli_801', quantity: 1 }],
+        items: [{ id: `fi_${nat.display_id}`, line_item_id: lineItemId, quantity: 1 }],
         labels: [],
         metadata: meta,
       })
       return sendJson(200, { order: nat })
     }
 
-    if (pathname === '/admin/orders/order_std_801/fulfillments/ful_801_1/shipments' && method === 'POST') {
+    const nativeShipMatch = /^\/admin\/orders\/(order_std_\d+)\/fulfillments\/([^/]+)\/shipments$/.exec(pathname)
+    if (nativeShipMatch && method === 'POST') {
+      const [, targetId, fulId] = nativeShipMatch
+      const nat = nativeOrders.find(o => o.id === targetId)
+      if (!nat) return sendJson(404, { code: 'NOT_FOUND' })
       const body = await readJsonBody(req)
-      const nat = nativeOrders[0]
-      const ful = (nat.fulfillments as Array<Record<string, unknown>>).find(f => f.id === 'ful_801_1')
+      state.capturedNativeShipPosts.push({ orderId: targetId, fulfillmentId: fulId, body })
+
+      if (state.step2ShipmentWarningOnceFor === targetId && !body.force_ship_with_unpaid_shipping_bill) {
+        state.step2ShipmentWarningOnceFor = null
+        return sendJson(409, {
+          code: 'UNPAID_SHIPPING_BILL_WARNING',
+          message: 'Unpaid shipping bill created before shipment confirmation',
+          unpaid_shipping_bills: [
+            {
+              id: 'shp_step2_802',
+              bill_no: 'SHP-20261217-STEP2802AABB',
+              status: 'unpaid',
+              amount_cents: 3800,
+              currency_code: 'usd',
+              source_order_type: 'native_order',
+              source_order_id: targetId,
+              source_order_no: String(nat.display_id),
+              original_shipping_method: 'Standard Free',
+              requested_shipping_method: 'DHL Express',
+            },
+          ],
+        })
+      }
+
+      const ful = (nat.fulfillments as Array<Record<string, unknown>>).find(f => f.id === fulId)
       if (ful) {
         ful.shipped_at = '2026-12-17T10:16:00.000Z'
         ful.labels = body.labels || []
@@ -823,6 +1117,10 @@ function createItem282MockMedusa() {
       const customerEmail = (url.searchParams.get('customer_email') || '').trim().toLowerCase()
       const limit = Number(url.searchParams.get('limit') || 20)
       const offset = Number(url.searchParams.get('offset') || 0)
+
+      if (state.failShippingBillsForEmail && customerEmail === state.failShippingBillsForEmail) {
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Shipping bills temporarily down' })
+      }
 
       const pool = customerEmail === 'paged.bills@example.com' ? pagedCustomerBills : shippingBills
       const filtered = pool.filter(b => {
@@ -972,6 +1270,12 @@ function createItem282MockMedusa() {
     }
 
     if (pathname === '/admin/payment-cards' && method === 'POST') {
+      if (state.delayCardPostOnce) {
+        state.delayCardPostOnce = false
+        await new Promise<void>(resolve => {
+          state.releaseDelayedCardPost = resolve
+        })
+      }
       const body = await readJsonBody(req)
       state.capturedCardPosts.push(body)
       cardSeq += 1
@@ -1128,6 +1432,10 @@ function createItem282MockMedusa() {
 
     const invNumberMatch = /^\/admin\/invoices\/(\d+)$/.exec(pathname)
     if (invNumberMatch && method === 'GET') {
+      if (state.failInvoiceDetailGetOnceFor === invNumberMatch[1]) {
+        state.failInvoiceDetailGetOnceFor = null
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Temporary 503 refreshing invoice' })
+      }
       const inv = manualInvoices.find(i => String(i.display_id) === invNumberMatch[1])
       if (!inv) return sendJson(404, { code: 'NOT_FOUND' })
       return sendJson(200, {
@@ -1151,6 +1459,13 @@ function createItem282MockMedusa() {
       if (!inv) return sendJson(404, { code: 'NOT_FOUND' })
       const body = await readJsonBody(req)
       state.capturedInvoiceContactUpdates.push({ number: invNumberMatch[1], body })
+      if (state.delayInvoiceContactSaveNumber === invNumberMatch[1]) {
+        state.delayInvoiceContactSaveNumber = null
+        await new Promise<void>(resolve => {
+          state.releaseDelayedInvoiceContactSave = resolve
+        })
+        return sendJson(409, { code: 'CONFLICT', message: 'Delayed 409 conflict on closed invoice' })
+      }
       // Trigger a 409 conflict once on #9102 to verify auto-refresh!
       if (inv.display_id === 9102 && invoiceContactConflictOnce) {
         invoiceContactConflictOnce = false
@@ -1345,19 +1660,15 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
         `Expected pending status display, got: ${pendingText}`
       )
 
-      // Retry with identical params -> must reuse exact same idempotency_key!
+      // Retry with identical params -> must reuse exact same idempotency_key AND auto-close dialog on succeeded (P0-2)!
       await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
-      await page.waitForFunction(() => {
-        const txt = document.querySelector('[data-testid="refund-shipping-bill-outcome"]')?.textContent || ''
-        return txt.includes('已成功') || txt.includes('Succeeded')
-      })
+      await page.locator('[data-testid="refund-shipping-bill-dialog"]').waitFor({ state: 'detached' })
       assert.equal(state.capturedBillRefunds.length, 2)
       assert.equal(
         state.capturedBillRefunds[0].body.idempotency_key,
         state.capturedBillRefunds[1].body.idempotency_key,
         'Retry with identical refund params MUST reuse sessionStorage idempotency_key'
       )
-      await page.keyboard.press('Escape')
 
       // Switch to Dark mode and capture 2x DPR screenshot of Shipping Bills workbench
       await page.click('[data-testid="staff-menu-trigger"]')
@@ -1469,12 +1780,22 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
       await page.waitForSelector('[data-testid="override-audit-SHP-20261217-AA0011223344"]')
 
       assert.equal(state.capturedNativeFulfillPosts.length, 2)
-      assert.equal(state.capturedNativeFulfillPosts[0].force_ship_with_unpaid_shipping_bill, undefined)
-      assert.equal(state.capturedNativeFulfillPosts[1].force_ship_with_unpaid_shipping_bill, true)
+      assert.equal(state.capturedNativeFulfillPosts[0].body.force_ship_with_unpaid_shipping_bill, undefined)
+      assert.equal(state.capturedNativeFulfillPosts[1].body.force_ship_with_unpaid_shipping_bill, true)
       assert.equal(
-        state.capturedNativeFulfillPosts[1].force_ship_reason,
+        state.capturedNativeFulfillPosts[1].body.force_ship_reason,
         'Supervisor approved standard dispatch for #801'
       )
+      // P1-1: exact client_fulfillment_ref MUST be preserved across step-1 409 retry!
+      const ref0 = (state.capturedNativeFulfillPosts[0].body.metadata as Record<string, unknown> | undefined)
+        ?.client_fulfillment_ref
+      const ref1 = (state.capturedNativeFulfillPosts[1].body.metadata as Record<string, unknown> | undefined)
+        ?.client_fulfillment_ref
+      assert.ok(typeof ref0 === 'string' && ref0.length > 0, 'Expected non-empty client_fulfillment_ref')
+      assert.equal(ref1, ref0, 'Step-1 409 override retry MUST preserve identical client_fulfillment_ref')
+      // P1-2: step-1 override MUST NOT be blindly forwarded to step-2 shipment POST!
+      assert.equal(state.capturedNativeShipPosts.length, 1)
+      assert.equal(state.capturedNativeShipPosts[0].body.force_ship_with_unpaid_shipping_bill, undefined)
 
       // B. Custom Fulfillment Drawer (/orders/custom?orderId=co_vip_01)
       await page.goto(`${baseUrl}/orders/custom?orderId=co_vip_01`, { waitUntil: 'networkidle' })
@@ -1496,6 +1817,282 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
         state.capturedCustomShipPosts[1].force_ship_reason,
         'Customer waived FedEx upgrade on call'
       )
+    })
+
+    await t.test('5. P0-1 & P2-1: Cross-invoice 409 void isolation + 503 conflict refresh lock + visible invoice.id & customer_note', async () => {
+      await page.goto(`${baseUrl}/orders/payment-cards?tab=manual-invoices`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="manual-invoices-table"]')
+
+      // Open #9103 first to verify P2-1 visible invoice.id & customer_note
+      await page.click('[data-testid="manual-invoice-row-9103"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-sheet"]')
+      const idText = (await page.locator('[data-testid="manual-invoice-detail-id"]').textContent()) || ''
+      assert.ok(idText.includes('order_inv_9103'), `Expected invoice.id in detail sheet, got: ${idText}`)
+      const customerNoteText = (await page.locator('[data-testid="manual-invoice-customer-note"]').textContent()) || ''
+      assert.ok(customerNoteText.includes('Resize #9 to #10'), `Expected customer_note display, got: ${customerNoteText}`)
+
+      // Trigger delayed 409 on #9103 contact save, close #9103, open #9104 (newly created in Test 3)
+      state.delayInvoiceContactSaveNumber = '9103'
+      await page.fill('[data-testid="manual-invoice-edit-note-input"]', 'Stale edit on 9103')
+      await page.click('[data-testid="manual-invoice-save-contact-btn"]')
+      await page.waitForTimeout(150)
+
+      // Close #9103 while save is in flight and open #9201 (created in Test 3)
+      await page.keyboard.press('Escape')
+      await page.locator('[data-testid="manual-invoice-detail-sheet"]').waitFor({ state: 'detached' })
+      await page.click('[data-testid="manual-invoice-row-9201"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-sheet"]')
+      assert.ok(((await page.locator('[data-testid="manual-invoice-detail-id"]').textContent()) || '').includes('order_inv_9201'))
+
+      // Release delayed 409 from #9103 -> MUST NOT overwrite #9201 detail or void target!
+      const releaseSave1 = state.releaseDelayedInvoiceContactSave
+      state.releaseDelayedInvoiceContactSave = null
+      releaseSave1?.()
+      await page.waitForTimeout(250)
+      assert.ok(((await page.locator('[data-testid="manual-invoice-detail-id"]').textContent()) || '').includes('order_inv_9201'))
+
+      // Void #9201 -> must void 9201, never 9103
+      await page.click('[data-testid="manual-invoice-void-btn"]')
+      await page.waitForSelector('[data-testid="void-manual-invoice-dialog"]')
+      await page.click('[data-testid="void-manual-invoice-confirm-btn"]')
+      await page.waitForTimeout(250)
+      assert.equal(state.capturedInvoiceVoids[state.capturedInvoiceVoids.length - 1], '9201')
+
+      // P2-1: 409 conflict followed by 503 on refresh GET must keep Save locked until Retry succeeds!
+      await page.keyboard.press('Escape')
+      await page.locator('[data-testid="manual-invoice-detail-sheet"]').waitFor({ state: 'detached' })
+      await page.click('[data-testid="manual-invoice-row-9103"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-sheet"]')
+      state.delayInvoiceContactSaveNumber = '9103'
+      state.failInvoiceDetailGetOnceFor = '9103'
+      await page.fill('[data-testid="manual-invoice-edit-note-input"]', 'Trigger 409 then 503')
+      await page.click('[data-testid="manual-invoice-save-contact-btn"]')
+      await page.waitForTimeout(150)
+      const releaseSave2 = state.releaseDelayedInvoiceContactSave as (() => void) | null
+      state.releaseDelayedInvoiceContactSave = null
+      releaseSave2?.()
+
+      await page.waitForSelector('[data-testid="manual-invoice-conflict-refresh-error"]')
+      assert.equal(
+        await page.locator('[data-testid="manual-invoice-save-contact-btn"]').isDisabled(),
+        true,
+        'Save button MUST remain locked while conflict refresh failed'
+      )
+
+      // Retry succeeds -> error clears and Save unlocks
+      await page.click('[data-testid="manual-invoice-conflict-retry-btn"]')
+      await page.locator('[data-testid="manual-invoice-conflict-refresh-error"]').waitFor({ state: 'detached' })
+      assert.equal(await page.locator('[data-testid="manual-invoice-save-contact-btn"]').isDisabled(), false)
+      await page.keyboard.press('Escape')
+    })
+
+    await t.test('6. P0-2: QuotaExceededError hard-blocks refund POST + partial refund auto-closes dialog', async () => {
+      await page.goto(`${baseUrl}/orders/payment-cards?tab=shipping-bills`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="shipping-bills-table"]')
+
+      const refundsBefore = state.capturedBillRefunds.length
+      await page.click('[data-testid="bill-refund-SHP-20261216-DD0011223344"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-dialog"]')
+      await page.fill('[data-testid="refund-shipping-bill-amount-input"]', '5.00')
+      await page.fill('[data-testid="refund-shipping-bill-reason-input"]', 'Partial fee adjustment')
+
+      // Simulate QuotaExceededError in sessionStorage.setItem
+      await page.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>
+        w.__origSetItem = Storage.prototype.setItem
+        Storage.prototype.setItem = function () {
+          const err = new Error('QuotaExceededError')
+          err.name = 'QuotaExceededError'
+          throw err
+        }
+      })
+
+      await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-error"]')
+      assert.equal(
+        state.capturedBillRefunds.length,
+        refundsBefore,
+        'Refund POST MUST NOT fire when sessionStorage persistence fails'
+      )
+
+      // Restore sessionStorage -> partial $5.00 refund succeeds and immediately closes dialog!
+      await page.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>
+        if (typeof w.__origSetItem === 'function') {
+          Storage.prototype.setItem = w.__origSetItem as Storage['setItem']
+        }
+      })
+      await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
+      await page.locator('[data-testid="refund-shipping-bill-dialog"]').waitFor({ state: 'detached' })
+      assert.equal(state.capturedBillRefunds.length, refundsBefore + 1)
+      assert.equal(state.capturedBillRefunds[state.capturedBillRefunds.length - 1].body.amount_cents, 500)
+    })
+
+    await t.test('7. P1-2: Native order step-2 shipment 409 warning preserves created fulfillment & retries ONLY step 2', async () => {
+      state.step2ShipmentWarningOnceFor = 'order_std_802'
+      await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="orders-table"]')
+      // Row 2 is #802
+      await page.locator('[data-testid="orders-table"] tbody tr').nth(1).click()
+      await page.waitForSelector('[data-testid="order-detail-sheet"]')
+
+      const fulfillBefore = state.capturedNativeFulfillPosts.filter(p => p.orderId === 'order_std_802').length
+      const shipBefore = state.capturedNativeShipPosts.filter(p => p.orderId === 'order_std_802').length
+
+      await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-802-STEP2')
+      await page.click('[data-testid="native-ship-submit-btn"]')
+
+      // Step 1 succeeded (ful_802_1 created), step 2 hit 409 UNPAID_SHIPPING_BILL_WARNING!
+      await page.waitForSelector('[data-testid="unpaid-shipping-bill-override-dialog"]')
+      const warnText = (await page.locator('[data-testid="unpaid-shipping-bills-warning-list"]').textContent()) || ''
+      assert.ok(warnText.includes('SHP-20261217-STEP2802AABB'), `Expected step-2 bill in warning dialog, got: ${warnText}`)
+
+      // Wait until reload lock clears so confirm button is enabled, then confirm step-2 override
+      await page.fill('[data-testid="force-ship-reason-input"]', 'Step 2 supervisor override for #802')
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="confirm-force-ship-btn"]') as HTMLButtonElement | null
+        return Boolean(btn && !btn.disabled)
+      })
+      await page.click('[data-testid="confirm-force-ship-btn"]')
+      await page.locator('[data-testid="unpaid-shipping-bill-override-dialog"]').waitFor({ state: 'detached' })
+      await page.waitForTimeout(300)
+
+      const fulfill802 = state.capturedNativeFulfillPosts.filter(p => p.orderId === 'order_std_802')
+      const ship802 = state.capturedNativeShipPosts.filter(p => p.orderId === 'order_std_802')
+      assert.equal(fulfill802.length - fulfillBefore, 1, 'Step-2 override MUST NOT recreate a duplicate fulfillment!')
+      assert.equal(ship802.length - shipBefore, 2, 'Step-2 should have been called twice (409 then override)')
+      assert.equal(ship802[0].body.force_ship_with_unpaid_shipping_bill, undefined)
+      assert.equal(ship802[1].body.force_ship_with_unpaid_shipping_bill, true)
+      assert.equal(ship802[1].body.force_ship_reason, 'Step 2 supervisor override for #802')
+      assert.equal(ship802[1].fulfillmentId, 'ful_802_1')
+    })
+
+    await t.test('8. P1-3, P1-4, P1-5, P2-2: Stale dialog lookup abort, direct new-email $10/$100 deposit, dup customer_id guard, shipping-bills 503 banner', async () => {
+      // A. P1-3: Create Shipping Bill Dialog stale order lookup must NOT overwrite manual legacy input
+      await page.goto(`${baseUrl}/orders/payment-cards?tab=shipping-bills`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="shipping-bills-new-btn"]')
+      await page.click('[data-testid="shipping-bills-new-btn"]')
+      await page.waitForSelector('[data-testid="create-shipping-bill-dialog"]')
+
+      state.delayNativeOrderGetId = 'order_std_801'
+      await page.click('[data-testid="shipping-bill-order-search-btn"]')
+      await page.waitForSelector('[data-testid="shipping-bill-order-option-order_std_801"]')
+      await page.click('[data-testid="shipping-bill-order-option-order_std_801"]')
+      await page.waitForTimeout(100)
+
+      // Switch immediately to legacy_order and enter manual fields while #801 GET is still in flight
+      await page.click('[data-testid="shipping-bill-source-type-select"]')
+      await page.getByRole('option', { name: /老系统历史单|Legacy/i }).click()
+      await page.fill('[data-testid="shipping-bill-source-no-input"]', '55111')
+      await page.fill('[data-testid="shipping-bill-email-input"]', 'manual.legacy@example.com')
+
+      // Release delayed #801 lookup -> must NOT overwrite 55111 or manual.legacy@example.com!
+      state.delayNativeOrderGetId = null
+      state.releaseDelayedNativeOrderGet?.()
+      state.releaseDelayedNativeOrderGet = null
+      await page.waitForTimeout(200)
+      assert.equal(await page.inputValue('[data-testid="shipping-bill-source-no-input"]'), '55111')
+      assert.equal(await page.inputValue('[data-testid="shipping-bill-email-input"]'), 'manual.legacy@example.com')
+      await page.keyboard.press('Escape')
+      await page.locator('[data-testid="create-shipping-bill-dialog"]').waitFor({ state: 'detached' })
+
+      // B. P1-5: Direct new email custom draft ($10 deposit on $100 total) preserves $10.00!
+      await page.click('[data-testid="tab-custom-cards"]')
+      await page.waitForSelector('[data-testid="draft-create-submit"]')
+      await page.fill('[data-testid="card-customer-search-input"]', 'new.deposit@example.com')
+      await page.fill('[data-testid="draft-title-input"]', '18K Pendant Custom Deposit')
+      await page.fill('[data-testid="draft-total-input"]', '100.00')
+      await page.fill('[data-testid="draft-deposit-input"]', '10.00')
+      await page.click('[data-testid="draft-create-submit"]')
+
+      // Wait for new draft row to load and verify suggested deposit input stayed 10.00 (NOT overwritten to 100.00!)
+      const depositAmountInput = page.locator('[data-testid="payable-amount-CO-20261217-201"]')
+      await depositAmountInput.waitFor({ state: 'visible' })
+      await page.waitForTimeout(300)
+      assert.equal(await depositAmountInput.inputValue(), '10.00', 'Explicit $10 deposit MUST NOT be overwritten to $100')
+
+      // C. P2-2: Unpaid shipping bills 503 failure surfaces visible error banner + Retry
+      state.failShippingBillsForEmail = 'broken.bills@example.com'
+      await page.fill('[data-testid="card-customer-search-input"]', 'broken.bills@example.com')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.waitForSelector('[data-testid="payables-shipping-bills-error"]')
+      state.failShippingBillsForEmail = null
+      await page.click('[data-testid="payables-shipping-bills-retry-btn"]')
+      await page.locator('[data-testid="payables-shipping-bills-error"]').waitFor({ state: 'detached' })
+
+      // D. P1-4: Duplicate email customer_id mismatch prevents cross-customer card issuance
+      await page.fill('[data-testid="card-customer-search-input"]', 'dup@example.com')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      const dupOptions = page.locator('[data-testid="customer-option-dup@example.com"]')
+      await dupOptions.nth(1).waitFor({ state: 'visible' })
+      await dupOptions.nth(1).click()
+      const dupCheckbox = page.locator('[data-testid="payable-check-CO-20261217-DUPA"]')
+      await dupCheckbox.waitFor({ state: 'visible' })
+      // co_dup_a belongs to cus_dup_a so it must NOT be auto-checked under cus_dup_b
+      assert.equal(
+        await dupCheckbox.getAttribute('aria-checked'),
+        'false',
+        'Order belonging to cus_dup_a must not auto-select for cus_dup_b'
+      )
+      // Even if manually checked, issue-payment-card-btn must stay disabled due to customer_id mismatch!
+      await dupCheckbox.click()
+      assert.equal(await page.locator('[data-testid="issue-payment-card-btn"]').isDisabled(), true)
+    })
+
+    await t.test('9. P1-6, P1-7, P2-4: Stale clipboard guard on order switch, zero-tab RBAC no-loop, 13-bill dialog button visible in 900px viewport', async () => {
+      // A. P1-6: Stale clipboard write guard on order switch
+      await page.goto(`${baseUrl}/orders/custom?orderId=co_vip_01`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="linked-shipping-bill-SHP-20261217-BB0011223344"]')
+      await page.evaluate(() => {
+        const w = window as unknown as { __clipboardWrites?: string[] }
+        w.__clipboardWrites = []
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: async (text: string) => {
+              w.__clipboardWrites?.push(text)
+            },
+          },
+        })
+      })
+
+      state.delayCardPostOnce = true
+      await page.click('[data-testid="drawer-issue-card-SHP-20261217-BB0011223344"]')
+      await page.waitForTimeout(150)
+
+      // Navigate away to another order while POST /admin/payment-cards is still in flight
+      await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
+      state.releaseDelayedCardPost?.()
+      state.releaseDelayedCardPost = null
+      await page.waitForTimeout(250)
+
+      const writes = await page.evaluate(() => (window as unknown as { __clipboardWrites?: string[] }).__clipboardWrites || [])
+      assert.equal(writes.length, 0, 'Unmounted/switched drawer MUST NOT write stale payment URL to clipboard')
+
+      // B. P2-4: 13 unpaid shipping bills dialog keeps confirm button visible inside 900px viewport
+      state.inject13UnpaidBillsOnCustomOrderId = 'co_many_bills'
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto(`${baseUrl}/orders/custom?orderId=co_many_bills`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="custom-fulfillment-sheet"]')
+      await page.locator('[data-testid="stage4-ship-form"] input').nth(1).fill('FDX-MANY-13')
+      await page.click('[data-testid="ship-order-submit"]')
+      await page.waitForSelector('[data-testid="unpaid-shipping-bill-override-dialog"]')
+      const confirmBox = await page.locator('[data-testid="confirm-force-ship-btn"]').boundingBox()
+      assert.ok(confirmBox, 'Confirm force-ship button must have a bounding box')
+      assert.ok(
+        confirmBox.y + confirmBox.height <= 900,
+        `Confirm button must fit inside 900px viewport, got bottom=${confirmBox.y + confirmBox.height}`
+      )
+      state.inject13UnpaidBillsOnCustomOrderId = null
+      await page.keyboard.press('Escape')
+
+      // C. P1-7: Zero-tab RBAC renders clean permission-denied empty state with no infinite loop
+      state.actorMode = 'products_only'
+      await page.goto(`${baseUrl}/orders/payment-cards`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="payment-workbench-denied"]')
+      await page.waitForTimeout(300)
+      assert.equal(await page.locator('[data-testid="payment-workbench-denied"]').isVisible(), true)
+      state.actorMode = 'superadmin'
     })
 
     await context.close()

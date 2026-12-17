@@ -1,8 +1,9 @@
 import { AdminApiError } from './api-client'
-import type { OrderCenterDetail } from './admin-types'
+import type { OrderCenterDetail, UnpaidShippingBillWarning } from './admin-types'
 import { withBasePath } from './base-path'
 import { formatMinorAmount, generateIdempotencyKey } from './format'
 import type { AdminLocale } from './i18n'
+import { extractUnpaidShippingBillWarning } from './shipping-bills-helpers'
 
 /**
  * Explicit Medusa 2.23.2 `GET /admin/orders/:id` projection covering line items,
@@ -336,6 +337,7 @@ export type NativeOrderWriteAction = 'ship' | 'cancel' | 'refund'
 export type NativePartialFulfillReason =
   | 'shipment_failed'
   | 'shipment_uncertain'
+  | 'shipment_unpaid_bill_warning'
   | 'create_uncertain'
   | 'ambiguous_fulfillment'
   | 'already_shipped_fulfillment'
@@ -364,6 +366,7 @@ export class NativeOrderPartialFulfillError extends AdminApiError {
   readonly updatedOrder: NativeMedusaOrderDetail | null
   readonly requiresHardWriteLock: boolean
   readonly reason: NativePartialFulfillReason
+  readonly unpaidShippingBillWarning: UnpaidShippingBillWarning | null
 
   constructor(
     status: number,
@@ -371,14 +374,20 @@ export class NativeOrderPartialFulfillError extends AdminApiError {
     code: string | undefined,
     createdFulfillmentId: string | null,
     updatedOrder: NativeMedusaOrderDetail | null,
-    options: { requiresHardWriteLock?: boolean; reason?: NativePartialFulfillReason } = {}
+    options: {
+      requiresHardWriteLock?: boolean
+      reason?: NativePartialFulfillReason
+      unpaidShippingBillWarning?: UnpaidShippingBillWarning | null
+      data?: Record<string, unknown>
+    } = {}
   ) {
-    super(status, message, code)
+    super(status, message, code, undefined, options.data)
     this.name = 'NativeOrderPartialFulfillError'
     this.createdFulfillmentId = createdFulfillmentId
     this.updatedOrder = updatedOrder
     this.requiresHardWriteLock = options.requiresHardWriteLock === true
     this.reason = options.reason ?? 'shipment_failed'
+    this.unpaidShippingBillWarning = options.unpaidShippingBillWarning ?? null
   }
 }
 
@@ -2246,6 +2255,8 @@ export const phase4OrdersApi = {
     trackingUrl?: string
     locationId?: string | null
     noNotification?: boolean
+    forceFulfillWithUnpaidShippingBill?: boolean
+    forceFulfillReason?: string
     forceShipWithUnpaidShippingBill?: boolean
     forceShipReason?: string
     signal?: AbortSignal
@@ -2263,12 +2274,23 @@ export const phase4OrdersApi = {
       trackingUrl = '',
       locationId,
       noNotification,
+      forceFulfillWithUnpaidShippingBill,
+      forceFulfillReason,
       forceShipWithUnpaidShippingBill,
       forceShipReason,
       signal,
     } = params
 
-    const overrideFields =
+    // P1-2: Separate step-1 (fulfillment) and step-2 (shipment) override fields so step-1 override
+    // is NEVER blindly forwarded onto step-2 unless step-2 itself triggered a 409 warning!
+    const fulfillOverrideFields =
+      forceFulfillWithUnpaidShippingBill && forceFulfillReason?.trim()
+        ? {
+            force_ship_with_unpaid_shipping_bill: true as const,
+            force_ship_reason: forceFulfillReason.trim(),
+          }
+        : {}
+    const shipOverrideFields =
       forceShipWithUnpaidShippingBill && forceShipReason?.trim()
         ? {
             force_ship_with_unpaid_shipping_bill: true as const,
@@ -2294,7 +2316,7 @@ export const phase4OrdersApi = {
             items: shipmentItems,
             labels,
             ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
-            ...overrideFields,
+            ...shipOverrideFields,
           },
           signal
         )
@@ -2361,11 +2383,15 @@ export const phase4OrdersApi = {
           location_id: cleanLocationId,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
           metadata,
-          ...overrideFields,
+          ...fulfillOverrideFields,
         },
         signal
       )
     } catch (err) {
+      if (extractUnpaidShippingBillWarning(err)) {
+        // P1-1: Preserve pendingIntent so step-1 override retry reuses the EXACT client_fulfillment_ref!
+        throw err
+      }
       if (isUncertainFulfillmentMutationError(err)) {
         // R4 P1-2: Keep clientRef & force lock + dual-GET reload to verify whether server created the fulfillment!
         const status = err instanceof AdminApiError ? err.status : 503
@@ -2473,7 +2499,7 @@ export const phase4OrdersApi = {
           items: shipmentItems.length > 0 ? shipmentItems : fulfillItems,
           labels,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
-          ...overrideFields,
+          ...shipOverrideFields,
         },
         signal
       )
@@ -2483,6 +2509,23 @@ export const phase4OrdersApi = {
         createdNewFulfillment: true,
       }
     } catch (err) {
+      const warning = extractUnpaidShippingBillWarning(err)
+      if (warning) {
+        // P1-2: Preserve BOTH the created fulfillment ID AND the unpaid_shipping_bills warning payload!
+        throw new NativeOrderPartialFulfillError(
+          409,
+          warning.message,
+          'UNPAID_SHIPPING_BILL_WARNING',
+          createdFulfillment.id,
+          afterFulfill,
+          {
+            requiresHardWriteLock: false,
+            reason: 'shipment_unpaid_bill_warning',
+            unpaidShippingBillWarning: warning,
+            data: err instanceof AdminApiError ? err.data : undefined,
+          }
+        )
+      }
       const status = err instanceof AdminApiError ? err.status : 500
       const code = err instanceof AdminApiError ? err.code : undefined
       const msg = err instanceof Error ? err.message : 'Shipment creation failed'
@@ -2492,7 +2535,10 @@ export const phase4OrdersApi = {
         code,
         createdFulfillment.id,
         afterFulfill,
-        { requiresHardWriteLock: false, reason: 'shipment_failed' }
+        {
+          requiresHardWriteLock: false,
+          reason: isUncertainFulfillmentMutationError(err) ? 'shipment_uncertain' : 'shipment_failed',
+        }
       )
     }
   },
