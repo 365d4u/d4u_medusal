@@ -14,6 +14,7 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
+  Tag,
 } from 'lucide-react'
 import { adminApi } from '@/lib/api-client'
 import type {
@@ -55,8 +56,17 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  PHASE4_PRODUCT_LIST_FIELDS,
+  phase4CatalogApi,
+  resolveDefaultCreateSalesChannelIds,
+  resolveStoreDefaults,
+  type AdminSalesChannel,
+  type AdminStoreRecord,
+} from '@/lib/phase4-catalog-api'
 import { CategoryEditorSheet } from '@/components/products/category-editor-sheet'
 import { ProductEditorSheet } from '@/components/products/product-editor-sheet'
+import { TagManagerDialog } from '@/components/products/tag-manager-dialog'
 
 const PAGE_SIZE = 20
 const TAXONOMY_PAGE_SIZE = 200
@@ -124,6 +134,17 @@ export default function ProductsAndCategoriesPage() {
   const [loadingMoreTags, setLoadingMoreTags] = React.useState(false)
   const [loadMoreTagsError, setLoadMoreTagsError] = React.useState<string | null>(null)
 
+  // Phase 4B: Store defaults (default_sales_channel_id / default_location_id) & Sales Channels
+  const [stores, setStores] = React.useState<AdminStoreRecord[]>([])
+  const [salesChannels, setSalesChannels] = React.useState<AdminSalesChannel[]>([])
+  const [salesChannelsStatus, setSalesChannelsStatus] = React.useState<
+    'loading' | 'loaded' | 'error'
+  >('loading')
+  const [salesChannelsError, setSalesChannelsError] = React.useState<string | null>(null)
+
+  const [tagManagerOpen, setTagManagerOpen] = React.useState(false)
+  const [lastDeletedTagId, setLastDeletedTagId] = React.useState<string | null>(null)
+
   // Sheets + P1-6 sheetInstanceId guard
   const [productSheetOpen, setProductSheetOpen] = React.useState(false)
   const [activeProductId, setActiveProductId] = React.useState<string | null>(null)
@@ -145,6 +166,44 @@ export default function ProductsAndCategoriesPage() {
   const tagSeqRef = React.useRef(0)
   const tagLoadMoreSeqRef = React.useRef(0)
   const tagsQueryRef = React.useRef('')
+  const channelSeqRef = React.useRef(0)
+
+  const loadSalesChannelContext = React.useCallback(async () => {
+    if (!permissions.canAccessProducts) return
+    const seq = ++channelSeqRef.current
+    setSalesChannelsStatus('loading')
+    setSalesChannelsError(null)
+    try {
+      const storesRes = await phase4CatalogApi.listStores()
+      if (seq !== channelSeqRef.current) return
+      const fetchedStores = storesRes.stores || []
+      const { defaultSalesChannelId } = resolveStoreDefaults(fetchedStores)
+      const channelsRes = await phase4CatalogApi.listAllSalesChannelsWithDefault(
+        defaultSalesChannelId
+      )
+      if (seq !== channelSeqRef.current) return
+      const fetchedChannels = channelsRes.sales_channels || []
+      if (
+        defaultSalesChannelId &&
+        !fetchedChannels.some(sc => sc.id === defaultSalesChannelId)
+      ) {
+        throw new Error(
+          `Default sales channel (${defaultSalesChannelId}) was not found in sales channels.`
+        )
+      }
+      setStores(fetchedStores)
+      setSalesChannels(fetchedChannels)
+      setSalesChannelsStatus('loaded')
+    } catch (err) {
+      if (seq !== channelSeqRef.current) return
+      setStores([])
+      setSalesChannels([])
+      setSalesChannelsError(
+        err instanceof Error ? err.message : 'Failed to load store sales channels'
+      )
+      setSalesChannelsStatus('error')
+    }
+  }, [permissions.canAccessProducts])
 
   const loadCategories = React.useCallback(async () => {
     if (!permissions.canAccessProducts) return
@@ -339,6 +398,7 @@ export default function ProductsAndCategoriesPage() {
           category_id: categoryFilter !== 'all' ? categoryFilter : undefined,
           limit: PAGE_SIZE,
           offset,
+          fields: PHASE4_PRODUCT_LIST_FIELDS,
         },
         controller.signal
       )
@@ -377,6 +437,16 @@ export default function ProductsAndCategoriesPage() {
   React.useEffect(() => {
     void loadTags('')
   }, [loadTags])
+
+  React.useEffect(() => {
+    void loadSalesChannelContext()
+  }, [loadSalesChannelContext])
+
+  const storeDefaults = React.useMemo(() => resolveStoreDefaults(stores), [stores])
+  const defaultCreateSalesChannelIds = React.useMemo(
+    () => resolveDefaultCreateSalesChannelIds(stores, salesChannels),
+    [stores, salesChannels]
+  )
 
   React.useEffect(() => {
     void loadProducts()
@@ -459,17 +529,29 @@ export default function ProductsAndCategoriesPage() {
 
         <div className="flex items-center gap-2">
           {mainTab === 'products' ? (
-            canWriteNative ? (
-              <Button onClick={openCreateProduct} size="sm" data-testid="new-product-btn">
-                <Plus className="h-4 w-4" />
-                {t('新建商品', 'New Product')}
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setTagManagerOpen(true)}
+                data-testid="manage-tags-btn"
+              >
+                <Tag className="h-3.5 w-3.5" />
+                {t('管理标签', 'Manage Tags')}
               </Button>
-            ) : (
-              <Badge variant="muted" className="text-xs py-1 px-2.5" data-testid="products-readonly-badge">
-                <Lock className="h-3 w-3" />
-                {t('新建商品仅超管可用', 'Create requires superadmin')}
-              </Badge>
-            )
+              {canWriteNative ? (
+                <Button onClick={openCreateProduct} size="sm" data-testid="new-product-btn">
+                  <Plus className="h-4 w-4" />
+                  {t('新建商品', 'New Product')}
+                </Button>
+              ) : (
+                <Badge variant="muted" className="text-xs py-1 px-2.5" data-testid="products-readonly-badge">
+                  <Lock className="h-3 w-3" />
+                  {t('新建商品仅超管可用', 'Create requires superadmin')}
+                </Badge>
+              )}
+            </>
           ) : canWriteNative ? (
             <Button onClick={openCreateCategory} size="sm" data-testid="new-category-btn">
               <Plus className="h-4 w-4" />
@@ -1046,6 +1128,15 @@ export default function ProductsAndCategoriesPage() {
           tagsQueryRef.current = q
           void loadTags(q)
         }}
+        salesChannels={salesChannels}
+        salesChannelsStatus={salesChannelsStatus}
+        salesChannelsError={salesChannelsError}
+        defaultSalesChannelId={storeDefaults.defaultSalesChannelId}
+        defaultLocationId={storeDefaults.defaultLocationId}
+        defaultCreateSalesChannelIds={defaultCreateSalesChannelIds}
+        onRetrySalesChannels={() => void loadSalesChannelContext()}
+        onOpenTagManager={() => setTagManagerOpen(true)}
+        lastDeletedTagId={lastDeletedTagId}
         onProductSaved={(saved, created, originSheetInstanceId) => {
           // P1-6: Only switch activeProductId if the user is still inside the same drawer instance!
           if (created && originSheetInstanceId === activeSheetInstanceRef.current && productSheetOpen) {
@@ -1071,6 +1162,36 @@ export default function ProductsAndCategoriesPage() {
         onOpenChange={setCategorySheetOpen}
         onSaved={() => {
           void loadCategories()
+        }}
+      />
+
+      {/* Product Tags Create / Delete Dialog */}
+      <TagManagerDialog
+        open={tagManagerOpen}
+        onOpenChange={setTagManagerOpen}
+        tags={tags}
+        tagsCount={tagsCount}
+        tagsStatus={tagsStatus}
+        tagsError={tagsError}
+        loadingMoreTags={loadingMoreTags}
+        loadMoreTagsError={loadMoreTagsError}
+        onRetryTags={() => void loadTags()}
+        onLoadMoreTags={() => void loadMoreTags()}
+        onSearchTags={q => {
+          tagsQueryRef.current = q
+          void loadTags(q)
+        }}
+        onTagCreated={created => {
+          setTags(prev => (prev.some(tg => tg.id === created.id) ? prev : [created, ...prev]))
+          setTagsCount(prev => (prev !== null ? prev + 1 : null))
+          void loadTags()
+        }}
+        onTagDeleted={deletedId => {
+          setLastDeletedTagId(deletedId)
+          setTags(prev => prev.filter(tg => tg.id !== deletedId))
+          setTagsCount(prev => (prev !== null ? Math.max(0, prev - 1) : null))
+          void loadTags()
+          void loadProducts()
         }}
       />
     </div>

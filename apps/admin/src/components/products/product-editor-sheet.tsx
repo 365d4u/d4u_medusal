@@ -15,6 +15,8 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
+  Store,
+  Tag,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -53,6 +55,15 @@ import {
   validateVideoFileForR2,
   type ProductPricingFormState,
 } from '@/lib/phase2-domains'
+import {
+  buildCreateProductInitialVariants,
+  mergePartialProductPreservingRelations,
+  phase4CatalogApi,
+  validateProductDetailIntegrity,
+  type AdminSalesChannel,
+  type Phase4ProductDetail,
+} from '@/lib/phase4-catalog-api'
+import { VariantInventoryPanel } from '@/components/products/variant-inventory-panel'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -138,6 +149,15 @@ interface ProductEditorSheetProps {
   onRetryTags: () => void
   onLoadMoreTags: () => void
   onSearchTags: (q: string) => void
+  salesChannels: AdminSalesChannel[]
+  salesChannelsStatus: 'loading' | 'loaded' | 'error'
+  salesChannelsError: string | null
+  defaultSalesChannelId: string | null
+  defaultLocationId: string | null
+  defaultCreateSalesChannelIds: string[]
+  onRetrySalesChannels: () => void
+  onOpenTagManager: () => void
+  lastDeletedTagId: string | null
   onProductSaved: (
     product: AdminProductSummary,
     created: boolean,
@@ -219,6 +239,15 @@ export function ProductEditorSheet({
   onRetryTags,
   onLoadMoreTags,
   onSearchTags,
+  salesChannels,
+  salesChannelsStatus,
+  salesChannelsError,
+  defaultSalesChannelId,
+  defaultLocationId,
+  defaultCreateSalesChannelIds,
+  onRetrySalesChannels,
+  onOpenTagManager,
+  lastDeletedTagId,
   onProductSaved,
   onPricingSaved,
 }: ProductEditorSheetProps) {
@@ -230,7 +259,7 @@ export function ProductEditorSheet({
   const canWriteAttrs = permissions.canWriteProductAttributesAndVideo
 
   const [activeId, setActiveId] = React.useState<string | null>(productId)
-  const [drawerTab, setDrawerTab] = React.useState<'basic' | 'pricing' | 'media'>('basic')
+  const [drawerTab, setDrawerTab] = React.useState<'basic' | 'variants' | 'pricing' | 'media'>('basic')
 
   const reqSeqRef = React.useRef(0)
   const abortRef = React.useRef<AbortController | null>(null)
@@ -250,9 +279,9 @@ export function ProductEditorSheet({
       ? { status: 'loading', loadedProductId: null }
       : { status: 'loaded', loadedProductId: null }
   )
-  const [product, setProduct] = React.useState<AdminProductSummary | null>(null)
+  const [product, setProduct] = React.useState<Phase4ProductDetail | null>(null)
 
-  // Section 1: Basic Info & Taxonomy + Create Options (P1-1, P1-2)
+  // Section 1: Basic Info & Taxonomy + Sales Channels + Create Options (P1-1, P1-2, Phase 4B)
   const [title, setTitle] = React.useState('')
   const [subtitle, setSubtitle] = React.useState('')
   const [handle, setHandle] = React.useState('')
@@ -262,9 +291,11 @@ export function ProductEditorSheet({
   const [description, setDescription] = React.useState('')
   const [selectedCategoryIds, setSelectedCategoryIds] = React.useState<string[]>([])
   const [selectedTagIds, setSelectedTagIds] = React.useState<string[]>([])
-  // P0-5: Only send categories/tags in basic update when explicitly edited by operator
+  const [selectedSalesChannelIds, setSelectedSalesChannelIds] = React.useState<string[]>([])
+  // P0-5: Only send categories/tags/sales_channels in basic update when explicitly edited by operator
   const [categoriesDirty, setCategoriesDirty] = React.useState(false)
   const [tagsDirty, setTagsDirty] = React.useState(false)
+  const [salesChannelsDirty, setSalesChannelsDirty] = React.useState(false)
   const [tagSearchInput, setTagSearchInput] = React.useState('')
   // P1-1: Medusa 2.23.2 create-products workflow requires non-empty options
   const [createOptionTitle, setCreateOptionTitle] = React.useState('Style')
@@ -309,7 +340,7 @@ export function ProductEditorSheet({
 
   const categoryTree = React.useMemo(() => projectCategoryTree(categories), [categories])
 
-  const applyProductRecord = React.useCallback((p: AdminProductSummary) => {
+  const applyProductRecord = React.useCallback((p: Phase4ProductDetail) => {
     const resolvedStatus = normalizeStatus(p.status)
     setProduct(p)
     setTitle(p.title || '')
@@ -321,8 +352,10 @@ export function ProductEditorSheet({
     setDescription(p.description || '')
     setSelectedCategoryIds((p.categories || []).map(c => c.id))
     setSelectedTagIds((p.tags || []).map(tg => tg.id))
+    setSelectedSalesChannelIds((p.sales_channels || []).map(sc => sc.id))
     setCategoriesDirty(false)
     setTagsDirty(false)
+    setSalesChannelsDirty(false)
     setThumbnail(p.thumbnail || '')
     // P0-2: Preserve existing image IDs!
     setImages(
@@ -446,7 +479,7 @@ export function ProductEditorSheet({
       if (signal?.aborted || seq !== reqSeqRef.current) return
 
       try {
-        const p = await adminApi.getProduct(targetId, signal)
+        const p = await phase4CatalogApi.getProductDetail(targetId, signal)
         if (signal?.aborted || seq !== reqSeqRef.current) return
         applyProductRecord(p)
         setProductLoadState({ status: 'loaded', loadedProductId: targetId })
@@ -461,6 +494,20 @@ export function ProductEditorSheet({
     },
     [applyProductRecord]
   )
+
+  const refreshProductOptionsAndVariantsOnly = React.useCallback(async (targetId: string) => {
+    const seq = reqSeqRef.current
+    try {
+      const fresh = await phase4CatalogApi.getProductDetail(targetId)
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
+      setProduct(prev =>
+        mergePartialProductPreservingRelations(prev, fresh, 'variants_and_options_only')
+      )
+      setVariantPriceInputs(extractVariantUsdInputMap(fresh.variants))
+    } catch {
+      // Preserve unsaved basic-tab draft; VariantInventoryPanel handles its own error UI
+    }
+  }, [])
 
   const loadAll = React.useCallback(
     async (targetId: string) => {
@@ -497,8 +544,10 @@ export function ProductEditorSheet({
       setDescription('')
       setSelectedCategoryIds([])
       setSelectedTagIds([])
+      setSelectedSalesChannelIds(defaultCreateSalesChannelIds)
       setCategoriesDirty(false)
       setTagsDirty(false)
+      setSalesChannelsDirty(false)
       setCreateOptionTitle('Style')
       setCreateOptionValues('Default')
       setCreateInitialSku('')
@@ -526,9 +575,16 @@ export function ProductEditorSheet({
     [pricingForm, locale]
   )
 
+  const isProductIntegrityValid = React.useMemo(() => {
+    if (!activeId) return true
+    return Boolean(product && validateProductDetailIntegrity(product, activeId).ok)
+  }, [activeId, product])
+
   const isProductLoaded =
     !activeId ||
-    (productLoadState.status === 'loaded' && productLoadState.loadedProductId === activeId)
+    (productLoadState.status === 'loaded' &&
+      productLoadState.loadedProductId === activeId &&
+      isProductIntegrityValid)
   const isPricingLoaded =
     Boolean(activeId) &&
     pricingLoadState.status === 'loaded' &&
@@ -539,6 +595,53 @@ export function ProductEditorSheet({
     attrsLoadState.status === 'loaded' &&
     attrsLoadState.loadedProductId === activeId &&
     attrs !== null
+
+  React.useEffect(() => {
+    if (!open || activeId || salesChannelsDirty) return
+    if (
+      salesChannelsStatus === 'loaded' &&
+      defaultCreateSalesChannelIds.length > 0 &&
+      selectedSalesChannelIds.length === 0
+    ) {
+      setSelectedSalesChannelIds(defaultCreateSalesChannelIds)
+    }
+  }, [
+    open,
+    activeId,
+    salesChannelsDirty,
+    salesChannelsStatus,
+    defaultCreateSalesChannelIds,
+    selectedSalesChannelIds.length,
+  ])
+
+  const defaultChannelUnresolved = Boolean(
+    !activeId &&
+      salesChannelsStatus === 'loaded' &&
+      defaultSalesChannelId &&
+      !salesChannels.some(sc => sc.id === defaultSalesChannelId)
+  )
+  const createBlockedByChannelsLoading = !activeId && salesChannelsStatus === 'loading'
+  // P1-C: Strictly keep Create locked until default sales channel resolves (retry only; no bypass!)
+  const createBlockedByChannelsError =
+    !activeId && (salesChannelsStatus === 'error' || defaultChannelUnresolved)
+
+  React.useEffect(() => {
+    if (!lastDeletedTagId) return
+    setSelectedTagIds(prev =>
+      prev.includes(lastDeletedTagId) ? prev.filter(id => id !== lastDeletedTagId) : prev
+    )
+  }, [lastDeletedTagId])
+
+  const createVariantsPreview = React.useMemo(
+    () =>
+      buildCreateProductInitialVariants({
+        optionTitle: createOptionTitle,
+        rawValues: createOptionValues,
+        skuPrefix: createInitialSku,
+        initialUsdAmount: null,
+      }),
+    [createOptionTitle, createOptionValues, createInitialSku]
+  )
 
   const handleToggleCategory = (catId: string, checked: boolean) => {
     setCategoriesDirty(true)
@@ -553,6 +656,14 @@ export function ProductEditorSheet({
     setSelectedTagIds(prev =>
       prev.includes(tagId) ? prev.filter(id => id !== tagId) : [...prev, tagId]
     )
+  }
+
+  const handleToggleSalesChannel = (channelId: string, checked: boolean) => {
+    setSalesChannelsDirty(true)
+    setSelectedSalesChannelIds(prev => {
+      if (checked) return prev.includes(channelId) ? prev : [...prev, channelId]
+      return prev.filter(id => id !== channelId)
+    })
   }
 
   const handleSaveBasic = async (e: React.FormEvent) => {
@@ -574,22 +685,27 @@ export function ProductEditorSheet({
     const seq = reqSeqRef.current
 
     if (!activeId) {
-      // P1-1: Validate non-empty options required by Medusa 2.23.2 create-products workflow
-      const optTitle = createOptionTitle.trim()
-      const optVals = createOptionValues
-        .split(',')
-        .map(v => v.trim())
-        .filter(Boolean)
-      if (!optTitle || optVals.length === 0) {
+      // P1-4: Never submit create while default store sales channels are still loading or failed unconfirmed!
+      if (salesChannelsStatus === 'loading') {
         toast.error(
           t(
-            '新建商品必须提供至少一个规格选项名称与选项值（例如 Style / Default）',
-            'New products require at least one option title and value (e.g. Style / Default).'
+            '正在加载店铺默认销售渠道，请稍候后再创建商品',
+            'Still loading store default sales channel; please wait before creating.'
+          )
+        )
+        return
+      }
+      if (createBlockedByChannelsError) {
+        toast.error(
+          t(
+            '店铺默认销售渠道未能解析，请先点击「重试」加载成功后再创建商品',
+            'Store default sales channel could not be resolved. Retry loading before creating.'
           )
         )
         return
       }
 
+      // P1-1 + Phase 4B: Validate non-empty options & build 1-to-N initial variants from comma-separated values
       let initialUsdAmount: number | null = null
       if (createInitialUsd.trim()) {
         const parsedCents = parseMajorToCents(createInitialUsd.trim(), { allowZero: false })
@@ -602,6 +718,23 @@ export function ProductEditorSheet({
         initialUsdAmount = Number((parsedCents / 100).toFixed(2))
       }
 
+      const builtVariants = buildCreateProductInitialVariants({
+        optionTitle: createOptionTitle,
+        rawValues: createOptionValues,
+        skuPrefix: createInitialSku,
+        initialUsdAmount,
+      })
+
+      if (!builtVariants.optionTitle || builtVariants.values.length === 0) {
+        toast.error(
+          t(
+            '新建商品必须提供至少一个规格选项名称与选项值（例如 Style / Default）',
+            'New products require at least one option title and value (e.g. Style / Default).'
+          )
+        )
+        return
+      }
+
       const payload: Record<string, unknown> = {
         title: cleanTitle,
         subtitle: subtitle.trim() || null,
@@ -610,15 +743,11 @@ export function ProductEditorSheet({
         description: description.trim() || null,
         categories: selectedCategoryIds.map(id => ({ id })),
         tags: selectedTagIds.map(id => ({ id })),
-        options: [{ title: optTitle, values: optVals }],
-        variants: [
-          {
-            title: optVals[0],
-            ...(createInitialSku.trim() ? { sku: createInitialSku.trim() } : {}),
-            options: { [optTitle]: optVals[0] },
-            prices: initialUsdAmount !== null ? [{ currency_code: 'usd', amount: initialUsdAmount }] : [],
-          },
-        ],
+        ...(selectedSalesChannelIds.length > 0 || salesChannelsDirty
+          ? { sales_channels: selectedSalesChannelIds.map(id => ({ id })) }
+          : {}),
+        options: [{ title: builtVariants.optionTitle, values: builtVariants.values }],
+        variants: builtVariants.variants,
       }
 
       setSavingBasic(true)
@@ -627,7 +756,7 @@ export function ProductEditorSheet({
         onProductSaved(created, true, sheetInstanceId)
         if (!mountedRef.current || seq !== reqSeqRef.current) return
         setActiveId(created.id)
-        applyProductRecord(created)
+        applyProductRecord(created as Phase4ProductDetail)
         setProductLoadState({ status: 'loaded', loadedProductId: created.id })
         toast.success(t(`已创建商品「${created.title}」`, `Created product "${created.title}"`))
         void loadAll(created.id)
@@ -641,7 +770,7 @@ export function ProductEditorSheet({
       return
     }
 
-    // Update existing product (P1-2: preserve 4-state status; P0-5: omit untouched categories/tags!)
+    // Update existing product (P1-2: preserve 4-state status; P0-5: omit untouched categories/tags/sales_channels!)
     const targetId = activeId
     if (inFlightBasicSaves.has(targetId)) return
 
@@ -653,9 +782,12 @@ export function ProductEditorSheet({
       description: description.trim() || null,
       ...(categoriesDirty ? { categories: selectedCategoryIds.map(id => ({ id })) } : {}),
       ...(tagsDirty ? { tags: selectedTagIds.map(id => ({ id })) } : {}),
+      ...(salesChannelsDirty
+        ? { sales_channels: selectedSalesChannelIds.map(id => ({ id })) }
+        : {}),
     }
 
-    const savePromise = adminApi.updateProduct(targetId, payload).finally(() => {
+    const savePromise = phase4CatalogApi.updateProduct(targetId, payload).finally(() => {
       if (inFlightBasicSaves.get(targetId) === savePromise) {
         inFlightBasicSaves.delete(targetId)
       }
@@ -663,11 +795,50 @@ export function ProductEditorSheet({
     inFlightBasicSaves.set(targetId, savePromise)
     setSavingBasic(true)
 
+    // P1-3: Defense-in-depth fallback if upstream omits relations on update response;
+    // never revert edited categories/tags/sales_channels back to stale pre-save values!
+    const submittedOverrides = {
+      ...(categoriesDirty
+        ? {
+            categories: selectedCategoryIds.map(id => {
+              const found = categories.find(c => c.id === id)
+              return found
+                ? { id: found.id, name: found.name, handle: found.handle }
+                : { id, name: id }
+            }),
+          }
+        : {}),
+      ...(tagsDirty
+        ? {
+            tags: selectedTagIds.map(id => {
+              const found =
+                tags.find(tg => tg.id === id) || (product?.tags || []).find(tg => tg.id === id)
+              return found ? { id: found.id, value: found.value } : { id, value: id }
+            }),
+          }
+        : {}),
+      ...(salesChannelsDirty
+        ? {
+            sales_channels: selectedSalesChannelIds.map(id => {
+              const found = salesChannels.find(sc => sc.id === id)
+              return found ? { id: found.id, name: found.name } : { id, name: id }
+            }),
+          }
+        : {}),
+    }
+
     try {
       const updated = await savePromise
-      onProductSaved(updated, false, sheetInstanceId)
+      const merged =
+        mergePartialProductPreservingRelations(
+          product,
+          updated as Partial<Phase4ProductDetail>,
+          'full_preserving_undefined',
+          submittedOverrides
+        ) || (updated as Phase4ProductDetail)
+      onProductSaved(merged, false, sheetInstanceId)
       if (!mountedRef.current || seq !== reqSeqRef.current) return
-      applyProductRecord({ ...(product || updated), ...updated })
+      applyProductRecord(merged)
       toast.success(t('商品基础信息已保存', 'Product details saved'))
     } catch (err) {
       if (mountedRef.current) {
@@ -795,14 +966,23 @@ export function ProductEditorSheet({
       const returnedProduct = await savePromise
       if (returnedProduct?.variants) {
         const nextVariants = returnedProduct.variants
-        const mergedProduct: AdminProductSummary = product
-          ? { ...product, variants: nextVariants }
-          : returnedProduct
+        const mergedProduct =
+          mergePartialProductPreservingRelations(
+            product,
+            { variants: nextVariants },
+            'variants_and_options_only'
+          ) || returnedProduct
         onProductSaved(mergedProduct, false, sheetInstanceId)
         if (mountedRef.current && seq === reqSeqRef.current) {
-          // P0-5: Merge ONLY `variants` so Medusa's default projection (which omits `categories`)
-          // NEVER wipes existing `categories`, `tags`, or `images`!
-          setProduct(prev => (prev ? { ...prev, variants: nextVariants } : prev))
+          // P0-5: Merge ONLY `variants` so Medusa's default projection (which omits `categories`/`sales_channels`)
+          // NEVER wipes existing `categories`, `tags`, `sales_channels`, or `images`!
+          setProduct(prev =>
+            mergePartialProductPreservingRelations(
+              prev,
+              { variants: nextVariants },
+              'variants_and_options_only'
+            )
+          )
           setVariantPriceInputs(extractVariantUsdInputMap(nextVariants))
         }
       }
@@ -879,7 +1059,7 @@ export function ProductEditorSheet({
       images: images.map(img => (img.id ? { id: img.id, url: img.url } : { url: img.url })),
     }
 
-    const savePromise = adminApi.updateProduct(targetId, payload).finally(() => {
+    const savePromise = phase4CatalogApi.updateProduct(targetId, payload).finally(() => {
       if (inFlightMediaSaves.get(targetId) === savePromise) {
         inFlightMediaSaves.delete(targetId)
       }
@@ -889,9 +1069,15 @@ export function ProductEditorSheet({
 
     try {
       const updated = await savePromise
-      onProductSaved(updated, false, sheetInstanceId)
+      const merged =
+        mergePartialProductPreservingRelations(
+          product,
+          updated as Partial<Phase4ProductDetail>,
+          'full_preserving_undefined'
+        ) || (updated as Phase4ProductDetail)
+      onProductSaved(merged, false, sheetInstanceId)
       if (!mountedRef.current || seq !== reqSeqRef.current) return
-      applyProductRecord({ ...(product || updated), ...updated })
+      applyProductRecord(merged)
       toast.success(t('商品图片与主图已保存', 'Product images saved'))
     } catch (err) {
       if (mountedRef.current) {
@@ -1086,17 +1272,34 @@ export function ProductEditorSheet({
         <div className="border-b border-border px-6 py-2.5 bg-zinc-50/70 shrink-0">
           <Tabs
             value={drawerTab}
-            onValueChange={v => setDrawerTab(v as 'basic' | 'pricing' | 'media')}
+            onValueChange={v =>
+              setDrawerTab(v as 'basic' | 'variants' | 'pricing' | 'media')
+            }
           >
-            <TabsList className="grid w-full grid-cols-3">
+            <TabsList className="grid w-full grid-cols-4">
               <TabsTrigger value="basic" data-testid="product-sheet-tab-basic">
-                {t('基础信息与归类', 'Basic & Taxonomy')}
+                {t('基础与渠道', 'Basic & Channels')}
               </TabsTrigger>
-              <TabsTrigger value="pricing" disabled={!activeId} data-testid="product-sheet-tab-pricing">
-                {t('定价与定制报价', 'Pricing & Quote')}
+              <TabsTrigger
+                value="variants"
+                disabled={!activeId}
+                data-testid="product-sheet-tab-variants"
+              >
+                {t('规格与库存', 'Variants & Stock')}
               </TabsTrigger>
-              <TabsTrigger value="media" disabled={!activeId} data-testid="product-sheet-tab-media">
-                {t('图片、视频与属性', 'Media & Attributes')}
+              <TabsTrigger
+                value="pricing"
+                disabled={!activeId}
+                data-testid="product-sheet-tab-pricing"
+              >
+                {t('定价与定制', 'Pricing & Quote')}
+              </TabsTrigger>
+              <TabsTrigger
+                value="media"
+                disabled={!activeId}
+                data-testid="product-sheet-tab-media"
+              >
+                {t('媒体与属性', 'Media & Attrs')}
               </TabsTrigger>
             </TabsList>
           </Tabs>
@@ -1135,7 +1338,9 @@ export function ProductEditorSheet({
             ) : (
               <Tabs
                 value={drawerTab}
-                onValueChange={v => setDrawerTab(v as 'basic' | 'pricing' | 'media')}
+                onValueChange={v =>
+                  setDrawerTab(v as 'basic' | 'variants' | 'pricing' | 'media')
+                }
               >
                 {/* TAB 1: BASIC INFO & TAXONOMY */}
                 <TabsContent value="basic" className="mt-0">
@@ -1253,18 +1458,18 @@ export function ProductEditorSheet({
                               />
                             </div>
                             <div className="space-y-1.5">
-                              <Label htmlFor="create-opt-vals">{t('选项值（逗号分隔）*', 'Option Values (comma-separated) *')}</Label>
+                              <Label htmlFor="create-opt-vals">{t('选项值（逗号分隔，多值自动生成多变体）*', 'Option Values (comma-separated, creates 1 variant each) *')}</Label>
                               <Input
                                 id="create-opt-vals"
                                 data-testid="create-option-values-input"
                                 value={createOptionValues}
                                 onChange={e => setCreateOptionValues(e.target.value)}
-                                placeholder="Default, 14K Gold"
+                                placeholder="16 inch, 18 inch, 20 inch"
                                 required
                               />
                             </div>
                             <div className="space-y-1.5">
-                              <Label htmlFor="create-sku">{t('初始变体 SKU（可选）', 'Initial Variant SKU (optional)')}</Label>
+                              <Label htmlFor="create-sku">{t('初始 SKU（多值时作前缀）', 'Initial SKU (prefix for multi-values)')}</Label>
                               <Input
                                 id="create-sku"
                                 data-testid="create-variant-sku-input"
@@ -1287,6 +1492,29 @@ export function ProductEditorSheet({
                               />
                             </div>
                           </div>
+                          {createVariantsPreview.variants.length > 0 && (
+                            <div
+                              className="flex flex-wrap items-center gap-1.5 pt-1 text-xs"
+                              data-testid="create-variants-preview"
+                            >
+                              <span className="text-muted-foreground tabular-nums">
+                                {t(
+                                  `将生成 ${createVariantsPreview.variants.length} 个初始变体：`,
+                                  `Generates ${createVariantsPreview.variants.length} initial variant(s):`
+                                )}
+                              </span>
+                              {createVariantsPreview.variants.map(v => (
+                                <Badge
+                                  key={v.title}
+                                  variant="secondary"
+                                  className="text-[11px] font-normal"
+                                >
+                                  {v.title}
+                                  {v.sku ? ` · ${v.sku}` : ''}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -1300,6 +1528,113 @@ export function ProductEditorSheet({
                           onChange={e => setDescription(e.target.value)}
                           placeholder={t('填写面向前台展示的详细描述...', 'Enter storefront product description...')}
                         />
+                      </div>
+
+                      <Separator />
+
+                      {/* Sales Channels Multi-Select (Auto-defaults to Store's default_sales_channel_id on create) */}
+                      <div className="space-y-2" data-testid="product-sales-channels-section">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5">
+                            <Store className="h-3.5 w-3.5 text-zinc-700" />
+                            <Label>{t('销售渠道', 'Sales Channels')}</Label>
+                          </div>
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {t(`已选 ${selectedSalesChannelIds.length} 个`, `${selectedSalesChannelIds.length} selected`)}
+                          </span>
+                        </div>
+
+                        {salesChannelsStatus === 'loading' ? (
+                          <div className="space-y-2" data-testid="sales-channels-loading-hint">
+                            <Skeleton className="h-14 w-full" />
+                            {!activeId && (
+                              <p className="text-xs text-muted-foreground">
+                                {t(
+                                  '正在解析店铺默认销售渠道，加载完成后即可创建商品...',
+                                  'Resolving store default sales channel before product creation...'
+                                )}
+                              </p>
+                            )}
+                          </div>
+                        ) : salesChannelsStatus === 'error' ? (
+                          <Alert variant="destructive" data-testid="editor-sales-channels-error">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertDescription className="flex items-center justify-between gap-2">
+                              <span>
+                                {salesChannelsError ||
+                                  t('销售渠道加载失败，请重试后创建商品', 'Failed to load sales channels; retry before creating.')}
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={onRetrySalesChannels}
+                                data-testid="editor-sales-channels-retry-btn"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                                {t('重试', 'Retry')}
+                              </Button>
+                            </AlertDescription>
+                          </Alert>
+                        ) : salesChannels.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
+                            {t('暂无可用销售渠道。', 'No sales channels available.')}
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="rounded-lg border border-border bg-zinc-50/50 p-2 space-y-1">
+                              {salesChannels.map(sc => {
+                                const checked = selectedSalesChannelIds.includes(sc.id)
+                                const isStoreDefault = Boolean(
+                                  defaultSalesChannelId && sc.id === defaultSalesChannelId
+                                )
+                                return (
+                                  <label
+                                    key={sc.id}
+                                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent cursor-pointer"
+                                  >
+                                    <Checkbox
+                                      checked={checked}
+                                      disabled={!canWriteNative}
+                                      data-testid={`sales-channel-checkbox-${sc.id}`}
+                                      onCheckedChange={val =>
+                                        handleToggleSalesChannel(sc.id, val === true)
+                                      }
+                                    />
+                                    <span className="truncate font-medium text-foreground">
+                                      {sc.name}
+                                    </span>
+                                    {isStoreDefault && (
+                                      <Badge
+                                        variant="default"
+                                        className="text-[10px] px-1.5 py-0"
+                                        data-testid={`sales-channel-default-badge-${sc.id}`}
+                                      >
+                                        {t('店铺主渠道', 'Store Default')}
+                                      </Badge>
+                                    )}
+                                    {sc.is_disabled && (
+                                      <Badge variant="muted" className="ml-auto text-[10px] px-1.5 py-0">
+                                        {t('已停用', 'Disabled')}
+                                      </Badge>
+                                    )}
+                                  </label>
+                                )
+                              })}
+                            </div>
+                            {selectedSalesChannelIds.length === 0 && (
+                              <p
+                                className="text-xs text-amber-700"
+                                data-testid="sales-channel-empty-warning"
+                              >
+                                {t(
+                                  '未挂靠任何销售渠道时，前台商店无法检索该商品。',
+                                  'Storefront cannot display this product unless linked to a sales channel.'
+                                )}
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <Separator />
@@ -1372,7 +1707,20 @@ export function ProductEditorSheet({
                       {/* Product Tags Multi-Select (P2-1 error vs empty + P2-2 server search & load more) */}
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <Label>{t('商品标签', 'Product Tags')}</Label>
+                          <div className="flex items-center gap-2">
+                            <Label>{t('商品标签', 'Product Tags')}</Label>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-xs"
+                              onClick={onOpenTagManager}
+                              data-testid="editor-manage-tags-btn"
+                            >
+                              <Tag className="h-3 w-3" />
+                              {t('管理标签', 'Manage Tags')}
+                            </Button>
+                          </div>
                           <span className="text-xs text-muted-foreground tabular-nums" data-testid="product-tags-count">
                             {t(`已选 ${selectedTagIds.length} 个`, `${selectedTagIds.length} selected`)}
                             {tagsStatus === 'loaded' && tagsCount !== null
@@ -1496,20 +1844,54 @@ export function ProductEditorSheet({
                       {canWriteNative && (
                         <Button
                           type="submit"
-                          disabled={savingBasic || !isProductLoaded}
+                          disabled={
+                            savingBasic ||
+                            !isProductLoaded ||
+                            createBlockedByChannelsLoading ||
+                            createBlockedByChannelsError
+                          }
                           data-testid="save-product-basic-btn"
                         >
-                          {savingBasic && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          {(savingBasic || createBlockedByChannelsLoading) && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
                           {activeId
                             ? t('保存基础信息', 'Save Basic Info')
-                            : t('创建商品', 'Create Product')}
+                            : createBlockedByChannelsLoading
+                              ? t('等待渠道加载...', 'Loading Channels...')
+                              : t('创建商品', 'Create Product')}
                         </Button>
                       )}
                     </div>
                   </form>
                 </TabsContent>
 
-                {/* TAB 2: PRICING MODE & CUSTOM QUOTE SPEC (P0-3 HARD LOCK + P0-1 LOSSLESS VARIANTS) */}
+                {/* TAB 2 (Phase 4B): OPTIONS, VARIANTS CRUD & INVENTORY LOCATION LEVELS */}
+                <TabsContent value="variants" className="mt-0">
+                  {activeId && product && isProductLoaded && drawerTab === 'variants' ? (
+                    <VariantInventoryPanel
+                      product={product}
+                      defaultLocationId={defaultLocationId}
+                      onProductVariantsOptionsUpdated={partial => {
+                        const merged = mergePartialProductPreservingRelations(
+                          product,
+                          partial,
+                          'variants_and_options_only'
+                        )
+                        if (merged) {
+                          setProduct(merged)
+                          setVariantPriceInputs(extractVariantUsdInputMap(merged.variants))
+                          onProductSaved(merged, false, sheetInstanceId)
+                        }
+                      }}
+                      onRequestRefreshOptionsAndVariants={async () => {
+                        await refreshProductOptionsAndVariantsOnly(activeId)
+                      }}
+                    />
+                  ) : null}
+                </TabsContent>
+
+                {/* TAB 3: PRICING MODE & CUSTOM QUOTE SPEC (P0-3 HARD LOCK + P0-1 LOSSLESS VARIANTS) */}
                 <TabsContent value="pricing" className="mt-0 space-y-6">
                   {pricingLoadState.status === 'loading' || pricingLoadState.status === 'idle' ? (
                     <div className="space-y-3" data-testid="pricing-loading">
