@@ -1545,6 +1545,7 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
         ...process.env,
         NODE_ENV: 'production',
         MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
+        STAFF_CONSOLE_ORIGIN: `http://127.0.0.1:${adminPort}`,
         NEXT_PUBLIC_MEDUSA_ADMIN_URL: 'http://127.0.0.1:19000/app',
         NEXT_PUBLIC_STOREFRONT_URL: 'http://127.0.0.1:13001',
       },

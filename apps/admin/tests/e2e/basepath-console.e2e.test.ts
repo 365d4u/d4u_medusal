@@ -151,6 +151,7 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
   const productRecord = {
     id: 'prod_bp_01',
     title: 'Subpath Verified Cuban Bracelet',
+    subtitle: null,
     handle: 'subpath-cuban-bracelet',
     status: 'published',
     thumbnail: mockImageDataUri,
@@ -343,6 +344,20 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
     }
 
     // Products & Upload endpoints
+    if (pathname === '/admin/stores' && method === 'GET') {
+      return sendJson(200, {
+        stores: [{ id: 'store_bp', name: 'Subpath Store', default_sales_channel_id: 'sc_bp' }],
+        count: 1,
+      })
+    }
+
+    if (pathname === '/admin/sales-channels' && method === 'GET') {
+      return sendJson(200, {
+        sales_channels: [{ id: 'sc_bp', name: 'Subpath Storefront', is_disabled: false }],
+        count: 1,
+      })
+    }
+
     if (pathname === '/admin/products' && method === 'GET') {
       return sendJson(200, { products: [productRecord], count: 1, limit: 20, offset: 0 })
     }

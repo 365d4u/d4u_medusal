@@ -3431,10 +3431,22 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
 
         // Navigate from '/' to '/finance/reconciliation', then revoke IAM session and trigger a business 401:
         // redirect MUST carry latest pathname '/finance/reconciliation' (NOT stale initial mount path '/').
-        await spaPage.click('[data-testid="nav-finance-reconciliation"]')
+        // SPA navigation can inherit the previous page's networkidle state. Finish the initial
+        // finance reads before revoking the session so only Refresh All triggers the 401.
+        const financeReads = [
+          '/api/admin/custom-orders/context',
+          '/api/admin/payment-reconciliation/anomalies',
+          '/api/admin/custom-orders/refunds',
+          '/api/admin/custom-orders/outbox',
+        ]
+        await Promise.all([
+          ...financeReads.map(pathname =>
+            spaPage.waitForResponse(res => new URL(res.url()).pathname === pathname && res.ok())
+          ),
+          spaPage.click('[data-testid="nav-finance-reconciliation"]'),
+        ])
         await spaPage.waitForURL(u => u.pathname === '/finance/reconciliation')
         await spaPage.waitForSelector('[data-testid="tab-finance-refunds"]')
-        await spaPage.waitForLoadState('networkidle')
         assert.equal(
           sessionCallsDuringNav,
           0,

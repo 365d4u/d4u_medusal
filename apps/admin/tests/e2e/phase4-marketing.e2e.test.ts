@@ -980,6 +980,7 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
         ...process.env,
         NODE_ENV: 'production',
         MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
+        STAFF_CONSOLE_ORIGIN: `http://127.0.0.1:${adminPort}`,
         NEXT_PUBLIC_MEDUSA_ADMIN_URL: 'http://127.0.0.1:19000/app',
         NEXT_PUBLIC_STOREFRONT_URL: 'http://127.0.0.1:13001',
       },

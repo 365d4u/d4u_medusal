@@ -26,7 +26,6 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'staff-access',
   'users',
   'stores',
-  'stock-locations',
   'regions',
   'currencies',
   'sales-channels',
