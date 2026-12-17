@@ -18,11 +18,17 @@ import {
   Settings,
   ShieldAlert,
   ShoppingBag,
+  Tag,
   Users,
   UserCog,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { adminApi } from '@/lib/api-client'
 import { useAdminI18n } from '@/lib/i18n'
+import {
+  DEFAULT_365D_IAM_PORTAL_URL,
+  resolveSafeIamPortalUrl,
+} from '@/lib/phase4-marketing-api'
 import { useStaffSession } from '@/lib/session-context'
 import {
   Sidebar,
@@ -77,6 +83,7 @@ function resolveBreadcrumbs(
   if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
   if (pathname === '/customers') return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
   if (pathname === '/reviews') return [{ label: t('日常运营', 'Operations') }, { label: t('评价与问答', 'Reviews & Q&A') }]
+  if (pathname === '/marketing/promotions') return [{ label: t('日常运营', 'Operations') }, { label: t('促销与特价', 'Promotions & Pricing') }]
   if (pathname === '/finance/reconciliation') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('收款对账与异常', 'Reconciliation') }]
   if (pathname === '/analytics/tracking') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('流量与归因', 'Traffic & Attribution') }]
   if (pathname === '/settings/staff') return [{ label: t('系统设置', 'Settings') }, { label: t('员工与权限', 'Staff & Roles') }]
@@ -90,8 +97,9 @@ function AdminSidebarBody() {
   const router = useRouter()
   const { open, setOpenMobile } = useSidebar()
   const { locale, toggleLocale, t } = useAdminI18n()
-  const { session, permissions, publicMedusaAdminUrl, logout, sidebarCounts } = useStaffSession()
+  const { session, permissions, logout, sidebarCounts } = useStaffSession()
   const [ordersOpen, setOrdersOpen] = React.useState(true)
+  const [iamConfigPortalUrl, setIamConfigPortalUrl] = React.useState<string | null>(null)
 
   const navigate = (href: string) => {
     setOpenMobile(false)
@@ -129,12 +137,49 @@ function AdminSidebarBody() {
     }
   }, [permissions.roleLabelKey, t])
 
+  const isExplicitIamSession = session?.auth_mode === 'staff_iam'
+
   const isStaffIamSession =
-    session?.auth_mode === 'staff_iam' ||
+    isExplicitIamSession ||
     (session?.auth_mode !== 'password_emergency' &&
       (session?.auth_provider === 'feishu' ||
         session?.auth_provider === 'staff_iam' ||
         Boolean(session?.iam_profile)))
+
+  React.useEffect(() => {
+    if (!isExplicitIamSession) {
+      setIamConfigPortalUrl(null)
+      return
+    }
+    const controller = new AbortController()
+    void adminApi
+      .getIamConfig(controller.signal)
+      .then(cfg => {
+        if (controller.signal.aborted) return
+        const extended = cfg as unknown as { iam_portal_url?: string | null; portal_url?: string | null }
+        const candidate = extended?.iam_portal_url || extended?.portal_url || null
+        if (candidate) {
+          setIamConfigPortalUrl(candidate)
+        }
+      })
+      .catch(() => {
+        // Non-blocking: default portal URL remains active
+      })
+    return () => controller.abort()
+  }, [isExplicitIamSession])
+
+  const iamPortalUrl = React.useMemo(() => {
+    const extendedSession = session as unknown as {
+      iam_portal_url?: string | null
+      public_config?: { iam_portal_url?: string | null }
+    } | null
+    return resolveSafeIamPortalUrl(
+      extendedSession?.iam_portal_url,
+      extendedSession?.public_config?.iam_portal_url,
+      iamConfigPortalUrl,
+      DEFAULT_365D_IAM_PORTAL_URL
+    )
+  }, [session, iamConfigPortalUrl])
 
   const authSubLabel = isStaffIamSession
     ? t('365D IAM 已认证', '365D IAM Verified')
@@ -367,6 +412,20 @@ function AdminSidebarBody() {
                 </SidebarMenuButton>
               </SidebarMenuItem>
             )}
+
+            {permissions.isSuperAdmin && (
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  active={pathname === '/marketing/promotions'}
+                  tooltip={t('促销与特价', 'Promotions & Pricing')}
+                  onClick={() => navigate('/marketing/promotions')}
+                  data-testid="nav-marketing-promotions"
+                >
+                  <Tag className="h-4 w-4 shrink-0" />
+                  {open && <span className="truncate">{t('促销与特价', 'Promotions')}</span>}
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
           </SidebarMenu>
         </SidebarGroup>
 
@@ -460,18 +519,16 @@ function AdminSidebarBody() {
       </SidebarContent>
 
       <SidebarFooter>
-        {permissions.isSuperAdmin && open && publicMedusaAdminUrl && (
+        {isExplicitIamSession && open && (
           <a
-            href={publicMedusaAdminUrl}
+            href={iamPortalUrl}
             target="_blank"
-            rel="noreferrer"
-            data-testid="superadmin-medusa-link"
-            className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+            rel="noopener noreferrer"
+            data-testid="switch-365d-apps-link"
+            className="flex items-center gap-2 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-sidebar-accent hover:text-foreground"
           >
             <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">
-              {t('Medusa 底层配置（仅超管）', 'Medusa Admin (Superadmin)')}
-            </span>
+            <span className="truncate">{t('切换 365D 应用', 'Switch 365D Apps')}</span>
           </a>
         )}
 
@@ -539,6 +596,20 @@ function AdminSidebarBody() {
                 </div>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
+              {isExplicitIamSession && (
+                <DropdownMenuItem asChild>
+                  <a
+                    href={iamPortalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="staff-menu-switch-apps"
+                    className="flex items-center gap-2"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>{t('切换 365D 应用', 'Switch 365D Apps')}</span>
+                  </a>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={toggleLocale}>
                 <span>{locale === 'zh-CN' ? 'Switch to English' : '切换为简体中文'}</span>
               </DropdownMenuItem>
