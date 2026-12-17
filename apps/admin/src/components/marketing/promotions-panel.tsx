@@ -480,7 +480,7 @@ export function PromotionsPanel() {
               onChange={e => setSearchInput(e.target.value)}
               placeholder={t('搜索优惠码...', 'Search code...')}
               data-testid="promotions-search-input"
-              className="h-9 bg-white pl-8 text-xs"
+              className="h-9 bg-background pl-8 text-xs"
             />
           </div>
           <Select
@@ -491,7 +491,7 @@ export function PromotionsPanel() {
             }}
           >
             <SelectTrigger
-              className="h-9 w-36 bg-white text-xs"
+              className="h-9 w-36 bg-background text-xs"
               data-testid="promotions-status-filter"
             >
               <SelectValue />
@@ -523,7 +523,7 @@ export function PromotionsPanel() {
           <Button
             type="button"
             size="sm"
-            className="h-9 bg-[#18181b] text-white hover:bg-zinc-800"
+            className="h-9 bg-primary text-primary-foreground hover:bg-primary/90"
             disabled={writeLockedOnList}
             onClick={openCreateSheet}
             data-testid="create-promotion-btn"
@@ -555,7 +555,7 @@ export function PromotionsPanel() {
       )}
 
       {/* Table */}
-      <Card className="border-border bg-white shadow-none">
+      <Card className="border-border bg-card shadow-none">
         <CardContent className="p-0">
           {listState === 'loading' ? (
             <div className="space-y-2.5 p-4">
@@ -573,14 +573,14 @@ export function PromotionsPanel() {
               className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-muted-foreground"
               data-testid="promotions-empty"
             >
-              <Tag className="h-5 w-5 text-zinc-400" />
+              <Tag className="h-5 w-5 text-muted-foreground" />
               <span>{t('暂无匹配的优惠码', 'No promotions found')}</span>
             </div>
           ) : (
             <div className="overflow-x-auto">
               <Table data-testid="promotions-table">
                 <TableHeader>
-                  <TableRow className="bg-[#fafafa] hover:bg-[#fafafa]">
+                  <TableRow className="bg-muted/50 hover:bg-muted/50">
                     <TableHead className="text-xs font-medium">{t('优惠码', 'Code')}</TableHead>
                     <TableHead className="text-xs font-medium">{t('折扣方案', 'Discount')}</TableHead>
                     <TableHead className="text-xs font-medium">{t('使用次数', 'Usage')}</TableHead>
@@ -619,7 +619,7 @@ export function PromotionsPanel() {
                         <TableCell className="text-xs text-foreground">
                           {formatPromotionDiscountSummary(promo, locale)}
                         </TableCell>
-                        <TableCell className="font-mono text-xs tabular-nums text-zinc-700">
+                        <TableCell className="font-mono text-xs tabular-nums text-foreground/85">
                           {limitLabel}
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">
@@ -666,7 +666,7 @@ export function PromotionsPanel() {
                               type="button"
                               variant="ghost"
                               size="sm"
-                              className="h-7 w-7 p-0 text-red-600 hover:bg-red-50 hover:text-red-700"
+                              className="h-7 w-7 p-0 text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
                               disabled={isBusy}
                               onClick={() => setDeleteTarget(promo)}
                               data-testid={`promotion-delete-${promo.id}`}
@@ -839,7 +839,7 @@ export function PromotionsPanel() {
                   </div>
 
                   {/* Automatic Switch */}
-                  <div className="flex items-center justify-between rounded-lg border border-border bg-[#fafafa] px-3 py-2.5">
+                  <div className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3 py-2.5">
                     <div className="text-xs font-medium text-foreground">
                       {t('自动生效（无需结账输码）', 'Apply automatically')}
                     </div>
@@ -859,7 +859,7 @@ export function PromotionsPanel() {
                   {/* Discount configuration (P0-1: non-lossless complex methods are read-only) */}
                   {!methodEditability.editable && loadedPromotion ? (
                     <div
-                      className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"
+                      className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
                       data-testid="promo-method-readonly-notice"
                     >
                       <div className="flex items-center justify-between font-medium">
@@ -1023,7 +1023,7 @@ export function PromotionsPanel() {
                   {/* Read-only usage & preserved rules summary when editing */}
                   {editorMode === 'edit' && loadedPromotion && (
                     <div
-                      className="space-y-2 rounded-lg border border-border bg-[#fafafa] p-3 text-xs"
+                      className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-xs"
                       data-testid="promo-readonly-summary"
                     >
                       <div className="flex items-center justify-between">
@@ -1042,8 +1042,8 @@ export function PromotionsPanel() {
                         </div>
                       )}
                       {preservedRuleLines.length > 0 && (
-                        <div className="space-y-1 border-t border-zinc-200 pt-2">
-                          <div className="font-medium text-zinc-700">
+                        <div className="space-y-1 border-t border-border pt-2">
+                          <div className="font-medium text-foreground/85">
                             {t(
                               `已保留条件规则（${preservedRuleLines.length} 条，编辑保存不覆盖）`,
                               `Preserved rules (${preservedRuleLines.length}, untouched on save)`
@@ -1076,7 +1076,7 @@ export function PromotionsPanel() {
               <Button
                 type="submit"
                 size="sm"
-                className="bg-[#18181b] text-white hover:bg-zinc-800"
+                className="bg-primary text-primary-foreground hover:bg-primary/90"
                 disabled={isCurrentDrawerSaving || isEditingTargetBusy || writeLockedInSheet}
                 data-testid="promo-save-btn"
               >

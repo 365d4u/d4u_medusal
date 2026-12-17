@@ -2211,11 +2211,18 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         assert.equal(check.origin, baseUrl)
       }
 
-      // Verify sidebar displays 365D IAM profile (display_name, email, 365D IAM 已认证)
+      // Verify sidebar displays clean 365D IAM profile (display_name + email ONLY; NO auth badge, NO Switch 365D Apps link, NO sidebar locale toggle)
       await page.waitForSelector('[data-testid="staff-profile-name"]')
       assert.equal(await page.locator('[data-testid="staff-profile-name"]').textContent(), 'Wilson IAM')
       assert.equal(await page.locator('[data-testid="staff-profile-email"]').textContent(), 'wilson.iam@365d4u.com')
-      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').textContent(), '365D IAM 已认证')
+      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="switch-365d-apps-link"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="sidebar-locale-toggle"]').count(), 0)
+      const iamSidebarText = await page.locator('[data-testid="admin-sidebar"]').innerText()
+      assert.equal(iamSidebarText.includes('365D IAM 已认证'), false)
+      assert.equal(iamSidebarText.includes('365D IAM Verified'), false)
+      assert.equal(iamSidebarText.includes('切换 365D 应用'), false)
+      assert.equal(iamSidebarText.includes('Switch 365D Apps'), false)
 
       // 1f. Silent TTL refresh via x-d4u-staff-iam-max-age-ms updates browser cookie expiration
       const prevExpires = iamSidCookie.expires
@@ -2248,8 +2255,9 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         assert.equal(csrfJson.code, 'CSRF_FORBIDDEN')
       }
 
-      // 1h. Click Sign Out in sidebar -> revokes upstream IAM session via /auth/staff/iam/logout & returns to /login
+      // 1h. Click Sign Out in sidebar -> verify clean staff dropdown & revoke upstream IAM session via /auth/staff/iam/logout
       await page.click('[data-testid="staff-menu-trigger"]')
+      assert.equal(await page.locator('[data-testid="staff-menu-switch-apps"]').count(), 0)
       await page.click('[data-testid="staff-logout-btn"]')
       await page.waitForURL(u => u.pathname === '/login')
       assert.equal(state.capturedIamLogoutCalls.length, 1)
@@ -2276,15 +2284,80 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       await page.click('[data-testid="login-submit"]')
       await page.waitForSelector('[data-testid="login-access-pending"]')
 
-      // Superadmin emergency password login -> honors returnTo=/orders & shows 应急密码登录 badge
+      // Superadmin emergency password login -> honors returnTo=/orders & keeps clean sidebar
       await page.fill('#login-email', 'wilson@365d4u.com')
       await page.fill('#login-password', 'secret123')
       await page.click('[data-testid="login-submit"]')
       await page.waitForSelector('[data-testid="orders-table"]')
-      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').textContent(), '应急密码登录')
+      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="switch-365d-apps-link"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="sidebar-locale-toggle"]').count(), 0)
 
       // Native Medusa /app link is retired from the sidebar
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
+    })
+
+    await t.test('1b. Top-right Preferences menu switches language & Light/Dark/System theme with reload persistence', async () => {
+      // Initial state: Light mode, zh-CN
+      assert.equal(
+        await page.evaluate(() => document.documentElement.classList.contains('dark')),
+        false
+      )
+
+      // Switch language zh-CN -> English without page reload
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.waitForSelector('[data-testid="topbar-preferences-content"]')
+      assert.equal(await page.locator('[data-testid="pref-lang-zh"]').getAttribute('data-active'), 'true')
+      assert.equal(await page.locator('[data-testid="pref-theme-light"]').getAttribute('data-active'), 'true')
+      await page.click('[data-testid="pref-lang-en"]')
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="nav-dashboard"]')?.textContent?.includes('Dashboard')
+      )
+
+      // Switch back to 简体中文
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      assert.equal(await page.locator('[data-testid="pref-lang-en"]').getAttribute('data-active'), 'true')
+      await page.click('[data-testid="pref-lang-zh"]')
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="nav-dashboard"]')?.textContent?.includes('工作台')
+      )
+
+      // Switch Light -> Dark
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-theme-dark"]')
+      const darkState = await page.evaluate(() => ({
+        hasDark: document.documentElement.classList.contains('dark'),
+        colorScheme: document.documentElement.style.colorScheme,
+        stored: window.localStorage.getItem('d4u_admin_theme'),
+      }))
+      assert.deepEqual(darkState, { hasDark: true, colorScheme: 'dark', stored: 'dark' })
+
+      // Reload page -> .dark class MUST persist immediately via anti-FOUC bootstrap & ThemeProvider
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="orders-table"]')
+      const persistedDark = await page.evaluate(() => ({
+        hasDark: document.documentElement.classList.contains('dark'),
+        colorScheme: document.documentElement.style.colorScheme,
+        stored: window.localStorage.getItem('d4u_admin_theme'),
+      }))
+      assert.deepEqual(persistedDark, { hasDark: true, colorScheme: 'dark', stored: 'dark' })
+
+      // Switch Dark -> System & verify matchMedia dark/light responsiveness
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-theme-system"]')
+      assert.equal(await page.evaluate(() => window.localStorage.getItem('d4u_admin_theme')), 'system')
+      assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), true)
+
+      await page.emulateMedia({ colorScheme: 'light' })
+      await page.waitForFunction(() => !document.documentElement.classList.contains('dark'))
+      assert.equal(await page.evaluate(() => document.documentElement.style.colorScheme), 'light')
+
+      // Restore explicit Light mode for subsequent tests
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-theme-light"]')
+      assert.equal(await page.evaluate(() => window.localStorage.getItem('d4u_admin_theme')), 'light')
+      assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), false)
     })
 
     await t.test('2. Orders: 3+ currency buckets (USD/JPY/KWD), mixed-currency cards, zero raw English enum leak, native #8841 & Policy B Sheet', async () => {
@@ -2741,12 +2814,14 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       await page.waitForSelector('[data-testid="ocean-limit-alert"]')
       assert.equal(await page.locator('[data-testid="card-total-amount"]').textContent(), '$1,000.00')
 
-      // P1-10: Language toggle preserves edited amounts
-      await page.click('[data-testid="sidebar-locale-toggle"]')
+      // P1-10: Language toggle via topbar preferences menu preserves edited amounts
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-lang-en"]')
       await page.waitForTimeout(200)
       assert.equal(await page.inputValue('[data-testid="payable-amount-CO-20261216-018"]'), '100.00')
       assert.equal(await page.inputValue('[data-testid="payable-amount-CO-20261216-025"]'), '900.00')
-      await page.click('[data-testid="sidebar-locale-toggle"]')
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-lang-zh"]')
       await page.waitForTimeout(150)
 
       await page.click('[data-testid="issue-payment-card-btn"]')

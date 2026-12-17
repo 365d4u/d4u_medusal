@@ -458,10 +458,10 @@ export function Customer360Sheet({
         <ScrollArea className="flex-1">
           <div className="space-y-6 p-6">
             {/* 1. Basic Profile & Addresses */}
-            <section className="rounded-lg border border-border bg-white p-4 space-y-4">
+            <section className="rounded-lg border border-border bg-card p-4 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <User className="h-4 w-4 text-zinc-700" />
+                  <User className="h-4 w-4 text-muted-foreground" />
                   <h3 className="text-sm font-semibold text-foreground">
                     {t('基础信息与联系方式', 'Basic Information')}
                   </h3>
@@ -565,7 +565,7 @@ export function Customer360Sheet({
               {/* Shipping Addresses (P2-1: never render fake empty when profile GET errored) */}
               <div className="space-y-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                  <MapPin className="h-3.5 w-3.5 text-zinc-700" />
+                  <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>{t('收货地址簿', 'Shipping Addresses')}</span>
                   {profileStatus === 'loaded' && (
                     <Badge variant="muted" className="text-[10px] px-1.5 py-0 tabular-nums">
@@ -588,7 +588,7 @@ export function Customer360Sheet({
                     {(customer?.addresses || []).map(addr => (
                       <div
                         key={addr.id}
-                        className="rounded-md border border-border bg-zinc-50 p-3 text-xs space-y-1"
+                        className="rounded-md border border-border bg-muted/50 p-3 text-xs space-y-1"
                       >
                         <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
                           <span>
@@ -624,12 +624,12 @@ export function Customer360Sheet({
 
             {/* 2. Customer Custom Orders */}
             <section
-              className="rounded-lg border border-border bg-white p-4 space-y-3"
+              className="rounded-lg border border-border bg-card p-4 space-y-3"
               data-testid="customer-custom-orders-section"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-zinc-700" />
+                  <Sparkles className="h-4 w-4 text-muted-foreground" />
                   <h3 className="text-sm font-semibold text-foreground">
                     {t('名下定制订单', 'Custom Orders')}
                   </h3>
@@ -686,7 +686,7 @@ export function Customer360Sheet({
                         key={ord.id}
                         href={`/orders/custom?orderId=${encodeURIComponent(ord.id)}`}
                         data-testid={`customer-custom-order-${ord.id}`}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-zinc-50/70 px-3.5 py-2.5 transition-colors hover:bg-accent"
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/50 px-3.5 py-2.5 transition-colors hover:bg-accent"
                       >
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
@@ -745,11 +745,11 @@ export function Customer360Sheet({
 
             {/* 3. Customer Standard Orders (P1-4: explicit currency_code, never guess USD) */}
             <section
-              className="rounded-lg border border-border bg-white p-4 space-y-3"
+              className="rounded-lg border border-border bg-card p-4 space-y-3"
               data-testid="customer-standard-orders-section"
             >
               <div className="flex items-center gap-2">
-                <ShoppingBag className="h-4 w-4 text-zinc-700" />
+                <ShoppingBag className="h-4 w-4 text-muted-foreground" />
                 <h3 className="text-sm font-semibold text-foreground">
                   {t('名下标品订单', 'Standard Orders')}
                 </h3>
@@ -798,7 +798,7 @@ export function Customer360Sheet({
                       <div
                         key={ord.id}
                         data-testid={`customer-standard-order-${ord.id}`}
-                        className="flex flex-wrap items-center justify-between gap-2 bg-zinc-50/50 px-3.5 py-2.5 text-xs"
+                        className="flex flex-wrap items-center justify-between gap-2 bg-muted/40 px-3.5 py-2.5 text-xs"
                       >
                         <div className="flex items-center gap-2">
                           <Package className="h-3.5 w-3.5 text-muted-foreground" />
@@ -845,12 +845,12 @@ export function Customer360Sheet({
 
             {/* 4. Customer Payment Cards */}
             <section
-              className="rounded-lg border border-border bg-white p-4 space-y-3"
+              className="rounded-lg border border-border bg-card p-4 space-y-3"
               data-testid="customer-payment-cards-section"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <CreditCard className="h-4 w-4 text-zinc-700" />
+                  <CreditCard className="h-4 w-4 text-muted-foreground" />
                   <h3 className="text-sm font-semibold text-foreground">
                     {t('名下收款卡片', 'Payment Cards')}
                   </h3>
@@ -902,7 +902,7 @@ export function Customer360Sheet({
                         <div
                           key={card.id}
                           data-testid={`customer-payment-card-${card.id}`}
-                          className="flex flex-wrap items-center justify-between gap-2 bg-zinc-50/50 px-3.5 py-2.5 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 bg-muted/40 px-3.5 py-2.5 text-xs"
                         >
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-semibold text-foreground">

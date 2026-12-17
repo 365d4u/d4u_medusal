@@ -217,14 +217,14 @@ function CustomKanbanContent() {
         </h1>
 
         <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-lg border border-border bg-[#fafafa] p-0.5">
+          <div className="inline-flex rounded-lg border border-border bg-muted/60 p-0.5">
             <button
               type="button"
               onClick={() => setViewMode('kanban')}
               data-testid="toggle-view-kanban"
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                 viewMode === 'kanban'
-                  ? 'bg-[#18181b] text-white'
+                  ? 'bg-primary text-primary-foreground'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -237,7 +237,7 @@ function CustomKanbanContent() {
               data-testid="toggle-view-table"
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                 viewMode === 'table'
-                  ? 'bg-[#18181b] text-white'
+                  ? 'bg-primary text-primary-foreground'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -286,7 +286,7 @@ function CustomKanbanContent() {
           <AlertTitle>{t('加载定制单失败', 'Failed to Load Custom Orders')}</AlertTitle>
           <AlertDescription className="flex items-center justify-between gap-2">
             <span>{loadError}</span>
-            <Button variant="outline" size="sm" className="bg-white" onClick={() => void loadOrders()}>
+            <Button variant="outline" size="sm" className="bg-background" onClick={() => void loadOrders()}>
               {t('重试', 'Retry')}
             </Button>
           </AlertDescription>
@@ -296,7 +296,7 @@ function CustomKanbanContent() {
       {/* Unstarted / Draft Orders Strip (Never mixed into Stage 1!) */}
       {!loading && viewMode === 'kanban' && unstartedOrders.length > 0 && (
         <div
-          className="rounded-xl border border-border bg-[#fafafa] p-4 space-y-2.5"
+          className="rounded-xl border border-border bg-muted/40 p-4 space-y-2.5"
           data-testid="kanban-unstarted-drafts"
         >
           <div className="flex items-center justify-between">
@@ -317,7 +317,7 @@ function CustomKanbanContent() {
                   type="button"
                   onClick={() => openOrder(order.id)}
                   data-testid={`kanban-draft-${order.order_no}`}
-                  className="rounded-lg border border-border bg-white p-3 text-left hover:border-zinc-400 space-y-1.5 cursor-pointer"
+                  className="rounded-lg border border-border bg-card p-3 text-left hover:border-zinc-400 dark:hover:border-zinc-600 space-y-1.5 cursor-pointer"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold tabular-nums">{order.order_no}</span>
@@ -352,14 +352,14 @@ function CustomKanbanContent() {
               <div
                 key={def.stage}
                 data-testid={`kanban-col-stage-${def.stage}`}
-                className="flex flex-col rounded-xl border border-border bg-[#fafafa] min-h-[440px]"
+                className="flex flex-col rounded-xl border border-border bg-muted/40 min-h-[440px]"
               >
-                <div className="border-b border-border bg-white rounded-t-xl px-4 py-3">
+                <div className="border-b border-border bg-card rounded-t-xl px-4 py-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-foreground">
                       {locale === 'en' ? def.labelEn : def.labelZh}
                     </span>
-                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-zinc-700">
+                    <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold tabular-nums text-foreground">
                       {stageOrders.length}
                     </span>
                   </div>
@@ -367,7 +367,7 @@ function CustomKanbanContent() {
 
                 <div className="flex-1 p-3 space-y-2.5">
                   {stageOrders.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-zinc-200 bg-white/60 p-6 text-center text-xs text-muted-foreground">
+                    <div className="rounded-lg border border-dashed border-border bg-card/60 p-6 text-center text-xs text-muted-foreground">
                       {t('该阶段暂无定制单', 'No orders in this stage')}
                     </div>
                   ) : (
@@ -388,7 +388,7 @@ function CustomKanbanContent() {
                           type="button"
                           onClick={() => openOrder(order.id)}
                           data-testid={`kanban-card-${order.order_no}`}
-                          className="w-full rounded-xl border border-border bg-white p-3.5 text-left transition-colors hover:border-zinc-400 space-y-2.5 cursor-pointer"
+                          className="w-full rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-zinc-400 dark:hover:border-zinc-600 space-y-2.5 cursor-pointer"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
@@ -448,7 +448,7 @@ function CustomKanbanContent() {
         </div>
       ) : (
         <div
-          className="rounded-xl border border-border bg-white overflow-hidden"
+          className="rounded-xl border border-border bg-card overflow-hidden"
           data-testid="custom-table-view"
         >
           <Table>

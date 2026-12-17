@@ -142,7 +142,7 @@ function JsonCollapsible({
   }
 
   return (
-    <div className="rounded-lg border border-border bg-zinc-50/70" data-testid={testId}>
+    <div className="rounded-lg border border-border bg-muted/50" data-testid={testId}>
       <div className="flex items-center justify-between gap-2 px-3 py-2">
         <button
           type="button"
@@ -422,7 +422,7 @@ export function TrackingEventDetailSheet({
               )}
 
               {/* Summary Grid */}
-              <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-zinc-50/70 p-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/50 p-4 sm:grid-cols-2">
                 <div>
                   <div className="text-[11px] text-muted-foreground">{t('事件标识', 'Event Key')}</div>
                   <div className="mt-0.5 font-mono text-xs font-medium text-foreground">{event.event_name}</div>
@@ -600,7 +600,7 @@ export function TrackingAttributionDetailSheet({
         {record && (
           <ScrollArea className="flex-1 px-6 py-5">
             <div className="space-y-5 pb-4">
-              <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-zinc-50/70 p-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/50 p-4 sm:grid-cols-2">
                 <div>
                   <div className="text-[11px] text-muted-foreground">{t('客户 ID', 'Customer ID')}</div>
                   <div className="mt-0.5 font-mono text-xs text-foreground break-all">
@@ -675,7 +675,7 @@ export function TrackingAttributionDetailSheet({
                 ) : (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {firstTouch.map(([k, v]) => (
-                      <div key={`ft-${k}`} className="rounded-md border border-border bg-zinc-50/70 px-3 py-2">
+                      <div key={`ft-${k}`} className="rounded-md border border-border bg-muted/50 px-3 py-2">
                         <div className="text-[11px] text-muted-foreground">{k}</div>
                         <div className="mt-0.5 break-all font-mono text-xs text-foreground">{v}</div>
                       </div>
@@ -694,7 +694,7 @@ export function TrackingAttributionDetailSheet({
                 ) : (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {lastTouch.map(([k, v]) => (
-                      <div key={`lt-${k}`} className="rounded-md border border-border bg-zinc-50/70 px-3 py-2">
+                      <div key={`lt-${k}`} className="rounded-md border border-border bg-muted/50 px-3 py-2">
                         <div className="text-[11px] text-muted-foreground">{k}</div>
                         <div className="mt-0.5 break-all font-mono text-xs text-foreground">{v}</div>
                       </div>

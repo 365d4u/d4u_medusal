@@ -26,6 +26,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
+import { PreferencesMenu } from '@/components/layout/preferences-menu'
 
 function FeishuIcon({ className }: { className?: string }) {
   return (
@@ -46,7 +47,7 @@ function FeishuIcon({ className }: { className?: string }) {
 function LoginFormContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { locale, toggleLocale, t } = useAdminI18n()
+  const { t } = useAdminI18n()
 
   const [email, setEmail] = React.useState('')
   const [password, setPassword] = React.useState('')
@@ -224,8 +225,8 @@ function LoginFormContent() {
         variant={showConsoleIamButton ? 'outline' : 'default'}
         className={
           showConsoleIamButton
-            ? 'w-full h-10 border-zinc-300 text-foreground hover:bg-zinc-100'
-            : 'w-full h-10 bg-[#18181b] hover:bg-zinc-800 text-white'
+            ? 'w-full h-10 border-border text-foreground hover:bg-accent'
+            : 'w-full h-10 bg-primary hover:bg-primary/90 text-primary-foreground'
         }
         disabled={submitting}
         data-testid="login-submit"
@@ -240,11 +241,11 @@ function LoginFormContent() {
   )
 
   return (
-    <div className="min-h-screen w-full bg-[#fafafa] flex flex-col items-center justify-center p-4">
+    <div className="min-h-screen w-full bg-background flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-[420px] space-y-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 flex-col items-center justify-center rounded-lg bg-[#18181b] text-[10px] font-bold leading-none text-white tracking-tight">
+            <div className="flex h-9 w-9 flex-col items-center justify-center rounded-lg bg-primary text-[10px] font-bold leading-none text-primary-foreground tracking-tight">
               <span>365</span>
               <span>D4U</span>
             </div>
@@ -252,19 +253,10 @@ function LoginFormContent() {
               {t('365D4U 运营台', '365D4U Admin')}
             </div>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={toggleLocale}
-            data-testid="login-locale-toggle"
-            className="h-8 px-2.5 text-xs"
-          >
-            {locale === 'zh-CN' ? 'EN' : '中文'}
-          </Button>
+          <PreferencesMenu />
         </div>
 
-        <Card className="bg-white shadow-xs">
+        <Card className="bg-card shadow-xs">
           <CardHeader>
             <CardTitle className="text-lg">{t('员工身份登录', 'Staff Sign In')}</CardTitle>
           </CardHeader>
@@ -351,7 +343,7 @@ function LoginFormContent() {
                   <div data-testid="login-feishu-iam-section">
                     <Button
                       asChild
-                      className="w-full h-11 bg-[#18181b] hover:bg-zinc-800 text-white font-medium"
+                      className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground font-medium"
                     >
                       <a
                         href={iamStartHref}
@@ -393,10 +385,10 @@ function LoginFormContent() {
                         <button
                           type="button"
                           data-testid="login-emergency-password-toggle"
-                          className="flex w-full items-center justify-between rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 cursor-pointer"
+                          className="flex w-full items-center justify-between rounded-md border border-border bg-muted/60 px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                         >
                           <span className="flex items-center gap-2">
-                            <KeyRound className="h-3.5 w-3.5 text-zinc-500" />
+                            <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
                             <span>
                               {t(
                                 '应急管理员密码登录（仅限排障）',
@@ -405,9 +397,9 @@ function LoginFormContent() {
                             </span>
                           </span>
                           {emergencyOpen ? (
-                            <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
+                            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
                           ) : (
-                            <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
+                            <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
                           )}
                         </button>
                       </CollapsibleTrigger>
@@ -459,7 +451,7 @@ export default function LoginPage() {
   return (
     <React.Suspense
       fallback={
-        <div className="min-h-screen w-full bg-[#fafafa] flex items-center justify-center text-sm text-muted-foreground">
+        <div className="min-h-screen w-full bg-background flex items-center justify-center text-sm text-muted-foreground">
           Loading...
         </div>
       }

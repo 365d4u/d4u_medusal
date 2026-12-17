@@ -976,7 +976,7 @@ export function StaffAccessPanel() {
         </Card>
 
         <Card
-          className={isLoaded ? 'cursor-pointer transition-colors hover:bg-zinc-50/80' : undefined}
+          className={isLoaded ? 'cursor-pointer transition-colors hover:bg-muted/50' : undefined}
           onClick={() => {
             if (!isLoaded) return
             setActiveTab('iam')
@@ -1163,7 +1163,7 @@ export function StaffAccessPanel() {
                         key={identity.id}
                         className={
                           isPending
-                            ? 'cursor-pointer bg-amber-50/50 hover:bg-amber-50'
+                            ? 'cursor-pointer bg-amber-50/50 hover:bg-amber-50 dark:bg-amber-950/30 dark:hover:bg-amber-950/50'
                             : 'cursor-pointer'
                         }
                         onClick={() => {
@@ -1209,7 +1209,7 @@ export function StaffAccessPanel() {
                         <TableCell>
                           <div className="flex flex-col gap-1">
                             <div className="flex items-center gap-1.5">
-                              <code className="max-w-[180px] truncate rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                              <code className="max-w-[180px] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                                 {identity.subject}
                               </code>
                               <button
@@ -1459,7 +1459,7 @@ export function StaffAccessPanel() {
 
                   {/* IAM Account Binding Mode Selector (for pending IAM identities) */}
                   {selectedIam && !selectedIam.user_id && (
-                    <div className="space-y-2.5 rounded-lg border border-border bg-zinc-50/70 p-4">
+                    <div className="space-y-2.5 rounded-lg border border-border bg-muted/50 p-4">
                       <Label className="text-xs font-semibold text-foreground">
                         {t('开通方式', 'Provisioning Mode')}
                       </Label>
@@ -1612,7 +1612,7 @@ export function StaffAccessPanel() {
                             return (
                               <label
                                 key={page.id}
-                                className="flex items-center gap-2.5 rounded-md border border-border bg-zinc-50/60 px-3 py-2 text-xs cursor-pointer hover:bg-zinc-50"
+                                className="flex items-center gap-2.5 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs cursor-pointer hover:bg-muted/70"
                                 data-testid={`staff-page-checkbox-label-${page.id}`}
                               >
                                 <Checkbox

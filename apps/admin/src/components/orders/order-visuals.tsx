@@ -220,7 +220,7 @@ export function StageMiniStepper({
 
   if (!stageStarted && orderStatus === 'draft') {
     return (
-      <span className="inline-flex items-center rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] text-zinc-600 whitespace-nowrap">
+      <span className="inline-flex items-center rounded border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground whitespace-nowrap">
         {locale === 'en' ? 'Draft · Not Started' : '草稿 · 未启动履约'}
       </span>
     )
@@ -255,10 +255,10 @@ export function StageMiniStepper({
             className={cn(
               'inline-flex items-center rounded px-1.5 py-0.5 text-[11px] leading-tight whitespace-nowrap border',
               active
-                ? 'border-[#18181b] bg-[#18181b] text-white font-medium'
+                ? 'border-primary bg-primary text-primary-foreground font-medium'
                 : completed
-                  ? 'border-zinc-200 bg-zinc-100 text-zinc-700 font-medium'
-                  : 'border-zinc-200 bg-white text-zinc-400'
+                  ? 'border-border bg-muted text-foreground font-medium'
+                  : 'border-border bg-card text-muted-foreground'
             )}
           >
             {label}
@@ -314,11 +314,11 @@ export function PaymentPoolBar({
           })}
         </span>
       </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
         <div
           className={cn(
             'h-full rounded-full transition-all',
-            fullyPaid ? 'bg-emerald-500' : 'bg-[#18181b]'
+            fullyPaid ? 'bg-emerald-500' : 'bg-primary'
           )}
           style={{ width: `${pct}%` }}
         />
@@ -349,11 +349,13 @@ export function StatusDotPill({
   }[tone]
 
   const boxClass = {
-    amber: 'border-amber-200 bg-amber-50/70 text-amber-800',
-    blue: 'border-blue-200 bg-blue-50/70 text-blue-700',
-    emerald: 'border-emerald-200 bg-emerald-50/70 text-emerald-700',
-    zinc: 'border-zinc-200 bg-zinc-50 text-zinc-700',
-    red: 'border-red-200 bg-red-50 text-red-700',
+    amber:
+      'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300',
+    blue: 'border-blue-200 bg-blue-50/70 text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300',
+    emerald:
+      'border-emerald-200 bg-emerald-50/70 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300',
+    zinc: 'border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300',
+    red: 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300',
   }[tone]
 
   return (

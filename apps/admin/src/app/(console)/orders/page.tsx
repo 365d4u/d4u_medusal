@@ -595,7 +595,7 @@ function AllOrdersContent() {
           <AlertTitle>{t('加载订单列表失败', 'Failed to Load Orders')}</AlertTitle>
           <AlertDescription className="flex items-center justify-between gap-3">
             <span>{loadError}</span>
-            <Button variant="outline" size="sm" onClick={() => void loadPage()} className="bg-white">
+            <Button variant="outline" size="sm" onClick={() => void loadPage()} className="bg-background">
               {t('重试', 'Retry')}
             </Button>
           </AlertDescription>
@@ -603,7 +603,7 @@ function AllOrdersContent() {
       )}
 
       {/* Filter Toolbar + Table Container */}
-      <div className="rounded-xl border border-border bg-white overflow-hidden">
+      <div className="rounded-xl border border-border bg-card overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-border p-3.5 xl:flex-row xl:items-center xl:justify-between">
           <Tabs
             value={tab}

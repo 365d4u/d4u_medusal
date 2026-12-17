@@ -207,7 +207,7 @@ function LegacyArchiveContent() {
         {/* WP Legacy Orders Tab (P1-09: real HPOS/history adapter) */}
         {canWp && (
           <TabsContent value="wp">
-            <div className="rounded-xl border border-border bg-white overflow-hidden">
+            <div className="rounded-xl border border-border bg-card overflow-hidden">
               <div className="flex items-center justify-between gap-2 border-b border-border p-3.5">
                 <div className="relative w-full max-w-xs">
                   <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -332,7 +332,7 @@ function LegacyArchiveContent() {
         {/* Legacy Invoices Tab */}
         {canInv && (
           <TabsContent value="invoices">
-            <div className="rounded-xl border border-border bg-white overflow-hidden">
+            <div className="rounded-xl border border-border bg-card overflow-hidden">
               <div className="flex items-center justify-between gap-2 border-b border-border p-3.5">
                 <div className="relative w-full max-w-xs">
                   <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -505,7 +505,7 @@ function LegacyArchiveContent() {
                 {selectedWp.shippingAddress && (
                   <div className="space-y-1.5">
                     <div className="font-semibold">{t('收货地址', 'Shipping Address')}</div>
-                    <div className="rounded-lg border border-border p-3 text-zinc-700 leading-relaxed">
+                    <div className="rounded-lg border border-border p-3 text-foreground/85 leading-relaxed">
                       <div>
                         {[selectedWp.shippingAddress.first_name, selectedWp.shippingAddress.last_name]
                           .filter(Boolean)

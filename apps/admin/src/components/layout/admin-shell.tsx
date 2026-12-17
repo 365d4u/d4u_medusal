@@ -8,7 +8,6 @@ import {
   Box,
   ChevronDown,
   ChevronRight,
-  ExternalLink,
   LayoutGrid,
   LogOut,
   MessageSquare,
@@ -23,12 +22,7 @@ import {
   UserCog,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { adminApi } from '@/lib/api-client'
 import { useAdminI18n } from '@/lib/i18n'
-import {
-  DEFAULT_365D_IAM_PORTAL_URL,
-  resolveSafeIamPortalUrl,
-} from '@/lib/phase4-marketing-api'
 import { useStaffSession } from '@/lib/session-context'
 import {
   Sidebar,
@@ -70,6 +64,7 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { CommandSearch } from './command-search'
+import { PreferencesMenu } from './preferences-menu'
 
 function resolveBreadcrumbs(
   pathname: string,
@@ -96,10 +91,9 @@ function AdminSidebarBody() {
   const pathname = stripBasePath(rawPathname || '/')
   const router = useRouter()
   const { open, setOpenMobile } = useSidebar()
-  const { locale, toggleLocale, t } = useAdminI18n()
+  const { t } = useAdminI18n()
   const { session, permissions, logout, sidebarCounts } = useStaffSession()
   const [ordersOpen, setOrdersOpen] = React.useState(true)
-  const [iamConfigPortalUrl, setIamConfigPortalUrl] = React.useState<string | null>(null)
 
   const navigate = (href: string) => {
     setOpenMobile(false)
@@ -137,54 +131,6 @@ function AdminSidebarBody() {
     }
   }, [permissions.roleLabelKey, t])
 
-  const isExplicitIamSession = session?.auth_mode === 'staff_iam'
-
-  const isStaffIamSession =
-    isExplicitIamSession ||
-    (session?.auth_mode !== 'password_emergency' &&
-      (session?.auth_provider === 'feishu' ||
-        session?.auth_provider === 'staff_iam' ||
-        Boolean(session?.iam_profile)))
-
-  React.useEffect(() => {
-    if (!isExplicitIamSession) {
-      setIamConfigPortalUrl(null)
-      return
-    }
-    const controller = new AbortController()
-    void adminApi
-      .getIamConfig(controller.signal)
-      .then(cfg => {
-        if (controller.signal.aborted) return
-        const extended = cfg as unknown as { iam_portal_url?: string | null; portal_url?: string | null }
-        const candidate = extended?.iam_portal_url || extended?.portal_url || null
-        if (candidate) {
-          setIamConfigPortalUrl(candidate)
-        }
-      })
-      .catch(() => {
-        // Non-blocking: default portal URL remains active
-      })
-    return () => controller.abort()
-  }, [isExplicitIamSession])
-
-  const iamPortalUrl = React.useMemo(() => {
-    const extendedSession = session as unknown as {
-      iam_portal_url?: string | null
-      public_config?: { iam_portal_url?: string | null }
-    } | null
-    return resolveSafeIamPortalUrl(
-      extendedSession?.iam_portal_url,
-      extendedSession?.public_config?.iam_portal_url,
-      iamConfigPortalUrl,
-      DEFAULT_365D_IAM_PORTAL_URL
-    )
-  }, [session, iamConfigPortalUrl])
-
-  const authSubLabel = isStaffIamSession
-    ? t('365D IAM 已认证', '365D IAM Verified')
-    : t('应急密码登录', 'Emergency Password')
-
   const isOrdersSection = pathname.startsWith('/orders')
 
   return (
@@ -195,7 +141,7 @@ function AdminSidebarBody() {
           className={cn('flex items-center gap-2.5 min-w-0', !open && 'justify-center')}
           onClick={() => setOpenMobile(false)}
         >
-          <div className="flex h-8 w-8 shrink-0 flex-col items-center justify-center rounded-lg bg-[#18181b] text-[9px] font-bold leading-none text-white tracking-tight">
+          <div className="flex h-8 w-8 shrink-0 flex-col items-center justify-center rounded-lg bg-primary text-[9px] font-bold leading-none text-primary-foreground tracking-tight">
             <span>365</span>
             <span>D4U</span>
           </div>
@@ -242,7 +188,7 @@ function AdminSidebarBody() {
                         <ShoppingBag className="h-4 w-4 shrink-0" />
                         <span className="flex-1 truncate text-left">{t('订单', 'Orders')}</span>
                         {typeof sidebarCounts.allOrders === 'number' && (
-                          <span className="rounded-full bg-zinc-200/80 px-2 py-0.5 text-[11px] font-medium text-zinc-700 tabular-nums">
+                          <span className="rounded-full bg-zinc-200/80 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 tabular-nums">
                             {sidebarCounts.allOrders}
                           </span>
                         )}
@@ -254,7 +200,7 @@ function AdminSidebarBody() {
                       </button>
                     </CollapsibleTrigger>
                     <CollapsibleContent>
-                      <ul className="ml-4 mt-1 space-y-0.5 border-l border-zinc-200 pl-2.5">
+                      <ul className="ml-4 mt-1 space-y-0.5 border-l border-sidebar-border pl-2.5">
                         <li>
                           <button
                             type="button"
@@ -263,8 +209,8 @@ function AdminSidebarBody() {
                             className={cn(
                               'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
                               pathname === '/orders'
-                                ? 'bg-[#18181b] font-medium text-white'
-                                : 'text-zinc-600 hover:bg-sidebar-accent hover:text-foreground'
+                                ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
+                                : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
                             )}
                           >
                             <span className="truncate">{t('全部订单', 'All Orders')}</span>
@@ -272,7 +218,9 @@ function AdminSidebarBody() {
                               <span
                                 className={cn(
                                   'text-[11px] tabular-nums',
-                                  pathname === '/orders' ? 'text-zinc-300' : 'text-muted-foreground'
+                                  pathname === '/orders'
+                                    ? 'text-sidebar-primary-foreground/75'
+                                    : 'text-muted-foreground'
                                 )}
                               >
                                 {sidebarCounts.allOrders}
@@ -290,8 +238,8 @@ function AdminSidebarBody() {
                                 className={cn(
                                   'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
                                   pathname === '/orders/custom'
-                                    ? 'bg-[#18181b] font-medium text-white'
-                                    : 'text-zinc-600 hover:bg-sidebar-accent hover:text-foreground'
+                                    ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
+                                    : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
                                 )}
                               >
                                 <span className="truncate">{t('定制履约看板', 'Custom Kanban')}</span>
@@ -300,7 +248,7 @@ function AdminSidebarBody() {
                                     className={cn(
                                       'text-[11px] tabular-nums',
                                       pathname === '/orders/custom'
-                                        ? 'text-zinc-300'
+                                        ? 'text-sidebar-primary-foreground/75'
                                         : 'text-muted-foreground'
                                     )}
                                   >
@@ -317,8 +265,8 @@ function AdminSidebarBody() {
                                 className={cn(
                                   'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
                                   pathname === '/orders/payment-cards'
-                                    ? 'bg-[#18181b] font-medium text-white'
-                                    : 'text-zinc-600 hover:bg-sidebar-accent hover:text-foreground'
+                                    ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
+                                    : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
                                 )}
                               >
                                 <span className="truncate">
@@ -329,7 +277,7 @@ function AdminSidebarBody() {
                                     className={cn(
                                       'text-[11px] tabular-nums',
                                       pathname === '/orders/payment-cards'
-                                        ? 'text-zinc-300'
+                                        ? 'text-sidebar-primary-foreground/75'
                                         : 'text-muted-foreground'
                                     )}
                                   >
@@ -349,8 +297,8 @@ function AdminSidebarBody() {
                               className={cn(
                                 'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
                                 pathname === '/orders/legacy'
-                                  ? 'bg-[#18181b] font-medium text-white'
-                                  : 'text-zinc-600 hover:bg-sidebar-accent hover:text-foreground'
+                                  ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
+                                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
                               )}
                             >
                               <span className="truncate">
@@ -454,8 +402,8 @@ function AdminSidebarBody() {
                               className={cn(
                                 'rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums',
                                 pathname === '/finance/reconciliation'
-                                  ? 'bg-white/20 text-white'
-                                  : 'bg-zinc-200/80 text-zinc-700'
+                                  ? 'bg-sidebar-primary-foreground/15 text-sidebar-primary-foreground'
+                                  : 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
                               )}
                             >
                               {sidebarCounts.anomalies}
@@ -519,19 +467,6 @@ function AdminSidebarBody() {
       </SidebarContent>
 
       <SidebarFooter>
-        {isExplicitIamSession && open && (
-          <a
-            href={iamPortalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="switch-365d-apps-link"
-            className="flex items-center gap-2 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-sidebar-accent hover:text-foreground"
-          >
-            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{t('切换 365D 应用', 'Switch 365D Apps')}</span>
-          </a>
-        )}
-
         <div
           className={cn(
             'flex items-center gap-2 rounded-lg p-1.5',
@@ -573,71 +508,33 @@ function AdminSidebarBody() {
                         {staffEmail}
                       </div>
                     )}
-                    <div
-                      data-testid="staff-auth-badge"
-                      className="truncate text-[10px] font-medium text-zinc-600 mt-0.5"
-                    >
-                      {authSubLabel}
-                    </div>
                   </div>
                 )}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" side="top" className="w-56">
               <DropdownMenuLabel className="font-normal space-y-0.5">
-                <div className="text-xs font-semibold">{displayName}</div>
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-xs font-semibold">{displayName}</span>
+                  <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                    {roleBadgeLabel}
+                  </Badge>
+                </div>
                 {staffEmail && (
                   <div className="text-[11px] text-muted-foreground truncate">{staffEmail}</div>
                 )}
-                <div className="pt-0.5">
-                  <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
-                    {authSubLabel}
-                  </Badge>
-                </div>
               </DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {isExplicitIamSession && (
-                <DropdownMenuItem asChild>
-                  <a
-                    href={iamPortalUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="staff-menu-switch-apps"
-                    className="flex items-center gap-2"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>{t('切换 365D 应用', 'Switch 365D Apps')}</span>
-                  </a>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem onClick={toggleLocale}>
-                <span>{locale === 'zh-CN' ? 'Switch to English' : '切换为简体中文'}</span>
-              </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={logout}
                 data-testid="staff-logout-btn"
-                className="text-red-600 focus:text-red-700"
+                className="text-red-600 focus:text-red-700 dark:text-red-400 dark:focus:text-red-300"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span>{t('退出登录', 'Sign out')}</span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-
-          {open && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="sidebar-locale-toggle"
-              onClick={toggleLocale}
-              className="h-7 w-8 shrink-0 px-0 text-xs font-medium"
-              title={t('切换语言', 'Toggle Language')}
-            >
-              {locale === 'zh-CN' ? '中' : 'EN'}
-            </Button>
-          )}
         </div>
       </SidebarFooter>
     </>
@@ -680,9 +577,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   if (pendingAccess) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#fafafa] p-6">
-        <div className="max-w-md w-full rounded-xl border border-border bg-white p-6 space-y-4">
-          <div className="flex items-center gap-2.5 text-amber-700">
+      <div className="min-h-screen flex items-center justify-center bg-muted/40 p-6">
+        <div className="max-w-md w-full rounded-xl border border-border bg-card p-6 space-y-4">
+          <div className="flex items-center gap-2.5 text-amber-700 dark:text-amber-400">
             <ShieldAlert className="h-5 w-5" />
             <h1 className="text-base font-semibold">
               {t('权限待开通 · Admin Access Pending', 'Admin Access Pending')}
@@ -709,8 +606,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   if (error) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#fafafa] p-6">
-        <div className="max-w-md w-full rounded-xl border border-border bg-white p-6 space-y-4">
+      <div className="min-h-screen flex items-center justify-center bg-muted/40 p-6">
+        <div className="max-w-md w-full rounded-xl border border-border bg-card p-6 space-y-4">
           <h1 className="text-base font-semibold text-foreground">
             {t('无法加载员工会话', 'Unable to Load Staff Session')}
           </h1>
@@ -763,12 +660,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </Breadcrumb>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
               data-testid="global-search-trigger"
-              className="hidden sm:flex h-9 w-[230px] md:w-[260px] items-center justify-between rounded-lg border border-input bg-[#fafafa] px-3 text-xs text-muted-foreground transition-colors hover:bg-zinc-100 cursor-pointer"
+              className="hidden sm:flex h-9 w-[230px] md:w-[260px] items-center justify-between rounded-lg border border-input bg-muted/50 px-3 text-xs text-muted-foreground transition-colors hover:bg-muted cursor-pointer"
             >
               <span className="flex items-center gap-2 truncate">
                 <Search className="h-3.5 w-3.5 shrink-0" />
@@ -776,7 +673,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                   {t('按单号 / ID 精确检索...', 'Exact order no / ID...')}
                 </span>
               </span>
-              <kbd className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">
+              <kbd className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">
                 ⌘K
               </kbd>
             </button>
@@ -785,7 +682,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               <Button
                 asChild
                 size="sm"
-                className="h-9 bg-[#18181b] hover:bg-zinc-800 text-white px-3.5"
+                className="h-9 bg-primary hover:bg-primary/90 text-primary-foreground px-3.5"
                 data-testid="header-new-payment-card"
               >
                 <Link href="/orders/payment-cards">
@@ -797,6 +694,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 </Link>
               </Button>
             )}
+
+            <PreferencesMenu />
           </div>
         </header>
 

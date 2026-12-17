@@ -5,43 +5,10 @@ import type { AdminLocale } from './i18n'
 import type { AdminProductSummary } from './admin-types'
 
 // ============================================================================
-// Constants & Strict Trusted IAM Portal URL
+// Constants
 // ============================================================================
 
-export const DEFAULT_365D_IAM_PORTAL_URL = 'https://iam.365d4u.com'
-export const TRUSTED_IAM_PORTAL_ORIGINS = new Set(['https://iam.365d4u.com'])
-
-const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
 const PROMO_CODE_RE = /^[A-Za-z0-9_-]{2,64}$/
-
-/**
- * Strictly derives the 365D IAM application portal URL from candidate config values.
- * Only permits URLs whose `parsed.origin` is strictly `https://iam.365d4u.com`
- * (rejecting non-standard ports such as `:8443`, arbitrary HTTPS hosts, HTTP, credentials,
- * or control chars), always falling back to `https://iam.365d4u.com`.
- */
-export function resolveSafeIamPortalUrl(
-  ...candidates: Array<string | null | undefined>
-): string {
-  for (const raw of candidates) {
-    if (typeof raw !== 'string') continue
-    const trimmed = raw.trim()
-    if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) continue
-    try {
-      const parsed = new URL(trimmed)
-      if (parsed.username || parsed.password) continue
-      if (!TRUSTED_IAM_PORTAL_ORIGINS.has(parsed.origin)) continue
-      const normalized =
-        parsed.pathname === '/' && !parsed.search && !parsed.hash
-          ? parsed.origin
-          : parsed.toString()
-      return normalized
-    } catch {
-      continue
-    }
-  }
-  return DEFAULT_365D_IAM_PORTAL_URL
-}
 
 // ============================================================================
 // Module-Level Cross-Tab Record Write Lock Registry (P1-3)

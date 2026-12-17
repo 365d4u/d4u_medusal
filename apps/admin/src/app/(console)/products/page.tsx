@@ -760,10 +760,10 @@ export default function ProductsAndCategoriesPage() {
                               <img
                                 src={prod.thumbnail}
                                 alt=""
-                                className="h-10 w-10 rounded-md border border-border object-cover shrink-0 bg-zinc-50"
+                                className="h-10 w-10 rounded-md border border-border object-cover shrink-0 bg-muted"
                               />
                             ) : (
-                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border bg-zinc-50 text-muted-foreground">
+                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
                                 <Package className="h-4 w-4" />
                               </div>
                             )}
@@ -802,7 +802,7 @@ export default function ProductsAndCategoriesPage() {
                               </Badge>
                               <button
                                 type="button"
-                                className="text-xs underline text-foreground hover:text-zinc-600 cursor-pointer"
+                                className="text-xs underline text-foreground hover:text-muted-foreground cursor-pointer"
                                 onClick={e => {
                                   e.stopPropagation()
                                   void loadPricingSpecsForIds(products.map(p => p.id))
@@ -908,7 +908,7 @@ export default function ProductsAndCategoriesPage() {
             ) : null}
 
             {/* Pagination Footer */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-zinc-50/60 px-4 py-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
               <span className="tabular-nums">
                 {productsError
                   ? t('商品列表暂不可用', 'Product list unavailable')
@@ -1074,7 +1074,7 @@ export default function ProductsAndCategoriesPage() {
                   )}
 
                   {categoriesCount !== null && categories.length < categoriesCount && (
-                    <div className="flex items-center justify-between border-t border-border bg-zinc-50 px-4 py-2.5 text-xs text-muted-foreground">
+                    <div className="flex items-center justify-between border-t border-border bg-muted/50 px-4 py-2.5 text-xs text-muted-foreground">
                       <span className="tabular-nums">
                         {t(
                           `已显示 ${categories.length} / 共 ${categoriesCount} 个分类`,

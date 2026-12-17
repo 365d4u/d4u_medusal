@@ -3,6 +3,8 @@ import { cookies } from 'next/headers'
 import './globals.css'
 import { AdminI18nProvider, type AdminLocale } from '@/lib/i18n'
 import { ADMIN_LOCALE_COOKIE_NAME } from '@/lib/bff/config'
+import { ThemeProvider } from '@/lib/theme-context'
+import { getAdminThemeInitScript } from '@/lib/theme-utils'
 import { Toaster } from '@/components/ui/sonner'
 
 export const metadata: Metadata = {
@@ -18,11 +20,18 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 
   return (
     <html lang={initialLocale} suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{ __html: getAdminThemeInitScript() }}
+        />
+      </head>
       <body className="min-h-screen bg-background text-foreground antialiased">
-        <AdminI18nProvider initialLocale={initialLocale}>
-          {children}
-          <Toaster />
-        </AdminI18nProvider>
+        <ThemeProvider>
+          <AdminI18nProvider initialLocale={initialLocale}>
+            {children}
+            <Toaster />
+          </AdminI18nProvider>
+        </ThemeProvider>
       </body>
     </html>
   )

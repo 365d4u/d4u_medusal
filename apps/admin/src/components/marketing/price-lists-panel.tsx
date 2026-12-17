@@ -726,7 +726,7 @@ export function PriceListsPanel() {
               onChange={e => setSearchInput(e.target.value)}
               placeholder={t('搜索价目表名称...', 'Search price list...')}
               data-testid="price-lists-search-input"
-              className="h-9 bg-white pl-8 text-xs"
+              className="h-9 bg-background pl-8 text-xs"
             />
           </div>
           <Select
@@ -737,7 +737,7 @@ export function PriceListsPanel() {
             }}
           >
             <SelectTrigger
-              className="h-9 w-36 bg-white text-xs"
+              className="h-9 w-36 bg-background text-xs"
               data-testid="price-lists-status-filter"
             >
               <SelectValue />
@@ -768,7 +768,7 @@ export function PriceListsPanel() {
           <Button
             type="button"
             size="sm"
-            className="h-9 bg-[#18181b] text-white hover:bg-zinc-800"
+            className="h-9 bg-primary text-primary-foreground hover:bg-primary/90"
             disabled={writeLockedOnList}
             onClick={openCreateSheet}
             data-testid="create-price-list-btn"
@@ -800,7 +800,7 @@ export function PriceListsPanel() {
       )}
 
       {/* Table */}
-      <Card className="border-border bg-white shadow-none">
+      <Card className="border-border bg-card shadow-none">
         <CardContent className="p-0">
           {listState === 'loading' ? (
             <div className="space-y-2.5 p-4">
@@ -818,14 +818,14 @@ export function PriceListsPanel() {
               className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-muted-foreground"
               data-testid="price-lists-empty"
             >
-              <ListChecks className="h-5 w-5 text-zinc-400" />
+              <ListChecks className="h-5 w-5 text-muted-foreground" />
               <span>{t('暂无特价价目表', 'No price lists found')}</span>
             </div>
           ) : (
             <div className="overflow-x-auto">
               <Table data-testid="price-lists-table">
                 <TableHeader>
-                  <TableRow className="bg-[#fafafa] hover:bg-[#fafafa]">
+                  <TableRow className="bg-muted/50 hover:bg-muted/50">
                     <TableHead className="text-xs font-medium">{t('价目表名称', 'Title')}</TableHead>
                     <TableHead className="text-xs font-medium">{t('类型', 'Type')}</TableHead>
                     <TableHead className="text-xs font-medium">{t('生效时段', 'Schedule')}</TableHead>
@@ -854,7 +854,7 @@ export function PriceListsPanel() {
                             {translatePriceListType(pl.type, locale)}
                           </Badge>
                         </TableCell>
-                        <TableCell className="font-mono text-[11px] text-zinc-700 whitespace-nowrap">
+                        <TableCell className="font-mono text-[11px] text-foreground/85 whitespace-nowrap">
                           {formatWindow(pl.starts_at, pl.ends_at, t)}
                         </TableCell>
                         <TableCell>
@@ -869,7 +869,7 @@ export function PriceListsPanel() {
                             {isUnverified && (
                               <Badge
                                 variant="outline"
-                                className="border-amber-300 bg-amber-50 text-[10px] text-amber-800"
+                                className="border-amber-300 bg-amber-50 text-[10px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
                                 data-testid={`price-list-unverified-badge-${pl.id}`}
                                 title={t(
                                   '请点击编辑重新加载详情与全部价格明细核实',
@@ -919,7 +919,7 @@ export function PriceListsPanel() {
                               type="button"
                               variant="ghost"
                               size="sm"
-                              className="h-7 w-7 p-0 text-red-600 hover:bg-red-50 hover:text-red-700"
+                              className="h-7 w-7 p-0 text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
                               disabled={isBusy}
                               onClick={() => setDeleteTarget(pl)}
                               data-testid={`price-list-delete-${pl.id}`}
@@ -1168,7 +1168,7 @@ export function PriceListsPanel() {
                       </div>
                       {editorMode === 'edit' && batchPreview.hasChanges && (
                         <span
-                          className="font-mono text-[11px] text-zinc-700"
+                          className="font-mono text-[11px] text-foreground/85"
                           data-testid="pl-batch-diff-summary"
                         >
                           +{batchPreview.summary.createCount} / ~{batchPreview.summary.updateCount} / -
@@ -1178,7 +1178,7 @@ export function PriceListsPanel() {
                     </div>
 
                     {preservedNonEditableCount > 0 && (
-                      <div className="rounded-md border border-zinc-200 bg-[#fafafa] px-3 py-2 text-[11px] text-muted-foreground">
+                      <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
                         {t(
                           `另有 ${preservedNonEditableCount} 条非 USD 或带阶梯/规则条件的特价记录已自动保留，本次保存不会修改。`,
                           `${preservedNonEditableCount} non-USD or rule-scoped price(s) preserved untouched.`
@@ -1187,7 +1187,7 @@ export function PriceListsPanel() {
                     )}
 
                     {/* Variant Picker */}
-                    <div className="rounded-lg border border-border bg-[#fafafa] p-3 space-y-2.5">
+                    <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-2.5">
                       <div className="flex items-center gap-2">
                         <Input
                           value={variantQuery}
@@ -1200,7 +1200,7 @@ export function PriceListsPanel() {
                           }}
                           placeholder={t('搜索商品名称或 SKU 添加变体...', 'Search product or SKU to add variant...')}
                           data-testid="pl-variant-search-input"
-                          className="h-8 bg-white text-xs"
+                          className="h-8 bg-background text-xs"
                         />
                         <Button
                           type="button"
@@ -1222,7 +1222,7 @@ export function PriceListsPanel() {
 
                       {hasSearchedVariants && (
                         <div
-                          className="max-h-40 overflow-y-auto rounded-md border border-border bg-white divide-y divide-border"
+                          className="max-h-40 overflow-y-auto rounded-md border border-border bg-card divide-y divide-border"
                           data-testid="pl-variant-search-results"
                         >
                           {searchProducts.length === 0 ? (
@@ -1276,7 +1276,7 @@ export function PriceListsPanel() {
                     {/* Active Draft Variant Price Rows */}
                     {draftRows.length === 0 ? (
                       <div
-                        className="rounded-lg border border-dashed border-zinc-200 py-6 text-center text-xs text-muted-foreground"
+                        className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground"
                         data-testid="pl-prices-empty"
                       >
                         {t('暂无 USD 特价变体，请通过上方搜索添加。', 'No USD variant prices yet. Search above to add.')}
@@ -1285,7 +1285,7 @@ export function PriceListsPanel() {
                       <div className="rounded-lg border border-border overflow-hidden">
                         <Table data-testid="pl-prices-table">
                           <TableHeader>
-                            <TableRow className="bg-[#fafafa] hover:bg-[#fafafa]">
+                            <TableRow className="bg-muted/50 hover:bg-muted/50">
                               <TableHead className="text-[11px]">{t('商品变体', 'Variant')}</TableHead>
                               <TableHead className="w-36 text-[11px]">{t('特价（USD）', 'Sale Price (USD)')}</TableHead>
                               <TableHead className="w-16 text-right text-[11px]">{t('操作', 'Action')}</TableHead>
@@ -1298,7 +1298,7 @@ export function PriceListsPanel() {
                               return (
                                 <TableRow
                                   key={`${row.id || 'new'}-${row.variant_id}`}
-                                  className={row.marked_deleted ? 'bg-red-50/60 opacity-70' : undefined}
+                                  className={row.marked_deleted ? 'bg-red-50/60 dark:bg-red-950/35 opacity-70' : undefined}
                                   data-testid={`pl-price-row-${row.variant_id}`}
                                 >
                                   <TableCell className="align-middle">
@@ -1354,7 +1354,7 @@ export function PriceListsPanel() {
                                       }
                                     >
                                       {row.marked_deleted ? (
-                                        <RotateCcw className="h-3.5 w-3.5 text-zinc-600" />
+                                        <RotateCcw className="h-3.5 w-3.5 text-muted-foreground" />
                                       ) : (
                                         <Trash2 className="h-3.5 w-3.5 text-red-600" />
                                       )}
@@ -1384,7 +1384,7 @@ export function PriceListsPanel() {
               <Button
                 type="submit"
                 size="sm"
-                className="bg-[#18181b] text-white hover:bg-zinc-800"
+                className="bg-primary text-primary-foreground hover:bg-primary/90"
                 disabled={
                   isCurrentDrawerSaving ||
                   isEditingTargetBusy ||

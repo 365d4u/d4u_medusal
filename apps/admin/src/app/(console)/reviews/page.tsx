@@ -140,7 +140,7 @@ function StarRating({ rating }: { rating: number }) {
             className={
               step <= clamped
                 ? 'h-3.5 w-3.5 fill-amber-500 text-amber-500'
-                : 'h-3.5 w-3.5 text-zinc-200'
+                : 'h-3.5 w-3.5 text-zinc-200 dark:text-zinc-700'
             }
           />
         ))}
@@ -160,7 +160,7 @@ function MediaAttachments({ media }: { media?: StoreReviewMedia[] }) {
           href={m.url}
           target="_blank"
           rel="noreferrer"
-          className="group relative block h-14 w-14 overflow-hidden rounded-md border border-border bg-zinc-100 hover:border-zinc-900 transition-colors"
+          className="group relative block h-14 w-14 overflow-hidden rounded-md border border-border bg-muted hover:border-foreground transition-colors"
         >
           {m.type === 'video' ? (
             <>
@@ -1263,7 +1263,7 @@ export default function ReviewsModerationPage() {
                 variant="outline"
                 onClick={() => void loadSectionSettings('reviews')}
                 data-testid="store-policy-error-btn"
-                className="border-red-200 text-red-700 hover:bg-red-50"
+                className="border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
               >
                 <AlertTriangle className="h-3.5 w-3.5" />
                 {t('店铺策略加载失败 · 重试', 'Store Policy Failed · Retry')}
@@ -1273,7 +1273,7 @@ export default function ReviewsModerationPage() {
                 type="button"
                 onClick={() => openSettingsDialog('reviews')}
                 data-testid="store-policy-btn"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
                 <span>{t('店铺评价', 'Store')}:</span>
@@ -1299,7 +1299,7 @@ export default function ReviewsModerationPage() {
                 variant="outline"
                 onClick={() => void loadSectionSettings('product-reviews')}
                 data-testid="product-policy-error-btn"
-                className="border-red-200 text-red-700 hover:bg-red-50"
+                className="border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
               >
                 <AlertTriangle className="h-3.5 w-3.5" />
                 {t('问答策略加载失败 · 重试', 'Q&A Policy Failed · Retry')}
@@ -1309,7 +1309,7 @@ export default function ReviewsModerationPage() {
                 type="button"
                 onClick={() => openSettingsDialog('product-reviews')}
                 data-testid="product-policy-btn"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
                 <span>{t('商品问答', 'Q&A')}:</span>
@@ -1473,7 +1473,7 @@ export default function ReviewsModerationPage() {
                           {review.title && (
                             <div className="text-sm font-semibold text-foreground">{review.title}</div>
                           )}
-                          <p className="text-sm text-zinc-700 whitespace-pre-wrap break-words leading-relaxed">
+                          <p className="text-sm text-foreground/85 whitespace-pre-wrap break-words leading-relaxed">
                             {review.content}
                           </p>
                           <MediaAttachments media={review.media} />
@@ -1552,7 +1552,7 @@ export default function ReviewsModerationPage() {
               )}
 
               {pendingHasMore && (
-                <div className="flex items-center justify-between rounded-lg border border-border bg-zinc-50 px-4 py-2.5 text-xs text-muted-foreground">
+                <div className="flex items-center justify-between rounded-lg border border-border bg-muted/50 px-4 py-2.5 text-xs text-muted-foreground">
                   <span className="tabular-nums">
                     {t(
                       `当前展示 ${pendingQueue.length} / 共 ${pendingTotalCount} 条待审`,
@@ -1687,7 +1687,7 @@ export default function ReviewsModerationPage() {
                         {r.title && (
                           <div className="text-sm font-semibold text-foreground">{r.title}</div>
                         )}
-                        <p className="text-sm text-zinc-700 whitespace-pre-wrap break-words leading-relaxed">
+                        <p className="text-sm text-foreground/85 whitespace-pre-wrap break-words leading-relaxed">
                           {r.content}
                         </p>
                         <MediaAttachments media={r.media} />
@@ -1906,7 +1906,7 @@ export default function ReviewsModerationPage() {
                       {/* P2-2: Explicit parent reference banner when cross-page reply's parent is not on this page */}
                       {missingParentId && (
                         <div
-                          className="flex items-center gap-1.5 rounded-md border border-dashed border-border bg-zinc-50 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                          className="flex items-center gap-1.5 rounded-md border border-dashed border-border bg-muted/50 px-2.5 py-1.5 text-[11px] text-muted-foreground"
                           data-testid={`cross-page-parent-ref-${root.id}`}
                         >
                           <CornerDownRight className="h-3 w-3 shrink-0" />
@@ -1951,7 +1951,7 @@ export default function ReviewsModerationPage() {
                           {root.title && (
                             <div className="text-sm font-semibold text-foreground">{root.title}</div>
                           )}
-                          <p className="text-sm text-zinc-700 whitespace-pre-wrap break-words leading-relaxed">
+                          <p className="text-sm text-foreground/85 whitespace-pre-wrap break-words leading-relaxed">
                             {root.content}
                           </p>
                           <MediaAttachments media={root.media} />
@@ -2039,7 +2039,7 @@ export default function ReviewsModerationPage() {
 
                       {/* Nested Replies (P1-8 strict official badge + P2-2 reply Hide action) */}
                       {replies.length > 0 && (
-                        <div className="ml-4 border-l-2 border-zinc-200 pl-4 space-y-2.5">
+                        <div className="ml-4 border-l-2 border-border pl-4 space-y-2.5">
                           {replies.map(reply => {
                             const repLockKey = `product-reviews:${reply.id}`
                             const repLocked = mutatingKeys.has(repLockKey) || prodTabSnap.stale
@@ -2050,8 +2050,8 @@ export default function ReviewsModerationPage() {
                                 data-testid={`product-reply-${reply.id}`}
                                 className={
                                   trustedOfficial
-                                    ? 'rounded-lg border border-zinc-300 bg-zinc-50 p-3 space-y-1.5'
-                                    : 'rounded-lg border border-border bg-white p-3 space-y-1.5'
+                                    ? 'rounded-lg border border-border bg-muted/50 p-3 space-y-1.5'
+                                    : 'rounded-lg border border-border bg-card p-3 space-y-1.5'
                                 }
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2144,7 +2144,7 @@ export default function ReviewsModerationPage() {
                                     </div>
                                   )}
                                 </div>
-                                <p className="text-xs text-zinc-700 whitespace-pre-wrap break-words leading-relaxed pl-5">
+                                <p className="text-xs text-foreground/85 whitespace-pre-wrap break-words leading-relaxed pl-5">
                                   {reply.content}
                                 </p>
                               </div>
@@ -2156,7 +2156,7 @@ export default function ReviewsModerationPage() {
                       {/* Store Quick Reply Form (P1-8 honest wording) */}
                       {isReplying && canWriteProduct && (
                         <div
-                          className="ml-4 rounded-lg border border-zinc-300 bg-zinc-50 p-3.5 space-y-2.5"
+                          className="ml-4 rounded-lg border border-border bg-muted/50 p-3.5 space-y-2.5"
                           data-testid={`concierge-reply-form-${root.id}`}
                         >
                           <div className="flex flex-wrap items-center gap-2">
@@ -2259,7 +2259,7 @@ export default function ReviewsModerationPage() {
             </DialogDescription>
           </DialogHeader>
           {deleteTarget && (
-            <div className="rounded-md border border-border bg-zinc-50 p-3 text-xs space-y-1">
+            <div className="rounded-md border border-border bg-muted/50 p-3 text-xs space-y-1">
               <div className="font-semibold text-foreground">{deleteTarget.review.reviewer_name}</div>
               <div className="text-muted-foreground line-clamp-3">
                 {deleteTarget.review.content}
@@ -2357,7 +2357,7 @@ export default function ReviewsModerationPage() {
                       )}
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div className="rounded border border-amber-300 bg-white p-2">
+                      <div className="rounded border border-amber-300 dark:border-amber-800 bg-card p-2">
                         <div className="mb-1 text-[11px] font-medium text-muted-foreground">
                           {t(
                             `服务端最新（${settingsFieldConflictDiff.blockedWordsConflict.server.length} 项）`,
@@ -2370,7 +2370,7 @@ export default function ReviewsModerationPage() {
                             : t('（空）', '(empty)')}
                         </pre>
                       </div>
-                      <div className="rounded border border-amber-300 bg-white p-2">
+                      <div className="rounded border border-amber-300 dark:border-amber-800 bg-card p-2">
                         <div className="mb-1 text-[11px] font-medium text-muted-foreground">
                           {t(
                             `本地草稿（${settingsFieldConflictDiff.blockedWordsConflict.draft.length} 项）`,
@@ -2400,7 +2400,7 @@ export default function ReviewsModerationPage() {
           )}
 
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-zinc-50 px-3.5 py-3">
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/50 px-3.5 py-3">
               <Label htmlFor="settings-require-approval" className="cursor-pointer">
                 {t('开启先审后发', 'Require Approval Before Publishing')}
               </Label>

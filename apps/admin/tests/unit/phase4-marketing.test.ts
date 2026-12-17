@@ -6,7 +6,6 @@ import {
   classifyPromotionMethodEditability,
   clearPriceListUnverified,
   countPromotionRules,
-  DEFAULT_365D_IAM_PORTAL_URL,
   diffPriceListPricesForBatch,
   fetchAllPriceListPricesStrict,
   fetchAllPromotionsForStatusFilter,
@@ -20,7 +19,6 @@ import {
   normalizePromotionCode,
   priceListToFormState,
   promotionToFormState,
-  resolveSafeIamPortalUrl,
   runMarketingRecordWrite,
   summarizePromotionRules,
   validateAndBuildPriceListPayload,
@@ -55,23 +53,6 @@ test('BFF proxy-guard allowlists promotions and price-lists while blocking trave
 
   const forbidden = validateAdminProxySegments(['campaigns'])
   assert.equal(forbidden.ok, false)
-})
-
-test('P2: resolveSafeIamPortalUrl restricts strictly to trusted https://iam.365d4u.com allowlist', () => {
-  assert.equal(resolveSafeIamPortalUrl(undefined, null, ''), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com/'), 'https://iam.365d4u.com')
-  assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com/apps'), 'https://iam.365d4u.com/apps')
-
-  // Reject non-standard ports, arbitrary HTTPS domains, HTTP loopback, javascript:, data:, credentials, control chars
-  assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com:8443/apps'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('https://evil.example.com/apps'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com.evil.com'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('http://iam.365d4u.com'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('http://127.0.0.1:4100/portal'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('javascript:alert(1)'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('data:text/html,hi'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('https://user:pass@iam.365d4u.com'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com\r\nX-Inject: 1'), DEFAULT_365D_IAM_PORTAL_URL)
 })
 
 test('Promotion code normalization & validation', () => {

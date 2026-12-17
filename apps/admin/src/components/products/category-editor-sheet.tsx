@@ -257,7 +257,7 @@ export function CategoryEditorSheet({
                 />
               </div>
 
-              <div className="flex items-center justify-between rounded-lg border border-border bg-zinc-50 px-3.5 py-3">
+              <div className="flex items-center justify-between rounded-lg border border-border bg-muted/50 px-3.5 py-3">
                 <Label htmlFor="cat-active" className="cursor-pointer">
                   {t('启用该分类', 'Active Category')}
                 </Label>
@@ -270,7 +270,7 @@ export function CategoryEditorSheet({
                 />
               </div>
 
-              <div className="flex items-center justify-between rounded-lg border border-border bg-zinc-50 px-3.5 py-3">
+              <div className="flex items-center justify-between rounded-lg border border-border bg-muted/50 px-3.5 py-3">
                 <Label htmlFor="cat-internal" className="cursor-pointer">
                   {t('内部隐藏分类', 'Internal Only')}
                 </Label>

@@ -756,10 +756,10 @@ export function NativeOrderActions({
       {/* Compact read-only notice for non-superadmin staff */}
       {!canWrite && (
         <div
-          className="rounded-lg border border-border bg-[#fafafa] px-3 py-2 text-xs text-muted-foreground flex items-center gap-2"
+          className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground flex items-center gap-2"
           data-testid="native-actions-readonly-notice"
         >
-          <Lock className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+          <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span>
             {t(
               '当前账号为只读权限，现货订单发货、取消与退款仅限超级管理员操作。',
@@ -793,7 +793,7 @@ export function NativeOrderActions({
         {/* Existing Shipped / Tracking Records */}
         {fulfillmentState.trackingRecords.length > 0 && (
           <div
-            className="rounded-lg border border-border bg-white divide-y divide-border text-xs"
+            className="rounded-lg border border-border bg-card divide-y divide-border text-xs"
             data-testid="native-tracking-list"
           >
             {fulfillmentState.trackingRecords.map((rec, idx) => (
@@ -842,7 +842,7 @@ export function NativeOrderActions({
         {/* Existing Unshipped Fulfillments summary */}
         {fulfillmentState.unshippedFulfillments.length > 0 && (
           <div
-            className="rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs space-y-1"
+            className="rounded-lg border border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs space-y-1"
             data-testid="native-unshipped-fulfillments"
           >
             <div className="flex items-center justify-between gap-2 font-medium text-amber-950">
@@ -866,13 +866,13 @@ export function NativeOrderActions({
             fulfillmentState.mode === 'ship_existing') && (
             <form
               onSubmit={handleFulfillAndShip}
-              className="rounded-xl border border-border bg-[#fafafa] p-3.5 space-y-3"
+              className="rounded-xl border border-border bg-muted/40 p-3.5 space-y-3"
               data-testid="native-ship-form"
             >
               {/* Action-level gate block notice aligned with order-center allowed_actions */}
               {!currentFulfillGate.allowed && currentFulfillGate.reason && (
                 <div
-                  className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2"
+                  className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 flex items-start gap-2"
                   data-testid="native-fulfill-blocked-reason"
                 >
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700" />
@@ -896,7 +896,7 @@ export function NativeOrderActions({
                         <SelectTrigger
                           id="native-fulfillment-select"
                           data-testid="native-fulfillment-select"
-                          className="h-8 bg-white text-xs font-mono"
+                          className="h-8 bg-background text-xs font-mono"
                         >
                           <SelectValue />
                         </SelectTrigger>
@@ -934,7 +934,7 @@ export function NativeOrderActions({
 
               {draftResetNotice && (
                 <div
-                  className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex items-start gap-2"
+                  className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 flex items-start gap-2"
                   data-testid="native-ship-target-changed-notice"
                 >
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700" />
@@ -960,7 +960,7 @@ export function NativeOrderActions({
                           <button
                             type="button"
                             onClick={() => setLocationReloadNonce(n => n + 1)}
-                            className="text-[11px] underline text-foreground hover:text-zinc-600 cursor-pointer"
+                            className="text-[11px] underline text-foreground hover:text-muted-foreground cursor-pointer"
                             data-testid="native-locations-retry-btn"
                           >
                             {t('重试加载仓库', 'Retry locations')}
@@ -968,7 +968,7 @@ export function NativeOrderActions({
                         )}
                       </div>
                       {locationsLoading ? (
-                        <div className="h-8 rounded-md border border-border bg-white px-2.5 flex items-center gap-2 text-xs text-muted-foreground">
+                        <div className="h-8 rounded-md border border-border bg-background px-2.5 flex items-center gap-2 text-xs text-muted-foreground">
                           <Loader2 className="h-3 w-3 animate-spin" />
                           <span>{t('加载仓库列表…', 'Loading stock locations…')}</span>
                         </div>
@@ -984,7 +984,7 @@ export function NativeOrderActions({
                           <SelectTrigger
                             id="native-ship-location-select"
                             data-testid="native-ship-location-select"
-                            className="h-8 bg-white text-xs"
+                            className="h-8 bg-background text-xs"
                           >
                             <SelectValue placeholder={t('选择出库仓库', 'Select stock location')} />
                           </SelectTrigger>
@@ -998,7 +998,7 @@ export function NativeOrderActions({
                         </Select>
                       ) : (
                         <div
-                          className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700"
+                          className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
                           data-testid="native-locations-empty-error"
                         >
                           {locationsError ||
@@ -1016,7 +1016,7 @@ export function NativeOrderActions({
                     <div className="text-xs font-medium text-foreground">
                       {t('发货商品与数量', 'Items & Quantities')}
                     </div>
-                    <div className="rounded-lg border border-border bg-white divide-y divide-border">
+                    <div className="rounded-lg border border-border bg-card divide-y divide-border">
                       {fulfillmentState.unfulfilledItems.map(item => (
                         <div
                           key={item.id}
@@ -1050,7 +1050,7 @@ export function NativeOrderActions({
                                 setShipError(null)
                               }}
                               disabled={shipSubmitting || controlsLocked || !currentFulfillGate.allowed}
-                              className="h-7 w-16 bg-white text-xs text-right font-mono tabular-nums"
+                              className="h-7 w-16 bg-background text-xs text-right font-mono tabular-nums"
                             />
                           </div>
                         </div>
@@ -1088,7 +1088,7 @@ export function NativeOrderActions({
                       <SelectTrigger
                         id="native-ship-carrier"
                         data-testid="native-ship-carrier"
-                        className="h-8 bg-white text-xs"
+                        className="h-8 bg-background text-xs"
                       >
                         <SelectValue />
                       </SelectTrigger>
@@ -1119,7 +1119,7 @@ export function NativeOrderActions({
                       setShipError(null)
                     }}
                     placeholder="DHL123456789"
-                    className="h-8 bg-white text-xs font-mono"
+                    className="h-8 bg-background text-xs font-mono"
                     disabled={shipSubmitting || controlsLocked || !currentFulfillGate.allowed}
                     maxLength={120}
                   />
@@ -1142,7 +1142,7 @@ export function NativeOrderActions({
                     setShipError(null)
                   }}
                   placeholder="https://track.example.com/..."
-                  className="h-8 bg-white text-xs"
+                  className="h-8 bg-background text-xs"
                   disabled={shipSubmitting || controlsLocked || !currentFulfillGate.allowed}
                 />
               </div>
@@ -1164,7 +1164,7 @@ export function NativeOrderActions({
 
               {shipError && (
                 <div
-                  className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-start gap-2"
+                  className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-start gap-2"
                   data-testid="native-ship-error"
                 >
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
@@ -1183,7 +1183,7 @@ export function NativeOrderActions({
                     (fulfillmentState.mode === 'create_and_ship' &&
                       (locationsLoading || !selectedLocationId))
                   }
-                  className="bg-[#18181b] hover:bg-zinc-800 text-white"
+                  className="bg-primary hover:bg-primary/90 text-primary-foreground"
                   data-testid="native-ship-submit-btn"
                 >
                   {shipSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -1226,7 +1226,7 @@ export function NativeOrderActions({
         {/* Pending / Uncertain Refund Intent Banner (P0-2) */}
         {pendingIntents.length > 0 && (
           <div
-            className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2"
+            className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-2"
             data-testid="native-refund-pending-banner"
           >
             <div className="flex items-start justify-between gap-2">
@@ -1256,7 +1256,7 @@ export function NativeOrderActions({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-7 px-2 text-[11px] bg-white shrink-0"
+                className="h-7 px-2 text-[11px] bg-background shrink-0"
                 onClick={onRequestReload}
                 data-testid="native-refund-reconcile-btn"
               >
@@ -1273,7 +1273,7 @@ export function NativeOrderActions({
           !actionGates.refund.allowed &&
           actionGates.refund.reason && (
             <div
-              className="rounded-md border border-border bg-[#fafafa] px-3 py-2 text-[11px] text-muted-foreground"
+              className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground"
               data-testid="native-refund-blocked-reason"
             >
               {actionGates.refund.reason}
@@ -1285,7 +1285,7 @@ export function NativeOrderActions({
             {t('暂无支付流水记录', 'No payment records found')}
           </div>
         ) : (
-          <div className="rounded-lg border border-border bg-white divide-y divide-border text-xs">
+          <div className="rounded-lg border border-border bg-card divide-y divide-border text-xs">
             {payments.map(payment => (
               <div
                 key={payment.id}
@@ -1396,7 +1396,7 @@ export function NativeOrderActions({
                 )}
 
                 {payment.refunds.length > 0 && (
-                  <div className="rounded-md bg-[#fafafa] border border-border/70 px-2.5 py-1.5 space-y-1">
+                  <div className="rounded-md bg-muted/40 border border-border/70 px-2.5 py-1.5 space-y-1">
                     {payment.refunds.map(rf => (
                       <div
                         key={rf.id}
@@ -1429,7 +1429,7 @@ export function NativeOrderActions({
         <>
           <Separator />
           <div
-            className="rounded-xl border border-border bg-[#fafafa] p-3.5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between"
+            className="rounded-xl border border-border bg-muted/40 p-3.5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between"
             data-testid="native-cancel-section"
           >
             <div className="space-y-0.5 min-w-0">
@@ -1470,7 +1470,7 @@ export function NativeOrderActions({
         open={cancelDialogOpen}
         onOpenChange={open => !cancelSubmitting && setCancelDialogOpen(open)}
       >
-        <DialogContent className="sm:max-w-md bg-white" data-testid="native-cancel-dialog">
+        <DialogContent className="sm:max-w-md bg-card" data-testid="native-cancel-dialog">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-700">
               <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -1486,7 +1486,7 @@ export function NativeOrderActions({
 
           {cancelError && (
             <div
-              className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-start gap-2"
+              className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-start gap-2"
               data-testid="native-cancel-error"
             >
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
@@ -1524,7 +1524,7 @@ export function NativeOrderActions({
         open={refundDialogOpen}
         onOpenChange={open => !refundSubmitting && setRefundDialogOpen(open)}
       >
-        <DialogContent className="sm:max-w-md bg-white" data-testid="native-refund-dialog">
+        <DialogContent className="sm:max-w-md bg-card" data-testid="native-refund-dialog">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <RotateCcw className="h-4 w-4 shrink-0 text-red-600" />
@@ -1552,7 +1552,7 @@ export function NativeOrderActions({
                 <SelectTrigger
                   id="native-refund-payment-select"
                   data-testid="native-refund-payment-select"
-                  className="h-9 bg-white text-xs"
+                  className="h-9 bg-background text-xs"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -1568,7 +1568,7 @@ export function NativeOrderActions({
             </div>
 
             {selectedRefundPayment && (
-              <div className="grid grid-cols-3 gap-2 rounded-lg border border-border bg-[#fafafa] p-2.5 text-[11px] tabular-nums">
+              <div className="grid grid-cols-3 gap-2 rounded-lg border border-border bg-muted/40 p-2.5 text-[11px] tabular-nums">
                 <div>
                   <div className="text-muted-foreground">{t('已收', 'Captured')}</div>
                   <div className="font-semibold text-foreground">
@@ -1615,7 +1615,7 @@ export function NativeOrderActions({
                 {selectedRefundPayment && (
                   <button
                     type="button"
-                    className="text-[11px] font-medium underline text-foreground hover:text-zinc-600 cursor-pointer"
+                    className="text-[11px] font-medium underline text-foreground hover:text-muted-foreground cursor-pointer"
                     onClick={() => {
                       setRefundAmountInput(
                         formatMinorToInput(
@@ -1641,7 +1641,7 @@ export function NativeOrderActions({
                   setRefundError(null)
                 }}
                 placeholder="0.00"
-                className="h-9 bg-white text-xs font-mono tabular-nums"
+                className="h-9 bg-background text-xs font-mono tabular-nums"
                 disabled={refundSubmitting}
               />
             </div>
@@ -1665,14 +1665,14 @@ export function NativeOrderActions({
                   setRefundError(null)
                 }}
                 maxLength={MAX_NATIVE_REFUND_NOTE_LENGTH}
-                className="h-9 bg-white text-xs"
+                className="h-9 bg-background text-xs"
                 disabled={refundSubmitting}
               />
             </div>
 
             {/* High-risk exact amount warning */}
             {selectedRefundPayment && refundPreviewValidation.ok && (
-              <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+              <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
                 {t(
                   `即将通过 ${selectedRefundPayment.providerLabel} 原路退回 ${formatMinorAmount(
                     refundPreviewValidation.amountMinor,
@@ -1693,7 +1693,7 @@ export function NativeOrderActions({
               (!refundPreviewValidation.ok &&
                 (refundAmountInput.trim() !== '' || refundNote !== ''))) && (
               <div
-                className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-start gap-2"
+                className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-start gap-2"
                 data-testid="native-refund-error"
               >
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />

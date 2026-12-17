@@ -717,7 +717,7 @@ export default function FinanceReconciliationPage() {
               size="sm"
               onClick={() => setRefundDialogOpen(true)}
               data-testid="open-refund-dialog-btn"
-              className="bg-[#18181b] hover:bg-zinc-800 text-white"
+              className="bg-primary hover:bg-primary/90 text-primary-foreground"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>{t('发起定制单退款', 'Issue Custom Refund')}</span>
@@ -741,7 +741,7 @@ export default function FinanceReconciliationPage() {
             <Button
               variant="outline"
               size="sm"
-              className="bg-white shrink-0"
+              className="bg-background shrink-0"
               disabled={contextLoading}
               onClick={() => void loadContext()}
             >
@@ -775,7 +775,7 @@ export default function FinanceReconciliationPage() {
 
         {/* Tab 1: Anomalies */}
         <TabsContent value="anomalies">
-          <div className="rounded-xl border border-border bg-white overflow-hidden">
+          <div className="rounded-xl border border-border bg-card overflow-hidden">
             {anomLoading ? (
               <div className="p-5 space-y-2.5">
                 <Skeleton className="h-10 w-full" />
@@ -791,7 +791,7 @@ export default function FinanceReconciliationPage() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="bg-white"
+                      className="bg-background"
                       onClick={() => void loadAnomalies()}
                     >
                       {t('重试', 'Retry')}
@@ -889,7 +889,7 @@ export default function FinanceReconciliationPage() {
 
         {/* Tab 2: Refunds */}
         <TabsContent value="refunds">
-          <div className="rounded-xl border border-border bg-white overflow-hidden">
+          <div className="rounded-xl border border-border bg-card overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-border p-3.5">
               <Select
                 value={refundStatus}
@@ -940,7 +940,7 @@ export default function FinanceReconciliationPage() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="bg-white"
+                      className="bg-background"
                       onClick={() => void loadRefunds()}
                     >
                       {t('重试', 'Retry')}
@@ -1049,7 +1049,7 @@ export default function FinanceReconciliationPage() {
 
         {/* Tab 3: Outbox */}
         <TabsContent value="outbox">
-          <div className="rounded-xl border border-border bg-white overflow-hidden">
+          <div className="rounded-xl border border-border bg-card overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-border p-3.5">
               <Select
                 value={outboxStatus}
@@ -1101,7 +1101,7 @@ export default function FinanceReconciliationPage() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="bg-white"
+                      className="bg-background"
                       onClick={() => void loadOutbox()}
                     >
                       {t('重试', 'Retry')}
@@ -1264,7 +1264,7 @@ export default function FinanceReconciliationPage() {
 
             {refundOrderDetail && (
               <div
-                className="rounded-lg border border-border bg-[#fafafa] p-3 space-y-2 text-xs"
+                className="rounded-lg border border-border bg-muted/40 p-3 space-y-2 text-xs"
                 data-testid="refund-loaded-order-box"
               >
                 <div className="flex justify-between">
@@ -1292,8 +1292,8 @@ export default function FinanceReconciliationPage() {
                         onClick={() => updateRefundTrancheId(p.id)}
                         className={`w-full flex justify-between rounded border px-2.5 py-1.5 text-left cursor-pointer ${
                           refundTrancheId === p.id
-                            ? 'border-[#18181b] bg-white font-medium'
-                            : 'border-border bg-white/60'
+                            ? 'border-primary bg-card font-medium'
+                            : 'border-border bg-card/60'
                         }`}
                       >
                         <span className="font-mono">
@@ -1375,7 +1375,7 @@ export default function FinanceReconciliationPage() {
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-lg bg-zinc-50 border border-border px-3 py-2 text-[11px] text-muted-foreground">
+            <div className="flex items-center justify-between rounded-lg bg-muted/50 border border-border px-3 py-2 text-[11px] text-muted-foreground">
               <span className="font-mono truncate" data-testid="refund-idempotency-key">
                 Key: {refundIdemKey}
               </span>

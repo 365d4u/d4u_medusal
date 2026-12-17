@@ -634,7 +634,7 @@ export function TrackingWorkbench() {
               '仅筛选当前列表页内时间范围，不改变全量概览统计',
               'Filters rows within the loaded page only; does not alter global totals'
             )}
-            className="inline-flex items-center rounded-lg border border-border bg-zinc-50 p-0.5"
+            className="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5"
             data-testid="tracking-time-window"
           >
             {TRACKING_TIME_WINDOWS.map(win => {
@@ -779,7 +779,7 @@ export function TrackingWorkbench() {
         </Card>
 
         <Card
-          className="cursor-pointer transition-colors hover:bg-zinc-50/80"
+          className="cursor-pointer transition-colors hover:bg-muted/50"
           onClick={() => {
             setDispatchFilter('issues')
             setDispatchOffset(0)
@@ -914,7 +914,7 @@ export function TrackingWorkbench() {
                         return (
                           <div
                             key={adapter}
-                            className="flex items-center justify-between rounded-lg border border-border bg-zinc-50/70 px-3.5 py-3"
+                            className="flex items-center justify-between rounded-lg border border-border bg-muted/50 px-3.5 py-3"
                             data-testid={`tracking-adapter-card-${adapter}`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
@@ -952,7 +952,7 @@ export function TrackingWorkbench() {
                         type="button"
                         onClick={() => jumpToEventsByStatus(status)}
                         data-testid={`tracking-status-card-${status}`}
-                        className="flex flex-col justify-between rounded-lg border border-border bg-background p-3.5 text-left transition-colors hover:bg-zinc-50 cursor-pointer"
+                        className="flex flex-col justify-between rounded-lg border border-border bg-background p-3.5 text-left transition-colors hover:bg-muted/50 cursor-pointer"
                       >
                         <Badge variant={trackingStatusVariant(status)} className="w-fit">
                           {translateTrackingStatus(status, locale)}

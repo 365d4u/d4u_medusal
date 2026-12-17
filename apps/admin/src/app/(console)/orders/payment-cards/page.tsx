@@ -867,14 +867,14 @@ function PaymentCardsContent() {
               </div>
 
               {customerResults.length > 0 && (
-                <div className="rounded-lg border border-border divide-y divide-border bg-[#fafafa]">
+                <div className="rounded-lg border border-border divide-y divide-border bg-muted/40">
                   {customerResults.map(c => (
                     <button
                       key={c.id}
                       type="button"
                       onClick={() => switchActiveCustomer(c.email, c.id)}
                       data-testid={`customer-option-${c.email}`}
-                      className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-white cursor-pointer"
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-card cursor-pointer"
                     >
                       <div>
                         <div className="font-medium text-foreground">{c.email}</div>
@@ -890,7 +890,7 @@ function PaymentCardsContent() {
 
               {selectedCustomerEmail && (
                 <div
-                  className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2 text-xs text-emerald-950"
+                  className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2 text-xs text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
                   data-testid="selected-customer-banner"
                 >
                   <span className="flex items-center gap-2 font-medium">
@@ -950,7 +950,7 @@ function PaymentCardsContent() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="bg-white"
+                      className="bg-background"
                       onClick={() => void loadCustomerPayables(selectedCustomerEmail, selectedCustomerId)}
                     >
                       {t('重试', 'Retry')}
@@ -972,7 +972,7 @@ function PaymentCardsContent() {
                     return (
                       <div
                         key={item.orderId}
-                        className="rounded-xl border border-border p-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-white"
+                        className="rounded-xl border border-border p-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-card"
                       >
                         <div className="flex items-start gap-3 min-w-0">
                           <Checkbox
@@ -1112,7 +1112,7 @@ function PaymentCardsContent() {
                 </div>
 
                 {pricingHint && (
-                  <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-800">
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
                     {t('已带入 Item 233 参考定价：', 'Item 233 reference pricing: ')}
                     {pricingHint}
                   </div>
@@ -1194,7 +1194,7 @@ function PaymentCardsContent() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="rounded-xl border border-border bg-[#fafafa] p-4 space-y-2.5">
+              <div className="rounded-xl border border-border bg-muted/40 p-4 space-y-2.5">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>{t('已勾选项目', 'Selected Items')}</span>
                   <span className="tabular-nums font-medium text-foreground">
@@ -1206,7 +1206,7 @@ function PaymentCardsContent() {
                     key={item.orderId}
                     className="flex items-center justify-between text-xs gap-2"
                   >
-                    <span className="truncate text-zinc-700">
+                    <span className="truncate text-foreground/80">
                       {item.orderNo} · {item.title}
                     </span>
                     <span className="font-medium tabular-nums shrink-0">
@@ -1306,7 +1306,7 @@ function PaymentCardsContent() {
                   selectedBreakdown.currencyMismatch ||
                   selectedBreakdown.customerMismatch
                 }
-                className="w-full h-10 bg-[#18181b] hover:bg-zinc-800 text-white"
+                className="w-full h-10 bg-primary hover:bg-primary/90 text-primary-foreground"
                 data-testid="issue-payment-card-btn"
               >
                 <CreditCard className="h-4 w-4" />
@@ -1319,7 +1319,7 @@ function PaymentCardsContent() {
 
               {issuedCard && issuedShare && (
                 <div
-                  className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2.5"
+                  className="rounded-xl border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/40 p-4 space-y-2.5"
                   data-testid="issued-card-result"
                 >
                   <div className="flex items-center justify-between">
@@ -1334,14 +1334,14 @@ function PaymentCardsContent() {
                     <Input
                       readOnly
                       value={issuedShare.url}
-                      className="h-8 bg-white font-mono text-xs"
+                      className="h-8 bg-background font-mono text-xs"
                       data-testid="issued-card-url-input"
                     />
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="bg-white shrink-0"
+                      className="bg-background shrink-0"
                       onClick={() => void handleCopy(issuedCard.id, issuedShare.url)}
                       data-testid="issued-card-copy-btn"
                     >

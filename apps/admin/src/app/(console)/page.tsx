@@ -384,7 +384,7 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Link
           href="/orders/payment-cards"
-          className="group rounded-xl border border-border bg-white p-4 transition-colors hover:border-zinc-400"
+          className="group rounded-xl border border-border bg-card p-4 transition-colors hover:border-zinc-400 dark:hover:border-zinc-600"
         >
           <div className="flex items-center justify-between">
             <CreditCard className="h-4 w-4 text-foreground" />
@@ -397,7 +397,7 @@ export default function DashboardPage() {
 
         <Link
           href="/orders/custom"
-          className="group rounded-xl border border-border bg-white p-4 transition-colors hover:border-zinc-400"
+          className="group rounded-xl border border-border bg-card p-4 transition-colors hover:border-zinc-400 dark:hover:border-zinc-600"
         >
           <div className="flex items-center justify-between">
             <FolderKanban className="h-4 w-4 text-foreground" />
@@ -410,7 +410,7 @@ export default function DashboardPage() {
 
         <Link
           href="/orders"
-          className="group rounded-xl border border-border bg-white p-4 transition-colors hover:border-zinc-400"
+          className="group rounded-xl border border-border bg-card p-4 transition-colors hover:border-zinc-400 dark:hover:border-zinc-600"
         >
           <div className="flex items-center justify-between">
             <ShoppingBag className="h-4 w-4 text-foreground" />
@@ -423,7 +423,7 @@ export default function DashboardPage() {
 
         <Link
           href="/finance/reconciliation"
-          className="group rounded-xl border border-border bg-white p-4 transition-colors hover:border-zinc-400"
+          className="group rounded-xl border border-border bg-card p-4 transition-colors hover:border-zinc-400 dark:hover:border-zinc-600"
         >
           <div className="flex items-center justify-between">
             <Scale className="h-4 w-4 text-foreground" />
@@ -563,7 +563,7 @@ export default function DashboardPage() {
           (alertsKpi.data.deadLetterCount ?? 0) > 0) &&
         permissions.canAccessFinance && (
           <div
-            className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950"
+            className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
             data-testid="dashboard-alerts-banner"
           >
             <div className="flex items-center gap-2">
@@ -586,7 +586,7 @@ export default function DashboardPage() {
                     : t('Outbox 未授权', 'Outbox not permitted')}
               </span>
             </div>
-            <Button variant="outline" size="sm" asChild className="bg-white">
+            <Button variant="outline" size="sm" asChild className="bg-background">
               <Link href="/finance/reconciliation">{t('立即处理', 'Review Now')}</Link>
             </Button>
           </div>

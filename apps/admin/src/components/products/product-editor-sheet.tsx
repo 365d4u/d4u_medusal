@@ -1269,7 +1269,7 @@ export function ProductEditorSheet({
           </div>
         </SheetHeader>
 
-        <div className="border-b border-border px-6 py-2.5 bg-zinc-50/70 shrink-0">
+        <div className="border-b border-border px-6 py-2.5 bg-muted/50 shrink-0">
           <Tabs
             value={drawerTab}
             onValueChange={v =>
@@ -1430,9 +1430,9 @@ export function ProductEditorSheet({
 
                       {/* P1-1: Required options & initial variant for Medusa 2.23.2 create workflow */}
                       {!activeId && (
-                        <div className="rounded-lg border border-border bg-zinc-50 p-4 space-y-3" data-testid="product-create-options-box">
+                        <div className="rounded-lg border border-border bg-muted/50 p-4 space-y-3" data-testid="product-create-options-box">
                           <div className="flex items-start gap-2">
-                            <Info className="h-4 w-4 text-zinc-700 mt-0.5 shrink-0" />
+                            <Info className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
                             <div className="text-xs text-muted-foreground space-y-1">
                               <div className="font-semibold text-foreground">
                                 {t('初始规格选项与变体（新建必填）', 'Initial Options & Variant (Required)')}
@@ -1536,7 +1536,7 @@ export function ProductEditorSheet({
                       <div className="space-y-2" data-testid="product-sales-channels-section">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-1.5">
-                            <Store className="h-3.5 w-3.5 text-zinc-700" />
+                            <Store className="h-3.5 w-3.5 text-muted-foreground" />
                             <Label>{t('销售渠道', 'Sales Channels')}</Label>
                           </div>
                           <span className="text-xs text-muted-foreground tabular-nums">
@@ -1582,7 +1582,7 @@ export function ProductEditorSheet({
                           </div>
                         ) : (
                           <div className="space-y-2">
-                            <div className="rounded-lg border border-border bg-zinc-50/50 p-2 space-y-1">
+                            <div className="rounded-lg border border-border bg-muted/40 p-2 space-y-1">
                               {salesChannels.map(sc => {
                                 const checked = selectedSalesChannelIds.includes(sc.id)
                                 const isStoreDefault = Boolean(
@@ -1665,7 +1665,7 @@ export function ProductEditorSheet({
                             {t('暂无可用分类，可在「分类管理」中新建。', 'No categories available yet.')}
                           </div>
                         ) : (
-                          <div className="max-h-48 overflow-y-auto rounded-lg border border-border bg-zinc-50/50 p-2 space-y-1">
+                          <div className="max-h-48 overflow-y-auto rounded-lg border border-border bg-muted/40 p-2 space-y-1">
                             {categoryTree.map(node => {
                               const checked = selectedCategoryIds.includes(node.category.id)
                               return (
@@ -1785,7 +1785,7 @@ export function ProductEditorSheet({
                                     data-testid={`product-tag-${tag.value}`}
                                     className={
                                       selected
-                                        ? 'inline-flex items-center gap-1.5 rounded-full border border-zinc-900 bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition-colors cursor-pointer disabled:opacity-60'
+                                        ? 'inline-flex items-center gap-1.5 rounded-full border border-primary bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors cursor-pointer disabled:opacity-60'
                                         : 'inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-60'
                                     }
                                   >
@@ -1930,7 +1930,7 @@ export function ProductEditorSheet({
                     </Alert>
                   ) : (
                     <form onSubmit={e => void handleSavePricing(e)} noValidate className="space-y-5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-4 py-3">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-foreground">
                             {t('定制商品报价规格', 'Custom Product Pricing Spec')}
@@ -1997,8 +1997,8 @@ export function ProductEditorSheet({
                                 onClick={() => handlePricingModeChange(opt.value)}
                                 className={
                                   selected
-                                    ? 'flex w-full items-center justify-between gap-2 rounded-lg border-2 border-zinc-900 bg-zinc-50 px-4 py-3 text-left transition-colors cursor-pointer disabled:opacity-60'
-                                    : 'flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-zinc-50 transition-colors cursor-pointer disabled:opacity-60'
+                                    ? 'flex w-full items-center justify-between gap-2 rounded-lg border-2 border-primary bg-muted/60 px-4 py-3 text-left transition-colors cursor-pointer disabled:opacity-60'
+                                    : 'flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-muted/50 transition-colors cursor-pointer disabled:opacity-60'
                                 }
                               >
                                 <span className="text-sm font-semibold text-foreground">
@@ -2007,8 +2007,8 @@ export function ProductEditorSheet({
                                 <span
                                   className={
                                     selected
-                                      ? 'h-4 w-4 rounded-full border-[5px] border-zinc-900 bg-white'
-                                      : 'h-4 w-4 rounded-full border border-zinc-400 bg-white'
+                                      ? 'h-4 w-4 rounded-full border-[5px] border-primary bg-background'
+                                      : 'h-4 w-4 rounded-full border border-muted-foreground/50 bg-background'
                                   }
                                 />
                               </button>
@@ -2157,10 +2157,10 @@ export function ProductEditorSheet({
                           </div>
 
                           {/* P1-9: Honest self_serve_deposit_enabled copy matching real backend/storefront */}
-                          <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-zinc-50 px-4 py-3">
+                          <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/50 px-4 py-3">
                             <div className="space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
-                                <ShieldCheck className="h-4 w-4 text-zinc-700" />
+                                <ShieldCheck className="h-4 w-4 text-muted-foreground" />
                                 <Label htmlFor="pricing-self-serve" className="cursor-pointer">
                                   {t('自助定金预留配置', 'Self-Serve Deposit Flag (Reserved)')}
                                 </Label>
@@ -2191,12 +2191,12 @@ export function ProductEditorSheet({
 
                           {/* Live Storefront Preview Card */}
                           <div
-                            className="rounded-lg border border-border bg-zinc-50 p-4 space-y-3"
+                            className="rounded-lg border border-border bg-muted/50 p-4 space-y-3"
                             data-testid="custom-pricing-preview"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5">
-                                <Sparkles className="h-4 w-4 text-zinc-900" />
+                                <Sparkles className="h-4 w-4 text-foreground" />
                                 <span className="text-xs font-semibold text-foreground">
                                   {t('前台真实展示预览', 'Storefront Live Preview')}
                                 </span>
@@ -2216,7 +2216,7 @@ export function ProductEditorSheet({
 
                             {pricingValidation.display ? (
                               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                <div className="rounded-md border border-border bg-white p-3">
+                                <div className="rounded-md border border-border bg-card p-3">
                                   <div className="text-[11px] text-muted-foreground">
                                     {t('商品列表卡片', 'Product Card')}
                                   </div>
@@ -2227,7 +2227,7 @@ export function ProductEditorSheet({
                                     {pricingValidation.display.card_secondary_label}
                                   </div>
                                 </div>
-                                <div className="rounded-md border border-border bg-white p-3">
+                                <div className="rounded-md border border-border bg-card p-3">
                                   <div className="text-[11px] text-muted-foreground">
                                     {t('商品详情页', 'Product Detail Page')}
                                   </div>
@@ -2260,7 +2260,7 @@ export function ProductEditorSheet({
                         <div className="space-y-4">
                           {/* P0-1: Lossless Standard Variants Price Table */}
                           <div className="rounded-lg border border-border overflow-hidden">
-                            <div className="bg-zinc-50 px-4 py-2.5 border-b border-border flex items-center justify-between">
+                            <div className="bg-muted/50 px-4 py-2.5 border-b border-border flex items-center justify-between">
                               <span className="text-xs font-semibold text-foreground">
                                 {t('商品变体与基础价格', 'Product Variants & Base Prices')}
                               </span>
@@ -2283,7 +2283,7 @@ export function ProductEditorSheet({
                                     <div
                                       key={v.id}
                                       data-testid={`variant-row-${v.id}`}
-                                      className="flex flex-col gap-2.5 px-4 py-3 bg-white sm:flex-row sm:items-center sm:justify-between"
+                                      className="flex flex-col gap-2.5 px-4 py-3 bg-card sm:flex-row sm:items-center sm:justify-between"
                                     >
                                       <div className="min-w-0 space-y-1">
                                         <div className="text-sm font-medium text-foreground truncate">
@@ -2398,7 +2398,7 @@ export function ProductEditorSheet({
                 {/* TAB 3: IMAGES (P0-2), R2 VIDEO & EXTENDED ATTRIBUTES (P0-3) */}
                 <TabsContent value="media" className="mt-0 space-y-6">
                   {/* Product Images & Thumbnail */}
-                  <div className="rounded-lg border border-border bg-white p-4 space-y-4">
+                  <div className="rounded-lg border border-border bg-card p-4 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">
                         {t('商品图片与主图', 'Product Images & Thumbnail')}
@@ -2473,10 +2473,10 @@ export function ProductEditorSheet({
                             <div
                               key={img.id || `${img.url}-${idx}`}
                               data-testid={`product-image-card-${img.id || idx}`}
-                              className="group relative rounded-lg border border-border bg-zinc-50 overflow-hidden"
+                              className="group relative rounded-lg border border-border bg-muted/50 overflow-hidden"
                             >
                               <img src={img.url} alt="" className="h-24 w-full object-cover" />
-                              <div className="flex items-center justify-between gap-1 p-1.5 bg-white border-t border-border">
+                              <div className="flex items-center justify-between gap-1 p-1.5 bg-card border-t border-border">
                                 <button
                                   type="button"
                                   disabled={!canWriteNative}
@@ -2512,7 +2512,7 @@ export function ProductEditorSheet({
                   </div>
 
                   {/* R2 Video & Extended Attributes Form (P0-3 HARD LOCK) */}
-                  <div className="rounded-lg border border-border bg-white p-4 space-y-5">
+                  <div className="rounded-lg border border-border bg-card p-4 space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">
                         {t('R2 商品视频与扩展属性', 'R2 Product Video & Extended Attributes')}
@@ -2557,10 +2557,10 @@ export function ProductEditorSheet({
                     ) : (
                       <form onSubmit={e => void handleSaveAttributes(e)} className="space-y-5">
                         {/* R2 Video Uploader */}
-                        <div className="rounded-lg border border-border bg-zinc-50 p-3.5 space-y-3">
+                        <div className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <Film className="h-4 w-4 text-zinc-700" />
+                              <Film className="h-4 w-4 text-muted-foreground" />
                               <Label htmlFor="attr-video-url">
                                 {t('Cloudflare R2 展示视频链接', 'R2 Video URL')}
                               </Label>
@@ -2609,14 +2609,14 @@ export function ProductEditorSheet({
                             id="attr-video-url"
                             data-testid="r2-video-url-input"
                             disabled={!canWriteAttrs || savingAttrs}
-                            className="font-mono text-xs bg-white"
+                            className="font-mono text-xs bg-background"
                             value={attrs.video}
                             onChange={e => updateAttrField('video', e.target.value)}
                             placeholder="https://img.3654u.top/video-....mp4"
                           />
 
                           {videoUploadStatus && (
-                            <p className="text-xs text-zinc-700" role="status" data-testid="r2-video-status">
+                            <p className="text-xs text-foreground/85" role="status" data-testid="r2-video-status">
                               {videoUploadStatus}
                             </p>
                           )}
@@ -2627,7 +2627,7 @@ export function ProductEditorSheet({
                           )}
 
                           {attrs.video && (
-                            <div className="flex items-center gap-3 rounded-md border border-border bg-white p-2">
+                            <div className="flex items-center gap-3 rounded-md border border-border bg-card p-2">
                               <video
                                 src={attrs.video}
                                 controls
@@ -2674,7 +2674,7 @@ export function ProductEditorSheet({
                           {PRODUCT_ATTRIBUTE_FLAG_KEYS.map(key => (
                             <div
                               key={key}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50/70 px-3 py-2.5"
+                              className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2.5"
                             >
                               <Label htmlFor={`attr-${key}`} className="text-xs cursor-pointer">
                                 {flagFieldLabel(key)}
@@ -2689,7 +2689,7 @@ export function ProductEditorSheet({
                             </div>
                           ))}
 
-                          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50/70 px-3 py-2">
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2">
                             <Label htmlFor="attr-sort" className="text-xs">
                               {t('前台排序权重', 'Sort Order')}
                             </Label>
@@ -2698,7 +2698,7 @@ export function ProductEditorSheet({
                               data-testid="attr-sort-input"
                               type="number"
                               disabled={!canWriteAttrs || savingAttrs}
-                              className="h-8 w-24 text-xs tabular-nums bg-white"
+                              className="h-8 w-24 text-xs tabular-nums bg-background"
                               value={attrs.sort}
                               onChange={e => updateAttrField('sort', Number(e.target.value) || 0)}
                             />

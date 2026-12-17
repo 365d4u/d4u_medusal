@@ -1689,9 +1689,10 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       assert.deepEqual(productReviewStore.settings.blocked_words, ['qa-only-word'])
     })
 
-    // 5. P2-3: Real sidebar-locale-toggle zh-CN <-> en switch, clean English reply hint (no author_role), zero backdrop-blur & zero overflow
-    await t.test('5. P2-3 Real sidebar-locale-toggle + clean English reply hint + zero backdrop-blur & zero horizontal overflow', async () => {
-      await page.click('[data-testid="sidebar-locale-toggle"]')
+    // 5. P2-3: Real topbar preferences menu zh-CN <-> en switch, clean English reply hint (no author_role), zero backdrop-blur & zero overflow
+    await t.test('5. P2-3 Real topbar preferences menu locale switch + clean English reply hint + zero backdrop-blur & zero horizontal overflow', async () => {
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-lang-en"]')
       await page.waitForFunction(() =>
         document.querySelector('main')?.textContent?.includes('Reviews & Q&A Moderation')
       )
@@ -1705,7 +1706,8 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       )
       assert.equal(mainEnText.includes('author_role'), false, 'English UI MUST NOT leak internal field name author_role')
 
-      await page.click('[data-testid="sidebar-locale-toggle"]')
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-lang-zh"]')
       await page.waitForFunction(() =>
         document.querySelector('main')?.textContent?.includes('评价与问答审核')
       )

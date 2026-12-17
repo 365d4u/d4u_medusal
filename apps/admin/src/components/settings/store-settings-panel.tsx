@@ -792,8 +792,8 @@ export function StoreSettingsPanel() {
                         data-testid={`website-section-btn-${key}`}
                         className={
                           active
-                            ? 'flex w-full items-center justify-between rounded-md bg-zinc-900 px-3 py-2 text-left text-xs font-medium text-white cursor-pointer'
-                            : 'flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:bg-zinc-100 hover:text-foreground cursor-pointer'
+                            ? 'flex w-full items-center justify-between rounded-md bg-primary px-3 py-2 text-left text-xs font-medium text-primary-foreground cursor-pointer'
+                            : 'flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer'
                         }
                       >
                         <span className="truncate">{translateWebsiteSectionKey(key, locale)}</span>
@@ -948,7 +948,7 @@ export function StoreSettingsPanel() {
                           {activeEntry.topAds.map((item, idx) => (
                             <div
                               key={idx}
-                              className="rounded-lg border border-border bg-zinc-50/70 p-3.5 space-y-3"
+                              className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3"
                               data-testid={`top-ad-item-${idx}`}
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1577,7 +1577,7 @@ export function StoreSettingsPanel() {
                       />
                     </div>
 
-                    <div className="space-y-1.5 rounded-md border border-border bg-zinc-50/70 p-2.5">
+                    <div className="space-y-1.5 rounded-md border border-border bg-muted/50 p-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <Label className="text-xs text-muted-foreground">Client Secret</Label>
                         <Badge variant={connectionsForm.paypal.client_secret_configured ? 'success' : 'muted'}>
@@ -1725,7 +1725,7 @@ export function StoreSettingsPanel() {
                       />
                     </div>
 
-                    <div className="space-y-1.5 rounded-md border border-border bg-zinc-50/70 p-2.5">
+                    <div className="space-y-1.5 rounded-md border border-border bg-muted/50 p-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <Label className="text-xs text-muted-foreground">Secure Code</Label>
                         <Badge variant={connectionsForm.ocean.secure_code_configured ? 'success' : 'muted'}>
@@ -1801,7 +1801,7 @@ export function StoreSettingsPanel() {
                       <span>{t('启用 Apple Pay', 'Enable Apple Pay')}</span>
                     </label>
 
-                    <div className="rounded-md border border-border bg-zinc-50 px-3 py-2 text-[11px] text-muted-foreground">
+                    <div className="rounded-md border border-border bg-muted/50 px-3 py-2 text-[11px] text-muted-foreground">
                       {t('复用 Oceanpayment 商户号与环境：', 'Inherits Oceanpayment account & env: ')}
                       <span className="font-mono text-foreground">
                         {connectionsForm.ocean.account || '—'} ({connectionsForm.ocean.environment})
@@ -1823,7 +1823,7 @@ export function StoreSettingsPanel() {
                       />
                     </div>
 
-                    <div className="space-y-1.5 rounded-md border border-border bg-zinc-50/70 p-2.5">
+                    <div className="space-y-1.5 rounded-md border border-border bg-muted/50 p-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <Label className="text-xs text-muted-foreground">Secure Code</Label>
                         <Badge variant={connectionsForm.applepay.secure_code_configured ? 'success' : 'muted'}>
@@ -1884,7 +1884,7 @@ export function StoreSettingsPanel() {
                   ).map(row => (
                     <div key={row.key} className="flex flex-wrap items-center gap-2">
                       <span className="w-40 text-muted-foreground">{row.label}</span>
-                      <Input readOnly value={row.url} className="flex-1 font-mono text-xs bg-zinc-50" />
+                      <Input readOnly value={row.url} className="flex-1 font-mono text-xs bg-muted/50" />
                       <Button
                         type="button"
                         size="sm"

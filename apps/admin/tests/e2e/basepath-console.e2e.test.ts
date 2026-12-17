@@ -734,12 +734,27 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         assert.equal(check.origin, consoleOrigin)
       }
 
-      // Native Medusa /app link is retired; 365D IAM app switcher link is NOT prefixed with /test-admin
+      // Retired sidebar links/badges MUST NOT render; top-right preferences menu works under /test-admin
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
-      const switchAppsLink = page.locator('[data-testid="switch-365d-apps-link"]')
-      await switchAppsLink.waitFor({ state: 'visible' })
-      assert.equal(await switchAppsLink.getAttribute('href'), 'https://iam.365d4u.com')
-      assert.equal(await switchAppsLink.getAttribute('rel'), 'noopener noreferrer')
+      assert.equal(await page.locator('[data-testid="switch-365d-apps-link"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="sidebar-locale-toggle"]').count(), 0)
+      const sidebarText = await page.locator('[data-testid="admin-sidebar"]').innerText()
+      assert.equal(sidebarText.includes('365D IAM 已认证'), false)
+      assert.equal(sidebarText.includes('切换 365D 应用'), false)
+
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-theme-dark"]')
+      assert.equal(
+        await page.evaluate(() => document.documentElement.classList.contains('dark')),
+        true
+      )
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-theme-light"]')
+      assert.equal(
+        await page.evaluate(() => document.documentElement.classList.contains('dark')),
+        false
+      )
     })
 
     // 3. Visit all core pages + product upload under /test-admin and verify 0 root /api/* leaks

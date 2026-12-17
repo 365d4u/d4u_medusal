@@ -220,7 +220,7 @@ export function TagManagerDialog({
             {t('暂无匹配的商品标签', 'No matching product tags')}
           </div>
         ) : (
-          <ScrollArea className="max-h-72 rounded-lg border border-border bg-white">
+          <ScrollArea className="max-h-72 rounded-lg border border-border bg-card">
             <div className="divide-y divide-border">
               {tags.map(tag => {
                 const isConfirming = confirmDeleteId === tag.id

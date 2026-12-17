@@ -807,10 +807,10 @@ export function VariantInventoryPanel({
       )}
 
       {/* Section 1: Product Options */}
-      <div className="rounded-lg border border-border bg-white overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-zinc-50 px-4 py-2.5">
+      <div className="rounded-lg border border-border bg-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-4 py-2.5">
           <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-zinc-700" />
+            <Layers className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm font-semibold text-foreground">
               {t('规格选项', 'Product Options')}
             </span>
@@ -937,10 +937,10 @@ export function VariantInventoryPanel({
       </div>
 
       {/* Section 2: Variants & Stock Location Levels */}
-      <div className="rounded-lg border border-border bg-white overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-zinc-50 px-4 py-2.5">
+      <div className="rounded-lg border border-border bg-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-4 py-2.5">
           <div className="flex items-center gap-2">
-            <Boxes className="h-4 w-4 text-zinc-700" />
+            <Boxes className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm font-semibold text-foreground">
               {t('变体与现货库存', 'Variants & Stock')}
             </span>
@@ -1163,10 +1163,10 @@ export function VariantInventoryPanel({
 
                   {/* Inventory Location Levels Block */}
                   {manageInv && (
-                    <div className="rounded-md border border-border bg-zinc-50 p-3 space-y-2">
+                    <div className="rounded-md border border-border bg-muted/50 p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <div className="flex items-center gap-1.5 font-medium text-foreground">
-                          <Warehouse className="h-3.5 w-3.5 text-zinc-700" />
+                          <Warehouse className="h-3.5 w-3.5 text-muted-foreground" />
                           <span>{t('分仓库存', 'Warehouse Stock')}</span>
                         </div>
                         {invItem?.id && (
@@ -1211,7 +1211,7 @@ export function VariantInventoryPanel({
                                 key={loc.id}
                                 data-testid={`stock-level-row-${v.id}-${loc.id}`}
                                 data-inventory-write-key={makeInventoryWriteKey(invItem.id, loc.id)}
-                                className="flex flex-col gap-2 rounded-md border border-border bg-white px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+                                className="flex flex-col gap-2 rounded-md border border-border bg-card px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
                               >
                                 <div className="min-w-0 space-y-0.5">
                                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1485,7 +1485,7 @@ export function VariantInventoryPanel({
                 />
               ) : (
                 <div
-                  className="rounded-md border border-border bg-zinc-50 px-3 py-2 text-xs text-muted-foreground"
+                  className="rounded-md border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
                   data-testid="variant-form-usd-locked"
                 >
                   {t(
@@ -1498,7 +1498,7 @@ export function VariantInventoryPanel({
 
             <div className="space-y-2">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2.5">
                   <Label htmlFor="var-manage-inv" className="text-xs cursor-pointer">
                     {t('跟踪库存', 'Manage Inventory')}
                   </Label>
@@ -1510,7 +1510,7 @@ export function VariantInventoryPanel({
                     data-testid="variant-form-manage-inventory-switch"
                   />
                 </div>
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2.5">
                   <Label htmlFor="var-backorder" className="text-xs cursor-pointer">
                     {t('缺货允许下单', 'Allow Backorder')}
                   </Label>

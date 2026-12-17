@@ -1052,25 +1052,23 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
       await page.setViewportSize({ width: 1440, height: 900 })
     }
 
-    await t.test('1. Non-superadmin blocked & P2 strict trusted IAM portal URL (ignores evil.example.com)', async () => {
+    await t.test('1. Non-superadmin blocked & retired sidebar links/auth badge stay absent', async () => {
       await setIamSessionCookie('sid_staff_non_super')
       await page.goto(`${baseUrl}/marketing/promotions`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="promotions-forbidden-card"]')
 
       assert.equal(await page.locator('[data-testid="nav-marketing-promotions"]').count(), 0)
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
-      const switchApps = page.locator('[data-testid="switch-365d-apps-link"]')
-      await switchApps.waitFor({ state: 'visible' })
-      // Even though mock /auth/staff/iam/config returned https://evil.example.com/phish, allowlist forces https://iam.365d4u.com!
-      assert.equal(await switchApps.getAttribute('href'), 'https://iam.365d4u.com')
-      assert.equal(await switchApps.getAttribute('rel'), 'noopener noreferrer')
+      assert.equal(await page.locator('[data-testid="switch-365d-apps-link"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="sidebar-locale-toggle"]').count(), 0)
 
       assert.equal(state.promotionsGetCount, 0)
       assert.equal(state.priceListsGetCount, 0)
     })
 
-    await t.test('2. P2 Emergency password session hides Switch 365D Apps; IAM superadmin shows it & 503 list lock', async () => {
-      // Login via emergency password -> MUST NOT show switch-365d-apps-link
+    await t.test('2. Emergency password & IAM superadmin both keep clean sidebar and handle 503 list lock', async () => {
+      // Login via emergency password -> MUST NOT show retired switch-365d-apps-link or auth badge
       await context.clearCookies()
       await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
       const toggle = page.locator('[data-testid="login-emergency-password-toggle"]')
@@ -1082,19 +1080,17 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
       await page.click('[data-testid="login-submit"]')
       await page.waitForSelector('[data-testid="nav-marketing-promotions"]')
       assert.equal(await page.locator('[data-testid="switch-365d-apps-link"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').count(), 0)
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
 
-      // Switch to explicit IAM superadmin session -> shows switch-365d-apps-link & handles 503
+      // Switch to explicit IAM superadmin session -> still keeps clean sidebar & handles 503
       await setIamSessionCookie('sid_superadmin_iam')
       state.failNextPromotionsList503 = true
       await page.goto(`${baseUrl}/marketing/promotions`, { waitUntil: 'networkidle' })
 
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
-      await page.waitForSelector('[data-testid="switch-365d-apps-link"]')
-      assert.equal(
-        await page.locator('[data-testid="switch-365d-apps-link"]').getAttribute('href'),
-        'https://iam.365d4u.com'
-      )
+      assert.equal(await page.locator('[data-testid="switch-365d-apps-link"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="staff-auth-badge"]').count(), 0)
 
       await page.waitForSelector('[data-testid="promotions-error-alert"]')
       assert.equal(await page.locator('[data-testid="create-promotion-btn"]').isDisabled(), true)
@@ -1611,7 +1607,8 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
     })
 
     await t.test('7. Bilingual toggle works cleanly and zero runtime page errors occurred', async () => {
-      await page.click('[data-testid="sidebar-locale-toggle"]')
+      await page.click('[data-testid="topbar-preferences-menu"]')
+      await page.click('[data-testid="pref-lang-en"]')
       await page.waitForFunction(() =>
         document
           .querySelector('[data-testid="marketing-promotions-page"] h1')

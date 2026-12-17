@@ -612,7 +612,7 @@ export function CustomFulfillmentSheet({
                     <Button
                       variant="outline"
                       size="sm"
-                      className="bg-white"
+                      className="bg-background"
                       onClick={() => void loadDetail(orderId)}
                     >
                       {t('重试', 'Retry')}
@@ -641,7 +641,7 @@ export function CustomFulfillmentSheet({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="bg-white shrink-0"
+                      className="bg-background shrink-0"
                       onClick={() => void loadDetail(orderId)}
                       data-testid="fulfillment-sheet-retry-reload"
                     >
@@ -651,7 +651,7 @@ export function CustomFulfillmentSheet({
                 </Alert>
               )}
               {/* Top Net Payment Pool Summary */}
-              <div className="rounded-xl border border-border bg-[#fafafa] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="rounded-xl border border-border bg-muted/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5 flex-1">
                   <div className="text-xs text-muted-foreground">
                     {t('总收款进度池（净额，已扣退款）', 'Net Payment Pool (After Refunds)')}
@@ -736,7 +736,7 @@ export function CustomFulfillmentSheet({
                   </div>
 
                   {nextStageNo && nextStageGate && detail.order.status === 'active' && (
-                    <div className="rounded-xl border border-border p-4 space-y-3 bg-white">
+                    <div className="rounded-xl border border-border p-4 space-y-3 bg-card">
                       <div className="flex items-center justify-between">
                         <div className="text-xs font-semibold">
                           {t(
@@ -781,7 +781,7 @@ export function CustomFulfillmentSheet({
                       )}
 
                       {canOfferOverride && (
-                        <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-2.5">
+                        <div className="rounded-lg border border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/40 p-3 space-y-2.5">
                           <label className="flex items-center gap-2 text-xs font-medium text-amber-900 cursor-pointer">
                             <Checkbox
                               checked={useOverride}
@@ -831,7 +831,7 @@ export function CustomFulfillmentSheet({
                           (!nextStageGate.is_threshold_met && (!canOfferOverride || !useOverride))
                         }
                         data-testid="advance-stage-submit"
-                        className="w-full bg-[#18181b] hover:bg-zinc-800 text-white"
+                        className="w-full bg-primary hover:bg-primary/90 text-primary-foreground"
                       >
                         <span>
                           {submitting
@@ -852,7 +852,7 @@ export function CustomFulfillmentSheet({
                     detail.order.current_stage === 4 && (
                       <form
                         onSubmit={handleShip}
-                        className="rounded-xl border border-border p-4 space-y-3 bg-[#fafafa]"
+                        className="rounded-xl border border-border p-4 space-y-3 bg-muted/40"
                         data-testid="stage4-ship-form"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs font-semibold">
@@ -1044,7 +1044,7 @@ export function CustomFulfillmentSheet({
                               />
                             </div>
                             {art.review_note && (
-                              <div className="text-[11px] text-muted-foreground bg-zinc-50 rounded px-2.5 py-1.5">
+                              <div className="text-[11px] text-muted-foreground bg-muted rounded px-2.5 py-1.5">
                                 {t('审核留痕：', 'Review note: ')}
                                 {art.review_note}
                               </div>
@@ -1091,7 +1091,7 @@ export function CustomFulfillmentSheet({
 
                   <form
                     onSubmit={handleAddArtifact}
-                    className="rounded-xl border border-border bg-[#fafafa] p-4 space-y-3"
+                    className="rounded-xl border border-border bg-muted/40 p-4 space-y-3"
                   >
                     <div className="flex items-center gap-1.5 text-xs font-semibold">
                       <FileCheck className="h-3.5 w-3.5" />
@@ -1201,7 +1201,7 @@ export function CustomFulfillmentSheet({
                         data-testid="quote-reason-input"
                       />
                     </div>
-                    <div className="space-y-2 rounded-lg border border-border bg-[#fafafa] p-3">
+                    <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
                       <label className="flex items-center gap-2 text-xs cursor-pointer">
                         <Checkbox
                           checked={quoteAgreed}

@@ -466,7 +466,7 @@ export function OrderDetailSheet({
               <Skeleton className="h-28 w-full rounded-lg" />
             </div>
           ) : error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-700 flex items-center justify-between gap-2">
+            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-center justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{error}</span>
@@ -474,7 +474,7 @@ export function OrderDetailSheet({
               <Button
                 variant="outline"
                 size="sm"
-                className="bg-white shrink-0"
+                className="bg-background shrink-0"
                 onClick={() => setReloadNonce(n => n + 1)}
               >
                 {t('重试', 'Retry')}
@@ -483,7 +483,7 @@ export function OrderDetailSheet({
           ) : effectiveKind === 'custom' && customDetail ? (
             <div className="space-y-4">
               {/* Authoritative Payment Pool Card (Net of Refunds) */}
-              <div className="rounded-xl border border-border bg-[#fafafa] p-3.5 space-y-2.5">
+              <div className="rounded-xl border border-border bg-muted/40 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-muted-foreground">
                     {t('总收款进度池（净额）', 'Net Payment Pool')}
@@ -551,7 +551,7 @@ export function OrderDetailSheet({
                         {st.is_already_unlocked ? (
                           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                         ) : (
-                          <Clock className="h-4 w-4 text-zinc-400 shrink-0" />
+                          <Clock className="h-4 w-4 text-muted-foreground shrink-0" />
                         )}
                         <div className="min-w-0">
                           <div className="font-medium text-foreground truncate">
@@ -626,13 +626,13 @@ export function OrderDetailSheet({
                   </div>
                   <div className="col-span-2">
                     <div className="text-muted-foreground">{t('工艺说明', 'Craftsmanship Notes')}</div>
-                    <div className="font-medium mt-0.5 text-zinc-700">
+                    <div className="font-medium mt-0.5 text-foreground/85">
                       {customDetail.order.spec_json?.craftsmanship_notes || '—'}
                     </div>
                   </div>
                   <div className="col-span-2">
                     <div className="text-muted-foreground">{t('跟单备注', 'Staff Note')}</div>
-                    <div className="font-medium mt-0.5 text-zinc-700">
+                    <div className="font-medium mt-0.5 text-foreground/85">
                       {customDetail.order.spec_json?.note || '—'}
                     </div>
                   </div>
@@ -692,7 +692,7 @@ export function OrderDetailSheet({
           ) : orderCenterDetail ? (
             /* Standard / Invoice Unified Ledger + Native Medusa Details */
             <div className="space-y-4">
-              <div className="rounded-xl border border-border bg-[#fafafa] p-3.5 space-y-2.5">
+              <div className="rounded-xl border border-border bg-muted/40 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-muted-foreground">
                     {t('统一账本财务汇总', 'Unified Ledger Financial Summary')}
@@ -828,7 +828,7 @@ export function OrderDetailSheet({
                       <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
                       <span>{t('收货地址', 'Shipping Address')}</span>
                     </h4>
-                    <div className="rounded-lg border border-border p-3.5 text-xs text-zinc-700 leading-relaxed">
+                    <div className="rounded-lg border border-border p-3.5 text-xs text-foreground/85 leading-relaxed">
                       {nativeOrder.shipping_address ? (
                         <>
                           <div className="font-medium text-foreground">
@@ -871,7 +871,7 @@ export function OrderDetailSheet({
 
                   {Boolean(effectiveRefreshLockErrorObj) && (
                     <div
-                      className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 flex items-center justify-between gap-2"
+                      className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-center justify-between gap-2"
                       data-testid="native-refresh-lock-banner"
                     >
                       <div className="flex items-start gap-2">
@@ -886,7 +886,7 @@ export function OrderDetailSheet({
                       <Button
                         variant="outline"
                         size="sm"
-                        className="bg-white shrink-0"
+                        className="bg-background shrink-0"
                         onClick={handleRequestReload}
                         data-testid="native-refresh-reload-btn"
                       >
@@ -913,7 +913,7 @@ export function OrderDetailSheet({
                     )}
                 </>
               ) : nativeStatus === 'forbidden' ? (
-                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 flex items-start gap-2">
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 flex items-start gap-2">
                   <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>
                     {t(
@@ -940,7 +940,7 @@ export function OrderDetailSheet({
                   <Button
                     variant="outline"
                     size="sm"
-                    className="bg-white shrink-0"
+                    className="bg-background shrink-0"
                     onClick={() => setReloadNonce(n => n + 1)}
                     data-testid="native-order-retry-btn"
                   >
@@ -970,7 +970,7 @@ export function OrderDetailSheet({
                 <Button
                   size="sm"
                   asChild
-                  className="bg-[#18181b] hover:bg-zinc-800 text-white ml-auto"
+                  className="bg-primary hover:bg-primary/90 text-primary-foreground ml-auto"
                   data-testid="sheet-open-custom-fulfillment-link"
                 >
                   <Link

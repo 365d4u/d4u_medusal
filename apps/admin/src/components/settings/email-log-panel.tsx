@@ -443,7 +443,7 @@ export function EmailLogPanel() {
                   </Alert>
                 )}
 
-                <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-zinc-50/70 p-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/50 p-4 sm:grid-cols-2">
                   <div>
                     <div className="text-[11px] text-muted-foreground">{t('收件人', 'Recipient')}</div>
                     <div className="mt-0.5 break-all text-xs font-medium text-foreground">
@@ -501,7 +501,7 @@ export function EmailLogPanel() {
 
                   {selectedEmail.mail?.html ? (
                     showRawHtml ? (
-                      <pre className="max-h-96 overflow-auto rounded-lg border border-border bg-zinc-50 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                      <pre className="max-h-96 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-[11px] leading-relaxed text-foreground">
                         {selectedEmail.mail.html}
                       </pre>
                     ) : (
