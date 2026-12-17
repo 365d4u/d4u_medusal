@@ -70,8 +70,10 @@ export function publicConfig(_req: MedusaRequest, res: MedusaResponse) {
     start_path: '/auth/staff/iam/start', logout_path: '/auth/staff/iam/logout' })
 }
 
-export function safeReturn(value: unknown) {
-  const fallback = '/app/order-center'
+// Explicit legacy return paths remain scoped to /app. Only the configured
+// console login may be used as an external fallback without a BFF transaction.
+export function safeReturn(value: unknown, config?: Pick<IamConfig,'consoleLoginUrl'>) {
+  const fallback = config?.consoleLoginUrl || '/app/order-center'
   if (typeof value !== 'string' || !/^\/app(?:\/|\?|#|$)/.test(value) ||
     /[\\\s\x00-\x1f\x7f]|\/\/|%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(value)) return fallback
   const url = URL.parse(value,'https://staff.invalid')
@@ -113,7 +115,7 @@ export const start = endpoint(async (req,res,config) => {
     (state_hash,tx_hash,code_verifier_enc,nonce,return_to,target,console_tx_hash,expires_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '10 minutes')`,
     [hash,sha256(tx),seal(config.key,'pkce:'+hash,verifier),nonce,
-      client === 'console' ? safeConsoleReturn(returnTo) : safeReturn(returnTo),client,consoleTxHash])
+      client === 'console' ? safeConsoleReturn(returnTo) : safeReturn(returnTo,config),client,consoleTxHash])
   url.search = new URLSearchParams({
     response_type: 'code', client_id: config.clientId, redirect_uri: config.redirect,
     resource: config.resource, scope: config.scopes, state, nonce,
@@ -126,19 +128,19 @@ export const start = endpoint(async (req,res,config) => {
 
 export const callback = endpoint(async (req,res,config) => {
   res.clearCookie(TX,cookie(config))
-  const invalid = () => res.redirect(302,'/app/login?iam_error=invalid_state')
+  const fail = (reason: string) => res.redirect(302,(config.consoleLoginUrl || '/app/login')+'?iam_error='+reason)
+  const invalid = () => fail('invalid_state')
   const { state, code } = req.query, tx = req.cookies?.[TX]
   if (typeof state !== 'string' || typeof tx !== 'string' || !tx) return invalid()
   const hash = sha256(state)
   const { rows: [flow] } = await pool().query(`UPDATE d4u_staff_iam_login_state SET consumed_at=now()
     WHERE state_hash=$1 AND tx_hash=$2 AND consumed_at IS NULL AND expires_at>now() RETURNING *`, [hash,sha256(tx)])
   if (!flow || !['medusa_admin','console'].includes(flow.target)) return invalid()
-  // Only a consumed state can select the console, including on provider denial.
+  // Only a consumed console transaction can issue a handoff.
   const consoleBaseUrl = flow.target === 'console' ? config.consoleBaseUrl : undefined
   if (flow.target === 'console' && (!consoleBaseUrl || !flow.console_tx_hash)) return invalid()
-  const fail = (reason: string) => res.redirect(302,(consoleBaseUrl || '/app')+'/login?iam_error='+reason)
   if (req.query.error !== undefined) return fail('access_denied')
-  if (typeof code !== 'string' || !code) return fail('invalid_state')
+  if (typeof code !== 'string' || !code) return invalid()
   const client = iamClient(config)
   const tokens = await client.exchange(code,open(config.key,'pkce:'+hash,flow.code_verifier_enc))
   if (!tokens) return fail('access_denied')
@@ -160,7 +162,7 @@ export const callback = endpoint(async (req,res,config) => {
     return res.redirect(302,consoleBaseUrl+'/api/auth/iam/callback?code='+encodeURIComponent(handoffCode))
   }
   res.cookie(SID,sid,options)
-  res.redirect(302,safeReturn(flow.return_to))
+  res.redirect(302,safeReturn(flow.return_to,config))
 })
 
 export const exchangeConsoleHandoff = endpoint(async (req,res,config) => {

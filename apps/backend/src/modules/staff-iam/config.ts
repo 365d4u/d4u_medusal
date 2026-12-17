@@ -77,12 +77,13 @@ export function iamConfig(env = process.env) {
   const consoleOrigin = env.STAFF_CONSOLE_ORIGIN || undefined
   const consoleBasePath = env.STAFF_CONSOLE_BASE_PATH || ''
   const consoleBaseUrl = consoleOrigin ? consoleOrigin + consoleBasePath : undefined
+  const consoleLoginUrl = consoleBaseUrl && consoleBaseUrl+'/login'
   const consoleBffSecret = consoleOrigin && (env.STAFF_CONSOLE_BFF_SECRET?.trim() ||
     Buffer.from(hkdfSync('sha256',key,'','d4u/staff-iam-console-bff/v1',32)).toString('base64url'))
   return {
     issuer, origin, redirect, appOrigin: new URL(redirect).origin, key,
-    consoleOrigin, consoleBasePath, consoleBaseUrl, consoleBffSecret,
-    consoleLogoutRedirect: env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI || (consoleBaseUrl && consoleBaseUrl+'/login'),
+    consoleOrigin, consoleBasePath, consoleBaseUrl, consoleLoginUrl, consoleBffSecret,
+    consoleLogoutRedirect: env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI || consoleLoginUrl,
     cookieMaxAgeMs: Number(env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS ?? 2592000) * 1000,
     resource: env.IAM_RESOURCE!, internalResource: env.IAM_INTERNAL_RESOURCE!,
     clientId: env.IAM_CLIENT_ID!, clientSecret: env.IAM_CLIENT_SECRET!, scopes: env.IAM_SCOPES!,
