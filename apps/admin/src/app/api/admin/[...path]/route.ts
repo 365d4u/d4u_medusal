@@ -43,17 +43,6 @@ async function proxyRequest(
     )
   }
 
-  // Enforce Phase 1 read-only policy on legacy invoices (no creating legacy invoices from admin console)
-  if (validation.prefix === 'invoices' && method !== 'GET') {
-    return NextResponse.json(
-      {
-        code: 'LEGACY_INVOICE_READ_ONLY',
-        message: '老账单仅限只读核对，请使用结构化收款卡片。/ Legacy invoices are read-only.',
-      },
-      { status: 403, headers: { 'Cache-Control': 'private, no-store' } }
-    )
-  }
-
   const reqUrl = new URL(request.url)
   const upstreamUrl = buildUpstreamAdminUrl(
     getMedusaBackendUrl(),

@@ -1,0 +1,1507 @@
+import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
+import http from 'node:http'
+import net from 'node:net'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
+const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer()
+    srv.unref()
+    srv.on('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      srv.close(err => (err ? reject(err) : resolve(port)))
+    })
+  })
+}
+
+async function waitForHttp(url: string, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url)
+      if (res.status > 0) return
+    } catch {
+      // Wait for server bind
+    }
+    await new Promise(r => setTimeout(r, 250))
+  }
+  throw new Error(`Timed out waiting for ${url}`)
+}
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise(resolve => {
+    const chunks: Buffer[] = []
+    req.on('data', chunk => chunks.push(Buffer.from(chunk)))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (!raw) return resolve({})
+      try {
+        resolve(JSON.parse(raw) as Record<string, unknown>)
+      } catch {
+        resolve({})
+      }
+    })
+  })
+}
+
+interface MockBill {
+  id: string
+  bill_no: string
+  status: 'unpaid' | 'paid' | 'cancelled' | 'refunded'
+  source_order_type: 'native_order' | 'custom_order' | 'legacy_order'
+  source_order_id: string | null
+  source_order_no: string
+  customer_email: string
+  customer_id: string | null
+  currency_code: 'usd'
+  original_shipping_method: string | null
+  requested_shipping_method: string
+  amount_cents: number
+  shipping_address_json: Record<string, unknown> | null
+  note: string | null
+  paid_total_cents: number
+  refunded_total_cents: number
+  paid_payment_card_id: string | null
+  provider: string | null
+  provider_payment_id: string | null
+  paid_at: string | null
+  cancelled_at: string | null
+  cancelled_by_staff_id: string | null
+  cancel_reason: string | null
+  override_ship_audit_json: Array<{
+    action: 'ship' | 'fulfill'
+    action_id: string
+    staff_id: string
+    reason: string
+    at: string
+  }> | null
+  created_by_staff_id: string
+  version: number
+  created_at: string
+  updated_at: string
+  deleted_at: string | null
+}
+
+interface MockInvoice {
+  id: string
+  display_id: number
+  created_at: string
+  paid_at: string | null
+  amount: number
+  currency_code: string
+  status: 'unpaid' | 'paid' | 'canceled'
+  items: Array<{ title: string; unit_price: number; quantity: number; thumbnail?: string }>
+  invoice_email: string
+  email: string
+  note: string
+  customer_note: string
+  contact_version: number
+  created_by: string
+  payment_path: string
+  payment_url: string
+  no_ocean_limit: boolean
+  notifications: Array<Record<string, unknown>>
+}
+
+function createItem282MockMedusa() {
+  let billSeq = 10
+  let cardSeq = 10
+  let invoiceDisplaySeq = 9200
+  let refundCalls = 0
+  let invoiceCreateFailOnce = true
+  let invoiceContactConflictOnce = true
+
+  const state = {
+    capturedCardPosts: [] as Array<Record<string, unknown>>,
+    capturedBillCreates: [] as Array<Record<string, unknown>>,
+    capturedBillCancels: [] as Array<{ id: string; body: Record<string, unknown> }>,
+    capturedBillRefunds: [] as Array<{ id: string; body: Record<string, unknown> }>,
+    capturedInvoiceCreates: [] as Array<{ key: string | null; body: Record<string, unknown> }>,
+    capturedInvoiceContactUpdates: [] as Array<{ number: string; body: Record<string, unknown> }>,
+    capturedInvoiceResends: [] as Array<{ number: string; key: string | null }>,
+    capturedInvoiceVoids: [] as string[],
+    capturedNativeFulfillPosts: [] as Array<Record<string, unknown>>,
+    capturedCustomShipPosts: [] as Array<Record<string, unknown>>,
+  }
+
+  const customOrders = [
+    {
+      id: 'co_vip_01',
+      order_no: 'CO-20261217-101',
+      bundle_group_no: null,
+      medusa_order_id: 'order_custom_101',
+      customer_id: 'cus_marcus',
+      customer_email: 'marcus.j@gmail.com',
+      title: '18K Custom Diamond Pendant',
+      status: 'active',
+      current_stage: 4,
+      stage_started: true,
+      product_id: 'prod_custom',
+      variant_id: 'var_custom',
+      sku: 'CUSTOM-JEWELRY-GENERIC',
+      product_classification: 'physical',
+      requires_shipping: true,
+      is_billable_digital_good: false,
+      currency_code: 'usd',
+      product_total_cents: 120000,
+      shipping_fee_cents: 0,
+      paid_total_cents: 120000,
+      refunded_total_cents: 0,
+      threshold_policy_code: 'POLICY_B',
+      spec_json: { metal_type: '18K Yellow Gold' },
+      staff_id: 'staff_super',
+      version: 4,
+      promoted_at: '2026-12-10T08:00:00.000Z',
+      cancelled_at: null,
+      created_at: '2026-12-10T08:00:00.000Z',
+      updated_at: '2026-12-16T08:00:00.000Z',
+    },
+    {
+      id: 'co_vip_02',
+      order_no: 'CO-20261217-102',
+      bundle_group_no: null,
+      medusa_order_id: null,
+      customer_id: 'cus_marcus',
+      customer_email: 'marcus.j@gmail.com',
+      title: '14K Iced Name Bracelet',
+      status: 'draft',
+      current_stage: 1,
+      stage_started: false,
+      product_id: 'prod_custom',
+      variant_id: 'var_custom',
+      sku: 'CUSTOM-JEWELRY-GENERIC',
+      product_classification: 'physical',
+      requires_shipping: true,
+      is_billable_digital_good: false,
+      currency_code: 'usd',
+      product_total_cents: 60000,
+      shipping_fee_cents: 0,
+      paid_total_cents: 0,
+      refunded_total_cents: 0,
+      threshold_policy_code: 'POLICY_B',
+      spec_json: null,
+      staff_id: 'staff_super',
+      version: 1,
+      promoted_at: null,
+      cancelled_at: null,
+      created_at: '2026-12-16T08:00:00.000Z',
+      updated_at: '2026-12-16T08:00:00.000Z',
+    },
+  ]
+
+  const nativeOrders: Array<Record<string, unknown>> = [
+    {
+      id: 'order_std_801',
+      display_id: 801,
+      status: 'pending',
+      fulfillment_status: 'not_fulfilled',
+      payment_status: 'captured',
+      email: 'marcus.j@gmail.com',
+      currency_code: 'usd',
+      total: 420,
+      created_at: '2026-12-15T10:00:00.000Z',
+      updated_at: '2026-12-15T10:00:00.000Z',
+      canceled_at: null,
+      summary: {
+        paid_total: 420,
+        refunded_total: 0,
+        current_order_total: 420,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_marcus', email: 'marcus.j@gmail.com', first_name: 'Marcus', last_name: 'Jordan' },
+      items: [
+        {
+          id: 'oli_801',
+          title: 'S925 Moissanite Tennis Chain',
+          quantity: 1,
+          unit_price: 420,
+          variant_sku: 'TC-S925-20',
+          detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Marcus',
+        last_name: 'Jordan',
+        address_1: '888 Sunset Blvd',
+        city: 'Los Angeles',
+        province: 'CA',
+        postal_code: '90069',
+        country_code: 'us',
+        phone: '+1-310-555-0199',
+      },
+      fulfillments: [] as Array<Record<string, unknown>>,
+      payment_collections: [],
+    },
+  ]
+
+  const shippingBills: MockBill[] = [
+    {
+      id: 'shp_unpaid_native',
+      bill_no: 'SHP-20261217-AA0011223344',
+      status: 'unpaid',
+      source_order_type: 'native_order',
+      source_order_id: 'order_std_801',
+      source_order_no: '801',
+      customer_email: 'marcus.j@gmail.com',
+      customer_id: 'cus_marcus',
+      currency_code: 'usd',
+      original_shipping_method: 'Standard Free',
+      requested_shipping_method: 'DHL Express',
+      amount_cents: 3500,
+      shipping_address_json: null,
+      note: 'Upgrade standard order #801 to DHL Express',
+      paid_total_cents: 0,
+      refunded_total_cents: 0,
+      paid_payment_card_id: null,
+      provider: null,
+      provider_payment_id: null,
+      paid_at: null,
+      cancelled_at: null,
+      cancelled_by_staff_id: null,
+      cancel_reason: null,
+      override_ship_audit_json: null,
+      created_by_staff_id: 'staff_super',
+      version: 1,
+      created_at: '2026-12-17T08:00:00.000Z',
+      updated_at: '2026-12-17T08:00:00.000Z',
+      deleted_at: null,
+    },
+    {
+      id: 'shp_unpaid_custom',
+      bill_no: 'SHP-20261217-BB0011223344',
+      status: 'unpaid',
+      source_order_type: 'custom_order',
+      source_order_id: 'co_vip_01',
+      source_order_no: 'CO-20261217-101',
+      customer_email: 'marcus.j@gmail.com',
+      customer_id: 'cus_marcus',
+      currency_code: 'usd',
+      original_shipping_method: 'Standard Free',
+      requested_shipping_method: 'FedEx Priority Overnight',
+      amount_cents: 5000,
+      shipping_address_json: null,
+      note: 'Custom pendant rush delivery',
+      paid_total_cents: 0,
+      refunded_total_cents: 0,
+      paid_payment_card_id: null,
+      provider: null,
+      provider_payment_id: null,
+      paid_at: null,
+      cancelled_at: null,
+      cancelled_by_staff_id: null,
+      cancel_reason: null,
+      override_ship_audit_json: null,
+      created_by_staff_id: 'staff_super',
+      version: 1,
+      created_at: '2026-12-17T08:30:00.000Z',
+      updated_at: '2026-12-17T08:30:00.000Z',
+      deleted_at: null,
+    },
+    {
+      id: 'shp_paid_refundable',
+      bill_no: 'SHP-20261216-CC0011223344',
+      status: 'paid',
+      source_order_type: 'native_order',
+      source_order_id: 'order_std_801',
+      source_order_no: '801',
+      customer_email: 'marcus.j@gmail.com',
+      customer_id: 'cus_marcus',
+      currency_code: 'usd',
+      original_shipping_method: 'Standard Free',
+      requested_shipping_method: 'UPS Next Day Air',
+      amount_cents: 4500,
+      shipping_address_json: null,
+      note: 'Paid upgrade ready for warehouse',
+      paid_total_cents: 4500,
+      refunded_total_cents: 0,
+      paid_payment_card_id: 'pc_hist_01',
+      provider: 'paypal_ppcp',
+      provider_payment_id: 'CAP-998877',
+      paid_at: '2026-12-16T12:00:00.000Z',
+      cancelled_at: null,
+      cancelled_by_staff_id: null,
+      cancel_reason: null,
+      override_ship_audit_json: null,
+      created_by_staff_id: 'staff_super',
+      version: 2,
+      created_at: '2026-12-16T11:00:00.000Z',
+      updated_at: '2026-12-16T12:00:00.000Z',
+      deleted_at: null,
+    },
+  ]
+
+  // Paginated customer (>100 unpaid shipping bills) to verify pagination by count
+  const pagedCustomerBills: MockBill[] = Array.from({ length: 101 }, (_, idx) => ({
+    id: `shp_paged_${idx + 1}`,
+    bill_no: `SHP-20261217-PG${String(idx + 1).padStart(4, '0')}AABB`,
+    status: 'unpaid',
+    source_order_type: 'legacy_order',
+    source_order_id: null,
+    source_order_no: `WC-${50000 + idx + 1}`,
+    customer_email: 'paged.bills@example.com',
+    customer_id: null,
+    currency_code: 'usd',
+    original_shipping_method: null,
+    requested_shipping_method: 'DHL Express',
+    amount_cents: 2500,
+    shipping_address_json: null,
+    note: null,
+    paid_total_cents: 0,
+    refunded_total_cents: 0,
+    paid_payment_card_id: null,
+    provider: null,
+    provider_payment_id: null,
+    paid_at: null,
+    cancelled_at: null,
+    cancelled_by_staff_id: null,
+    cancel_reason: null,
+    override_ship_audit_json: null,
+    created_by_staff_id: 'staff_super',
+    version: 1,
+    created_at: '2026-12-17T06:00:00.000Z',
+    updated_at: '2026-12-17T06:00:00.000Z',
+    deleted_at: null,
+  }))
+
+  const paymentCards: Array<Record<string, unknown>> = [
+    {
+      id: 'pc_hist_01',
+      card_no: 'PC-20261216-001',
+      customer_id: 'cus_marcus',
+      customer_email: 'marcus.j@gmail.com',
+      status: 'paid',
+      effective_status: 'paid',
+      currency_code: 'usd',
+      total_amount_cents: 64500,
+      settled_total_cents: 4500,
+      deselected_order_ids: ['co_vip_02'],
+      settled_items: [
+        {
+          item_type: 'shipping_fee_bill',
+          shipping_fee_bill_id: 'shp_paid_refundable',
+          bill_no: 'SHP-20261216-CC0011223344',
+          source_order_type: 'native_order',
+          source_order_id: 'order_std_801',
+          source_order_no: '801',
+          original_shipping_method: 'Standard Free',
+          requested_shipping_method: 'UPS Next Day Air',
+          allocated_amount_cents: 4500,
+        },
+      ],
+      ocean_over_limit: false,
+      allow_item_deselect: true,
+      items: [
+        {
+          item_type: 'custom_order',
+          custom_order_id: 'co_vip_02',
+          custom_order_no: 'CO-20261217-102',
+          amount_cents: 60000,
+          suggested_amount_cents: 60000,
+          allow_amount_edit: false,
+          allow_customer_deselect: true,
+        },
+        {
+          item_type: 'shipping_fee_bill',
+          item_kind: 'shipping_fee_bill',
+          target_type: 'shipping_fee_bill',
+          shipping_fee_bill_id: 'shp_paid_refundable',
+          bill_no: 'SHP-20261216-CC0011223344',
+          source_order_type: 'native_order',
+          source_order_id: 'order_std_801',
+          source_order_no: '801',
+          original_shipping_method: 'Standard Free',
+          requested_shipping_method: 'UPS Next Day Air',
+          amount_cents: 4500,
+          suggested_amount_cents: 4500,
+          allow_amount_edit: false,
+          allow_customer_deselect: true,
+        },
+      ],
+      expires_at: '2026-12-20T00:00:00.000Z',
+      paid_at: '2026-12-16T12:00:00.000Z',
+      created_at: '2026-12-16T11:30:00.000Z',
+    },
+  ]
+
+  const manualInvoices: MockInvoice[] = [
+    {
+      id: 'order_inv_9101',
+      display_id: 9101,
+      created_at: '2026-12-17T02:00:00.000Z',
+      paid_at: '2026-12-17T03:00:00.000Z',
+      amount: 280,
+      currency_code: 'usd',
+      status: 'paid',
+      items: [{ title: 'VIP Custom Chain Repair', unit_price: 280, quantity: 1 }],
+      invoice_email: 'vip.paid@example.com',
+      email: 'vip.paid@example.com',
+      note: 'Paid on time',
+      customer_note: 'Paid on time',
+      contact_version: 0,
+      created_by: 'staff_super',
+      payment_path: '/pay/inv_70t.abc123',
+      payment_url: 'https://365d4u.com/pay/inv_70t.abc123',
+      no_ocean_limit: false,
+      notifications: [],
+    },
+    {
+      id: 'order_inv_9102',
+      display_id: 9102,
+      created_at: '2026-12-17T05:00:00.000Z',
+      paid_at: null,
+      amount: 150,
+      currency_code: 'usd',
+      status: 'unpaid',
+      items: [{ title: 'Laser Engraving Fee', unit_price: 150, quantity: 1 }],
+      invoice_email: 'pending.buyer@example.com',
+      email: 'pending.buyer@example.com',
+      note: 'Initial note',
+      customer_note: 'Initial note',
+      contact_version: 2,
+      created_by: 'staff_super',
+      payment_path: '/pay/inv_70u.xyz789',
+      payment_url: 'https://365d4u.com/pay/inv_70u.xyz789',
+      no_ocean_limit: false,
+      notifications: [],
+    },
+  ]
+
+  const allBills = () => [...shippingBills, ...pagedCustomerBills]
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    const pathname = url.pathname
+    const method = (req.method || 'GET').toUpperCase()
+
+    const sendJson = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+
+    // Password login & staff session
+    if (pathname === '/auth/user/emailpass' && method === 'POST') {
+      return sendJson(200, { token: 'jwt_super_admin_token' })
+    }
+    if (pathname === '/auth/staff/iam/config' && method === 'GET') {
+      return sendJson(200, {
+        enabled: false,
+        console_iam_enabled: false,
+        password_login_enabled: true,
+        legacy_feishu_enabled: false,
+      })
+    }
+    if (pathname === '/admin/users/me' && method === 'GET') {
+      return sendJson(200, {
+        user: { id: 'staff_super', email: 'super@365d4u.com', first_name: 'Wilson', last_name: 'Admin' },
+      })
+    }
+    if (pathname === '/admin/staff-access/me' && method === 'GET') {
+      return sendJson(200, {
+        authenticated: true,
+        grant: {
+          enabled: true,
+          super_admin: true,
+          pages: ['orders', 'custom-orders', 'invoices', 'products', 'customers'],
+          create_invoices: true,
+          manage_payment_limit: true,
+          custom_order_role: 'admin',
+        },
+        auth_provider: 'password_emergency',
+        iam_profile: {
+          subject: 'staff_super',
+          display_name: 'Wilson Admin',
+          email: 'super@365d4u.com',
+          avatar_url: null,
+        },
+        pages: [
+          { id: 'orders', label: 'Orders' },
+          { id: 'custom-orders', label: 'Custom Orders' },
+          { id: 'invoices', label: 'Invoices' },
+        ],
+      })
+    }
+
+    if (pathname === '/admin/custom-orders/context' && method === 'GET') {
+      return sendJson(200, {
+        actor: {
+          staff_id: 'staff_super',
+          role: 'admin',
+          is_superadmin: true,
+          can_override_stage_1_to_3: true,
+          can_override_stage_4: true,
+          can_exempt_ocean: true,
+          can_finance: true,
+          can_admin: true,
+        },
+        ocean_policy: { enabled: true, limit_cents: 100000, currency_code: 'usd' },
+        policies: [],
+        default_sku: 'CUSTOM-JEWELRY-GENERIC',
+        storefront_origin: 'https://365d4u.com',
+      })
+    }
+
+    if (pathname === '/admin/products' && method === 'GET') {
+      return sendJson(200, { products: [], count: 0 })
+    }
+
+    if (pathname === '/admin/customers' && method === 'GET') {
+      const q = (url.searchParams.get('q') || '').toLowerCase()
+      const all = [
+        { id: 'cus_marcus', email: 'marcus.j@gmail.com', first_name: 'Marcus', last_name: 'Jordan' },
+        { id: 'cus_paged', email: 'paged.bills@example.com', first_name: 'Paged', last_name: 'Bills' },
+      ]
+      return sendJson(200, {
+        customers: all.filter(c => !q || c.email.includes(q) || c.first_name.toLowerCase().includes(q)),
+      })
+    }
+
+    // Custom Orders
+    if (pathname === '/admin/custom-orders' && method === 'GET') {
+      const email = (url.searchParams.get('customer_email') || '').toLowerCase()
+      const list = email ? customOrders.filter(o => o.customer_email === email) : customOrders
+      return sendJson(200, { orders: list, count: list.length, limit: 100, offset: 0 })
+    }
+
+    const customDetailMatch = /^\/admin\/custom-orders\/([^/]+)$/.exec(pathname)
+    if (customDetailMatch && method === 'GET') {
+      const order = customOrders.find(o => o.id === customDetailMatch[1])
+      if (!order) return sendJson(404, { code: 'NOT_FOUND' })
+      return sendJson(200, {
+        can_ship: order.status === 'active' && order.current_stage === 4,
+        ship_blocked_reason: null,
+        order,
+        progress: {
+          custom_order_id: order.id,
+          total_paid_cents: order.paid_total_cents,
+          grand_total_cents: order.product_total_cents,
+          remaining_balance_cents: Math.max(0, order.product_total_cents - order.paid_total_cents),
+          overpaid_cents: 0,
+          paid_ratio_bps: 10000,
+          paid_percentage: 100,
+          is_fully_paid: true,
+          is_promoted_from_draft: true,
+          current_unlocked_stage: 4,
+          next_stage_no: null,
+          next_stage_shortfall_cents: 0,
+          can_auto_unlock_next_stage: false,
+          highest_threshold_met_stage_no: 4,
+          can_ship: true,
+          stages: [1, 2, 3, 4].map(n => ({
+            stage_no: n,
+            stage_code: `s${n}`,
+            label: `Stage 0${n}`,
+            unlock_threshold_cents: 30000 * n,
+            is_already_unlocked: true,
+            is_threshold_met: true,
+            is_underfunded_after_repricing: false,
+            shortfall_cents: 0,
+            previous_stage_artifact_approved: true,
+            has_supervisor_override: false,
+            can_auto_unlock: false,
+            blocking_reasons: [],
+            shortfall_message: null,
+          })),
+        },
+        artifacts: [],
+        quote_revisions: [],
+        stage_overrides: [],
+        payments: [],
+      })
+    }
+
+    const customShipMatch = /^\/admin\/custom-orders\/([^/]+)\/ship$/.exec(pathname)
+    if (customShipMatch && method === 'POST') {
+      const order = customOrders.find(o => o.id === customShipMatch[1])
+      if (!order) return sendJson(404, { code: 'NOT_FOUND' })
+      const body = await readJsonBody(req)
+      state.capturedCustomShipPosts.push(body)
+      const unpaid = shippingBills.filter(
+        b => b.source_order_type === 'custom_order' && b.source_order_id === order.id && b.status === 'unpaid'
+      )
+      if (unpaid.length > 0 && !body.force_ship_with_unpaid_shipping_bill) {
+        return sendJson(409, {
+          code: 'UNPAID_SHIPPING_BILL_WARNING',
+          message: 'Unpaid shipping fee bills exist for this custom order.',
+          unpaid_shipping_bills: unpaid.map(b => ({
+            id: b.id,
+            bill_no: b.bill_no,
+            status: b.status,
+            amount_cents: b.amount_cents,
+            currency_code: b.currency_code,
+            source_order_type: b.source_order_type,
+            source_order_id: b.source_order_id,
+            source_order_no: b.source_order_no,
+            original_shipping_method: b.original_shipping_method,
+            requested_shipping_method: b.requested_shipping_method,
+          })),
+        })
+      }
+      if (unpaid.length > 0 && body.force_ship_with_unpaid_shipping_bill) {
+        for (const b of unpaid) {
+          b.override_ship_audit_json = [
+            ...(b.override_ship_audit_json || []),
+            {
+              action: 'ship',
+              action_id: 'act_custom_ship_1',
+              staff_id: 'staff_super',
+              reason: String(body.force_ship_reason || ''),
+              at: '2026-12-17T10:00:00.000Z',
+            },
+          ]
+        }
+      }
+      order.status = 'shipped'
+      order.version += 1
+      return sendJson(200, { order })
+    }
+
+    // Order Center & Native Orders
+    if (pathname === '/admin/order-center/orders' && method === 'GET') {
+      const orderKind = url.searchParams.get('order_kind')
+      const rows = [
+        {
+          order_id: 'order_std_801',
+          order_no: '#801',
+          order_kind: 'standard',
+          source: 'medusa',
+          order_status: 'active',
+          payment_status: 'settled',
+          refund_status: 'none',
+          fulfillment_status: (nativeOrders[0].fulfillments as Array<unknown>).length > 0 ? 'shipped' : 'unfulfilled',
+          risk_status: 'clear',
+          currency_code: 'usd',
+          minor_digits: 2,
+          amounts: {
+            total_minor: 42000,
+            captured_minor: 42000,
+            refunded_minor: 0,
+            net_minor: 42000,
+            due_minor: 0,
+            overpaid_minor: 0,
+          },
+          custom_stage: null,
+          allowed_actions: ['fulfill', 'ship'],
+          blocked_actions: {},
+          version: '1',
+          created_at: '2026-12-15T10:00:00.000Z',
+          updated_at: '2026-12-15T10:00:00.000Z',
+        },
+      ]
+      const filtered = orderKind ? rows.filter(r => r.order_kind === orderKind) : rows
+      return sendJson(200, { orders: filtered, count: filtered.length, limit: 20, offset: 0 })
+    }
+
+    if (pathname === '/admin/order-center/orders/order_std_801' && method === 'GET') {
+      const nat = nativeOrders[0]
+      const shipped = (nat.fulfillments as Array<Record<string, unknown>>).some(f => Boolean(f.shipped_at))
+      return sendJson(200, {
+        order: {
+          order_id: 'order_std_801',
+          order_no: '#801',
+          order_kind: 'standard',
+          source: 'medusa',
+          order_status: 'active',
+          payment_status: 'settled',
+          refund_status: 'none',
+          fulfillment_status: shipped ? 'shipped' : 'unfulfilled',
+          risk_status: 'clear',
+          currency_code: 'usd',
+          minor_digits: 2,
+          amounts: {
+            total_minor: 42000,
+            captured_minor: 42000,
+            refunded_minor: 0,
+            net_minor: 42000,
+            due_minor: 0,
+            overpaid_minor: 0,
+          },
+          custom_stage: null,
+          custom: null,
+          aliases: [],
+          review_reasons: [],
+          allowed_actions: shipped ? [] : ['fulfill', 'ship'],
+          blocked_actions: {},
+          version: '1',
+          created_at: '2026-12-15T10:00:00.000Z',
+          updated_at: '2026-12-15T10:00:00.000Z',
+        },
+      })
+    }
+
+    if (pathname === '/admin/orders/order_std_801' && method === 'GET') {
+      return sendJson(200, { order: nativeOrders[0] })
+    }
+
+    if (pathname === '/admin/stock-locations' && method === 'GET') {
+      return sendJson(200, { stock_locations: [{ id: 'sloc_la', name: 'LA Warehouse' }] })
+    }
+    if (pathname === '/admin/stores' && method === 'GET') {
+      return sendJson(200, { stores: [{ id: 'store_1', default_location_id: 'sloc_la' }] })
+    }
+
+    if (pathname === '/admin/orders/order_std_801/fulfillments' && method === 'POST') {
+      const body = await readJsonBody(req)
+      state.capturedNativeFulfillPosts.push(body)
+      const unpaid = shippingBills.filter(
+        b => b.source_order_type === 'native_order' && b.source_order_id === 'order_std_801' && b.status === 'unpaid'
+      )
+      if (unpaid.length > 0 && !body.force_ship_with_unpaid_shipping_bill) {
+        return sendJson(409, {
+          code: 'UNPAID_SHIPPING_BILL_WARNING',
+          message: 'Unpaid shipping fee bill exists for order #801',
+          unpaid_shipping_bills: unpaid.map(b => ({
+            id: b.id,
+            bill_no: b.bill_no,
+            status: b.status,
+            amount_cents: b.amount_cents,
+            currency_code: b.currency_code,
+            source_order_type: b.source_order_type,
+            source_order_id: b.source_order_id,
+            source_order_no: b.source_order_no,
+            original_shipping_method: b.original_shipping_method,
+            requested_shipping_method: b.requested_shipping_method,
+          })),
+        })
+      }
+      if (unpaid.length > 0 && body.force_ship_with_unpaid_shipping_bill) {
+        for (const b of unpaid) {
+          b.override_ship_audit_json = [
+            ...(b.override_ship_audit_json || []),
+            {
+              action: 'fulfill',
+              action_id: 'ful_801_1',
+              staff_id: 'staff_super',
+              reason: String(body.force_ship_reason || ''),
+              at: '2026-12-17T10:15:00.000Z',
+            },
+          ]
+        }
+      }
+      const nat = nativeOrders[0]
+      const meta = (body.metadata as Record<string, unknown>) || {}
+      ;(nat.fulfillments as Array<Record<string, unknown>>).push({
+        id: 'ful_801_1',
+        location_id: String(body.location_id || 'sloc_la'),
+        packed_at: '2026-12-17T10:15:00.000Z',
+        shipped_at: null,
+        delivered_at: null,
+        canceled_at: null,
+        items: [{ id: 'fi_1', line_item_id: 'oli_801', quantity: 1 }],
+        labels: [],
+        metadata: meta,
+      })
+      return sendJson(200, { order: nat })
+    }
+
+    if (pathname === '/admin/orders/order_std_801/fulfillments/ful_801_1/shipments' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const nat = nativeOrders[0]
+      const ful = (nat.fulfillments as Array<Record<string, unknown>>).find(f => f.id === 'ful_801_1')
+      if (ful) {
+        ful.shipped_at = '2026-12-17T10:16:00.000Z'
+        ful.labels = body.labels || []
+      }
+      nat.fulfillment_status = 'shipped'
+      return sendJson(200, { order: nat })
+    }
+
+    // Shipping Fee Bills endpoints
+    if (pathname === '/admin/shipping-fee-bills' && method === 'GET') {
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase()
+      const status = url.searchParams.get('status')
+      const sourceType = url.searchParams.get('source_order_type')
+      const sourceOrderId = url.searchParams.get('source_order_id')
+      const customerEmail = (url.searchParams.get('customer_email') || '').trim().toLowerCase()
+      const limit = Number(url.searchParams.get('limit') || 20)
+      const offset = Number(url.searchParams.get('offset') || 0)
+
+      const pool = customerEmail === 'paged.bills@example.com' ? pagedCustomerBills : shippingBills
+      const filtered = pool.filter(b => {
+        if (status && b.status !== status) return false
+        if (sourceType && b.source_order_type !== sourceType) return false
+        if (sourceOrderId && b.source_order_id !== sourceOrderId) return false
+        if (customerEmail && b.customer_email.toLowerCase() !== customerEmail) return false
+        if (q) {
+          const hay = `${b.bill_no} ${b.source_order_no} ${b.customer_email} ${b.requested_shipping_method}`.toLowerCase()
+          if (!hay.includes(q)) return false
+        }
+        return true
+      })
+      return sendJson(200, {
+        bills: filtered.slice(offset, offset + limit),
+        count: filtered.length,
+        limit,
+        offset,
+      })
+    }
+
+    if (pathname === '/admin/shipping-fee-bills' && method === 'POST') {
+      const body = await readJsonBody(req)
+      state.capturedBillCreates.push(body)
+      billSeq += 1
+      const created: MockBill = {
+        id: `shp_new_${billSeq}`,
+        bill_no: `SHP-20261217-NEW${String(billSeq).padStart(9, '0')}`,
+        status: 'unpaid',
+        source_order_type: body.source_order_type as MockBill['source_order_type'],
+        source_order_id: body.source_order_id ? String(body.source_order_id) : null,
+        source_order_no: String(body.source_order_no),
+        customer_email: String(body.customer_email).toLowerCase(),
+        customer_id: body.customer_id ? String(body.customer_id) : null,
+        currency_code: 'usd',
+        original_shipping_method: body.original_shipping_method
+          ? String(body.original_shipping_method)
+          : null,
+        requested_shipping_method: String(body.requested_shipping_method),
+        amount_cents: Number(body.amount_cents),
+        shipping_address_json: null,
+        note: body.note ? String(body.note) : null,
+        paid_total_cents: 0,
+        refunded_total_cents: 0,
+        paid_payment_card_id: null,
+        provider: null,
+        provider_payment_id: null,
+        paid_at: null,
+        cancelled_at: null,
+        cancelled_by_staff_id: null,
+        cancel_reason: null,
+        override_ship_audit_json: null,
+        created_by_staff_id: 'staff_super',
+        version: 1,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        deleted_at: null,
+      }
+      shippingBills.unshift(created)
+      return sendJson(201, { bill: created })
+    }
+
+    const billCancelMatch = /^\/admin\/shipping-fee-bills\/([^/]+)\/cancel$/.exec(pathname)
+    if (billCancelMatch && method === 'POST') {
+      const bill = allBills().find(b => b.id === billCancelMatch[1])
+      if (!bill) return sendJson(404, { code: 'NOT_FOUND' })
+      if (bill.status !== 'unpaid') return sendJson(409, { code: 'CONFLICT', message: 'Only unpaid bills can be cancelled' })
+      const body = await readJsonBody(req)
+      state.capturedBillCancels.push({ id: bill.id, body })
+      bill.status = 'cancelled'
+      bill.cancelled_at = new Date().toISOString()
+      bill.cancelled_by_staff_id = 'staff_super'
+      bill.cancel_reason = String(body.reason || '')
+      bill.version += 1
+      return sendJson(200, { bill })
+    }
+
+    const billRefundMatch = /^\/admin\/shipping-fee-bills\/([^/]+)\/refund$/.exec(pathname)
+    if (billRefundMatch && method === 'POST') {
+      const bill = allBills().find(b => b.id === billRefundMatch[1])
+      if (!bill) return sendJson(404, { code: 'NOT_FOUND' })
+      const body = await readJsonBody(req)
+      state.capturedBillRefunds.push({ id: bill.id, body })
+      refundCalls += 1
+      const amountCents = Number(body.amount_cents)
+      // 1st refund call returns HTTP 200 with refund.status = 'pending'; 2nd retry with same key returns 'succeeded'
+      if (refundCalls === 1) {
+        return sendJson(200, {
+          bill,
+          refund: {
+            id: 'ref_shp_1',
+            refund_no: 'REF-SHP-001',
+            shipping_fee_bill_id: bill.id,
+            custom_order_id: null,
+            tranche_id: null,
+            payment_intent_id: 'pi_1',
+            amount_cents: amountCents,
+            currency_code: 'usd',
+            provider: 'paypal_ppcp',
+            provider_refund_id: 'PP-REF-PENDING-1',
+            status: 'pending',
+            failure_reason: null,
+            completed_at: null,
+          },
+        })
+      }
+      bill.refunded_total_cents += amountCents
+      if (bill.refunded_total_cents >= bill.paid_total_cents) {
+        bill.status = 'refunded'
+      }
+      bill.version += 1
+      return sendJson(200, {
+        bill,
+        refund: {
+          id: 'ref_shp_1',
+          refund_no: 'REF-SHP-001',
+          shipping_fee_bill_id: bill.id,
+          custom_order_id: null,
+          tranche_id: null,
+          payment_intent_id: 'pi_1',
+          amount_cents: amountCents,
+          currency_code: 'usd',
+          provider: 'paypal_ppcp',
+          provider_refund_id: 'PP-REF-DONE-1',
+          status: 'succeeded',
+          failure_reason: null,
+          completed_at: new Date().toISOString(),
+        },
+      })
+    }
+
+    const billDetailMatch = /^\/admin\/shipping-fee-bills\/([^/]+)$/.exec(pathname)
+    if (billDetailMatch && method === 'GET') {
+      const bill = allBills().find(b => b.id === billDetailMatch[1])
+      if (!bill) return sendJson(404, { code: 'NOT_FOUND' })
+      return sendJson(200, { bill })
+    }
+
+    // Payment Cards
+    if (pathname === '/admin/payment-cards' && method === 'GET') {
+      return sendJson(200, {
+        payment_cards: paymentCards,
+        count: paymentCards.length,
+        limit: 20,
+        offset: 0,
+      })
+    }
+
+    if (pathname === '/admin/payment-cards' && method === 'POST') {
+      const body = await readJsonBody(req)
+      state.capturedCardPosts.push(body)
+      cardSeq += 1
+      const rawItems = (body.items as Array<Record<string, unknown>>) || []
+      const builtItems = rawItems.map(item => {
+        if (item.shipping_fee_bill_id) {
+          const bill = allBills().find(b => b.id === item.shipping_fee_bill_id)
+          const amount = bill ? bill.amount_cents : 3500
+          return {
+            item_type: 'shipping_fee_bill',
+            item_kind: 'shipping_fee_bill',
+            target_type: 'shipping_fee_bill',
+            shipping_fee_bill_id: String(item.shipping_fee_bill_id),
+            bill_no: bill?.bill_no || 'SHP-MOCK',
+            source_order_type: bill?.source_order_type || 'legacy_order',
+            source_order_id: bill?.source_order_id ?? null,
+            source_order_no: bill?.source_order_no || '55102',
+            original_shipping_method: bill?.original_shipping_method ?? null,
+            requested_shipping_method: bill?.requested_shipping_method || 'DHL Express',
+            amount_cents: amount,
+            suggested_amount_cents: amount,
+            allow_amount_edit: false,
+            allow_customer_deselect: item.allow_customer_deselect !== false,
+          }
+        }
+        const amount = Number(item.suggested_amount_cents || 0)
+        return {
+          item_type: 'custom_order',
+          custom_order_id: String(item.custom_order_id),
+          custom_order_no: String(item.label || item.custom_order_id).split(' ')[0],
+          amount_cents: amount,
+          suggested_amount_cents: amount,
+          allow_amount_edit: false,
+          allow_customer_deselect: item.allow_customer_deselect !== false,
+        }
+      })
+      const totalCents = builtItems.reduce((sum, i) => sum + i.amount_cents, 0)
+      const token = `tok_282_${cardSeq}`
+      const card = {
+        id: `pc_282_${cardSeq}`,
+        card_no: `PC-20261217-0${cardSeq}`,
+        customer_id: String(body.customer_id || 'cus_marcus'),
+        customer_email: String(body.customer_email || ''),
+        status: 'open',
+        effective_status: 'open',
+        currency_code: 'usd',
+        total_amount_cents: totalCents,
+        settled_total_cents: null,
+        ocean_over_limit: totalCents >= 100000,
+        allow_item_deselect: true,
+        items: builtItems,
+        expires_at: String(body.expires_at || '2026-12-20T00:00:00.000Z'),
+        paid_at: null,
+        created_at: new Date().toISOString(),
+        access_token: token,
+        share_path: `/pay/${token}`,
+        payment_url: `https://365d4u.com/pay/${token}`,
+      }
+      paymentCards.unshift(card)
+      return sendJson(201, card)
+    }
+
+    // Manual Invoices
+    if (pathname === '/admin/invoices' && method === 'GET') {
+      const search = (url.searchParams.get('search') || '').trim().replace(/^#/, '')
+      const date = url.searchParams.get('date') || '2026-12-17'
+      const paidOnly = url.searchParams.get('paid_only') === 'true'
+      const limit = Number(url.searchParams.get('limit') || 20)
+      const offset = Number(url.searchParams.get('offset') || 0)
+
+      const filtered = manualInvoices.filter(inv => {
+        if (search && String(inv.display_id) !== search && inv.id !== search) return false
+        if (paidOnly && inv.status !== 'paid') return false
+        return true
+      })
+      const paidList = manualInvoices.filter(inv => inv.status === 'paid')
+      return sendJson(200, {
+        invoices: filtered.slice(offset, offset + limit),
+        count: filtered.length,
+        limit,
+        offset,
+        summary: {
+          date,
+          time_zone: 'Asia/Shanghai',
+          currency_code: 'usd',
+          paid_count: paidList.length,
+          total: paidList.reduce((s, i) => s + i.amount, 0),
+        },
+      })
+    }
+
+    if (pathname === '/admin/invoices' && method === 'POST') {
+      const key = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : null
+      const body = await readJsonBody(req)
+      state.capturedInvoiceCreates.push({ key, body })
+      // Fail first attempt with 503 so retry tests Idempotency-Key reuse!
+      if (invoiceCreateFailOnce) {
+        invoiceCreateFailOnce = false
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Transient error, please retry' })
+      }
+      invoiceDisplaySeq += 1
+      const items = (body.items as Array<{ title: string; unit_price: number; quantity: number; thumbnail?: string }>) || []
+      const amount = items.reduce((sum, i) => sum + i.unit_price * i.quantity, 0)
+      const created: MockInvoice = {
+        id: `order_inv_${invoiceDisplaySeq}`,
+        display_id: invoiceDisplaySeq,
+        created_at: new Date().toISOString(),
+        paid_at: null,
+        amount,
+        currency_code: 'usd',
+        status: 'unpaid',
+        items,
+        invoice_email: String(body.email || ''),
+        email: String(body.email || ''),
+        note: String(body.note || ''),
+        customer_note: String(body.note || ''),
+        contact_version: 0,
+        created_by: 'staff_super',
+        payment_path: `/pay/inv_${invoiceDisplaySeq}.tok`,
+        payment_url: `https://365d4u.com/pay/inv_${invoiceDisplaySeq}.tok`,
+        no_ocean_limit: false,
+        notifications: [],
+      }
+      manualInvoices.unshift(created)
+      return sendJson(201, { invoice: created })
+    }
+
+    const invResendMatch = /^\/admin\/invoices\/(\d+)\/resend$/.exec(pathname)
+    if (invResendMatch && method === 'POST') {
+      const inv = manualInvoices.find(i => String(i.display_id) === invResendMatch[1])
+      if (!inv) return sendJson(404, { code: 'NOT_FOUND' })
+      const key = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : null
+      state.capturedInvoiceResends.push({ number: invResendMatch[1], key })
+      inv.notifications.unshift({
+        type: 'Invoice email',
+        channel: 'customer',
+        recipient: inv.invoice_email,
+        state: 'queued',
+        sent_at: null,
+        attempts: 1,
+        last_error: null,
+      })
+      return sendJson(202, { invoice: inv, queued: true })
+    }
+
+    const invVoidMatch = /^\/admin\/invoices\/(\d+)\/void$/.exec(pathname)
+    if (invVoidMatch && method === 'POST') {
+      const inv = manualInvoices.find(i => String(i.display_id) === invVoidMatch[1])
+      if (!inv) return sendJson(404, { code: 'NOT_FOUND' })
+      state.capturedInvoiceVoids.push(invVoidMatch[1])
+      inv.status = 'canceled'
+      return sendJson(200, { invoice: inv })
+    }
+
+    const invNumberMatch = /^\/admin\/invoices\/(\d+)$/.exec(pathname)
+    if (invNumberMatch && method === 'GET') {
+      const inv = manualInvoices.find(i => String(i.display_id) === invNumberMatch[1])
+      if (!inv) return sendJson(404, { code: 'NOT_FOUND' })
+      return sendJson(200, {
+        invoice: inv,
+        payments: inv.status === 'paid' ? [{ id: 'pay_inv_1', provider_id: 'pp_paypal_paypal', amount: inv.amount, currency_code: 'usd', status: 'captured', transaction_id: 'CAP-INV-9101' }] : [],
+        attempts: [],
+        captured_amount: inv.status === 'paid' ? inv.amount : 0,
+        refunded_amount: 0,
+        refunds: [],
+        notifications: inv.notifications,
+        history: {
+          events: [{ id: 1, operation: 'CREATE', actor: 'staff_super', actor_name: 'Wilson Admin', occurred_at: inv.created_at }],
+          next_cursor: null,
+        },
+        time_zone: 'Asia/Shanghai',
+      })
+    }
+
+    if (invNumberMatch && method === 'POST') {
+      const inv = manualInvoices.find(i => String(i.display_id) === invNumberMatch[1])
+      if (!inv) return sendJson(404, { code: 'NOT_FOUND' })
+      const body = await readJsonBody(req)
+      state.capturedInvoiceContactUpdates.push({ number: invNumberMatch[1], body })
+      // Trigger a 409 conflict once on #9102 to verify auto-refresh!
+      if (inv.display_id === 9102 && invoiceContactConflictOnce) {
+        invoiceContactConflictOnce = false
+        inv.contact_version = 3
+        inv.note = 'Concurrent edit note v3'
+        return sendJson(409, { code: 'CONFLICT', message: 'Invoice details changed in another page.' })
+      }
+      if (Number(body.contact_version) !== inv.contact_version) {
+        return sendJson(409, { code: 'CONFLICT', message: 'Version mismatch' })
+      }
+      inv.invoice_email = String(body.email || '')
+      inv.note = String(body.note || '')
+      inv.customer_note = inv.note
+      inv.contact_version += 1
+      return sendJson(200, { invoice: inv })
+    }
+
+    return sendJson(404, { code: 'NOT_FOUND', message: `Unhandled mock path ${method} ${pathname}` })
+  })
+
+  return { server, state }
+}
+
+test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft-Guard Override', async t => {
+  const mockPort = await getFreePort()
+  const adminPort = await getFreePort()
+  const baseUrl = `http://localhost:${adminPort}`
+  const { server: mockServer, state } = createItem282MockMedusa()
+
+  await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
+
+  const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
+  let nextProc: ChildProcess | null = null
+  const browser = await chromium.launch({ headless: true })
+
+  try {
+    nextProc = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(adminPort)], {
+      cwd: ADMIN_ROOT,
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
+        NEXT_PUBLIC_MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
+        NEXT_PUBLIC_STOREFRONT_URL: 'https://365d4u.com',
+        ADMIN_CONSOLE_PASSWORD_LOGIN_ENABLED: 'true',
+      },
+      stdio: 'pipe',
+    })
+
+    await waitForHttp(`${baseUrl}/login`)
+
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 2,
+    })
+    const page = await context.newPage()
+
+    // Login via password emergency mode
+    await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
+    await page.waitForSelector('[data-testid="login-emergency-password-toggle"], [data-testid="login-form"]')
+    const toggle = page.locator('[data-testid="login-emergency-password-toggle"]')
+    if ((await toggle.count()) > 0 && (await page.locator('#login-email').count()) === 0) {
+      await toggle.click()
+      await page.waitForSelector('#login-email')
+    }
+    await page.fill('#login-email', 'super@365d4u.com')
+    await page.fill('#login-password', 'password123')
+    await page.click('[data-testid="login-submit"]')
+    await page.waitForURL(u => !u.pathname.includes('/login'), { timeout: 15_000 })
+
+    await t.test('1. Tab 1: no shipping input on draft form, customer loads custom orders + unpaid shipping bills (>100 paginated), inline bill create, mixed & legacy standalone cards', async () => {
+      await page.goto(`${baseUrl}/orders/payment-cards`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="payment-workbench-tabs"]')
+      await page.waitForSelector('[data-testid="inline-draft-form"]')
+
+      // Verify draft-shipping-input is completely removed
+      assert.equal(await page.locator('[data-testid="draft-shipping-input"]').count(), 0)
+
+      // Verify payment card history displays mixed items & settled sum after deselection
+      const histText = await page.locator('[data-testid="payment-cards-history-table"]').textContent()
+      assert.ok(histText?.includes('SHP-20261216-CC0011223344'))
+      assert.ok(histText?.includes('$45.00'))
+
+      // Select Marcus -> loads BOTH custom draft CO-20261217-102 AND unpaid shipping bills
+      await page.fill('[data-testid="card-customer-search-input"]', 'marcus')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.click('[data-testid="customer-option-marcus.j@gmail.com"]')
+      await page.waitForSelector('[data-testid="payable-check-CO-20261217-102"]')
+      await page.waitForSelector('[data-testid="payable-check-SHP-20261217-AA0011223344"]')
+      await page.waitForSelector('[data-testid="payable-check-SHP-20261217-BB0011223344"]')
+
+      // Capture 2x DPR Light mode screenshot of 3-Tab workbench
+      await page.screenshot({ path: '/tmp/item282-admin-tabs.png', fullPage: false })
+
+      // Issue mixed card (CO-20261217-102 + SHP-20261217-AA0011223344 + SHP-20261217-BB0011223344)
+      await page.click('[data-testid="issue-payment-card-btn"]')
+      await page.waitForSelector('[data-testid="issued-card-result"]')
+
+      const mixedPost = state.capturedCardPosts[0]
+      const mixedItems = mixedPost.items as Array<Record<string, unknown>>
+      const shpItem = mixedItems.find(i => i.shipping_fee_bill_id === 'shp_unpaid_native')
+      assert.ok(shpItem, 'Mixed card must include shipping_fee_bill_id')
+      assert.equal('amount_cents' in shpItem, false, 'Shipping bill item MUST omit amount_cents')
+      assert.equal(
+        'suggested_amount_cents' in shpItem,
+        false,
+        'Shipping bill item MUST omit suggested_amount_cents'
+      )
+
+      // Inline create legacy shipping bill in Tab 1 -> auto-selects & issues standalone legacy card
+      await page.click('[data-testid="tab1-create-shipping-bill-btn"]')
+      await page.waitForSelector('[data-testid="create-shipping-bill-dialog"]')
+      await page.click('[data-testid="shipping-bill-source-type-select"]')
+      await page.getByRole('option', { name: /老系统历史单|Legacy Order/i }).click()
+      await page.fill('[data-testid="shipping-bill-source-no-input"]', '55102')
+      await page.fill('[data-testid="shipping-bill-email-input"]', 'legacy.buyer@example.com')
+      await page.fill('[data-testid="shipping-bill-requested-method-input"]', 'DHL Express')
+      await page.fill('[data-testid="shipping-bill-amount-input"]', '42.00')
+      await page.click('[data-testid="shipping-bill-submit-btn"]')
+      await page.waitForSelector('[data-testid="selected-customer-banner"]')
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="selected-customer-banner"]')?.textContent || '').includes(
+          'legacy.buyer@example.com'
+        )
+      )
+
+      await page.click('[data-testid="issue-payment-card-btn"]')
+      await page.waitForSelector('[data-testid="issued-card-result"]')
+      const legacyCardPost = state.capturedCardPosts[1]
+      const legacyItems = legacyCardPost.items as Array<Record<string, unknown>>
+      assert.equal(legacyItems.length, 1)
+      assert.ok(legacyItems[0].shipping_fee_bill_id)
+      assert.equal('amount_cents' in legacyItems[0], false)
+
+      // Verify >100 unpaid shipping bills pagination by count
+      await page.fill('[data-testid="card-customer-search-input"]', 'paged')
+      await page.click('[data-testid="card-customer-search-btn"]')
+      await page.click('[data-testid="customer-option-paged.bills@example.com"]')
+      await page.waitForSelector('[data-testid="payable-check-SHP-20261217-PG0101AABB"]')
+    })
+
+    await t.test('2. Tab 2: Shipping Bills create, standalone card, cancel with reason, and finance refund with pending->succeeded idempotency', async () => {
+      await page.click('[data-testid="tab-shipping-bills"]')
+      await page.waitForSelector('[data-testid="shipping-bills-table"]')
+
+      // Create native shipping bill via Tab 2 dialog
+      await page.click('[data-testid="shipping-bills-new-btn"]')
+      await page.waitForSelector('[data-testid="create-shipping-bill-dialog"]')
+      await page.click('[data-testid="shipping-bill-order-search-btn"]')
+      await page.click('[data-testid="shipping-bill-order-option-order_std_801"]')
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="shipping-bill-email-input"]') as HTMLInputElement | null)
+            ?.value === 'marcus.j@gmail.com'
+      )
+      await page.fill('[data-testid="shipping-bill-original-method-input"]', 'Standard Free')
+      await page.fill('[data-testid="shipping-bill-requested-method-input"]', 'UPS Express')
+      await page.fill('[data-testid="shipping-bill-amount-input"]', '28.50')
+      await page.click('[data-testid="shipping-bill-submit-btn"]')
+      await page.waitForTimeout(300)
+      const createdBillNo = (await page.locator('[data-testid="shipping-bills-table"]').textContent()) || ''
+      assert.ok(createdBillNo.includes('UPS Express'))
+      assert.ok(createdBillNo.includes('$28.50'))
+
+      // Standalone card issue for SHP-20261217-AA0011223344
+      await page.click('[data-testid="bill-issue-card-SHP-20261217-AA0011223344"]')
+      await page.waitForSelector('[data-testid="bill-issued-card-dialog"]')
+      const shareUrl = await page.inputValue('[data-testid="bill-issued-card-url"]')
+      assert.ok(shareUrl.includes('/pay/tok_282_'))
+      await page.keyboard.press('Escape')
+
+      // Cancel newly created bill with reason
+      const latestBill = state.capturedBillCreates[state.capturedBillCreates.length - 1]
+      assert.equal(latestBill.amount_cents, 2850)
+      const cancelBtn = page.locator('[data-testid^="bill-cancel-SHP-20261217-NEW"]').first()
+      await cancelBtn.click()
+      await page.waitForSelector('[data-testid="cancel-shipping-bill-dialog"]')
+      await page.fill('[data-testid="cancel-shipping-bill-reason-input"]', 'Customer opted out')
+      await page.click('[data-testid="cancel-shipping-bill-confirm-btn"]')
+      await page.waitForTimeout(300)
+      assert.equal(state.capturedBillCancels[0].body.reason, 'Customer opted out')
+
+      // Finance refund on paid bill: 1st returns pending (keeps key), 2nd retry reuses EXACT idempotency_key & succeeds!
+      await page.click('[data-testid="bill-refund-SHP-20261216-CC0011223344"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-dialog"]')
+      await page.fill('[data-testid="refund-shipping-bill-reason-input"]', 'Express dispatch failed')
+      await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
+      await page.waitForSelector('[data-testid="refund-shipping-bill-outcome"]')
+      const pendingText = await page.locator('[data-testid="refund-shipping-bill-outcome"]').textContent()
+      assert.ok(
+        pendingText?.includes('处理中') || pendingText?.includes('Pending'),
+        `Expected pending status display, got: ${pendingText}`
+      )
+
+      // Retry with identical params -> must reuse exact same idempotency_key!
+      await page.click('[data-testid="refund-shipping-bill-submit-btn"]')
+      await page.waitForFunction(() => {
+        const txt = document.querySelector('[data-testid="refund-shipping-bill-outcome"]')?.textContent || ''
+        return txt.includes('已成功') || txt.includes('Succeeded')
+      })
+      assert.equal(state.capturedBillRefunds.length, 2)
+      assert.equal(
+        state.capturedBillRefunds[0].body.idempotency_key,
+        state.capturedBillRefunds[1].body.idempotency_key,
+        'Retry with identical refund params MUST reuse sessionStorage idempotency_key'
+      )
+      await page.keyboard.press('Escape')
+
+      // Switch to Dark mode and capture 2x DPR screenshot of Shipping Bills workbench
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.click('[data-testid="pref-theme-dark"]')
+      await page.waitForTimeout(250)
+      await page.screenshot({ path: '/tmp/item282-admin-dark.png', fullPage: false })
+      // Restore Light mode for remaining tests
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.click('[data-testid="pref-theme-light"]')
+      await page.waitForTimeout(150)
+    })
+
+    await t.test('3. Tab 3: Manual Invoices summary, create with UUID Idempotency-Key retry, detail edit with 409 refresh, resend, void', async () => {
+      await page.click('[data-testid="tab-manual-invoices"]')
+      await page.waitForSelector('[data-testid="manual-invoices-table"]')
+
+      // Verify summary strip
+      assert.equal(await page.locator('[data-testid="manual-invoices-paid-count"]').textContent(), '1')
+      assert.equal(await page.locator('[data-testid="manual-invoices-paid-total"]').textContent(), '$280.00')
+
+      // Create invoice with 2 dynamic items -> 1st attempt fails 503, 2nd retry reuses exact lowercase UUID Idempotency-Key!
+      await page.click('[data-testid="manual-invoices-new-btn"]')
+      await page.waitForSelector('[data-testid="create-manual-invoice-dialog"]')
+      await page.fill('[data-testid="manual-invoice-item-title-0"]', '18K Clasp Upgrade')
+      await page.fill('[data-testid="manual-invoice-item-price-0"]', '125.50')
+      await page.fill('[data-testid="manual-invoice-item-qty-0"]', '2')
+      await page.click('[data-testid="manual-invoice-add-item-btn"]')
+      await page.fill('[data-testid="manual-invoice-item-title-1"]', 'Gift Box')
+      await page.fill('[data-testid="manual-invoice-item-price-1"]', '19.00')
+      await page.fill('[data-testid="manual-invoice-item-qty-1"]', '1')
+      assert.equal(await page.locator('[data-testid="manual-invoice-live-total"]').textContent(), '$270.00')
+
+      await page.fill('[data-testid="manual-invoice-email-input"]', 'new.inv@example.com')
+      await page.fill('[data-testid="manual-invoice-note-input"]', 'Manual billing test')
+
+      // 1st click fails with 503
+      await page.click('[data-testid="manual-invoice-create-submit"]')
+      await page.waitForSelector('[data-testid="manual-invoice-create-error"]')
+
+      // 2nd click retries and succeeds -> detail sheet opens
+      await page.click('[data-testid="manual-invoice-create-submit"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-sheet"]')
+
+      assert.equal(state.capturedInvoiceCreates.length, 2)
+      const uuidKey = state.capturedInvoiceCreates[0].key
+      assert.ok(uuidKey && /^[a-f0-9-]{36}$/.test(uuidKey), `Expected lowercase UUID key, got ${uuidKey}`)
+      assert.equal(uuidKey, state.capturedInvoiceCreates[1].key, 'Retry must reuse exact Idempotency-Key')
+
+      // Close detail sheet, open #9102 to test 409 contact_version conflict auto-refresh, save, resend, void
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(200)
+      await page.click('[data-testid="manual-invoice-row-9102"]')
+      await page.waitForSelector('[data-testid="manual-invoice-detail-sheet"]')
+      assert.equal(
+        await page.inputValue('[data-testid="manual-invoice-detail-link"]'),
+        'https://365d4u.com/pay/inv_70u.xyz789'
+      )
+
+      // 1st contact save hits 409 -> auto-refreshes to version 3 with 'Concurrent edit note v3'
+      await page.fill('[data-testid="manual-invoice-edit-email-input"]', 'updated.buyer@example.com')
+      await page.fill('[data-testid="manual-invoice-edit-note-input"]', 'My updated note')
+      await page.click('[data-testid="manual-invoice-save-contact-btn"]')
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="manual-invoice-edit-note-input"]') as HTMLTextAreaElement | null)
+            ?.value === 'Concurrent edit note v3'
+      )
+
+      // 2nd contact save succeeds with updated version 3
+      await page.fill('[data-testid="manual-invoice-edit-email-input"]', 'updated.buyer@example.com')
+      await page.fill('[data-testid="manual-invoice-edit-note-input"]', 'Final confirmed note')
+      await page.click('[data-testid="manual-invoice-save-contact-btn"]')
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="manual-invoice-detail-sheet"]')?.textContent || '').includes('v4')
+      )
+
+      // Resend email with lowercase UUID Idempotency-Key
+      await page.click('[data-testid="manual-invoice-resend-btn"]')
+      await page.waitForTimeout(250)
+      assert.equal(state.capturedInvoiceResends.length, 1)
+      assert.match(state.capturedInvoiceResends[0].key || '', /^[a-f0-9-]{36}$/)
+
+      // Void invoice with confirmation dialog
+      await page.click('[data-testid="manual-invoice-void-btn"]')
+      await page.waitForSelector('[data-testid="void-manual-invoice-dialog"]')
+      await page.click('[data-testid="void-manual-invoice-confirm-btn"]')
+      await page.waitForTimeout(250)
+      assert.deepEqual(state.capturedInvoiceVoids, ['9102'])
+      await page.keyboard.press('Escape')
+    })
+
+    await t.test('4. Native OrderDetailSheet & CustomFulfillmentSheet: linked shipping bills + 409 UNPAID_SHIPPING_BILL_WARNING force-ship override & audit refresh', async () => {
+      // A. Native Order Drawer (/orders)
+      await page.goto(`${baseUrl}/orders`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="orders-table"]')
+      await page.locator('[data-testid="orders-table"] tbody tr').first().click()
+      await page.waitForSelector('[data-testid="order-detail-sheet"]')
+      await page.waitForSelector('[data-testid="linked-shipping-bill-SHP-20261217-AA0011223344"]')
+
+      // Fill tracking number & submit -> hits 409 UNPAID_SHIPPING_BILL_WARNING -> opens override dialog!
+      await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-801-OVERRIDE')
+      await page.click('[data-testid="native-ship-submit-btn"]')
+      await page.waitForSelector('[data-testid="unpaid-shipping-bill-override-dialog"]')
+      const warnList = await page.locator('[data-testid="unpaid-shipping-bills-warning-list"]').textContent()
+      assert.ok(warnList?.includes('SHP-20261217-AA0011223344'))
+
+      await page.fill('[data-testid="force-ship-reason-input"]', 'Supervisor approved standard dispatch for #801')
+      await page.click('[data-testid="confirm-force-ship-btn"]')
+      await page.waitForSelector('[data-testid="override-audit-SHP-20261217-AA0011223344"]')
+
+      assert.equal(state.capturedNativeFulfillPosts.length, 2)
+      assert.equal(state.capturedNativeFulfillPosts[0].force_ship_with_unpaid_shipping_bill, undefined)
+      assert.equal(state.capturedNativeFulfillPosts[1].force_ship_with_unpaid_shipping_bill, true)
+      assert.equal(
+        state.capturedNativeFulfillPosts[1].force_ship_reason,
+        'Supervisor approved standard dispatch for #801'
+      )
+
+      // B. Custom Fulfillment Drawer (/orders/custom?orderId=co_vip_01)
+      await page.goto(`${baseUrl}/orders/custom?orderId=co_vip_01`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="custom-fulfillment-sheet"]')
+      await page.waitForSelector('[data-testid="linked-shipping-bill-SHP-20261217-BB0011223344"]')
+
+      // Submit Stage 4 ship -> hits 409 UNPAID_SHIPPING_BILL_WARNING -> confirm override -> audit appears!
+      await page.locator('[data-testid="stage4-ship-form"] input').nth(1).fill('FDX-CO-101')
+      await page.click('[data-testid="ship-order-submit"]')
+      await page.waitForSelector('[data-testid="unpaid-shipping-bill-override-dialog"]')
+      await page.fill('[data-testid="force-ship-reason-input"]', 'Customer waived FedEx upgrade on call')
+      await page.click('[data-testid="confirm-force-ship-btn"]')
+      await page.waitForSelector('[data-testid="override-audit-SHP-20261217-BB0011223344"]')
+
+      assert.equal(state.capturedCustomShipPosts.length, 2)
+      assert.equal(state.capturedCustomShipPosts[0].force_ship_with_unpaid_shipping_bill, undefined)
+      assert.equal(state.capturedCustomShipPosts[1].force_ship_with_unpaid_shipping_bill, true)
+      assert.equal(
+        state.capturedCustomShipPosts[1].force_ship_reason,
+        'Customer waived FedEx upgrade on call'
+      )
+    })
+
+    await context.close()
+  } finally {
+    await browser.close()
+    if (nextProc) nextProc.kill('SIGTERM')
+    await new Promise<void>(resolve => mockServer.close(() => resolve()))
+  }
+})

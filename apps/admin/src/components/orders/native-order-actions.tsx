@@ -18,6 +18,9 @@ import {
   Truck,
 } from 'lucide-react'
 import { AdminApiError } from '@/lib/api-client'
+import type { UnpaidShippingBillWarning } from '@/lib/admin-types'
+import { extractUnpaidShippingBillWarning } from '@/lib/shipping-bills-helpers'
+import { UnpaidShippingBillOverrideDialog } from './unpaid-shipping-bill-override-dialog'
 import {
   canPerformNativeStandardWrite,
   classifyFulfillmentState,
@@ -185,6 +188,12 @@ export function NativeOrderActions({
   const [draftResetNotice, setDraftResetNotice] = React.useState<string | null>(null)
   const [shipSubmitting, setShipSubmitting] = React.useState(false)
 
+  // Unpaid shipping bill 409 soft-guard override dialog state
+  const [unpaidWarning, setUnpaidWarning] = React.useState<UnpaidShippingBillWarning | null>(null)
+  const [unpaidOverrideOpen, setUnpaidOverrideOpen] = React.useState(false)
+  const [unpaidOverrideError, setUnpaidOverrideError] = React.useState<string | null>(null)
+  const pendingShipParamsRef = React.useRef<Parameters<typeof phase4OrdersApi.fulfillAndShipNativeOrder>[0] | null>(null)
+
   // R4 P1-1: Bind tracking draft strictly to a specific target fulfillment ID
   const draftFulfillmentIdRef = React.useRef<string>('')
   const trackingNumberRef = React.useRef<string>('')
@@ -230,6 +239,10 @@ export function NativeOrderActions({
     setDraftResetNotice(null)
     setNoNotification(false)
     setShipError(null)
+    setUnpaidWarning(null)
+    setUnpaidOverrideOpen(false)
+    setUnpaidOverrideError(null)
+    pendingShipParamsRef.current = null
     setCancelDialogOpen(false)
     setCancelError(null)
     setRefundDialogOpen(false)
@@ -470,23 +483,34 @@ export function NativeOrderActions({
 
     const existingFulfillment = isCreatingNew ? null : selectedUnshippedFulfillment
 
+    const shipParams: Parameters<typeof phase4OrdersApi.fulfillAndShipNativeOrder>[0] = {
+      order: nativeOrder,
+      existingFulfillment,
+      selectedItems,
+      carrier: isCreatingNew ? validation.carrier : undefined,
+      trackingNumber: validation.trackingNumber,
+      trackingUrl: validation.trackingUrl,
+      locationId: isCreatingNew ? validation.locationId : undefined,
+      noNotification,
+    }
+
+    await executeFulfillAndShip(shipParams, targetOrderId, originSeq, originSessionId, false)
+  }
+
+  const executeFulfillAndShip = async (
+    shipParams: Parameters<typeof phase4OrdersApi.fulfillAndShipNativeOrder>[0],
+    targetOrderId: string,
+    originSeq: number,
+    originSessionId: number,
+    isOverrideRetry: boolean
+  ) => {
     if (!tryAcquireNativeOrderWriteLock(targetOrderId, 'ship')) return
     setShipSubmitting(true)
     setShipError(null)
+    setUnpaidOverrideError(null)
     let finalized = false
     try {
-      const result = await phase4OrdersApi.fulfillAndShipNativeOrder({
-        order: nativeOrder,
-        existingFulfillment,
-        selectedItems,
-        carrier: isCreatingNew ? validation.carrier : undefined,
-        trackingNumber: validation.trackingNumber,
-        trackingUrl: validation.trackingUrl,
-        locationId: isCreatingNew ? validation.locationId : undefined,
-        noNotification,
-      })
-      // Atomically bump mutationEpoch + set pendingReload=true BEFORE clearing inFlight
-      // so any currently mounted or reopened view reloads fresh state before unlocking writes!
+      const result = await phase4OrdersApi.fulfillAndShipNativeOrder(shipParams)
       completeNativeOrderWrite(targetOrderId, {
         bumpEpoch: true,
         pendingReload: true,
@@ -500,6 +524,9 @@ export function NativeOrderActions({
         trackingUrlRef.current = ''
         draftFulfillmentIdRef.current = ''
         setDraftResetNotice(null)
+        setUnpaidOverrideOpen(false)
+        setUnpaidWarning(null)
+        pendingShipParamsRef.current = null
         toast.success(
           result.createdNewFulfillment
             ? t('已创建发货单并标记已发货', 'Fulfillment created and marked shipped')
@@ -507,9 +534,21 @@ export function NativeOrderActions({
         )
       }
     } catch (err) {
+      const shippingWarning = extractUnpaidShippingBillWarning(err)
+      if (shippingWarning) {
+        completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
+        finalized = true
+        if (isSameSession(targetOrderId, originSessionId)) {
+          pendingShipParamsRef.current = shipParams
+          setUnpaidWarning(shippingWarning)
+          setUnpaidOverrideOpen(true)
+          if (isOverrideRetry) {
+            setUnpaidOverrideError(formatPhase4OrderError(err, locale))
+          }
+        }
+        return
+      }
       if (err instanceof NativeOrderPartialFulfillError) {
-        // R4 P1-1 & P1-2: Bind draft to the exact attempted fulfillment (or post-mutation sentinel)
-        // and force dual-GET reload before unlocking writes!
         draftFulfillmentIdRef.current =
           err.reason === 'create_uncertain' || !err.createdFulfillmentId
             ? POST_MUTATION_VERIFY_TARGET_ID
@@ -521,19 +560,21 @@ export function NativeOrderActions({
         })
         finalized = true
         if (isSameSession(targetOrderId, originSessionId)) {
-          setShipError(
+          const msg =
             err.requiresHardWriteLock ||
-              err.reason === 'create_uncertain' ||
-              err.reason === 'shipment_uncertain'
+            err.reason === 'create_uncertain' ||
+            err.reason === 'shipment_uncertain'
               ? formatPhase4OrderError(err, locale)
               : t(
                   `发货单 ${err.createdFulfillmentId || ''} 已创建，但标记发货失败：${formatPhase4OrderError(err, locale)}`,
                   `Fulfillment ${err.createdFulfillmentId || ''} was created, but marking shipped failed: ${formatPhase4OrderError(err, locale)}`
                 )
-          )
+          setShipError(msg)
+          if (isOverrideRetry) setUnpaidOverrideError(msg)
         }
       } else if (isUncertainFulfillmentMutationError(err)) {
-        draftFulfillmentIdRef.current = existingFulfillment?.id || POST_MUTATION_VERIFY_TARGET_ID
+        draftFulfillmentIdRef.current =
+          shipParams.existingFulfillment?.id || POST_MUTATION_VERIFY_TARGET_ID
         completeNativeOrderWrite(targetOrderId, {
           bumpEpoch: true,
           pendingReload: true,
@@ -541,13 +582,17 @@ export function NativeOrderActions({
         })
         finalized = true
         if (isSameSession(targetOrderId, originSessionId)) {
-          setShipError(formatPhase4OrderError(err, locale))
+          const msg = formatPhase4OrderError(err, locale)
+          setShipError(msg)
+          if (isOverrideRetry) setUnpaidOverrideError(msg)
         }
       } else {
         completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
         finalized = true
         if (isSameSession(targetOrderId, originSessionId)) {
-          setShipError(formatPhase4OrderError(err, locale))
+          const msg = formatPhase4OrderError(err, locale)
+          setShipError(msg)
+          if (isOverrideRetry) setUnpaidOverrideError(msg)
         }
       }
     } finally {
@@ -558,6 +603,22 @@ export function NativeOrderActions({
         setShipSubmitting(false)
       }
     }
+  }
+
+  const handleConfirmForceShip = async (reason: string) => {
+    const baseParams = pendingShipParamsRef.current
+    if (!baseParams || !canWrite || controlsLocked) return
+    await executeFulfillAndShip(
+      {
+        ...baseParams,
+        forceShipWithUnpaidShippingBill: true,
+        forceShipReason: reason,
+      },
+      nativeOrder.id,
+      sheetSeq,
+      sheetSessionId,
+      true
+    )
   }
 
   const handleConfirmCancel = async () => {
@@ -1728,6 +1789,19 @@ export function NativeOrderActions({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <UnpaidShippingBillOverrideDialog
+        warning={unpaidWarning}
+        open={unpaidOverrideOpen}
+        submitting={shipSubmitting}
+        error={unpaidOverrideError}
+        onOpenChange={open => {
+          if (!open && !shipSubmitting) {
+            setUnpaidOverrideOpen(false)
+            setUnpaidOverrideError(null)
+          }
+        }}
+        onConfirm={handleConfirmForceShip}
+      />
     </div>
   )
 }

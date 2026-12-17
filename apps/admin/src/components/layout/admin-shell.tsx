@@ -74,7 +74,7 @@ function resolveBreadcrumbs(
   if (pathname === '/') return [{ label: t('工作台', 'Dashboard') }]
   if (pathname === '/orders') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('全部订单', 'All Orders') }]
   if (pathname === '/orders/custom') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
-  if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('收款卡片 & 建草稿', 'Payment Cards & Drafts') }]
+  if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
   if (pathname === '/orders/legacy') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('历史归档（只读）', 'Legacy Archive') }]
   if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
   if (pathname === '/customers') return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
@@ -231,64 +231,64 @@ function AdminSidebarBody() {
                           </button>
                         </li>
                         {permissions.canAccessCustomOrders && (
-                          <>
-                            <li>
-                              <button
-                                type="button"
-                                onClick={() => navigate('/orders/custom')}
-                                data-testid="nav-orders-custom"
-                                className={cn(
-                                  'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
-                                  pathname === '/orders/custom'
-                                    ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
-                                    : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
-                                )}
-                              >
-                                <span className="truncate">{t('定制履约看板', 'Custom Kanban')}</span>
-                                {typeof sidebarCounts.customOrders === 'number' && (
-                                  <span
-                                    className={cn(
-                                      'text-[11px] tabular-nums',
-                                      pathname === '/orders/custom'
-                                        ? 'text-sidebar-primary-foreground/75'
-                                        : 'text-muted-foreground'
-                                    )}
-                                  >
-                                    {sidebarCounts.customOrders}
-                                  </span>
-                                )}
-                              </button>
-                            </li>
-                            <li>
-                              <button
-                                type="button"
-                                onClick={() => navigate('/orders/payment-cards')}
-                                data-testid="nav-orders-payment-cards"
-                                className={cn(
-                                  'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
-                                  pathname === '/orders/payment-cards'
-                                    ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
-                                    : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
-                                )}
-                              >
-                                <span className="truncate">
-                                  {t('收款卡片 & 建草稿', 'Payment Cards')}
+                          <li>
+                            <button
+                              type="button"
+                              onClick={() => navigate('/orders/custom')}
+                              data-testid="nav-orders-custom"
+                              className={cn(
+                                'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
+                                pathname === '/orders/custom'
+                                  ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
+                                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
+                              )}
+                            >
+                              <span className="truncate">{t('定制履约看板', 'Custom Kanban')}</span>
+                              {typeof sidebarCounts.customOrders === 'number' && (
+                                <span
+                                  className={cn(
+                                    'text-[11px] tabular-nums',
+                                    pathname === '/orders/custom'
+                                      ? 'text-sidebar-primary-foreground/75'
+                                      : 'text-muted-foreground'
+                                  )}
+                                >
+                                  {sidebarCounts.customOrders}
                                 </span>
-                                {typeof sidebarCounts.openCards === 'number' && (
-                                  <span
-                                    className={cn(
-                                      'text-[11px] tabular-nums',
-                                      pathname === '/orders/payment-cards'
-                                        ? 'text-sidebar-primary-foreground/75'
-                                        : 'text-muted-foreground'
-                                    )}
-                                  >
-                                    {sidebarCounts.openCards}
-                                  </span>
-                                )}
-                              </button>
-                            </li>
-                          </>
+                              )}
+                            </button>
+                          </li>
+                        )}
+                        {permissions.canAccessPaymentWorkbench && (
+                          <li>
+                            <button
+                              type="button"
+                              onClick={() => navigate('/orders/payment-cards')}
+                              data-testid="nav-orders-payment-cards"
+                              className={cn(
+                                'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
+                                pathname === '/orders/payment-cards'
+                                  ? 'bg-sidebar-primary font-medium text-sidebar-primary-foreground'
+                                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
+                              )}
+                            >
+                              <span className="truncate">
+                                {t('收款与账单', 'Payment & Billing')}
+                              </span>
+                              {typeof sidebarCounts.openCards === 'number' && (
+                                <span
+                                  className={cn(
+                                    'text-[11px] tabular-nums',
+                                    pathname === '/orders/payment-cards'
+                                      ? 'text-sidebar-primary-foreground/75'
+                                      : 'text-muted-foreground'
+                                  )}
+                                >
+                                  {sidebarCounts.openCards}
+                                </span>
+                              )}
+                            </button>
+                          </li>
                         )}
                         {permissions.canAccessLegacyOrders && (
                           <li>

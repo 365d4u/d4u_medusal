@@ -1769,6 +1769,7 @@ export function resolveShipmentDraftTargetTransition(params: {
 export function isUncertainFulfillmentMutationError(err: unknown): boolean {
   if (err instanceof NativeOrderPartialFulfillError) return true
   if (err instanceof AdminApiError) {
+    if (err.code === 'UNPAID_SHIPPING_BILL_WARNING') return false
     return err.status >= 500 || err.status === 408 || err.status === 409 || err.status === 429
   }
   return true
@@ -2086,7 +2087,7 @@ async function phase4RequestWithStatus<T>(
       typeof parsed.message === 'string' && parsed.message.trim()
         ? parsed.message.trim()
         : `Request failed (${res.status})`
-    throw new AdminApiError(res.status, rawMsg, code)
+    throw new AdminApiError(res.status, rawMsg, code, undefined, parsed)
   }
   return { status: res.status, data: parsed as T, headers: res.headers }
 }
@@ -2184,6 +2185,8 @@ export const phase4OrdersApi = {
       location_id: string
       no_notification?: boolean
       metadata?: Record<string, unknown>
+      force_ship_with_unpaid_shipping_bill?: boolean
+      force_ship_reason?: string
     },
     signal?: AbortSignal
   ): Promise<NativeMedusaOrderDetail> {
@@ -2211,6 +2214,8 @@ export const phase4OrdersApi = {
       items: Array<{ id: string; quantity: number }>
       labels: Array<{ tracking_number: string; tracking_url: string; label_url: string }>
       no_notification?: boolean
+      force_ship_with_unpaid_shipping_bill?: boolean
+      force_ship_reason?: string
     },
     signal?: AbortSignal
   ): Promise<NativeMedusaOrderDetail> {
@@ -2241,6 +2246,8 @@ export const phase4OrdersApi = {
     trackingUrl?: string
     locationId?: string | null
     noNotification?: boolean
+    forceShipWithUnpaidShippingBill?: boolean
+    forceShipReason?: string
     signal?: AbortSignal
   }): Promise<{
     order: NativeMedusaOrderDetail
@@ -2256,8 +2263,18 @@ export const phase4OrdersApi = {
       trackingUrl = '',
       locationId,
       noNotification,
+      forceShipWithUnpaidShippingBill,
+      forceShipReason,
       signal,
     } = params
+
+    const overrideFields =
+      forceShipWithUnpaidShippingBill && forceShipReason?.trim()
+        ? {
+            force_ship_with_unpaid_shipping_bill: true as const,
+            force_ship_reason: forceShipReason.trim(),
+          }
+        : {}
 
     const labels = [
       {
@@ -2277,6 +2294,7 @@ export const phase4OrdersApi = {
             items: shipmentItems,
             labels,
             ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
+            ...overrideFields,
           },
           signal
         )
@@ -2343,6 +2361,7 @@ export const phase4OrdersApi = {
           location_id: cleanLocationId,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
           metadata,
+          ...overrideFields,
         },
         signal
       )
@@ -2454,6 +2473,7 @@ export const phase4OrdersApi = {
           items: shipmentItems.length > 0 ? shipmentItems : fulfillItems,
           labels,
           ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
+          ...overrideFields,
         },
         signal
       )

@@ -8,6 +8,11 @@ export interface NavPermissions {
   canAccessOrders: boolean
   canAccessNativeOrders: boolean
   canAccessCustomOrders: boolean
+  canAccessShippingBills: boolean
+  canRefundShippingBills: boolean
+  canAccessManualInvoices: boolean
+  canCreateManualInvoices: boolean
+  canAccessPaymentWorkbench: boolean
   canAccessLegacyWp: boolean
   canAccessLegacyInvoices: boolean
   canAccessLegacyOrders: boolean
@@ -61,6 +66,11 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessOrders: false,
       canAccessNativeOrders: false,
       canAccessCustomOrders: false,
+      canAccessShippingBills: false,
+      canRefundShippingBills: false,
+      canAccessManualInvoices: false,
+      canCreateManualInvoices: false,
+      canAccessPaymentWorkbench: false,
       canAccessLegacyWp: false,
       canAccessLegacyInvoices: false,
       canAccessLegacyOrders: false,
@@ -94,8 +104,11 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const analytics = superAdmin || pages.has('tracking')
   const nativeOrders = superAdmin || pages.has('orders')
   const customOrders = superAdmin || pages.has('custom-orders')
+  const shippingBills = superAdmin || pages.has('orders') || pages.has('custom-orders')
   const legacyWp = superAdmin || pages.has('orders')
   const legacyInvoices = superAdmin || pages.has('invoices')
+  const createManualInvoices = superAdmin || (pages.has('invoices') && grant.create_invoices === true)
+  const paymentWorkbench = customOrders || shippingBills || legacyInvoices
   const orders = superAdmin || pages.has('orders') || pages.has('custom-orders') || pages.has('invoices')
   const products = superAdmin || pages.has('products')
   const customers = superAdmin || pages.has('customers')
@@ -108,6 +121,11 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessOrders: orders,
     canAccessNativeOrders: nativeOrders,
     canAccessCustomOrders: customOrders,
+    canAccessShippingBills: shippingBills,
+    canRefundShippingBills: finance,
+    canAccessManualInvoices: legacyInvoices,
+    canCreateManualInvoices: createManualInvoices,
+    canAccessPaymentWorkbench: paymentWorkbench,
     canAccessLegacyWp: legacyWp,
     canAccessLegacyInvoices: legacyInvoices,
     canAccessLegacyOrders: legacyWp || legacyInvoices,

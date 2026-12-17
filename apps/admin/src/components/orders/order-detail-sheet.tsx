@@ -53,7 +53,9 @@ import {
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { NativeOrderActions } from './native-order-actions'
+import { LinkedShippingBillsCard } from './linked-shipping-bills-card'
 import { PaymentPoolBar, StatusDotPill, type UnifiedOrderRow } from './order-visuals'
+import { normalizeNativeSourceOrderNo } from '@/lib/shipping-bills-helpers'
 
 export function OrderDetailSheet({
   order,
@@ -536,6 +538,16 @@ export function OrderDetailSheet({
                 </div>
               </div>
 
+              {/* Linked Shipping Fee Bills (Custom Order) */}
+              <LinkedShippingBillsCard
+                sourceOrderType="custom_order"
+                sourceOrderId={customDetail.order.id}
+                sourceOrderNo={customDetail.order.order_no}
+                customerEmail={customDetail.order.customer_email}
+                customerId={customDetail.order.customer_id}
+                refreshKey={reloadNonce}
+              />
+
               {/* Authoritative 4-Stage Watermark Gate */}
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold text-foreground">
@@ -868,6 +880,24 @@ export function OrderDetailSheet({
                       )}
                     </div>
                   </div>
+
+                  {/* Linked Shipping Fee Bills (Native Standard Order) */}
+                  <LinkedShippingBillsCard
+                    sourceOrderType="native_order"
+                    sourceOrderId={nativeOrder.id}
+                    sourceOrderNo={normalizeNativeSourceOrderNo(
+                      nativeOrder.display_id,
+                      orderCenterDetail.order_no || order?.orderNo
+                    )}
+                    customerEmail={
+                      nativeOrder.email ||
+                      nativeOrder.customer?.email ||
+                      order?.customerEmail ||
+                      ''
+                    }
+                    customerId={nativeOrder.customer?.id || null}
+                    refreshKey={coord.mutationEpoch + reloadNonce}
+                  />
 
                   {Boolean(effectiveRefreshLockErrorObj) && (
                     <div
