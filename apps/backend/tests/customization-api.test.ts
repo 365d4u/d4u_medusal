@@ -37,9 +37,9 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual', STOREFRONT_URL: origin })
   delete process.env.CUSTOM_STOREFRONT_URL
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key]; Object.assign(process.env, original) })
-  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance' }
+  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance', 'finance-only': 'finance' }
   const grant = (id: string) => ({ enabled: true, super_admin: id === 'admin', create_invoices: false, manage_payment_limit: id === 'limit-manager',
-    pages: id === 'viewer' ? ['orders'] : ['custom-orders'], custom_order_role: orderRoles[id] ?? 'staff' })
+    pages: id === 'viewer' ? ['orders'] : id === 'finance-only' ? [] : ['custom-orders'], custom_order_role: orderRoles[id] ?? 'staff' })
   await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY, deleted_at timestamptz);
     CREATE TABLE customer(id text PRIMARY KEY,has_account boolean,deleted_at timestamptz);
     CREATE TABLE cart(id text PRIMARY KEY,customer_id text,sales_channel_id text,deleted_at timestamptz,metadata jsonb);
@@ -53,7 +53,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     INSERT INTO cart_payment_collection VALUES('test-cart','collection',null),('unscoped-cart','unscoped-collection',null);
     CREATE TABLE d4u_content_record(id text PRIMARY KEY, key text, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
     CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;`)
-  for (const id of ['admin', 'employee', 'manager', 'finance', 'order-admin', 'limit-manager', 'viewer']) {
+  for (const id of ['admin', 'employee', 'manager', 'finance', 'finance-only', 'order-admin', 'limit-manager', 'viewer']) {
     await pg.query('INSERT INTO "user"(id) VALUES ($1)', [id])
     await pg.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)', [id, 'staff:' + id, JSON.stringify(grant(id))])
   }
@@ -904,7 +904,13 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     const refund={amount_cents:500,idempotency_key:'partial',reason:'Discount'}
     const refundPath=path+'/'+bill.id+'/refund'
     await request(refundPath,403,'employee',refund)
-    const refunded=await request(refundPath,200,'finance',refund)
+    const paid=(await request(path+'/'+bill.id,200,'finance-only')).bill
+    assert.equal(paid.status,'paid')
+    assert.deepEqual((await request(path+'?q='+bill.bill_no,200,'finance-only')).bills,[paid])
+    await request(path,403,'finance-only',input)
+    await request(path+'/'+bill.id+'/cancel',403,'finance-only',{reason:'Test'})
+    await request(issue,403,'finance-only',{items:[item]})
+    const refunded=await request(refundPath,200,'finance-only',refund)
     assert.equal(refunded.bill.refunded_total_cents,500)
     assert.equal(refunded.bill.status,'paid')
     assert.deepEqual(await request(refundPath,200,'finance',refund),refunded)

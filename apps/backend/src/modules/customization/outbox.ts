@@ -173,7 +173,7 @@ async function verifyReceipt(rt:CustomizationRuntime,event:Delivery) {
       AND CASE WHEN $1='captured' THEN t.id=$2 AND t.payment_card_id IS NULL ELSE t.payment_card_id=$2 END`,[kind,id])
   if (kind==='card-settled') {
     const bills=await db.query(`SELECT id,bill_no AS order_no,source_order_no,customer_id,customer_email,status,
-      amount_cents,currency_code,true AS shipping FROM d4u_shipping_fee_bill
+      amount_cents,refunded_total_cents,currency_code,true AS shipping FROM d4u_shipping_fee_bill
       WHERE paid_payment_card_id=$1 AND deleted_at IS NULL`,[id])
     rows.push(...bills.rows)
   }
@@ -196,6 +196,7 @@ async function verifyReceipt(rt:CustomizationRuntime,event:Delivery) {
       if (shippingOwner.trim().toLowerCase()!==email.recipient.toLowerCase()) return 'SUPPRESS_RECIPIENT_CHANGED'
       if (item.item_type!=='shipping_fee_bill' || item.source_order_no!==r.source_order_no) return 'INVALID_OUTBOX_PAYLOAD'
       if (r.status!=='paid') return 'SUPPRESS_FULL_REFUND'
+      if (Number(r.refunded_total_cents)>0) return 'SUPPRESS_LEDGER_REVIEW'
       continue
     }
     if ([r.current_email,r.native_email].some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))

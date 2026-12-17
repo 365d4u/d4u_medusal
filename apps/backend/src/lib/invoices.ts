@@ -1,4 +1,5 @@
 import { freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
+import type { Connection } from '../modules/customization/store'
 import { requireOrdinary } from './native-order-boundary'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
@@ -71,20 +72,26 @@ export async function invoiceRecordByToken(token: string) {
   if (id === null) throw invalidLink()
   return invoiceRecord(String(id), token)
 }
-export async function invoiceOrder(scope:any,record:any){
+export async function invoiceOrderSnapshot(scope:any,record:any,connection:Connection){
   const {data}=await scope.resolve("query").graph({entity:"order",filters:{id:record.order_id},fields:["id","display_id","status","created_at","customer_id","email","currency_code","total","metadata","items.*","items.tax_lines.*","items.adjustments.*","shipping_methods.*","shipping_methods.tax_lines.*","shipping_methods.adjustments.*","credit_lines.*","transactions.*","summary.*","shipping_address.*","billing_address.*","payment_collections.*","payment_collections.payment_sessions.*","payment_collections.payments.*","payment_collections.payments.captures.*"]})
   if(!data[0] || data[0].id!==record.order_id || (record.payment_collection_id &&
       !data[0].payment_collections?.some(p=>p.id===record.payment_collection_id)))
     throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice order not found.")
   // Other read models use this graph helper with only an order_id.
-  if (record.payment_collection_id || record.display_id) await requireOrdinary(db(),[record.order_id])
-  data[0].payment_settings=await checkoutPaymentSettings()
-  return record.payment_collection_id ? invoiceReceiptView(db(),data[0]) : data[0]
+  if (record.payment_collection_id || record.display_id) await requireOrdinary(connection,[record.order_id])
+  return data[0]
+}
+export async function invoiceOrder(scope:any,record:any){
+  const order=await invoiceOrderSnapshot(scope,record,db())
+  order.payment_settings=await checkoutPaymentSettings()
+  return record.payment_collection_id ? invoiceReceiptView(db(),order) : order
+}
+export function invoiceStatus(record:any,order:any){
+  const captured=(order.payment_collections||[]).reduce((n:number,p:any)=>n+Number(p.captured_amount||0),0)
+  return ["canceled","cancelled"].includes(order.status)?"canceled":captured>=Number(record.amount)?"paid":"unpaid"
 }
 export function invoiceView(record:any,order:any,admin=false){
-  const captured=(order.payment_collections||[]).reduce((n:number,p:any)=>n+Number(p.captured_amount||0),0)
-  const paid=captured>=Number(record.amount)
-  const view:any={id:record.order_id,display_id:record.display_id,created_at:record.created_at,amount:record.amount,currency_code:record.currency_code,status:["canceled","cancelled"].includes(order.status)?"canceled":paid?"paid":"unpaid",email:order.email||"",items:order.items.map((i:any)=>({title:i.title,quantity:i.quantity,unit_price:i.unit_price,thumbnail:i.thumbnail})),shipping_address:order.shipping_address,billing_address:order.billing_address}
+  const view:any={id:record.order_id,display_id:record.display_id,created_at:record.created_at,amount:record.amount,currency_code:record.currency_code,status:invoiceStatus(record,order),email:order.email||"",items:order.items.map((i:any)=>({title:i.title,quantity:i.quantity,unit_price:i.unit_price,thumbnail:i.thumbnail})),shipping_address:order.shipping_address,billing_address:order.billing_address}
   view.payment_choice=invoicePaymentChoice(record,order)
   view.ocean_allowed=oceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
   view.payment_methods=order.payment_settings?.methods

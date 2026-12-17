@@ -69,6 +69,33 @@ test('standalone and bundled receipts include shipping without a fictitious orde
   assert.doesNotMatch(mixed.text,/custom-orders\/shp_|internal-only/)
 })
 
+test('a shipping refund before dispatch suppresses the original standalone or mixed receipt',async t=>{
+  const {rt,pg,card,settle,draft}=await fixture()
+  t.after(()=>pg.close())
+  const order=await draft()
+  const expected:Row[]=[]
+  for (const [kind,refund] of [['standalone',1],['mixed',250],['full',500]] as const) {
+    const {bill}=await createShippingFeeBill(rt,{actor:admin,body:{source_order_type:'custom_order',
+      source_order_id:order.id,source_order_no:order.order_no,customer_email:order.customer_email,amount_cents:500,
+      requested_shipping_method:'Express'}})
+    const issued=await card([{shipping_fee_bill_id:bill.id},...(kind==='mixed'?[{custom_order_id:order.id,amount_cents:500}]:[])])
+    await settle(issued.access_token,'refund-'+kind)
+    await pg.query('UPDATE d4u_shipping_fee_bill SET refunded_total_cents=$2,status=$3 WHERE id=$1',
+      [bill.id,refund,refund===500?'refunded':'paid'])
+    expected.push({aggregate_id:issued.id,status:'suppressed',last_error:refund===500?'SUPPRESS_FULL_REFUND':'SUPPRESS_LEDGER_REVIEW'})
+  }
+  await receiptOwners(pg)
+  const sent:Row[]=[]
+  await dispatchPendingCustomOutboxEvents(rt,{env:{...env,CUSTOM_ORDER_AMQP_URL:''},createTransport:()=>({
+    async sendMail(message:Row){sent.push(message);return {accepted:[message.to.address]}},close(){},
+  })})
+  const {rows}=await pg.query<Row>(`SELECT aggregate_id,status,last_error FROM d4u_custom_outbox_event
+    WHERE delivery_channel='customer_email'`)
+  assert.deepEqual(sent,[])
+  assert.equal(rows.length,expected.length)
+  for (const entry of expected) assert.deepEqual(rows.find(row=>row.aggregate_id===entry.aggregate_id),entry)
+})
+
 test('Queue configuration rejects legacy routing before connecting or claiming a delivery', () => {
   for (const queue of [' order_paid ', 'Order_Paid_Test', 'ORDER_PAID.live', 'order_paid:beta', 'order_paid-old', ' LEGACY_Q ', 'ｏｒｄｅｒ＿ｐａｉｄ']) {
     assert.throws(() => customAmqpSender({ CUSTOM_ORDER_AMQP_QUEUE: queue, PAID_QUEUE_NAME: 'legacy_q' }), /FORBIDDEN_LEGACY_QUEUE/)

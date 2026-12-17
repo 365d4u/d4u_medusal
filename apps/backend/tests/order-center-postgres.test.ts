@@ -911,6 +911,42 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       assert.deepEqual((await audit()).map(a=>a.action),['fulfill','ship'])
       assert.equal((await detail(id)).amounts.total_minor,39900)
     })
+    await sub.test('invoice void respects the order lock and fences native writes until cancellation finishes',async()=>{
+      const email=randomUUID()+'@example.test'
+      const invoice=await createInvoice(scope,{email,items:[{title:'Setting',unit_price:20,quantity:1}]},
+        user.id,randomUUID(),{suppressEmail:true})
+      const path='/admin/invoices/'+invoice.display_id+'/void'
+      const {payment_collection_id}=await invoiceRecord(String(invoice.display_id))
+      const states=async()=> (await db.query(`SELECT state FROM d4u_order_action
+        WHERE order_id=$1 AND action='native_write'`,[invoice.id])).rows
+      const other=await db.connect()
+      try {
+        await other.query('BEGIN')
+        await other.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['oc:'+invoice.id])
+        await request(path,409,{})
+        assert.deepEqual(await states(),[])
+      } finally {await other.query('ROLLBACK');other.release()}
+
+      const entered=latch(),resume=latch()
+      const original=orders.cancel
+      orders.cancel=(async(...args:any[])=>{
+        entered.release()
+        await resume.wait
+        return (original as Function).apply(orders,args)
+      }) as typeof original
+      try {
+        const pending=request(path,200,{})
+        await Promise.race([entered.wait,pending.then(()=>assert.fail('cancellation not entered'))])
+        assert.deepEqual(await states(),[{state:'running'}])
+        await request('/admin/payment-collections/'+payment_collection_id+'/mark-as-paid',409,{order_id:invoice.id})
+        await request('/admin/shipping-fee-bills',409,{source_order_type:'native_order',source_order_id:invoice.id,
+          source_order_no:String(invoice.display_id),customer_email:email,requested_shipping_method:'Express',amount_cents:500})
+        resume.release()
+        assert.equal((await pending).invoice.status,'canceled')
+        assert.equal((await request(path,200,{})).invoice.status,'canceled')
+        assert.deepEqual(await states(),[{state:'applied'}])
+      } finally {resume.release();orders.cancel=original}
+    })
     await sub.test('manual invoices use an IAM SID, live grants and the real Medusa workflows',async context=>{
       const previous={...process.env}
       context.after(()=>{process.env=previous})

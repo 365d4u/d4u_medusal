@@ -109,9 +109,9 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     return grant.pages.includes('custom-orders')
   if (/^\/admin\/shipping-fee-bills(?:\/|$)/.test(clean)) {
     if (method==='POST' && /^\/admin\/shipping-fee-bills\/[^/]+\/refund$/.test(clean)) return financeGrant(grant)
-    if (!grant.pages.some(p=>p==='orders'||p==='custom-orders')) return false
-    return method==='GET' ? /^\/admin\/shipping-fee-bills(?:\/[^/]+)?$/.test(clean)
-      : method==='POST' && /^\/admin\/shipping-fee-bills(?:\/[^/]+\/cancel)?$/.test(clean)
+    const orders=grant.pages.some(p=>p==='orders'||p==='custom-orders')
+    if (method==='GET') return (orders || financeGrant(grant)) && /^\/admin\/shipping-fee-bills(?:\/[^/]+)?$/.test(clean)
+    return orders && method==='POST' && /^\/admin\/shipping-fee-bills(?:\/[^/]+\/cancel)?$/.test(clean)
   }
   if (method==='GET' && clean==='/admin/payment-reconciliation/anomalies') return financeGrant(grant)
   if (method==='POST' && /^\/admin\/store-management\/(?:payment-connections|payment-policy|payments)$/.test(clean))
