@@ -614,6 +614,36 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       return sendJson(400, { message: 'Invalid R2 action' })
     }
 
+    // Minimal Medusa 2.23.2 store/channel/location stubs for Phase 4B catalog integration
+    if (pathname === '/admin/stores' && method === 'GET') {
+      return sendJson(200, {
+        stores: [
+          {
+            id: 'store_365d',
+            name: '365D4U Store',
+            default_sales_channel_id: 'sc_storefront',
+            default_location_id: 'sloc_warehouse',
+          },
+        ],
+        count: 1,
+      })
+    }
+    if (pathname === '/admin/sales-channels' && method === 'GET') {
+      return sendJson(200, {
+        sales_channels: [
+          { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: false },
+          { id: 'sc_storefront', name: '365D4U Storefront', is_disabled: false },
+        ],
+        count: 2,
+      })
+    }
+    if (pathname === '/admin/stock-locations' && method === 'GET') {
+      return sendJson(200, {
+        stock_locations: [{ id: 'sloc_warehouse', name: '365D4U Warehouse' }],
+        count: 1,
+      })
+    }
+
     // Categories & Tags (P2-1 pagination error + P2-2 >200 Load More & server search + delay hooks)
     if (pathname === '/admin/product-categories' && method === 'GET') {
       const offsetParam = Number(url.searchParams.get('offset') || '0')

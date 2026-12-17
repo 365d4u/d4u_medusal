@@ -1,0 +1,1265 @@
+'use client'
+
+import * as React from 'react'
+import { toast } from 'sonner'
+import {
+  AlertTriangle,
+  Boxes,
+  Layers,
+  Loader2,
+  Lock,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Warehouse,
+} from 'lucide-react'
+import { AdminApiError } from '@/lib/api-client'
+import { parseMajorToCents } from '@/lib/format'
+import { useAdminI18n } from '@/lib/i18n'
+import {
+  formatVariantPriceSummary,
+  resolveEditableVariantBaseUsdPrice,
+} from '@/lib/phase2-domains'
+import {
+  buildLosslessVariantUpdatePayload,
+  buildOptionValuesBatchDiff,
+  extractVariantOptionMap,
+  extractVariantPrimaryInventoryItem,
+  orderLocationsWithDefaultFirst,
+  parseCommaSeparatedOptionValues,
+  parseNonNegativeInventoryQuantity,
+  phase4CatalogApi,
+  type AdminInventoryItem,
+  type AdminProductOption,
+  type AdminStockLocation,
+  type Phase4ProductDetail,
+  type Phase4ProductVariant,
+} from '@/lib/phase4-catalog-api'
+import { useStaffSession } from '@/lib/session-context'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
+
+interface VariantInventoryPanelProps {
+  product: Phase4ProductDetail
+  defaultLocationId: string | null
+  onProductVariantsOptionsUpdated: (updated: Partial<Phase4ProductDetail>) => void
+  onRequestReloadProduct: () => Promise<void>
+}
+
+interface InventoryLoadState {
+  status: 'loading' | 'loaded' | 'error'
+  errorMessage?: string
+  locationsForbidden?: boolean
+}
+
+export function VariantInventoryPanel({
+  product,
+  defaultLocationId,
+  onProductVariantsOptionsUpdated,
+  onRequestReloadProduct,
+}: VariantInventoryPanelProps) {
+  const { locale, t } = useAdminI18n()
+  const { session, permissions } = useStaffSession()
+  const canWrite = permissions.canWriteNativeProducts
+  const canReadLocations = Boolean(
+    session?.grant?.super_admin || session?.grant?.pages?.includes('inventory')
+  )
+
+  const [inventoryState, setInventoryState] = React.useState<InventoryLoadState>({
+    status: 'loading',
+  })
+  const [richVariants, setRichVariants] = React.useState<Phase4ProductVariant[]>([])
+  const [stockLocations, setStockLocations] = React.useState<AdminStockLocation[]>([])
+
+  // Per-(variantId:locationId) stock quantity input draft, inline error, saving lock
+  const [stockInputs, setStockInputs] = React.useState<Record<string, string>>({})
+  const [stockErrors, setStockErrors] = React.useState<Record<string, string>>({})
+  const [savingStockKeys, setSavingStockKeys] = React.useState<Set<string>>(new Set())
+
+  // Option dialogs & delete confirm
+  const [optionDialogOpen, setOptionDialogOpen] = React.useState(false)
+  const [editingOption, setEditingOption] = React.useState<AdminProductOption | null>(null)
+  const [optTitleInput, setOptTitleInput] = React.useState('')
+  const [optValuesInput, setOptValuesInput] = React.useState('')
+  const [savingOption, setSavingOption] = React.useState(false)
+  const [confirmDeleteOptionId, setConfirmDeleteOptionId] = React.useState<string | null>(null)
+  const [deletingOptionId, setDeletingOptionId] = React.useState<string | null>(null)
+
+  // Variant create/edit dialog & delete confirm
+  const [variantDialogOpen, setVariantDialogOpen] = React.useState(false)
+  const [editingVariant, setEditingVariant] = React.useState<Phase4ProductVariant | null>(null)
+  const [varTitle, setVarTitle] = React.useState('')
+  const [varSku, setVarSku] = React.useState('')
+  const [varManageInventory, setVarManageInventory] = React.useState(true)
+  const [varAllowBackorder, setVarAllowBackorder] = React.useState(false)
+  const [varOptions, setVarOptions] = React.useState<Record<string, string>>({})
+  const [varUsdInput, setVarUsdInput] = React.useState('')
+  const [varInitialUsdInput, setVarInitialUsdInput] = React.useState('')
+  const [savingVariant, setSavingVariant] = React.useState(false)
+  const [confirmDeleteVariantId, setConfirmDeleteVariantId] = React.useState<string | null>(null)
+  const [deletingVariantId, setDeletingVariantId] = React.useState<string | null>(null)
+
+  const loadSeqRef = React.useRef(0)
+  const abortRef = React.useRef<AbortController | null>(null)
+
+  const syncStockInputsFromVariants = React.useCallback(
+    (variantsList: readonly Phase4ProductVariant[], locs: readonly AdminStockLocation[]) => {
+      const next: Record<string, string> = {}
+      for (const v of variantsList) {
+        const inv = extractVariantPrimaryInventoryItem(v)
+        if (!inv) continue
+        const levelByLoc = new Map(
+          (inv.location_levels || []).map(lvl => [lvl.location_id, lvl])
+        )
+        const locIds = new Set<string>(locs.map(l => l.id))
+        for (const lvl of inv.location_levels || []) locIds.add(lvl.location_id)
+        for (const locId of locIds) {
+          const lvl = levelByLoc.get(locId)
+          next[`${v.id}:${locId}`] = lvl !== undefined ? String(lvl.stocked_quantity) : ''
+        }
+      }
+      setStockInputs(next)
+      setStockErrors({})
+    },
+    []
+  )
+
+  const loadInventoryData = React.useCallback(async () => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const seq = ++loadSeqRef.current
+
+    setInventoryState({ status: 'loading' })
+    try {
+      const [variantsRes, locationsRes] = await Promise.all([
+        phase4CatalogApi.listProductVariantsWithInventory(product.id, controller.signal),
+        canReadLocations
+          ? phase4CatalogApi.listStockLocations(controller.signal).catch(err => {
+              if (err instanceof AdminApiError && err.status === 403) {
+                return { stock_locations: [] as AdminStockLocation[], forbidden: true as const }
+              }
+              throw err
+            })
+          : Promise.resolve({ stock_locations: [] as AdminStockLocation[], forbidden: false as const }),
+      ])
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return
+
+      const fetchedVariants = variantsRes.variants || []
+      const fetchedLocations = orderLocationsWithDefaultFirst(
+        locationsRes.stock_locations || [],
+        defaultLocationId
+      )
+      setRichVariants(fetchedVariants)
+      setStockLocations(fetchedLocations)
+      syncStockInputsFromVariants(fetchedVariants, fetchedLocations)
+      setInventoryState({
+        status: 'loaded',
+        locationsForbidden: 'forbidden' in locationsRes && Boolean(locationsRes.forbidden),
+      })
+    } catch (err) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return
+      setRichVariants([])
+      setInventoryState({
+        status: 'error',
+        errorMessage:
+          err instanceof Error
+            ? err.message
+            : t('加载变体库存失败', 'Failed to load variant inventory'),
+      })
+    }
+  }, [product.id, canReadLocations, defaultLocationId, syncStockInputsFromVariants, t])
+
+  React.useEffect(() => {
+    void loadInventoryData()
+    return () => {
+      abortRef.current?.abort()
+    }
+  }, [loadInventoryData])
+
+  const productOptions = product.options || []
+  const displayVariants: Phase4ProductVariant[] =
+    inventoryState.status === 'loaded' ? richVariants : product.variants || []
+
+  // ---- Option CRUD (Medusa 2.23.2 real routes: options/batch + product-options/:id) ----
+
+  const openCreateOption = () => {
+    if (!canWrite) return
+    setEditingOption(null)
+    setOptTitleInput('')
+    setOptValuesInput('')
+    setOptionDialogOpen(true)
+  }
+
+  const openEditOption = (opt: AdminProductOption) => {
+    if (!canWrite) return
+    setEditingOption(opt)
+    setOptTitleInput(opt.title || '')
+    setOptValuesInput((opt.values || []).map(v => v.value).join(', '))
+    setOptionDialogOpen(true)
+  }
+
+  const handleSaveOption = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canWrite || savingOption) return
+    const cleanTitle = optTitleInput.trim()
+    const parsedValues = parseCommaSeparatedOptionValues(optValuesInput)
+    if (!cleanTitle) {
+      toast.error(t('请输入规格选项名称', 'Option title is required'))
+      return
+    }
+    if (parsedValues.length === 0) {
+      toast.error(t('请至少输入一个规格值（逗号分隔）', 'Enter at least one option value'))
+      return
+    }
+
+    setSavingOption(true)
+    try {
+      if (!editingOption) {
+        const res = await phase4CatalogApi.batchProductOptions(product.id, {
+          add: [{ title: cleanTitle, values: parsedValues }],
+        })
+        if (res.product) {
+          onProductVariantsOptionsUpdated(res.product)
+        } else {
+          await onRequestReloadProduct()
+        }
+        toast.success(t(`已添加规格选项「${cleanTitle}」`, `Added option "${cleanTitle}"`))
+      } else {
+        const titleChanged = cleanTitle !== editingOption.title
+        const diff = buildOptionValuesBatchDiff(editingOption, parsedValues)
+
+        if (!titleChanged && !diff.hasChanges) {
+          setOptionDialogOpen(false)
+          return
+        }
+
+        if (titleChanged) {
+          await phase4CatalogApi.renameProductOption(editingOption.id, cleanTitle)
+        }
+        if (diff.hasChanges) {
+          await phase4CatalogApi.batchProductOptions(product.id, {
+            update: [
+              {
+                product_option_id: editingOption.id,
+                ...(diff.add.length > 0 ? { add: diff.add } : {}),
+                ...(diff.remove.length > 0 ? { remove: diff.remove } : {}),
+              },
+            ],
+          })
+        }
+        await onRequestReloadProduct()
+        toast.success(t(`已更新规格选项「${cleanTitle}」`, `Updated option "${cleanTitle}"`))
+      }
+      setOptionDialogOpen(false)
+      void loadInventoryData()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('保存规格选项失败', 'Failed to save option'))
+    } finally {
+      setSavingOption(false)
+    }
+  }
+
+  const handleConfirmDeleteOption = async (opt: AdminProductOption) => {
+    if (!canWrite || deletingOptionId) return
+    setDeletingOptionId(opt.id)
+    try {
+      const res = await phase4CatalogApi.batchProductOptions(product.id, {
+        remove: [opt.id],
+      })
+      setConfirmDeleteOptionId(null)
+      if (res.product) {
+        onProductVariantsOptionsUpdated(res.product)
+      } else {
+        await onRequestReloadProduct()
+      }
+      void loadInventoryData()
+      toast.success(t(`已移除规格选项「${opt.title}」`, `Removed option "${opt.title}"`))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('移除规格选项失败', 'Failed to remove option'))
+    } finally {
+      setDeletingOptionId(null)
+    }
+  }
+
+  // ---- Variant CRUD (Lossless P0-1 prices & P0-5 relation preservation) ----
+
+  const openCreateVariant = () => {
+    if (!canWrite) return
+    setEditingVariant(null)
+    setVarTitle('')
+    setVarSku('')
+    setVarManageInventory(true)
+    setVarAllowBackorder(false)
+    const defaults: Record<string, string> = {}
+    for (const opt of productOptions) {
+      const firstVal = opt.values?.[0]?.value
+      if (opt.title && firstVal) {
+        defaults[opt.title] = firstVal
+      }
+    }
+    setVarOptions(defaults)
+    setVarUsdInput('')
+    setVarInitialUsdInput('')
+    setVariantDialogOpen(true)
+  }
+
+  const openEditVariant = (v: Phase4ProductVariant) => {
+    if (!canWrite) return
+    setEditingVariant(v)
+    setVarTitle(v.title || '')
+    setVarSku(v.sku || '')
+    setVarManageInventory(v.manage_inventory !== false)
+    setVarAllowBackorder(Boolean(v.allow_backorder))
+    setVarOptions(extractVariantOptionMap(v, productOptions))
+    const priceRes = resolveEditableVariantBaseUsdPrice(v)
+    const initialUsd =
+      priceRes.kind === 'found' && Number.isFinite(priceRes.price.amount)
+        ? String(priceRes.price.amount)
+        : ''
+    setVarUsdInput(initialUsd)
+    setVarInitialUsdInput(initialUsd)
+    setVariantDialogOpen(true)
+  }
+
+  const editingPriceResolution = React.useMemo(
+    () => (editingVariant ? resolveEditableVariantBaseUsdPrice(editingVariant) : null),
+    [editingVariant]
+  )
+
+  const canEditUsdInDialog = React.useMemo(() => {
+    if (!editingVariant) return true
+    if (!editingPriceResolution) return false
+    if (editingPriceResolution.kind === 'found') return true
+    if (
+      editingPriceResolution.kind === 'no_base_usd' &&
+      editingPriceResolution.existingPrices.length === 0
+    ) {
+      return true
+    }
+    return false
+  }, [editingVariant, editingPriceResolution])
+
+  const handleSaveVariant = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canWrite || savingVariant) return
+
+    const cleanTitle = varTitle.trim()
+    if (!cleanTitle) {
+      toast.error(t('请输入变体名称', 'Variant title is required'))
+      return
+    }
+
+    const cleanOptions: Record<string, string> = {}
+    for (const opt of productOptions) {
+      const val = (varOptions[opt.title] || '').trim()
+      if (!val) {
+        toast.error(
+          t(`请为规格「${opt.title}」选择一个值`, `Select a value for option "${opt.title}"`)
+        )
+        return
+      }
+      cleanOptions[opt.title] = val
+    }
+
+    setSavingVariant(true)
+    try {
+      if (!editingVariant) {
+        let usdMajor: number | null = null
+        if (varUsdInput.trim()) {
+          const cents = parseMajorToCents(varUsdInput.trim(), { allowZero: false })
+          if (cents === null) {
+            toast.error(t('请输入合法的正数 USD 标价', 'Enter a valid positive USD price'))
+            setSavingVariant(false)
+            return
+          }
+          usdMajor = Number((cents / 100).toFixed(2))
+        }
+
+        const res = await phase4CatalogApi.createProductVariant(product.id, {
+          title: cleanTitle,
+          sku: varSku.trim() || null,
+          manage_inventory: varManageInventory,
+          allow_backorder: varAllowBackorder,
+          ...(Object.keys(cleanOptions).length > 0 ? { options: cleanOptions } : {}),
+          prices: usdMajor !== null ? [{ currency_code: 'usd', amount: usdMajor }] : [],
+        })
+        if (res.product) {
+          onProductVariantsOptionsUpdated(res.product)
+        }
+        toast.success(t(`已新建变体「${cleanTitle}」`, `Created variant "${cleanTitle}"`))
+      } else {
+        const usdChanged = canEditUsdInDialog && varUsdInput.trim() !== varInitialUsdInput.trim()
+        let nextUsdAmount: number | undefined = undefined
+        if (usdChanged && varUsdInput.trim()) {
+          const cents = parseMajorToCents(varUsdInput.trim(), { allowZero: false })
+          if (cents === null) {
+            toast.error(t('请输入合法的正数 USD 标价', 'Enter a valid positive USD price'))
+            setSavingVariant(false)
+            return
+          }
+          nextUsdAmount = Number((cents / 100).toFixed(2))
+        }
+
+        const built = buildLosslessVariantUpdatePayload(editingVariant, {
+          title: cleanTitle,
+          sku: varSku.trim() || null,
+          manage_inventory: varManageInventory,
+          allow_backorder: varAllowBackorder,
+          ...(Object.keys(cleanOptions).length > 0 ? { options: cleanOptions } : {}),
+          ...(nextUsdAmount !== undefined ? { newBaseUsdAmount: nextUsdAmount } : {}),
+        })
+
+        if (!built.ok) {
+          toast.error(
+            t(
+              '该变体包含受保护的多币种或规则价，已阻止覆盖价格',
+              'Variant has protected multi-currency or rule prices; price overwrite blocked'
+            )
+          )
+          setSavingVariant(false)
+          return
+        }
+
+        const res = await phase4CatalogApi.updateProductVariant(
+          product.id,
+          editingVariant.id,
+          built.payload
+        )
+        if (res.product) {
+          onProductVariantsOptionsUpdated(res.product)
+        }
+        toast.success(t(`已更新变体「${cleanTitle}」`, `Updated variant "${cleanTitle}"`))
+      }
+
+      setVariantDialogOpen(false)
+      void loadInventoryData()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('保存变体失败', 'Failed to save variant'))
+    } finally {
+      setSavingVariant(false)
+    }
+  }
+
+  const handleConfirmDeleteVariant = async (v: Phase4ProductVariant) => {
+    if (!canWrite || deletingVariantId) return
+    setDeletingVariantId(v.id)
+    try {
+      const res = await phase4CatalogApi.deleteProductVariant(product.id, v.id)
+      setConfirmDeleteVariantId(null)
+      if (res.parent) {
+        onProductVariantsOptionsUpdated(res.parent)
+      } else {
+        await onRequestReloadProduct()
+      }
+      void loadInventoryData()
+      toast.success(t(`已删除变体「${v.title}」`, `Deleted variant "${v.title}"`))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('删除变体失败', 'Failed to delete variant'))
+    } finally {
+      setDeletingVariantId(null)
+    }
+  }
+
+  // ---- Inventory Location Level Stock Adjustment ----
+
+  const handleSaveStockQuantity = async (
+    variant: Phase4ProductVariant,
+    inventoryItem: AdminInventoryItem,
+    locationId: string
+  ) => {
+    if (!canWrite || inventoryState.status !== 'loaded') return
+    const key = `${variant.id}:${locationId}`
+    if (savingStockKeys.has(key)) return
+
+    const parsed = parseNonNegativeInventoryQuantity(stockInputs[key] ?? '')
+    if (!parsed.ok) {
+      const msg =
+        parsed.reason === 'negative'
+          ? t('库存数量不能为负数', 'Quantity cannot be negative')
+          : parsed.reason === 'too_large'
+            ? t('库存数量超出上限', 'Quantity exceeds maximum')
+            : t('请输入非负整数（如 0、12）', 'Enter a non-negative integer (e.g. 0, 12)')
+      setStockErrors(prev => ({ ...prev, [key]: msg }))
+      toast.error(msg)
+      return
+    }
+
+    setStockErrors(prev => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+    setSavingStockKeys(prev => new Set(prev).add(key))
+
+    try {
+      const res = await phase4CatalogApi.saveInventoryLocationStock(
+        inventoryItem,
+        locationId,
+        parsed.value
+      )
+      const updatedItem = res.inventory_item
+      if (updatedItem?.id) {
+        setRichVariants(prev =>
+          prev.map(rv => {
+            if (rv.id !== variant.id) return rv
+            return {
+              ...rv,
+              inventory_items: (rv.inventory_items || []).map(link =>
+                link.inventory?.id === updatedItem.id || link.inventory_item_id === updatedItem.id
+                  ? { ...link, inventory: updatedItem }
+                  : link
+              ),
+            }
+          })
+        )
+        const updatedLevel = (updatedItem.location_levels || []).find(
+          l => l.location_id === locationId
+        )
+        if (updatedLevel) {
+          setStockInputs(prev => ({
+            ...prev,
+            [key]: String(updatedLevel.stocked_quantity),
+          }))
+        }
+      } else {
+        void loadInventoryData()
+      }
+      toast.success(
+        res.mode === 'create'
+          ? t(`已初始化仓库库存为 ${parsed.value}`, `Initialized stock quantity to ${parsed.value}`)
+          : t(`已更新在库数量为 ${parsed.value}`, `Updated stocked quantity to ${parsed.value}`)
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('更新库存失败', 'Failed to update stock')
+      setStockErrors(prev => ({ ...prev, [key]: msg }))
+      toast.error(msg)
+    } finally {
+      setSavingStockKeys(prev => {
+        const next = new Set(prev)
+        next.delete(key)
+        return next
+      })
+    }
+  }
+
+  return (
+    <div className="space-y-6" data-testid="variant-inventory-panel">
+      {!canWrite && (
+        <Alert variant="warning" data-testid="variants-readonly-alert">
+          <Lock className="h-4 w-4" />
+          <AlertDescription>
+            {t(
+              '规格选项、变体与库存修改仅超管可用，当前为只读视图。',
+              'Options, variants & inventory updates require superadmin; currently read-only.'
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* Section 1: Product Options */}
+      <div className="rounded-lg border border-border bg-white overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-zinc-50 px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-zinc-700" />
+            <span className="text-sm font-semibold text-foreground">
+              {t('规格选项', 'Product Options')}
+            </span>
+            <Badge variant="muted" className="text-[11px] tabular-nums">
+              {productOptions.length}
+            </Badge>
+          </div>
+          {canWrite && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={openCreateOption}
+              data-testid="add-option-btn"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t('新增选项', 'Add Option')}
+            </Button>
+          )}
+        </div>
+
+        {productOptions.length === 0 ? (
+          <div className="p-4 text-xs text-muted-foreground">
+            {t('暂无规格选项。', 'No product options defined.')}
+          </div>
+        ) : (
+          <div className="divide-y divide-border">
+            {productOptions.map(opt => {
+              const isConfirming = confirmDeleteOptionId === opt.id
+              const isDeleting = deletingOptionId === opt.id
+              return (
+                <div
+                  key={opt.id}
+                  data-testid={`product-option-row-${opt.id}`}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="text-sm font-medium text-foreground">{opt.title}</div>
+                    <div className="flex flex-wrap gap-1">
+                      {(opt.values || []).length > 0 ? (
+                        (opt.values || []).map(val => (
+                          <Badge
+                            key={val.id || val.value}
+                            variant="secondary"
+                            className="text-[11px] font-normal"
+                          >
+                            {val.value}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {canWrite && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isConfirming ? (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={Boolean(deletingOptionId)}
+                            onClick={() => void handleConfirmDeleteOption(opt)}
+                            data-testid={`confirm-delete-option-btn-${opt.id}`}
+                          >
+                            {isDeleting && <Loader2 className="h-3 w-3 animate-spin" />}
+                            {t('确认移除', 'Confirm Remove')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={Boolean(deletingOptionId)}
+                            onClick={() => setConfirmDeleteOptionId(null)}
+                          >
+                            {t('取消', 'Cancel')}
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openEditOption(opt)}
+                            data-testid={`edit-option-btn-${opt.id}`}
+                          >
+                            <Pencil className="h-3 w-3" />
+                            {t('编辑', 'Edit')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setConfirmDeleteOptionId(opt.id)}
+                            data-testid={`delete-option-btn-${opt.id}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                            <span className="sr-only">{t('移除选项', 'Remove option')}</span>
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Section 2: Variants & Stock Location Levels */}
+      <div className="rounded-lg border border-border bg-white overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-zinc-50 px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <Boxes className="h-4 w-4 text-zinc-700" />
+            <span className="text-sm font-semibold text-foreground">
+              {t('变体与现货库存', 'Variants & Stock')}
+            </span>
+            <Badge variant="muted" className="text-[11px] tabular-nums">
+              {displayVariants.length}
+            </Badge>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={inventoryState.status === 'loading'}
+              onClick={() => void loadInventoryData()}
+              data-testid="variant-inventory-refresh-btn"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${inventoryState.status === 'loading' ? 'animate-spin' : ''}`}
+              />
+              {t('刷新库存', 'Refresh Stock')}
+            </Button>
+            {canWrite && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={openCreateVariant}
+                data-testid="add-variant-btn"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t('新增变体', 'Add Variant')}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Honest 503 Hard-Lock Banner for Inventory (NEVER render fake 0!) */}
+        {inventoryState.status === 'error' && (
+          <div className="p-4 border-b border-border">
+            <Alert variant="destructive" data-testid="variant-inventory-load-error">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertTitle>
+                {t('库存数据加载失败（已锁定库存修改以防覆盖）', 'Inventory Load Failed (Stock Edits Locked)')}
+              </AlertTitle>
+              <AlertDescription className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span>{inventoryState.errorMessage}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void loadInventoryData()}
+                  data-testid="variant-inventory-retry-btn"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t('重试加载库存', 'Retry Inventory')}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          </div>
+        )}
+
+        {inventoryState.status === 'loading' && displayVariants.length === 0 ? (
+          <div className="space-y-3 p-4" data-testid="variant-inventory-loading">
+            <Skeleton className="h-16 w-full" />
+            <Skeleton className="h-16 w-full" />
+          </div>
+        ) : displayVariants.length === 0 ? (
+          <div className="p-6 text-center text-xs text-muted-foreground">
+            {t('暂无商品变体。', 'No product variants yet.')}
+          </div>
+        ) : (
+          <div className="divide-y divide-border">
+            {displayVariants.map(v => {
+              const isConfirmingDel = confirmDeleteVariantId === v.id
+              const isDeleting = deletingVariantId === v.id
+              const manageInv = v.manage_inventory !== false
+              const invItem =
+                inventoryState.status === 'loaded' ? extractVariantPrimaryInventoryItem(v) : null
+              const optEntries = Object.entries(extractVariantOptionMap(v, productOptions))
+
+              // Combine known stock locations + any location_id on existing levels
+              const locationList: AdminStockLocation[] = (() => {
+                const byId = new Map<string, AdminStockLocation>()
+                for (const loc of stockLocations) byId.set(loc.id, loc)
+                for (const lvl of invItem?.location_levels || []) {
+                  if (!byId.has(lvl.location_id)) {
+                    byId.set(lvl.location_id, { id: lvl.location_id, name: lvl.location_id })
+                  }
+                }
+                if (byId.size === 0 && defaultLocationId) {
+                  byId.set(defaultLocationId, { id: defaultLocationId, name: defaultLocationId })
+                }
+                return orderLocationsWithDefaultFirst(Array.from(byId.values()), defaultLocationId)
+              })()
+
+              return (
+                <div
+                  key={v.id}
+                  data-testid={`variant-inventory-card-${v.id}`}
+                  className="p-4 space-y-3"
+                >
+                  {/* Variant Header Row */}
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-foreground">{v.title}</span>
+                        <span className="text-xs font-mono text-muted-foreground">
+                          SKU: {v.sku || '—'}
+                        </span>
+                        {manageInv ? (
+                          <Badge variant="outline" className="text-[10px]">
+                            {t('跟踪库存', 'Tracked')}
+                          </Badge>
+                        ) : (
+                          <Badge variant="muted" className="text-[10px]">
+                            {t('不跟踪库存', 'Not Tracked')}
+                          </Badge>
+                        )}
+                        {v.allow_backorder && (
+                          <Badge variant="warning" className="text-[10px]">
+                            {t('允许超卖', 'Backorder')}
+                          </Badge>
+                        )}
+                      </div>
+
+                      {optEntries.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {optEntries.map(([k, val]) => (
+                            <Badge key={k} variant="secondary" className="text-[11px] font-normal">
+                              {k}: {val}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+
+                      {(v.prices || []).length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {(v.prices || []).map((pr, idx) => (
+                            <Badge
+                              key={pr.id || `${pr.currency_code}-${idx}`}
+                              variant="outline"
+                              className="text-[10px] font-normal tabular-nums"
+                            >
+                              {formatVariantPriceSummary(pr, locale)}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {canWrite && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isConfirmingDel ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={Boolean(deletingVariantId)}
+                              onClick={() => void handleConfirmDeleteVariant(v)}
+                              data-testid={`confirm-delete-variant-btn-${v.id}`}
+                            >
+                              {isDeleting && <Loader2 className="h-3 w-3 animate-spin" />}
+                              {t('确认删除', 'Confirm Delete')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={Boolean(deletingVariantId)}
+                              onClick={() => setConfirmDeleteVariantId(null)}
+                            >
+                              {t('取消', 'Cancel')}
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openEditVariant(v)}
+                              data-testid={`edit-variant-btn-${v.id}`}
+                            >
+                              <Pencil className="h-3 w-3" />
+                              {t('编辑', 'Edit')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setConfirmDeleteVariantId(v.id)}
+                              data-testid={`delete-variant-btn-${v.id}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                              <span className="sr-only">{t('删除变体', 'Delete variant')}</span>
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Inventory Location Levels Block */}
+                  {manageInv && (
+                    <div className="rounded-md border border-border bg-zinc-50 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-1.5 font-medium text-foreground">
+                          <Warehouse className="h-3.5 w-3.5 text-zinc-700" />
+                          <span>{t('分仓库存', 'Warehouse Stock')}</span>
+                        </div>
+                        {invItem?.id && (
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {invItem.id}
+                          </span>
+                        )}
+                      </div>
+
+                      {inventoryState.status === 'loading' ? (
+                        <Skeleton className="h-8 w-full" />
+                      ) : inventoryState.status === 'error' ? (
+                        <div
+                          className="text-xs text-red-600"
+                          data-testid={`variant-stock-locked-${v.id}`}
+                        >
+                          {t('库存暂不可用，请先点击上方重试。', 'Stock unavailable; retry above before editing.')}
+                        </div>
+                      ) : !invItem ? (
+                        <div className="text-xs text-muted-foreground">
+                          {t('未关联库存项', 'No inventory item linked')}
+                        </div>
+                      ) : locationList.length === 0 ? (
+                        <div className="text-xs text-muted-foreground">
+                          {t('暂无可用仓库', 'No stock locations available')}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {locationList.map(loc => {
+                            const level = (invItem.location_levels || []).find(
+                              l => l.location_id === loc.id
+                            )
+                            const key = `${v.id}:${loc.id}`
+                            const savingStock = savingStockKeys.has(key)
+                            const stockErr = stockErrors[key]
+                            const isDefaultLoc = Boolean(
+                              defaultLocationId && loc.id === defaultLocationId
+                            )
+
+                            return (
+                              <div
+                                key={loc.id}
+                                data-testid={`stock-level-row-${v.id}-${loc.id}`}
+                                className="flex flex-col gap-2 rounded-md border border-border bg-white px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-medium text-foreground">
+                                      {loc.name}
+                                    </span>
+                                    {isDefaultLoc && (
+                                      <Badge variant="default" className="text-[10px] px-1.5 py-0">
+                                        {t('默认仓', 'Default')}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  {level ? (
+                                    <div
+                                      className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground tabular-nums"
+                                      data-testid={`stock-level-stats-${v.id}-${loc.id}`}
+                                    >
+                                      <span>
+                                        {t('在库', 'Stocked')}:{' '}
+                                        <strong className="text-foreground">
+                                          {level.stocked_quantity}
+                                        </strong>
+                                      </span>
+                                      <span>
+                                        {t('预占', 'Reserved')}:{' '}
+                                        <strong className="text-foreground">
+                                          {level.reserved_quantity}
+                                        </strong>
+                                      </span>
+                                      <span>
+                                        {t('可用', 'Available')}:{' '}
+                                        <strong className="text-foreground">
+                                          {level.available_quantity}
+                                        </strong>
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <div
+                                      className="text-[11px] text-amber-700"
+                                      data-testid={`stock-level-uninitialized-${v.id}-${loc.id}`}
+                                    >
+                                      {t('未建库位', 'Not initialized at this location')}
+                                    </div>
+                                  )}
+                                  {stockErr && (
+                                    <p
+                                      className="text-[11px] text-red-600"
+                                      data-testid={`stock-qty-error-${v.id}-${loc.id}`}
+                                    >
+                                      {stockErr}
+                                    </p>
+                                  )}
+                                </div>
+
+                                {canWrite && (
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <Input
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={stockInputs[key] ?? ''}
+                                      onChange={e => {
+                                        const val = e.target.value
+                                        setStockInputs(prev => ({ ...prev, [key]: val }))
+                                        if (stockErrors[key]) {
+                                          setStockErrors(prev => {
+                                            const next = { ...prev }
+                                            delete next[key]
+                                            return next
+                                          })
+                                        }
+                                      }}
+                                      placeholder="0"
+                                      disabled={savingStock}
+                                      className="h-8 w-24 text-xs tabular-nums"
+                                      data-testid={`stock-qty-input-${v.id}-${loc.id}`}
+                                    />
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={savingStock}
+                                      onClick={() => void handleSaveStockQuantity(v, invItem, loc.id)}
+                                      data-testid={`stock-qty-save-${v.id}-${loc.id}`}
+                                    >
+                                      {savingStock && <Loader2 className="h-3 w-3 animate-spin" />}
+                                      {level ? t('更新库存', 'Save Stock') : t('建库位', 'Init Stock')}
+                                    </Button>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Option Create / Edit Dialog */}
+      <Dialog open={optionDialogOpen} onOpenChange={setOptionDialogOpen}>
+        <DialogContent className="max-w-md bg-background" data-testid="option-form-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {editingOption ? t('编辑规格选项', 'Edit Product Option') : t('新增规格选项', 'Add Product Option')}
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={e => void handleSaveOption(e)} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="opt-title-input">{t('选项名称 *', 'Option Title *')}</Label>
+              <Input
+                id="opt-title-input"
+                value={optTitleInput}
+                onChange={e => setOptTitleInput(e.target.value)}
+                placeholder={t('例如：Length / Color', 'e.g. Length / Color')}
+                disabled={savingOption}
+                required
+                data-testid="option-form-title-input"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="opt-values-input">
+                {t('选项值（逗号分隔）*', 'Option Values (comma-separated) *')}
+              </Label>
+              <Input
+                id="opt-values-input"
+                value={optValuesInput}
+                onChange={e => setOptValuesInput(e.target.value)}
+                placeholder="16 inch, 18 inch, 20 inch"
+                disabled={savingOption}
+                required
+                data-testid="option-form-values-input"
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setOptionDialogOpen(false)}
+                disabled={savingOption}
+              >
+                {t('取消', 'Cancel')}
+              </Button>
+              <Button type="submit" disabled={savingOption} data-testid="option-form-submit-btn">
+                {savingOption && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {editingOption ? t('保存选项', 'Save Option') : t('创建选项', 'Create Option')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Variant Create / Edit Dialog */}
+      <Dialog open={variantDialogOpen} onOpenChange={setVariantDialogOpen}>
+        <DialogContent className="max-w-lg bg-background" data-testid="variant-form-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {editingVariant ? t('编辑商品变体', 'Edit Product Variant') : t('新增商品变体', 'Add Product Variant')}
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={e => void handleSaveVariant(e)} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="var-title-input">{t('变体名称 *', 'Variant Title *')}</Label>
+                <Input
+                  id="var-title-input"
+                  value={varTitle}
+                  onChange={e => setVarTitle(e.target.value)}
+                  placeholder="18 inch / 14K Gold"
+                  disabled={savingVariant}
+                  required
+                  data-testid="variant-form-title-input"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="var-sku-input">SKU</Label>
+                <Input
+                  id="var-sku-input"
+                  value={varSku}
+                  onChange={e => setVarSku(e.target.value)}
+                  placeholder="CHAIN-18IN-14K"
+                  className="font-mono text-xs"
+                  disabled={savingVariant}
+                  data-testid="variant-form-sku-input"
+                />
+              </div>
+            </div>
+
+            {productOptions.length > 0 && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {productOptions.map(opt => {
+                  const vals = (opt.values || []).map(v => v.value).filter(Boolean)
+                  const currentVal = varOptions[opt.title] || ''
+                  return (
+                    <div key={opt.id} className="space-y-1.5">
+                      <Label>{opt.title} *</Label>
+                      {vals.length > 0 ? (
+                        <Select
+                          value={currentVal}
+                          onValueChange={val =>
+                            setVarOptions(prev => ({ ...prev, [opt.title]: val }))
+                          }
+                          disabled={savingVariant}
+                        >
+                          <SelectTrigger data-testid={`variant-form-option-${opt.title}`}>
+                            <SelectValue placeholder={t('请选择', 'Select value')} />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {vals.map(v => (
+                              <SelectItem key={v} value={v}>
+                                {v}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Input
+                          value={currentVal}
+                          onChange={e =>
+                            setVarOptions(prev => ({ ...prev, [opt.title]: e.target.value }))
+                          }
+                          disabled={savingVariant}
+                          data-testid={`variant-form-option-${opt.title}`}
+                        />
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="var-usd-input">
+                {t('基础美元价 (USD)', 'Base USD Price (USD)')}
+              </Label>
+              {canEditUsdInDialog ? (
+                <Input
+                  id="var-usd-input"
+                  type="text"
+                  inputMode="decimal"
+                  className="tabular-nums"
+                  value={varUsdInput}
+                  onChange={e => setVarUsdInput(e.target.value)}
+                  placeholder="299.00"
+                  disabled={savingVariant}
+                  data-testid="variant-form-usd-input"
+                />
+              ) : (
+                <div
+                  className="rounded-md border border-border bg-zinc-50 px-3 py-2 text-xs text-muted-foreground"
+                  data-testid="variant-form-usd-locked"
+                >
+                  {t(
+                    '该变体含非美元/规则价或多条 USD 价，已锁定价格字段（保存基础信息不会改动原有价格）。',
+                    'Non-USD, rule, or ambiguous USD prices detected; price field locked (saving metadata preserves existing prices).'
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-3 py-2.5">
+                <Label htmlFor="var-manage-inv" className="text-xs cursor-pointer">
+                  {t('跟踪库存', 'Manage Inventory')}
+                </Label>
+                <Switch
+                  id="var-manage-inv"
+                  checked={varManageInventory}
+                  disabled={savingVariant}
+                  onCheckedChange={setVarManageInventory}
+                  data-testid="variant-form-manage-inventory-switch"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-zinc-50 px-3 py-2.5">
+                <Label htmlFor="var-backorder" className="text-xs cursor-pointer">
+                  {t('缺货允许下单', 'Allow Backorder')}
+                </Label>
+                <Switch
+                  id="var-backorder"
+                  checked={varAllowBackorder}
+                  disabled={savingVariant}
+                  onCheckedChange={setVarAllowBackorder}
+                  data-testid="variant-form-allow-backorder-switch"
+                />
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setVariantDialogOpen(false)}
+                disabled={savingVariant}
+              >
+                {t('取消', 'Cancel')}
+              </Button>
+              <Button type="submit" disabled={savingVariant} data-testid="variant-form-submit-btn">
+                {savingVariant && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {editingVariant ? t('保存变体', 'Save Variant') : t('创建变体', 'Create Variant')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
