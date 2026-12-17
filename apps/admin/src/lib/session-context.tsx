@@ -51,6 +51,14 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     anomalies?: number
   }>({})
 
+  const pathnameRef = React.useRef(pathname)
+  pathnameRef.current = pathname
+  const routerRef = React.useRef(router)
+  routerRef.current = router
+  const sessionRef = React.useRef<StaffSession | null>(session)
+  sessionRef.current = session
+  const errorRef = React.useRef<string | null>(error)
+  errorRef.current = error
   const reauthInFlightRef = React.useRef(false)
   const loggingOutRef = React.useRef(false)
   const sessionAbortRef = React.useRef<AbortController | null>(null)
@@ -61,47 +69,59 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     const controller = new AbortController()
     sessionAbortRef.current = controller
 
-    setLoading(true)
+    // Avoid flashing the full-page shell skeleton when revalidating an already-active session in the background.
+    const hasActiveSession = sessionRef.current !== null && errorRef.current === null
+    if (!hasActiveSession) {
+      setLoading(true)
+    }
+    errorRef.current = null
     setError(null)
     try {
       const data = await adminApi.getSession(controller.signal)
       if (loggingOutRef.current || controller.signal.aborted) return
       if (!data.authenticated || data.pending_access || !data.grant?.enabled) {
+        sessionRef.current = null
         setPendingAccess(true)
         setSession(null)
         return
       }
+      sessionRef.current = data
       setSession(data)
       setPendingAccess(false)
     } catch (err) {
       if (loggingOutRef.current || controller.signal.aborted) return
       if (err instanceof AdminApiError) {
         if (err.status === 401) {
+          sessionRef.current = null
           setSession(null)
           setSidebarCounts({})
-          const normalizedPathname = stripBasePath(pathname || '/')
+          const normalizedPathname = stripBasePath(pathnameRef.current || '/')
           const target =
             normalizedPathname && normalizedPathname !== '/' && normalizedPathname !== '/login'
               ? `/login?returnTo=${encodeURIComponent(normalizedPathname)}`
               : '/login'
-          router.replace(target)
+          routerRef.current.replace(target)
           return
         }
         if (err.status === 403 || err.code === 'ADMIN_ACCESS_PENDING') {
+          sessionRef.current = null
           setPendingAccess(true)
           setSession(null)
           return
         }
+        errorRef.current = err.message
         setError(err.message)
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to load staff session.')
+        const message = err instanceof Error ? err.message : 'Failed to load staff session.'
+        errorRef.current = message
+        setError(message)
       }
     } finally {
       if (!loggingOutRef.current && sessionAbortRef.current === controller) {
         setLoading(false)
       }
     }
-  }, [pathname, router])
+  }, [])
 
   // Global business 401 handler: clear stale data, verify session once, redirect to /login.
   // Ignored while logout is in progress so late business 401s never trigger a second /api/auth/session or /login?returnTo=... navigation.
@@ -109,6 +129,7 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     registerUnauthorizedHandler(() => {
       if (loggingOutRef.current || reauthInFlightRef.current) return
       reauthInFlightRef.current = true
+      sessionRef.current = null
       setSession(null)
       setSidebarCounts({})
       void refreshSession().finally(() => {
@@ -130,9 +151,12 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     loggingOutRef.current = true
     sessionAbortRef.current?.abort()
     sessionAbortRef.current = null
+    sessionRef.current = null
+    errorRef.current = null
     setLoading(true)
     setSession(null)
     setPendingAccess(false)
+    setError(null)
     setSidebarCounts({})
     let endSessionUrl: string | null = null
     try {
@@ -147,8 +171,8 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
       window.location.assign(endSessionUrl)
       return
     }
-    router.replace('/login')
-  }, [router])
+    routerRef.current.replace('/login')
+  }, [])
 
   const permissions = React.useMemo(
     () => resolveNavPermissions(session?.grant),
@@ -160,22 +184,36 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
   const publicStorefrontUrl =
     session?.public_config?.storefront_url || getPublicStorefrontUrl()
 
+  const contextValue = React.useMemo<StaffSessionContextValue>(
+    () => ({
+      session,
+      permissions,
+      loading,
+      pendingAccess,
+      error,
+      publicMedusaAdminUrl,
+      publicStorefrontUrl,
+      refreshSession,
+      logout,
+      sidebarCounts,
+      setSidebarCounts,
+    }),
+    [
+      session,
+      permissions,
+      loading,
+      pendingAccess,
+      error,
+      publicMedusaAdminUrl,
+      publicStorefrontUrl,
+      refreshSession,
+      logout,
+      sidebarCounts,
+    ]
+  )
+
   return (
-    <StaffSessionContext.Provider
-      value={{
-        session,
-        permissions,
-        loading,
-        pendingAccess,
-        error,
-        publicMedusaAdminUrl,
-        publicStorefrontUrl,
-        refreshSession,
-        logout,
-        sidebarCounts,
-        setSidebarCounts,
-      }}
-    >
+    <StaffSessionContext.Provider value={contextValue}>
       {children}
     </StaffSessionContext.Provider>
   )

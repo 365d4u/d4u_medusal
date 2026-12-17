@@ -195,6 +195,10 @@ function createRealContractMockMedusa(options: {
       origin: string
     }>,
     revokedIamSids,
+    revokeIamSession: (sid: string) => {
+      iamSessions.delete(sid)
+      revokedIamSids.add(sid)
+    },
     failAnomaliesWith503: false,
     failContextWith503: false,
     failNextRefundWith503: false,
@@ -3315,6 +3319,147 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         state.iamConfig.console_iam_enabled = true
         state.iamConfig.password_login_enabled = true
         await r2Ctx.close()
+      }
+    })
+
+    await t.test('11. Item 277 SPA navigation persistence: sidebar/topbar never unmount, 0 extra /api/auth/session calls, and post-nav 401 preserves latest returnTo', async () => {
+      const spaCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const spaPage = await spaCtx.newPage()
+      spaPage.setDefaultTimeout(10_000)
+
+      const spaPageErrors: string[] = []
+      spaPage.on('pageerror', err => spaPageErrors.push(err.message))
+
+      let trackingSessionCalls = false
+      let sessionCallsDuringNav = 0
+      spaPage.on('request', req => {
+        if (!trackingSessionCalls) return
+        if (req.url().includes('/api/auth/session')) {
+          sessionCallsDuringNav++
+        }
+      })
+
+      try {
+        // Log in via 365D IAM landing on initial mount route '/' (Dashboard)
+        await spaPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
+        await spaPage.waitForSelector('[data-testid="login-feishu-iam-link"]')
+        await spaPage.click('[data-testid="login-feishu-iam-link"]')
+        await spaPage.waitForURL(u => u.pathname === '/')
+        await spaPage.waitForSelector('[data-testid="kpi-custom-orders"]')
+        await spaPage.waitForLoadState('networkidle')
+
+        // Mark <aside> and <header> DOM nodes to assert strict node identity across SPA transitions
+        const stamped = await spaPage.evaluate(() => {
+          const aside = document.querySelector('aside')
+          const header = document.querySelector('header')
+          ;(window as unknown as Record<string, unknown>).__sidebarNode = aside
+          ;(window as unknown as Record<string, unknown>).__headerNode = header
+          return Boolean(aside && header)
+        })
+        assert.equal(stamped, true, 'Expected <aside> and <header> to exist on console shell after login')
+
+        sessionCallsDuringNav = 0
+        trackingSessionCalls = true
+
+        const navSteps: Array<{
+          label: string
+          navTestId: string
+          expectedPathname: string
+          readySelector: string
+        }> = [
+          {
+            label: '/orders',
+            navTestId: 'nav-orders-all',
+            expectedPathname: '/orders',
+            readySelector: '[data-testid="orders-table"]',
+          },
+          {
+            label: '/orders/custom',
+            navTestId: 'nav-orders-custom',
+            expectedPathname: '/orders/custom',
+            readySelector: '[data-testid="custom-kanban-board"]',
+          },
+          {
+            label: '/orders/payment-cards',
+            navTestId: 'nav-orders-payment-cards',
+            expectedPathname: '/orders/payment-cards',
+            readySelector: '[data-testid="default-sku-badge"]',
+          },
+          {
+            label: '/finance/reconciliation',
+            navTestId: 'nav-finance-reconciliation',
+            expectedPathname: '/finance/reconciliation',
+            readySelector: '[data-testid="tab-finance-refunds"]',
+          },
+          {
+            label: '/',
+            navTestId: 'nav-dashboard',
+            expectedPathname: '/',
+            readySelector: '[data-testid="kpi-custom-orders"]',
+          },
+        ]
+
+        for (const step of navSteps) {
+          await spaPage.click(`[data-testid="${step.navTestId}"]`)
+          await spaPage.waitForURL(u => u.pathname === step.expectedPathname)
+          await spaPage.waitForSelector(step.readySelector)
+          await spaPage.waitForLoadState('networkidle')
+
+          const domIdentity = await spaPage.evaluate(() => {
+            const win = window as unknown as Record<string, unknown>
+            return {
+              sameAside: document.querySelector('aside') === win.__sidebarNode,
+              sameHeader: document.querySelector('header') === win.__headerNode,
+            }
+          })
+          assert.equal(
+            domIdentity.sameAside,
+            true,
+            `Sidebar <aside> MUST stay mounted (same DOM node) after navigating to ${step.label}`
+          )
+          assert.equal(
+            domIdentity.sameHeader,
+            true,
+            `Topbar <header> MUST stay mounted (same DOM node) after navigating to ${step.label}`
+          )
+          assert.equal(
+            sessionCallsDuringNav,
+            0,
+            `SPA navigation to ${step.label} MUST fire 0 extra /api/auth/session requests, got ${sessionCallsDuringNav}`
+          )
+        }
+
+        // Navigate from '/' to '/finance/reconciliation', then revoke IAM session and trigger a business 401:
+        // redirect MUST carry latest pathname '/finance/reconciliation' (NOT stale initial mount path '/').
+        await spaPage.click('[data-testid="nav-finance-reconciliation"]')
+        await spaPage.waitForURL(u => u.pathname === '/finance/reconciliation')
+        await spaPage.waitForSelector('[data-testid="tab-finance-refunds"]')
+        await spaPage.waitForLoadState('networkidle')
+        assert.equal(
+          sessionCallsDuringNav,
+          0,
+          `Expected 0 /api/auth/session requests before 401 expiry, got ${sessionCallsDuringNav}`
+        )
+
+        const spaCookies = await spaCtx.cookies(baseUrl)
+        const spaSid = spaCookies.find(c => c.name === 'd4u_console_iam_sid')?.value
+        assert.ok(spaSid, 'Expected d4u_console_iam_sid cookie in SPA regression context')
+
+        trackingSessionCalls = false
+        state.revokeIamSession(spaSid)
+
+        await spaPage.getByRole('button', { name: /全部刷新|Refresh All/ }).click()
+        await spaPage.waitForURL(u => u.pathname === '/login')
+        const redirectedUrl = new URL(spaPage.url())
+        assert.equal(
+          redirectedUrl.searchParams.get('returnTo'),
+          '/finance/reconciliation',
+          `Business 401 after SPA nav MUST redirect with latest pathname returnTo=/finance/reconciliation, got ${spaPage.url()}`
+        )
+
+        assert.deepEqual(spaPageErrors, [], `Uncaught page errors in SPA nav test: ${spaPageErrors.join('; ')}`)
+      } finally {
+        await spaCtx.close()
       }
     })
 
