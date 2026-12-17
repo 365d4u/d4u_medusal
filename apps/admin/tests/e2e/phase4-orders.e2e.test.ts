@@ -168,8 +168,12 @@ function createStrictPhase4MockMedusa() {
     failNextNativeOrderGet503For: 'ord_std_1' as string | null,
     delayNextFulfillMs: 0,
     failNextRefund503: false,
+    failNextRefund409: false,
     return202OnNextRefund: false,
     delayNextRefundMs: 0,
+    injectAmbiguousConcurrentFulfillFor: null as string | null,
+    omitFulfillmentsInCreateRespFor: null as string | null,
+    omitFinanceFor: new Set<string>(['ord_std_refetch503']),
     holdNextShipmentFor: null as string | null,
     heldShipmentStartedPromise: null as Promise<void> | null,
     releaseHeldShipment: () => {
@@ -463,6 +467,130 @@ function createStrictPhase4MockMedusa() {
         },
       ],
     },
+    ord_std_refetch503: {
+      // Used to test P1-2: missing finance/allocations fail-closed + create 200 -> omitted fulfillments -> refetch GET 503 hard write-lock!
+      id: 'ord_std_refetch503',
+      display_id: 9105,
+      status: 'pending',
+      fulfillment_status: 'not_fulfilled',
+      payment_status: 'captured',
+      email: 'nora@example.com',
+      currency_code: 'usd',
+      total: 140,
+      created_at: '2026-12-16T10:00:00.000Z',
+      updated_at: '2026-12-16T10:00:00.000Z',
+      canceled_at: null,
+      address_verified: true,
+      summary: {
+        paid_total: 140,
+        refunded_total: 0,
+        current_order_total: 140,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_5', email: 'nora@example.com', first_name: 'Nora', last_name: 'West' },
+      items: [
+        {
+          id: 'orli_9105_a',
+          title: 'Iced Hoop Earrings',
+          quantity: 1,
+          unit_price: 140,
+          variant_sku: 'HOOP-S925',
+          detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Nora',
+        last_name: 'West',
+        address_1: '101 King St',
+        city: 'Austin',
+        province: 'TX',
+        postal_code: '78701',
+        country_code: 'us',
+        phone: '+1 512-555-0133',
+      },
+      fulfillments: [],
+      payment_collections: [
+        {
+          id: 'pay_col_9105',
+          currency_code: 'usd',
+          status: 'completed',
+          payments: [
+            {
+              id: 'pay_9105_paypal',
+              provider_id: 'pp_paypal_paypal',
+              currency_code: 'usd',
+              amount: 140,
+              captured_at: '2026-12-16T10:01:00.000Z',
+              canceled_at: null,
+              captures: [{ id: 'cap_9105_1', amount: 140, created_at: '2026-12-16T10:01:00.000Z' }],
+              refunds: [],
+            },
+          ],
+        },
+      ],
+    },
+    ord_std_ambig: {
+      // Used to test P1-1: concurrent fulfillment creation ambiguity stops without shipping onto wrong UPS package!
+      id: 'ord_std_ambig',
+      display_id: 9106,
+      status: 'pending',
+      fulfillment_status: 'not_fulfilled',
+      payment_status: 'captured',
+      email: 'leo@example.com',
+      currency_code: 'usd',
+      total: 200,
+      created_at: '2026-12-16T11:00:00.000Z',
+      updated_at: '2026-12-16T11:00:00.000Z',
+      canceled_at: null,
+      address_verified: true,
+      summary: {
+        paid_total: 200,
+        refunded_total: 0,
+        current_order_total: 200,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_6', email: 'leo@example.com', first_name: 'Leo', last_name: 'Park' },
+      items: [
+        {
+          id: 'orli_9106_a',
+          title: 'Tennis Bracelet 5mm',
+          quantity: 2,
+          unit_price: 100,
+          variant_sku: 'TENNIS-5MM',
+          detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Leo',
+        last_name: 'Park',
+        address_1: '400 Lake Ave',
+        city: 'Chicago',
+        province: 'IL',
+        postal_code: '60601',
+        country_code: 'us',
+        phone: '+1 312-555-0188',
+      },
+      fulfillments: [],
+      payment_collections: [
+        {
+          id: 'pay_col_9106',
+          currency_code: 'usd',
+          status: 'completed',
+          payments: [
+            {
+              id: 'pay_9106_paypal',
+              provider_id: 'pp_paypal_paypal',
+              currency_code: 'usd',
+              amount: 200,
+              captured_at: '2026-12-16T11:01:00.000Z',
+              canceled_at: null,
+              captures: [{ id: 'cap_9106_1', amount: 200, created_at: '2026-12-16T11:01:00.000Z' }],
+              refunds: [],
+            },
+          ],
+        },
+      ],
+    },
   }
 
   const customOrder = {
@@ -612,11 +740,15 @@ function createStrictPhase4MockMedusa() {
       review_reasons: [],
       allowed_actions,
       blocked_actions,
-      finance: {
-        reserved_minor: 0,
-        refundable_minor: Math.max(0, capturedMinor - refundedMinor),
-        allocations,
-      },
+      ...(state.omitFinanceFor.has(nat.id)
+        ? {}
+        : {
+            finance: {
+              reserved_minor: 0,
+              refundable_minor: Math.max(0, capturedMinor - refundedMinor),
+              allocations,
+            },
+          }),
     }
   }
 
@@ -743,6 +875,8 @@ function createStrictPhase4MockMedusa() {
         buildOrderCenterSummaryFromNative(nativeOrders.ord_std_packed, isSuper),
         buildOrderCenterSummaryFromNative(nativeOrders.ord_std_cancel, isSuper),
         buildOrderCenterSummaryFromNative(nativeOrders.ord_std_ocean, isSuper),
+        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_refetch503, isSuper),
+        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_ambig, isSuper),
         buildCustomCenterSummary(),
       ]
       const kind = url.searchParams.get('order_kind')
@@ -903,25 +1037,63 @@ function createStrictPhase4MockMedusa() {
       }
 
       const newFulId = `ful_created_${++fulSeq}`
-      nat.fulfillments.push({
-        id: newFulId,
-        location_id: body.location_id.trim(),
-        packed_at: '2026-12-17T04:00:00.000Z',
-        shipped_at: null,
-        delivered_at: null,
-        canceled_at: null,
-        items: items.map((i, idx) => ({
-          id: `fi_${fulSeq}_${idx}`,
-          line_item_id: i.id,
-          quantity: i.quantity,
-        })),
-        labels: [],
-        metadata: (body.metadata as Record<string, unknown> | undefined) ?? null,
-      })
+      if (state.injectAmbiguousConcurrentFulfillFor === id) {
+        state.injectAmbiguousConcurrentFulfillFor = null
+        // Simulate another operator concurrently creating a UPS package AND metadata stripped
+        nat.fulfillments.push({
+          id: 'ful_concurrent_ups',
+          location_id: body.location_id.trim(),
+          packed_at: '2026-12-17T03:59:00.000Z',
+          shipped_at: null,
+          delivered_at: null,
+          canceled_at: null,
+          items: [{ id: `fi_ups_${fulSeq}`, line_item_id: items[0].id, quantity: 1 }],
+          labels: [],
+          metadata: { carrier: 'UPS' },
+        })
+        nat.fulfillments.push({
+          id: newFulId,
+          location_id: body.location_id.trim(),
+          packed_at: '2026-12-17T04:00:00.000Z',
+          shipped_at: null,
+          delivered_at: null,
+          canceled_at: null,
+          items: items.map((i, idx) => ({
+            id: `fi_${fulSeq}_${idx}`,
+            line_item_id: i.id,
+            quantity: i.quantity,
+          })),
+          labels: [],
+          // Metadata stripped so client cannot match client_fulfillment_ref -> MUST treat as ambiguous!
+          metadata: { carrier: 'DHL' },
+        })
+      } else {
+        nat.fulfillments.push({
+          id: newFulId,
+          location_id: body.location_id.trim(),
+          packed_at: '2026-12-17T04:00:00.000Z',
+          shipped_at: null,
+          delivered_at: null,
+          canceled_at: null,
+          items: items.map((i, idx) => ({
+            id: `fi_${fulSeq}_${idx}`,
+            line_item_id: i.id,
+            quantity: i.quantity,
+          })),
+          labels: [],
+          metadata: (body.metadata as Record<string, unknown> | undefined) ?? null,
+        })
+      }
       const allFulfilled = nat.items.every(i => i.detail.fulfilled_quantity >= i.quantity)
       nat.fulfillment_status = allFulfilled ? 'fulfilled' : 'partially_fulfilled'
       state.fulfillmentPosts.push({ orderId: id, status: 200, body })
-      return sendJson(200, { order: structuredClone(nat) })
+
+      const responseOrder = structuredClone(nat)
+      if (state.omitFulfillmentsInCreateRespFor === id) {
+        state.omitFulfillmentsInCreateRespFor = null
+        responseOrder.fulfillments = []
+      }
+      return sendJson(200, { order: responseOrder })
     }
 
     // Native Medusa POST /admin/orders/:id/fulfillments/:fulfillment_id/shipments
@@ -1058,6 +1230,15 @@ function createStrictPhase4MockMedusa() {
         state.failNextRefund503 = false
         state.refundPosts.push({ paymentId, status: 503, body, headerKey })
         return sendJson(503, { code: 'ORDER_SOURCE_UNAVAILABLE', message: 'Gateway timeout (503)' })
+      }
+
+      if (state.failNextRefund409) {
+        state.failNextRefund409 = false
+        state.refundPosts.push({ paymentId, status: 409, body, headerKey })
+        return sendJson(409, {
+          code: 'ORDER_ACTION_CONFLICT',
+          message: 'Refund action still in flight',
+        })
       }
 
       if (state.return202OnNextRefund) {
@@ -1243,6 +1424,13 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     await page.click('[data-testid="native-ship-submit-btn"]')
     await state.heldShipmentStartedPromise
 
+    // R2 P0-1: While shipment is in flight on #9102, Refund button on #9102 MUST be disabled (unified per-order write mutex)!
+    assert.equal(
+      await page.locator('[data-testid="native-refund-open-btn"]').isDisabled(),
+      true,
+      'Unified per-order write mutex must disable refund while shipment is in flight on the same order!'
+    )
+
     // Close #9102 while its shipment POST is in flight, then open #9101!
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
@@ -1288,28 +1476,42 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     await page.click('[data-testid="order-row-#9101"]')
     await page.waitForSelector('[data-testid="native-refund-pending-banner"]')
 
-    // Reopen refund dialog, enter SAME $20.50 + SAME note -> MUST reuse identical idempotency_key!
-    // Also inject post-write refresh 503 on GET /admin/orders/ord_std_1 to verify P1-1 hard write-lock!
+    // Reopen refund dialog, enter SAME $20.50 + SAME note -> inject ambiguous HTTP 409 ORDER_ACTION_CONFLICT first!
+    // R2 P0-2: Ambiguous 409 MUST preserve idempotency_key (NOT drop it!) and guide reconciliation.
     await page.click('[data-testid="native-refund-open-btn"]')
     await page.waitForSelector('[data-testid="native-refund-dialog"]')
     await page.fill('[data-testid="native-refund-amount-input"]', '20.50')
     await page.fill('[data-testid="native-refund-note-input"]', 'Goodwill credit')
+    state.failNextRefund409 = true
+    await page.click('[data-testid="native-refund-confirm-btn"]')
+    await page.waitForSelector('[data-testid="native-refund-error"]')
+    const conflict409Err = await page.locator('[data-testid="native-refund-error"]').textContent()
+    assert.match(conflict409Err || '', /409/)
+
+    // Now retry third time (200 OK) + inject post-write refresh 503 on GET /admin/orders/ord_std_1 to verify P1-1 hard write-lock!
     state.failNextNativeOrderGet503For = 'ord_std_1'
     await page.click('[data-testid="native-refund-confirm-btn"]')
     await page.locator('[data-testid="native-refund-dialog"]').waitFor({ state: 'hidden', timeout: 10_000 })
 
-    // Verify P0-2: EXACT SAME idempotency_key across close + reopen, targeting pay_9101_paypal (NOT pay_9102_stripe!)
-    assert.equal(state.refundPosts.length, 2)
+    // Verify P0-2: ALL THREE attempts (503 -> reopen + 409 -> 200) reused the EXACT SAME idempotency_key!
+    assert.equal(state.refundPosts.length, 3)
     assert.equal(state.refundPosts[0].paymentId, 'pay_9101_paypal')
     assert.equal(state.refundPosts[1].paymentId, 'pay_9101_paypal')
+    assert.equal(state.refundPosts[2].paymentId, 'pay_9101_paypal')
     assert.equal(state.refundPosts[0].status, 503)
-    assert.equal(state.refundPosts[1].status, 200)
+    assert.equal(state.refundPosts[1].status, 409)
+    assert.equal(state.refundPosts[2].status, 200)
     assert.equal(
       state.refundPosts[0].body.idempotency_key,
       state.refundPosts[1].body.idempotency_key,
       'Cross-reopen retry MUST reuse exact same persisted idempotency_key!'
     )
-    assert.equal(state.refundPosts[1].body.amount, 20.5)
+    assert.equal(
+      state.refundPosts[1].body.idempotency_key,
+      state.refundPosts[2].body.idempotency_key,
+      'Ambiguous 409 MUST preserve exact same persisted idempotency_key!'
+    )
+    assert.equal(state.refundPosts[2].body.amount, 20.5)
 
     // Verify P1-1: Post-write refresh 503 triggered hard write-lock + Reload button!
     await page.waitForSelector('[data-testid="native-refresh-lock-banner"]')
@@ -1347,6 +1549,35 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
       storedAfter202 && storedAfter202.includes('pending_confirmation'),
       'HTTP 202 Accepted MUST preserve idempotency_key in sessionStorage'
     )
+
+    // 6b. R2 P0-2: sessionStorage QuotaExceededError MUST hard-block refund POST (ZERO network calls!)
+    await page.click('[data-testid="native-refund-open-btn"]')
+    await page.waitForSelector('[data-testid="native-refund-dialog"]')
+    await page.fill('[data-testid="native-refund-amount-input"]', '12.00')
+    await page.fill('[data-testid="native-refund-note-input"]', 'Quota fail test')
+    const refundPostsBeforeQuota = state.refundPosts.length
+    await page.evaluate(() => {
+      const proto = Storage.prototype
+      ;(window as unknown as Record<string, unknown>).__origSetItem = proto.setItem
+      proto.setItem = function () {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+      }
+    })
+    await page.click('[data-testid="native-refund-confirm-btn"]')
+    await page.waitForSelector('[data-testid="native-refund-error"]')
+    const quotaErrText = await page.locator('[data-testid="native-refund-error"]').textContent()
+    assert.match(quotaErrText || '', /会话存储|sessionStorage/)
+    assert.equal(
+      state.refundPosts.length,
+      refundPostsBeforeQuota,
+      'Refund POST MUST NOT be sent when sessionStorage persistence fails!'
+    )
+    await page.evaluate(() => {
+      const orig = (window as unknown as Record<string, unknown>).__origSetItem as typeof Storage.prototype.setItem
+      if (orig) Storage.prototype.setItem = orig
+    })
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="native-refund-dialog"]').waitFor({ state: 'hidden' })
 
     // 7. P0-1: Same-order close + reopen stale GET cannot overwrite newer balance
     await page.keyboard.press('Escape')
@@ -1391,6 +1622,51 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     assert.equal(state.cancelPosts.length, 1)
     assert.equal(state.cancelPosts[0].status, 200)
     assert.equal(await page.locator('[data-testid="native-cancel-open-btn"]').isDisabled(), true)
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+
+    // 9b. R2 P1-2: Missing finance/allocations blocks refund + create 200 omitting fulfillments -> follow-up GET 503 enters hard write-lock!
+    await page.click('[data-testid="order-row-#9105"]')
+    await page.waitForSelector('[data-testid="native-payment-evidence-pay_9105_paypal"]')
+    assert.equal(
+      await page.locator('[data-testid="native-refund-open-btn"]').count(),
+      0,
+      'Missing finance.allocations MUST fail-closed and disable native refund!'
+    )
+    await page.waitForSelector('[data-testid="native-ship-location-select"]')
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-REFETCH-503')
+    state.omitFulfillmentsInCreateRespFor = 'ord_std_refetch503'
+    state.failNextNativeOrderGet503For = 'ord_std_refetch503'
+    const fulfillBefore503 = state.fulfillmentPosts.length
+    await page.click('[data-testid="native-ship-submit-btn"]')
+    await page.waitForSelector('[data-testid="native-refresh-lock-banner"]')
+    assert.equal(state.fulfillmentPosts.length, fulfillBefore503 + 1)
+    assert.equal(
+      await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(),
+      true,
+      'Follow-up GET 503 after fulfillment create MUST hard-lock ship button to prevent duplicate packages!'
+    )
+    await page.click('[data-testid="native-refresh-reload-btn"]')
+    await page.locator('[data-testid="native-refresh-lock-banner"]').waitFor({ state: 'hidden' })
+    await page.waitForSelector('[data-testid="native-unshipped-fulfillments"]')
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+
+    // 9c. R2 P1-1: Concurrent package creation ambiguity MUST stop without shipping onto unrelated UPS package!
+    await page.click('[data-testid="order-row-#9106"]')
+    await page.waitForSelector('[data-testid="native-ship-location-select"]')
+    await page.fill('[data-testid="native-fulfill-qty-orli_9106_a"]', '1')
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-AMBIG-1234')
+    state.injectAmbiguousConcurrentFulfillFor = 'ord_std_ambig'
+    const shipCountBeforeAmbig = state.shipmentPosts.length
+    await page.click('[data-testid="native-ship-submit-btn"]')
+    await page.waitForSelector('[data-testid="native-refresh-lock-banner"]')
+    assert.equal(
+      state.shipmentPosts.length,
+      shipCountBeforeAmbig,
+      'Ambiguous concurrent fulfillment MUST NOT call POST /shipments on unrelated UPS package!'
+    )
+    assert.equal(await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(), true)
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
 

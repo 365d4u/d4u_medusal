@@ -21,7 +21,9 @@ import {
   formatPhase4OrderError,
   getCurrencyMinorDigits,
   getDisplaySafeTrackingUrl,
+  getNativeOrderInFlightAction,
   getOrCreatePendingNativeRefundIntent,
+  isNativeOrderWriteInFlight,
   isOceanpaymentProvider,
   isSafeHttpUrlInput,
   isTerminalRefundRejectionStatus,
@@ -31,9 +33,15 @@ import {
   MAX_NATIVE_REFUND_NOTE_LENGTH,
   minorToMajorNumber,
   NATIVE_ORDER_DETAIL_FIELDS,
+  NativeRefundStorageError,
   parseMajorInputToMinor,
+  releaseNativeOrderWriteLock,
+  resetAllNativeOrderWriteLocksForTest,
+  resolveCreatedFulfillmentStrict,
   resolveDefaultFulfillmentLocationId,
+  subscribeNativeOrderWriteLocks,
   translateNativeProviderId,
+  tryAcquireNativeOrderWriteLock,
   validateFulfillItemsSelection,
   validateNativeRefundInput,
   validateShipmentInput,
@@ -223,17 +231,172 @@ test('P0-1 & P0-2: Payment ownership check and persistent sessionStorage idempot
   assert.equal(pending?.idempotencyKey, first.idempotencyKey)
   assert.equal(listPendingNativeRefundIntentsForOrder('ord_A', storage).length, 1)
 
-  // Terminal rejection statuses vs non-terminal (202/5xx)
+  // Terminal rejection statuses vs non-terminal (409/202/403/404/5xx MUST preserve key!)
   assert.equal(isTerminalRefundRejectionStatus(400), true)
-  assert.equal(isTerminalRefundRejectionStatus(409), true)
   assert.equal(isTerminalRefundRejectionStatus(422), true)
+  assert.equal(isTerminalRefundRejectionStatus(409), false)
+  assert.equal(isTerminalRefundRejectionStatus(403), false)
+  assert.equal(isTerminalRefundRejectionStatus(404), false)
   assert.equal(isTerminalRefundRejectionStatus(202), false)
   assert.equal(isTerminalRefundRejectionStatus(503), false)
   assert.equal(isTerminalRefundRejectionStatus(500), false)
 
+  // Storage QuotaExceededError or null storage MUST throw NativeRefundStorageError (hard-block POST!)
+  const throwingStorage: MinimalStorage = {
+    getItem: () => null,
+    setItem: () => {
+      throw new Error('QuotaExceededError')
+    },
+  }
+  assert.throws(
+    () =>
+      getOrCreatePendingNativeRefundIntent(
+        {
+          orderId: 'ord_A',
+          paymentId: 'pay_A_1',
+          amountMinor: 1200,
+          amountMajor: 12,
+          currencyCode: 'usd',
+          note: 'Quota test',
+        },
+        throwingStorage
+      ),
+    NativeRefundStorageError
+  )
+  assert.throws(
+    () =>
+      getOrCreatePendingNativeRefundIntent(
+        {
+          orderId: 'ord_A',
+          paymentId: 'pay_A_1',
+          amountMinor: 1200,
+          amountMajor: 12,
+          currencyCode: 'usd',
+          note: 'Unavailable test',
+        },
+        null
+      ),
+    NativeRefundStorageError
+  )
+
   // Clearing removes persisted key
   clearPendingNativeRefundIntent(first.signature, storage)
   assert.equal(findPendingNativeRefundIntent(first.signature, storage), null)
+})
+
+test('R2 P0-1, P1-1 & P1-2: Unified per-order write mutex, strict fulfillment attribution & missing finance fail-closed', () => {
+  // P0-1: Module-level per-orderId unified mutex blocks ship + refund interleaving on same order
+  resetAllNativeOrderWriteLocksForTest()
+  let notifyCount = 0
+  const unsub = subscribeNativeOrderWriteLocks(() => {
+    notifyCount += 1
+  })
+  assert.equal(tryAcquireNativeOrderWriteLock('ord_1', 'ship'), true)
+  assert.equal(isNativeOrderWriteInFlight('ord_1'), true)
+  assert.equal(getNativeOrderInFlightAction('ord_1'), 'ship')
+  assert.equal(tryAcquireNativeOrderWriteLock('ord_1', 'refund'), false)
+  assert.equal(tryAcquireNativeOrderWriteLock('ord_1', 'cancel'), false)
+  // Different order remains independent
+  assert.equal(tryAcquireNativeOrderWriteLock('ord_2', 'refund'), true)
+  releaseNativeOrderWriteLock('ord_1')
+  assert.equal(isNativeOrderWriteInFlight('ord_1'), false)
+  assert.equal(tryAcquireNativeOrderWriteLock('ord_1', 'refund'), true)
+  unsub()
+  resetAllNativeOrderWriteLocksForTest()
+  assert.ok(notifyCount >= 4)
+
+  // P1-1: Strict fulfillment resolution NEVER guesses first unshipped package on concurrent creation
+  const beforeIds = new Set<string>(['ful_old_shipped'])
+  const concurrentWithRef: NativeMedusaOrderDetail = {
+    id: 'ord_conc',
+    fulfillments: [
+      { id: 'ful_old_shipped', shipped_at: '2026-12-15T00:00:00Z', canceled_at: null },
+      { id: 'ful_ups_other', shipped_at: null, canceled_at: null, metadata: { carrier: 'UPS' } },
+      {
+        id: 'ful_dhl_mine',
+        shipped_at: null,
+        canceled_at: null,
+        metadata: { carrier: 'DHL', client_fulfillment_ref: 'fulref_123' },
+      },
+    ],
+  }
+  const exactMatch = resolveCreatedFulfillmentStrict(concurrentWithRef, beforeIds, 'fulref_123')
+  assert.equal(exactMatch.ok, true)
+  if (exactMatch.ok) {
+    assert.equal(exactMatch.fulfillment.id, 'ful_dhl_mine')
+  }
+
+  // Without matching client_fulfillment_ref, 2 concurrent unshipped packages MUST fail as ambiguous!
+  const concurrentNoRef: NativeMedusaOrderDetail = {
+    id: 'ord_conc',
+    fulfillments: [
+      { id: 'ful_old_shipped', shipped_at: '2026-12-15T00:00:00Z', canceled_at: null },
+      { id: 'ful_ups_other', shipped_at: null, canceled_at: null, metadata: { carrier: 'UPS' } },
+      { id: 'ful_dhl_mine', shipped_at: null, canceled_at: null, metadata: { carrier: 'DHL' } },
+    ],
+  }
+  const ambiguous = resolveCreatedFulfillmentStrict(concurrentNoRef, beforeIds, 'fulref_123')
+  assert.deepEqual(ambiguous, { ok: false, reason: 'ambiguous' })
+
+  // Sole new fulfillment with conflicting client_fulfillment_ref MUST also fail as ambiguous!
+  const foreignSole: NativeMedusaOrderDetail = {
+    id: 'ord_conc',
+    fulfillments: [
+      {
+        id: 'ful_ups_other',
+        shipped_at: null,
+        canceled_at: null,
+        metadata: { client_fulfillment_ref: 'fulref_OTHER' },
+      },
+    ],
+  }
+  assert.deepEqual(resolveCreatedFulfillmentStrict(foreignSole, beforeIds, 'fulref_123'), {
+    ok: false,
+    reason: 'ambiguous',
+  })
+
+  // Missing new fulfillment returns missing
+  assert.deepEqual(
+    resolveCreatedFulfillmentStrict(
+      { id: 'ord_conc', fulfillments: [{ id: 'ful_old_shipped', shipped_at: null }] },
+      beforeIds,
+      'fulref_123'
+    ),
+    { ok: false, reason: 'missing' }
+  )
+
+  // P1-2: Missing orderCenterDetail.finance / allocations MUST fail-closed (no native refund!)
+  const payOrder: NativeMedusaOrderDetail = {
+    id: 'ord_nofin',
+    currency_code: 'usd',
+    payment_collections: [
+      {
+        id: 'pc_nf',
+        payments: [
+          {
+            id: 'pay_nf_1',
+            provider_id: 'pp_paypal_paypal',
+            currency_code: 'usd',
+            amount: 100,
+            captured_at: '2026-12-15T00:00:00Z',
+            captures: [{ id: 'cap_nf', amount: 100 }],
+            refunds: [],
+          },
+        ],
+      },
+    ],
+  }
+  const centerWithoutFinance = makeOrderCenter({
+    order_id: 'ord_nofin',
+    allowed_actions: ['refund'],
+    finance: undefined,
+  })
+  const extractedNoFin = extractRefundablePayments(payOrder, centerWithoutFinance, 'zh-CN')
+  assert.equal(extractedNoFin.length, 1)
+  assert.equal(extractedNoFin[0].hasCompleteEvidence, false)
+  assert.equal(extractedNoFin[0].refundableMinor, 0)
+  assert.equal(extractedNoFin[0].canNativeRefund, false)
+  assert.match(extractedNoFin[0].evidenceBlockReason || '', /finance\.allocations/)
 })
 
 test('P1-1 & P1-4: Strict payment evidence (unique capture, explicit refunds, reserved_minor), Oceanpayment block & 256-char single-line note', () => {

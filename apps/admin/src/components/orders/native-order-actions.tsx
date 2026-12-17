@@ -29,14 +29,19 @@ import {
   extractRefundablePayments,
   formatMinorToInput,
   formatPhase4OrderError,
+  getNativeOrderInFlightAction,
   getOrCreatePendingNativeRefundIntent,
   isTerminalRefundRejectionStatus,
   listPendingNativeRefundIntentsForOrder,
   markPendingNativeRefundIntentStatus,
   MAX_NATIVE_REFUND_NOTE_LENGTH,
   NativeOrderPartialFulfillError,
+  NativeRefundStorageError,
   phase4OrdersApi,
+  releaseNativeOrderWriteLock,
   resolveDefaultFulfillmentLocationId,
+  subscribeNativeOrderWriteLocks,
+  tryAcquireNativeOrderWriteLock,
   validateFulfillItemsSelection,
   validateNativeRefundInput,
   validateShipmentInput,
@@ -80,10 +85,13 @@ interface NativeOrderActionsProps {
   sheetSessionId: number
   writeLocked: boolean
   onRequestReload: () => void
+  onRequireWriteLock: (targetOrderId: string, originSessionId: number, lockErr: unknown) => void
   onOrderMutated: (
     mutatedOrderId: string,
     originSeq: number,
-    updatedNativeOrder?: NativeMedusaOrderDetail
+    originSessionId: number,
+    updatedNativeOrder?: NativeMedusaOrderDetail,
+    options?: { forceCurrentSession?: boolean }
   ) => Promise<void> | void
 }
 
@@ -95,6 +103,7 @@ export function NativeOrderActions({
   sheetSessionId,
   writeLocked,
   onRequestReload,
+  onRequireWriteLock,
   onOrderMutated,
 }: NativeOrderActionsProps) {
   const { locale, t } = useAdminI18n()
@@ -194,10 +203,14 @@ export function NativeOrderActions({
   const [refundSubmitting, setRefundSubmitting] = React.useState(false)
   const [pendingIntents, setPendingIntents] = React.useState<PersistedNativeRefundIntent[]>([])
 
-  // Concurrency mutex locks
-  const shipLockRef = React.useRef(false)
-  const cancelLockRef = React.useRef(false)
-  const refundLockRef = React.useRef(false)
+  // P0-1: Subscribe to module-level per-orderId unified write mutex (covers Submit -> Refresh)
+  const inFlightAction = React.useSyncExternalStore(
+    subscribeNativeOrderWriteLocks,
+    () => getNativeOrderInFlightAction(nativeOrder.id),
+    () => null
+  )
+  const isAnyOrderWriteInFlight = inFlightAction !== null
+  const controlsLocked = writeLocked || isAnyOrderWriteInFlight
 
   // Sync persisted pending/uncertain refund intents for this order (P0-2)
   const refreshPendingIntents = React.useCallback((orderId: string) => {
@@ -284,7 +297,7 @@ export function NativeOrderActions({
   }, [eligibleRefundPayments, refundPaymentId])
 
   const openRefundDialog = (preferredPaymentId?: string) => {
-    if (writeLocked || !canWrite || !actionGates.refund.allowed) return
+    if (controlsLocked || !canWrite || !actionGates.refund.allowed) return
     const target =
       (preferredPaymentId && eligibleRefundPayments.find(p => p.id === preferredPaymentId)) ||
       eligibleRefundPayments[0] ||
@@ -324,7 +337,7 @@ export function NativeOrderActions({
 
   const handleFulfillAndShip = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!canWrite || writeLocked || !currentFulfillGate.allowed || shipLockRef.current) return
+    if (!canWrite || controlsLocked || !currentFulfillGate.allowed) return
 
     const targetOrderId = nativeOrder.id
     const originSeq = sheetSeq
@@ -362,7 +375,7 @@ export function NativeOrderActions({
 
     const existingFulfillment = isCreatingNew ? null : selectedUnshippedFulfillment
 
-    shipLockRef.current = true
+    if (!tryAcquireNativeOrderWriteLock(targetOrderId, 'ship')) return
     setShipSubmitting(true)
     setShipError(null)
     try {
@@ -384,22 +397,33 @@ export function NativeOrderActions({
           ? t('已创建发货单并标记已发货', 'Fulfillment created and marked shipped')
           : t('已补填单号并标记已发货', 'Tracking saved and marked shipped')
       )
-      await onOrderMutated(targetOrderId, originSeq, result.order)
+      await onOrderMutated(targetOrderId, originSeq, originSessionId, result.order)
     } catch (err) {
-      if (!isStillCurrent(targetOrderId, originSeq)) return
+      if (!isSameSession(targetOrderId, originSessionId)) return
       if (err instanceof NativeOrderPartialFulfillError) {
-        setShipError(
-          t(
-            `发货单 ${err.createdFulfillmentId} 已创建，但标记发货失败：${formatPhase4OrderError(err, locale)}`,
-            `Fulfillment ${err.createdFulfillmentId} was created, but marking shipped failed: ${formatPhase4OrderError(err, locale)}`
+        if (err.requiresHardWriteLock) {
+          // P1-1 / P1-2: Ambiguous fulfillment ID or follow-up GET 503 -> hard write-lock + Reload!
+          setShipError(formatPhase4OrderError(err, locale))
+          onRequireWriteLock(targetOrderId, originSessionId, err)
+        } else {
+          setShipError(
+            t(
+              `发货单 ${err.createdFulfillmentId || ''} 已创建，但标记发货失败：${formatPhase4OrderError(err, locale)}`,
+              `Fulfillment ${err.createdFulfillmentId || ''} was created, but marking shipped failed: ${formatPhase4OrderError(err, locale)}`
+            )
           )
-        )
-        await onOrderMutated(targetOrderId, originSeq, err.updatedOrder)
+          await onOrderMutated(
+            targetOrderId,
+            originSeq,
+            originSessionId,
+            err.updatedOrder ?? undefined
+          )
+        }
       } else {
         setShipError(formatPhase4OrderError(err, locale))
       }
     } finally {
-      shipLockRef.current = false
+      releaseNativeOrderWriteLock(targetOrderId)
       if (isSameSession(targetOrderId, originSessionId)) {
         setShipSubmitting(false)
       }
@@ -407,13 +431,13 @@ export function NativeOrderActions({
   }
 
   const handleConfirmCancel = async () => {
-    if (!canWrite || writeLocked || !actionGates.cancel.allowed || cancelLockRef.current) return
+    if (!canWrite || controlsLocked || !actionGates.cancel.allowed) return
     const targetOrderId = nativeOrder.id
     const originSeq = sheetSeq
     const originSessionId = sheetSessionId
     if (targetOrderId !== orderCenterDetail.order_id) return
 
-    cancelLockRef.current = true
+    if (!tryAcquireNativeOrderWriteLock(targetOrderId, 'cancel')) return
     setCancelSubmitting(true)
     setCancelError(null)
     try {
@@ -421,12 +445,12 @@ export function NativeOrderActions({
       if (!isStillCurrent(targetOrderId, originSeq)) return
       setCancelDialogOpen(false)
       toast.success(t('订单已取消', 'Order cancelled'))
-      await onOrderMutated(targetOrderId, originSeq, updated)
+      await onOrderMutated(targetOrderId, originSeq, originSessionId, updated)
     } catch (err) {
-      if (!isStillCurrent(targetOrderId, originSeq)) return
+      if (!isSameSession(targetOrderId, originSessionId)) return
       setCancelError(formatPhase4OrderError(err, locale))
     } finally {
-      cancelLockRef.current = false
+      releaseNativeOrderWriteLock(targetOrderId)
       if (isSameSession(targetOrderId, originSessionId)) {
         setCancelSubmitting(false)
       }
@@ -434,7 +458,7 @@ export function NativeOrderActions({
   }
 
   const handleConfirmRefund = async () => {
-    if (!canWrite || writeLocked || !actionGates.refund.allowed || refundLockRef.current) return
+    if (!canWrite || controlsLocked || !actionGates.refund.allowed) return
 
     const targetOrderId = nativeOrder.id
     const originSeq = sheetSeq
@@ -467,18 +491,32 @@ export function NativeOrderActions({
       return
     }
 
-    // P0-2 Persist idempotency key in sessionStorage BEFORE firing network call
-    const intent = getOrCreatePendingNativeRefundIntent({
-      orderId: targetOrderId,
-      paymentId: lockedPayment.id,
-      amountMinor: validation.amountMinor,
-      amountMajor: validation.amountMajor,
-      currencyCode: lockedPayment.currencyCode,
-      note: validation.note,
-    })
-    refreshPendingIntents(targetOrderId)
+    // P0-2 Persist idempotency key in sessionStorage BEFORE firing network call.
+    // If sessionStorage is unavailable or throws QuotaExceededError, HARD-BLOCK submission!
+    let intent: PersistedNativeRefundIntent
+    try {
+      intent = getOrCreatePendingNativeRefundIntent({
+        orderId: targetOrderId,
+        paymentId: lockedPayment.id,
+        amountMinor: validation.amountMinor,
+        amountMajor: validation.amountMajor,
+        currencyCode: lockedPayment.currencyCode,
+        note: validation.note,
+      })
+    } catch (storageErr) {
+      setRefundError(
+        storageErr instanceof NativeRefundStorageError
+          ? formatPhase4OrderError(storageErr, locale)
+          : t(
+              '无法持久化退款幂等键，已阻止本次退款提交。',
+              'Failed to persist refund idempotency key; submission blocked.'
+            )
+      )
+      return
+    }
 
-    refundLockRef.current = true
+    if (!tryAcquireNativeOrderWriteLock(targetOrderId, 'refund')) return
+    refreshPendingIntents(targetOrderId)
     setRefundSubmitting(true)
     setRefundError(null)
     try {
@@ -491,7 +529,7 @@ export function NativeOrderActions({
       if (res.httpStatus === 202 || res.status === 'pending') {
         // P0-2: HTTP 202 Accepted = pending confirmation; KEEP key and do NOT claim refunded!
         markPendingNativeRefundIntentStatus(intent.signature, 'pending_confirmation')
-        if (!isStillCurrent(targetOrderId, originSeq)) return
+        if (!isSameSession(targetOrderId, originSessionId)) return
         refreshPendingIntents(targetOrderId)
         setRefundDialogOpen(false)
         toast.info(
@@ -500,13 +538,15 @@ export function NativeOrderActions({
             'Refund submitted and pending provider confirmation (HTTP 202). Idempotency key preserved; refresh to reconcile.'
           )
         )
-        await onOrderMutated(targetOrderId, originSeq)
+        await onOrderMutated(targetOrderId, originSeq, originSessionId, undefined, {
+          forceCurrentSession: true,
+        })
         return
       }
 
-      // Confirmed HTTP 200 completion: clear persisted idempotency key
+      // Confirmed HTTP 200 completion: clear persisted idempotency key, close dialog & reconcile!
       clearPendingNativeRefundIntent(intent.signature)
-      if (!isStillCurrent(targetOrderId, originSeq)) return
+      if (!isSameSession(targetOrderId, originSessionId)) return
       refreshPendingIntents(targetOrderId)
       setRefundDialogOpen(false)
       toast.success(
@@ -515,20 +555,32 @@ export function NativeOrderActions({
           `Refunded ${formatMinorAmount(validation.amountMinor, lockedPayment.currencyCode, lockedPayment.minorDigits)}`
         )
       )
-      await onOrderMutated(targetOrderId, originSeq)
+      await onOrderMutated(targetOrderId, originSeq, originSessionId, undefined, {
+        forceCurrentSession: true,
+      })
     } catch (err) {
       if (err instanceof AdminApiError && isTerminalRefundRejectionStatus(err.status)) {
-        // Explicit business/client rejection (400/403/404/409/422): safe to clear key
+        // Explicit parameter validation rejection (400 / 422): safe to clear key
         clearPendingNativeRefundIntent(intent.signature)
       } else {
-        // 503 / 5xx / network error: KEEP key in sessionStorage for safe cross-reopen retry
+        // Ambiguous 409 (may be in-flight ORDER_ACTION_CONFLICT), 503, 5xx, or network error:
+        // KEEP key in sessionStorage for safe reconciliation & retry!
         markPendingNativeRefundIntentStatus(intent.signature, 'uncertain')
       }
-      if (!isStillCurrent(targetOrderId, originSeq)) return
+      if (!isSameSession(targetOrderId, originSessionId)) return
       refreshPendingIntents(targetOrderId)
-      setRefundError(formatPhase4OrderError(err, locale))
+      if (err instanceof AdminApiError && err.status === 409) {
+        setRefundError(
+          t(
+            '原退款可能仍在处理中或订单状态冲突（409），已保留原幂等键，请刷新核账后再决定是否重试。',
+            'The original refund may still be processing or conflicted (409). Original idempotency key preserved; refresh to reconcile before retrying.'
+          )
+        )
+      } else {
+        setRefundError(formatPhase4OrderError(err, locale))
+      }
     } finally {
-      refundLockRef.current = false
+      releaseNativeOrderWriteLock(targetOrderId)
       if (isSameSession(targetOrderId, originSessionId)) {
         setRefundSubmitting(false)
       }
@@ -686,7 +738,7 @@ export function NativeOrderActions({
                       <Select
                         value={selectedFulfillmentId}
                         onValueChange={setSelectedFulfillmentId}
-                        disabled={shipSubmitting || writeLocked}
+                        disabled={shipSubmitting || controlsLocked}
                       >
                         <SelectTrigger
                           id="native-fulfillment-select"
@@ -753,7 +805,7 @@ export function NativeOrderActions({
                             setSelectedLocationId(val)
                             setShipError(null)
                           }}
-                          disabled={shipSubmitting || writeLocked}
+                          disabled={shipSubmitting || controlsLocked}
                         >
                           <SelectTrigger
                             id="native-ship-location-select"
@@ -823,7 +875,7 @@ export function NativeOrderActions({
                                 setItemQuantities(prev => ({ ...prev, [item.id]: e.target.value }))
                                 setShipError(null)
                               }}
-                              disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
+                              disabled={shipSubmitting || controlsLocked || !currentFulfillGate.allowed}
                               className="h-7 w-16 bg-white text-xs text-right font-mono tabular-nums"
                             />
                           </div>
@@ -857,7 +909,7 @@ export function NativeOrderActions({
                         setCarrier(val)
                         setShipError(null)
                       }}
-                      disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
+                      disabled={shipSubmitting || controlsLocked || !currentFulfillGate.allowed}
                     >
                       <SelectTrigger
                         id="native-ship-carrier"
@@ -891,7 +943,7 @@ export function NativeOrderActions({
                     }}
                     placeholder="DHL123456789"
                     className="h-8 bg-white text-xs font-mono"
-                    disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
+                    disabled={shipSubmitting || controlsLocked || !currentFulfillGate.allowed}
                     maxLength={120}
                   />
                 </div>
@@ -911,7 +963,7 @@ export function NativeOrderActions({
                   }}
                   placeholder="https://track.example.com/..."
                   className="h-8 bg-white text-xs"
-                  disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
+                  disabled={shipSubmitting || controlsLocked || !currentFulfillGate.allowed}
                 />
               </div>
 
@@ -920,7 +972,7 @@ export function NativeOrderActions({
                   id="native-ship-no-notification"
                   checked={noNotification}
                   onCheckedChange={checked => setNoNotification(checked === true)}
-                  disabled={shipSubmitting || writeLocked || !currentFulfillGate.allowed}
+                  disabled={shipSubmitting || controlsLocked || !currentFulfillGate.allowed}
                 />
                 <Label
                   htmlFor="native-ship-no-notification"
@@ -946,7 +998,7 @@ export function NativeOrderActions({
                   size="sm"
                   disabled={
                     shipSubmitting ||
-                    writeLocked ||
+                    controlsLocked ||
                     !currentFulfillGate.allowed ||
                     (fulfillmentState.mode === 'create_and_ship' &&
                       (locationsLoading || !selectedLocationId))
@@ -981,7 +1033,7 @@ export function NativeOrderActions({
               variant="outline"
               size="sm"
               className="h-7 px-2.5 text-xs"
-              disabled={writeLocked}
+              disabled={controlsLocked}
               onClick={() => openRefundDialog()}
               data-testid="native-refund-open-btn"
             >
@@ -1217,8 +1269,9 @@ export function NativeOrderActions({
               type="button"
               variant="destructive"
               size="sm"
-              disabled={!actionGates.cancel.allowed || writeLocked}
+              disabled={!actionGates.cancel.allowed || controlsLocked}
               onClick={() => {
+                if (controlsLocked) return
                 setCancelError(null)
                 setCancelDialogOpen(true)
               }}
@@ -1275,7 +1328,7 @@ export function NativeOrderActions({
               type="button"
               variant="destructive"
               size="sm"
-              disabled={cancelSubmitting || writeLocked}
+              disabled={cancelSubmitting || controlsLocked}
               onClick={handleConfirmCancel}
               data-testid="native-cancel-confirm-btn"
             >
@@ -1485,7 +1538,7 @@ export function NativeOrderActions({
               type="button"
               variant="destructive"
               size="sm"
-              disabled={refundSubmitting || writeLocked || !refundPreviewValidation.ok}
+              disabled={refundSubmitting || controlsLocked || !refundPreviewValidation.ok}
               onClick={handleConfirmRefund}
               data-testid="native-refund-confirm-btn"
             >

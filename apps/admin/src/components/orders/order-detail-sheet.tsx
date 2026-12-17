@@ -245,17 +245,34 @@ export function OrderDetailSheet({
     setReloadNonce(n => n + 1)
   }, [])
 
+  const handleRequireWriteLock = React.useCallback(
+    (targetOrderId: string, originSessionId: number, lockErr: unknown) => {
+      if (
+        !targetOrderId ||
+        targetOrderId !== activeOrderIdRef.current ||
+        originSessionId !== sheetSessionRef.current
+      ) {
+        return
+      }
+      setRefreshLockErrorObj(lockErr)
+    },
+    []
+  )
+
   const handleStandardOrderMutated = React.useCallback(
     async (
       mutatedOrderId: string,
       originSeq: number,
-      updatedNative?: NativeMedusaOrderDetail
+      originSessionId: number,
+      updatedNative?: NativeMedusaOrderDetail,
+      options?: { forceCurrentSession?: boolean }
     ) => {
-      // P0-1: Reject ANY stale/cross-order callback BEFORE mutating any state!
+      // P0-1: Reject ANY cross-order or closed/reopened callback BEFORE mutating any state!
       if (
         !mutatedOrderId ||
         mutatedOrderId !== activeOrderIdRef.current ||
-        originSeq !== sheetSeqRef.current
+        originSessionId !== sheetSessionRef.current ||
+        (!options?.forceCurrentSession && originSeq !== sheetSeqRef.current)
       ) {
         return
       }
@@ -269,6 +286,7 @@ export function OrderDetailSheet({
       const isRefreshValid = () =>
         !refreshController.signal.aborted &&
         refreshSeq === sheetSeqRef.current &&
+        originSessionId === sheetSessionRef.current &&
         activeOrderIdRef.current === mutatedOrderId
 
       if (updatedNative && updatedNative.id === mutatedOrderId && isRefreshValid()) {
@@ -835,6 +853,7 @@ export function OrderDetailSheet({
                         sheetSessionId={sheetSessionId}
                         writeLocked={isWriteLocked}
                         onRequestReload={handleRequestReload}
+                        onRequireWriteLock={handleRequireWriteLock}
                         onOrderMutated={handleStandardOrderMutated}
                       />
                     )}

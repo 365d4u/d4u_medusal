@@ -328,22 +328,109 @@ export interface NativeRefundResponse {
   idempotencyKey: string
 }
 
+export type NativeOrderWriteAction = 'ship' | 'cancel' | 'refund'
+
+export type NativePartialFulfillReason =
+  | 'shipment_failed'
+  | 'ambiguous_fulfillment'
+  | 'refetch_failed'
+  | 'missing_fulfillment'
+
 export class NativeOrderPartialFulfillError extends AdminApiError {
-  readonly createdFulfillmentId: string
-  readonly updatedOrder: NativeMedusaOrderDetail
+  readonly createdFulfillmentId: string | null
+  readonly updatedOrder: NativeMedusaOrderDetail | null
+  readonly requiresHardWriteLock: boolean
+  readonly reason: NativePartialFulfillReason
 
   constructor(
     status: number,
     message: string,
     code: string | undefined,
-    createdFulfillmentId: string,
-    updatedOrder: NativeMedusaOrderDetail
+    createdFulfillmentId: string | null,
+    updatedOrder: NativeMedusaOrderDetail | null,
+    options: { requiresHardWriteLock?: boolean; reason?: NativePartialFulfillReason } = {}
   ) {
     super(status, message, code)
     this.name = 'NativeOrderPartialFulfillError'
     this.createdFulfillmentId = createdFulfillmentId
     this.updatedOrder = updatedOrder
+    this.requiresHardWriteLock = options.requiresHardWriteLock === true
+    this.reason = options.reason ?? 'shipment_failed'
   }
+}
+
+export class NativeRefundStorageError extends Error {
+  readonly code: 'STORAGE_UNAVAILABLE' | 'STORAGE_WRITE_FAILED'
+
+  constructor(code: 'STORAGE_UNAVAILABLE' | 'STORAGE_WRITE_FAILED', message?: string) {
+    super(message || code)
+    this.name = 'NativeRefundStorageError'
+    this.code = code
+  }
+}
+
+// ============================================================================
+// P0-1: Module-level per-orderId Unified Write Mutex (covers Submit -> Refresh)
+// ============================================================================
+
+const inFlightNativeOrderWrites = new Map<
+  string,
+  { action: NativeOrderWriteAction; startedAt: number }
+>()
+const nativeWriteLockListeners = new Set<() => void>()
+
+function emitNativeWriteLockChange() {
+  for (const listener of nativeWriteLockListeners) {
+    try {
+      listener()
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+export function isNativeOrderWriteInFlight(orderId: string | null | undefined): boolean {
+  if (!orderId) return false
+  return inFlightNativeOrderWrites.has(orderId)
+}
+
+export function getNativeOrderInFlightAction(
+  orderId: string | null | undefined
+): NativeOrderWriteAction | null {
+  if (!orderId) return null
+  return inFlightNativeOrderWrites.get(orderId)?.action ?? null
+}
+
+export function tryAcquireNativeOrderWriteLock(
+  orderId: string,
+  action: NativeOrderWriteAction
+): boolean {
+  const clean = orderId.trim()
+  if (!clean) return false
+  if (inFlightNativeOrderWrites.has(clean)) return false
+  inFlightNativeOrderWrites.set(clean, { action, startedAt: Date.now() })
+  emitNativeWriteLockChange()
+  return true
+}
+
+export function releaseNativeOrderWriteLock(orderId: string): void {
+  const clean = orderId.trim()
+  if (!clean) return
+  if (inFlightNativeOrderWrites.delete(clean)) {
+    emitNativeWriteLockChange()
+  }
+}
+
+export function subscribeNativeOrderWriteLocks(listener: () => void): () => void {
+  nativeWriteLockListeners.add(listener)
+  return () => {
+    nativeWriteLockListeners.delete(listener)
+  }
+}
+
+export function resetAllNativeOrderWriteLocksForTest(): void {
+  inFlightNativeOrderWrites.clear()
+  emitNativeWriteLockChange()
 }
 
 const ZERO_DECIMAL_CURRENCIES = new Set([
@@ -1018,7 +1105,16 @@ export function extractRefundablePayments(
       let reservedMinor = 0
       let refundableMinor = hasCompleteEvidence ? Math.max(0, capturedMinor - refundedMinor) : 0
 
-      if (finance) {
+      // P1-2: Fail-closed when authoritative order-center finance / allocations evidence is missing
+      if (!finance || !Array.isArray(finance.allocations)) {
+        hasCompleteEvidence = false
+        refundableMinor = 0
+        evidenceBlockReason =
+          evidenceBlockReason ||
+          (isEn
+            ? 'Authoritative payment allocation ledger (finance.allocations) is missing; native refund disabled.'
+            : '订单中心缺少权威支付分配数据（finance.allocations），禁止估算可退余额。')
+      } else {
         const alloc = allocationById.get(payment.id)
         if (alloc) {
           reservedMinor = Math.max(0, Math.trunc(Number(alloc.reserved_minor || 0)))
@@ -1032,8 +1128,7 @@ export function extractRefundablePayments(
             ? Math.max(0, alloc.refundable_minor)
             : allocHeadroom
           refundableMinor = Math.min(refundableMinor, allocHeadroom, explicitAllocRefundable)
-        } else if (Array.isArray(finance.allocations)) {
-          // Finance allocations were provided by backend, but this payment has no allocation entry
+        } else {
           hasCompleteEvidence = false
           refundableMinor = 0
           evidenceBlockReason =
@@ -1045,12 +1140,6 @@ export function extractRefundablePayments(
         if (Number.isSafeInteger(finance.refundable_minor)) {
           refundableMinor = Math.min(refundableMinor, Math.max(0, finance.refundable_minor))
         }
-      } else if (orderCenterDetail?.amounts) {
-        const centerHeadroom = Math.max(
-          0,
-          orderCenterDetail.amounts.captured_minor - orderCenterDetail.amounts.refunded_minor
-        )
-        refundableMinor = Math.min(refundableMinor, centerHeadroom)
       }
 
       const unsupportedOcean = isOceanpaymentProvider(payment.provider_id)
@@ -1335,7 +1424,36 @@ export function readPendingNativeRefundIntents(
   }
 }
 
-function writePendingNativeRefundIntents(
+function writePendingNativeRefundIntentsStrict(
+  map: Record<string, PersistedNativeRefundIntent>,
+  storage: MinimalStorage | null = getDefaultStorage()
+): void {
+  if (!storage) {
+    throw new NativeRefundStorageError(
+      'STORAGE_UNAVAILABLE',
+      'sessionStorage is unavailable; cannot persist refund idempotency key.'
+    )
+  }
+  const serialized = JSON.stringify(map)
+  try {
+    storage.setItem(NATIVE_REFUND_INTENTS_STORAGE_KEY, serialized)
+    const verify = storage.getItem(NATIVE_REFUND_INTENTS_STORAGE_KEY)
+    if (verify !== serialized) {
+      throw new NativeRefundStorageError(
+        'STORAGE_WRITE_FAILED',
+        'sessionStorage write verification failed.'
+      )
+    }
+  } catch (err) {
+    if (err instanceof NativeRefundStorageError) throw err
+    throw new NativeRefundStorageError(
+      'STORAGE_WRITE_FAILED',
+      err instanceof Error ? err.message : 'Failed to persist refund idempotency key.'
+    )
+  }
+}
+
+function writePendingNativeRefundIntentsBestEffort(
   map: Record<string, PersistedNativeRefundIntent>,
   storage: MinimalStorage | null = getDefaultStorage()
 ): void {
@@ -1343,7 +1461,7 @@ function writePendingNativeRefundIntents(
   try {
     storage.setItem(NATIVE_REFUND_INTENTS_STORAGE_KEY, JSON.stringify(map))
   } catch {
-    // Ignore storage quota/security errors
+    // Post-request status update/cleanup must not mask API response
   }
 }
 
@@ -1363,6 +1481,11 @@ export function listPendingNativeRefundIntentsForOrder(
   return Object.values(map).filter(intent => intent.orderId === orderId)
 }
 
+/**
+ * P0-2: Persists a stable refund idempotency key BEFORE any refund POST is sent.
+ * Throws `NativeRefundStorageError` if sessionStorage is unavailable or throws (e.g. QuotaExceededError),
+ * hard-blocking submission so a refund is NEVER sent without a durably persisted idempotency key!
+ */
 export function getOrCreatePendingNativeRefundIntent(
   params: {
     orderId: string
@@ -1374,6 +1497,12 @@ export function getOrCreatePendingNativeRefundIntent(
   },
   storage: MinimalStorage | null = getDefaultStorage()
 ): PersistedNativeRefundIntent {
+  if (!storage) {
+    throw new NativeRefundStorageError(
+      'STORAGE_UNAVAILABLE',
+      'sessionStorage is unavailable; cannot persist refund idempotency key.'
+    )
+  }
   const signature = buildStableRefundAttemptSignature(
     params.orderId,
     params.paymentId,
@@ -1398,7 +1527,7 @@ export function getOrCreatePendingNativeRefundIntent(
     updatedAt: new Date().toISOString(),
   }
   map[signature] = created
-  writePendingNativeRefundIntents(map, storage)
+  writePendingNativeRefundIntentsStrict(map, storage)
   return created
 }
 
@@ -1415,7 +1544,7 @@ export function markPendingNativeRefundIntentStatus(
     status,
     updatedAt: new Date().toISOString(),
   }
-  writePendingNativeRefundIntents(map, storage)
+  writePendingNativeRefundIntentsBestEffort(map, storage)
 }
 
 export function clearPendingNativeRefundIntent(
@@ -1425,20 +1554,84 @@ export function clearPendingNativeRefundIntent(
   const map = readPendingNativeRefundIntents(storage)
   if (!(signature in map)) return
   delete map[signature]
-  writePendingNativeRefundIntents(map, storage)
+  writePendingNativeRefundIntentsBestEffort(map, storage)
 }
 
 /**
- * Only clear a persisted refund idempotency key on confirmed HTTP 200 completion
- * or explicit terminal business/client rejection (400/403/404/409/422).
- * NEVER clear on 202 Accepted, 5xx, or network/timeout errors.
+ * P0-2: Only clear a persisted refund idempotency key on confirmed HTTP 200 completion
+ * or explicit parameter validation rejection (HTTP 400 / 422).
+ * NEVER clear on HTTP 409 (may be in-flight ORDER_ACTION_CONFLICT while original refund succeeds!),
+ * 202 Accepted, 403/404, 5xx, or network/timeout errors.
  */
 export function isTerminalRefundRejectionStatus(status: number): boolean {
-  return status === 400 || status === 403 || status === 404 || status === 409 || status === 422
+  return status === 400 || status === 422
+}
+
+/**
+ * P1-1: Strictly resolves the newly created fulfillment from the creation response without EVER
+ * guessing the first unshipped package when multiple concurrent fulfillments exist!
+ * - First matches unique `metadata.client_fulfillment_ref === clientRef`.
+ * - Falls back ONLY when the diff against `beforeIds` contains strictly 1 active unshipped fulfillment
+ *   and its `client_fulfillment_ref` (if present) does not conflict with `clientRef`.
+ * - Returns `{ ok: false, reason: 'ambiguous' | 'missing' }` otherwise.
+ */
+export function resolveCreatedFulfillmentStrict(
+  afterFulfill: NativeMedusaOrderDetail,
+  beforeIds: ReadonlySet<string>,
+  clientRef: string
+):
+  | { ok: true; fulfillment: NativeOrderFulfillment }
+  | { ok: false; reason: 'missing' | 'ambiguous' } {
+  const candidates = (afterFulfill.fulfillments || []).filter(
+    f => !beforeIds.has(f.id) && !f.canceled_at && !f.shipped_at
+  )
+  if (candidates.length === 0) {
+    return { ok: false, reason: 'missing' }
+  }
+
+  const refMatches = candidates.filter(
+    f =>
+      typeof f.metadata?.client_fulfillment_ref === 'string' &&
+      f.metadata.client_fulfillment_ref === clientRef
+  )
+  if (refMatches.length === 1) {
+    return { ok: true, fulfillment: refMatches[0] }
+  }
+  if (refMatches.length > 1) {
+    return { ok: false, reason: 'ambiguous' }
+  }
+
+  if (candidates.length === 1) {
+    const sole = candidates[0]
+    const soleRef = sole.metadata?.client_fulfillment_ref
+    if (typeof soleRef === 'string' && soleRef.trim() && soleRef !== clientRef) {
+      return { ok: false, reason: 'ambiguous' }
+    }
+    return { ok: true, fulfillment: sole }
+  }
+
+  return { ok: false, reason: 'ambiguous' }
 }
 
 export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-CN'): string {
   const isEn = locale === 'en'
+  if (err instanceof NativeRefundStorageError) {
+    return isEn
+      ? 'Browser sessionStorage is unavailable or full; cannot persist refund idempotency key. Refund submission blocked.'
+      : '浏览器本地会话存储不可用或空间已满，无法落盘退款幂等键，已阻止本次退款提交。'
+  }
+  if (err instanceof NativeOrderPartialFulfillError) {
+    if (err.reason === 'ambiguous_fulfillment') {
+      return isEn
+        ? 'Fulfillment created, but multiple concurrent unshipped packages were found. Reload to select the exact package before attaching tracking.'
+        : '发货单已创建，但检测到多个并发待发包裹，无法唯一归属本次运单。已锁定写入，请重新加载后手动选择目标包裹。'
+    }
+    if (err.reason === 'refetch_failed' || err.reason === 'missing_fulfillment') {
+      return isEn
+        ? 'Fulfillment was created, but follow-up order lookup failed. Reload order details before retrying to avoid duplicate packages.'
+        : '发货单已创建，但补查订单详情失败。已锁定全部写入以防重复建单，请重新加载后核对包裹。'
+    }
+  }
   if (err instanceof AdminApiError) {
     if (err.status === 503 || err.code === 'UPSTREAM_UNAVAILABLE' || err.code === 'ORDER_SOURCE_UNAVAILABLE') {
       return isEn
@@ -1729,7 +1922,11 @@ export const phase4OrdersApi = {
       throw new AdminApiError(400, 'No unfulfilled items available to ship', 'NO_UNFULFILLED_ITEMS')
     }
 
-    const metadata = carrier.trim() ? { carrier: carrier.trim() } : undefined
+    const clientRef = generateIdempotencyKey('fulref')
+    const metadata: Record<string, unknown> = {
+      ...(carrier.trim() ? { carrier: carrier.trim() } : {}),
+      client_fulfillment_ref: clientRef,
+    }
     const beforeIds = new Set((order.fulfillments || []).map(f => f.id))
 
     let afterFulfill = await phase4OrdersApi.createOrderFulfillment(
@@ -1738,30 +1935,74 @@ export const phase4OrdersApi = {
         items: fulfillItems,
         location_id: cleanLocationId,
         ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
-        ...(metadata ? { metadata } : {}),
+        metadata,
       },
       signal
     )
 
-    let createdFulfillment = (afterFulfill.fulfillments || []).find(
-      f => !beforeIds.has(f.id) && !f.canceled_at && !f.shipped_at
-    )
-    if (!createdFulfillment) {
-      afterFulfill = await phase4OrdersApi.getNativeOrderDetail(order.id, signal)
-      createdFulfillment =
-        (afterFulfill.fulfillments || []).find(
-          f => !beforeIds.has(f.id) && !f.canceled_at && !f.shipped_at
-        ) || (afterFulfill.fulfillments || []).find(f => !f.canceled_at && !f.shipped_at)
-    }
+    // P1-1 & P1-2: Strictly resolve the uniquely created fulfillment ID (NEVER guess [0]!).
+    // If creation succeeded (200) but resolution is ambiguous or follow-up GET fails (e.g. 503),
+    // enter partial-success hard write-lock so the user reloads instead of creating duplicate packages!
+    let resolved = resolveCreatedFulfillmentStrict(afterFulfill, beforeIds, clientRef)
 
-    if (!createdFulfillment) {
-      throw new AdminApiError(
-        502,
-        'Fulfillment created but fulfillment ID could not be resolved',
-        'FULFILLMENT_ID_MISSING'
+    if (!resolved.ok && resolved.reason === 'ambiguous') {
+      throw new NativeOrderPartialFulfillError(
+        409,
+        'Multiple concurrent unshipped fulfillments detected; reload to select the exact package before attaching tracking.',
+        'AMBIGUOUS_FULFILLMENT_ID',
+        null,
+        afterFulfill,
+        { requiresHardWriteLock: true, reason: 'ambiguous_fulfillment' }
       )
     }
 
+    if (!resolved.ok && resolved.reason === 'missing') {
+      try {
+        afterFulfill = await phase4OrdersApi.getNativeOrderDetail(order.id, signal)
+      } catch (refetchErr) {
+        const status = refetchErr instanceof AdminApiError ? refetchErr.status : 503
+        const code = refetchErr instanceof AdminApiError ? refetchErr.code : 'UPSTREAM_UNAVAILABLE'
+        const msg =
+          refetchErr instanceof Error
+            ? refetchErr.message
+            : 'Follow-up order refresh failed after fulfillment creation'
+        throw new NativeOrderPartialFulfillError(status, msg, code, null, null, {
+          requiresHardWriteLock: true,
+          reason: 'refetch_failed',
+        })
+      }
+
+      resolved = resolveCreatedFulfillmentStrict(afterFulfill, beforeIds, clientRef)
+      if (!resolved.ok) {
+        throw new NativeOrderPartialFulfillError(
+          resolved.reason === 'ambiguous' ? 409 : 502,
+          resolved.reason === 'ambiguous'
+            ? 'Multiple concurrent unshipped fulfillments detected after refresh; reload to select the exact package.'
+            : 'Fulfillment was created but could not be uniquely identified; reload to inspect packages.',
+          resolved.reason === 'ambiguous' ? 'AMBIGUOUS_FULFILLMENT_ID' : 'FULFILLMENT_ID_MISSING',
+          null,
+          afterFulfill,
+          {
+            requiresHardWriteLock: true,
+            reason:
+              resolved.reason === 'ambiguous' ? 'ambiguous_fulfillment' : 'missing_fulfillment',
+          }
+        )
+      }
+    }
+
+    if (!resolved.ok) {
+      throw new NativeOrderPartialFulfillError(
+        502,
+        'Fulfillment was created but could not be uniquely identified; reload to inspect packages.',
+        'FULFILLMENT_ID_MISSING',
+        null,
+        afterFulfill,
+        { requiresHardWriteLock: true, reason: 'missing_fulfillment' }
+      )
+    }
+
+    const createdFulfillment = resolved.fulfillment
     const shipmentItems = deriveShipmentItemsForFulfillment(afterFulfill, createdFulfillment)
     try {
       const shipped = await phase4OrdersApi.createOrderShipment(
@@ -1788,7 +2029,8 @@ export const phase4OrdersApi = {
         msg,
         code,
         createdFulfillment.id,
-        afterFulfill
+        afterFulfill,
+        { requiresHardWriteLock: false, reason: 'shipment_failed' }
       )
     }
   },
