@@ -137,15 +137,17 @@ function AdminSidebarBody() {
     }
   }, [permissions.roleLabelKey, t])
 
+  const isExplicitIamSession = session?.auth_mode === 'staff_iam'
+
   const isStaffIamSession =
-    session?.auth_mode === 'staff_iam' ||
+    isExplicitIamSession ||
     (session?.auth_mode !== 'password_emergency' &&
       (session?.auth_provider === 'feishu' ||
         session?.auth_provider === 'staff_iam' ||
         Boolean(session?.iam_profile)))
 
   React.useEffect(() => {
-    if (!isStaffIamSession) {
+    if (!isExplicitIamSession) {
       setIamConfigPortalUrl(null)
       return
     }
@@ -164,7 +166,7 @@ function AdminSidebarBody() {
         // Non-blocking: default portal URL remains active
       })
     return () => controller.abort()
-  }, [isStaffIamSession])
+  }, [isExplicitIamSession])
 
   const iamPortalUrl = React.useMemo(() => {
     const extendedSession = session as unknown as {
@@ -517,7 +519,7 @@ function AdminSidebarBody() {
       </SidebarContent>
 
       <SidebarFooter>
-        {isStaffIamSession && open && (
+        {isExplicitIamSession && open && (
           <a
             href={iamPortalUrl}
             target="_blank"
@@ -594,7 +596,7 @@ function AdminSidebarBody() {
                 </div>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              {isStaffIamSession && (
+              {isExplicitIamSession && (
                 <DropdownMenuItem asChild>
                   <a
                     href={iamPortalUrl}

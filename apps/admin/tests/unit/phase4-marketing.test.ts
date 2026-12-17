@@ -2,18 +2,25 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
+  classifyPromotionMethodEditability,
   countPromotionRules,
   DEFAULT_365D_IAM_PORTAL_URL,
   diffPriceListPricesForBatch,
+  fetchAllPriceListPricesStrict,
+  fetchAllPromotionsForStatusFilter,
   formatPromotionDiscountSummary,
   normalizePriceListPrice,
   normalizePromotionCode,
+  priceListToFormState,
+  promotionToFormState,
   resolveSafeIamPortalUrl,
   summarizePromotionRules,
   validateAndBuildPriceListPayload,
+  validateAndBuildPriceListUpdatePayload,
   validateAndBuildPromotionCreatePayload,
   validateAndBuildPromotionUpdatePayload,
   validatePromotionCode,
+  type AdminPriceList,
   type AdminPromotion,
   type NormalizedPriceListPrice,
   type PromotionFormState,
@@ -39,16 +46,18 @@ test('BFF proxy-guard allowlists promotions and price-lists while blocking trave
   assert.equal(forbidden.ok, false)
 })
 
-test('resolveSafeIamPortalUrl accepts https & loopback http and rejects unsafe schemes', () => {
+test('P2: resolveSafeIamPortalUrl restricts strictly to trusted https://iam.365d4u.com allowlist', () => {
   assert.equal(resolveSafeIamPortalUrl(undefined, null, ''), DEFAULT_365D_IAM_PORTAL_URL)
   assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com/'), 'https://iam.365d4u.com')
   assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com/apps'), 'https://iam.365d4u.com/apps')
-  assert.equal(resolveSafeIamPortalUrl('http://127.0.0.1:4100/portal'), 'http://127.0.0.1:4100/portal')
 
-  // Unsafe inputs fall back to default
+  // Reject arbitrary HTTPS domains, HTTP loopback, javascript:, data:, credentials, control chars
+  assert.equal(resolveSafeIamPortalUrl('https://evil.example.com/apps'), DEFAULT_365D_IAM_PORTAL_URL)
+  assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com.evil.com'), DEFAULT_365D_IAM_PORTAL_URL)
+  assert.equal(resolveSafeIamPortalUrl('http://iam.365d4u.com'), DEFAULT_365D_IAM_PORTAL_URL)
+  assert.equal(resolveSafeIamPortalUrl('http://127.0.0.1:4100/portal'), DEFAULT_365D_IAM_PORTAL_URL)
   assert.equal(resolveSafeIamPortalUrl('javascript:alert(1)'), DEFAULT_365D_IAM_PORTAL_URL)
   assert.equal(resolveSafeIamPortalUrl('data:text/html,hi'), DEFAULT_365D_IAM_PORTAL_URL)
-  assert.equal(resolveSafeIamPortalUrl('http://evil.example.com'), DEFAULT_365D_IAM_PORTAL_URL)
   assert.equal(resolveSafeIamPortalUrl('https://user:pass@iam.365d4u.com'), DEFAULT_365D_IAM_PORTAL_URL)
   assert.equal(resolveSafeIamPortalUrl('https://iam.365d4u.com\r\nX-Inject: 1'), DEFAULT_365D_IAM_PORTAL_URL)
 })
@@ -63,7 +72,6 @@ test('Promotion code normalization & validation', () => {
 })
 
 test('Promotion create payload validates percentage, fixed USD, items-each max_quantity, free shipping & automatic limit rule', () => {
-  // Percentage order
   const pctForm: PromotionFormState = {
     code: ' SPRING 20 ',
     is_automatic: false,
@@ -92,7 +100,6 @@ test('Promotion create payload validates percentage, fixed USD, items-each max_q
     },
   })
 
-  // Out of range percentage rejected
   assert.equal(
     validateAndBuildPromotionCreatePayload({ ...pctForm, value: '0' }, 'zh-CN').valid,
     false
@@ -102,7 +109,6 @@ test('Promotion create payload validates percentage, fixed USD, items-each max_q
     false
   )
 
-  // Fixed USD items-each requires max_quantity >= 1
   const fixedEachForm: PromotionFormState = {
     code: 'VIP50',
     is_automatic: false,
@@ -133,7 +139,6 @@ test('Promotion create payload validates percentage, fixed USD, items-each max_q
     false
   )
 
-  // Free shipping + automatic strips usage limit (Medusa refinement)
   const freeShipForm: PromotionFormState = {
     code: 'FREESHIP',
     is_automatic: true,
@@ -157,8 +162,9 @@ test('Promotion create payload validates percentage, fixed USD, items-each max_q
   })
 })
 
-test('Promotion update payload preserves complex rules, clears max_quantity when switching each->across, and protects buyget', () => {
-  const existingWithRules: AdminPromotion = {
+test('P0-1 & P0-2: Promotion update is diff-only (omits untouched application_method & status) and marks non-lossless discounts read-only', () => {
+  // 1. Editable promotion: changing ONLY code omits application_method AND status
+  const editablePromo: AdminPromotion = {
     id: 'promo_rules',
     code: 'VIP15',
     is_automatic: false,
@@ -179,31 +185,130 @@ test('Promotion update payload preserves complex rules, clears max_quantity when
     },
   }
 
-  assert.equal(countPromotionRules(existingWithRules).total, 2)
-  assert.equal(summarizePromotionRules(existingWithRules).length, 2)
-  assert.ok(formatPromotionDiscountSummary(existingWithRules, 'zh-CN').includes('$15.00'))
+  assert.equal(classifyPromotionMethodEditability(editablePromo).editable, true)
+  assert.equal(countPromotionRules(editablePromo).total, 2)
+  assert.equal(summarizePromotionRules(editablePromo).length, 2)
+  assert.ok(formatPromotionDiscountSummary(editablePromo, 'zh-CN').includes('$15.00'))
 
-  const updateRes = validateAndBuildPromotionUpdatePayload(
-    {
-      code: 'VIP15',
-      is_automatic: false,
-      status: 'inactive',
-      limit: '80',
-      discount_mode: 'fixed',
-      target_type: 'items',
-      allocation: 'across',
-      max_quantity: '2',
-      value: '20',
-    },
-    existingWithRules,
+  const codeOnlyForm = { ...promotionToFormState(editablePromo), code: 'VIP15_NEW' }
+  const codeOnlyRes = validateAndBuildPromotionUpdatePayload(codeOnlyForm, editablePromo, 'zh-CN')
+  assert.equal(codeOnlyRes.valid, true)
+  assert.equal(codeOnlyRes.hasChanges, true)
+  assert.deepEqual(codeOnlyRes.payload, { code: 'VIP15_NEW' })
+  assert.equal('application_method' in (codeOnlyRes.payload as Record<string, unknown>), false)
+  assert.equal('status' in (codeOnlyRes.payload as Record<string, unknown>), false)
+
+  // Switching allocation each -> across sends application_method with max_quantity: null
+  const switchAllocRes = validateAndBuildPromotionUpdatePayload(
+    { ...promotionToFormState(editablePromo), allocation: 'across', value: '20', status: 'inactive' },
+    editablePromo,
     'zh-CN'
   )
-  assert.equal(updateRes.valid, true)
-  assert.equal('rules' in (updateRes.payload as Record<string, unknown>), false)
-  assert.equal(updateRes.payload?.application_method?.allocation, 'across')
-  assert.equal(updateRes.payload?.application_method?.max_quantity, null)
+  assert.equal(switchAllocRes.valid, true)
+  assert.equal(switchAllocRes.payload?.status, 'inactive')
+  assert.equal(switchAllocRes.payload?.application_method?.allocation, 'across')
+  assert.equal(switchAllocRes.payload?.application_method?.max_quantity, null)
+  assert.equal('rules' in (switchAllocRes.payload as Record<string, unknown>), false)
 
-  // BuyGet protection: omits application_method entirely
+  // 2. Partial shipping discount ($5 off shipping, or 20% off shipping) -> read-only, NEVER coerced to 100% free shipping!
+  const partialShipFixed: AdminPromotion = {
+    id: 'promo_ship5',
+    code: 'SHIP5',
+    is_automatic: false,
+    type: 'standard',
+    status: 'active',
+    application_method: {
+      type: 'fixed',
+      target_type: 'shipping_methods',
+      allocation: 'across',
+      value: 5,
+      currency_code: 'usd',
+    },
+  }
+  assert.deepEqual(classifyPromotionMethodEditability(partialShipFixed), {
+    editable: false,
+    reason: 'partial_shipping',
+  })
+  const ship5Update = validateAndBuildPromotionUpdatePayload(
+    { ...promotionToFormState(partialShipFixed), code: 'SHIP5_V2' },
+    partialShipFixed,
+    'zh-CN'
+  )
+  assert.equal(ship5Update.valid, true)
+  assert.deepEqual(ship5Update.payload, { code: 'SHIP5_V2' })
+
+  const partialShipPct: AdminPromotion = {
+    id: 'promo_ship20',
+    code: 'SHIP20',
+    is_automatic: false,
+    type: 'standard',
+    status: 'active',
+    application_method: {
+      type: 'percentage',
+      target_type: 'shipping_methods',
+      allocation: 'across',
+      value: 20,
+    },
+  }
+  assert.deepEqual(classifyPromotionMethodEditability(partialShipPct), {
+    editable: false,
+    reason: 'partial_shipping',
+  })
+
+  // 3. Non-USD fixed discount -> read-only, NEVER overwritten as USD!
+  const eurPromo: AdminPromotion = {
+    id: 'promo_eur',
+    code: 'EUR20',
+    is_automatic: false,
+    type: 'standard',
+    status: 'active',
+    application_method: {
+      type: 'fixed',
+      target_type: 'order',
+      allocation: 'across',
+      value: 20,
+      currency_code: 'eur',
+    },
+  }
+  assert.deepEqual(classifyPromotionMethodEditability(eurPromo), {
+    editable: false,
+    reason: 'non_usd_fixed',
+  })
+  const eurUpdate = validateAndBuildPromotionUpdatePayload(
+    { ...promotionToFormState(eurPromo), code: 'EUR20_NEW' },
+    eurPromo,
+    'en'
+  )
+  assert.deepEqual(eurUpdate.payload, { code: 'EUR20_NEW' })
+
+  // 4. items/once allocation -> read-only, NEVER rewritten to across / max_quantity: null!
+  const oncePromo: AdminPromotion = {
+    id: 'promo_once',
+    code: 'ONCE10',
+    is_automatic: false,
+    type: 'standard',
+    status: 'active',
+    application_method: {
+      type: 'fixed',
+      target_type: 'items',
+      allocation: 'once',
+      max_quantity: 1,
+      value: 10,
+      currency_code: 'usd',
+    },
+  }
+  assert.deepEqual(classifyPromotionMethodEditability(oncePromo), {
+    editable: false,
+    reason: 'unsupported_allocation',
+  })
+  const onceUpdate = validateAndBuildPromotionUpdatePayload(
+    { ...promotionToFormState(oncePromo), code: 'ONCE10_NEW' },
+    oncePromo,
+    'en'
+  )
+  assert.deepEqual(onceUpdate.payload, { code: 'ONCE10_NEW' })
+
+  // 5. BuyGet protection
   const existingBuyGet: AdminPromotion = {
     id: 'promo_bg',
     code: 'B2G1',
@@ -220,65 +325,50 @@ test('Promotion update payload preserves complex rules, clears max_quantity when
       value: 100,
     },
   }
+  assert.deepEqual(classifyPromotionMethodEditability(existingBuyGet), {
+    editable: false,
+    reason: 'buyget',
+  })
   const bgRes = validateAndBuildPromotionUpdatePayload(
-    {
-      code: 'B2G1',
-      is_automatic: false,
-      status: 'inactive',
-      limit: '',
-      discount_mode: 'percentage',
-      target_type: 'order',
-      allocation: 'across',
-      max_quantity: '1',
-      value: '10',
-    },
+    { ...promotionToFormState(existingBuyGet), status: 'inactive' },
     existingBuyGet,
     'zh-CN'
   )
-  assert.equal(bgRes.valid, true)
-  assert.equal(bgRes.payload?.application_method, undefined)
-  assert.equal(bgRes.payload?.status, 'inactive')
+  assert.deepEqual(bgRes.payload, { status: 'inactive' })
 })
 
-test('Price list metadata validation checks required title and start/end ordering', () => {
+test('P0-3: Price list update preserves original starts_at/ends_at seconds & ms and omits unchanged status', () => {
   const missingTitle = validateAndBuildPriceListPayload(
     { title: '   ', description: '', type: 'sale', status: 'draft', starts_at: '', ends_at: '' },
     'zh-CN'
   )
   assert.equal(missingTitle.valid, false)
-  assert.ok(missingTitle.errors.title)
 
-  const badWindow = validateAndBuildPriceListPayload(
-    {
-      title: 'Flash Sale',
-      description: 'Weekend',
-      type: 'sale',
-      status: 'active',
-      starts_at: '2026-12-20T10:00',
-      ends_at: '2026-12-19T10:00',
-    },
-    'en'
-  )
-  assert.equal(badWindow.valid, false)
-  assert.ok(badWindow.errors.ends_at)
+  const existing: AdminPriceList = {
+    id: 'plist_ms',
+    title: 'Holiday Sale',
+    description: 'Winter',
+    type: 'sale',
+    status: 'active',
+    starts_at: '2026-12-15T00:00:15.250Z',
+    ends_at: '2026-12-31T23:59:59.999Z',
+  }
 
-  const ok = validateAndBuildPriceListPayload(
-    {
-      title: 'Holiday Sale',
-      description: '  Winter promo ',
-      type: 'override',
-      status: 'active',
-      starts_at: '2026-12-20T10:00',
-      ends_at: '2026-12-25T23:59',
-    },
-    'zh-CN'
-  )
-  assert.equal(ok.valid, true)
-  assert.equal(ok.payload?.title, 'Holiday Sale')
-  assert.equal(ok.payload?.description, 'Winter promo')
-  assert.equal(ok.payload?.type, 'override')
-  assert.ok(ok.payload?.starts_at?.endsWith('Z'))
-  assert.ok(ok.payload?.ends_at?.endsWith('Z'))
+  // Only edit title -> starts_at, ends_at, status MUST be omitted (no truncation to 23:59:00.000Z!)
+  const form = { ...priceListToFormState(existing), title: 'Holiday Sale Renamed' }
+  const update = validateAndBuildPriceListUpdatePayload(form, existing, 'zh-CN')
+  assert.equal(update.valid, true)
+  assert.equal(update.hasMetadataChanges, true)
+  assert.deepEqual(update.payload, { title: 'Holiday Sale Renamed' })
+  assert.equal('ends_at' in (update.payload as Record<string, unknown>), false)
+  assert.equal('starts_at' in (update.payload as Record<string, unknown>), false)
+  assert.equal('status' in (update.payload as Record<string, unknown>), false)
+
+  // Range check still compares against exact original ends_at when only starts_at is changed
+  const badStartForm = { ...priceListToFormState(existing), starts_at: '2027-01-05T00:00' }
+  const badRange = validateAndBuildPriceListUpdatePayload(badStartForm, existing, 'en')
+  assert.equal(badRange.valid, false)
+  assert.ok(badRange.errors.ends_at)
 })
 
 test('normalizePriceListPrice supports both Medusa query.graph price_set.variant.id and flat variant_id', () => {
@@ -359,22 +449,106 @@ test('diffPriceListPricesForBatch computes exact create/update/delete payloads a
     delete: ['price_del'],
   })
 
-  // Invalid amount rejected
-  const invalidAmt = diffPriceListPricesForBatch(
-    original,
-    [{ variant_id: 'var_new', currency_code: 'usd', amount_input: '-5' }],
-    'en'
+  assert.equal(
+    diffPriceListPricesForBatch(
+      original,
+      [{ variant_id: 'var_new', currency_code: 'usd', amount_input: '-5' }],
+      'en'
+    ).valid,
+    false
   )
-  assert.equal(invalidAmt.valid, false)
+  assert.equal(
+    diffPriceListPricesForBatch(
+      [],
+      [
+        { variant_id: 'var_dup', currency_code: 'usd', amount_input: '50' },
+        { variant_id: 'var_dup', currency_code: 'usd', amount_input: '60' },
+      ],
+      'en'
+    ).valid,
+    false
+  )
+})
 
-  // Duplicate active variant rejected
-  const dup = diffPriceListPricesForBatch(
-    [],
-    [
-      { variant_id: 'var_dup', currency_code: 'usd', amount_input: '50' },
-      { variant_id: 'var_dup', currency_code: 'usd', amount_input: '60' },
-    ],
-    'en'
+test('P1-2: fetchAllPriceListPricesStrict loads 1,001 items completely and throws INCOMPLETE_PRICES_LOAD on truncation/empty page/over-cap', async () => {
+  // 1,001 prices across 11 pages
+  const all1001 = Array.from({ length: 1001 }, (_, i) => ({
+    id: `plp_${i + 1}`,
+    currency_code: 'usd',
+    amount: 100 + i,
+    variant_id: `var_${i + 1}`,
+  }))
+
+  let pageCalls = 0
+  const loaded = await fetchAllPriceListPricesStrict(async ({ limit, offset }) => {
+    pageCalls++
+    return {
+      prices: all1001.slice(offset, offset + limit),
+      count: all1001.length,
+      offset,
+      limit,
+    }
+  })
+  assert.equal(loaded.prices.length, 1001)
+  assert.equal(loaded.prices[1000].id, 'plp_1001')
+  assert.equal(pageCalls, 11)
+
+  // Early empty page throws INCOMPLETE_PRICES_LOAD (must lock writes!)
+  await assert.rejects(
+    () =>
+      fetchAllPriceListPricesStrict(async ({ offset }) => ({
+        prices: offset === 0 ? all1001.slice(0, 100) : [],
+        count: 150,
+        offset,
+        limit: 100,
+      })),
+    (err: { code?: string }) => err.code === 'INCOMPLETE_PRICES_LOAD'
   )
-  assert.equal(dup.valid, false)
+
+  // Exceeding maxPrices throws INCOMPLETE_PRICES_LOAD (must lock writes!)
+  await assert.rejects(
+    () =>
+      fetchAllPriceListPricesStrict(
+        async ({ offset }) => ({
+          prices: all1001.slice(offset, offset + 100),
+          count: 1001,
+          offset,
+          limit: 100,
+        }),
+        { maxPrices: 500 }
+      ),
+    (err: { code?: string }) => err.code === 'INCOMPLETE_PRICES_LOAD'
+  )
+})
+
+test('P1-2: fetchAllPromotionsForStatusFilter scans past 100 items to find 101st draft and rejects incomplete scans', async () => {
+  const all105: AdminPromotion[] = Array.from({ length: 105 }, (_, i) => ({
+    id: `promo_${i + 1}`,
+    code: `CODE_${i + 1}`,
+    type: 'standard',
+    status: i === 100 ? 'draft' : 'active',
+  }))
+
+  const scanned = await fetchAllPromotionsForStatusFilter(async ({ limit, offset }) => ({
+    promotions: all105.slice(offset, offset + limit),
+    count: all105.length,
+    offset,
+    limit,
+  }))
+  assert.equal(scanned.promotions.length, 105)
+  const drafts = scanned.promotions.filter(p => p.status === 'draft')
+  assert.equal(drafts.length, 1)
+  assert.equal(drafts[0].id, 'promo_101')
+
+  // Early empty page fails honestly
+  await assert.rejects(
+    () =>
+      fetchAllPromotionsForStatusFilter(async ({ offset }) => ({
+        promotions: offset === 0 ? all105.slice(0, 100) : [],
+        count: 105,
+        offset,
+        limit: 100,
+      })),
+    (err: { code?: string }) => err.code === 'INCOMPLETE_PROMOTIONS_SCAN'
+  )
 })

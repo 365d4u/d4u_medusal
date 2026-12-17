@@ -14,7 +14,9 @@ import {
 } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
 import {
+  classifyPromotionMethodEditability,
   countPromotionRules,
+  fetchAllPromotionsForStatusFilter,
   formatMarketingError,
   formatPromotionDiscountSummary,
   marketingApi,
@@ -27,6 +29,7 @@ import {
   type AdminPromotion,
   type PromotionDiscountMode,
   type PromotionFormState,
+  type PromotionMethodReadOnlyReason,
   type PromotionStatus,
 } from '@/lib/phase4-marketing-api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -81,6 +84,39 @@ function statusBadgeVariant(
   return 'muted'
 }
 
+function readOnlyMethodMessage(
+  reason: PromotionMethodReadOnlyReason | undefined,
+  t: (zh: string, en: string) => string
+): string {
+  switch (reason) {
+    case 'buyget':
+      return t(
+        'BuyGet 复合优惠的折扣方法与购赠规则为只读保留，本次保存仅提交您修改的基础字段。',
+        'BuyGet discount method and buy/target rules are preserved read-only.'
+      )
+    case 'partial_shipping':
+      return t(
+        '当前为部分/定额运费折扣（非 100% 全额免运），已锁定为只读原样保留，修改编码/状态不会覆盖运费规则。',
+        'Partial/fixed shipping discount is preserved read-only; editing code/status will not overwrite it.'
+      )
+    case 'non_usd_fixed':
+      return t(
+        '当前为非 USD 币种固定金额折扣，已锁定为只读原样保留，修改编码/状态不会覆盖原币种与金额。',
+        'Non-USD fixed discount is preserved read-only; editing code/status will not overwrite currency/amount.'
+      )
+    case 'unsupported_allocation':
+      return t(
+        '当前折扣使用了高级分摊方式（如 once 或自定义上限），已锁定为只读原样保留，不会静默改写。',
+        'Advanced allocation scheme (e.g. once) is preserved read-only and will not be overwritten.'
+      )
+    default:
+      return t(
+        '当前折扣配置已锁定为只读原样保留，保存时仅提交您修改的基础字段。',
+        'Existing discount configuration is preserved read-only.'
+      )
+  }
+}
+
 export function PromotionsPanel() {
   const { locale, t } = useAdminI18n()
 
@@ -94,13 +130,20 @@ export function PromotionsPanel() {
   const [listError, setListError] = React.useState<string | null>(null)
   const [promotions, setPromotions] = React.useState<AdminPromotion[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
-  const [togglingId, setTogglingId] = React.useState<string | null>(null)
+
+  // Per-record mutual exclusion locks (P0-2)
+  const inFlightByIdRef = React.useRef<Map<string, Promise<void>>>(new Map())
+  const [busyIds, setBusyIds] = React.useState<Set<string>>(() => new Set())
 
   const listSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
 
-  // Sheet editor state
+  // Sheet editor state + strict drawer instance guard (P0-2)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  const [drawerInstanceId, setDrawerInstanceId] = React.useState(0)
+  const drawerInstanceRef = React.useRef(0)
+  const [savingInstanceId, setSavingInstanceId] = React.useState<number | null>(null)
+
   const [editorMode, setEditorMode] = React.useState<'create' | 'edit'>('create')
   const [editingId, setEditingId] = React.useState<string | null>(null)
   const [detailState, setDetailState] = React.useState<'idle' | 'loading' | 'loaded' | 'error'>('idle')
@@ -110,7 +153,6 @@ export function PromotionsPanel() {
   const [fieldErrors, setFieldErrors] = React.useState<
     Partial<Record<'code' | 'limit' | 'value' | 'max_quantity' | 'general', string>>
   >({})
-  const [saving, setSaving] = React.useState(false)
 
   const detailSeqRef = React.useRef(0)
   const detailAbortRef = React.useRef<AbortController | null>(null)
@@ -118,6 +160,37 @@ export function PromotionsPanel() {
   // Delete dialog state
   const [deleteTarget, setDeleteTarget] = React.useState<AdminPromotion | null>(null)
   const [deleting, setDeleting] = React.useState(false)
+
+  const runRecordWrite = React.useCallback(
+    async (recordId: string, task: () => Promise<void>): Promise<boolean> => {
+      if (inFlightByIdRef.current.has(recordId)) {
+        return false
+      }
+      let resolveLock!: () => void
+      const lockPromise = new Promise<void>(resolve => {
+        resolveLock = resolve
+      })
+      inFlightByIdRef.current.set(recordId, lockPromise)
+      setBusyIds(prev => {
+        const next = new Set(prev)
+        next.add(recordId)
+        return next
+      })
+      try {
+        await task()
+        return true
+      } finally {
+        inFlightByIdRef.current.delete(recordId)
+        setBusyIds(prev => {
+          const next = new Set(prev)
+          next.delete(recordId)
+          return next
+        })
+        resolveLock()
+      }
+    },
+    []
+  )
 
   const loadPromotions = React.useCallback(async () => {
     const seq = ++listSeqRef.current
@@ -128,25 +201,37 @@ export function PromotionsPanel() {
     setListState('loading')
     setListError(null)
 
-    // Medusa 2.23.2 GET /admin/promotions has `.strict()` query schema without `status`,
-    // so fetch a larger page when status filter is active and filter client-side.
-    const fetchLimit = statusFilter === 'all' ? PAGE_SIZE : 100
-    const fetchOffset = statusFilter === 'all' ? offset : 0
-
     try {
-      const res = await marketingApi.listPromotions(
-        { q: submittedQ || undefined, limit: fetchLimit, offset: fetchOffset },
-        controller.signal
-      )
-      if (seq !== listSeqRef.current || controller.signal.aborted) return
-      const rows = Array.isArray(res.promotions) ? res.promotions : []
-      setPromotions(rows)
-      setTotalCount(typeof res.count === 'number' ? res.count : rows.length)
-      setListState('loaded')
+      if (statusFilter === 'all') {
+        const res = await marketingApi.listPromotions(
+          { q: submittedQ || undefined, limit: PAGE_SIZE, offset },
+          controller.signal
+        )
+        if (seq !== listSeqRef.current || controller.signal.aborted) return
+        const rows = Array.isArray(res.promotions) ? res.promotions : []
+        setPromotions(rows)
+        setTotalCount(typeof res.count === 'number' ? res.count : rows.length)
+        setListState('loaded')
+      } else {
+        // P1-2: Medusa GET /admin/promotions has .strict() without `status`;
+        // scan ALL pages so items at rank >= 101 are never truncated.
+        const scanned = await fetchAllPromotionsForStatusFilter(
+          ({ limit, offset: pageOffset }) =>
+            marketingApi.listPromotions(
+              { q: submittedQ || undefined, limit, offset: pageOffset },
+              controller.signal
+            )
+        )
+        if (seq !== listSeqRef.current || controller.signal.aborted) return
+        const matched = scanned.promotions.filter(p => p.status === statusFilter)
+        setPromotions(matched)
+        setTotalCount(matched.length)
+        setListState('loaded')
+      }
     } catch (err) {
       if (seq !== listSeqRef.current || controller.signal.aborted) return
       setListState('error')
-      setListError(formatMarketingError(err, locale))
+      setListError(formatMarketingError(err, locale, 'read'))
     }
   }, [submittedQ, statusFilter, offset, locale])
 
@@ -159,11 +244,11 @@ export function PromotionsPanel() {
 
   const visiblePromotions = React.useMemo(() => {
     if (statusFilter === 'all') return promotions
-    return promotions.filter(p => p.status === statusFilter)
-  }, [promotions, statusFilter])
+    return promotions.slice(offset, offset + PAGE_SIZE)
+  }, [promotions, statusFilter, offset])
 
   const loadPromotionDetail = React.useCallback(
-    async (id: string) => {
+    async (id: string, targetInstanceId: number) => {
       const seq = ++detailSeqRef.current
       detailAbortRef.current?.abort()
       const controller = new AbortController()
@@ -175,15 +260,40 @@ export function PromotionsPanel() {
       setFieldErrors({})
 
       try {
+        // P0-2: Wait for any in-flight mutation on the same record ID before reading baseline!
+        const pendingWrite = inFlightByIdRef.current.get(id)
+        if (pendingWrite) {
+          await pendingWrite.catch(() => undefined)
+        }
+        if (
+          seq !== detailSeqRef.current ||
+          drawerInstanceRef.current !== targetInstanceId ||
+          controller.signal.aborted
+        ) {
+          return
+        }
+
         const promo = await marketingApi.getPromotion(id, controller.signal)
-        if (seq !== detailSeqRef.current || controller.signal.aborted) return
+        if (
+          seq !== detailSeqRef.current ||
+          drawerInstanceRef.current !== targetInstanceId ||
+          controller.signal.aborted
+        ) {
+          return
+        }
         setLoadedPromotion(promo)
         setForm(promotionToFormState(promo))
         setDetailState('loaded')
       } catch (err) {
-        if (seq !== detailSeqRef.current || controller.signal.aborted) return
+        if (
+          seq !== detailSeqRef.current ||
+          drawerInstanceRef.current !== targetInstanceId ||
+          controller.signal.aborted
+        ) {
+          return
+        }
         setDetailState('error')
-        setDetailError(formatMarketingError(err, locale))
+        setDetailError(formatMarketingError(err, locale, 'read'))
       }
     },
     [locale]
@@ -191,6 +301,8 @@ export function PromotionsPanel() {
 
   const openCreateSheet = () => {
     detailAbortRef.current?.abort()
+    const nextInstance = ++drawerInstanceRef.current
+    setDrawerInstanceId(nextInstance)
     setEditorMode('create')
     setEditingId(null)
     setLoadedPromotion(null)
@@ -202,44 +314,44 @@ export function PromotionsPanel() {
   }
 
   const openEditSheet = (promo: AdminPromotion) => {
+    const nextInstance = ++drawerInstanceRef.current
+    setDrawerInstanceId(nextInstance)
     setEditorMode('edit')
     setEditingId(promo.id)
     setSheetOpen(true)
-    void loadPromotionDetail(promo.id)
+    void loadPromotionDetail(promo.id, nextInstance)
   }
 
   const handleCloseSheet = (nextOpen: boolean) => {
     setSheetOpen(nextOpen)
     if (!nextOpen) {
+      ++drawerInstanceRef.current
       detailAbortRef.current?.abort()
     }
   }
 
   const handleQuickToggleStatus = async (promo: AdminPromotion) => {
-    if (listState !== 'loaded' || togglingId) return
+    if (listState !== 'loaded') return
     const nextStatus: PromotionStatus = promo.status === 'active' ? 'inactive' : 'active'
-    setTogglingId(promo.id)
-    try {
-      await marketingApi.updatePromotion(promo.id, { status: nextStatus })
-      toast.success(
-        nextStatus === 'active'
-          ? t(`已启用 ${promo.code}`, `Activated ${promo.code}`)
-          : t(`已停用 ${promo.code}`, `Deactivated ${promo.code}`)
-      )
-      await loadPromotions()
-    } catch (err) {
-      toast.error(formatMarketingError(err, locale))
-    } finally {
-      setTogglingId(null)
-    }
+    await runRecordWrite(promo.id, async () => {
+      try {
+        await marketingApi.updatePromotion(promo.id, { status: nextStatus })
+        toast.success(
+          nextStatus === 'active'
+            ? t(`已启用 ${promo.code}`, `Activated ${promo.code}`)
+            : t(`已停用 ${promo.code}`, `Deactivated ${promo.code}`)
+        )
+        await loadPromotions()
+      } catch (err) {
+        toast.error(formatMarketingError(err, locale, 'write'))
+      }
+    })
   }
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (saving) return
-    if (editorMode === 'edit' && (detailState !== 'loaded' || !loadedPromotion || !editingId)) {
-      return
-    }
+    const capturedInstanceId = drawerInstanceRef.current
+    if (savingInstanceId === capturedInstanceId) return
 
     if (editorMode === 'create') {
       const check = validateAndBuildPromotionCreatePayload(form, locale)
@@ -248,64 +360,103 @@ export function PromotionsPanel() {
         return
       }
       setFieldErrors({})
-      setSaving(true)
+      setSavingInstanceId(capturedInstanceId)
       try {
         await marketingApi.createPromotion(check.payload)
         toast.success(t(`优惠码 ${check.payload.code} 已创建`, `Created ${check.payload.code}`))
-        setSheetOpen(false)
+        if (drawerInstanceRef.current === capturedInstanceId) {
+          setSheetOpen(false)
+        }
         await loadPromotions()
       } catch (err) {
-        setFieldErrors({ general: formatMarketingError(err, locale) })
+        if (drawerInstanceRef.current === capturedInstanceId) {
+          setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
+        }
       } finally {
-        setSaving(false)
+        setSavingInstanceId(prev => (prev === capturedInstanceId ? null : prev))
       }
       return
     }
 
-    const check = validateAndBuildPromotionUpdatePayload(form, loadedPromotion!, locale)
+    if (detailState !== 'loaded' || !loadedPromotion || !editingId) {
+      return
+    }
+    const targetId = editingId
+    const targetBaseline = loadedPromotion
+
+    const check = validateAndBuildPromotionUpdatePayload(form, targetBaseline, locale)
     if (!check.valid || !check.payload) {
       setFieldErrors(check.errors)
       return
     }
-    setFieldErrors({})
-    setSaving(true)
-    try {
-      await marketingApi.updatePromotion(editingId!, check.payload)
-      toast.success(t(`优惠码 ${check.payload.code || loadedPromotion!.code} 已保存`, 'Promotion saved'))
-      setSheetOpen(false)
-      await loadPromotions()
-    } catch (err) {
-      setFieldErrors({ general: formatMarketingError(err, locale) })
-    } finally {
-      setSaving(false)
+    if (!check.hasChanges) {
+      if (drawerInstanceRef.current === capturedInstanceId) {
+        setSheetOpen(false)
+      }
+      return
     }
+
+    setFieldErrors({})
+    setSavingInstanceId(capturedInstanceId)
+    const started = await runRecordWrite(targetId, async () => {
+      try {
+        await marketingApi.updatePromotion(targetId, check.payload!)
+        toast.success(
+          t(`优惠码 ${check.payload!.code || targetBaseline.code} 已保存`, 'Promotion saved')
+        )
+        if (drawerInstanceRef.current === capturedInstanceId) {
+          setSheetOpen(false)
+        }
+        await loadPromotions()
+      } catch (err) {
+        if (drawerInstanceRef.current === capturedInstanceId) {
+          setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
+        }
+      }
+    })
+    if (!started && drawerInstanceRef.current === capturedInstanceId) {
+      setFieldErrors({
+        general: t('该优惠码正在处理其他写入，请稍后重试。', 'Another write is in flight for this promotion.'),
+      })
+    }
+    setSavingInstanceId(prev => (prev === capturedInstanceId ? null : prev))
   }
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget || deleting) return
+    const target = deleteTarget
     setDeleting(true)
     try {
-      await marketingApi.deletePromotion(deleteTarget.id)
-      toast.success(t(`已删除优惠码 ${deleteTarget.code}`, `Deleted ${deleteTarget.code}`))
-      setDeleteTarget(null)
-      await loadPromotions()
-    } catch (err) {
-      toast.error(formatMarketingError(err, locale))
+      await runRecordWrite(target.id, async () => {
+        try {
+          await marketingApi.deletePromotion(target.id)
+          toast.success(t(`已删除优惠码 ${target.code}`, `Deleted ${target.code}`))
+          setDeleteTarget(null)
+          await loadPromotions()
+        } catch (err) {
+          toast.error(formatMarketingError(err, locale, 'write'))
+        }
+      })
     } finally {
       setDeleting(false)
     }
   }
 
-  const isBuyGetEdit = editorMode === 'edit' && loadedPromotion?.type === 'buyget'
+  const methodEditability = React.useMemo(
+    () => (editorMode === 'edit' && loadedPromotion ? classifyPromotionMethodEditability(loadedPromotion) : { editable: true }),
+    [editorMode, loadedPromotion]
+  )
   const preservedRuleLines = React.useMemo(
     () => (loadedPromotion ? summarizePromotionRules(loadedPromotion) : []),
     [loadedPromotion]
   )
   const writeLockedOnList = listState !== 'loaded'
+  const isCurrentDrawerSaving = savingInstanceId === drawerInstanceId
+  const isEditingTargetBusy = editorMode === 'edit' && Boolean(editingId && busyIds.has(editingId))
   const writeLockedInSheet = editorMode === 'edit' && detailState !== 'loaded'
 
-  const canPrev = statusFilter === 'all' && offset > 0
-  const canNext = statusFilter === 'all' && offset + PAGE_SIZE < totalCount
+  const canPrev = offset > 0
+  const canNext = offset + PAGE_SIZE < totalCount
 
   return (
     <div className="space-y-4" data-testid="promotions-panel">
@@ -443,6 +594,7 @@ export function PromotionsPanel() {
                       typeof promo.limit === 'number'
                         ? `${used} / ${promo.limit}`
                         : `${used} / ${t('不限', '∞')}`
+                    const isBusy = busyIds.has(promo.id)
 
                     return (
                       <TableRow key={promo.id} data-testid={`promotion-row-${promo.id}`}>
@@ -488,7 +640,7 @@ export function PromotionsPanel() {
                               variant="outline"
                               size="sm"
                               className="h-7 px-2 text-xs"
-                              disabled={togglingId === promo.id}
+                              disabled={isBusy}
                               onClick={() => void handleQuickToggleStatus(promo)}
                               data-testid={`promotion-toggle-${promo.id}`}
                             >
@@ -512,6 +664,7 @@ export function PromotionsPanel() {
                               variant="ghost"
                               size="sm"
                               className="h-7 w-7 p-0 text-red-600 hover:bg-red-50 hover:text-red-700"
+                              disabled={isBusy}
                               onClick={() => setDeleteTarget(promo)}
                               data-testid={`promotion-delete-${promo.id}`}
                               title={t('删除', 'Delete')}
@@ -544,6 +697,7 @@ export function PromotionsPanel() {
               className="h-8"
               disabled={!canPrev}
               onClick={() => setOffset(o => Math.max(0, o - PAGE_SIZE))}
+              data-testid="promotions-prev-page"
             >
               {t('上一页', 'Previous')}
             </Button>
@@ -554,6 +708,7 @@ export function PromotionsPanel() {
               className="h-8"
               disabled={!canNext}
               onClick={() => setOffset(o => o + PAGE_SIZE)}
+              data-testid="promotions-next-page"
             >
               {t('下一页', 'Next')}
             </Button>
@@ -579,7 +734,7 @@ export function PromotionsPanel() {
           <form onSubmit={handleSubmitForm} className="flex flex-1 flex-col min-h-0">
             <ScrollArea className="flex-1 px-6 py-4">
               {detailState === 'loading' ? (
-                <div className="space-y-3">
+                <div className="space-y-3" data-testid="promotion-detail-loading">
                   <Skeleton className="h-9 w-full" />
                   <Skeleton className="h-9 w-full" />
                   <Skeleton className="h-24 w-full" />
@@ -595,7 +750,7 @@ export function PromotionsPanel() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => void loadPromotionDetail(editingId)}
+                        onClick={() => void loadPromotionDetail(editingId, drawerInstanceRef.current)}
                         data-testid="promotion-detail-retry"
                       >
                         {t('重试', 'Retry')}
@@ -637,7 +792,7 @@ export function PromotionsPanel() {
                     )}
                   </div>
 
-                  {/* Status + Automatic */}
+                  {/* Status + Limit */}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label className="text-xs font-medium">{t('状态', 'Status')}</Label>
@@ -698,16 +853,21 @@ export function PromotionsPanel() {
                     />
                   </div>
 
-                  {/* Discount configuration */}
-                  {isBuyGetEdit ? (
+                  {/* Discount configuration (P0-1: non-lossless complex methods are read-only) */}
+                  {!methodEditability.editable && loadedPromotion ? (
                     <div
-                      className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
-                      data-testid="promo-buyget-preserved-notice"
+                      className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"
+                      data-testid="promo-method-readonly-notice"
                     >
-                      {t(
-                        '当前为 BuyGet 复合优惠，已完整保留原有折扣方法与购赠规则，本次保存仅更新编码、状态与触发方式。',
-                        'BuyGet promotion detected. Existing application method and buy/target rules are preserved intact.'
-                      )}
+                      <div className="flex items-center justify-between font-medium">
+                        <span>{t('现有折扣方案（只读保留）', 'Discount Scheme (Read-Only)')}</span>
+                        <span className="font-mono">
+                          {formatPromotionDiscountSummary(loadedPromotion, locale)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-amber-900">
+                        {readOnlyMethodMessage(methodEditability.reason, t)}
+                      </p>
                     </div>
                   ) : (
                     <div className="space-y-3 rounded-lg border border-border p-3.5">
@@ -914,10 +1074,10 @@ export function PromotionsPanel() {
                 type="submit"
                 size="sm"
                 className="bg-[#18181b] text-white hover:bg-zinc-800"
-                disabled={saving || writeLockedInSheet}
+                disabled={isCurrentDrawerSaving || isEditingTargetBusy || writeLockedInSheet}
                 data-testid="promo-save-btn"
               >
-                {saving ? t('保存中...', 'Saving...') : t('保存', 'Save')}
+                {isCurrentDrawerSaving ? t('保存中...', 'Saving...') : t('保存', 'Save')}
               </Button>
             </SheetFooter>
           </form>

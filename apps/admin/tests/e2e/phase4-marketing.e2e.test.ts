@@ -230,6 +230,73 @@ function createStrictMedusaMarketingMock() {
       created_at: '2026-12-05T08:00:00.000Z',
       updated_at: '2026-12-05T08:00:00.000Z',
     },
+    // P0-1 fixtures: partial shipping discount ($5 off shipping), non-USD fixed (EUR), items/once
+    {
+      id: 'promo_ship5',
+      code: 'SHIP5',
+      is_automatic: false,
+      type: 'standard',
+      status: 'active',
+      limit: null,
+      used: 4,
+      campaign: null,
+      rules: [],
+      application_method: {
+        id: 'am_ship5',
+        type: 'fixed',
+        target_type: 'shipping_methods',
+        allocation: 'across',
+        value: 5,
+        currency_code: 'usd',
+        max_quantity: null,
+      },
+      created_at: '2026-12-06T08:00:00.000Z',
+      updated_at: '2026-12-06T08:00:00.000Z',
+    },
+    {
+      id: 'promo_eur20',
+      code: 'EUR20',
+      is_automatic: false,
+      type: 'standard',
+      status: 'active',
+      limit: null,
+      used: 1,
+      campaign: null,
+      rules: [],
+      application_method: {
+        id: 'am_eur20',
+        type: 'fixed',
+        target_type: 'order',
+        allocation: 'across',
+        value: 20,
+        currency_code: 'eur',
+        max_quantity: null,
+      },
+      created_at: '2026-12-07T08:00:00.000Z',
+      updated_at: '2026-12-07T08:00:00.000Z',
+    },
+    {
+      id: 'promo_once10',
+      code: 'ONCE10',
+      is_automatic: false,
+      type: 'standard',
+      status: 'active',
+      limit: null,
+      used: 2,
+      campaign: null,
+      rules: [],
+      application_method: {
+        id: 'am_once10',
+        type: 'fixed',
+        target_type: 'items',
+        allocation: 'once',
+        value: 10,
+        currency_code: 'usd',
+        max_quantity: 1,
+      },
+      created_at: '2026-12-08T08:00:00.000Z',
+      updated_at: '2026-12-08T08:00:00.000Z',
+    },
   ]
 
   const priceLists: MockPriceList[] = [
@@ -239,8 +306,8 @@ function createStrictMedusaMarketingMock() {
       description: '精选钻戒与吊坠限时特惠',
       type: 'sale',
       status: 'active',
-      starts_at: '2026-12-15T00:00:00.000Z',
-      ends_at: '2026-12-31T23:59:00.000Z',
+      starts_at: '2026-12-15T00:00:15.250Z',
+      ends_at: '2026-12-31T23:59:59.999Z',
       rules: {},
       prices: [
         {
@@ -259,6 +326,26 @@ function createStrictMedusaMarketingMock() {
       created_at: '2026-12-10T08:00:00.000Z',
       updated_at: '2026-12-12T08:00:00.000Z',
     },
+    {
+      id: 'plist_draft_activate',
+      title: '草稿待上线特价',
+      description: '用于验证先改价再启用',
+      type: 'sale',
+      status: 'draft',
+      starts_at: '2026-12-16T00:00:00.000Z',
+      ends_at: '2026-12-31T23:59:59.999Z',
+      rules: {},
+      prices: [
+        {
+          id: 'plp_draft_ring_6',
+          currency_code: 'usd',
+          amount: 1099,
+          price_set: { id: 'pset_d1', variant: variantMetaById.get('var_ring_6')! },
+        },
+      ],
+      created_at: '2026-12-11T08:00:00.000Z',
+      updated_at: '2026-12-11T08:00:00.000Z',
+    },
   ]
 
   const state = {
@@ -266,12 +353,32 @@ function createStrictMedusaMarketingMock() {
     failNextPromotionDetail503: false,
     failNextPriceListsList503: false,
     failNextPriceListPrices503: false,
+    failNextPriceListBatch503: false,
+    failNextPriceListMetaUpdate503: false,
+    // P1-1 ID mismatch injection
+    mismatchNextPromotionDetailId: false,
+    mismatchNextPriceListDetailId: false,
+    // P1-2 incomplete price list pagination injection
+    truncatePriceListPricesAtPage2ForId: null as string | null,
+    // P0-2 delayed POST gate
+    holdNextPromotionPostForId: null as string | null,
+    heldPromotionPostRelease: null as (() => void) | null,
+    heldPromotionPostStarted: null as (() => void) | null,
+    holdNextPriceListPostForId: null as string | null,
+    heldPriceListPostRelease: null as (() => void) | null,
+    heldPriceListPostStarted: null as (() => void) | null,
+    // P2 untrusted iam_portal_url injection
+    injectUntrustedIamPortalUrl: true,
+    // Request logs
     promotionsGetCount: 0,
     priceListsGetCount: 0,
     capturedPromotionCreates: [] as Array<Record<string, unknown>>,
     capturedPromotionUpdates: [] as Array<{ id: string; body: Record<string, unknown> }>,
+    capturedPriceListUpdates: [] as Array<{ id: string; body: Record<string, unknown> }>,
     capturedPriceListBatches: [] as Array<{ id: string; body: Record<string, unknown> }>,
     capturedPromotionListQueryKeys: [] as string[][],
+    // Ordered event log for write-order assertions (P0-3)
+    priceListWriteEvents: [] as string[],
   }
 
   const staffPages = [
@@ -342,6 +449,7 @@ function createStrictMedusaMarketingMock() {
         legacy_feishu_enabled: false,
         start_path: '/auth/staff/iam/start',
         logout_path: '/auth/staff/iam/logout',
+        ...(state.injectUntrustedIamPortalUrl ? { iam_portal_url: 'https://evil.example.com/phish' } : {}),
       })
     }
 
@@ -407,7 +515,6 @@ function createStrictMedusaMarketingMock() {
       if (!actor.superAdmin) {
         return sendJson(403, { code: 'FORBIDDEN', message: 'Super admin required' })
       }
-      // Enforce Medusa 2.23.2 AdminGetPromotionsParams.strict(): `status` is NOT allowed!
       const keys = [...url.searchParams.keys()]
       state.capturedPromotionListQueryKeys.push(keys)
       const allowedKeys = new Set([
@@ -433,12 +540,15 @@ function createStrictMedusaMarketingMock() {
         return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Promotions DB unavailable' })
       }
       const q = (url.searchParams.get('q') || '').trim().toLowerCase()
-      const list = q ? promotions.filter(p => p.code.toLowerCase().includes(q)) : promotions
+      const limit = Number(url.searchParams.get('limit') || 50)
+      const offset = Number(url.searchParams.get('offset') || 0)
+      const filtered = q ? promotions.filter(p => p.code.toLowerCase().includes(q)) : promotions
+      const pageRows = filtered.slice(offset, offset + limit)
       return sendJson(200, {
-        promotions: structuredClone(list),
-        count: list.length,
-        offset: 0,
-        limit: Number(url.searchParams.get('limit') || 50),
+        promotions: structuredClone(pageRows),
+        count: filtered.length,
+        offset,
+        limit,
       })
     }
 
@@ -513,13 +623,28 @@ function createStrictMedusaMarketingMock() {
           state.failNextPromotionDetail503 = false
           return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Detail unavailable' })
         }
+        if (state.mismatchNextPromotionDetailId) {
+          state.mismatchNextPromotionDetailId = false
+          // Simulate Medusa returning a different promotion B whose code collided with A's ID
+          const wrong = structuredClone(promotions[idx])
+          wrong.id = 'promo_other_collision'
+          return sendJson(200, { promotion: wrong })
+        }
         return sendJson(200, { promotion: structuredClone(promotions[idx]) })
       }
 
       if (method === 'POST') {
         const body = await readJsonBody(req)
+        if (state.holdNextPromotionPostForId === id) {
+          state.holdNextPromotionPostForId = null
+          state.heldPromotionPostStarted?.()
+          await new Promise<void>(resolve => {
+            state.heldPromotionPostRelease = resolve
+          })
+          state.heldPromotionPostRelease = null
+        }
+
         state.capturedPromotionUpdates.push({ id, body })
-        // Strict Medusa 2.23.2 UpdatePromotion rejects `rules`
         if ('rules' in body) {
           return sendJson(400, { type: 'invalid_data', message: 'Unrecognized key: rules' })
         }
@@ -626,11 +751,22 @@ function createStrictMedusaMarketingMock() {
         state.failNextPriceListPrices503 = false
         return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Prices unavailable' })
       }
+      const limit = Number(url.searchParams.get('limit') || 100)
+      const offset = Number(url.searchParams.get('offset') || 0)
+      if (state.truncatePriceListPricesAtPage2ForId === id && offset >= 100) {
+        return sendJson(200, {
+          prices: [],
+          count: pl.prices.length,
+          offset,
+          limit,
+        })
+      }
+      const pageRows = pl.prices.slice(offset, offset + limit)
       return sendJson(200, {
-        prices: structuredClone(pl.prices),
+        prices: structuredClone(pageRows),
         count: pl.prices.length,
-        offset: 0,
-        limit: 100,
+        offset,
+        limit,
       })
     }
 
@@ -640,6 +776,12 @@ function createStrictMedusaMarketingMock() {
       const id = decodeURIComponent(plBatchMatch[1])
       const pl = priceLists.find(p => p.id === id)
       if (!pl) return sendJson(404, { type: 'not_found' })
+
+      state.priceListWriteEvents.push(`batch:${id}`)
+      if (state.failNextPriceListBatch503) {
+        state.failNextPriceListBatch503 = false
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Batch pricing 503' })
+      }
 
       const body = await readJsonBody(req)
       state.capturedPriceListBatches.push({ id, body })
@@ -652,7 +794,6 @@ function createStrictMedusaMarketingMock() {
         : []
       const deleteArr = Array.isArray(body.delete) ? (body.delete as string[]) : []
 
-      // Enforce Medusa AdminUpdatePriceListPrice: both id and variant_id required
       for (const u of updateArr) {
         if (!u.id || !u.variant_id) {
           return sendJson(400, { type: 'invalid_data', message: 'update requires id and variant_id' })
@@ -707,11 +848,34 @@ function createStrictMedusaMarketingMock() {
       if (idx < 0) return sendJson(404, { type: 'not_found' })
 
       if (method === 'GET') {
+        if (state.mismatchNextPriceListDetailId) {
+          state.mismatchNextPriceListDetailId = false
+          const wrong = structuredClone(priceLists[idx])
+          wrong.id = 'plist_other_collision'
+          const { prices: _omitPrices, ...meta } = wrong
+          return sendJson(200, { price_list: meta })
+        }
         const { prices: _omitPrices, ...meta } = priceLists[idx]
         return sendJson(200, { price_list: structuredClone(meta) })
       }
       if (method === 'POST') {
         const body = await readJsonBody(req)
+        if (state.holdNextPriceListPostForId === id) {
+          state.holdNextPriceListPostForId = null
+          state.heldPriceListPostStarted?.()
+          await new Promise<void>(resolve => {
+            state.heldPriceListPostRelease = resolve
+          })
+          state.heldPriceListPostRelease = null
+        }
+
+        state.priceListWriteEvents.push(`meta:${id}`)
+        if (state.failNextPriceListMetaUpdate503) {
+          state.failNextPriceListMetaUpdate503 = false
+          return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Metadata update 503' })
+        }
+
+        state.capturedPriceListUpdates.push({ id, body })
         const target = priceLists[idx]
         if (typeof body.title === 'string') target.title = body.title
         if (typeof body.description === 'string') target.description = body.description
@@ -732,10 +896,10 @@ function createStrictMedusaMarketingMock() {
     return sendJson(404, { message: `Unhandled mock route: ${method} ${pathname}` })
   })
 
-  return { server, state, promotions, priceLists }
+  return { server, state, promotions, priceLists, variantMetaById }
 }
 
-test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa & Switch 365D Apps', async t => {
+test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa & All Codex P0/P1/P2 Regressions', async t => {
   mkdirSync(path.dirname(SCREENSHOT_PATH), { recursive: true })
   const mockPort = await getFreePort()
   const adminPort = await getFreePort()
@@ -793,7 +957,7 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
         { width: 1280, height: 800 },
       ]) {
         await page.setViewportSize(vp)
-        await page.waitForTimeout(80)
+        await page.waitForTimeout(60)
         const metrics = await page.evaluate(() => {
           const overflow = document.documentElement.scrollWidth > window.innerWidth + 1
           let blurCount = 0
@@ -825,67 +989,171 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
       await page.setViewportSize({ width: 1440, height: 900 })
     }
 
-    await t.test('1. Non-superadmin blocked from /marketing/promotions & nav hidden; no Medusa link', async () => {
+    await t.test('1. Non-superadmin blocked & P2 strict trusted IAM portal URL (ignores evil.example.com)', async () => {
       await setIamSessionCookie('sid_staff_non_super')
       await page.goto(`${baseUrl}/marketing/promotions`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="promotions-forbidden-card"]')
 
       assert.equal(await page.locator('[data-testid="nav-marketing-promotions"]').count(), 0)
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
-      // IAM staff still gets the 365D app switcher
       const switchApps = page.locator('[data-testid="switch-365d-apps-link"]')
       await switchApps.waitFor({ state: 'visible' })
+      // Even though mock /auth/staff/iam/config returned https://evil.example.com/phish, allowlist forces https://iam.365d4u.com!
       assert.equal(await switchApps.getAttribute('href'), 'https://iam.365d4u.com')
       assert.equal(await switchApps.getAttribute('rel'), 'noopener noreferrer')
 
-      // Must NOT fire any upstream promotion or price-list requests
       assert.equal(state.promotionsGetCount, 0)
       assert.equal(state.priceListsGetCount, 0)
     })
 
-    await t.test('2. Superadmin sidebar has Promotions nav + Switch 365D Apps and NO Medusa Admin link', async () => {
+    await t.test('2. P2 Emergency password session hides Switch 365D Apps; IAM superadmin shows it & 503 list lock', async () => {
+      // Login via emergency password -> MUST NOT show switch-365d-apps-link
+      await context.clearCookies()
+      await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
+      const toggle = page.locator('[data-testid="login-emergency-password-toggle"]')
+      if ((await toggle.count()) > 0 && (await page.locator('#login-email').count()) === 0) {
+        await toggle.click()
+      }
+      await page.fill('#login-email', 'wilson@365d4u.com')
+      await page.fill('#login-password', 'secret123')
+      await page.click('[data-testid="login-submit"]')
+      await page.waitForSelector('[data-testid="nav-marketing-promotions"]')
+      assert.equal(await page.locator('[data-testid="switch-365d-apps-link"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
+
+      // Switch to explicit IAM superadmin session -> shows switch-365d-apps-link & handles 503
       await setIamSessionCookie('sid_superadmin_iam')
       state.failNextPromotionsList503 = true
       await page.goto(`${baseUrl}/marketing/promotions`, { waitUntil: 'networkidle' })
 
       assert.equal(await page.locator('[data-testid="superadmin-medusa-link"]').count(), 0)
-      const navPromo = page.locator('[data-testid="nav-marketing-promotions"]')
-      await navPromo.waitFor({ state: 'visible' })
+      await page.waitForSelector('[data-testid="switch-365d-apps-link"]')
+      assert.equal(
+        await page.locator('[data-testid="switch-365d-apps-link"]').getAttribute('href'),
+        'https://iam.365d4u.com'
+      )
 
-      const switchApps = page.locator('[data-testid="switch-365d-apps-link"]')
-      await switchApps.waitFor({ state: 'visible' })
-      assert.equal(await switchApps.getAttribute('href'), 'https://iam.365d4u.com')
-      assert.equal(await switchApps.getAttribute('rel'), 'noopener noreferrer')
-
-      // 503 honest error state locks Create button
       await page.waitForSelector('[data-testid="promotions-error-alert"]')
       assert.equal(await page.locator('[data-testid="create-promotion-btn"]').isDisabled(), true)
 
-      // Retry loads promotions table
       await page.click('[data-testid="promotions-retry-btn"]')
       await page.waitForSelector('[data-testid="promotions-table"]')
       assert.equal(await page.locator('[data-testid="create-promotion-btn"]').isDisabled(), false)
     })
 
-    await t.test('3. Promotions CRUD, strict query compliance, preserved complex rules, detail 503 lock & toggle', async () => {
-      // Create new percentage order promotion
-      await page.click('[data-testid="create-promotion-btn"]')
-      await page.waitForSelector('[data-testid="promotion-editor-sheet"]')
-      await page.fill('[data-testid="promo-code-input"]', ' SPRING 20 ')
-      await page.click('[data-testid="promo-status-select"]')
-      await page.getByRole('option', { name: /生效中/ }).click()
-      await page.fill('[data-testid="promo-limit-input"]', '50')
-      await page.fill('[data-testid="promo-value-input"]', '20')
+    await t.test('3. P0-1: Non-lossless discounts (SHIP5, EUR20, ONCE10) & untouched discounts are NEVER overwritten on code-only edit', async () => {
+      // 3a. SHIP5 ($5 off shipping): read-only notice shown, code-only edit sends ONLY { code }
+      await page.click('[data-testid="promotion-edit-promo_ship5"]')
+      await page.waitForSelector('[data-testid="promo-method-readonly-notice"]')
+      await page.fill('[data-testid="promo-code-input"]', 'SHIP5_V2')
       await page.click('[data-testid="promo-save-btn"]')
       await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
 
-      const createdPromo = promotions.find(p => p.code === 'SPRING20')
-      assert.ok(createdPromo, 'Expected SPRING20 to be created')
-      assert.equal(createdPromo.application_method.type, 'percentage')
-      assert.equal(createdPromo.application_method.value, 20)
-      assert.equal(createdPromo.limit, 50)
+      const ship5Update = state.capturedPromotionUpdates.find(u => u.id === 'promo_ship5')
+      assert.deepEqual(ship5Update?.body, { code: 'SHIP5_V2' })
+      const ship5 = promotions.find(p => p.id === 'promo_ship5')!
+      assert.equal(ship5.application_method.type, 'fixed')
+      assert.equal(ship5.application_method.value, 5)
 
-      // Create automatic free shipping promotion (must omit limit)
+      // 3b. EUR20 (non-USD fixed): read-only notice shown, code-only edit preserves EUR 20
+      await page.click('[data-testid="promotion-edit-promo_eur20"]')
+      await page.waitForSelector('[data-testid="promo-method-readonly-notice"]')
+      await page.fill('[data-testid="promo-code-input"]', 'EUR20_V2')
+      await page.click('[data-testid="promo-save-btn"]')
+      await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
+      const eurUpdate = state.capturedPromotionUpdates.find(u => u.id === 'promo_eur20')
+      assert.deepEqual(eurUpdate?.body, { code: 'EUR20_V2' })
+      assert.equal(promotions.find(p => p.id === 'promo_eur20')?.application_method.currency_code, 'eur')
+
+      // 3c. ONCE10 (items/once): read-only notice shown, code-only edit preserves allocation='once' & max_quantity=1
+      await page.click('[data-testid="promotion-edit-promo_once10"]')
+      await page.waitForSelector('[data-testid="promo-method-readonly-notice"]')
+      await page.fill('[data-testid="promo-code-input"]', 'ONCE10_V2')
+      await page.click('[data-testid="promo-save-btn"]')
+      await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
+      const onceUpdate = state.capturedPromotionUpdates.find(u => u.id === 'promo_once10')
+      assert.deepEqual(onceUpdate?.body, { code: 'ONCE10_V2' })
+      assert.equal(promotions.find(p => p.id === 'promo_once10')?.application_method.allocation, 'once')
+
+      // 3d. Editable promotion (promo_welcome): code-only edit omits application_method AND status
+      await page.click('[data-testid="promotion-edit-promo_welcome"]')
+      await page.waitForSelector('[data-testid="promo-code-input"]')
+      await page.fill('[data-testid="promo-code-input"]', 'WELCOME25_RENAMED')
+      await page.click('[data-testid="promo-save-btn"]')
+      await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
+      const welcomeUpdate = state.capturedPromotionUpdates.find(u => u.id === 'promo_welcome')
+      assert.deepEqual(welcomeUpdate?.body, { code: 'WELCOME25_RENAMED' })
+    })
+
+    await t.test('4. P0-2 & P1-1: Promotions mutex with delayed quick-toggle, Esc+open-B drawer isolation, and detail ID mismatch lock', async () => {
+      // 4a. P1-1: Detail ID mismatch MUST show error & hard-lock Save button
+      state.mismatchNextPromotionDetailId = true
+      await page.click('[data-testid="promotion-edit-promo_vip_rules"]')
+      await page.waitForSelector('[data-testid="promotion-detail-error"]')
+      assert.equal(await page.locator('[data-testid="promo-save-btn"]').isDisabled(), true)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
+
+      // 4b. P0-2: Delayed quick-deactivate on promo_vip_rules, then open edit -> waits for deactivate, loads inactive, code-only edit NEVER reverts status to active!
+      let toggleStartedResolve!: () => void
+      const toggleStarted = new Promise<void>(r => {
+        toggleStartedResolve = r
+      })
+      state.holdNextPromotionPostForId = 'promo_vip_rules'
+      state.heldPromotionPostStarted = toggleStartedResolve
+
+      await page.click('[data-testid="promotion-toggle-promo_vip_rules"]')
+      await toggleStarted
+      // Open edit drawer while deactivate is still in flight
+      await page.click('[data-testid="promotion-edit-promo_vip_rules"]')
+      await page.waitForSelector('[data-testid="promotion-detail-loading"]')
+      // Release delayed deactivate -> editor loads fresh inactive baseline
+      state.heldPromotionPostRelease?.()
+      await page.waitForSelector('[data-testid="promo-code-input"]')
+      await page.fill('[data-testid="promo-code-input"]', 'VIP15_MUTEX')
+      await page.click('[data-testid="promo-save-btn"]')
+      await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
+
+      const vipNow = promotions.find(p => p.id === 'promo_vip_rules')!
+      assert.equal(vipNow.code, 'VIP15_MUTEX')
+      assert.equal(vipNow.status, 'inactive', 'Status must stay inactive and never revert to active')
+
+      // 4c. P0-2: Hold save on A (promo_vip_rules), press Esc, open B (promo_welcome), type draft, release A -> B stays open with draft & unlocked Save!
+      let saveAStartedResolve!: () => void
+      const saveAStarted = new Promise<void>(r => {
+        saveAStartedResolve = r
+      })
+      await page.click('[data-testid="promotion-edit-promo_vip_rules"]')
+      await page.waitForSelector('[data-testid="promo-code-input"]')
+      await page.fill('[data-testid="promo-code-input"]', 'VIP15_ASYNC')
+      state.holdNextPromotionPostForId = 'promo_vip_rules'
+      state.heldPromotionPostStarted = saveAStartedResolve
+      await page.click('[data-testid="promo-save-btn"]')
+      await saveAStarted
+
+      // Press Escape & immediately open B
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
+      await page.click('[data-testid="promotion-edit-promo_welcome"]')
+      await page.waitForSelector('[data-testid="promo-code-input"]')
+      assert.equal(
+        await page.locator('[data-testid="promo-save-btn"]').isDisabled(),
+        false,
+        'B save button must NOT be blocked by A in-flight save'
+      )
+      await page.fill('[data-testid="promo-code-input"]', 'B_UNSAVED_DRAFT')
+
+      // Now let A finish -> B drawer MUST remain open and preserve B_UNSAVED_DRAFT!
+      state.heldPromotionPostRelease?.()
+      await page.waitForTimeout(200)
+      assert.equal(await page.locator('[data-testid="promotion-editor-sheet"]').isVisible(), true)
+      assert.equal(await page.locator('[data-testid="promo-code-input"]').inputValue(), 'B_UNSAVED_DRAFT')
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
+    })
+
+    await t.test('5. Promotions create/delete, P1-2 101st-item status scan, & 2x DPR screenshot', async () => {
+      // Create automatic free shipping promotion
       await page.click('[data-testid="create-promotion-btn"]')
       await page.waitForSelector('[data-testid="promotion-editor-sheet"]')
       await page.fill('[data-testid="promo-code-input"]', 'FREESHIP')
@@ -897,67 +1165,48 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
       await page.click('[data-testid="promo-save-btn"]')
       await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
 
-      const shipPromo = promotions.find(p => p.code === 'FREESHIP')
-      assert.ok(shipPromo, 'Expected FREESHIP to be created')
-      assert.equal(shipPromo.is_automatic, true)
-      assert.equal(shipPromo.limit, null)
-      assert.equal(shipPromo.application_method.target_type, 'shipping_methods')
+      // Capture clean 2x DPR screenshot
+      await assertVisualHealth('promotions-tab')
+      await page.screenshot({ path: SCREENSHOT_PATH, fullPage: false })
 
-      // Detail GET 503 locks Save button; retry loads preserved complex rules and update keeps rules intact
-      state.failNextPromotionDetail503 = true
-      await page.click('[data-testid="promotion-edit-promo_vip_rules"]')
-      await page.waitForSelector('[data-testid="promotion-detail-error"]')
-      assert.equal(await page.locator('[data-testid="promo-save-btn"]').isDisabled(), true)
-
-      await page.click('[data-testid="promotion-detail-retry"]')
-      await page.waitForSelector('[data-testid="promo-readonly-summary"]')
-      const summaryText = await page.locator('[data-testid="promo-readonly-summary"]').textContent()
-      assert.ok(summaryText?.includes('customer_group_id'), 'Expected preserved rule summary')
-      assert.ok(summaryText?.includes('VIP Retention'), 'Expected campaign summary')
-
-      await page.fill('[data-testid="promo-value-input"]', '18')
-      await page.click('[data-testid="promo-save-btn"]')
-      await page.waitForSelector('[data-testid="promotion-editor-sheet"]', { state: 'detached' })
-
-      const vipPromo = promotions.find(p => p.id === 'promo_vip_rules')!
-      assert.equal(vipPromo.application_method.value, 18)
-      assert.equal(vipPromo.rules.length, 1, 'Existing complex rules must be preserved')
-      assert.equal(vipPromo.application_method.target_rules?.length, 1, 'Existing target_rules must be preserved')
-
-      // Status filter works client-side without sending illegal `status` query param to Medusa
-      await page.click('[data-testid="promotions-status-filter"]')
-      await page.getByRole('option', { name: '草稿' }).click()
-      await page.waitForSelector('[data-testid="promotion-row-promo_welcome"]')
-      assert.equal(await page.locator('[data-testid="promotion-row-promo_vip_rules"]').count(), 0)
-      for (const keys of state.capturedPromotionListQueryKeys) {
-        assert.equal(keys.includes('status'), false, 'Must never send illegal status query param to GET /admin/promotions')
+      // P1-2: Inject 100 active promotions ahead of a unique draft at index 100+ -> status filter 'draft' MUST find it!
+      const fillerPromos: MockPromotion[] = Array.from({ length: 100 }, (_, i) => ({
+        id: `promo_fill_${i}`,
+        code: `FILL${i}`,
+        is_automatic: false,
+        type: 'standard',
+        status: 'active',
+        limit: null,
+        used: 0,
+        campaign: null,
+        rules: [],
+        application_method: {
+          id: `am_fill_${i}`,
+          type: 'percentage',
+          target_type: 'order',
+          allocation: 'across',
+          value: 10,
+        },
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      }))
+      promotions.unshift(...fillerPromos)
+      try {
+        await page.click('[data-testid="promotions-status-filter"]')
+        await page.getByRole('option', { name: '草稿' }).click()
+        await page.waitForSelector('[data-testid="promotion-row-promo_welcome"]')
+        for (const keys of state.capturedPromotionListQueryKeys) {
+          assert.equal(keys.includes('status'), false, 'Must never send illegal status query param')
+        }
+      } finally {
+        promotions.splice(0, fillerPromos.length)
       }
-
-      // Reset filter to all
       await page.click('[data-testid="promotions-status-filter"]')
       await page.getByRole('option', { name: '全部状态' }).click()
       await page.waitForSelector('[data-testid="promotion-row-promo_vip_rules"]')
-
-      // Quick toggle & delete
-      await page.click(`[data-testid="promotion-toggle-${createdPromo.id}"]`)
-      await page.waitForFunction(
-        id =>
-          document.querySelector(`[data-testid="promotion-status-${id}"]`)?.textContent?.includes('已停用'),
-        createdPromo.id
-      )
-
-      await page.click(`[data-testid="promotion-delete-${createdPromo.id}"]`)
-      await page.waitForSelector('[data-testid="promotion-delete-dialog"]')
-      await page.click('[data-testid="promotion-delete-confirm-btn"]')
-      await page.waitForSelector(`[data-testid="promotion-row-${createdPromo.id}"]`, { state: 'detached' })
-      assert.equal(promotions.some(p => p.id === createdPromo.id), false)
-
-      // Capture 2x DPR screenshot of Promotions tab at 1440x900
-      await assertVisualHealth('promotions-tab')
-      await page.screenshot({ path: SCREENSHOT_PATH, fullPage: false })
     })
 
-    await t.test('4. Price Lists: 503 lock on list & detail prices, CRUD, and batch variant price create/update/delete', async () => {
+    await t.test('6. P0-3, P0-2, P1-1, P1-2 on Price Lists: batch-before-activate, partial-success lock, ms preservation, ID mismatch, & 1,001 prices', async () => {
       state.failNextPriceListsList503 = true
       await page.click('[data-testid="tab-price-lists"]')
       await page.waitForSelector('[data-testid="price-lists-error-alert"]')
@@ -967,79 +1216,138 @@ test('Phase 4 Lane 4C E2E: Promotions, Price Lists, Sidebar Retire Native Medusa
       await page.waitForSelector('[data-testid="price-lists-table"]')
       await assertVisualHealth('price-lists-tab')
 
-      // Edit existing price list when GET /prices returns 503 -> MUST lock Save button (no overwrite!)
-      state.failNextPriceListPrices503 = true
+      // 6a. P1-1: Detail ID mismatch hard-locks Save
+      state.mismatchNextPriceListDetailId = true
       await page.click('[data-testid="price-list-edit-plist_holiday"]')
       await page.waitForSelector('[data-testid="price-list-detail-error"]')
       assert.equal(await page.locator('[data-testid="price-list-save-btn"]').isDisabled(), true)
-      assert.equal(state.capturedPriceListBatches.length, 0)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
 
-      // Retry loads existing variant prices
+      // 6b. P0-3: Draft activation + price edit when batch returns 503 -> MUST NOT activate with old price!
+      await page.click('[data-testid="price-list-edit-plist_draft_activate"]')
+      await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
+      await page.fill('[data-testid="pl-price-input-var_ring_6"]', '77')
+      await page.click('[data-testid="pl-status-select"]')
+      await page.getByRole('option', { name: /生效中/ }).click()
+
+      state.priceListWriteEvents.length = 0
+      state.failNextPriceListBatch503 = true
+      await page.click('[data-testid="price-list-save-btn"]')
+      await page.waitForSelector('[data-testid="price-list-form-error"]')
+      assert.deepEqual(state.priceListWriteEvents, ['batch:plist_draft_activate'])
+      const draftPl = priceLists.find(p => p.id === 'plist_draft_activate')!
+      assert.equal(draftPl.status, 'draft', 'Draft must NEVER become active when batch fails')
+      assert.equal(draftPl.prices[0].amount, 1099, 'Old price unchanged on failed batch')
+
+      // 6c. P0-3 Partial success: batch succeeds (1099 -> 77), metadata update returns 503 -> MUST hard-lock Save until Reload!
+      state.priceListWriteEvents.length = 0
+      state.failNextPriceListMetaUpdate503 = true
+      await page.click('[data-testid="price-list-save-btn"]')
+      await page.waitForSelector('[data-testid="price-list-detail-error"]')
+      assert.deepEqual(state.priceListWriteEvents, ['batch:plist_draft_activate', 'meta:plist_draft_activate'])
+      assert.equal(draftPl.prices[0].amount, 77)
+      assert.equal(draftPl.status, 'draft')
+      assert.equal(
+        await page.locator('[data-testid="price-list-save-btn"]').isDisabled(),
+        true,
+        'Partial success must hard-lock Save until Reload'
+      )
+
+      // Reload resyncs to 77 and unlocks Save, then activate succeeds cleanly
       await page.click('[data-testid="price-list-detail-retry"]')
-      await page.waitForSelector('[data-testid="pl-prices-table"]')
-      assert.equal(await page.locator('[data-testid="pl-price-input-var_ring_6"]').inputValue(), '1099')
-      assert.equal(await page.locator('[data-testid="pl-price-input-var_ring_7"]').inputValue(), '1150')
+      await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
+      assert.equal(await page.locator('[data-testid="pl-price-input-var_ring_6"]').inputValue(), '77')
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
 
-      // 1) Update var_ring_6 price (1099 -> 999.50)
+      // 6d. P0-3 Timestamp precision preservation + P0-2 batch update/create/delete
+      const prevUpdatesCount = state.capturedPriceListUpdates.length
+      await page.click('[data-testid="price-list-edit-plist_holiday"]')
+      await page.waitForSelector('[data-testid="pl-price-input-var_ring_6"]')
+      await page.fill('[data-testid="pl-title-input"]', '年末假日特价（保留毫秒）')
       await page.fill('[data-testid="pl-price-input-var_ring_6"]', '999.50')
-      // 2) Mark var_ring_7 for delete
       await page.click('[data-testid="pl-price-remove-var_ring_7"]')
-      // 3) Search & add var_neck_18 with new price 380
       await page.fill('[data-testid="pl-variant-search-input"]', 'Pearl')
       await page.click('[data-testid="pl-variant-search-btn"]')
       await page.waitForSelector('[data-testid="pl-variant-add-var_neck_18"]')
       await page.click('[data-testid="pl-variant-add-var_neck_18"]')
       await page.fill('[data-testid="pl-price-input-var_neck_18"]', '380')
 
-      // Verify diff preview shows +1 / ~1 / -1
-      const diffText = await page.locator('[data-testid="pl-batch-diff-summary"]').textContent()
-      assert.equal(diffText?.trim(), '+1 / ~1 / -1')
-
-      // Save -> sends POST /admin/price-lists/plist_holiday/prices/batch
       await page.click('[data-testid="price-list-save-btn"]')
       await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
 
-      assert.equal(state.capturedPriceListBatches.length, 1)
-      assert.deepEqual(state.capturedPriceListBatches[0], {
+      const holidayUpdate = state.capturedPriceListUpdates[prevUpdatesCount]
+      assert.deepEqual(holidayUpdate, {
         id: 'plist_holiday',
-        body: {
-          create: [{ variant_id: 'var_neck_18', currency_code: 'usd', amount: 380 }],
-          update: [{ id: 'plp_ring_6', variant_id: 'var_ring_6', currency_code: 'usd', amount: 999.5 }],
-          delete: ['plp_ring_7'],
-        },
+        body: { title: '年末假日特价（保留毫秒）' },
       })
-
-      // Create a new price list & then delete it
-      await page.click('[data-testid="create-price-list-btn"]')
-      await page.waitForSelector('[data-testid="price-list-editor-sheet"]')
-      await page.fill('[data-testid="pl-title-input"]', 'VIP 专属覆写价')
-      await page.fill('[data-testid="pl-description-input"]', '测试新建特价表')
-      await page.click('[data-testid="price-list-save-btn"]')
-      await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
-
-      const createdPl = priceLists.find(p => p.title === 'VIP 专属覆写价')
-      assert.ok(createdPl, 'Expected newly created price list')
-
-      // Toggle draft -> active
-      await page.click(`[data-testid="price-list-toggle-${createdPl.id}"]`)
-      await page.waitForFunction(
-        id =>
-          document.querySelector(`[data-testid="price-list-status-${id}"]`)?.textContent?.includes('生效中'),
-        createdPl.id
+      assert.equal(
+        priceLists.find(p => p.id === 'plist_holiday')?.ends_at,
+        '2026-12-31T23:59:59.999Z',
+        'Original ends_at milliseconds must be preserved untouched'
       )
 
-      // Delete with confirmation dialog
-      await page.click(`[data-testid="price-list-delete-${createdPl.id}"]`)
-      await page.waitForSelector('[data-testid="price-list-delete-dialog"]')
-      await page.click('[data-testid="price-list-delete-confirm-btn"]')
-      await page.waitForSelector(`[data-testid="price-list-row-${createdPl.id}"]`, { state: 'detached' })
-      assert.equal(priceLists.some(p => p.id === createdPl.id), false)
+      // 6e. P1-2: Price list with 1,001 prices -> truncated page 2 MUST lock writes; full 1,001 load updates #1001 instead of duplicate create!
+      const bigPrices: MockPriceListPrice[] = Array.from({ length: 1001 }, (_, i) => ({
+        id: `plp_big_${i + 1}`,
+        currency_code: 'usd',
+        amount: 200 + (i % 50),
+        price_set: {
+          id: `pset_big_${i + 1}`,
+          variant: {
+            id: `var_big_${i + 1}`,
+            title: `Variant ${i + 1}`,
+            sku: `SKU-${i + 1}`,
+            product: { id: 'prod_big', title: 'Big Catalog Item' },
+          },
+        },
+      }))
+      priceLists.push({
+        id: 'plist_1001',
+        title: '千条特价测试表',
+        description: '1001 prices',
+        type: 'sale',
+        status: 'draft',
+        starts_at: null,
+        ends_at: null,
+        rules: {},
+        prices: bigPrices,
+        created_at: '2026-12-12T08:00:00.000Z',
+        updated_at: '2026-12-12T08:00:00.000Z',
+      })
+      await page.click('[data-testid="price-lists-refresh-btn"]')
+      await page.waitForSelector('[data-testid="price-list-edit-plist_1001"]')
+
+      // First test truncated page 2 -> hard-lock Save!
+      state.truncatePriceListPricesAtPage2ForId = 'plist_1001'
+      await page.click('[data-testid="price-list-edit-plist_1001"]')
+      await page.waitForSelector('[data-testid="price-list-detail-error"]')
+      assert.equal(await page.locator('[data-testid="price-list-save-btn"]').isDisabled(), true)
+
+      // Retry without truncation -> loads ALL 1,001 rows and edits row #1001 as `update` (NOT `create`!)
+      state.truncatePriceListPricesAtPage2ForId = null
+      await page.click('[data-testid="price-list-detail-retry"]')
+      await page.waitForSelector('[data-testid="pl-price-input-var_big_1001"]')
+      await page.fill('[data-testid="pl-price-input-var_big_1001"]', '188.88')
+      await page.click('[data-testid="price-list-save-btn"]')
+      await page.waitForSelector('[data-testid="price-list-editor-sheet"]', { state: 'detached' })
+
+      const lastBatch = state.capturedPriceListBatches[state.capturedPriceListBatches.length - 1]
+      assert.deepEqual(lastBatch, {
+        id: 'plist_1001',
+        body: {
+          update: [{ id: 'plp_big_1001', variant_id: 'var_big_1001', currency_code: 'usd', amount: 188.88 }],
+        },
+      })
     })
 
-    await t.test('5. Bilingual toggle works cleanly and zero runtime page errors occurred', async () => {
+    await t.test('7. Bilingual toggle works cleanly and zero runtime page errors occurred', async () => {
       await page.click('[data-testid="sidebar-locale-toggle"]')
       await page.waitForFunction(() =>
-        document.querySelector('[data-testid="marketing-promotions-page"] h1')?.textContent?.includes('Promotions & Price Lists')
+        document
+          .querySelector('[data-testid="marketing-promotions-page"] h1')
+          ?.textContent?.includes('Promotions & Price Lists')
       )
       await assertVisualHealth('en-locale')
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`)

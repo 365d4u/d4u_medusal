@@ -18,6 +18,7 @@ import { formatDateTime, formatMajorMoney } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import {
   diffPriceListPricesForBatch,
+  fetchAllPriceListPricesStrict,
   formatMarketingError,
   marketingApi,
   normalizePriceListPrice,
@@ -25,8 +26,8 @@ import {
   translatePriceListStatus,
   translatePriceListType,
   validateAndBuildPriceListPayload,
+  validateAndBuildPriceListUpdatePayload,
   type AdminPriceList,
-  type AdminPriceListPriceRaw,
   type NormalizedPriceListPrice,
   type PriceListDraftRow,
   type PriceListFormState,
@@ -117,23 +118,30 @@ export function PriceListsPanel() {
   const [listError, setListError] = React.useState<string | null>(null)
   const [priceLists, setPriceLists] = React.useState<AdminPriceList[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
-  const [togglingId, setTogglingId] = React.useState<string | null>(null)
+
+  // Per-record mutual exclusion locks (P0-2)
+  const inFlightByIdRef = React.useRef<Map<string, Promise<void>>>(new Map())
+  const [busyIds, setBusyIds] = React.useState<Set<string>>(() => new Set())
 
   const listSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
 
-  // Sheet editor state
+  // Sheet editor state + strict drawer instance guard (P0-2)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  const [drawerInstanceId, setDrawerInstanceId] = React.useState(0)
+  const drawerInstanceRef = React.useRef(0)
+  const [savingInstanceId, setSavingInstanceId] = React.useState<number | null>(null)
+
   const [editorMode, setEditorMode] = React.useState<'create' | 'edit'>('create')
   const [editingId, setEditingId] = React.useState<string | null>(null)
   const [detailState, setDetailState] = React.useState<'idle' | 'loading' | 'loaded' | 'error'>('idle')
+  const [detailErrorTitle, setDetailErrorTitle] = React.useState<string | null>(null)
   const [detailError, setDetailError] = React.useState<string | null>(null)
   const [loadedPriceList, setLoadedPriceList] = React.useState<AdminPriceList | null>(null)
   const [form, setForm] = React.useState<PriceListFormState>(() => priceListToFormState(null))
   const [fieldErrors, setFieldErrors] = React.useState<
     Partial<Record<'title' | 'starts_at' | 'ends_at' | 'general', string>>
   >({})
-  const [saving, setSaving] = React.useState(false)
 
   // Variant prices editor state
   const [originalEditablePrices, setOriginalEditablePrices] = React.useState<
@@ -157,6 +165,37 @@ export function PriceListsPanel() {
   // Delete dialog state
   const [deleteTarget, setDeleteTarget] = React.useState<AdminPriceList | null>(null)
   const [deleting, setDeleting] = React.useState(false)
+
+  const runRecordWrite = React.useCallback(
+    async (recordId: string, task: () => Promise<void>): Promise<boolean> => {
+      if (inFlightByIdRef.current.has(recordId)) {
+        return false
+      }
+      let resolveLock!: () => void
+      const lockPromise = new Promise<void>(resolve => {
+        resolveLock = resolve
+      })
+      inFlightByIdRef.current.set(recordId, lockPromise)
+      setBusyIds(prev => {
+        const next = new Set(prev)
+        next.add(recordId)
+        return next
+      })
+      try {
+        await task()
+        return true
+      } finally {
+        inFlightByIdRef.current.delete(recordId)
+        setBusyIds(prev => {
+          const next = new Set(prev)
+          next.delete(recordId)
+          return next
+        })
+        resolveLock()
+      }
+    },
+    []
+  )
 
   const loadPriceLists = React.useCallback(async () => {
     const seq = ++listSeqRef.current
@@ -184,7 +223,7 @@ export function PriceListsPanel() {
     } catch (err) {
       if (seq !== listSeqRef.current || controller.signal.aborted) return
       setListState('error')
-      setListError(formatMarketingError(err, locale))
+      setListError(formatMarketingError(err, locale, 'read'))
     }
   }, [submittedQ, statusFilter, offset, locale])
 
@@ -196,13 +235,14 @@ export function PriceListsPanel() {
   }, [loadPriceLists])
 
   const loadPriceListDetail = React.useCallback(
-    async (id: string) => {
+    async (id: string, targetInstanceId: number) => {
       const seq = ++detailSeqRef.current
       detailAbortRef.current?.abort()
       const controller = new AbortController()
       detailAbortRef.current = controller
 
       setDetailState('loading')
+      setDetailErrorTitle(null)
       setDetailError(null)
       setLoadedPriceList(null)
       setOriginalEditablePrices([])
@@ -212,39 +252,39 @@ export function PriceListsPanel() {
       setPriceRowErrors({})
 
       try {
-        // Fetch both metadata and prices; if either fails (e.g. 503), lock writes!
-        const [pl, pricesFirstPage] = await Promise.all([
+        // P0-2: Wait for any in-flight mutation on the same record ID before reading baseline!
+        const pendingWrite = inFlightByIdRef.current.get(id)
+        if (pendingWrite) {
+          await pendingWrite.catch(() => undefined)
+        }
+        if (
+          seq !== detailSeqRef.current ||
+          drawerInstanceRef.current !== targetInstanceId ||
+          controller.signal.aborted
+        ) {
+          return
+        }
+
+        // P1-1 + P1-2: Strict ID match + complete pagination integrity check (hard-locks on incomplete/503)
+        const [pl, allPricesRes] = await Promise.all([
           marketingApi.getPriceList(id, controller.signal),
-          marketingApi.listPriceListPrices(id, { limit: 100, offset: 0 }, controller.signal),
+          fetchAllPriceListPricesStrict(({ limit, offset: pageOffset }) =>
+            marketingApi.listPriceListPrices(id, { limit, offset: pageOffset }, controller.signal)
+          ),
         ])
-        if (seq !== detailSeqRef.current || controller.signal.aborted) return
-
-        const allRawPrices: AdminPriceListPriceRaw[] = Array.isArray(pricesFirstPage.prices)
-          ? [...pricesFirstPage.prices]
-          : []
-        const expectedTotal =
-          typeof pricesFirstPage.count === 'number' ? pricesFirstPage.count : allRawPrices.length
-
-        // Load remaining pages if > 100 prices exist (capped safely at 1000)
-        let nextOffset = allRawPrices.length
-        while (nextOffset < expectedTotal && nextOffset < 1000) {
-          const pageRes = await marketingApi.listPriceListPrices(
-            id,
-            { limit: 100, offset: nextOffset },
-            controller.signal
-          )
-          if (seq !== detailSeqRef.current || controller.signal.aborted) return
-          const batch = Array.isArray(pageRes.prices) ? pageRes.prices : []
-          if (batch.length === 0) break
-          allRawPrices.push(...batch)
-          nextOffset += batch.length
+        if (
+          seq !== detailSeqRef.current ||
+          drawerInstanceRef.current !== targetInstanceId ||
+          controller.signal.aborted
+        ) {
+          return
         }
 
         const editable: NormalizedPriceListPrice[] = []
         const rows: PriceListDraftRow[] = []
         let preserved = 0
 
-        for (const raw of allRawPrices) {
+        for (const raw of allPricesRes.prices) {
           const norm = normalizePriceListPrice(raw)
           if (!norm) {
             preserved += 1
@@ -273,9 +313,16 @@ export function PriceListsPanel() {
         setDraftRows(rows)
         setDetailState('loaded')
       } catch (err) {
-        if (seq !== detailSeqRef.current || controller.signal.aborted) return
+        if (
+          seq !== detailSeqRef.current ||
+          drawerInstanceRef.current !== targetInstanceId ||
+          controller.signal.aborted
+        ) {
+          return
+        }
         setDetailState('error')
-        setDetailError(formatMarketingError(err, locale))
+        setDetailErrorTitle(null)
+        setDetailError(formatMarketingError(err, locale, 'read'))
       }
     },
     [locale]
@@ -293,10 +340,13 @@ export function PriceListsPanel() {
   const openCreateSheet = () => {
     detailAbortRef.current?.abort()
     resetPickerState()
+    const nextInstance = ++drawerInstanceRef.current
+    setDrawerInstanceId(nextInstance)
     setEditorMode('create')
     setEditingId(null)
     setLoadedPriceList(null)
     setDetailState('loaded')
+    setDetailErrorTitle(null)
     setDetailError(null)
     setForm(priceListToFormState(null))
     setOriginalEditablePrices([])
@@ -309,15 +359,18 @@ export function PriceListsPanel() {
 
   const openEditSheet = (pl: AdminPriceList) => {
     resetPickerState()
+    const nextInstance = ++drawerInstanceRef.current
+    setDrawerInstanceId(nextInstance)
     setEditorMode('edit')
     setEditingId(pl.id)
     setSheetOpen(true)
-    void loadPriceListDetail(pl.id)
+    void loadPriceListDetail(pl.id, nextInstance)
   }
 
   const handleCloseSheet = (nextOpen: boolean) => {
     setSheetOpen(nextOpen)
     if (!nextOpen) {
+      ++drawerInstanceRef.current
       detailAbortRef.current?.abort()
       pickerAbortRef.current?.abort()
     }
@@ -337,7 +390,7 @@ export function PriceListsPanel() {
       setHasSearchedVariants(true)
     } catch (err) {
       if (controller.signal.aborted) return
-      setVariantSearchError(formatMarketingError(err, locale))
+      setVariantSearchError(formatMarketingError(err, locale, 'read'))
     } finally {
       if (!controller.signal.aborted) {
         setVariantSearching(false)
@@ -352,7 +405,6 @@ export function PriceListsPanel() {
         r => r.variant_id === variant.id && r.currency_code === 'usd'
       )
       if (existingIdx >= 0) {
-        // If it was marked for deletion, restore it; otherwise focus/keep existing
         const existing = prev[existingIdx]
         if (existing.marked_deleted) {
           const next = [...prev]
@@ -397,22 +449,21 @@ export function PriceListsPanel() {
   }
 
   const handleQuickToggleStatus = async (pl: AdminPriceList) => {
-    if (listState !== 'loaded' || togglingId) return
+    if (listState !== 'loaded') return
     const nextStatus: PriceListStatus = pl.status === 'active' ? 'draft' : 'active'
-    setTogglingId(pl.id)
-    try {
-      await marketingApi.updatePriceList(pl.id, { status: nextStatus })
-      toast.success(
-        nextStatus === 'active'
-          ? t(`已启用 ${pl.title}`, `Activated ${pl.title}`)
-          : t(`已设为草稿 ${pl.title}`, `Set ${pl.title} to draft`)
-      )
-      await loadPriceLists()
-    } catch (err) {
-      toast.error(formatMarketingError(err, locale))
-    } finally {
-      setTogglingId(null)
-    }
+    await runRecordWrite(pl.id, async () => {
+      try {
+        await marketingApi.updatePriceList(pl.id, { status: nextStatus })
+        toast.success(
+          nextStatus === 'active'
+            ? t(`已启用 ${pl.title}`, `Activated ${pl.title}`)
+            : t(`已设为草稿 ${pl.title}`, `Set ${pl.title} to draft`)
+        )
+        await loadPriceLists()
+      } catch (err) {
+        toast.error(formatMarketingError(err, locale, 'write'))
+      }
+    })
   }
 
   const batchPreview = React.useMemo(
@@ -422,12 +473,51 @@ export function PriceListsPanel() {
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (saving) return
-    if (editorMode === 'edit' && (detailState !== 'loaded' || !loadedPriceList || !editingId)) {
+    const capturedInstanceId = drawerInstanceRef.current
+    if (savingInstanceId === capturedInstanceId) return
+
+    if (editorMode === 'create') {
+      const metaCheck = validateAndBuildPriceListPayload(form, locale)
+      const priceDiff = diffPriceListPricesForBatch([], draftRows, locale)
+      if (!metaCheck.valid || !metaCheck.payload || !priceDiff.valid) {
+        setFieldErrors(metaCheck.errors)
+        setPriceRowErrors(priceDiff.errors)
+        return
+      }
+      setFieldErrors({})
+      setPriceRowErrors({})
+      setSavingInstanceId(capturedInstanceId)
+      try {
+        await marketingApi.createPriceList({
+          ...metaCheck.payload,
+          ...(priceDiff.batch.create && priceDiff.batch.create.length > 0
+            ? { prices: priceDiff.batch.create }
+            : {}),
+        })
+        toast.success(
+          t(`价目表「${metaCheck.payload.title}」已创建`, `Created ${metaCheck.payload.title}`)
+        )
+        if (drawerInstanceRef.current === capturedInstanceId) {
+          setSheetOpen(false)
+        }
+        await loadPriceLists()
+      } catch (err) {
+        if (drawerInstanceRef.current === capturedInstanceId) {
+          setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
+        }
+      } finally {
+        setSavingInstanceId(prev => (prev === capturedInstanceId ? null : prev))
+      }
       return
     }
 
-    const metaCheck = validateAndBuildPriceListPayload(form, locale)
+    if (detailState !== 'loaded' || !loadedPriceList || !editingId) {
+      return
+    }
+    const targetId = editingId
+    const targetBaseline = loadedPriceList
+
+    const metaCheck = validateAndBuildPriceListUpdatePayload(form, targetBaseline, locale)
     const priceDiff = diffPriceListPricesForBatch(originalEditablePrices, draftRows, locale)
 
     if (!metaCheck.valid || !metaCheck.payload || !priceDiff.valid) {
@@ -436,51 +526,92 @@ export function PriceListsPanel() {
       return
     }
 
+    if (!metaCheck.hasMetadataChanges && !priceDiff.hasChanges) {
+      if (drawerInstanceRef.current === capturedInstanceId) {
+        setSheetOpen(false)
+      }
+      return
+    }
+
     setFieldErrors({})
     setPriceRowErrors({})
-    setSaving(true)
+    setSavingInstanceId(capturedInstanceId)
 
-    try {
-      if (editorMode === 'create') {
-        await marketingApi.createPriceList({
-          ...metaCheck.payload,
-          ...(priceDiff.batch.create && priceDiff.batch.create.length > 0
-            ? { prices: priceDiff.batch.create }
-            : {}),
-        })
-        toast.success(t(`价目表「${metaCheck.payload.title}」已创建`, `Created ${metaCheck.payload.title}`))
-      } else {
-        await marketingApi.updatePriceList(editingId!, metaCheck.payload)
+    const started = await runRecordWrite(targetId, async () => {
+      let batchCommitted = false
+      try {
+        // P0-3: ALWAYS commit price batch BEFORE metadata update / activation so a draft
+        // price list is NEVER activated with stale prices when batch returns 503!
         if (priceDiff.hasChanges) {
-          await marketingApi.batchPriceListPrices(editingId!, priceDiff.batch)
+          await marketingApi.batchPriceListPrices(targetId, priceDiff.batch)
+          batchCommitted = true
         }
-        toast.success(t(`价目表「${metaCheck.payload.title}」已保存`, 'Price list saved'))
+        if (metaCheck.hasMetadataChanges) {
+          await marketingApi.updatePriceList(targetId, metaCheck.payload!)
+        }
+        toast.success(
+          t(`价目表「${metaCheck.payload!.title || targetBaseline.title}」已保存`, 'Price list saved')
+        )
+        if (drawerInstanceRef.current === capturedInstanceId) {
+          setSheetOpen(false)
+        }
+        await loadPriceLists()
+      } catch (err) {
+        if (batchCommitted) {
+          // Partial success: prices already changed on server, metadata failed -> hard-lock until reload!
+          void loadPriceLists()
+          if (drawerInstanceRef.current === capturedInstanceId) {
+            setDetailState('error')
+            setDetailErrorTitle(
+              t(
+                '部分保存成功，已锁定保存请重新加载',
+                'Partial Save — Writes Locked Until Reload'
+              )
+            )
+            setDetailError(
+              t(
+                `变体特价已更新，但价目表基本信息/状态未能保存（${formatMarketingError(err, locale, 'write')}）。请先点击「重新加载」同步最新数据。`,
+                `Variant prices were updated, but price list metadata/status failed (${formatMarketingError(err, locale, 'write')}). Reload to sync before saving again.`
+              )
+            )
+          }
+        } else if (drawerInstanceRef.current === capturedInstanceId) {
+          setFieldErrors({ general: formatMarketingError(err, locale, 'write') })
+        }
       }
-      setSheetOpen(false)
-      await loadPriceLists()
-    } catch (err) {
-      setFieldErrors({ general: formatMarketingError(err, locale) })
-    } finally {
-      setSaving(false)
+    })
+
+    if (!started && drawerInstanceRef.current === capturedInstanceId) {
+      setFieldErrors({
+        general: t('该价目表正在处理其他写入，请稍后重试。', 'Another write is in flight for this price list.'),
+      })
     }
+    setSavingInstanceId(prev => (prev === capturedInstanceId ? null : prev))
   }
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget || deleting) return
+    const target = deleteTarget
     setDeleting(true)
     try {
-      await marketingApi.deletePriceList(deleteTarget.id)
-      toast.success(t(`已删除价目表「${deleteTarget.title}」`, `Deleted ${deleteTarget.title}`))
-      setDeleteTarget(null)
-      await loadPriceLists()
-    } catch (err) {
-      toast.error(formatMarketingError(err, locale))
+      await runRecordWrite(target.id, async () => {
+        try {
+          await marketingApi.deletePriceList(target.id)
+          toast.success(t(`已删除价目表「${target.title}」`, `Deleted ${target.title}`))
+          setDeleteTarget(null)
+          await loadPriceLists()
+        } catch (err) {
+          toast.error(formatMarketingError(err, locale, 'write'))
+        }
+      })
     } finally {
       setDeleting(false)
     }
   }
 
   const writeLockedOnList = listState !== 'loaded'
+  const isCurrentDrawerSaving = savingInstanceId === drawerInstanceId
+  const isEditingTargetBusy = editorMode === 'edit' && Boolean(editingId && busyIds.has(editingId))
   const writeLockedInSheet = editorMode === 'edit' && detailState !== 'loaded'
   const activeDraftVariantIds = React.useMemo(
     () => new Set(draftRows.filter(r => !r.marked_deleted).map(r => r.variant_id)),
@@ -617,76 +748,80 @@ export function PriceListsPanel() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {priceLists.map(pl => (
-                    <TableRow key={pl.id} data-testid={`price-list-row-${pl.id}`}>
-                      <TableCell className="max-w-[280px] align-middle">
-                        <div className="truncate text-xs font-semibold text-foreground">
-                          {pl.title}
-                        </div>
-                        {pl.description && (
-                          <div className="truncate text-[11px] text-muted-foreground mt-0.5">
-                            {pl.description}
+                  {priceLists.map(pl => {
+                    const isBusy = busyIds.has(pl.id)
+                    return (
+                      <TableRow key={pl.id} data-testid={`price-list-row-${pl.id}`}>
+                        <TableCell className="max-w-[280px] align-middle">
+                          <div className="truncate text-xs font-semibold text-foreground">
+                            {pl.title}
                           </div>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="text-[11px]">
-                          {translatePriceListType(pl.type, locale)}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-mono text-[11px] text-zinc-700 whitespace-nowrap">
-                        {formatWindow(pl.starts_at, pl.ends_at, t)}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={pl.status === 'active' ? 'default' : 'secondary'}
-                          className="text-[11px]"
-                          data-testid={`price-list-status-${pl.id}`}
-                        >
-                          {translatePriceListStatus(pl.status, locale)}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-7 px-2 text-xs"
-                            disabled={togglingId === pl.id}
-                            onClick={() => void handleQuickToggleStatus(pl)}
-                            data-testid={`price-list-toggle-${pl.id}`}
+                          {pl.description && (
+                            <div className="truncate text-[11px] text-muted-foreground mt-0.5">
+                              {pl.description}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="text-[11px]">
+                            {translatePriceListType(pl.type, locale)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-[11px] text-zinc-700 whitespace-nowrap">
+                          {formatWindow(pl.starts_at, pl.ends_at, t)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={pl.status === 'active' ? 'default' : 'secondary'}
+                            className="text-[11px]"
+                            data-testid={`price-list-status-${pl.id}`}
                           >
-                            {pl.status === 'active'
-                              ? t('转草稿', 'Set Draft')
-                              : t('启用', 'Activate')}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 w-7 p-0"
-                            onClick={() => openEditSheet(pl)}
-                            data-testid={`price-list-edit-${pl.id}`}
-                            title={t('编辑与管理特价', 'Edit & Manage Prices')}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 w-7 p-0 text-red-600 hover:bg-red-50 hover:text-red-700"
-                            onClick={() => setDeleteTarget(pl)}
-                            data-testid={`price-list-delete-${pl.id}`}
-                            title={t('删除', 'Delete')}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                            {translatePriceListStatus(pl.status, locale)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2 text-xs"
+                              disabled={isBusy}
+                              onClick={() => void handleQuickToggleStatus(pl)}
+                              data-testid={`price-list-toggle-${pl.id}`}
+                            >
+                              {pl.status === 'active'
+                                ? t('转草稿', 'Set Draft')
+                                : t('启用', 'Activate')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 w-7 p-0"
+                              onClick={() => openEditSheet(pl)}
+                              data-testid={`price-list-edit-${pl.id}`}
+                              title={t('编辑与管理特价', 'Edit & Manage Prices')}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 w-7 p-0 text-red-600 hover:bg-red-50 hover:text-red-700"
+                              disabled={isBusy}
+                              onClick={() => setDeleteTarget(pl)}
+                              data-testid={`price-list-delete-${pl.id}`}
+                              title={t('删除', 'Delete')}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
                 </TableBody>
               </Table>
             </div>
@@ -743,7 +878,7 @@ export function PriceListsPanel() {
           <form onSubmit={handleSubmitForm} className="flex flex-1 flex-col min-h-0">
             <ScrollArea className="flex-1 px-6 py-4">
               {detailState === 'loading' ? (
-                <div className="space-y-3">
+                <div className="space-y-3" data-testid="price-list-detail-loading">
                   <Skeleton className="h-9 w-full" />
                   <Skeleton className="h-20 w-full" />
                   <Skeleton className="h-40 w-full" />
@@ -752,7 +887,8 @@ export function PriceListsPanel() {
                 <Alert variant="destructive" data-testid="price-list-detail-error">
                   <AlertTriangle className="h-4 w-4" />
                   <AlertTitle>
-                    {t('加载详情或特价明细失败，已锁定保存', 'Detail/Prices Load Failed — Save Locked')}
+                    {detailErrorTitle ||
+                      t('加载详情或特价明细失败，已锁定保存', 'Detail/Prices Load Failed — Save Locked')}
                   </AlertTitle>
                   <AlertDescription className="space-y-2">
                     <p>{detailError}</p>
@@ -761,10 +897,10 @@ export function PriceListsPanel() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => void loadPriceListDetail(editingId)}
+                        onClick={() => void loadPriceListDetail(editingId, drawerInstanceRef.current)}
                         data-testid="price-list-detail-retry"
                       >
-                        {t('重试', 'Retry')}
+                        {t('重新加载', 'Reload')}
                       </Button>
                     )}
                   </AlertDescription>
@@ -1115,10 +1251,10 @@ export function PriceListsPanel() {
                 type="submit"
                 size="sm"
                 className="bg-[#18181b] text-white hover:bg-zinc-800"
-                disabled={saving || writeLockedInSheet}
+                disabled={isCurrentDrawerSaving || isEditingTargetBusy || writeLockedInSheet}
                 data-testid="price-list-save-btn"
               >
-                {saving ? t('保存中...', 'Saving...') : t('保存', 'Save')}
+                {isCurrentDrawerSaving ? t('保存中...', 'Saving...') : t('保存', 'Save')}
               </Button>
             </SheetFooter>
           </form>

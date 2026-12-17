@@ -5,19 +5,20 @@ import type { AdminLocale } from './i18n'
 import type { AdminProductSummary } from './admin-types'
 
 // ============================================================================
-// Constants & Safe IAM Portal URL
+// Constants & Strict Trusted IAM Portal URL
 // ============================================================================
 
 export const DEFAULT_365D_IAM_PORTAL_URL = 'https://iam.365d4u.com'
+export const TRUSTED_IAM_PORTAL_HOSTS = new Set(['iam.365d4u.com'])
 
 const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
-const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const PROMO_CODE_RE = /^[A-Za-z0-9_-]{2,64}$/
 
 /**
- * Safely derives the 365D IAM application portal URL from candidate config values.
- * Only permits `https:` origins or localhost/loopback `http:` origins without credentials.
- * Falls back to `https://iam.365d4u.com`.
+ * Strictly derives the 365D IAM application portal URL from candidate config values.
+ * Only permits `https:` URLs on the trusted 365D IAM host allowlist (`iam.365d4u.com`)
+ * without credentials or control characters. Rejects arbitrary HTTPS domains and unsafe schemes,
+ * always falling back to `https://iam.365d4u.com`.
  */
 export function resolveSafeIamPortalUrl(
   ...candidates: Array<string | null | undefined>
@@ -28,15 +29,13 @@ export function resolveSafeIamPortalUrl(
     if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) continue
     try {
       const parsed = new URL(trimmed)
+      if (parsed.protocol !== 'https:') continue
       if (parsed.username || parsed.password) continue
-      const isHttps = parsed.protocol === 'https:'
-      const isLoopbackHttp =
-        parsed.protocol === 'http:' && LOCAL_HOSTNAMES.has(parsed.hostname.toLowerCase())
-      if (!isHttps && !isLoopbackHttp) continue
-      // Normalize to clean URL without trailing slash when pathname is root
-      const normalized = parsed.pathname === '/' && !parsed.search && !parsed.hash
-        ? parsed.origin
-        : parsed.toString()
+      if (!TRUSTED_IAM_PORTAL_HOSTS.has(parsed.hostname.toLowerCase())) continue
+      const normalized =
+        parsed.pathname === '/' && !parsed.search && !parsed.hash
+          ? parsed.origin
+          : parsed.toString()
       return normalized
     } catch {
       continue
@@ -270,10 +269,111 @@ export interface AdminBatchPriceListPricesResponse {
 }
 
 // ============================================================================
-// Promotions Domain Validation & Payload Builders
+// Promotions Domain Validation, Lossless Editability & Diff-Only Builders
 // ============================================================================
 
 export type PromotionDiscountMode = 'percentage' | 'fixed' | 'free_shipping'
+
+export type PromotionMethodReadOnlyReason =
+  | 'buyget'
+  | 'partial_shipping'
+  | 'non_usd_fixed'
+  | 'unsupported_allocation'
+  | 'unsupported_value'
+  | 'missing'
+
+export interface PromotionMethodEditability {
+  editable: boolean
+  reason?: PromotionMethodReadOnlyReason
+}
+
+/**
+ * Determines whether an existing promotion's `application_method` can be losslessly
+ * represented and edited by the standard discount form.
+ * Any complex scheme (BuyGet, partial/fixed shipping discount, non-USD fixed discount,
+ * `once` allocation, or out-of-range/incompatible max_quantity) is strictly marked read-only
+ * so editing code/status/limit NEVER silently clobbers the discount!
+ */
+export function classifyPromotionMethodEditability(
+  promo: AdminPromotion
+): PromotionMethodEditability {
+  if (promo.type === 'buyget') {
+    return { editable: false, reason: 'buyget' }
+  }
+  const am = promo.application_method
+  if (!am) {
+    return { editable: false, reason: 'missing' }
+  }
+
+  // Shipping discounts: only 100% percentage across (no max_quantity) maps losslessly to "Free shipping"
+  if (am.target_type === 'shipping_methods') {
+    const isLosslessFreeShipping =
+      am.type === 'percentage' &&
+      am.value === 100 &&
+      (am.allocation === 'across' || !am.allocation) &&
+      (am.max_quantity === null || am.max_quantity === undefined)
+    if (!isLosslessFreeShipping) {
+      return { editable: false, reason: 'partial_shipping' }
+    }
+    return { editable: true }
+  }
+
+  // Non-USD fixed discounts cannot be edited in the USD-only fixed input
+  if (am.type === 'fixed') {
+    if ((am.currency_code || '').trim().toLowerCase() !== 'usd') {
+      return { editable: false, reason: 'non_usd_fixed' }
+    }
+    if (
+      typeof am.value !== 'number' ||
+      !Number.isFinite(am.value) ||
+      am.value <= 0 ||
+      Math.round(am.value * 100) > MAX_AMOUNT_CENTS ||
+      Math.abs(am.value * 100 - Math.round(am.value * 100)) > 1e-6
+    ) {
+      return { editable: false, reason: 'unsupported_value' }
+    }
+  } else if (am.type === 'percentage') {
+    if (typeof am.value !== 'number' || !Number.isFinite(am.value) || am.value < 1 || am.value > 100) {
+      return { editable: false, reason: 'unsupported_value' }
+    }
+  } else {
+    return { editable: false, reason: 'unsupported_value' }
+  }
+
+  // Allocation / target_type / max_quantity compatibility check
+  if (am.target_type === 'order') {
+    if (
+      (am.allocation && am.allocation !== 'across') ||
+      (am.max_quantity !== null && am.max_quantity !== undefined)
+    ) {
+      return { editable: false, reason: 'unsupported_allocation' }
+    }
+    return { editable: true }
+  }
+
+  if (am.target_type === 'items') {
+    if (am.allocation === 'across') {
+      if (am.max_quantity !== null && am.max_quantity !== undefined) {
+        return { editable: false, reason: 'unsupported_allocation' }
+      }
+      return { editable: true }
+    }
+    if (am.allocation === 'each') {
+      if (
+        typeof am.max_quantity !== 'number' ||
+        !Number.isSafeInteger(am.max_quantity) ||
+        am.max_quantity < 1
+      ) {
+        return { editable: false, reason: 'unsupported_allocation' }
+      }
+      return { editable: true }
+    }
+    // `once` or unknown allocation on items
+    return { editable: false, reason: 'unsupported_allocation' }
+  }
+
+  return { editable: false, reason: 'unsupported_allocation' }
+}
 
 export interface PromotionFormState {
   code: string
@@ -363,6 +463,7 @@ export function promotionToFormState(promo?: AdminPromotion | null): PromotionFo
 export interface PromotionValidationResult<T> {
   valid: boolean
   payload?: T
+  hasChanges?: boolean
   errors: Partial<Record<'code' | 'limit' | 'value' | 'max_quantity' | 'general', string>>
 }
 
@@ -420,7 +521,10 @@ function buildValidatedApplicationMethod(
       allocation: 'across',
       currency_code: null,
     }
-    if (existing?.application_method?.max_quantity !== null && existing?.application_method?.max_quantity !== undefined) {
+    if (
+      existing?.application_method?.max_quantity !== null &&
+      existing?.application_method?.max_quantity !== undefined
+    ) {
       method.max_quantity = null
     }
     return { valid: true, application_method: method, errors }
@@ -492,6 +596,32 @@ function buildValidatedApplicationMethod(
   return { valid: true, application_method: method, errors }
 }
 
+function isApplicationMethodUnchanged(
+  existing: AdminPromotionApplicationMethod | null | undefined,
+  candidate: AdminCreatePromotionPayload['application_method']
+): boolean {
+  if (!existing) return false
+  const existingType = existing.type
+  const existingTarget = existing.target_type
+  const existingAlloc = existing.allocation ?? 'across'
+  const candidateAlloc = candidate.allocation ?? 'across'
+  const existingCurrency = (existing.currency_code || '').trim().toLowerCase() || null
+  const candidateCurrency = (candidate.currency_code || '').trim().toLowerCase() || null
+  const existingMaxQty = existing.max_quantity ?? null
+  const candidateMaxQty = candidate.max_quantity ?? null
+  const existingVal = Math.round(existing.value * 100)
+  const candidateVal = Math.round(candidate.value * 100)
+
+  return (
+    existingType === candidate.type &&
+    existingTarget === candidate.target_type &&
+    existingAlloc === candidateAlloc &&
+    existingCurrency === candidateCurrency &&
+    existingMaxQty === candidateMaxQty &&
+    existingVal === candidateVal
+  )
+}
+
 export function validateAndBuildPromotionCreatePayload(
   form: PromotionFormState,
   locale: AdminLocale = 'zh-CN'
@@ -519,13 +649,16 @@ export function validateAndBuildPromotionCreatePayload(
     application_method: methodCheck.application_method,
     ...(limitCheck.limit !== null ? { limit: limitCheck.limit } : {}),
   }
-  return { valid: true, payload, errors }
+  return { valid: true, payload, hasChanges: true, errors }
 }
 
 /**
- * Builds a Medusa 2.23.2 `POST /admin/promotions/:id` payload.
- * Never sends `rules` / `target_rules` / `buy_rules` so existing complex rules remain intact.
- * For `buyget` promotions, preserves `application_method` untouched so buyget quantities/rules are never clobbered.
+ * Builds a minimal, diff-only Medusa 2.23.2 `POST /admin/promotions/:id` payload.
+ * - Only sends fields actually modified compared to `existing` (never writes back unchanged `status`).
+ * - Omits `application_method` completely whenever the discount configuration was not modified
+ *   OR when the existing promotion uses a non-lossless complex scheme (partial shipping, non-USD,
+ *   `once` allocation, or `buyget`).
+ * - Never sends `rules` / `target_rules` / `buy_rules` so complex rules stay 100% intact.
  */
 export function validateAndBuildPromotionUpdatePayload(
   form: PromotionFormState,
@@ -540,27 +673,53 @@ export function validateAndBuildPromotionUpdatePayload(
   const limitCheck = parseUsageLimit(form.limit, form.is_automatic, locale)
   if (!limitCheck.valid) errors.limit = limitCheck.error
 
-  const isBuyGet = existing.type === 'buyget'
-  let applicationMethod: AdminUpdatePromotionPayload['application_method'] | undefined = undefined
+  const editability = classifyPromotionMethodEditability(existing)
+  let nextMethod: AdminUpdatePromotionPayload['application_method'] | undefined = undefined
 
-  if (!isBuyGet) {
+  if (editability.editable) {
     const methodCheck = buildValidatedApplicationMethod(form, locale, existing)
     Object.assign(errors, methodCheck.errors)
-    applicationMethod = methodCheck.application_method
+    if (
+      methodCheck.valid &&
+      methodCheck.application_method &&
+      !isApplicationMethodUnchanged(existing.application_method, methodCheck.application_method)
+    ) {
+      nextMethod = methodCheck.application_method
+    }
   }
 
   if (Object.keys(errors).length > 0) {
     return { valid: false, errors }
   }
 
-  const payload: AdminUpdatePromotionPayload = {
-    code: codeCheck.code,
-    is_automatic: form.is_automatic,
-    status: form.status,
-    limit: form.is_automatic ? null : limitCheck.limit,
-    ...(applicationMethod ? { application_method: applicationMethod } : {}),
+  const payload: AdminUpdatePromotionPayload = {}
+
+  if (codeCheck.code !== existing.code) {
+    payload.code = codeCheck.code
   }
-  return { valid: true, payload, errors }
+
+  const existingAuto = existing.is_automatic === true
+  if (form.is_automatic !== existingAuto) {
+    payload.is_automatic = form.is_automatic
+  }
+
+  // Only send `status` when explicitly changed so concurrent quick-toggles are never reverted
+  if (form.status !== existing.status) {
+    payload.status = form.status
+  }
+
+  const existingLimit = existing.limit ?? null
+  const nextLimit = form.is_automatic ? null : limitCheck.limit
+  if (nextLimit !== existingLimit || (form.is_automatic && !existingAuto && existingLimit !== null)) {
+    payload.limit = nextLimit
+  }
+
+  if (nextMethod) {
+    payload.application_method = nextMethod
+  }
+
+  const hasChanges = Object.keys(payload).length > 0
+  return { valid: true, payload, hasChanges, errors }
 }
 
 export function countPromotionRules(promo: AdminPromotion): {
@@ -632,9 +791,13 @@ export function formatPromotionDiscountSummary(
         ? isEn
           ? 'Items (Each)'
           : '商品（按件）'
-        : isEn
-          ? 'Items (Across)'
-          : '商品（均摊）'
+        : am.allocation === 'once'
+          ? isEn
+            ? 'Items (Once)'
+            : '商品（单次）'
+          : isEn
+            ? 'Items (Across)'
+            : '商品（均摊）'
       : isEn
         ? 'Order'
         : '整单'
@@ -665,7 +828,7 @@ export function translatePromotionStatus(
 }
 
 // ============================================================================
-// Price Lists Domain Validation & Batch Diff
+// Price Lists Domain Validation, Exact Timestamp Preservation & Batch Diff
 // ============================================================================
 
 export interface PriceListFormState {
@@ -766,6 +929,101 @@ export function validateAndBuildPriceListPayload(
       starts_at: startParsed.iso,
       ends_at: endParsed.iso,
     },
+    errors,
+  }
+}
+
+/**
+ * Builds a minimal, diff-only `POST /admin/price-lists/:id` payload.
+ * - Preserves unmodified `starts_at` / `ends_at` original ISO precision (seconds & ms) by omitting them.
+ * - Only sends `status` when explicitly modified so concurrent quick-toggles are never reverted.
+ */
+export function validateAndBuildPriceListUpdatePayload(
+  form: PriceListFormState,
+  existing: AdminPriceList,
+  locale: AdminLocale = 'zh-CN'
+): {
+  valid: boolean
+  payload?: AdminUpdatePriceListPayload
+  hasMetadataChanges: boolean
+  errors: Partial<Record<'title' | 'starts_at' | 'ends_at', string>>
+} {
+  const isEn = locale === 'en'
+  const errors: Partial<Record<'title' | 'starts_at' | 'ends_at', string>> = {}
+  const title = form.title.trim()
+  if (!title) {
+    errors.title = isEn ? 'Title is required.' : '价目表名称不能为空。'
+  } else if (title.length > 120) {
+    errors.title = isEn ? 'Title must be <= 120 characters.' : '名称不能超过 120 个字符。'
+  }
+
+  const initialStartsInput = isoToDateTimeLocalInput(existing.starts_at)
+  const initialEndsInput = isoToDateTimeLocalInput(existing.ends_at)
+  const startsChanged = form.starts_at.trim() !== initialStartsInput
+  const endsChanged = form.ends_at.trim() !== initialEndsInput
+
+  let effectiveStartsIso: string | null = existing.starts_at ?? null
+  let effectiveEndsIso: string | null = existing.ends_at ?? null
+
+  if (startsChanged) {
+    const startParsed = dateTimeLocalInputToIso(form.starts_at)
+    if (!startParsed.valid) {
+      errors.starts_at = isEn ? 'Invalid start date/time.' : '生效时间格式无效。'
+    } else {
+      effectiveStartsIso = startParsed.iso
+    }
+  }
+
+  if (endsChanged) {
+    const endParsed = dateTimeLocalInputToIso(form.ends_at)
+    if (!endParsed.valid) {
+      errors.ends_at = isEn ? 'Invalid end date/time.' : '失效时间格式无效。'
+    } else {
+      effectiveEndsIso = endParsed.iso
+    }
+  }
+
+  if (
+    !errors.starts_at &&
+    !errors.ends_at &&
+    effectiveStartsIso &&
+    effectiveEndsIso &&
+    new Date(effectiveEndsIso).getTime() <= new Date(effectiveStartsIso).getTime()
+  ) {
+    errors.ends_at = isEn
+      ? 'End time must be later than start time.'
+      : '失效时间必须晚于生效时间。'
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { valid: false, hasMetadataChanges: false, errors }
+  }
+
+  const payload: AdminUpdatePriceListPayload = {}
+  if (title !== (existing.title || '').trim()) {
+    payload.title = title
+  }
+  const desc = form.description.trim()
+  if (desc !== (existing.description || '').trim()) {
+    payload.description = desc
+  }
+  if (form.type !== existing.type) {
+    payload.type = form.type
+  }
+  if (form.status !== existing.status) {
+    payload.status = form.status
+  }
+  if (startsChanged) {
+    payload.starts_at = effectiveStartsIso
+  }
+  if (endsChanged) {
+    payload.ends_at = effectiveEndsIso
+  }
+
+  return {
+    valid: true,
+    payload,
+    hasMetadataChanges: Object.keys(payload).length > 0,
     errors,
   }
 }
@@ -916,6 +1174,160 @@ export function diffPriceListPricesForBatch(
   }
 }
 
+// ============================================================================
+// Complete Paginated Loaders with Strict Integrity Verification (P1-2)
+// ============================================================================
+
+export const MAX_STRICT_PRICE_LIST_PRICES = 10_000
+export const MAX_STRICT_PROMOTIONS_SCAN = 5_000
+
+/**
+ * Fetches ALL prices of a price list across pages and verifies count integrity.
+ * Throws `INCOMPLETE_PRICES_LOAD` if `count` is missing, exceeds the safe cap,
+ * or upstream stops returning rows before `count` is reached — guaranteeing
+ * callers hard-lock writes and NEVER submit an existing price as `create`!
+ */
+export async function fetchAllPriceListPricesStrict(
+  fetchPage: (params: { limit: number; offset: number }) => Promise<AdminPriceListPricesResponse>,
+  options: { pageSize?: number; maxPrices?: number } = {}
+): Promise<{ prices: AdminPriceListPriceRaw[]; count: number }> {
+  const pageSize = options.pageSize ?? 100
+  const maxPrices = options.maxPrices ?? MAX_STRICT_PRICE_LIST_PRICES
+
+  const first = await fetchPage({ limit: pageSize, offset: 0 })
+  if (typeof first.count !== 'number' || !Number.isFinite(first.count) || first.count < 0) {
+    throw new AdminApiError(
+      502,
+      'Price list prices response missing valid total count.',
+      'INCOMPLETE_PRICES_LOAD'
+    )
+  }
+  const expectedTotal = Math.trunc(first.count)
+  if (expectedTotal > maxPrices) {
+    throw new AdminApiError(
+      422,
+      `Price list has ${expectedTotal} prices (exceeds safe editor limit ${maxPrices}); writes locked to prevent duplicates.`,
+      'INCOMPLETE_PRICES_LOAD'
+    )
+  }
+
+  const all: AdminPriceListPriceRaw[] = []
+  const seenIds = new Set<string>()
+  const appendUnique = (batch: AdminPriceListPriceRaw[]) => {
+    let added = 0
+    for (const item of batch) {
+      if (item && typeof item.id === 'string' && !seenIds.has(item.id)) {
+        seenIds.add(item.id)
+        all.push(item)
+        added++
+      }
+    }
+    return added
+  }
+
+  const firstBatch = Array.isArray(first.prices) ? first.prices : []
+  appendUnique(firstBatch)
+
+  let nextOffset = firstBatch.length
+  while (all.length < expectedTotal) {
+    if (nextOffset >= maxPrices) {
+      throw new AdminApiError(
+        502,
+        `Loaded ${all.length} of ${expectedTotal} prices before hitting pagination cap.`,
+        'INCOMPLETE_PRICES_LOAD'
+      )
+    }
+    const page = await fetchPage({ limit: pageSize, offset: nextOffset })
+    const batch = Array.isArray(page.prices) ? page.prices : []
+    if (batch.length === 0) {
+      throw new AdminApiError(
+        502,
+        `Incomplete price list load: expected ${expectedTotal} prices, received ${all.length}.`,
+        'INCOMPLETE_PRICES_LOAD'
+      )
+    }
+    const added = appendUnique(batch)
+    if (added === 0) {
+      throw new AdminApiError(
+        502,
+        `Incomplete price list load: stalled pagination at ${all.length}/${expectedTotal}.`,
+        'INCOMPLETE_PRICES_LOAD'
+      )
+    }
+    nextOffset += batch.length
+  }
+
+  return { prices: all, count: expectedTotal }
+}
+
+/**
+ * Fetches ALL matching promotions across pages when client-side status filtering is active
+ * (Medusa 2.23.2 `GET /admin/promotions` uses `.strict()` without a `status` filter).
+ * Throws `INCOMPLETE_PROMOTIONS_SCAN` if pagination stops early or exceeds the safe cap.
+ */
+export async function fetchAllPromotionsForStatusFilter(
+  fetchPage: (params: { limit: number; offset: number }) => Promise<AdminPromotionListResponse>,
+  options: { pageSize?: number; maxPromotions?: number } = {}
+): Promise<{ promotions: AdminPromotion[]; count: number }> {
+  const pageSize = options.pageSize ?? 100
+  const maxPromotions = options.maxPromotions ?? MAX_STRICT_PROMOTIONS_SCAN
+
+  const first = await fetchPage({ limit: pageSize, offset: 0 })
+  const firstBatch = Array.isArray(first.promotions) ? first.promotions : []
+  const expectedTotal =
+    typeof first.count === 'number' && Number.isFinite(first.count) && first.count >= 0
+      ? Math.trunc(first.count)
+      : firstBatch.length
+
+  if (expectedTotal > maxPromotions) {
+    throw new AdminApiError(
+      422,
+      `Too many promotions (${expectedTotal}) to scan for status filter; refine search query.`,
+      'INCOMPLETE_PROMOTIONS_SCAN'
+    )
+  }
+
+  const all: AdminPromotion[] = []
+  const seenIds = new Set<string>()
+  const appendUnique = (batch: AdminPromotion[]) => {
+    let added = 0
+    for (const item of batch) {
+      if (item && typeof item.id === 'string' && !seenIds.has(item.id)) {
+        seenIds.add(item.id)
+        all.push(item)
+        added++
+      }
+    }
+    return added
+  }
+
+  appendUnique(firstBatch)
+  let nextOffset = firstBatch.length
+
+  while (all.length < expectedTotal) {
+    const page = await fetchPage({ limit: pageSize, offset: nextOffset })
+    const batch = Array.isArray(page.promotions) ? page.promotions : []
+    if (batch.length === 0) {
+      throw new AdminApiError(
+        502,
+        `Incomplete promotions scan: expected ${expectedTotal}, received ${all.length}.`,
+        'INCOMPLETE_PROMOTIONS_SCAN'
+      )
+    }
+    const added = appendUnique(batch)
+    if (added === 0) {
+      throw new AdminApiError(
+        502,
+        `Incomplete promotions scan: stalled at ${all.length}/${expectedTotal}.`,
+        'INCOMPLETE_PROMOTIONS_SCAN'
+      )
+    }
+    nextOffset += batch.length
+  }
+
+  return { promotions: all, count: expectedTotal }
+}
+
 export function translatePriceListStatus(
   status: PriceListStatus | string | null | undefined,
   locale: AdminLocale = 'zh-CN'
@@ -936,10 +1348,34 @@ export function translatePriceListType(
   return type || '—'
 }
 
-export function formatMarketingError(err: unknown, locale: AdminLocale = 'zh-CN'): string {
+export function formatMarketingError(
+  err: unknown,
+  locale: AdminLocale = 'zh-CN',
+  context: 'read' | 'write' = 'read'
+): string {
   const isEn = locale === 'en'
   if (err instanceof AdminApiError) {
+    if (err.code === 'DETAIL_ID_MISMATCH') {
+      return isEn
+        ? 'Detail response ID mismatch; writes are locked to prevent cross-record overwrite.'
+        : '详情响应 ID 与请求目标不符，已锁定写入以防串单覆盖。'
+    }
+    if (err.code === 'INCOMPLETE_PRICES_LOAD') {
+      return isEn
+        ? `Incomplete price list load (${err.message}); writes are locked to prevent duplicate pricing.`
+        : `特价明细未完整加载（${err.message}），已锁定写入以防重复定价。`
+    }
+    if (err.code === 'INCOMPLETE_PROMOTIONS_SCAN') {
+      return isEn
+        ? `Incomplete promotions scan (${err.message}); please retry or refine search.`
+        : `优惠码筛选未完整扫描（${err.message}），请重试或缩小搜索范围。`
+    }
     if (err.status === 503) {
+      if (context === 'write') {
+        return isEn
+          ? 'Service unavailable (503). Changes were not applied; please retry.'
+          : '后端服务暂不可用（503），本次保存未生效，请稍后重试。'
+      }
       return isEn
         ? 'Service unavailable (503). Writes are locked until data loads.'
         : '后端服务暂不可用（503），已锁定写操作，请重试加载。'
@@ -956,7 +1392,7 @@ export function formatMarketingError(err: unknown, locale: AdminLocale = 'zh-CN'
 }
 
 // ============================================================================
-// BFF API Client (basePath-aware, 401-integrated)
+// BFF API Client (basePath-aware, 401-integrated, strict ID verification)
 // ============================================================================
 
 type MarketingUnauthorizedHandler = () => void
@@ -1034,7 +1470,7 @@ export const marketingApi = {
   /**
    * Lists promotions via Medusa 2.23.2 `GET /admin/promotions`.
    * NOTE: Medusa 2.23.2 `AdminGetPromotionsParams` uses `.strict()` and does NOT accept `status`,
-   * so status filtering is intentionally applied client-side.
+   * so status filtering scans all pages via `fetchAllPromotionsForStatusFilter`.
    */
   listPromotions(
     params: { q?: string; limit?: number; offset?: number } = {},
@@ -1055,8 +1491,16 @@ export const marketingApi = {
       `/api/admin/promotions/${encodeURIComponent(id)}`,
       { signal }
     )
-    if (!res?.promotion) {
+    if (!res?.promotion || typeof res.promotion.id !== 'string') {
       throw new AdminApiError(502, 'Promotion detail response missing promotion.', 'INVALID_RESPONSE')
+    }
+    // P1-1: Medusa GET /admin/promotions/:id resolves by id OR code; verify exact ID match!
+    if (res.promotion.id !== id) {
+      throw new AdminApiError(
+        502,
+        `Promotion detail ID mismatch (expected ${id}, got ${res.promotion.id}).`,
+        'DETAIL_ID_MISMATCH'
+      )
     }
     return res.promotion
   },
@@ -1113,8 +1557,16 @@ export const marketingApi = {
       `/api/admin/price-lists/${encodeURIComponent(id)}`,
       { signal }
     )
-    if (!res?.price_list) {
+    if (!res?.price_list || typeof res.price_list.id !== 'string') {
       throw new AdminApiError(502, 'Price list response missing price_list.', 'INVALID_RESPONSE')
+    }
+    // P1-1: Verify response ID matches requested target ID
+    if (res.price_list.id !== id) {
+      throw new AdminApiError(
+        502,
+        `Price list detail ID mismatch (expected ${id}, got ${res.price_list.id}).`,
+        'DETAIL_ID_MISMATCH'
+      )
     }
     return res.price_list
   },
