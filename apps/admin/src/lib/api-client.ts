@@ -1,3 +1,4 @@
+import { stripBasePath, withBasePath } from './base-path'
 import type {
   AdminCustomerSummary,
   AdminPaymentCard,
@@ -136,7 +137,8 @@ async function requestJson<T>(
   } = {}
 ): Promise<T> {
   const { method = 'GET', body, headers = {}, signal, skipAuthRedirect = false } = options
-  const res = await fetch(url, {
+  const requestUrl = withBasePath(url)
+  const res = await fetch(requestUrl, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
@@ -162,7 +164,7 @@ async function requestJson<T>(
     const conflicts = Array.isArray(parsed.conflicts)
       ? (parsed.conflicts as CombinedPaymentConflict[])
       : undefined
-    if (res.status === 401 && !skipAuthRedirect && url.startsWith('/api/admin/')) {
+    if (res.status === 401 && !skipAuthRedirect && stripBasePath(url).startsWith('/api/admin/')) {
       unauthorizedHandler?.()
     }
     throw new AdminApiError(
@@ -582,7 +584,7 @@ export const adminApi = {
   async uploadAdminImage(file: File, signal?: AbortSignal): Promise<{ url: string }> {
     const formData = new FormData()
     formData.append('files', file)
-    const res = await fetch('/api/admin-upload', {
+    const res = await fetch(withBasePath('/api/admin-upload'), {
       method: 'POST',
       credentials: 'same-origin',
       cache: 'no-store',

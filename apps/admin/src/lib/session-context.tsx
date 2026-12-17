@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { adminApi, AdminApiError, registerUnauthorizedHandler } from './api-client'
+import { stripBasePath } from './base-path'
 import type { StaffSession } from './admin-types'
 import { resolveNavPermissions, type NavPermissions } from './permissions'
 import { getPublicMedusaAdminUrl, getPublicStorefrontUrl } from './bff/config'
@@ -78,9 +79,10 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
         if (err.status === 401) {
           setSession(null)
           setSidebarCounts({})
+          const normalizedPathname = stripBasePath(pathname || '/')
           const target =
-            pathname && pathname !== '/' && pathname !== '/login'
-              ? `/login?returnTo=${encodeURIComponent(pathname)}`
+            normalizedPathname && normalizedPathname !== '/' && normalizedPathname !== '/login'
+              ? `/login?returnTo=${encodeURIComponent(normalizedPathname)}`
               : '/login'
           router.replace(target)
           return

@@ -5,6 +5,13 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  getAdminBasePath,
+  getAdminCookiePath,
+  normalizeBasePath,
+  stripBasePath,
+  withBasePath,
+} from '../../src/lib/base-path.ts'
+import {
   buildUpstreamAdminUrl,
   validateAdminProxySegments,
 } from '../../src/lib/bff/proxy-guard.ts'
@@ -165,7 +172,7 @@ test('BFF auth cookie helpers enforce HttpOnly, SameSite=Lax, adaptive Secure, a
   assert.equal(sanitizeReturnTo('/api/admin/orders'), '/')
 })
 
-test('365D IAM cookies (d4u_staff_iam_sid & d4u_console_iam_tx), mutual exclusion, and safe URL guards', () => {
+test('365D IAM cookies (d4u_console_iam_sid & d4u_console_iam_tx), mutual exclusion, and safe URL guards', () => {
   assert.equal(maxAgeMsToSeconds(3_600_000), 3600)
   assert.equal(maxAgeMsToSeconds(500), 1)
   assert.equal(maxAgeMsToSeconds(0), null)
@@ -173,7 +180,7 @@ test('365D IAM cookies (d4u_staff_iam_sid & d4u_console_iam_tx), mutual exclusio
   assert.equal(maxAgeMsToSeconds('invalid'), null)
 
   const sidCookie = buildStaffIamSidCookieHeader('sid_abc+123', { secure: true, maxAgeSeconds: 1800 })
-  assert.match(sidCookie, /^d4u_staff_iam_sid=sid_abc%2B123;/)
+  assert.match(sidCookie, /^d4u_console_iam_sid=sid_abc%2B123;/)
   assert.match(sidCookie, /HttpOnly/)
   assert.match(sidCookie, /SameSite=Lax/)
   assert.match(sidCookie, /Path=\//)
@@ -185,35 +192,41 @@ test('365D IAM cookies (d4u_staff_iam_sid & d4u_console_iam_tx), mutual exclusio
   assert.match(txCookie, /Max-Age=600/)
   assert.doesNotMatch(txCookie, /Secure/)
 
-  assert.match(buildClearStaffIamSidCookieHeader({ secure: false }), /^d4u_staff_iam_sid=;.*Max-Age=0/)
+  assert.match(buildClearStaffIamSidCookieHeader({ secure: false }), /^d4u_console_iam_sid=;.*Max-Age=0/)
   assert.match(buildClearConsoleIamTxCookieHeader({ secure: false }), /^d4u_console_iam_tx=;.*Max-Age=0/)
 
   const cookieHeaders = new Headers({
-    cookie: 'd4u_staff_iam_sid=sid_abc%2B123; d4u_console_iam_tx=tx_nonce_xyz; d4u_admin_token=tok_old',
+    cookie: 'd4u_console_iam_sid=sid_abc%2B123; d4u_console_iam_tx=tx_nonce_xyz; d4u_admin_token=tok_old',
   })
   assert.equal(readStaffIamSidFromHeaders(cookieHeaders), 'sid_abc+123')
   assert.equal(readConsoleIamTxFromHeaders(cookieHeaders), 'tx_nonce_xyz')
   assert.equal(readAuthTokenFromHeaders(cookieHeaders), 'tok_old')
 
-  // Mutual exclusion: IAM login sets d4u_staff_iam_sid and clears d4u_admin_token & d4u_console_iam_tx
+  // Same-domain isolation: Medusa native /app's d4u_staff_iam_sid cookie MUST NEVER be read by apps/admin
+  assert.equal(
+    readStaffIamSidFromHeaders(new Headers({ cookie: 'd4u_staff_iam_sid=native_app_sid_only' })),
+    null
+  )
+
+  // Mutual exclusion: IAM login sets d4u_console_iam_sid and clears d4u_admin_token & d4u_console_iam_tx
   const iamLoginSetCookies = buildStaffIamLoginCookieHeaders('sid_new', {
     secure: true,
     maxAgeSeconds: 7200,
   })
-  assert.ok(iamLoginSetCookies.some(c => /^d4u_staff_iam_sid=sid_new;.*Max-Age=7200/.test(c)))
+  assert.ok(iamLoginSetCookies.some(c => /^d4u_console_iam_sid=sid_new;.*Max-Age=7200/.test(c)))
   assert.ok(iamLoginSetCookies.some(c => /^d4u_admin_token=;.*Max-Age=0/.test(c)))
   assert.ok(iamLoginSetCookies.some(c => /^d4u_console_iam_tx=;.*Max-Age=0/.test(c)))
 
-  // Mutual exclusion: Emergency password login sets d4u_admin_token and clears d4u_staff_iam_sid & d4u_console_iam_tx
+  // Mutual exclusion: Emergency password login sets d4u_admin_token and clears d4u_console_iam_sid & d4u_console_iam_tx
   const pwdLoginSetCookies = buildPasswordLoginCookieHeaders('jwt_emergency', { secure: false })
   assert.ok(pwdLoginSetCookies.some(c => /^d4u_admin_token=jwt_emergency;/.test(c)))
-  assert.ok(pwdLoginSetCookies.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
+  assert.ok(pwdLoginSetCookies.some(c => /^d4u_console_iam_sid=;.*Max-Age=0/.test(c)))
   assert.ok(pwdLoginSetCookies.some(c => /^d4u_console_iam_tx=;.*Max-Age=0/.test(c)))
 
   // Clear all auth cookies clears all three
   const allCleared = buildClearAllAuthCookieHeaders({ secure: false })
   assert.equal(allCleared.length, 3)
-  assert.ok(allCleared.some(c => c.startsWith('d4u_staff_iam_sid=;') && c.includes('Max-Age=0')))
+  assert.ok(allCleared.some(c => c.startsWith('d4u_console_iam_sid=;') && c.includes('Max-Age=0')))
   assert.ok(allCleared.some(c => c.startsWith('d4u_console_iam_tx=;') && c.includes('Max-Age=0')))
   assert.ok(allCleared.some(c => c.startsWith('d4u_admin_token=;') && c.includes('Max-Age=0')))
 
@@ -331,16 +344,25 @@ test('BFF CSRF same-origin guard blocks cross-origin and missing Origin/Referer 
   }
 })
 
-test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, supports silent refresh and 401 clear', () => {
+test('Upstream auth maps browser d4u_console_iam_sid -> upstream d4u_staff_iam_sid without Authorization Bearer, supports silent refresh and 401 clear', () => {
   const prevSecret = process.env.STAFF_CONSOLE_BFF_SECRET
   const prevOrigin = process.env.STAFF_CONSOLE_ORIGIN
   process.env.STAFF_CONSOLE_BFF_SECRET = 'unit-test-bff-secret'
   process.env.STAFF_CONSOLE_ORIGIN = 'https://admin.365d4u.com'
 
   try {
+    // Native /app cookie alone MUST NOT authenticate the console
+    assert.equal(
+      resolveUpstreamStaffAuth({
+        headers: new Headers({ cookie: 'd4u_staff_iam_sid=native_medusa_app_sid' }),
+        url: 'https://admin.365d4u.com/api/admin/orders',
+      }),
+      null
+    )
+
     const auth = resolveUpstreamStaffAuth({
       headers: new Headers({
-        cookie: 'd4u_staff_iam_sid=sid_live_99; d4u_admin_token=stale_jwt',
+        cookie: 'd4u_console_iam_sid=sid_live_99; d4u_staff_iam_sid=native_medusa_app_sid; d4u_admin_token=stale_jwt',
       }),
       url: 'https://admin.365d4u.com/api/admin/orders',
     })
@@ -365,7 +387,7 @@ test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, 
         { secure: true }
       )
       assert.equal(refreshed.length, 1, `Expected refresh cookie on status ${status}`)
-      assert.match(refreshed[0], /^d4u_staff_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
+      assert.match(refreshed[0], /^d4u_console_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
     }
 
     // No refresh header -> no side-effect cookies
@@ -384,7 +406,7 @@ test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, 
       { secure: true }
     )
     assert.equal(mergedRefreshed.length, 1)
-    assert.match(mergedRefreshed[0], /^d4u_staff_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
+    assert.match(mergedRefreshed[0], /^d4u_console_iam_sid=sid_live_99;.*Max-Age=7200; Secure$/)
 
     // 401 clears invalid session cookie and ALWAYS overrides any refresh header
     const clearedOn401 = buildUpstreamAuthSideEffectCookies(
@@ -393,7 +415,7 @@ test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, 
       new Headers({ 'x-d4u-staff-iam-max-age-ms': '7200000' }),
       { secure: true }
     )
-    assert.ok(clearedOn401.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
+    assert.ok(clearedOn401.some(c => /^d4u_console_iam_sid=;.*Max-Age=0/.test(c)))
     assert.ok(!clearedOn401.some(c => /Max-Age=7200/.test(c)))
 
     // Multi-response: earlier 200+refresh followed by /admin/users/me 401 MUST clear and never refresh
@@ -405,13 +427,106 @@ test('Upstream auth prioritizes d4u_staff_iam_sid without Authorization Bearer, 
       ],
       { secure: true }
     )
-    assert.ok(clearedOnSecond401.some(c => /^d4u_staff_iam_sid=;.*Max-Age=0/.test(c)))
+    assert.ok(clearedOnSecond401.some(c => /^d4u_console_iam_sid=;.*Max-Age=0/.test(c)))
     assert.ok(!clearedOnSecond401.some(c => /Max-Age=5400/.test(c)))
   } finally {
     if (prevSecret === undefined) delete process.env.STAFF_CONSOLE_BFF_SECRET
     else process.env.STAFF_CONSOLE_BFF_SECRET = prevSecret
     if (prevOrigin === undefined) delete process.env.STAFF_CONSOLE_ORIGIN
     else process.env.STAFF_CONSOLE_ORIGIN = prevOrigin
+  }
+})
+
+test('Configurable NEXT_PUBLIC_BASE_PATH helpers, Path=/test-admin cookie scoping, and double-prefix prevention', () => {
+  // normalizeBasePath validation & normalization
+  assert.equal(normalizeBasePath(undefined), '')
+  assert.equal(normalizeBasePath(null), '')
+  assert.equal(normalizeBasePath(''), '')
+  assert.equal(normalizeBasePath('   '), '')
+  assert.equal(normalizeBasePath('/'), '')
+  assert.equal(normalizeBasePath('/test-admin'), '/test-admin')
+  assert.equal(normalizeBasePath('/test-admin/'), '/test-admin')
+  assert.equal(normalizeBasePath('/ops/console_v2/'), '/ops/console_v2')
+
+  for (const invalid of [
+    'test-admin',
+    '//evil',
+    '/test-admin//sub',
+    '/../etc',
+    '/test-admin/../escape',
+    '/test admin',
+    '/test-admin?a=1',
+    '/test-admin#frag',
+    'https://testmedusa.365d4u.com/test-admin',
+  ]) {
+    assert.throws(() => normalizeBasePath(invalid), `Expected invalid basePath ${invalid} to throw`)
+  }
+
+  // withBasePath idempotency, boundary safety, and external URL passthrough
+  assert.equal(withBasePath('/api/auth/session', ''), '/api/auth/session')
+  assert.equal(withBasePath('/', ''), '/')
+  assert.equal(withBasePath('/api/auth/session', '/test-admin'), '/test-admin/api/auth/session')
+  assert.equal(
+    withBasePath('/test-admin/api/auth/session', '/test-admin'),
+    '/test-admin/api/auth/session'
+  )
+  assert.equal(withBasePath('/', '/test-admin'), '/test-admin')
+  assert.equal(withBasePath('/?tab=1', '/test-admin'), '/test-admin?tab=1')
+  assert.equal(withBasePath('/test-admin', '/test-admin'), '/test-admin')
+  assert.equal(withBasePath('/test-admin-extra/orders', '/test-admin'), '/test-admin/test-admin-extra/orders')
+  assert.equal(
+    withBasePath('https://testmedusa.365d4u.com/app', '/test-admin'),
+    'https://testmedusa.365d4u.com/app'
+  )
+  assert.equal(
+    withBasePath('http://localhost:9000/app', '/test-admin'),
+    'http://localhost:9000/app'
+  )
+
+  // stripBasePath boundary safety
+  assert.equal(stripBasePath('/test-admin', '/test-admin'), '/')
+  assert.equal(stripBasePath('/test-admin/', '/test-admin'), '/')
+  assert.equal(stripBasePath('/test-admin/orders?q=1', '/test-admin'), '/orders?q=1')
+  assert.equal(stripBasePath('/test-admin?tab=2', '/test-admin'), '/?tab=2')
+  assert.equal(stripBasePath('/test-admin-v2/orders', '/test-admin'), '/test-admin-v2/orders')
+  assert.equal(stripBasePath('/orders', '/test-admin'), '/orders')
+
+  // Runtime NEXT_PUBLIC_BASE_PATH integration: cookie Path=/test-admin & sanitizeReturnTo
+  const prevBasePath = process.env.NEXT_PUBLIC_BASE_PATH
+  process.env.NEXT_PUBLIC_BASE_PATH = '/test-admin/'
+  try {
+    assert.equal(getAdminBasePath(), '/test-admin')
+    assert.equal(getAdminCookiePath(), '/test-admin')
+
+    const sidCookie = buildStaffIamSidCookieHeader('sid_subpath', {
+      secure: true,
+      maxAgeSeconds: 3600,
+    })
+    assert.match(sidCookie, /^d4u_console_iam_sid=sid_subpath;.*Path=\/test-admin;.*Secure$/)
+
+    const txCookie = buildConsoleIamTxCookieHeader('tx_subpath', { secure: true })
+    assert.match(txCookie, /^d4u_console_iam_tx=tx_subpath;.*Path=\/test-admin;/)
+
+    const authCookie = buildAuthCookieHeader('jwt_subpath', { secure: true })
+    assert.match(authCookie, /^d4u_admin_token=jwt_subpath;.*Path=\/test-admin;/)
+
+    const clearedAll = buildClearAllAuthCookieHeaders({ secure: true })
+    assert.equal(clearedAll.length, 3)
+    for (const c of clearedAll) {
+      assert.match(c, /Path=\/test-admin;.*Max-Age=0/)
+    }
+
+    // sanitizeReturnTo strips basePath (even repeated) and blocks basePath-prefixed /login and /api
+    assert.equal(sanitizeReturnTo('/test-admin/orders?q=abc'), '/orders?q=abc')
+    assert.equal(sanitizeReturnTo('/test-admin/test-admin/orders'), '/orders')
+    assert.equal(sanitizeReturnTo('/test-admin'), '/')
+    assert.equal(sanitizeReturnTo('/test-admin/login'), '/')
+    assert.equal(sanitizeReturnTo('/test-admin/api/auth/session'), '/')
+    assert.equal(sanitizeReturnTo('/%74est-admin/login'), '/')
+    assert.equal(withBasePath(sanitizeReturnTo('/test-admin/orders')), '/test-admin/orders')
+  } finally {
+    if (prevBasePath === undefined) delete process.env.NEXT_PUBLIC_BASE_PATH
+    else process.env.NEXT_PUBLIC_BASE_PATH = prevBasePath
   }
 })
 

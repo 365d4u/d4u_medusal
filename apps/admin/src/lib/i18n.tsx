@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { getAdminCookiePath } from './base-path'
 import { ADMIN_LOCALE_COOKIE_NAME } from './bff/config'
 
 export type AdminLocale = 'zh-CN' | 'en'
@@ -29,7 +30,7 @@ export function AdminI18nProvider({
     setLocaleState(next)
     try {
       window.localStorage.setItem(LOCALE_STORAGE_KEY, next)
-      document.cookie = `${ADMIN_LOCALE_COOKIE_NAME}=${encodeURIComponent(next)}; Path=/; Max-Age=31536000; SameSite=Lax`
+      document.cookie = `${ADMIN_LOCALE_COOKIE_NAME}=${encodeURIComponent(next)}; Path=${getAdminCookiePath()}; Max-Age=31536000; SameSite=Lax`
       document.documentElement.lang = next
     } catch {
       // Ignore storage failures

@@ -52,6 +52,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { getSafeAvatarUrl } from '@/lib/bff/cookies'
+import { stripBasePath } from '@/lib/base-path'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -84,7 +85,8 @@ function resolveBreadcrumbs(
 }
 
 function AdminSidebarBody() {
-  const pathname = usePathname()
+  const rawPathname = usePathname()
+  const pathname = stripBasePath(rawPathname || '/')
   const router = useRouter()
   const { open, setOpenMobile } = useSidebar()
   const { locale, toggleLocale, t } = useAdminI18n()
@@ -572,7 +574,8 @@ function AdminSidebarBody() {
 }
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname()
+  const rawPathname = usePathname()
+  const pathname = stripBasePath(rawPathname || '/')
   const router = useRouter()
   const { t } = useAdminI18n()
   const { session, loading, pendingAccess, error, permissions, logout, refreshSession } =

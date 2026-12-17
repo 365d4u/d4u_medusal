@@ -21,7 +21,7 @@ export const dynamic = 'force-dynamic'
 /**
  * Hardened multipart/form-data image upload BFF proxy to `${MEDUSA_BACKEND_URL}/admin/uploads`.
  * - Enforces same-origin CSRF protection
- * - Integrates unified 365D Staff IAM (`d4u_staff_iam_sid` + `x-d4u-console-bff-secret`) & emergency JWT
+ * - Integrates unified 365D Staff IAM (browser `d4u_console_iam_sid` -> upstream `d4u_staff_iam_sid` + `x-d4u-console-bff-secret`) & emergency JWT
  * - Streams request body with strict byte-limit cancellation (no unbounded memory buffering)
  * - Validates per-file size, MIME allowlist, and real image Magic Bytes before forwarding
  * - Propagates IAM session renewal & 401 cookie cleanup on response

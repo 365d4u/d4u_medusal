@@ -14,6 +14,7 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 import { adminApi, AdminApiError } from '@/lib/api-client'
+import { withBasePath } from '@/lib/base-path'
 import type { StaffIamPublicConfig } from '@/lib/admin-types'
 import { useAdminI18n } from '@/lib/i18n'
 import { sanitizeReturnTo } from '@/lib/bff/cookies'
@@ -177,7 +178,7 @@ function LoginFormContent() {
   const iamStartHref = React.useMemo(() => {
     const params = new URLSearchParams()
     params.set('returnTo', returnTo || '/')
-    return `/api/auth/iam/start?${params.toString()}`
+    return withBasePath(`/api/auth/iam/start?${params.toString()}`)
   }, [returnTo])
 
   const passwordFormNode = (
