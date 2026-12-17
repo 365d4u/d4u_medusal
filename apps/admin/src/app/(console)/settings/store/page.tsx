@@ -60,13 +60,13 @@ export default function StoreSettingsAndEmailLogPage() {
           </div>
           <CardDescription>
             {t(
-              '当前账号未分配「店铺配置（store-settings）」或「邮件日志（email-log）」页面权限，请联系超级管理员开通。',
-              'Requires either the "store-settings" or "email-log" page grant.'
+              '当前账号未分配「店铺设置」或「邮件日志」页面权限，请联系超级管理员开通。',
+              'Requires either Store Settings or Email Log page access.'
             )}
           </CardDescription>
         </CardHeader>
         <CardContent className="text-xs text-muted-foreground">
-          {t('需要权限标识：store-settings 或 email-log', 'Required grant: store-settings or email-log')}
+          {t('需要权限：店铺设置 或 邮件日志', 'Required access: Store Settings or Email Log')}
         </CardContent>
       </Card>
     )

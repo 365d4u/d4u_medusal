@@ -75,7 +75,7 @@ async function proxyRequest(
     })
   } catch {
     return NextResponse.json(
-      { code: 'UPSTREAM_UNAVAILABLE', message: 'Medusa 后端服务不可达 / Backend unreachable.' },
+      { code: 'UPSTREAM_UNAVAILABLE', message: '后端服务不可达 / Backend unreachable.' },
       { status: 503, headers: { 'Cache-Control': 'private, no-store' } }
     )
   }

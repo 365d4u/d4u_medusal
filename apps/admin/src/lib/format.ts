@@ -338,14 +338,14 @@ export function translateOutboxStatus(status: string, locale: 'zh-CN' | 'en' = '
     pending: '待投递',
     processing: '投递中',
     delivered: '已送达',
-    dead_letter: '死信',
+    dead_letter: '推送异常',
     suppressed: '已抑制',
   }
   const en: Record<string, string> = {
     pending: 'Pending',
     processing: 'Processing',
     delivered: 'Delivered',
-    dead_letter: 'Dead Letter',
+    dead_letter: 'Delivery Error',
     suppressed: 'Suppressed',
   }
   return (locale === 'en' ? en[status] : zh[status]) ?? status

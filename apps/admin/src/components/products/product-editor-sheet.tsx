@@ -2162,16 +2162,16 @@ export function ProductEditorSheet({
                               <div className="flex flex-wrap items-center gap-2">
                                 <ShieldCheck className="h-4 w-4 text-muted-foreground" />
                                 <Label htmlFor="pricing-self-serve" className="cursor-pointer">
-                                  {t('自助定金预留配置', 'Self-Serve Deposit Flag (Reserved)')}
+                                  {t('自助定金预留配置', 'Self-Serve Deposit Setting')}
                                 </Label>
                                 <Badge variant="muted" className="text-[10px] px-1.5 py-0">
-                                  {t('仅后端预留', 'Backend Reserved')}
+                                  {t('暂未开放', 'Not Enabled')}
                                 </Badge>
                               </div>
                               <p className="text-xs text-muted-foreground">
                                 {t(
-                                  '仅后端预留，暂不开放前台自助结账。',
-                                  'Backend reserved; does not enable storefront self-serve checkout yet.'
+                                  '暂未开放前台自助结账。',
+                                  'Storefront self-serve checkout is not enabled yet.'
                                 )}
                               </p>
                             </div>

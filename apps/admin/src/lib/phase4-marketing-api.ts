@@ -1758,7 +1758,7 @@ export function formatMarketingError(
     }
     if (err.status === 403) {
       return isEn
-        ? 'Forbidden (403): super_admin permission required.'
+        ? 'Forbidden (403): Super Administrator permission required.'
         : '权限不足（403）：仅超级管理员可操作。'
     }
     if (err.message) return err.message

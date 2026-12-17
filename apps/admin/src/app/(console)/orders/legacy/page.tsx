@@ -163,8 +163,8 @@ function LegacyArchiveContent() {
           </div>
           <CardDescription>
             {t(
-              '需要 orders 或 invoices 页面权限才可查阅历史归档。',
-              'Requires orders or invoices page permission to view archived records.'
+              '需要「订单」或「账单」页面权限才可查阅历史归档。',
+              'Requires Orders or Invoices page access to view archived records.'
             )}
           </CardDescription>
         </CardHeader>

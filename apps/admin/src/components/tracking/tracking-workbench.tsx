@@ -941,7 +941,7 @@ export function TrackingWorkbench() {
               <Card>
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base">
-                    {t('Outbox 状态分布', 'Outbox Status')}
+                    {t('推送状态分布', 'Delivery Status')}
                   </CardTitle>
                 </CardHeader>
                 <CardContent>

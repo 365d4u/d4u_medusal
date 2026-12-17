@@ -474,7 +474,7 @@ export default function ProductsAndCategoriesPage() {
           <AlertDescription>
             {t(
               '当前员工账号未分配商品管理页面权限，请联系超级管理员在权限管理中开通。',
-              'Your staff account does not have the "products" page grant. Contact a superadmin.'
+              'Your staff account does not have Products page access. Contact a superadmin.'
             )}
           </AlertDescription>
         </Alert>

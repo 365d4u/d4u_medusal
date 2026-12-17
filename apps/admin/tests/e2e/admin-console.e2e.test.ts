@@ -2711,9 +2711,12 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
 
     await t.test('5. Payment Cards: delayed spec preserves manual deposit, clearing ref product resets auto-fill, shipped excluded, same-customer re-select keeps payables, >100 pagination, Ocean == $1,000 & locale toggle', async () => {
       await page.click('[data-testid="nav-orders-payment-cards"]')
-      await page.waitForSelector('[data-testid="default-sku-badge"]')
-      const skuText = await page.locator('[data-testid="default-sku-badge"]').textContent()
-      assert.ok(skuText?.includes('CUSTOM-JEWELRY-GENERIC'))
+      await page.waitForSelector('[data-testid="inline-draft-form"]')
+      assert.equal(
+        await page.locator('[data-testid="default-sku-badge"]').count(),
+        0,
+        'Internal SKU badge must not be rendered on the Create Custom Draft card'
+      )
 
       const historyText = await page.locator('[data-testid="payment-cards-history-table"]').textContent()
       assert.ok(historyText?.includes('支付处理中'), 'processing card must show 支付处理中, never 已作废')
@@ -2966,15 +2969,19 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       state.capturedRefundPosts.length = 0
       state.capturedRefundKeys.length = 0
       await page.click('[data-testid="open-refund-dialog-btn"]')
-      // P2-3: Refund dialog zh-CN description MUST NOT contain raw English 'pending'
+      // P2-3 & anti-jargon cleanup: Refund dialog zh-CN MUST NOT leak raw English 'pending' or technical subtitle '幂等键'
       const refundDialogText = await page.locator('[role="dialog"]').textContent()
       assert.ok(
-        refundDialogText?.includes('退款处理中'),
-        `Expected Chinese 退款处理中 in refund dialog, got ${refundDialogText}`
+        refundDialogText?.includes('发起定制单退款'),
+        `Expected Chinese 发起定制单退款 in refund dialog, got ${refundDialogText}`
+      )
+      assert.ok(
+        !refundDialogText?.includes('幂等键'),
+        `Technical jargon '幂等键' must not appear in refund dialog: ${refundDialogText}`
       )
       assert.ok(
         !refundDialogText?.includes('pending'),
-        `Raw English 'pending' must not appear in zh-CN refund dialog description: ${refundDialogText}`
+        `Raw English 'pending' must not appear in zh-CN refund dialog: ${refundDialogText}`
       )
 
       // P2-1 / P1-15: Delayed manual lookup + submit triggering auto-lookup 503 MUST NOT leave "查可退流水" stuck disabled!
@@ -3493,7 +3500,7 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
             label: '/orders/payment-cards',
             navTestId: 'nav-orders-payment-cards',
             expectedPathname: '/orders/payment-cards',
-            readySelector: '[data-testid="default-sku-badge"]',
+            readySelector: '[data-testid="inline-draft-form"]',
           },
           {
             label: '/finance/reconciliation',

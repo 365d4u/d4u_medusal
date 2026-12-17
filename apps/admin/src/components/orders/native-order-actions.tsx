@@ -887,8 +887,8 @@ export function NativeOrderActions({
         storageErr instanceof NativeRefundStorageError
           ? formatPhase4OrderError(storageErr, locale)
           : t(
-              '无法持久化退款幂等键，已阻止本次退款提交。',
-              'Failed to persist refund idempotency key; submission blocked.'
+              '无法保存防重复退款记录，已阻止本次退款提交。',
+              'Failed to save duplicate-refund protection; submission blocked.'
             )
       )
       return
@@ -920,8 +920,8 @@ export function NativeOrderActions({
           setRefundDialogOpen(false)
           toast.info(
             t(
-              '退款已提交，等待渠道确认（HTTP 202），已保留幂等键，请刷新核账。',
-              'Refund submitted and pending provider confirmation (HTTP 202). Idempotency key preserved; refresh to reconcile.'
+              '退款已提交，等待渠道确认，已防重锁定，请刷新核账。',
+              'Refund submitted and awaiting provider confirmation. Retries are deduplicated; refresh to reconcile.'
             )
           )
         }
@@ -960,8 +960,8 @@ export function NativeOrderActions({
         if (err instanceof AdminApiError && err.status === 409) {
           setRefundError(
             t(
-              '原退款可能仍在处理中或订单状态冲突（409），已保留原幂等键，请刷新核账后再决定是否重试。',
-              'The original refund may still be processing or conflicted (409). Original idempotency key preserved; refresh to reconcile before retrying.'
+              '原退款可能仍在处理中或订单状态冲突（409），已保留防重记录，请刷新核账后再决定是否重试。',
+              'The original refund may still be processing or conflicted (409). Deduplication record preserved; refresh to reconcile before retrying.'
             )
           )
         } else {
@@ -1507,18 +1507,18 @@ export function NativeOrderActions({
                   <div className="font-semibold">
                     {pendingIntents.some(i => i.status === 'pending_confirmation')
                       ? t(
-                          '退款已提交，等待渠道确认（Pending confirmation）',
+                          '退款已提交，等待渠道确认',
                           'Refund submitted, awaiting provider confirmation'
                         )
                       : t(
-                          '存在未确认终态的退款请求（已保留原幂等键）',
-                          'Unconfirmed refund attempt detected (idempotency key preserved)'
+                          '存在待确认结果的退款请求',
+                          'Unconfirmed refund attempt detected'
                         )}
                   </div>
                   <div className="text-[11px] text-amber-900">
                     {t(
-                      '请先刷新核账确认渠道是否已入账；若仍需重试，使用相同参数提交将自动复用同一幂等键，防止重复退款。',
-                      'Refresh to reconcile first. Retrying with identical parameters automatically reuses the same idempotency key.'
+                      '请先刷新核账确认渠道是否已处理；若仍需重试，使用相同参数提交会自动去重，防止重复退款。',
+                      'Refresh to reconcile first. Retrying with identical parameters is automatically deduplicated to prevent double refunds.'
                     )}
                   </div>
                 </div>
@@ -1803,7 +1803,7 @@ export function NativeOrderActions({
             </DialogTitle>
             <DialogDescription>
               {t(
-                `订单 ${orderNo} · 退款将按主货币单位直接退回原支付通道，提交后不可撤销。`,
+                `订单 ${orderNo} · 退款将原路退回原支付通道，提交后不可撤销。`,
                 `Order ${orderNo} · Refunds return directly via the original payment provider and cannot be undone.`
               )}
             </DialogDescription>

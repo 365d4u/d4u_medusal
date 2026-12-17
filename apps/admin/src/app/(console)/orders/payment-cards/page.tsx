@@ -32,7 +32,6 @@ import type {
 } from '@/lib/admin-types'
 import {
   computeNetPaidCents,
-  DEFAULT_CUSTOM_PHYSICAL_SKU,
   formatCentsToInput,
   formatDateTime,
   formatMoney,
@@ -1147,8 +1146,8 @@ function PaymentCardsContent() {
           </div>
           <CardDescription>
             {t(
-              '需要 custom-orders、orders 或 invoices 页面权限才可访问本工作台。',
-              'Requires custom-orders, orders, or invoices permission.'
+              '需要「定制订单」「订单」或「账单」页面权限才可访问本工作台。',
+              'Requires Custom Orders, Orders, or Invoices page access.'
             )}
           </CardDescription>
         </CardHeader>
@@ -1516,31 +1515,20 @@ function PaymentCardsContent() {
                     <div className="flex items-center justify-between gap-2">
                       <CardTitle className="text-sm flex items-center gap-1.5">
                         <Sparkles className="h-4 w-4 text-foreground" />
-                        <span>{t('同页新建轻量定制草稿', 'Create Lightweight Custom Draft Inline')}</span>
+                        <span>{t('新建定制草稿', 'New Custom Draft')}</span>
                       </CardTitle>
-                      <div className="flex items-center gap-1.5">
-                        <Badge
-                          variant="muted"
-                          className="font-mono text-[10px]"
-                          data-testid="default-sku-badge"
+                      {contextError && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11px]"
+                          disabled={contextLoading}
+                          onClick={() => void loadContext()}
                         >
-                          SKU:{' '}
-                          {contextLoading
-                            ? t('待获取...', 'Loading...')
-                            : context?.default_sku || DEFAULT_CUSTOM_PHYSICAL_SKU}
-                        </Badge>
-                        {contextError && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-6 px-2 text-[11px]"
-                            onClick={() => void loadContext()}
-                          >
-                            {t('重试', 'Retry')}
-                          </Button>
-                        )}
-                      </div>
+                          {t('重试', 'Retry')}
+                        </Button>
+                      )}
                     </div>
                   </CardHeader>
                   <CardContent>
@@ -1785,7 +1773,7 @@ function PaymentCardsContent() {
                       <span>
                         {issuingCard
                           ? t('正在生成收款卡片...', 'Issuing card...')
-                          : t('一键生成结构化收款卡片', 'Generate Payment Card')}
+                          : t('生成收款卡片', 'Issue Payment Card')}
                       </span>
                     </Button>
 

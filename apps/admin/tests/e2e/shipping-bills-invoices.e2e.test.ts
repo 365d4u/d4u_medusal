@@ -1787,6 +1787,7 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
         NODE_ENV: 'production',
         MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
         NEXT_PUBLIC_MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
+        STAFF_CONSOLE_ORIGIN: baseUrl,
         NEXT_PUBLIC_STOREFRONT_URL: 'https://365d4u.com',
         ADMIN_CONSOLE_PASSWORD_LOGIN_ENABLED: 'true',
       },
@@ -2584,11 +2585,14 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
       const releaseSaveOk = state.releaseDelayedInvoiceContactSaveOk as (() => void) | null
       state.releaseDelayedInvoiceContactSaveOk = null
       releaseSaveOk?.()
-      await page.waitForFunction(() =>
-        (document.querySelector('[data-testid="manual-invoice-saved-recipient"]')?.textContent || '').includes(
-          'new.r2.buyer@example.com'
-        )
-      )
+      await page.waitForFunction(() => {
+        const saved =
+          document.querySelector('[data-testid="manual-invoice-saved-recipient"]')?.textContent || ''
+        const resendBtn = document.querySelector(
+          '[data-testid="manual-invoice-resend-btn"]'
+        ) as HTMLButtonElement | null
+        return saved.includes('new.r2.buyer@example.com') && Boolean(resendBtn && !resendBtn.disabled)
+      })
       assert.equal(await page.locator('[data-testid="manual-invoice-resend-btn"]').isDisabled(), false)
 
       // R2 P2: Void returns 200 canceled while follow-up detail GET returns 503 -> MUST apply canceled immediately & show refresh-error + Retry!

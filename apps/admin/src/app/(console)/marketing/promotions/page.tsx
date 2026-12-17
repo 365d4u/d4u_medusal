@@ -45,13 +45,13 @@ export default function MarketingPromotionsPage() {
           </div>
           <CardDescription>
             {t(
-              '当前账号缺少 super_admin 权限，无法查看或管理优惠码与特价价目表。',
-              'Your account lacks super_admin permission to access promotions and price lists.'
+              '当前账号缺少超级管理员权限，无法查看或管理优惠码与特价价目表。',
+              'Your account lacks Super Administrator permission to access promotions and price lists.'
             )}
           </CardDescription>
         </CardHeader>
         <CardContent className="text-xs text-muted-foreground">
-          {t('需要权限标识：super_admin', 'Required grant: super_admin')}
+          {t('需要权限：超级管理员', 'Required role: Super Administrator')}
         </CardContent>
       </Card>
     )

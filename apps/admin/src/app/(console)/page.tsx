@@ -210,7 +210,9 @@ export default function DashboardPage() {
         ? anomaliesRes.reason?.message || 'Anomalies unavailable'
         : null
     const outboxError =
-      outboxRes.status === 'rejected' ? outboxRes.reason?.message || 'Outbox unavailable' : null
+      outboxRes.status === 'rejected'
+        ? outboxRes.reason?.message || 'Event delivery unavailable'
+        : null
 
     if (anomaliesError && outboxError) {
       setAlertsKpi({ loading: false, error: anomaliesError, data: null })
@@ -348,7 +350,7 @@ export default function DashboardPage() {
         <Card data-testid="kpi-alerts">
           <CardContent className="p-5 space-y-2">
             <div className="text-xs text-muted-foreground">
-              {t('支付异常 / Outbox 死信', 'Anomalies & Outbox')}
+              {t('支付异常 / 推送异常', 'Anomalies & Delivery Errors')}
             </div>
             {alertsKpi.loading ? (
               <Skeleton className="h-9 w-20" />
@@ -369,9 +371,9 @@ export default function DashboardPage() {
                       : t('无财务权限', 'No finance role')}
                   {' · '}
                   {alertsKpi.data.outboxError
-                    ? t('Outbox 失败', 'Outbox error')
+                    ? t('推送队列异常', 'Queue error')
                     : alertsKpi.data.deadLetterCount !== null
-                      ? t(`${alertsKpi.data.deadLetterCount} 条死信`, `${alertsKpi.data.deadLetterCount} dead-letter`)
+                      ? t(`${alertsKpi.data.deadLetterCount} 条推送异常`, `${alertsKpi.data.deadLetterCount} delivery errors`)
                       : '—'}
                 </div>
               </>
@@ -577,13 +579,13 @@ export default function DashboardPage() {
                     )}
                 {' · '}
                 {alertsKpi.data.outboxError
-                  ? t('Outbox 死信接口加载失败（数量未知）', 'Outbox API failed (count unknown)')
+                  ? t('推送异常接口加载失败（数量未知）', 'Event delivery API failed (count unknown)')
                   : alertsKpi.data.deadLetterCount !== null
                     ? t(
-                        `${alertsKpi.data.deadLetterCount} 条死信 Outbox 事件`,
-                        `${alertsKpi.data.deadLetterCount} dead-letter outbox events`
+                        `${alertsKpi.data.deadLetterCount} 条推送异常事件`,
+                        `${alertsKpi.data.deadLetterCount} delivery error events`
                       )
-                    : t('Outbox 未授权', 'Outbox not permitted')}
+                    : t('推送队列未授权', 'Event queue not permitted')}
               </span>
             </div>
             <Button variant="outline" size="sm" asChild className="bg-background">

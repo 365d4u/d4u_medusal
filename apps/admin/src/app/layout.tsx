@@ -8,8 +8,8 @@ import { getAdminThemeInitScript } from '@/lib/theme-utils'
 import { Toaster } from '@/components/ui/sonner'
 
 export const metadata: Metadata = {
-  title: '365D4U 运营台 · Headless Admin Console',
-  description: '365D4U 独立无头定制与订单运营管理控制台',
+  title: '365D4U 运营台',
+  description: '365D4U 运营管理后台',
   robots: { index: false, follow: false },
 }
 

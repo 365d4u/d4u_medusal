@@ -47,13 +47,13 @@ export default function StaffSettingsPage() {
           </div>
           <CardDescription>
             {t(
-              '您当前不是超级管理员（super_admin），无法查看或修改 365D IAM 员工授权与角色矩阵。',
-              'Only super administrators can view or modify 365D IAM staff bindings and permission grants.'
+              '您当前不是超级管理员，无法查看或修改员工授权与角色矩阵。',
+              'Only super administrators can view or modify staff accounts and permission grants.'
             )}
           </CardDescription>
         </CardHeader>
         <CardContent className="text-xs text-muted-foreground">
-          {t('需要权限标识：super_admin', 'Required grant: super_admin')}
+          {t('需要权限：超级管理员', 'Required role: Super Administrator')}
         </CardContent>
       </Card>
     )

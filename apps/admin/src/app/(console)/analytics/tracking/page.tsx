@@ -52,13 +52,13 @@ export default function TrackingAnalyticsPage() {
           </div>
           <CardDescription>
             {t(
-              '当前账号未分配「流量与归因（tracking）」页面权限，请联系超级管理员在「员工与权限」中开通。',
-              'Your account does not have the "tracking" page grant. Ask a super administrator to grant access in Staff & Permissions.'
+              '当前账号未分配「流量与归因」页面权限，请联系超级管理员在「员工与权限」中开通。',
+              'Your account does not have Traffic & Attribution page access. Ask a super administrator to grant access in Staff & Permissions.'
             )}
           </CardDescription>
         </CardHeader>
         <CardContent className="text-xs text-muted-foreground">
-          {t('需要权限标识：tracking 或 super_admin', 'Required grant: tracking or super_admin')}
+          {t('需要权限：流量与归因 或 超级管理员', 'Required access: Traffic & Attribution or Super Administrator')}
         </CardContent>
       </Card>
     )

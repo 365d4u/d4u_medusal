@@ -377,7 +377,7 @@ function AllOrdersContent() {
             <div className="font-medium text-foreground truncate">
               {row.original.productTitle ||
                 (row.original.kind === 'standard'
-                  ? t('详情见原生订单', 'Inspect in detail drawer')
+                  ? t('点击查看明细', 'View order items')
                   : row.original.orderNo)}
             </div>
             <div className="text-xs text-muted-foreground truncate">
@@ -721,7 +721,7 @@ function AllOrdersContent() {
           <div className="p-10 text-center text-xs text-red-700">{loadError}</div>
         ) : rows.length === 0 ? (
           <div className="p-12 text-center text-sm text-muted-foreground">
-            {t('当前服务端筛选条件下暂无匹配订单。', 'No orders match the current server query.')}
+            {t('当前筛选条件下暂无匹配订单。', 'No orders match the current filters.')}
           </div>
         ) : (
           <Table data-testid="orders-table">

@@ -602,7 +602,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2.5 text-amber-700 dark:text-amber-400">
             <ShieldAlert className="h-5 w-5" />
             <h1 className="text-base font-semibold">
-              {t('权限待开通 · Admin Access Pending', 'Admin Access Pending')}
+              {t('权限待开通', 'Admin Access Pending')}
             </h1>
           </div>
           <p className="text-sm text-muted-foreground leading-relaxed">

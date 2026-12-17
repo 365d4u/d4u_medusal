@@ -1322,8 +1322,8 @@ export function extractRefundablePayments(
       } else if (!hasCapturesArray || payment.captures!.length !== 1) {
         hasCompleteEvidence = false
         evidenceBlockReason = isEn
-          ? 'Unique confirmed capture is required before native refund.'
-          : '缺少唯一确认的捕获记录，无法发起原生退款。'
+          ? 'Unique confirmed payment capture is required before refunding.'
+          : '缺少唯一确认的收款记录，无法发起退款。'
       } else if (!hasRefundsArray) {
         hasCompleteEvidence = false
         evidenceBlockReason = isEn
@@ -2065,8 +2065,8 @@ export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-C
   const isEn = locale === 'en'
   if (err instanceof NativeRefundStorageError) {
     return isEn
-      ? 'Browser sessionStorage is unavailable or full; cannot persist refund idempotency key. Refund submission blocked.'
-      : '浏览器本地会话存储不可用或空间已满，无法落盘退款幂等键，已阻止本次退款提交。'
+      ? 'Browser sessionStorage is unavailable or full; cannot save duplicate-refund protection. Refund submission blocked.'
+      : '浏览器本地会话存储不可用或空间已满，无法保存防重复退款记录，已阻止本次退款提交。'
   }
   if (err instanceof NativeOrderPartialFulfillError) {
     if (err.reason === 'create_uncertain') {
@@ -2113,8 +2113,8 @@ export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-C
       err.code === 'ORDER_ACCESS_DENIED'
     ) {
       return isEn
-        ? 'You do not have permission for this native order action (Super Admin required).'
-        : '当前账号无权执行该原生订单写操作（仅限超级管理员）。'
+        ? 'You do not have permission for this order action (Super Admin required).'
+        : '当前账号无权执行该订单操作（仅限超级管理员）。'
     }
     if (err.status === 401 || err.code === 'UNAUTHORIZED') {
       return isEn ? 'Session expired. Please sign in again.' : '登录会话已过期，请重新登录。'

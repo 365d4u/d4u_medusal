@@ -311,15 +311,15 @@ export function ShippingBillsTab({
       const msg =
         storageErr instanceof ShippingBillRefundStorageError && storageErr.code === 'STORAGE_CORRUPTED'
           ? t(
-              '浏览器退款幂等存储数据异常或已损坏，为防止重复退款已阻止提交，请先核对已有退款记录。',
-              'Refund idempotency storage is corrupted. Submission blocked to prevent duplicates — please verify existing refunds first.'
+              '浏览器防重复退款记录异常或已损坏，为防止重复退款已阻止提交，请先核对已有退款记录。',
+              'Duplicate-refund protection storage is corrupted. Submission blocked to prevent duplicates — please verify existing refunds first.'
             )
           : storageErr instanceof ShippingBillRefundStorageError
             ? t(
-                '浏览器会话存储不可用或空间已满，无法持久化退款幂等键，已阻止本次退款提交。',
+                '浏览器会话存储不可用或空间已满，无法保存防重复退款记录，已阻止本次退款提交。',
                 'Browser sessionStorage is unavailable or full. Refund submission blocked to prevent duplicates.'
               )
-            : t('无法持久化退款幂等键，已阻止本次退款提交。', 'Failed to persist refund idempotency key; submission blocked.')
+            : t('无法保存防重复退款记录，已阻止本次退款提交。', 'Failed to save duplicate-refund protection; submission blocked.')
       setRefundError(msg)
       toast.error(msg)
       return
@@ -844,8 +844,8 @@ export function ShippingBillsTab({
                 {refundOutcome.refund.status === 'pending' && (
                   <div>
                     {t(
-                      '渠道处理中（已保留幂等键，请勿重复发起新金额退款）。',
-                      'Pending provider confirmation (idempotency key preserved).'
+                      '渠道处理中（已启用防重保护，请勿重复发起新金额退款）。',
+                      'Pending provider confirmation (duplicate protection active).'
                     )}
                   </div>
                 )}
