@@ -134,9 +134,9 @@ export const callback = endpoint(async (req,res,config) => {
     WHERE state_hash=$1 AND tx_hash=$2 AND consumed_at IS NULL AND expires_at>now() RETURNING *`, [hash,sha256(tx)])
   if (!flow || !['medusa_admin','console'].includes(flow.target)) return invalid()
   // Only a consumed state can select the console, including on provider denial.
-  const consoleOrigin = flow.target === 'console' ? config.consoleOrigin : undefined
-  if (flow.target === 'console' && (!consoleOrigin || !flow.console_tx_hash)) return invalid()
-  const fail = (reason: string) => res.redirect(302,(consoleOrigin || '/app')+'/login?iam_error='+reason)
+  const consoleBaseUrl = flow.target === 'console' ? config.consoleBaseUrl : undefined
+  if (flow.target === 'console' && (!consoleBaseUrl || !flow.console_tx_hash)) return invalid()
+  const fail = (reason: string) => res.redirect(302,(consoleBaseUrl || '/app')+'/login?iam_error='+reason)
   if (req.query.error !== undefined) return fail('access_denied')
   if (typeof code !== 'string' || !code) return fail('invalid_state')
   const client = iamClient(config)
@@ -148,7 +148,7 @@ export const callback = endpoint(async (req,res,config) => {
   if (!sid) return fail('access_denied')
   if (sid === 'pending') return fail('access_pending')
   const options = sessionCookie(config,data.localSessionExpiresAt,tokens.refresh_token ? undefined : data.expiresAt)
-  if (consoleOrigin) {
+  if (consoleBaseUrl) {
     const handoffCode = randomToken(), codeHash = sha256(handoffCode)
     await pool().query(`WITH expired AS (
         DELETE FROM d4u_staff_iam_console_handoff WHERE code_hash IN
@@ -157,7 +157,7 @@ export const callback = endpoint(async (req,res,config) => {
       (code_hash,sid_enc,console_tx_hash,return_to,max_age_ms,expires_at)
       VALUES($1,$2,$3,$4,$5,now()+interval '30 seconds')`,
       [codeHash,seal(config.key,'console-handoff:'+codeHash,sid),flow.console_tx_hash,flow.return_to,options.maxAge])
-    return res.redirect(302,consoleOrigin+'/api/auth/iam/callback?code='+encodeURIComponent(handoffCode))
+    return res.redirect(302,consoleBaseUrl+'/api/auth/iam/callback?code='+encodeURIComponent(handoffCode))
   }
   res.cookie(SID,sid,options)
   res.redirect(302,safeReturn(flow.return_to))

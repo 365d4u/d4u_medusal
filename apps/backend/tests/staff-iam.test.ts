@@ -79,6 +79,8 @@ test('console configuration requires an exact origin, independent BFF secret and
   const derived = iamConfig(development)
   assert.equal(derived.consoleBffSecret,Buffer.from(hkdfSync('sha256',derived.key,'',
     'd4u/staff-iam-console-bff/v1',32)).toString('base64url'))
+  assert.equal(derived.consoleBasePath,'')
+  assert.equal(derived.consoleBaseUrl,development.STAFF_CONSOLE_ORIGIN)
   assert.equal(derived.consoleLogoutRedirect,development.STAFF_CONSOLE_ORIGIN+'/login')
   assert.deepEqual(iamIssues(development,true),['STAFF_CONSOLE_BFF_SECRET'])
   assert(runtimeIssues(production).includes('STAFF_CONSOLE_BFF_SECRET'))
@@ -96,6 +98,32 @@ test('console configuration requires an exact origin, independent BFF secret and
       STAFF_CONSOLE_LOGOUT_REDIRECT_URI:origin+'/signed-out' })
     assert.equal(explicit.consoleBffSecret,'x'.repeat(32))
     assert.equal(explicit.consoleLogoutRedirect,origin+'/signed-out')
+  }
+})
+
+test('console base paths are optional, bounded and validated independently of the origin', () => {
+  const origin = 'https://testmedusa.365d4u.com'
+  const env = makeEnv('https://issuer.test',origin)
+  const enabled = { ...env,STAFF_CONSOLE_ORIGIN:origin,STAFF_CONSOLE_BFF_SECRET:randomToken() }
+  for (const path of ['','/test-admin','/Team_1/ops-2','/'+'a'.repeat(63)]) {
+    const config = iamConfig({ ...enabled,STAFF_CONSOLE_BASE_PATH:path })
+    assert.equal(config.consoleOrigin,origin)
+    assert.equal(config.consoleBasePath,path)
+    assert.equal(config.consoleBaseUrl,origin+path)
+    assert.equal(config.consoleLogoutRedirect,origin+path+'/login')
+  }
+  const pathOnly = { STAFF_CONSOLE_BASE_PATH:'/test-admin' }
+  const disabled = iamConfig({ ...env,...pathOnly })
+  assert.equal(disabled.consoleBaseUrl,undefined)
+  assert.equal(disabled.consoleLogoutRedirect,undefined)
+  assert.deepEqual(iamIssues({ ...enabled,...pathOnly,STAFF_CONSOLE_ORIGIN:origin+'/test-admin' },true),
+    ['STAFF_CONSOLE_ORIGIN'])
+  assert.equal(iamConfig({ ...enabled,...pathOnly,STAFF_CONSOLE_LOGOUT_REDIRECT_URI:origin+'/bye' })
+    .consoleLogoutRedirect,origin+'/bye')
+  for (const path of ['/','test-admin','/admin/','//admin','/a//b','/a/../b','/a.b','/a?b','/a#b','/a@b',
+    '/a\\b',' /a','/a ','/a\n','/a%20b','/管理','/'+'a'.repeat(64)]) {
+    for (const settings of [{},env,enabled])
+      assert.deepEqual(iamIssues({ ...settings,STAFF_CONSOLE_BASE_PATH:path },true),['STAFF_CONSOLE_BASE_PATH'],path)
   }
 })
 
@@ -273,6 +301,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
   const env = makeEnv(origin,base)
   delete process.env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS
   delete process.env.STAFF_CONSOLE_ORIGIN
+  delete process.env.STAFF_CONSOLE_BASE_PATH
   delete process.env.STAFF_CONSOLE_BFF_SECRET
   delete process.env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI
   Object.assign(process.env,env)
@@ -323,7 +352,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       const params = codes.get(b.code)
       codes.delete(b.code)
       if (b.grant_type !== 'authorization_code' || !params || params.get('resource') !== b.resource ||
-        params.get('redirect_uri') !== b.redirect_uri || b.redirect_uri !== config.redirect ||
+        params.get('redirect_uri') !== b.redirect_uri || b.redirect_uri !== process.env.IAM_REDIRECT_URI ||
         !/^[\w-]{43}$/.test(b.code_verifier) ||
         params.get('code_challenge') !== createHash('sha256').update(b.code_verifier).digest('base64url'))
         return res.sendStatus(400)
@@ -449,13 +478,14 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     const params = new URL(location!).searchParams
     assert.equal(params.get('response_type'),'code')
     assert.equal(params.get('client_id'),config.clientId)
-    assert.equal(params.get('redirect_uri'),env.IAM_REDIRECT_URI)
+    assert.equal(params.get('redirect_uri'),process.env.IAM_REDIRECT_URI)
     assert.equal(params.get('resource'),config.resource)
     assert.equal(params.get('scope'),config.scopes)
     assert.equal(params.get('code_challenge_method'),'S256')
     assert.equal(params.get('prompt'),'login')
     assert.equal(params.get('max_age'),'0')
-    assert.match(res.headers.get('set-cookie')!,/HttpOnly; SameSite=Lax/)
+    assert.match(res.headers.get('set-cookie')!,process.env.IAM_REDIRECT_URI!.startsWith('https:')
+      ? /HttpOnly; Secure; SameSite=Lax/ : /HttpOnly; SameSite=Lax/)
     const code = randomToken(),state = params.get('state')!
     codes.set(code,params)
     sensitive.push(code)
@@ -1152,7 +1182,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       return { ...flow,console_tx }
     }
 
-    async function handoff(target=returnTo) {
+    async function handoff(target=returnTo,baseUrl=consoleOrigin) {
       subject='first'
       const { path,tx,console_tx } = await consoleStart(target)
       const { res,location } = await request(path,302,tx+'; '+root)
@@ -1161,7 +1191,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       assert.equal(cookie(res,'d4u_staff_iam_tx'),'d4u_staff_iam_tx=')
       const code = new URL(location!).searchParams.get('code')!
       assert.match(code,/^[\w-]{43}$/)
-      assert.equal(location,consoleOrigin+'/api/auth/iam/callback?code='+code)
+      assert.equal(location,baseUrl+'/api/auth/iam/callback?code='+code)
       sensitive.push(code)
       const codeHash = sha256(code)
       const { rows:[row] } = await pg.query<any>('SELECT * FROM d4u_staff_iam_console_handoff WHERE code_hash=$1',[codeHash])
@@ -1240,6 +1270,37 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
         [expired.codeHash])).rows.length,0)
       await pg.query("UPDATE d4u_staff_iam_console_handoff SET return_to='//external.test' WHERE code_hash=$1",[next.codeHash])
       assert.equal((await request(exchange,200,'',next.body,bff)).data.return_to,'/')
+    })
+
+    await t.test('same-origin console redirects include the base path while BFF requests use the bare origin',async t => {
+      const host = 'https://testmedusa.365d4u.com', baseUrl = host+'/test-admin'
+      t.after(() => {
+        process.env.IAM_REDIRECT_URI=env.IAM_REDIRECT_URI
+        process.env.STAFF_CONSOLE_ORIGIN=consoleOrigin
+        delete process.env.STAFF_CONSOLE_BASE_PATH
+        subject='first'
+      })
+      process.env.IAM_REDIRECT_URI=host+'/auth/staff/iam/callback'
+      process.env.STAFF_CONSOLE_ORIGIN=host
+      process.env.STAFF_CONSOLE_BASE_PATH='/test-admin'
+      assert.equal(iamConfig().consoleLogoutRedirect,baseUrl+'/login')
+      assert.equal((await request(prefix+'/config',200)).data.console_iam_enabled,true)
+      const denied = await consoleStart()
+      const error = await request(prefix+'/callback?state='+denied.state+'&error=access_denied',302,denied.tx)
+      assert.equal(error.location,baseUrl+'/login?iam_error=access_denied')
+      subject='pending-console'
+      const pending = await consoleStart()
+      assert.equal((await request(pending.path,302,pending.tx)).location,baseUrl+'/login?iam_error=access_pending')
+
+      const { body,sid } = await handoff(returnTo,baseUrl)
+      const headers = { ...bff,origin:host }
+      assert.equal((await request(exchange,200,'',body,headers)).data.sid,sid)
+      sensitive.push(sid)
+      const jar = 'd4u_staff_iam_sid='+sid
+      await request(prefix+'/logout',403,jar,{}, { ...bff,origin:baseUrl })
+      const logout = await request(prefix+'/logout',200,jar,{},headers)
+      assert.equal(new URL(logout.data.end_session_url).searchParams.get('post_logout_redirect_uri'),baseUrl+'/login')
+      assert.equal(sidHeader(logout.res),'')
     })
 
     await t.test('BFF writes, IAM refresh and logout leave customer and native sessions intact',async () => {
