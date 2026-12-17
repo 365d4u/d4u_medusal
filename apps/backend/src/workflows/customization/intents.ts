@@ -435,7 +435,8 @@ export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: C
   const settled = async () => ({ status: 'settled' as const, receipt: requirePaidReceipt(await getCard(rt.reader, row.payment_card_id!)) })
   if (row.status === 'settled') return settled()
   if (['cancelled','expired'].includes(row.status)) return { status: 'cancelled' }
-  if (row.status === 'failed' || row.status === 'unallocated_needs_refund') return { status: 'failed' }
+  if (row.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }
+  if (row.status === 'failed') return { status: 'failed' }
   if (row.status === 'created') return { status: 'pending' }
   const paypal = !isOcean(row.payment_provider)
   if (paypal && body.provider_token !== undefined && body.provider_token !== row.provider_session_id)
@@ -448,11 +449,12 @@ export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: C
   } catch (error) {
     if (!(error instanceof CustomizationError)) throw error
     if (error.code === 'PAYMENT_CANCELLED') return { status: 'cancelled' }
-    if (['PAYMENT_FAILED','UNALLOCATED_NEEDS_REFUND','CAPTURE_REFUNDED'].includes(error.code)) return { status: 'failed' }
+    if (error.code === 'UNALLOCATED_NEEDS_REFUND') return { status: 'unallocated_needs_refund' }
+    if (['PAYMENT_FAILED','CAPTURE_REFUNDED'].includes(error.code)) return { status: 'failed' }
     if (!['PAYMENT_PENDING','SESSION_NOT_READY','PAYMENT_CONFLICT'].includes(error.code)) throw error
     const current = await getIntent(rt.reader, row.id)
     if (current.status === 'settled') return settled()
-    if (current.status === 'unallocated_needs_refund') return { status: 'failed' }
+    if (current.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }
     const card = await getCard(rt.reader, row.payment_card_id)
     if (card.status !== 'open' || new Date(current.expires_at).getTime() <= Date.now()) return { status: 'cancelled' }
     return { status: 'pending' }

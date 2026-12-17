@@ -6,7 +6,7 @@ import { assertShippingFeeBillDTO } from '../src/shared/contracts'
 import { createShippingFeeBill, cancelShippingFeeBill } from '../src/workflows/customization/shipping-bills'
 import { getBill } from '../src/modules/customization/shipping-bills'
 import { getCard, getOrder, type Actor } from '../src/modules/customization/store'
-import { createPaymentIntent, getIntent, confirmCustomWebhook, recoverCapturedIntents } from '../src/workflows/customization/intents'
+import { createPaymentIntent, getIntent, confirmCustomWebhook, confirmPaymentReturn, recoverCapturedIntents } from '../src/workflows/customization/intents'
 import { refundShippingFeeBill, recoverPendingRefunds } from '../src/workflows/customization/refunds'
 import { publicCard } from '../src/modules/customization/queries'
 
@@ -90,7 +90,13 @@ test('customer selections can leave only shipping or only custom, and a late cap
     if (selection==='both') await cancelShippingFeeBill(rt,{actor:clerk,id:bill.id,body:{reason:'Customer cancelled'}})
     const confirm=()=>confirmCustomWebhook(rt,'paypal',session.intent_no,psp.paypalNotice(session.session!.order_id))
     if (selection==='both') {
-      await assert.rejects(confirm(),{code:'UNALLOCATED_NEEDS_REFUND'})
+      // The webhook finishes while the return's gateway lookup still reports pending.
+      const staleGateway={...psp.gateway,async capture(){
+        await assert.rejects(confirm(),{code:'UNALLOCATED_NEEDS_REFUND'})
+        return null
+      }}
+      const result=await confirmPaymentReturn({...rt,intentGateway:staleGateway},{actor:holder,body:{return_ref:session.return_ref}})
+      assert.deepEqual(result,{status:'unallocated_needs_refund'})
       assert.equal((await getIntent(rt.reader,session.id)).amount_cents,1050)
       assert.equal((await getBill(rt.reader,bill.id)).status,'cancelled')
     } else {

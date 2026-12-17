@@ -246,7 +246,9 @@ export interface PublicPaymentCard {
 }
 
 export interface PaymentReturnRequest { return_ref: string; provider_token?: string; payer_id?: string }
-export type PaymentReturnResult = { status: 'settled'; receipt: PaymentCardReceipt } | { status: 'pending' | 'cancelled' | 'failed' }
+export type PaymentReturnResult =
+  | { status: 'settled'; receipt: PaymentCardReceipt }
+  | { status: 'pending' | 'cancelled' | 'failed' | 'unallocated_needs_refund' }
 
 export interface CombinedPaymentCardDTO {
   card_id: string
