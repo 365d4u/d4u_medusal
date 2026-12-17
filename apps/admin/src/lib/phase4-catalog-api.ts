@@ -459,123 +459,274 @@ export function enqueueInventoryLevelWrite<T extends { inventory_item?: AdminInv
 }
 
 // ============================================================================
-// P1-B: Remembered Variant Inventory Links & Exact Restore Planner
+// P1-A: Remembered Variant Inventory Links & Exact Restore Planner (No Guessing!)
 // ============================================================================
 
-const rememberedVariantLinksByVariantId = new Map<string, RememberedVariantInventoryLink[]>()
+const REMEMBERED_LINKS_STORAGE_KEY = 'd4u_phase4_variant_inv_links_v1'
+const PENDING_RESTORE_STORAGE_KEY = 'd4u_phase4_variant_inv_pending_v1'
 
-export function rememberVariantInventoryLinks(
-  variant: Pick<Phase4ProductVariant, 'id' | 'inventory_items'>
+const rememberedVariantLinksByVariantId = new Map<string, RememberedVariantInventoryLink[]>()
+const pendingRestoreTargetByVariantId = new Map<string, RememberedVariantInventoryLink[]>()
+
+export function isValidRequiredQuantity(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0
+}
+
+function readPersistedLinks(
+  storageKey: string,
+  variantId: string
+): RememberedVariantInventoryLink[] | null {
+  if (typeof window === 'undefined' || !window.sessionStorage) return null
+  try {
+    const raw = window.sessionStorage.getItem(storageKey)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const list = parsed?.[variantId]
+    if (!Array.isArray(list)) return null
+    const clean: RememberedVariantInventoryLink[] = []
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      if (typeof rec.inventory_item_id === 'string' && rec.inventory_item_id && isValidRequiredQuantity(rec.required_quantity)) {
+        clean.push({
+          inventory_item_id: rec.inventory_item_id,
+          required_quantity: rec.required_quantity,
+          sku: typeof rec.sku === 'string' ? rec.sku : null,
+        })
+      }
+    }
+    return clean.length > 0 ? clean : null
+  } catch {
+    return null
+  }
+}
+
+function writePersistedLinks(
+  storageKey: string,
+  variantId: string,
+  links: RememberedVariantInventoryLink[] | null
 ): void {
-  if (!variant?.id) return
-  const rawLinks = Array.isArray(variant.inventory_items) ? variant.inventory_items : []
+  if (typeof window === 'undefined' || !window.sessionStorage) return
+  try {
+    const raw = window.sessionStorage.getItem(storageKey)
+    const parsed: Record<string, RememberedVariantInventoryLink[]> = raw
+      ? (JSON.parse(raw) as Record<string, RememberedVariantInventoryLink[]>)
+      : {}
+    if (links && links.length > 0) {
+      parsed[variantId] = links
+    } else {
+      delete parsed[variantId]
+    }
+    window.sessionStorage.setItem(storageKey, JSON.stringify(parsed))
+  } catch {
+    // Ignore storage quota or private mode restrictions
+  }
+}
+
+function normalizeVariantInventoryLinksStrict(
+  rawLinks: readonly AdminVariantInventoryLink[] | null | undefined
+): { ok: boolean; links: RememberedVariantInventoryLink[] } {
+  const list = Array.isArray(rawLinks) ? rawLinks : []
   const normalized: RememberedVariantInventoryLink[] = []
   const seen = new Set<string>()
-  for (const link of rawLinks) {
+  for (const link of list) {
     const iid = link?.inventory?.id || link?.inventory_item_id || ''
     if (!iid || seen.has(iid)) continue
+    if (!isValidRequiredQuantity(link.required_quantity)) {
+      return { ok: false, links: [] }
+    }
     seen.add(iid)
-    const qty =
-      typeof link.required_quantity === 'number' &&
-      Number.isInteger(link.required_quantity) &&
-      link.required_quantity > 0
-        ? link.required_quantity
-        : 1
     normalized.push({
       inventory_item_id: iid,
-      required_quantity: qty,
+      required_quantity: link.required_quantity,
       sku: link.inventory?.sku ?? null,
     })
   }
-  if (normalized.length > 0) {
-    rememberedVariantLinksByVariantId.set(variant.id, normalized)
+  return { ok: true, links: normalized }
+}
+
+function linksMatchTargetSet(
+  current: readonly RememberedVariantInventoryLink[],
+  target: readonly RememberedVariantInventoryLink[]
+): boolean {
+  if (target.length === 0) return true
+  const currentById = new Map(current.map(l => [l.inventory_item_id, l.required_quantity]))
+  for (const t of target) {
+    const curQty = currentById.get(t.inventory_item_id)
+    if (curQty === undefined || Math.abs(curQty - t.required_quantity) > 1e-9) {
+      return false
+    }
   }
+  return true
+}
+
+/**
+ * Records a tracked variant's authoritative `(inventory_item_id, required_quantity)` set.
+ * - Preserves positive finite non-integer quantities (e.g. `1.5`), NEVER coercing to `1`.
+ * - NEVER overwrites a remembered/pending full target set when `manage_inventory === false`
+ *   (protects multi-link targets during interrupted/partial restore retries!).
+ */
+export function rememberVariantInventoryLinks(
+  variant: Pick<Phase4ProductVariant, 'id' | 'manage_inventory' | 'inventory_items'>
+): void {
+  if (!variant?.id) return
+  if (variant.manage_inventory === false) return
+
+  const { ok, links } = normalizeVariantInventoryLinksStrict(variant.inventory_items)
+  if (!ok || links.length === 0) return
+
+  const pendingTarget =
+    pendingRestoreTargetByVariantId.get(variant.id) ??
+    readPersistedLinks(PENDING_RESTORE_STORAGE_KEY, variant.id)
+  if (pendingTarget && pendingTarget.length > 0) {
+    if (!linksMatchTargetSet(links, pendingTarget)) {
+      // Partial links still missing target items — keep full pending target intact!
+      return
+    }
+    pendingRestoreTargetByVariantId.delete(variant.id)
+    writePersistedLinks(PENDING_RESTORE_STORAGE_KEY, variant.id, null)
+  }
+
+  rememberedVariantLinksByVariantId.set(variant.id, links)
+  writePersistedLinks(REMEMBERED_LINKS_STORAGE_KEY, variant.id, links)
+}
+
+/**
+ * Snapshots the complete original link set right before turning `manage_inventory: true -> false`.
+ */
+export function markPendingVariantInventoryRestore(
+  variant: Pick<Phase4ProductVariant, 'id' | 'inventory_items'>
+): RememberedVariantInventoryLink[] {
+  if (!variant?.id) return []
+  const existingTarget = getRememberedVariantInventoryLinks(variant.id)
+  const { ok, links } = normalizeVariantInventoryLinksStrict(variant.inventory_items)
+  const target = ok && links.length > 0 ? links : existingTarget
+  if (target.length > 0) {
+    rememberedVariantLinksByVariantId.set(variant.id, target)
+    pendingRestoreTargetByVariantId.set(variant.id, target)
+    writePersistedLinks(REMEMBERED_LINKS_STORAGE_KEY, variant.id, target)
+    writePersistedLinks(PENDING_RESTORE_STORAGE_KEY, variant.id, target)
+  }
+  return target
+}
+
+export function clearPendingVariantInventoryRestore(variantId: string): void {
+  if (!variantId) return
+  pendingRestoreTargetByVariantId.delete(variantId)
+  writePersistedLinks(PENDING_RESTORE_STORAGE_KEY, variantId, null)
 }
 
 export function getRememberedVariantInventoryLinks(
   variantId: string
 ): RememberedVariantInventoryLink[] {
-  return rememberedVariantLinksByVariantId.get(variantId) || []
+  const pendingMem = pendingRestoreTargetByVariantId.get(variantId)
+  if (pendingMem && pendingMem.length > 0) return pendingMem
+
+  const pendingStored = readPersistedLinks(PENDING_RESTORE_STORAGE_KEY, variantId)
+  if (pendingStored && pendingStored.length > 0) {
+    pendingRestoreTargetByVariantId.set(variantId, pendingStored)
+    return pendingStored
+  }
+
+  const mem = rememberedVariantLinksByVariantId.get(variantId)
+  if (mem && mem.length > 0) return mem
+
+  const stored = readPersistedLinks(REMEMBERED_LINKS_STORAGE_KEY, variantId)
+  if (stored && stored.length > 0) {
+    rememberedVariantLinksByVariantId.set(variantId, stored)
+    return stored
+  }
+
+  return []
 }
 
 export type VariantInventoryRestorePlan =
-  | { kind: 'already_linked' }
+  | { kind: 'already_linked'; targetLinks: RememberedVariantInventoryLink[] }
   | {
       kind: 'restore_links'
-      source: 'remembered' | 'single_sku_match'
-      links: Array<{ inventory_item_id: string; required_quantity: number }>
+      targetLinks: RememberedVariantInventoryLink[]
+      linksToCreate: Array<{ inventory_item_id: string; required_quantity: number }>
+      linksToUpdate: Array<{ inventory_item_id: string; required_quantity: number }>
     }
   | {
       kind: 'block'
       reason:
         | 'remembered_item_missing'
-        | 'no_sku_and_no_history'
-        | 'ambiguous_sku_match'
+        | 'invalid_required_quantity'
         | 'unconfirmed_original_link'
     }
 
 /**
- * P1-B: Resolves how to safely re-enable `manage_inventory: false -> true` on an existing variant:
- * 1. If the variant already has linked `inventory_items`, nothing to relink (`already_linked`).
- * 2. If we recorded original `(inventory_item_id, required_quantity)` links before tracking was
- *    disabled (handles no-SKU variants, cross-SKU shared items, and `required_quantity > 1`),
- *    verify all remembered IDs still exist on server and restore every exact pair!
- * 3. Without prior history: only allow relinking when `sku` uniquely matches 1 existing inventory
- *    item (`single_sku_match`). Block auto-creating an empty item for no-SKU variants, ambiguous
- *    SKUs, or unmatched SKUs (which may belong to a cross-SKU shared item with custom quantity).
+ * P1-A: Strict inventory-tracking restore planner — NEVER guesses `required_quantity: 1`!
+ * - Requires a complete confirmed target link set (from remembered/persisted history or already
+ *   present on the variant).
+ * - Diffs `targetLinks` against any partially existing `variant.inventory_items` so an interrupted
+ *   multi-link restore retries ONLY missing/mismatched items until EVERY target ID & exact
+ *   `required_quantity` (including decimals like `1.5`) is verified present!
+ * - Without confirmed history (e.g., page reloaded with storage cleared while tracking was off),
+ *   ALWAYS blocks auto-rebind (even if a single SKU-matching inventory item exists!) so original
+ *   quantities like `2` or `1.5` can NEVER be silently downgraded to `1`.
  */
 export function resolveVariantInventoryRestorePlan(params: {
   variant: Pick<Phase4ProductVariant, 'id' | 'sku' | 'inventory_items'>
-  effectiveSku: string | null
   rememberedLinks: readonly RememberedVariantInventoryLink[]
   verifiedRememberedItemsById?: ReadonlyMap<string, AdminInventoryItem>
-  skuLookupItems?: readonly AdminInventoryItem[]
 }): VariantInventoryRestorePlan {
-  const currentLinks = Array.isArray(params.variant.inventory_items)
-    ? params.variant.inventory_items.filter(l => Boolean(l?.inventory?.id || l?.inventory_item_id))
-    : []
-  if (currentLinks.length > 0) {
-    return { kind: 'already_linked' }
+  const currentNorm = normalizeVariantInventoryLinksStrict(params.variant.inventory_items)
+  const currentLinks = currentNorm.ok ? currentNorm.links : []
+  const targetLinks = params.rememberedLinks
+
+  if (targetLinks.length === 0) {
+    if (currentNorm.ok && currentLinks.length > 0) {
+      return { kind: 'already_linked', targetLinks: currentLinks }
+    }
+    return { kind: 'block', reason: 'unconfirmed_original_link' }
   }
 
-  if (params.rememberedLinks.length > 0) {
-    if (params.verifiedRememberedItemsById) {
-      const allExist = params.rememberedLinks.every(l =>
-        params.verifiedRememberedItemsById!.has(l.inventory_item_id)
-      )
-      if (!allExist) {
-        return { kind: 'block', reason: 'remembered_item_missing' }
-      }
-    }
-    return {
-      kind: 'restore_links',
-      source: 'remembered',
-      links: params.rememberedLinks.map(l => ({
-        inventory_item_id: l.inventory_item_id,
-        required_quantity: l.required_quantity,
-      })),
+  for (const t of targetLinks) {
+    if (!t.inventory_item_id || !isValidRequiredQuantity(t.required_quantity)) {
+      return { kind: 'block', reason: 'invalid_required_quantity' }
     }
   }
 
-  const cleanSku = (params.effectiveSku || '').trim()
-  if (!cleanSku) {
-    return { kind: 'block', reason: 'no_sku_and_no_history' }
-  }
-
-  const exactMatches = (params.skuLookupItems || []).filter(
-    item => item?.id && (item.sku || '').trim() === cleanSku
-  )
-  if (exactMatches.length === 1) {
-    return {
-      kind: 'restore_links',
-      source: 'single_sku_match',
-      links: [{ inventory_item_id: exactMatches[0].id, required_quantity: 1 }],
+  if (params.verifiedRememberedItemsById) {
+    const allExist = targetLinks.every(l =>
+      params.verifiedRememberedItemsById!.has(l.inventory_item_id)
+    )
+    if (!allExist) {
+      return { kind: 'block', reason: 'remembered_item_missing' }
     }
   }
-  if (exactMatches.length > 1) {
-    return { kind: 'block', reason: 'ambiguous_sku_match' }
+
+  const currentById = new Map(currentLinks.map(l => [l.inventory_item_id, l.required_quantity]))
+  const linksToCreate: Array<{ inventory_item_id: string; required_quantity: number }> = []
+  const linksToUpdate: Array<{ inventory_item_id: string; required_quantity: number }> = []
+
+  for (const target of targetLinks) {
+    const existingQty = currentById.get(target.inventory_item_id)
+    if (existingQty === undefined) {
+      linksToCreate.push({
+        inventory_item_id: target.inventory_item_id,
+        required_quantity: target.required_quantity,
+      })
+    } else if (Math.abs(existingQty - target.required_quantity) > 1e-9) {
+      linksToUpdate.push({
+        inventory_item_id: target.inventory_item_id,
+        required_quantity: target.required_quantity,
+      })
+    }
   }
-  return { kind: 'block', reason: 'unconfirmed_original_link' }
+
+  if (linksToCreate.length === 0 && linksToUpdate.length === 0) {
+    return { kind: 'already_linked', targetLinks: [...targetLinks] }
+  }
+
+  return {
+    kind: 'restore_links',
+    targetLinks: [...targetLinks],
+    linksToCreate,
+    linksToUpdate,
+  }
 }
 
 export function resetInventoryWriteQueueForTests(): void {
@@ -584,6 +735,15 @@ export function resetInventoryWriteQueueForTests(): void {
   latestConfirmedInventoryItems.clear()
   inventoryWriteListeners.clear()
   rememberedVariantLinksByVariantId.clear()
+  pendingRestoreTargetByVariantId.clear()
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      window.sessionStorage.removeItem(REMEMBERED_LINKS_STORAGE_KEY)
+      window.sessionStorage.removeItem(PENDING_RESTORE_STORAGE_KEY)
+    } catch {
+      // ignore
+    }
+  }
 }
 
 // ============================================================================
@@ -1336,7 +1496,23 @@ export const phase4CatalogApi = {
     body: { inventory_item_id: string; required_quantity: number }
   ): Promise<{ variant?: Phase4ProductVariant }> {
     return phase4Request(
-      `/api/admin/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/inventory-items`,
+      `/api/admin/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/inventory-items${qs({
+        fields: '*inventory_items',
+      })}`,
+      { method: 'POST', body: body as Record<string, unknown> }
+    )
+  },
+
+  updateVariantInventoryItem(
+    productId: string,
+    variantId: string,
+    inventoryItemId: string,
+    body: { required_quantity: number }
+  ): Promise<{ variant?: Phase4ProductVariant }> {
+    return phase4Request(
+      `/api/admin/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/inventory-items/${encodeURIComponent(inventoryItemId)}${qs({
+        fields: '*inventory_items',
+      })}`,
       { method: 'POST', body: body as Record<string, unknown> }
     )
   },

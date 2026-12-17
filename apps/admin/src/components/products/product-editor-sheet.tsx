@@ -296,7 +296,6 @@ export function ProductEditorSheet({
   const [categoriesDirty, setCategoriesDirty] = React.useState(false)
   const [tagsDirty, setTagsDirty] = React.useState(false)
   const [salesChannelsDirty, setSalesChannelsDirty] = React.useState(false)
-  const [allowCreateWithoutChannels, setAllowCreateWithoutChannels] = React.useState(false)
   const [tagSearchInput, setTagSearchInput] = React.useState('')
   // P1-1: Medusa 2.23.2 create-products workflow requires non-empty options
   const [createOptionTitle, setCreateOptionTitle] = React.useState('Style')
@@ -549,7 +548,6 @@ export function ProductEditorSheet({
       setCategoriesDirty(false)
       setTagsDirty(false)
       setSalesChannelsDirty(false)
-      setAllowCreateWithoutChannels(false)
       setCreateOptionTitle('Style')
       setCreateOptionValues('Default')
       setCreateInitialSku('')
@@ -599,12 +597,6 @@ export function ProductEditorSheet({
     attrs !== null
 
   React.useEffect(() => {
-    if (salesChannelsStatus === 'loaded') {
-      setAllowCreateWithoutChannels(false)
-    }
-  }, [salesChannelsStatus])
-
-  React.useEffect(() => {
     if (!open || activeId || salesChannelsDirty) return
     if (
       salesChannelsStatus === 'loaded' &&
@@ -629,10 +621,9 @@ export function ProductEditorSheet({
       !salesChannels.some(sc => sc.id === defaultSalesChannelId)
   )
   const createBlockedByChannelsLoading = !activeId && salesChannelsStatus === 'loading'
+  // P1-C: Strictly keep Create locked until default sales channel resolves (retry only; no bypass!)
   const createBlockedByChannelsError =
-    !activeId &&
-    (salesChannelsStatus === 'error' || defaultChannelUnresolved) &&
-    !allowCreateWithoutChannels
+    !activeId && (salesChannelsStatus === 'error' || defaultChannelUnresolved)
 
   React.useEffect(() => {
     if (!lastDeletedTagId) return
@@ -707,8 +698,8 @@ export function ProductEditorSheet({
       if (createBlockedByChannelsError) {
         toast.error(
           t(
-            '店铺默认销售渠道未能解析，请先重试或勾选确认无渠道创建',
-            'Store default sales channel could not be resolved. Retry or confirm creating without channels.'
+            '店铺默认销售渠道未能解析，请先点击「重试」加载成功后再创建商品',
+            'Store default sales channel could not be resolved. Retry loading before creating.'
           )
         )
         return
@@ -1566,43 +1557,25 @@ export function ProductEditorSheet({
                             )}
                           </div>
                         ) : salesChannelsStatus === 'error' ? (
-                          <div className="space-y-2">
-                            <Alert variant="destructive" data-testid="editor-sales-channels-error">
-                              <AlertTriangle className="h-4 w-4" />
-                              <AlertDescription className="flex items-center justify-between gap-2">
-                                <span>
-                                  {salesChannelsError ||
-                                    t('销售渠道加载失败', 'Failed to load sales channels')}
-                                </span>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={onRetrySalesChannels}
-                                  data-testid="editor-sales-channels-retry-btn"
-                                >
-                                  <RefreshCw className="h-3 w-3" />
-                                  {t('重试', 'Retry')}
-                                </Button>
-                              </AlertDescription>
-                            </Alert>
-                            {!activeId && (
-                              <label className="flex items-center gap-2 rounded-md border border-border bg-zinc-50 px-3 py-2 text-xs cursor-pointer">
-                                <Checkbox
-                                  checked={allowCreateWithoutChannels}
-                                  disabled={!canWriteNative}
-                                  onCheckedChange={val => setAllowCreateWithoutChannels(val === true)}
-                                  data-testid="confirm-create-without-channels-checkbox"
-                                />
-                                <span className="text-foreground">
-                                  {t(
-                                    '我已知晓渠道未加载，确认暂不挂靠销售渠道继续创建',
-                                    'I understand channels failed to load; create without sales channels anyway'
-                                  )}
-                                </span>
-                              </label>
-                            )}
-                          </div>
+                          <Alert variant="destructive" data-testid="editor-sales-channels-error">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertDescription className="flex items-center justify-between gap-2">
+                              <span>
+                                {salesChannelsError ||
+                                  t('销售渠道加载失败，请重试后创建商品', 'Failed to load sales channels; retry before creating.')}
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={onRetrySalesChannels}
+                                data-testid="editor-sales-channels-retry-btn"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                                {t('重试', 'Retry')}
+                              </Button>
+                            </AlertDescription>
+                          </Alert>
                         ) : salesChannels.length === 0 ? (
                           <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
                             {t('暂无可用销售渠道。', 'No sales channels available.')}

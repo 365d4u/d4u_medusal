@@ -98,6 +98,7 @@ function createPhase4MockMedusa() {
   const state = {
     failNextVariantsInventory503: false,
     failNextInventoryItemsGet503: false,
+    failNextVariantInventoryLinkForItemId: null as string | null,
     corruptNextProductDetailForId: null as string | null,
     omitNextProductDetailKey: null as { id: string; key: 'subtitle' | 'description' | 'thumbnail' } | null,
     stallVariantsPaginationForId: null as string | null,
@@ -126,6 +127,14 @@ function createPhase4MockMedusa() {
     capturedVariantInventoryLinks: [] as Array<{
       productId: string
       variantId: string
+      fields: string | null
+      body: Record<string, unknown>
+    }>,
+    capturedVariantInventoryLinkUpdates: [] as Array<{
+      productId: string
+      variantId: string
+      inventoryItemId: string
+      fields: string | null
       body: Record<string, unknown>
     }>,
     capturedInventoryItemsGets: [] as Array<{ ids: string[]; skus: string[] }>,
@@ -280,6 +289,51 @@ function createPhase4MockMedusa() {
           stocked_quantity: 25,
           reserved_quantity: 0,
           available_quantity: 25,
+        },
+      ],
+    },
+    iitem_r2_decimal: {
+      id: 'iitem_r2_decimal',
+      sku: 'DEC-15',
+      title: 'Decimal 1.5 Qty Item',
+      location_levels: [
+        {
+          id: 'ilev_r2_dec',
+          inventory_item_id: 'iitem_r2_decimal',
+          location_id: 'sloc_365d_wh',
+          stocked_quantity: 20,
+          reserved_quantity: 0,
+          available_quantity: 20,
+        },
+      ],
+    },
+    iitem_r2_multi_a: {
+      id: 'iitem_r2_multi_a',
+      sku: 'KIT-PART-A',
+      title: 'Kit Part A',
+      location_levels: [
+        {
+          id: 'ilev_r2_ma',
+          inventory_item_id: 'iitem_r2_multi_a',
+          location_id: 'sloc_365d_wh',
+          stocked_quantity: 40,
+          reserved_quantity: 0,
+          available_quantity: 40,
+        },
+      ],
+    },
+    iitem_r2_multi_b: {
+      id: 'iitem_r2_multi_b',
+      sku: 'KIT-PART-B',
+      title: 'Kit Part B',
+      location_levels: [
+        {
+          id: 'ilev_r2_mb',
+          inventory_item_id: 'iitem_r2_multi_b',
+          location_id: 'sloc_365d_wh',
+          stocked_quantity: 60,
+          reserved_quantity: 0,
+          available_quantity: 60,
         },
       ],
     },
@@ -496,6 +550,9 @@ function createPhase4MockMedusa() {
             { id: 'ov_r2_2', value: 'NoSku' },
             { id: 'ov_r2_3', value: 'CrossSku' },
             { id: 'ov_r2_4', value: 'UnrecNoSku' },
+            { id: 'ov_r2_5', value: 'DecimalQty' },
+            { id: 'ov_r2_6', value: 'MultiLink' },
+            { id: 'ov_r2_7', value: 'UnrecSameSku' },
           ],
         },
       ],
@@ -538,6 +595,39 @@ function createPhase4MockMedusa() {
           allow_backorder: false,
           options: [{ id: 'ov_r2_4', value: 'UnrecNoSku', option_id: 'opt_r2_kind', option: { id: 'opt_r2_kind', title: 'Kind' } }],
           prices: [{ id: 'pr_r2_4', currency_code: 'usd', amount: 90 }],
+          inventory_items: [],
+        },
+        {
+          id: 'var_r2_decimal',
+          title: 'Decimal 1.5 Variant',
+          sku: 'DEC-15',
+          manage_inventory: true,
+          allow_backorder: false,
+          options: [{ id: 'ov_r2_5', value: 'DecimalQty', option_id: 'opt_r2_kind', option: { id: 'opt_r2_kind', title: 'Kind' } }],
+          prices: [{ id: 'pr_r2_5', currency_code: 'usd', amount: 180 }],
+          inventory_items: [{ variant_id: 'var_r2_decimal', inventory_item_id: 'iitem_r2_decimal', required_quantity: 1.5 }],
+        },
+        {
+          id: 'var_r2_multi_link',
+          title: 'Multi-Link Kit Variant',
+          sku: 'KIT-MULTI',
+          manage_inventory: true,
+          allow_backorder: false,
+          options: [{ id: 'ov_r2_6', value: 'MultiLink', option_id: 'opt_r2_kind', option: { id: 'opt_r2_kind', title: 'Kind' } }],
+          prices: [{ id: 'pr_r2_6', currency_code: 'usd', amount: 260 }],
+          inventory_items: [
+            { variant_id: 'var_r2_multi_link', inventory_item_id: 'iitem_r2_multi_a', required_quantity: 2 },
+            { variant_id: 'var_r2_multi_link', inventory_item_id: 'iitem_r2_multi_b', required_quantity: 3 },
+          ],
+        },
+        {
+          id: 'var_r2_unrec_same_sku',
+          title: 'Pre-Disabled Same SKU',
+          sku: 'TENNIS-18',
+          manage_inventory: false,
+          allow_backorder: false,
+          options: [{ id: 'ov_r2_7', value: 'UnrecSameSku', option_id: 'opt_r2_kind', option: { id: 'opt_r2_kind', title: 'Kind' } }],
+          prices: [{ id: 'pr_r2_7', currency_code: 'usd', amount: 110 }],
           inventory_items: [],
         },
       ],
@@ -1039,7 +1129,18 @@ function createPhase4MockMedusa() {
       }
       const body = await readJsonBody(req)
       const [, productId, variantId] = linkInvMatch
-      state.capturedVariantInventoryLinks.push({ productId, variantId, body })
+      const fieldsParam = url.searchParams.get('fields')
+      if (
+        state.failNextVariantInventoryLinkForItemId &&
+        body.inventory_item_id === state.failNextVariantInventoryLinkForItemId
+      ) {
+        state.failNextVariantInventoryLinkForItemId = null
+        return sendJson(503, {
+          code: 'UPSTREAM_UNAVAILABLE',
+          message: `Injected 503 linking ${String(body.inventory_item_id)}`,
+        })
+      }
+      state.capturedVariantInventoryLinks.push({ productId, variantId, fields: fieldsParam, body })
       const idx = products.findIndex(p => p.id === productId)
       if (idx < 0) return sendJson(404, { message: 'Product not found' })
       const prod = products[idx]
@@ -1053,14 +1154,68 @@ function createPhase4MockMedusa() {
           links.push({
             variant_id: variantId,
             inventory_item_id: body.inventory_item_id,
-            required_quantity: Number(body.required_quantity || 1),
+            required_quantity: Number(body.required_quantity),
           })
         }
         targetVar = { ...v, inventory_items: links }
         return targetVar
       })
       products[idx] = { ...prod, variants: nextVariants }
-      return sendJson(200, { variant: targetVar })
+      const responseVariant = targetVar
+        ? fieldsParam?.includes('*inventory_items')
+          ? targetVar
+          : (() => {
+              const slim = { ...(targetVar as Record<string, unknown>) }
+              delete slim.inventory_items
+              return slim
+            })()
+        : null
+      return sendJson(200, { variant: responseVariant })
+    }
+
+    // Update variant inventory link required_quantity (`POST /admin/products/:id/variants/:vid/inventory-items/:iid`)
+    const updateLinkInvMatch =
+      /^\/admin\/products\/([^/]+)\/variants\/([^/]+)\/inventory-items\/([^/]+)$/.exec(pathname)
+    if (updateLinkInvMatch && method === 'POST') {
+      if (!isSuper) {
+        state.forbiddenHits.push({ method, path: pathname })
+        return sendJson(403, { code: 'FORBIDDEN' })
+      }
+      const body = await readJsonBody(req)
+      const [, productId, variantId, inventoryItemId] = updateLinkInvMatch
+      const fieldsParam = url.searchParams.get('fields')
+      state.capturedVariantInventoryLinkUpdates.push({
+        productId,
+        variantId,
+        inventoryItemId,
+        fields: fieldsParam,
+        body,
+      })
+      const idx = products.findIndex(p => p.id === productId)
+      if (idx < 0) return sendJson(404, { message: 'Product not found' })
+      const prod = products[idx]
+      let targetVar: Record<string, unknown> | null = null
+      const nextVariants = ((prod.variants as Array<Record<string, unknown>>) || []).map(v => {
+        if (v.id !== variantId) return v
+        const links = ((v.inventory_items as Array<Record<string, unknown>>) || []).map(l =>
+          l.inventory_item_id === inventoryItemId
+            ? { ...l, required_quantity: Number(body.required_quantity) }
+            : l
+        )
+        targetVar = { ...v, inventory_items: links }
+        return targetVar
+      })
+      products[idx] = { ...prod, variants: nextVariants }
+      const responseVariant = targetVar
+        ? fieldsParam?.includes('*inventory_items')
+          ? targetVar
+          : (() => {
+              const slim = { ...(targetVar as Record<string, unknown>) }
+              delete slim.inventory_items
+              return slim
+            })()
+        : null
+      return sendJson(200, { variant: responseVariant })
     }
 
     // Update & Delete variant (simulates real Medusa manage_inventory dismiss + IDX_inventory_item_sku!)
@@ -1391,15 +1546,20 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
 
-      // P1-4 error case: 503 on /admin/stores locks Create until Retry recovers!
+      // P1-4 + P1-C error case: 503 on /admin/stores strictly locks Create with ZERO manual bypass checkbox until Retry recovers!
       state.failNextStoresGet503 = true
       await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
       await page.click('[data-testid="new-product-btn"]')
       await page.waitForSelector('[data-testid="editor-sales-channels-error"]')
       assert.equal(
+        await page.locator('[data-testid="confirm-create-without-channels-checkbox"]').count(),
+        0,
+        'Manual bypass checkbox MUST NOT exist when default sales channel resolution fails'
+      )
+      assert.equal(
         await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(),
         true,
-        'Create button MUST be locked when sales channels failed 503'
+        'Create button MUST stay strictly locked when sales channels failed 503'
       )
       await page.click('[data-testid="editor-sales-channels-retry-btn"]')
       await page.waitForSelector('[data-testid="sales-channel-default-badge-sc_365d_storefront"]')
@@ -1846,12 +2006,133 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="variant-form-dialog"]', { state: 'detached' })
 
-      // P1-D: Incomplete/stalled variant pagination (`count: 150`, page 2 empty) MUST throw & hard-lock writes!
+      // P1-A Case 4: Decimal required_quantity (1.5) OFF -> ON preserves exact 1.5 (never rounded/reset to 1!)
+      await page.click('[data-testid="edit-variant-btn-var_r2_decimal"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForTimeout(250)
+
+      await page.click('[data-testid="edit-variant-btn-var_r2_decimal"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_r2_decimal-sloc_365d_wh"]')
+      const decLink = state.capturedVariantInventoryLinks[state.capturedVariantInventoryLinks.length - 1]
+      assert.deepEqual(decLink.body, {
+        inventory_item_id: 'iitem_r2_decimal',
+        required_quantity: 1.5,
+      })
+      assert.ok(decLink.fields?.includes('*inventory_items'))
+
+      // P1-A Case 5: Multi-link (A:2, B:3) partial failure on B -> refresh must NOT overwrite pending target -> retry only posts missing B:3 then enables tracking!
+      await page.click('[data-testid="edit-variant-btn-var_r2_multi_link"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForTimeout(250)
+
+      state.failNextVariantInventoryLinkForItemId = 'iitem_r2_multi_b'
+      const linksBeforeMultiRetry = state.capturedVariantInventoryLinks.length
+      await page.click('[data-testid="edit-variant-btn-var_r2_multi_link"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForTimeout(300)
+
+      // Link A succeeded, Link B hit injected 503 -> tracking MUST still be OFF on server!
+      assert.equal(state.capturedVariantInventoryLinks.length, linksBeforeMultiRetry + 1)
+      assert.deepEqual(state.capturedVariantInventoryLinks[linksBeforeMultiRetry].body, {
+        inventory_item_id: 'iitem_r2_multi_a',
+        required_quantity: 2,
+      })
+      const r2ProdDuringPartial = products.find(p => p.id === 'prod_r2_edge')!
+      const multiVarDuringPartial = (r2ProdDuringPartial.variants as Array<Record<string, unknown>>).find(
+        v => v.id === 'var_r2_multi_link'
+      )!
+      assert.equal(multiVarDuringPartial.manage_inventory, false)
+
+      // Close dialog and Refresh so panel reloads partial `[iitem_r2_multi_a:2]` with `manage_inventory: false`!
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="variant-form-dialog"]', { state: 'detached' })
+      await page.click('[data-testid="variant-inventory-refresh-btn"]')
+      await page.waitForSelector('[data-testid="variant-inventory-card-var_r2_multi_link"]')
+
+      // Reopen Edit & retry ON -> MUST remember full target [A:2, B:3], post ONLY missing B:3, then set manage_inventory=true!
+      const linksBeforeSecondAttempt = state.capturedVariantInventoryLinks.length
+      await page.click('[data-testid="edit-variant-btn-var_r2_multi_link"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_r2_multi_link-sloc_365d_wh"]')
+      assert.equal(state.capturedVariantInventoryLinks.length, linksBeforeSecondAttempt + 1)
+      assert.deepEqual(state.capturedVariantInventoryLinks[linksBeforeSecondAttempt].body, {
+        inventory_item_id: 'iitem_r2_multi_b',
+        required_quantity: 3,
+      })
+      const r2ProdAfterRetry = products.find(p => p.id === 'prod_r2_edge')!
+      const multiVarAfterRetry = (r2ProdAfterRetry.variants as Array<Record<string, unknown>>).find(
+        v => v.id === 'var_r2_multi_link'
+      )!
+      assert.equal(multiVarAfterRetry.manage_inventory, true)
+      assert.deepEqual(
+        (multiVarAfterRetry.inventory_items as Array<Record<string, unknown>>).map(l => ({
+          id: l.inventory_item_id,
+          qty: l.required_quantity,
+        })),
+        [
+          { id: 'iitem_r2_multi_a', qty: 2 },
+          { id: 'iitem_r2_multi_b', qty: 3 },
+        ]
+      )
+
+      // P1-A Case 6: Pre-disabled SAME-SKU variant (`TENNIS-18` exists on server!) with NO history -> MUST block, NEVER guess required_quantity: 1!
+      const linksBeforeSameSkuBlock = state.capturedVariantInventoryLinks.length
+      const updatesBeforeSameSkuBlock = state.capturedVariantUpdates.length
+      await page.click('[data-testid="edit-variant-btn-var_r2_unrec_same_sku"]')
+      await page.click('[data-testid="variant-form-manage-inventory-switch"]')
+      await page.click('[data-testid="variant-form-submit-btn"]')
+      await page.waitForSelector('[data-testid="variant-form-restore-blocked-error"]')
+      assert.equal(
+        state.capturedVariantInventoryLinks.length,
+        linksBeforeSameSkuBlock,
+        'Same-SKU variant without history MUST NOT auto-link with guessed quantity 1'
+      )
+      assert.equal(
+        state.capturedVariantUpdates.length,
+        updatesBeforeSameSkuBlock,
+        'Same-SKU variant without history MUST NOT enable manage_inventory'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="variant-form-dialog"]', { state: 'detached' })
+
+      // P1-D + P1-B: Incomplete/stalled variant pagination (`count: 150`, page 2 empty) MUST throw & hard-lock ALL stock AND variant Add/Edit/Delete writes until Retry succeeds!
       state.stallVariantsPaginationForId = 'prod_r2_edge'
       await page.click('[data-testid="variant-inventory-refresh-btn"]')
       await page.waitForSelector('[data-testid="variant-inventory-load-error"]')
+      assert.equal(
+        await page.locator('[data-testid="variant-inventory-load-error"]').getAttribute('data-error-code'),
+        'PAGINATION_INCOMPLETE'
+      )
       assert.equal(await page.locator('[data-testid="stock-qty-input-var_r2_cross_loc-sloc_365d_wh"]').count(), 0)
+      assert.equal(
+        await page.locator('[data-testid="add-variant-btn"]').isDisabled(),
+        true,
+        'Add variant button MUST be disabled on PAGINATION_INCOMPLETE'
+      )
+      assert.equal(
+        await page.locator('[data-testid="edit-variant-btn-var_r2_cross_loc"]').isDisabled(),
+        true,
+        'Edit variant button MUST be disabled on PAGINATION_INCOMPLETE'
+      )
+      assert.equal(
+        await page.locator('[data-testid="delete-variant-btn-var_r2_cross_loc"]').isDisabled(),
+        true,
+        'Delete variant button MUST be disabled on PAGINATION_INCOMPLETE'
+      )
+
+      // Clear pagination stall & Retry -> ALL variant write buttons unlock cleanly!
       state.stallVariantsPaginationForId = null
+      await page.click('[data-testid="variant-inventory-retry-btn"]')
+      await page.waitForSelector('[data-testid="stock-level-stats-var_r2_cross_loc-sloc_365d_wh"]')
+      assert.equal(await page.locator('[data-testid="add-variant-btn"]').isDisabled(), false)
+      assert.equal(await page.locator('[data-testid="edit-variant-btn-var_r2_cross_loc"]').isDisabled(), false)
+      assert.equal(await page.locator('[data-testid="delete-variant-btn-var_r2_cross_loc"]').isDisabled(), false)
 
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })

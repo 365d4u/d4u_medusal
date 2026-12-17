@@ -9,6 +9,7 @@ import {
   buildCreateProductInitialVariants,
   buildLosslessVariantUpdatePayload,
   buildOptionValuesBatchDiff,
+  clearPendingVariantInventoryRestore,
   enqueueInventoryLevelWrite,
   extractVariantOptionMap,
   extractVariantPrimaryInventoryItem,
@@ -16,6 +17,8 @@ import {
   getRememberedVariantInventoryLinks,
   hasBareFieldToken,
   isInventoryWriteInFlight,
+  isValidRequiredQuantity,
+  markPendingVariantInventoryRestore,
   mergeAuthoritativeInventoryItemsIntoVariants,
   mergeInventoryLevelByLocation,
   mergePartialProductPreservingRelations,
@@ -675,82 +678,126 @@ test('P1-A: Cross-location delayed response merges strictly by location_id and a
   resetInventoryWriteQueueForTests()
 })
 
-test('P1-B: Remembered variant inventory links restore exact (inventory_item_id, required_quantity) and block unconfirmed auto-rebind', () => {
+test('P1-A: Remembered variant inventory links preserve decimal qty (1.5), multi-link target across partial failure, and NEVER guess qty 1 without history', () => {
   resetInventoryWriteQueueForTests()
 
-  // 1. No-SKU variant remembered before disabling -> restores exact original inventory_item_id!
-  const noSkuVar: Phase4ProductVariant = {
-    id: 'var_nosku',
-    title: 'No SKU Piece',
-    sku: null,
-    inventory_items: [{ variant_id: 'var_nosku', inventory_item_id: 'iitem_nosku_33', required_quantity: 1 }],
-  }
-  rememberVariantInventoryLinks(noSkuVar)
-  assert.equal(getRememberedVariantInventoryLinks('var_nosku')[0].inventory_item_id, 'iitem_nosku_33')
+  assert.equal(isValidRequiredQuantity(1.5), true)
+  assert.equal(isValidRequiredQuantity(2), true)
+  assert.equal(isValidRequiredQuantity(0), false)
+  assert.equal(isValidRequiredQuantity(-1), false)
+  assert.equal(isValidRequiredQuantity(undefined), false)
 
-  const noSkuRestore = resolveVariantInventoryRestorePlan({
-    variant: { id: 'var_nosku', sku: null, inventory_items: [] },
-    effectiveSku: null,
-    rememberedLinks: getRememberedVariantInventoryLinks('var_nosku'),
-    verifiedRememberedItemsById: new Map([['iitem_nosku_33', { id: 'iitem_nosku_33', location_levels: [] }]]),
-  })
-  assert.deepEqual(noSkuRestore, {
-    kind: 'restore_links',
-    source: 'remembered',
-    links: [{ inventory_item_id: 'iitem_nosku_33', required_quantity: 1 }],
-  })
-
-  // 2. Cross-SKU shared variant with required_quantity: 2 -> restores exact ID and quantity 2!
-  const crossSkuVar: Phase4ProductVariant = {
-    id: 'var_cross',
-    title: 'Pair Bundle',
-    sku: 'BUNDLE-PAIR',
+  // 1. Decimal required_quantity (1.5) is preserved exactly (NEVER coerced to 1!)
+  const decimalVar: Phase4ProductVariant = {
+    id: 'var_dec',
+    title: 'Decimal Weight Piece',
+    sku: 'DEC-15',
+    manage_inventory: true,
     inventory_items: [
-      {
-        variant_id: 'var_cross',
-        inventory_item_id: 'iitem_shared_other_sku',
-        required_quantity: 2,
-        inventory: { id: 'iitem_shared_other_sku', sku: 'SINGLE-ITEM-SKU' },
-      },
+      { variant_id: 'var_dec', inventory_item_id: 'iitem_dec', required_quantity: 1.5 },
     ],
   }
-  rememberVariantInventoryLinks(crossSkuVar)
-  const crossRestore = resolveVariantInventoryRestorePlan({
-    variant: { id: 'var_cross', sku: 'BUNDLE-PAIR', inventory_items: [] },
-    effectiveSku: 'BUNDLE-PAIR',
-    rememberedLinks: getRememberedVariantInventoryLinks('var_cross'),
+  rememberVariantInventoryLinks(decimalVar)
+  markPendingVariantInventoryRestore(decimalVar)
+  const decRestore = resolveVariantInventoryRestorePlan({
+    variant: { id: 'var_dec', sku: 'DEC-15', inventory_items: [] },
+    rememberedLinks: getRememberedVariantInventoryLinks('var_dec'),
+    verifiedRememberedItemsById: new Map([['iitem_dec', { id: 'iitem_dec', location_levels: [] }]]),
+  })
+  assert.deepEqual(decRestore, {
+    kind: 'restore_links',
+    targetLinks: [{ inventory_item_id: 'iitem_dec', required_quantity: 1.5, sku: null }],
+    linksToCreate: [{ inventory_item_id: 'iitem_dec', required_quantity: 1.5 }],
+    linksToUpdate: [],
+  })
+
+  // 2. Multi-link target (qty 2 & qty 3): interrupted restore with 1st link present MUST NOT overwrite
+  // full target set, and retry creates ONLY the missing 2nd link (qty 3)!
+  const kitVar: Phase4ProductVariant = {
+    id: 'var_kit',
+    title: 'Multi-Item Kit',
+    sku: 'KIT-01',
+    manage_inventory: true,
+    inventory_items: [
+      { variant_id: 'var_kit', inventory_item_id: 'iitem_a', required_quantity: 2 },
+      { variant_id: 'var_kit', inventory_item_id: 'iitem_b', required_quantity: 3 },
+    ],
+  }
+  rememberVariantInventoryLinks(kitVar)
+  markPendingVariantInventoryRestore(kitVar)
+
+  // Simulate partial reload after 1st link succeeded & 2nd link failed 503 (manage_inventory still false!)
+  rememberVariantInventoryLinks({
+    id: 'var_kit',
+    manage_inventory: false,
+    inventory_items: [{ variant_id: 'var_kit', inventory_item_id: 'iitem_a', required_quantity: 2 }],
+  })
+  assert.equal(
+    getRememberedVariantInventoryLinks('var_kit').length,
+    2,
+    'Partial link on disabled variant MUST NOT overwrite full 2-item target set!'
+  )
+
+  const kitRetryPlan = resolveVariantInventoryRestorePlan({
+    variant: {
+      id: 'var_kit',
+      sku: 'KIT-01',
+      inventory_items: [{ variant_id: 'var_kit', inventory_item_id: 'iitem_a', required_quantity: 2 }],
+    },
+    rememberedLinks: getRememberedVariantInventoryLinks('var_kit'),
     verifiedRememberedItemsById: new Map([
-      ['iitem_shared_other_sku', { id: 'iitem_shared_other_sku', sku: 'SINGLE-ITEM-SKU', location_levels: [] }],
+      ['iitem_a', { id: 'iitem_a', location_levels: [] }],
+      ['iitem_b', { id: 'iitem_b', location_levels: [] }],
     ]),
   })
-  assert.deepEqual(crossRestore, {
+  assert.deepEqual(kitRetryPlan, {
     kind: 'restore_links',
-    source: 'remembered',
-    links: [{ inventory_item_id: 'iitem_shared_other_sku', required_quantity: 2 }],
+    targetLinks: [
+      { inventory_item_id: 'iitem_a', required_quantity: 2, sku: null },
+      { inventory_item_id: 'iitem_b', required_quantity: 3, sku: null },
+    ],
+    linksToCreate: [{ inventory_item_id: 'iitem_b', required_quantity: 3 }],
+    linksToUpdate: [],
   })
 
-  // 3. No-SKU variant with NO history -> blocked from auto-creating empty item!
-  const blockedNoSku = resolveVariantInventoryRestorePlan({
-    variant: { id: 'var_unknown_nosku', sku: null, inventory_items: [] },
-    effectiveSku: null,
+  // Quantity mismatch on existing link triggers linksToUpdate to exact target quantity!
+  const kitQtyFixPlan = resolveVariantInventoryRestorePlan({
+    variant: {
+      id: 'var_kit',
+      sku: 'KIT-01',
+      inventory_items: [
+        { variant_id: 'var_kit', inventory_item_id: 'iitem_a', required_quantity: 1 },
+        { variant_id: 'var_kit', inventory_item_id: 'iitem_b', required_quantity: 3 },
+      ],
+    },
+    rememberedLinks: getRememberedVariantInventoryLinks('var_kit'),
+    verifiedRememberedItemsById: new Map([
+      ['iitem_a', { id: 'iitem_a', location_levels: [] }],
+      ['iitem_b', { id: 'iitem_b', location_levels: [] }],
+    ]),
+  })
+  assert.deepEqual(kitQtyFixPlan, {
+    kind: 'restore_links',
+    targetLinks: [
+      { inventory_item_id: 'iitem_a', required_quantity: 2, sku: null },
+      { inventory_item_id: 'iitem_b', required_quantity: 3, sku: null },
+    ],
+    linksToCreate: [],
+    linksToUpdate: [{ inventory_item_id: 'iitem_a', required_quantity: 2 }],
+  })
+  clearPendingVariantInventoryRestore('var_kit')
+
+  // 3. No remembered history (e.g. post-reload without storage) -> ALWAYS block even if variant has SKU!
+  const blockedNoHistory = resolveVariantInventoryRestorePlan({
+    variant: { id: 'var_same_sku_no_hist', sku: 'SAME-SKU-ORIG-QTY-2', inventory_items: [] },
     rememberedLinks: [],
   })
-  assert.deepEqual(blockedNoSku, { kind: 'block', reason: 'no_sku_and_no_history' })
+  assert.deepEqual(blockedNoHistory, { kind: 'block', reason: 'unconfirmed_original_link' })
 
-  // 4. Cross-SKU variant with NO history and zero SKU match -> blocked!
-  const blockedCrossSku = resolveVariantInventoryRestorePlan({
-    variant: { id: 'var_unknown_cross', sku: 'BUNDLE-UNKNOWN', inventory_items: [] },
-    effectiveSku: 'BUNDLE-UNKNOWN',
-    rememberedLinks: [],
-    skuLookupItems: [],
-  })
-  assert.deepEqual(blockedCrossSku, { kind: 'block', reason: 'unconfirmed_original_link' })
-
-  // 5. Remembered item missing on server -> blocked!
+  // 4. Remembered item missing on server -> blocked!
   const blockedMissing = resolveVariantInventoryRestorePlan({
-    variant: { id: 'var_nosku', sku: null, inventory_items: [] },
-    effectiveSku: null,
-    rememberedLinks: getRememberedVariantInventoryLinks('var_nosku'),
+    variant: { id: 'var_dec', sku: 'DEC-15', inventory_items: [] },
+    rememberedLinks: getRememberedVariantInventoryLinks('var_dec'),
     verifiedRememberedItemsById: new Map(),
   })
   assert.deepEqual(blockedMissing, { kind: 'block', reason: 'remembered_item_missing' })

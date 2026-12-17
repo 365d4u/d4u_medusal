@@ -25,12 +25,14 @@ import {
   awaitInFlightInventoryWritesForItemIds,
   buildLosslessVariantUpdatePayload,
   buildOptionValuesBatchDiff,
+  clearPendingVariantInventoryRestore,
   extractVariantOptionMap,
   extractVariantPrimaryInventoryItem,
   getInFlightInventoryWriteKeysForItemIds,
   getRememberedVariantInventoryLinks,
   isInventoryWriteInFlight,
   makeInventoryWriteKey,
+  markPendingVariantInventoryRestore,
   mergeAuthoritativeInventoryItemsIntoVariants,
   mergeInventoryLevelByLocation,
   orderLocationsWithDefaultFirst,
@@ -79,6 +81,7 @@ interface VariantInventoryPanelProps {
 interface InventoryLoadState {
   status: 'loading' | 'loaded' | 'error'
   errorMessage?: string
+  errorCode?: string
   locationsForbidden?: boolean
 }
 
@@ -253,6 +256,7 @@ export function VariantInventoryPanel({
       setRichVariants([])
       setInventoryState({
         status: 'error',
+        errorCode: err instanceof AdminApiError ? err.code : undefined,
         errorMessage:
           err instanceof Error
             ? err.message
@@ -321,6 +325,12 @@ export function VariantInventoryPanel({
   const productOptions = product.options || []
   const displayVariants: Phase4ProductVariant[] =
     inventoryState.status === 'loaded' ? richVariants : product.variants || []
+  // P1-B: Any pagination failure (empty stall, duplicate no-progress, cap exceeded) MUST hard-lock
+  // ALL variant mutations (Add / Edit / Delete + handlers) until full retry succeeds!
+  const isPaginationLocked =
+    inventoryState.status === 'error' &&
+    typeof inventoryState.errorCode === 'string' &&
+    inventoryState.errorCode.startsWith('PAGINATION_')
 
   // ---- Option CRUD (Medusa 2.23.2: options/batch with is_exclusive:true + protected shared rename) ----
 
@@ -431,7 +441,7 @@ export function VariantInventoryPanel({
   // ---- Variant CRUD (Lossless P0-1 prices, P0-5 relation preservation, P1-1 manage_inventory guard) ----
 
   const openCreateVariant = () => {
-    if (!canWrite) return
+    if (!canWrite || isPaginationLocked) return
     setEditingVariant(null)
     setVarTitle('')
     setVarSku('')
@@ -453,7 +463,7 @@ export function VariantInventoryPanel({
   }
 
   const openEditVariant = (v: Phase4ProductVariant) => {
-    if (!canWrite) return
+    if (!canWrite || isPaginationLocked) return
     rememberVariantInventoryLinks(v)
     setEditingVariant(v)
     setVarTitle(v.title || '')
@@ -498,7 +508,7 @@ export function VariantInventoryPanel({
 
   const handleSaveVariant = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!canWrite || savingVariant) return
+    if (!canWrite || savingVariant || isPaginationLocked) return
 
     const cleanTitle = varTitle.trim()
     if (!cleanTitle) {
@@ -583,58 +593,45 @@ export function VariantInventoryPanel({
           return
         }
 
-        // P1-B: Preserve exact original `(inventory_item_id, required_quantity)` before turning off,
-        // and restore exact links (or block auto-creating an empty item when original link cannot be verified)!
+        // P1-A: Snapshot full `(inventory_item_id, required_quantity)` set before disabling tracking,
+        // and restore EVERY exact ID & positive quantity (including decimals like 1.5) when re-enabling.
+        // NEVER guess `required_quantity: 1` when prior link history is absent!
         if (manageChanged && varInitialManageInventory && !varManageInventory) {
-          rememberVariantInventoryLinks(editingVariant)
+          markPendingVariantInventoryRestore(editingVariant)
         }
 
         if (manageChanged && !varInitialManageInventory && varManageInventory) {
           const remembered = getRememberedVariantInventoryLinks(editingVariant.id)
           let verifiedRememberedItemsById: Map<string, AdminInventoryItem> | undefined
-          let skuLookupItems: AdminInventoryItem[] | undefined
 
           if (remembered.length > 0 && canReadInventoryApi) {
             verifiedRememberedItemsById = await phase4CatalogApi.listInventoryItemsByIds(
               remembered.map(l => l.inventory_item_id)
             )
-          } else if (remembered.length === 0 && cleanSku && canReadInventoryApi) {
-            const existingRes = await phase4CatalogApi.listInventoryItems({
-              sku: [cleanSku],
-              limit: 5,
-            })
-            skuLookupItems = existingRes.inventory_items || []
           }
 
           const restorePlan = resolveVariantInventoryRestorePlan({
             variant: editingVariant,
-            effectiveSku: cleanSku,
             rememberedLinks: remembered,
             verifiedRememberedItemsById,
-            skuLookupItems,
           })
 
           if (restorePlan.kind === 'block') {
             const blockMsg =
-              restorePlan.reason === 'no_sku_and_no_history'
+              restorePlan.reason === 'remembered_item_missing'
                 ? t(
-                    '无 SKU 变体缺少原库存项记录，已阻止自动新建空库存项（请先核对原库存项关联）。',
-                    'No-SKU variant lacks original inventory link history; auto-creating an empty item is blocked.'
+                    '原关联库存项在服务端已不存在，已阻止自动重绑空库存项。',
+                    'Original inventory item no longer exists on server; auto-rebind blocked.'
                   )
-                : restorePlan.reason === 'remembered_item_missing'
+                : restorePlan.reason === 'invalid_required_quantity'
                   ? t(
-                      '原关联库存项在服务端已不存在，已阻止自动重绑空库存项。',
-                      'Original inventory item no longer exists on server; auto-rebind blocked.'
+                      '原关联库存项用量无效，已阻止自动重绑。',
+                      'Original inventory link required quantity is invalid; auto-rebind blocked.'
                     )
-                  : restorePlan.reason === 'ambiguous_sku_match'
-                    ? t(
-                        '存在多个相同 SKU 的库存项，无法唯一确认原关联，已阻止自动重绑。',
-                        'Multiple inventory items match this SKU; auto-rebind blocked.'
-                      )
-                    : t(
-                        '无法确认该变体原关联库存项 ID 与用量（可能为异 SKU 共享库存），已阻止自动新建空库存项。',
-                        'Cannot confirm original inventory item ID & required quantity (e.g. cross-SKU shared item); auto-creating an empty item is blocked.'
-                      )
+                  : t(
+                      '缺少原库存项关联与用量记录，禁止猜测用量 1 自动重绑，请先核实原库存关联。',
+                      'Original inventory item ID and required quantity are unconfirmed; guessing quantity 1 is blocked. Verify links before re-enabling.'
+                    )
             setVariantFormError(blockMsg)
             toast.error(blockMsg)
             setSavingVariant(false)
@@ -642,8 +639,59 @@ export function VariantInventoryPanel({
           }
 
           if (restorePlan.kind === 'restore_links') {
-            for (const link of restorePlan.links) {
-              await phase4CatalogApi.linkVariantInventoryItem(product.id, editingVariant.id, link)
+            let latestLinkedVariant: Phase4ProductVariant = editingVariant
+            for (const link of restorePlan.linksToCreate) {
+              const linkRes = await phase4CatalogApi.linkVariantInventoryItem(
+                product.id,
+                editingVariant.id,
+                link
+              )
+              if (Array.isArray(linkRes.variant?.inventory_items)) {
+                latestLinkedVariant = {
+                  ...latestLinkedVariant,
+                  inventory_items: linkRes.variant.inventory_items,
+                }
+                setEditingVariant(prev =>
+                  prev && prev.id === editingVariant.id
+                    ? { ...prev, inventory_items: linkRes.variant!.inventory_items }
+                    : prev
+                )
+              }
+            }
+            for (const link of restorePlan.linksToUpdate) {
+              const linkRes = await phase4CatalogApi.updateVariantInventoryItem(
+                product.id,
+                editingVariant.id,
+                link.inventory_item_id,
+                { required_quantity: link.required_quantity }
+              )
+              if (Array.isArray(linkRes.variant?.inventory_items)) {
+                latestLinkedVariant = {
+                  ...latestLinkedVariant,
+                  inventory_items: linkRes.variant.inventory_items,
+                }
+                setEditingVariant(prev =>
+                  prev && prev.id === editingVariant.id
+                    ? { ...prev, inventory_items: linkRes.variant!.inventory_items }
+                    : prev
+                )
+              }
+            }
+
+            // Confirm ALL target IDs & exact quantities exist on the variant before enabling tracking!
+            const verifyPlan = resolveVariantInventoryRestorePlan({
+              variant: latestLinkedVariant,
+              rememberedLinks: restorePlan.targetLinks,
+            })
+            if (verifyPlan.kind !== 'already_linked') {
+              const verifyMsg = t(
+                '部分库存项关联未完全恢复，已中止开启库存跟踪，请重试补齐全部关联。',
+                'Not all target inventory links were confirmed on the variant; aborted enabling tracking. Retry to complete restore.'
+              )
+              setVariantFormError(verifyMsg)
+              toast.error(verifyMsg)
+              setSavingVariant(false)
+              return
             }
           }
         }
@@ -653,6 +701,9 @@ export function VariantInventoryPanel({
           editingVariant.id,
           built.payload
         )
+        if (manageChanged && !varInitialManageInventory && varManageInventory) {
+          clearPendingVariantInventoryRestore(editingVariant.id)
+        }
         if (res.product) {
           onProductVariantsOptionsUpdated(res.product)
         }
@@ -669,7 +720,7 @@ export function VariantInventoryPanel({
   }
 
   const handleConfirmDeleteVariant = async (v: Phase4ProductVariant) => {
-    if (!canWrite || deletingVariantId) return
+    if (!canWrite || deletingVariantId || isPaginationLocked) return
     setDeletingVariantId(v.id)
     try {
       const res = await phase4CatalogApi.deleteProductVariant(product.id, v.id)
@@ -919,6 +970,7 @@ export function VariantInventoryPanel({
               <Button
                 type="button"
                 size="sm"
+                disabled={isPaginationLocked}
                 onClick={openCreateVariant}
                 data-testid="add-variant-btn"
               >
@@ -929,16 +981,25 @@ export function VariantInventoryPanel({
           </div>
         </div>
 
-        {/* Honest 503 Hard-Lock Banner for Inventory (NEVER render fake 0!) */}
+        {/* Honest 503 / Pagination Hard-Lock Banner for Inventory & Variants (NEVER render fake 0!) */}
         {inventoryState.status === 'error' && (
           <div className="p-4 border-b border-border">
-            <Alert variant="destructive" data-testid="variant-inventory-load-error">
+            <Alert
+              variant="destructive"
+              data-testid="variant-inventory-load-error"
+              data-error-code={inventoryState.errorCode || ''}
+            >
               <AlertTriangle className="h-4 w-4" />
               <AlertTitle>
-                {t(
-                  '库存数据加载失败（已锁定库存修改与跟踪开关）',
-                  'Inventory Load Failed (Stock & Tracking Edits Locked)'
-                )}
+                {isPaginationLocked
+                  ? t(
+                      '变体或库存分页不完整（已锁定全部变体与库存写操作）',
+                      'Incomplete Variant/Inventory Pagination (All Variant & Stock Writes Locked)'
+                    )
+                  : t(
+                      '库存数据加载失败（已锁定库存修改与跟踪开关）',
+                      'Inventory Load Failed (Stock & Tracking Edits Locked)'
+                    )}
               </AlertTitle>
               <AlertDescription className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                 <span>{inventoryState.errorMessage}</span>
@@ -1053,7 +1114,7 @@ export function VariantInventoryPanel({
                               type="button"
                               size="sm"
                               variant="destructive"
-                              disabled={Boolean(deletingVariantId)}
+                              disabled={Boolean(deletingVariantId) || isPaginationLocked}
                               onClick={() => void handleConfirmDeleteVariant(v)}
                               data-testid={`confirm-delete-variant-btn-${v.id}`}
                             >
@@ -1076,6 +1137,7 @@ export function VariantInventoryPanel({
                               type="button"
                               size="sm"
                               variant="outline"
+                              disabled={isPaginationLocked}
                               onClick={() => openEditVariant(v)}
                               data-testid={`edit-variant-btn-${v.id}`}
                             >
@@ -1086,6 +1148,7 @@ export function VariantInventoryPanel({
                               type="button"
                               size="sm"
                               variant="ghost"
+                              disabled={isPaginationLocked}
                               onClick={() => setConfirmDeleteVariantId(v.id)}
                               data-testid={`delete-variant-btn-${v.id}`}
                             >
@@ -1488,7 +1551,11 @@ export function VariantInventoryPanel({
               >
                 {t('取消', 'Cancel')}
               </Button>
-              <Button type="submit" disabled={savingVariant} data-testid="variant-form-submit-btn">
+              <Button
+                type="submit"
+                disabled={savingVariant || isPaginationLocked}
+                data-testid="variant-form-submit-btn"
+              >
                 {savingVariant && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {editingVariant ? t('保存变体', 'Save Variant') : t('创建变体', 'Create Variant')}
               </Button>
