@@ -27,6 +27,7 @@ providers.push({
 })
 
 module.exports = defineConfig({
+  admin: { disable: true },
   projectConfig: {
     databaseUrl: process.env.DATABASE_URL,
     redisUrl: process.env.REDIS_URL,

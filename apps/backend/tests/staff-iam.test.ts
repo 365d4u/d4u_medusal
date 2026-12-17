@@ -1216,11 +1216,11 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
         const flow = await consoleStart('//elsewhere','a'.repeat(length))
         const path = prefix+'/callback?state='+flow.state+(length===32 ? '&error=denied' : '')
         assert.equal((await request(path,302,flow.tx)).location,consoleOrigin+'/login?iam_error='+error)
-        assert.equal((await request(flow.path,302,flow.tx)).location,'/app/login?iam_error=invalid_state')
+        assert.equal((await request(flow.path,302,flow.tx)).location,consoleOrigin+'/login?iam_error=invalid_state')
       }
       subject='pending-console'
       const flow = await consoleStart()
-      assert.equal((await request(flow.path+'&client=console',302,'')).location,'/app/login?iam_error=invalid_state')
+      assert.equal((await request(flow.path+'&client=console',302,'')).location,consoleOrigin+'/login?iam_error=invalid_state')
       const pending = await request(flow.path,302,flow.tx)
       assert.equal(pending.location,consoleOrigin+'/login?iam_error=access_pending')
       assert(!sidHeader(pending.res))
@@ -1230,6 +1230,15 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       const nativeResult = await request(native.path+'&client=console',302,native.tx)
       assert.equal(nativeResult.location,'/app/orders')
       checkAge(nativeResult.res,lifetime,5)
+    })
+
+    await t.test('legacy requests without a safe destination fall back to console login without a handoff',async () => {
+      subject='first'
+      const flow = await begin('returnTo=//elsewhere.invalid')
+      const result = await request(flow.path,302,flow.tx)
+      assert.equal(result.location,consoleOrigin+'/login')
+      checkAge(result.res,lifetime,5)
+      assert.equal((await pg.query('SELECT * FROM d4u_staff_iam_console_handoff')).rows.length,0)
     })
 
     await t.test('only one exchange wins and failed credentials do not burn a valid code',async () => {
@@ -1285,6 +1294,12 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       process.env.STAFF_CONSOLE_BASE_PATH='/test-admin'
       assert.equal(iamConfig().consoleLogoutRedirect,baseUrl+'/login')
       assert.equal((await request(prefix+'/config',200)).data.console_iam_enabled,true)
+      await t.test('invalid state uses the configured console login including its base path',async () => {
+        const invalid = await request(prefix+'/callback?client=medusa_admin&returnTo=//elsewhere.invalid',302)
+        assert.equal(invalid.location,baseUrl+'/login?iam_error=invalid_state')
+        assert.equal(sidHeader(invalid.res),'')
+        assert.equal(cookie(invalid.res,'d4u_staff_iam_tx'),'d4u_staff_iam_tx=')
+      })
       const denied = await consoleStart()
       const error = await request(prefix+'/callback?state='+denied.state+'&error=access_denied',302,denied.tx)
       assert.equal(error.location,baseUrl+'/login?iam_error=access_denied')
