@@ -24,6 +24,7 @@ import {
   clearPendingNativeRefundIntent,
   COMMON_SHIPPING_CARRIERS,
   completeNativeOrderWrite,
+  CREATE_NEW_SHIP_TARGET_ID,
   doesPaymentBelongToOrder,
   evaluateNativeActionGates,
   extractCarrierFromFulfillment,
@@ -33,13 +34,17 @@ import {
   getNativeOrderCoordinationState,
   getOrCreatePendingNativeRefundIntent,
   isTerminalRefundRejectionStatus,
+  isUncertainFulfillmentMutationError,
   listPendingNativeRefundIntentsForOrder,
   markPendingNativeRefundIntentStatus,
   MAX_NATIVE_REFUND_NOTE_LENGTH,
   NativeOrderPartialFulfillError,
   NativeRefundStorageError,
   phase4OrdersApi,
+  POST_MUTATION_VERIFY_TARGET_ID,
+  reconcilePendingFulfillmentIntentsForOrder,
   resolveDefaultFulfillmentLocationId,
+  resolveShipmentDraftTargetTransition,
   subscribeNativeOrderWriteLocks,
   tryAcquireNativeOrderWriteLock,
   validateFulfillItemsSelection,
@@ -177,7 +182,15 @@ export function NativeOrderActions({
   const [trackingUrl, setTrackingUrl] = React.useState('')
   const [noNotification, setNoNotification] = React.useState(false)
   const [shipError, setShipError] = React.useState<string | null>(null)
+  const [draftResetNotice, setDraftResetNotice] = React.useState<string | null>(null)
   const [shipSubmitting, setShipSubmitting] = React.useState(false)
+
+  // R4 P1-1: Bind tracking draft strictly to a specific target fulfillment ID
+  const draftFulfillmentIdRef = React.useRef<string>('')
+  const trackingNumberRef = React.useRef<string>('')
+  const trackingUrlRef = React.useRef<string>('')
+  trackingNumberRef.current = trackingNumber
+  trackingUrlRef.current = trackingUrl
 
   // Cancel dialog state
   const [cancelDialogOpen, setCancelDialogOpen] = React.useState(false)
@@ -211,6 +224,10 @@ export function NativeOrderActions({
     setCarrier('DHL')
     setTrackingNumber('')
     setTrackingUrl('')
+    trackingNumberRef.current = ''
+    trackingUrlRef.current = ''
+    draftFulfillmentIdRef.current = ''
+    setDraftResetNotice(null)
     setNoNotification(false)
     setShipError(null)
     setCancelDialogOpen(false)
@@ -323,6 +340,73 @@ export function NativeOrderActions({
     )
   }, [fulfillmentState, selectedFulfillmentId])
 
+  const activeShipTargetId =
+    fulfillmentState.mode === 'ship_existing'
+      ? selectedUnshippedFulfillment?.id ?? ''
+      : fulfillmentState.mode === 'create_and_ship'
+        ? CREATE_NEW_SHIP_TARGET_ID
+        : ''
+
+  const shippedOrCanceledFulfillmentIds = React.useMemo(() => {
+    const ids = new Set<string>()
+    for (const f of nativeOrder.fulfillments || []) {
+      if (f.shipped_at || f.canceled_at) {
+        ids.add(f.id)
+      }
+    }
+    return ids
+  }, [nativeOrder.fulfillments])
+
+  // R4 P1-1 & P1-2: Reconcile pending fulfillment intents and clear tracking draft whenever
+  // the settled target fulfillment changes, is already shipped/canceled, or post-mutation reload completes.
+  React.useEffect(() => {
+    if (coord.inFlight || coord.pendingReload) return
+    reconcilePendingFulfillmentIntentsForOrder(nativeOrder)
+    const transition = resolveShipmentDraftTargetTransition({
+      previousDraftTargetId: draftFulfillmentIdRef.current,
+      nextActiveTargetId: activeShipTargetId,
+      hasDraftInput: Boolean(trackingNumberRef.current.trim() || trackingUrlRef.current.trim()),
+      shippedOrCanceledIds: shippedOrCanceledFulfillmentIds,
+    })
+    draftFulfillmentIdRef.current = transition.nextDraftTargetId
+    if (transition.shouldClearDraft) {
+      setTrackingNumber('')
+      setTrackingUrl('')
+      trackingNumberRef.current = ''
+      trackingUrlRef.current = ''
+      if (transition.reason === 'target_shipped_or_removed') {
+        setDraftResetNotice(
+          t(
+            '原目标包裹已发货或状态已变更，已清空快递单号与追踪链接，请核对当前目标包裹后重新填写。',
+            'Previous target package was already shipped or changed. Tracking number and URL were cleared—verify the current target package before re-entering.'
+          )
+        )
+      } else if (transition.reason === 'post_mutation_verify') {
+        setDraftResetNotice(
+          t(
+            '已重新核实包裹状态，为避免错绑运单已清空快递单号与追踪链接，请核对目标包裹后重新填写。',
+            'Package status has been reloaded. Tracking number and URL were cleared to prevent misbinding—verify the target package before re-entering.'
+          )
+        )
+      } else {
+        setDraftResetNotice(
+          t(
+            '目标发货单已切换，已清空快递单号与追踪链接，请重新填写该包裹的运单信息。',
+            'Target fulfillment changed. Tracking number and URL were cleared—enter tracking details for the selected package.'
+          )
+        )
+      }
+    }
+  }, [
+    nativeOrder,
+    activeShipTargetId,
+    shippedOrCanceledFulfillmentIds,
+    coord.inFlight,
+    coord.pendingReload,
+    coord.mutationEpoch,
+    t,
+  ])
+
   const existingPackageCarrier = selectedUnshippedFulfillment
     ? extractCarrierFromFulfillment(selectedUnshippedFulfillment)
     : null
@@ -338,6 +422,22 @@ export function NativeOrderActions({
     const originSeq = sheetSeq
     const originSessionId = sheetSessionId
     if (targetOrderId !== orderCenterDetail.order_id) return
+
+    // R4 P1-1 hard guard: refuse to submit if tracking draft is bound to a different target package!
+    if (draftFulfillmentIdRef.current && draftFulfillmentIdRef.current !== activeShipTargetId) {
+      setTrackingNumber('')
+      setTrackingUrl('')
+      trackingNumberRef.current = ''
+      trackingUrlRef.current = ''
+      draftFulfillmentIdRef.current = activeShipTargetId
+      setDraftResetNotice(
+        t(
+          '目标发货单已变更，已清空原快递单号与追踪链接，请核对后重新填写。',
+          'Target fulfillment changed. Tracking number and URL were cleared—verify the target package before re-entering.'
+        )
+      )
+      return
+    }
 
     const isCreatingNew = fulfillmentState.mode === 'create_and_ship'
     let selectedItems: Array<{ id: string; quantity: number }> | undefined
@@ -396,6 +496,10 @@ export function NativeOrderActions({
       if (isStillCurrent(targetOrderId, originSeq)) {
         setTrackingNumber('')
         setTrackingUrl('')
+        trackingNumberRef.current = ''
+        trackingUrlRef.current = ''
+        draftFulfillmentIdRef.current = ''
+        setDraftResetNotice(null)
         toast.success(
           result.createdNewFulfillment
             ? t('已创建发货单并标记已发货', 'Fulfillment created and marked shipped')
@@ -404,6 +508,12 @@ export function NativeOrderActions({
       }
     } catch (err) {
       if (err instanceof NativeOrderPartialFulfillError) {
+        // R4 P1-1 & P1-2: Bind draft to the exact attempted fulfillment (or post-mutation sentinel)
+        // and force dual-GET reload before unlocking writes!
+        draftFulfillmentIdRef.current =
+          err.reason === 'create_uncertain' || !err.createdFulfillmentId
+            ? POST_MUTATION_VERIFY_TARGET_ID
+            : err.createdFulfillmentId
         completeNativeOrderWrite(targetOrderId, {
           bumpEpoch: true,
           pendingReload: true,
@@ -412,13 +522,26 @@ export function NativeOrderActions({
         finalized = true
         if (isSameSession(targetOrderId, originSessionId)) {
           setShipError(
-            err.requiresHardWriteLock
+            err.requiresHardWriteLock ||
+              err.reason === 'create_uncertain' ||
+              err.reason === 'shipment_uncertain'
               ? formatPhase4OrderError(err, locale)
               : t(
                   `发货单 ${err.createdFulfillmentId || ''} 已创建，但标记发货失败：${formatPhase4OrderError(err, locale)}`,
                   `Fulfillment ${err.createdFulfillmentId || ''} was created, but marking shipped failed: ${formatPhase4OrderError(err, locale)}`
                 )
           )
+        }
+      } else if (isUncertainFulfillmentMutationError(err)) {
+        draftFulfillmentIdRef.current = existingFulfillment?.id || POST_MUTATION_VERIFY_TARGET_ID
+        completeNativeOrderWrite(targetOrderId, {
+          bumpEpoch: true,
+          pendingReload: true,
+          pendingError: null,
+        })
+        finalized = true
+        if (isSameSession(targetOrderId, originSessionId)) {
+          setShipError(formatPhase4OrderError(err, locale))
         }
       } else {
         completeNativeOrderWrite(targetOrderId, { bumpEpoch: false })
@@ -760,7 +883,7 @@ export function NativeOrderActions({
               {/* Existing unshipped fulfillment selector + honest read-only carrier info */}
               {fulfillmentState.mode === 'ship_existing' && (
                 <div className="space-y-2">
-                  {fulfillmentState.unshippedFulfillments.length > 1 && (
+                  {fulfillmentState.unshippedFulfillments.length > 1 ? (
                     <div className="space-y-1">
                       <Label htmlFor="native-fulfillment-select" className="text-xs">
                         {t('目标发货单', 'Target Fulfillment')}
@@ -772,6 +895,7 @@ export function NativeOrderActions({
                       >
                         <SelectTrigger
                           id="native-fulfillment-select"
+                          data-testid="native-fulfillment-select"
                           className="h-8 bg-white text-xs font-mono"
                         >
                           <SelectValue />
@@ -785,7 +909,17 @@ export function NativeOrderActions({
                         </SelectContent>
                       </Select>
                     </div>
-                  )}
+                  ) : selectedUnshippedFulfillment ? (
+                    <div
+                      className="text-[11px] text-muted-foreground"
+                      data-testid="native-ship-target-fulfillment"
+                    >
+                      {t('目标发货单', 'Target Fulfillment')}:{' '}
+                      <span className="font-mono font-medium text-foreground">
+                        {selectedUnshippedFulfillment.id}
+                      </span>
+                    </div>
+                  ) : null}
                   {existingPackageCarrier && (
                     <div
                       className="text-[11px] text-muted-foreground"
@@ -795,6 +929,16 @@ export function NativeOrderActions({
                       <span className="font-medium text-foreground">{existingPackageCarrier}</span>
                     </div>
                   )}
+                </div>
+              )}
+
+              {draftResetNotice && (
+                <div
+                  className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex items-start gap-2"
+                  data-testid="native-ship-target-changed-notice"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700" />
+                  <span>{draftResetNotice}</span>
                 </div>
               )}
 
@@ -968,7 +1112,10 @@ export function NativeOrderActions({
                     data-testid="native-ship-tracking-number"
                     value={trackingNumber}
                     onChange={e => {
+                      draftFulfillmentIdRef.current = activeShipTargetId
                       setTrackingNumber(e.target.value)
+                      trackingNumberRef.current = e.target.value
+                      setDraftResetNotice(null)
                       setShipError(null)
                     }}
                     placeholder="DHL123456789"
@@ -988,7 +1135,10 @@ export function NativeOrderActions({
                   data-testid="native-ship-tracking-url"
                   value={trackingUrl}
                   onChange={e => {
+                    draftFulfillmentIdRef.current = activeShipTargetId
                     setTrackingUrl(e.target.value)
+                    trackingUrlRef.current = e.target.value
+                    setDraftResetNotice(null)
                     setShipError(null)
                   }}
                   placeholder="https://track.example.com/..."

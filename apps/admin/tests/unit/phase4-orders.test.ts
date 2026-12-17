@@ -11,9 +11,11 @@ import {
   buildStableRefundAttemptSignature,
   canPerformNativeStandardWrite,
   classifyFulfillmentState,
+  clearPendingFulfillmentIntent,
   clearPendingNativeRefundIntent,
   completeNativeOrderWrite,
   computeUnfulfilledItems,
+  CREATE_NEW_SHIP_TARGET_ID,
   deriveShipmentItemsForFulfillment,
   doesPaymentBelongToOrder,
   evaluateNativeActionGates,
@@ -26,23 +28,30 @@ import {
   getDisplaySafeTrackingUrl,
   getNativeOrderCoordinationState,
   getNativeOrderInFlightAction,
+  getOrCreatePendingFulfillmentIntent,
   getOrCreatePendingNativeRefundIntent,
   isNativeOrderWriteInFlight,
   isOceanpaymentProvider,
   isSafeHttpUrlInput,
   isTerminalRefundRejectionStatus,
+  isUncertainFulfillmentMutationError,
   listPendingNativeRefundIntentsForOrder,
   majorToMinorSafe,
   markPendingNativeRefundIntentStatus,
   MAX_NATIVE_REFUND_NOTE_LENGTH,
   minorToMajorNumber,
   NATIVE_ORDER_DETAIL_FIELDS,
+  NativeOrderPartialFulfillError,
   NativeRefundStorageError,
   parseMajorInputToMinor,
+  POST_MUTATION_VERIFY_TARGET_ID,
+  reconcilePendingFulfillmentIntentsForOrder,
   releaseNativeOrderWriteLock,
   resetAllNativeOrderWriteLocksForTest,
+  resetPendingFulfillmentIntentsForTest,
   resolveCreatedFulfillmentStrict,
   resolveDefaultFulfillmentLocationId,
+  resolveShipmentDraftTargetTransition,
   subscribeNativeOrderWriteLocks,
   translateNativeProviderId,
   tryAcquireNativeOrderWriteLock,
@@ -794,4 +803,175 @@ test('Phase 4 permission, classification, URL, error & source integrity checks',
       `Forbidden backdrop-blur/backdrop-filter found in ${name}`
     )
   }
+})
+
+test('R4 P1-1 & P1-2: Draft target binding clears tracking on target change/shipped, retains client_fulfillment_ref & classifies uncertain errors', () => {
+  // 1. Draft target transition rules (P1-1)
+  const initRes = resolveShipmentDraftTargetTransition({
+    previousDraftTargetId: '',
+    nextActiveTargetId: CREATE_NEW_SHIP_TARGET_ID,
+    hasDraftInput: false,
+    shippedOrCanceledIds: new Set(),
+  })
+  assert.equal(initRes.shouldClearDraft, false)
+  assert.equal(initRes.nextDraftTargetId, CREATE_NEW_SHIP_TARGET_ID)
+
+  // Shipment 409 on ful_dhl -> auto-reload shows ful_dhl shipped & ful_ups selected -> MUST clear DHL tracking!
+  const shippedSwitch = resolveShipmentDraftTargetTransition({
+    previousDraftTargetId: 'ful_dhl',
+    nextActiveTargetId: 'ful_ups',
+    hasDraftInput: true,
+    shippedOrCanceledIds: new Set(['ful_dhl']),
+  })
+  assert.equal(shippedSwitch.shouldClearDraft, true)
+  assert.equal(shippedSwitch.reason, 'target_shipped_or_removed')
+  assert.equal(shippedSwitch.nextDraftTargetId, 'ful_ups')
+
+  // Switching dropdown between two unshipped packages with tracking typed -> MUST clear!
+  const manualSwitch = resolveShipmentDraftTargetTransition({
+    previousDraftTargetId: 'ful_dhl',
+    nextActiveTargetId: 'ful_ups',
+    hasDraftInput: true,
+    shippedOrCanceledIds: new Set(),
+  })
+  assert.equal(manualSwitch.shouldClearDraft, true)
+  assert.equal(manualSwitch.reason, 'target_changed')
+
+  // Switching dropdown with empty input -> quietly rebinds without noisy reset notice
+  const emptySwitch = resolveShipmentDraftTargetTransition({
+    previousDraftTargetId: 'ful_dhl',
+    nextActiveTargetId: 'ful_ups',
+    hasDraftInput: false,
+    shippedOrCanceledIds: new Set(),
+  })
+  assert.equal(emptySwitch.shouldClearDraft, false)
+  assert.equal(emptySwitch.nextDraftTargetId, 'ful_ups')
+
+  // Post-mutation uncertain reload sentinel -> MUST clear even if mode stays create_and_ship!
+  const postUncertain = resolveShipmentDraftTargetTransition({
+    previousDraftTargetId: POST_MUTATION_VERIFY_TARGET_ID,
+    nextActiveTargetId: CREATE_NEW_SHIP_TARGET_ID,
+    hasDraftInput: true,
+    shippedOrCanceledIds: new Set(),
+  })
+  assert.equal(postUncertain.shouldClearDraft, true)
+  assert.equal(postUncertain.reason, 'post_mutation_verify')
+
+  // Same package still unshipped -> keeps draft bound
+  const sameUnshipped = resolveShipmentDraftTargetTransition({
+    previousDraftTargetId: 'ful_dhl',
+    nextActiveTargetId: 'ful_dhl',
+    hasDraftInput: true,
+    shippedOrCanceledIds: new Set(),
+  })
+  assert.equal(sameUnshipped.shouldClearDraft, false)
+
+  // 2. Uncertain error classification (P1-2)
+  assert.equal(isUncertainFulfillmentMutationError(new TypeError('Failed to fetch')), true)
+  assert.equal(isUncertainFulfillmentMutationError(new AdminApiError(503, 'Down')), true)
+  assert.equal(isUncertainFulfillmentMutationError(new AdminApiError(500, 'Internal')), true)
+  assert.equal(isUncertainFulfillmentMutationError(new AdminApiError(409, 'Conflict')), true)
+  assert.equal(isUncertainFulfillmentMutationError(new AdminApiError(408, 'Timeout')), true)
+  assert.equal(isUncertainFulfillmentMutationError(new AdminApiError(400, 'Bad input')), false)
+  assert.equal(isUncertainFulfillmentMutationError(new AdminApiError(422, 'Invalid')), false)
+  assert.equal(isUncertainFulfillmentMutationError(new AdminApiError(403, 'Forbidden')), false)
+
+  // 3. Pending fulfillment clientRef retention & reconciliation (P1-2)
+  const memStorage = makeMemoryStorage()
+  resetPendingFulfillmentIntentsForTest(memStorage)
+
+  const intent1 = getOrCreatePendingFulfillmentIntent(
+    {
+      orderId: 'ord_r4_1',
+      locationId: 'sloc_main',
+      items: [
+        { id: 'orli_b', quantity: 2 },
+        { id: 'orli_a', quantity: 1 },
+      ],
+      carrier: 'DHL',
+    },
+    memStorage
+  )
+  const intent1Retry = getOrCreatePendingFulfillmentIntent(
+    {
+      orderId: 'ord_r4_1',
+      locationId: 'sloc_main',
+      items: [
+        { id: 'orli_a', quantity: 1 },
+        { id: 'orli_b', quantity: 2 },
+      ],
+      carrier: 'DHL',
+    },
+    memStorage
+  )
+  assert.equal(intent1Retry.clientRef, intent1.clientRef, 'Identical attempt MUST reuse client_fulfillment_ref')
+
+  // Reload where server did NOT create the package -> clientRef MUST still be retained!
+  const notCreatedOrder: NativeMedusaOrderDetail = { id: 'ord_r4_1', fulfillments: [] }
+  assert.deepEqual(reconcilePendingFulfillmentIntentsForOrder(notCreatedOrder, memStorage), [])
+  const intentStillKept = getOrCreatePendingFulfillmentIntent(
+    {
+      orderId: 'ord_r4_1',
+      locationId: 'sloc_main',
+      items: [
+        { id: 'orli_a', quantity: 1 },
+        { id: 'orli_b', quantity: 2 },
+      ],
+    },
+    memStorage
+  )
+  assert.equal(intentStillKept.clientRef, intent1.clientRef)
+
+  // Reload where server DID persist the package with matching client_fulfillment_ref -> cleared!
+  const persistedOrder: NativeMedusaOrderDetail = {
+    id: 'ord_r4_1',
+    fulfillments: [
+      {
+        id: 'ful_persisted',
+        shipped_at: null,
+        canceled_at: null,
+        metadata: { carrier: 'DHL', client_fulfillment_ref: intent1.clientRef },
+        labels: [],
+      },
+    ],
+  }
+  assert.deepEqual(reconcilePendingFulfillmentIntentsForOrder(persistedOrder, memStorage), [
+    intent1.clientRef,
+  ])
+  const freshAfterPersist = getOrCreatePendingFulfillmentIntent(
+    {
+      orderId: 'ord_r4_1',
+      locationId: 'sloc_main',
+      items: [
+        { id: 'orli_a', quantity: 1 },
+        { id: 'orli_b', quantity: 2 },
+      ],
+    },
+    memStorage
+  )
+  assert.notEqual(freshAfterPersist.clientRef, intent1.clientRef)
+  clearPendingFulfillmentIntent(freshAfterPersist.signature, memStorage)
+
+  // 4. Bilingual error copy for create_uncertain & shipment_uncertain
+  const createUncertainErr = new NativeOrderPartialFulfillError(
+    503,
+    'Failed to fetch',
+    'FULFILLMENT_CREATE_UNCERTAIN',
+    null,
+    null,
+    { requiresHardWriteLock: false, reason: 'create_uncertain' }
+  )
+  assert.match(formatPhase4OrderError(createUncertainErr, 'zh-CN'), /结果未确认.*重新加载/)
+  assert.match(formatPhase4OrderError(createUncertainErr, 'en'), /outcome is uncertain.*reloading/i)
+
+  const shipUncertainErr = new NativeOrderPartialFulfillError(
+    409,
+    'Conflict',
+    'ORDER_ACTION_CONFLICT',
+    'ful_dhl',
+    null,
+    { requiresHardWriteLock: false, reason: 'shipment_uncertain' }
+  )
+  assert.match(formatPhase4OrderError(shipUncertainErr, 'zh-CN'), /结果未确认.*重新加载/)
+  assert.match(formatPhase4OrderError(shipUncertainErr, 'en'), /outcome is uncertain.*reloading/i)
 })

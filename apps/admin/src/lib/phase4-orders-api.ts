@@ -48,6 +48,9 @@ export const COMMON_SHIPPING_CARRIERS = [
 export const MAX_NATIVE_REFUND_NOTE_LENGTH = 256
 export const NATIVE_REFUND_NOTE_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 export const NATIVE_REFUND_INTENTS_STORAGE_KEY = 'd4u_admin_native_refund_intents_v1'
+export const NATIVE_FULFILL_INTENTS_STORAGE_KEY = 'd4u_admin_native_fulfill_intents_v1'
+export const CREATE_NEW_SHIP_TARGET_ID = '__create_new__'
+export const POST_MUTATION_VERIFY_TARGET_ID = '__post_mutation_verify__'
 
 export interface MedusaRawAmount {
   value: string | number
@@ -332,11 +335,29 @@ export type NativeOrderWriteAction = 'ship' | 'cancel' | 'refund'
 
 export type NativePartialFulfillReason =
   | 'shipment_failed'
+  | 'shipment_uncertain'
+  | 'create_uncertain'
   | 'ambiguous_fulfillment'
   | 'already_shipped_fulfillment'
   | 'canceled_fulfillment'
   | 'refetch_failed'
   | 'missing_fulfillment'
+
+export interface PersistedNativeFulfillmentIntent {
+  signature: string
+  orderId: string
+  locationId: string
+  carrier: string
+  itemsFingerprint: string
+  clientRef: string
+  updatedAt: string
+}
+
+export interface ShipmentDraftTargetTransitionResult {
+  nextDraftTargetId: string
+  shouldClearDraft: boolean
+  reason: 'none' | 'target_changed' | 'target_shipped_or_removed' | 'post_mutation_verify'
+}
 
 export class NativeOrderPartialFulfillError extends AdminApiError {
   readonly createdFulfillmentId: string | null
@@ -1691,6 +1712,221 @@ export function isTerminalRefundRejectionStatus(status: number): boolean {
 }
 
 /**
+ * R4 P1-1: Binds the shipment tracking draft (trackingNumber / trackingUrl) to a specific
+ * target fulfillment ID (or CREATE_NEW_SHIP_TARGET_ID). Whenever the active target changes,
+ * the previous target was shipped/canceled, or a post-mutation verification reload finishes,
+ * clears the draft so tracking details from one package (e.g. DHL) can NEVER be written into
+ * another package (e.g. UPS).
+ */
+export function resolveShipmentDraftTargetTransition(params: {
+  previousDraftTargetId: string
+  nextActiveTargetId: string
+  hasDraftInput: boolean
+  shippedOrCanceledIds: ReadonlySet<string>
+}): ShipmentDraftTargetTransitionResult {
+  const prev = params.previousDraftTargetId.trim()
+  const next = params.nextActiveTargetId.trim()
+
+  if (!prev) {
+    return { nextDraftTargetId: next, shouldClearDraft: false, reason: 'none' }
+  }
+
+  if (prev === next) {
+    if (params.shippedOrCanceledIds.has(prev)) {
+      return {
+        nextDraftTargetId: next,
+        shouldClearDraft: params.hasDraftInput,
+        reason: params.hasDraftInput ? 'target_shipped_or_removed' : 'none',
+      }
+    }
+    return { nextDraftTargetId: next, shouldClearDraft: false, reason: 'none' }
+  }
+
+  if (!params.hasDraftInput) {
+    return { nextDraftTargetId: next, shouldClearDraft: false, reason: 'none' }
+  }
+
+  if (prev === POST_MUTATION_VERIFY_TARGET_ID) {
+    return { nextDraftTargetId: next, shouldClearDraft: true, reason: 'post_mutation_verify' }
+  }
+
+  if (params.shippedOrCanceledIds.has(prev)) {
+    return {
+      nextDraftTargetId: next,
+      shouldClearDraft: true,
+      reason: 'target_shipped_or_removed',
+    }
+  }
+
+  return { nextDraftTargetId: next, shouldClearDraft: true, reason: 'target_changed' }
+}
+
+/**
+ * R4 P1-2: Classifies whether a fulfillment or shipment mutation error leaves server state
+ * uncertain (network drop / `Failed to fetch` / timeout / 5xx / 409 conflict / 429).
+ * Definite 400/401/403/404/422 validation/auth rejections return false.
+ */
+export function isUncertainFulfillmentMutationError(err: unknown): boolean {
+  if (err instanceof NativeOrderPartialFulfillError) return true
+  if (err instanceof AdminApiError) {
+    return err.status >= 500 || err.status === 408 || err.status === 409 || err.status === 429
+  }
+  return true
+}
+
+const memoryPendingFulfillmentIntents = new Map<string, PersistedNativeFulfillmentIntent>()
+
+export function buildFulfillmentItemsFingerprint(
+  items: ReadonlyArray<{ id: string; quantity: number }>
+): string {
+  return [...items]
+    .map(i => `${i.id.trim()}:${Math.trunc(i.quantity)}`)
+    .sort()
+    .join(',')
+}
+
+export function buildStableFulfillmentAttemptSignature(
+  orderId: string,
+  locationId: string,
+  items: ReadonlyArray<{ id: string; quantity: number }>
+): string {
+  return `${orderId.trim()}::${locationId.trim()}::${buildFulfillmentItemsFingerprint(items)}`
+}
+
+export function readPendingNativeFulfillmentIntents(
+  storage: MinimalStorage | null = getDefaultStorage()
+): Record<string, PersistedNativeFulfillmentIntent> {
+  const merged: Record<string, PersistedNativeFulfillmentIntent> = {}
+  for (const [k, v] of memoryPendingFulfillmentIntents.entries()) {
+    merged[k] = v
+  }
+  if (!storage) return merged
+  try {
+    const raw = storage.getItem(NATIVE_FULFILL_INTENTS_STORAGE_KEY)
+    if (!raw) return merged
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return merged
+    for (const [k, v] of Object.entries(parsed as Record<string, PersistedNativeFulfillmentIntent>)) {
+      if (v && typeof v.clientRef === 'string' && v.clientRef) {
+        merged[k] = v
+        memoryPendingFulfillmentIntents.set(k, v)
+      }
+    }
+  } catch {
+    // Fall back to in-memory map if sessionStorage read fails
+  }
+  return merged
+}
+
+function writePendingNativeFulfillmentIntents(
+  map: Record<string, PersistedNativeFulfillmentIntent>,
+  storage: MinimalStorage | null = getDefaultStorage()
+): void {
+  memoryPendingFulfillmentIntents.clear()
+  for (const [k, v] of Object.entries(map)) {
+    memoryPendingFulfillmentIntents.set(k, v)
+  }
+  if (!storage) return
+  try {
+    storage.setItem(NATIVE_FULFILL_INTENTS_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // In-memory map still retains clientRef across in-session reloads
+  }
+}
+
+/**
+ * R4 P1-2: Retains a stable `client_fulfillment_ref` for identical `(orderId, locationId, items)`
+ * attempts across uncertain network/5xx errors until server state confirms creation or a
+ * definite 4xx rejection occurs.
+ */
+export function getOrCreatePendingFulfillmentIntent(
+  params: {
+    orderId: string
+    locationId: string
+    items: ReadonlyArray<{ id: string; quantity: number }>
+    carrier?: string
+  },
+  storage: MinimalStorage | null = getDefaultStorage()
+): PersistedNativeFulfillmentIntent {
+  const itemsFingerprint = buildFulfillmentItemsFingerprint(params.items)
+  const signature = buildStableFulfillmentAttemptSignature(
+    params.orderId,
+    params.locationId,
+    params.items
+  )
+  const map = readPendingNativeFulfillmentIntents(storage)
+  const existing = map[signature]
+  if (existing && existing.clientRef) {
+    return existing
+  }
+  const created: PersistedNativeFulfillmentIntent = {
+    signature,
+    orderId: params.orderId.trim(),
+    locationId: params.locationId.trim(),
+    carrier: (params.carrier || '').trim(),
+    itemsFingerprint,
+    clientRef: generateIdempotencyKey('fulref'),
+    updatedAt: new Date().toISOString(),
+  }
+  map[signature] = created
+  writePendingNativeFulfillmentIntents(map, storage)
+  return created
+}
+
+export function clearPendingFulfillmentIntent(
+  signature: string,
+  storage: MinimalStorage | null = getDefaultStorage()
+): void {
+  const map = readPendingNativeFulfillmentIntents(storage)
+  if (!(signature in map)) return
+  delete map[signature]
+  writePendingNativeFulfillmentIntents(map, storage)
+}
+
+/**
+ * Clears any stored pending fulfillment intent whose `client_fulfillment_ref` is already
+ * present on the freshly reloaded order snapshot (meaning the server DID persist that package).
+ */
+export function reconcilePendingFulfillmentIntentsForOrder(
+  order: NativeMedusaOrderDetail,
+  storage: MinimalStorage | null = getDefaultStorage()
+): string[] {
+  const map = readPendingNativeFulfillmentIntents(storage)
+  const knownRefs = new Set<string>()
+  for (const f of order.fulfillments || []) {
+    if (typeof f.metadata?.client_fulfillment_ref === 'string' && f.metadata.client_fulfillment_ref) {
+      knownRefs.add(f.metadata.client_fulfillment_ref)
+    }
+  }
+  const cleared: string[] = []
+  let changed = false
+  for (const [sig, intent] of Object.entries(map)) {
+    if (intent.orderId === order.id && knownRefs.has(intent.clientRef)) {
+      delete map[sig]
+      cleared.push(intent.clientRef)
+      changed = true
+    }
+  }
+  if (changed) {
+    writePendingNativeFulfillmentIntents(map, storage)
+  }
+  return cleared
+}
+
+export function resetPendingFulfillmentIntentsForTest(
+  storage: MinimalStorage | null = getDefaultStorage()
+): void {
+  memoryPendingFulfillmentIntents.clear()
+  if (storage) {
+    try {
+      storage.setItem(NATIVE_FULFILL_INTENTS_STORAGE_KEY, '{}')
+    } catch {
+      // Ignore in tests
+    }
+  }
+}
+
+/**
  * R3 P1-2: Strictly resolves the newly created fulfillment by searching ALL fulfillments
  * (including already-shipped and canceled packages — NEVER pre-filtering out shipped ones!)
  * for an EXACT unique `metadata.client_fulfillment_ref === clientRef` match.
@@ -1747,6 +1983,16 @@ export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-C
       : '浏览器本地会话存储不可用或空间已满，无法落盘退款幂等键，已阻止本次退款提交。'
   }
   if (err instanceof NativeOrderPartialFulfillError) {
+    if (err.reason === 'create_uncertain') {
+      return isEn
+        ? 'Fulfillment creation outcome is uncertain (network drop or server error). Writes are locked while reloading order details to verify whether the package was created.'
+        : '发货单创建结果未确认（网络中断或服务异常），已锁定写入并正在重新加载订单详情以核实是否已建单。'
+    }
+    if (err.reason === 'shipment_uncertain') {
+      return isEn
+        ? 'Shipment confirmation outcome is uncertain (conflict, network drop, or server error). Writes are locked while reloading order details to verify package status.'
+        : '发货确认结果未确认（状态冲突、网络中断或服务异常），已锁定写入并正在重新加载订单详情以核实包裹状态。'
+    }
     if (err.reason === 'already_shipped_fulfillment') {
       return isEn
         ? 'The newly created fulfillment was already marked shipped by another operation. Writes are locked; reload to verify tracking records.'
@@ -2023,20 +2269,37 @@ export const phase4OrdersApi = {
 
     if (existingFulfillment) {
       const shipmentItems = deriveShipmentItemsForFulfillment(order, existingFulfillment)
-      const updated = await phase4OrdersApi.createOrderShipment(
-        order.id,
-        existingFulfillment.id,
-        {
-          items: shipmentItems,
-          labels,
-          ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
-        },
-        signal
-      )
-      return {
-        order: updated,
-        fulfillmentId: existingFulfillment.id,
-        createdNewFulfillment: false,
+      try {
+        const updated = await phase4OrdersApi.createOrderShipment(
+          order.id,
+          existingFulfillment.id,
+          {
+            items: shipmentItems,
+            labels,
+            ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
+          },
+          signal
+        )
+        return {
+          order: updated,
+          fulfillmentId: existingFulfillment.id,
+          createdNewFulfillment: false,
+        }
+      } catch (err) {
+        if (isUncertainFulfillmentMutationError(err)) {
+          const status = err instanceof AdminApiError ? err.status : 503
+          const code = err instanceof AdminApiError ? err.code : 'SHIPMENT_OUTCOME_UNCERTAIN'
+          const msg = err instanceof Error ? err.message : 'Shipment request outcome is uncertain'
+          throw new NativeOrderPartialFulfillError(
+            status,
+            msg,
+            code,
+            existingFulfillment.id,
+            null,
+            { requiresHardWriteLock: false, reason: 'shipment_uncertain' }
+          )
+        }
+        throw err
       }
     }
 
@@ -2058,23 +2321,46 @@ export const phase4OrdersApi = {
       throw new AdminApiError(400, 'No unfulfilled items available to ship', 'NO_UNFULFILLED_ITEMS')
     }
 
-    const clientRef = generateIdempotencyKey('fulref')
+    const pendingIntent = getOrCreatePendingFulfillmentIntent({
+      orderId: order.id,
+      locationId: cleanLocationId,
+      items: fulfillItems,
+      carrier,
+    })
+    const clientRef = pendingIntent.clientRef
     const metadata: Record<string, unknown> = {
       ...(carrier.trim() ? { carrier: carrier.trim() } : {}),
       client_fulfillment_ref: clientRef,
     }
     const beforeIds = new Set((order.fulfillments || []).map(f => f.id))
 
-    let afterFulfill = await phase4OrdersApi.createOrderFulfillment(
-      order.id,
-      {
-        items: fulfillItems,
-        location_id: cleanLocationId,
-        ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
-        metadata,
-      },
-      signal
-    )
+    let afterFulfill: NativeMedusaOrderDetail
+    try {
+      afterFulfill = await phase4OrdersApi.createOrderFulfillment(
+        order.id,
+        {
+          items: fulfillItems,
+          location_id: cleanLocationId,
+          ...(noNotification !== undefined ? { no_notification: noNotification } : {}),
+          metadata,
+        },
+        signal
+      )
+    } catch (err) {
+      if (isUncertainFulfillmentMutationError(err)) {
+        // R4 P1-2: Keep clientRef & force lock + dual-GET reload to verify whether server created the fulfillment!
+        const status = err instanceof AdminApiError ? err.status : 503
+        const code = err instanceof AdminApiError ? err.code : 'FULFILLMENT_CREATE_UNCERTAIN'
+        const msg =
+          err instanceof Error ? err.message : 'Fulfillment creation outcome is uncertain'
+        throw new NativeOrderPartialFulfillError(status, msg, code, null, null, {
+          requiresHardWriteLock: false,
+          reason: 'create_uncertain',
+        })
+      }
+      clearPendingFulfillmentIntent(pendingIntent.signature)
+      throw err
+    }
 
     // R3 P1-2: Strictly resolve the created fulfillment across ALL fulfillments (including shipped!)
     // using exact unique `client_fulfillment_ref`. NEVER guess unlabeled packages!
@@ -2082,6 +2368,9 @@ export const phase4OrdersApi = {
       failureReason: 'missing' | 'ambiguous' | 'already_shipped' | 'canceled',
       snapshot: NativeMedusaOrderDetail | null
     ): never => {
+      if (failureReason === 'already_shipped' || failureReason === 'canceled') {
+        clearPendingFulfillmentIntent(pendingIntent.signature)
+      }
       if (failureReason === 'already_shipped') {
         throw new NativeOrderPartialFulfillError(
           409,
@@ -2154,6 +2443,7 @@ export const phase4OrdersApi = {
       throw throwResolutionFailure(resolved.reason, afterFulfill)
     }
 
+    clearPendingFulfillmentIntent(pendingIntent.signature)
     const createdFulfillment = resolved.fulfillment
     const shipmentItems = deriveShipmentItemsForFulfillment(afterFulfill, createdFulfillment)
     try {

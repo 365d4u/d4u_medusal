@@ -177,6 +177,8 @@ function createStrictPhase4MockMedusa() {
     delayNextRefundMs: 0,
     injectAmbiguousConcurrentFulfillFor: null as string | null,
     injectAlreadyShippedWithOtherUpsFor: null as string | null,
+    injectConcurrentUpsFor: null as string | null,
+    conflictNextShipmentAlreadyShippedFor: null as string | null,
     omitFulfillmentsInCreateRespFor: null as string | null,
     omitFinanceFor: new Set<string>(['ord_std_refetch503']),
     holdNextRefundFor: null as string | null,
@@ -620,6 +622,128 @@ function createStrictPhase4MockMedusa() {
         },
       ],
     },
+    ord_std_r4_conflict: {
+      id: 'ord_std_r4_conflict',
+      display_id: 9107,
+      status: 'pending',
+      fulfillment_status: 'not_fulfilled',
+      payment_status: 'captured',
+      email: 'r4.conflict@example.com',
+      currency_code: 'usd',
+      total: 260,
+      created_at: '2026-12-16T11:10:00.000Z',
+      updated_at: '2026-12-16T11:10:00.000Z',
+      canceled_at: null,
+      address_verified: true,
+      summary: {
+        paid_total: 260,
+        refunded_total: 0,
+        current_order_total: 260,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_7', email: 'r4.conflict@example.com', first_name: 'Nora', last_name: 'Wu' },
+      items: [
+        {
+          id: 'orli_9107_a',
+          title: 'Iced Cuban Chain 10mm',
+          quantity: 2,
+          unit_price: 130,
+          variant_sku: 'CUBAN-10MM',
+          detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Nora',
+        last_name: 'Wu',
+        address_1: '500 Pine St',
+        city: 'Seattle',
+        province: 'WA',
+        postal_code: '98101',
+        country_code: 'us',
+        phone: '+1 206-555-0177',
+      },
+      fulfillments: [],
+      payment_collections: [
+        {
+          id: 'pay_col_9107',
+          currency_code: 'usd',
+          status: 'completed',
+          payments: [
+            {
+              id: 'pay_9107_paypal',
+              provider_id: 'pp_paypal_paypal',
+              currency_code: 'usd',
+              amount: 260,
+              captured_at: '2026-12-16T11:11:00.000Z',
+              canceled_at: null,
+              captures: [{ id: 'cap_9107_1', amount: 260, created_at: '2026-12-16T11:11:00.000Z' }],
+              refunds: [],
+            },
+          ],
+        },
+      ],
+    },
+    ord_std_r4_drop: {
+      id: 'ord_std_r4_drop',
+      display_id: 9108,
+      status: 'pending',
+      fulfillment_status: 'not_fulfilled',
+      payment_status: 'captured',
+      email: 'r4.drop@example.com',
+      currency_code: 'usd',
+      total: 300,
+      created_at: '2026-12-16T11:20:00.000Z',
+      updated_at: '2026-12-16T11:20:00.000Z',
+      canceled_at: null,
+      address_verified: true,
+      summary: {
+        paid_total: 300,
+        refunded_total: 0,
+        current_order_total: 300,
+        pending_difference: 0,
+      },
+      customer: { id: 'cus_8', email: 'r4.drop@example.com', first_name: 'Owen', last_name: 'Li' },
+      items: [
+        {
+          id: 'orli_9108_a',
+          title: 'VVS Signet Ring',
+          quantity: 2,
+          unit_price: 150,
+          variant_sku: 'SIGNET-VVS',
+          detail: { fulfilled_quantity: 0, shipped_quantity: 0, written_off_quantity: 0 },
+        },
+      ],
+      shipping_address: {
+        first_name: 'Owen',
+        last_name: 'Li',
+        address_1: '600 Elm St',
+        city: 'Boston',
+        province: 'MA',
+        postal_code: '02108',
+        country_code: 'us',
+        phone: '+1 617-555-0166',
+      },
+      fulfillments: [],
+      payment_collections: [
+        {
+          id: 'pay_col_9108',
+          currency_code: 'usd',
+          status: 'completed',
+          payments: [
+            {
+              id: 'pay_9108_paypal',
+              provider_id: 'pp_paypal_paypal',
+              currency_code: 'usd',
+              amount: 300,
+              captured_at: '2026-12-16T11:21:00.000Z',
+              canceled_at: null,
+              captures: [{ id: 'cap_9108_1', amount: 300, created_at: '2026-12-16T11:21:00.000Z' }],
+              refunds: [],
+            },
+          ],
+        },
+      ],
+    },
   }
 
   const customOrder = {
@@ -906,6 +1030,8 @@ function createStrictPhase4MockMedusa() {
         buildOrderCenterSummaryFromNative(nativeOrders.ord_std_ocean, isSuper),
         buildOrderCenterSummaryFromNative(nativeOrders.ord_std_refetch503, isSuper),
         buildOrderCenterSummaryFromNative(nativeOrders.ord_std_ambig, isSuper),
+        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_r4_conflict, isSuper),
+        buildOrderCenterSummaryFromNative(nativeOrders.ord_std_r4_drop, isSuper),
         buildCustomCenterSummary(),
       ]
       const kind = url.searchParams.get('order_kind')
@@ -1133,6 +1259,36 @@ function createStrictPhase4MockMedusa() {
           // Metadata stripped so client cannot match client_fulfillment_ref -> MUST treat as ambiguous!
           metadata: { carrier: 'DHL' },
         })
+      } else if (state.injectConcurrentUpsFor === id) {
+        state.injectConcurrentUpsFor = null
+        // R4 P1-1: Another operator concurrently created unlabeled UPS (unshipped),
+        // while our newly created DHL has exact client_fulfillment_ref!
+        nat.fulfillments.push({
+          id: 'ful_ups_r4_conflict',
+          location_id: body.location_id.trim(),
+          packed_at: '2026-12-17T03:58:00.000Z',
+          shipped_at: null,
+          delivered_at: null,
+          canceled_at: null,
+          items: [{ id: `fi_ups_r4_${fulSeq}`, line_item_id: items[0].id, quantity: 1 }],
+          labels: [],
+          metadata: { carrier: 'UPS' },
+        })
+        nat.fulfillments.push({
+          id: newFulId,
+          location_id: body.location_id.trim(),
+          packed_at: '2026-12-17T04:00:00.000Z',
+          shipped_at: null,
+          delivered_at: null,
+          canceled_at: null,
+          items: items.map((i, idx) => ({
+            id: `fi_${fulSeq}_${idx}`,
+            line_item_id: i.id,
+            quantity: i.quantity,
+          })),
+          labels: [],
+          metadata: (body.metadata as Record<string, unknown> | undefined) ?? null,
+        })
       } else {
         nat.fulfillments.push({
           id: newFulId,
@@ -1179,6 +1335,18 @@ function createStrictPhase4MockMedusa() {
         heldShipmentStartedResolve?.()
         await new Promise<void>(resolve => {
           heldShipmentResolve = resolve
+        })
+      }
+
+      if (state.conflictNextShipmentAlreadyShippedFor === id) {
+        state.conflictNextShipmentAlreadyShippedFor = null
+        // R4 P1-1: Another operator shipped this DHL package right before our shipment POST -> 409!
+        ful.shipped_at = '2026-12-17T04:04:00.000Z'
+        ful.labels = [{ tracking_number: 'OTHER-OP-DHL-SHIPPED', tracking_url: '', label_url: '' }]
+        state.shipmentPosts.push({ orderId: id, fulfillmentId, status: 409, body })
+        return sendJson(409, {
+          code: 'ORDER_ACTION_CONFLICT',
+          message: 'Fulfillment was already shipped',
         })
       }
 
@@ -1836,6 +2004,107 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
       'When own fulfillment is already shipped, MUST NEVER attach DHL tracking to remaining unlabeled UPS package!'
     )
     assert.equal(await page.locator('[data-testid="native-ship-submit-btn"]').isDisabled(), true)
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+
+    // 9d. R4 P1-1: Shipment 409 after concurrent UPS creation -> auto-reload switches target to UPS
+    // and MUST immediately clear DHL trackingNumber & trackingUrl so retry CANNOT write DHL onto UPS!
+    await page.click('[data-testid="order-row-#9107"]')
+    await page.waitForSelector('[data-testid="native-ship-location-select"]')
+    await page.fill('[data-testid="native-fulfill-qty-orli_9107_a"]', '1')
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-LOST-1')
+    await page.fill('[data-testid="native-ship-tracking-url"]', 'https://dhl.example.com/DHL-LOST-1')
+    state.injectConcurrentUpsFor = 'ord_std_r4_conflict'
+    state.conflictNextShipmentAlreadyShippedFor = 'ord_std_r4_conflict'
+    const shipBeforeR4Conflict = state.shipmentPosts.length
+    await page.click('[data-testid="native-ship-submit-btn"]')
+
+    // Wait for auto-reload to switch target to UPS & show target-changed notice with CLEARED inputs!
+    await page.waitForSelector('[data-testid="native-ship-target-changed-notice"]')
+    await page.waitForSelector('[data-testid="native-ship-target-fulfillment"]')
+    const targetFulText = await page.locator('[data-testid="native-ship-target-fulfillment"]').textContent()
+    assert.ok(targetFulText?.includes('ful_ups_r4_conflict'))
+    assert.equal(
+      await page.locator('[data-testid="native-ship-tracking-number"]').inputValue(),
+      '',
+      'After 409 switches target from shipped DHL to UPS, tracking number MUST be cleared!'
+    )
+    assert.equal(
+      await page.locator('[data-testid="native-ship-tracking-url"]').inputValue(),
+      '',
+      'After 409 switches target from shipped DHL to UPS, tracking URL MUST be cleared!'
+    )
+    // Clicking submit immediately MUST be blocked by empty tracking validation — ZERO shipment POST to UPS!
+    assert.equal(state.shipmentPosts.length, shipBeforeR4Conflict + 1)
+    assert.equal(state.shipmentPosts[state.shipmentPosts.length - 1].status, 409)
+    await page.click('[data-testid="native-ship-submit-btn"]')
+    await page.waitForSelector('[data-testid="native-ship-error"]')
+    assert.equal(
+      state.shipmentPosts.length,
+      shipBeforeR4Conflict + 1,
+      'Retry without re-entering tracking MUST NOT attach DHL tracking to UPS!'
+    )
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
+
+    // 9e. R4 P1-2: Fulfillment create returns 200 on server, then browser response is DROPPED (Failed to fetch)!
+    // Must lock writes, auto-reload dual-GET, discover the created fulfillment, clear tracking, and NEVER duplicate create!
+    await page.click('[data-testid="order-row-#9108"]')
+    await page.waitForSelector('[data-testid="native-ship-location-select"]')
+    await page.fill('[data-testid="native-fulfill-qty-orli_9108_a"]', '1')
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-DROP-01')
+
+    let droppedOnce = false
+    const dropRoutePattern = '**/api/admin/orders/ord_std_r4_drop/fulfillments*'
+    await page.route(dropRoutePattern, async route => {
+      if (
+        !droppedOnce &&
+        route.request().method() === 'POST' &&
+        !route.request().url().includes('/shipments')
+      ) {
+        droppedOnce = true
+        // Forward to real mock backend so fulfillment IS committed on server, then drop response!
+        await route.fetch()
+        await route.abort('failed')
+        return
+      }
+      await route.continue()
+    })
+
+    const r4DropFulBefore = state.fulfillmentPosts.filter(p => p.orderId === 'ord_std_r4_drop').length
+    const r4DropShipBefore = state.shipmentPosts.filter(p => p.orderId === 'ord_std_r4_drop').length
+    await page.click('[data-testid="native-ship-submit-btn"]')
+
+    // Auto-reload MUST run after Failed to fetch and switch form to ship_existing for the committed package!
+    await page.waitForSelector('[data-testid="native-unshipped-fulfillments"]')
+    await page.waitForSelector('[data-testid="native-ship-target-changed-notice"]')
+    assert.equal(
+      state.fulfillmentPosts.filter(p => p.orderId === 'ord_std_r4_drop').length,
+      r4DropFulBefore + 1
+    )
+    assert.equal(
+      await page.locator('[data-testid="native-ship-tracking-number"]').inputValue(),
+      '',
+      'Tracking number MUST be cleared after uncertain create reload so operator verifies package!'
+    )
+    await page.unroute(dropRoutePattern)
+
+    // Operator re-enters tracking & submits -> MUST ship existing fulfillment with ZERO duplicate create!
+    await page.fill('[data-testid="native-ship-tracking-number"]', 'DHL-DROP-01')
+    await page.click('[data-testid="native-ship-submit-btn"]')
+    await page.waitForSelector('[data-testid="native-tracking-list"]')
+    await page.waitForFunction(() =>
+      Boolean(document.querySelector('[data-testid="native-tracking-list"]')?.textContent?.includes('DHL-DROP-01'))
+    )
+    assert.equal(
+      state.fulfillmentPosts.filter(p => p.orderId === 'ord_std_r4_drop').length,
+      r4DropFulBefore + 1,
+      'MUST NEVER create a second duplicate fulfillment after response-lost create!'
+    )
+    assert.equal(
+      state.shipmentPosts.filter(p => p.orderId === 'ord_std_r4_drop').length,
+      r4DropShipBefore + 1
+    )
     await page.keyboard.press('Escape')
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
 
