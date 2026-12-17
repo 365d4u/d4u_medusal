@@ -6,7 +6,7 @@ import type { Connection } from '../src/modules/customization/store'
 import snapshot from '../src/modules/customization/migrations/.snapshot-customization.json'
 
 export async function customizationCatalog(db: Connection) {
-  const actualNames = await db.query("SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND (starts_with(tablename,'d4u_custom_') OR starts_with(tablename,'d4u_crm_')) ORDER BY tablename")
+  const actualNames = await db.query("SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND (starts_with(tablename,'d4u_custom_') OR starts_with(tablename,'d4u_crm_') OR tablename='d4u_shipping_fee_bill') ORDER BY tablename")
   const tables = actualNames.rows.map(r => r.tablename)
   const rows = async (select: string) => (await db.query(`WITH tbl AS (
     SELECT oid, relname FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relname=ANY($1::text[])

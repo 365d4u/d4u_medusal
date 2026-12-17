@@ -9,6 +9,7 @@ import { paidSmtpSettings } from '../lib/paid-smtp'
 import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
 
 export interface ReceiptItem {
+  item_type?: 'custom_order'
   order_id: string
   order_no: string
   label: string
@@ -21,7 +22,7 @@ export interface ReceiptEmail {
   paid_at?: string | null
   recipient: string
   currency_code: string
-  items: ReceiptItem[]
+  items: (ReceiptItem | { item_type: 'shipping_fee_bill'; order_id: string; order_no: string; label: string; source_order_no: string; amount_cents: number })[]
 }
 
 const stages = [
@@ -45,6 +46,12 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
   const total = money(receipt.items.reduce((sum, item) => sum + item.amount_cents, 0))
   const ordersUrl = origin + '/account/custom-orders'
   const orders = receipt.items.map(item => {
+    if (item.item_type === 'shipping_fee_bill') {
+      const title = 'Shipping fee ' + item.order_no
+      const details = item.label + '\nOrder #' + item.source_order_no
+      const amount = money(item.amount_cents)
+      return { html: detailCard({ title, details, amount }), text: [title, details, amount].join('\n') }
+    }
     const progressUrl = ordersUrl + '/' + encodeURIComponent(item.order_id)
     const stage = stages[item.stage] ?? stages[0]
     const progress = `Paid ${progressMoney(item.total_paid_cents)} / ${progressMoney(item.grand_total_cents)}`
@@ -57,24 +64,25 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
       text: [title, item.label, `This payment  ${amount}`, stage, progress, 'View Order Progress', progressUrl].join('\n'),
     }
   })
-  const heading = 'Custom payment received'
+  const shippingOnly = receipt.items.every(i => i.item_type === 'shipping_fee_bill')
+  const heading = shippingOnly ? 'Shipping payment received' : 'Custom payment received'
   const received = receiptDate(receipt.paid_at)
   const action = 'Track 4-Stage Progress'
-  const url = orders.length === 1 ? orders[0].progressUrl : ordersUrl
+  const url = orders.length === 1 ? orders[0].progressUrl ?? ordersUrl : ordersUrl
   const note = 'Your payment goes toward your physical jewelry. Concept sketches and 3D design previews are included at no extra cost.'
   const html = brandEmailLayout({
     heading, badge: 'CUSTOM STUDIO',
-    preheader: `We received ${total} toward your custom jewelry. Follow the progress of your order.`,
+    preheader: shippingOnly ? `We received ${total} for shipping.` : `We received ${total} toward your custom jewelry. Follow the progress of your order.`,
     bodyHtml: [
       paymentBadge(), emailIntro(heading, received), amountCard('Amount Settled', total),
-      ...orders.map(order => order.html), emailButton(action, url), emailNote(note),
+      ...orders.map(order => order.html), ...(shippingOnly ? [] : [emailButton(action, url), emailNote(note)]),
     ].join('\n'),
   })
   const text = [
     paymentConfirmed, heading, ...(received ? [received] : []), `Amount Settled  ${total}`, '',
-    orders.map(order => order.text).join('\n\n'), '', action, url, '', note, '', brandFooterText,
+    orders.map(order => order.text).join('\n\n'), ...(shippingOnly ? [] : ['', action, url, '', note]), '', brandFooterText,
   ].join('\n')
-  return { subject: '365D4U custom order payment received', html, text }
+  return { subject: shippingOnly ? '365D4U shipping payment received' : '365D4U custom order payment received', html, text }
 }
 
 export function customEmailSender(env: NodeJS.ProcessEnv = process.env, createTransport = require('nodemailer').createTransport) {

@@ -160,7 +160,13 @@ test('One Orders permission covers both order sources without granting mutation 
  assert.deepEqual(STAFF_PAGES.find(p=>p.id==='orders')?.paths,
   ['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'])
  assert.deepEqual(STAFF_PAGES.find(p=>p.id==='invoices'),
-  {id:'invoices',label:'Invoices',paths:['/order-center'],api:['invoices']})
+  {id:'invoices',label:'Invoices',paths:['/order-center','/invoices'],api:['invoices']})
+ for(const suffix of ['', '/resend', '/void']){
+  const endpoint='/admin/invoices/123'+suffix
+  assert.equal(allowsStaffRequest(grant,'POST',endpoint),false)
+  assert.equal(allowsStaffRequest({...grant,pages:['invoices']},'POST',endpoint),false)
+  assert.equal(allowsStaffRequest({...grant,pages:['invoices'],create_invoices:true},'POST',endpoint),true)
+ }
  assert.equal(STAFF_PAGES.filter(p=>p.id==='orders').length,1)
  assert.equal(STAFF_PAGES.some(p=>['order-management','legacy-orders','promotions','prices'].includes(p.id)),false)
  for(const endpoint of ['/admin/orders','/admin/legacy-orders','/admin/order-management','/admin/order-management/pdf']){

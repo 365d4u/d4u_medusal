@@ -1,6 +1,7 @@
 import { MedusaService } from '@medusajs/framework/utils'
 import { database } from '../payment-shared/security'
 import { getProductSpecByProductId, listProductSpecsByProductIds, upsertProductSpec, type ProductSpecInput } from './product-specs'
+import D4uShippingFeeBill from './models/shipping-fee-bill'
 import CustomProductSpec from './models/custom-product-spec'
 import D4uCustomThresholdPolicy from './models/threshold-policy'
 import D4uCustomOrder from './models/order'
@@ -17,6 +18,7 @@ import D4uCustomOutboxEvent from './models/outbox-event'
 import D4uCrmContactLink from './models/crm-contact-link'
 
 export default class CustomizationService extends MedusaService({
+  D4uShippingFeeBill,
   CustomProductSpec,
   D4uCrmContactLink,
   D4uCustomPaymentIntent,

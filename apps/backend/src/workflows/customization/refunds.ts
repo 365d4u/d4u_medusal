@@ -1,3 +1,5 @@
+import { changeBill, getBill, rawCents } from '../../modules/customization/shipping-bills'
+import { assertRefundShippingFeeBillInput } from '../../shared/contracts'
 import { customReceipt } from '../../lib/tracking/authoritative'
 import { updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { randomUUID } from 'node:crypto'
@@ -17,7 +19,9 @@ type Refund = Row & { id: string; refund_no: string; status: GatewayRefund['stat
   provider_refund_id: string | null; created_at: Date | string; metadata_json: Row }
 
 function publicRefund(r: Refund) {
-  return { id: r.id, refund_no: r.refund_no, custom_order_id: r.custom_order_id, tranche_id: r.tranche_id,
+  return { id: r.id, refund_no: r.refund_no,
+    ...(r.metadata_json.shipping_fee_bill_id && { shipping_fee_bill_id: r.metadata_json.shipping_fee_bill_id }),
+    custom_order_id: r.custom_order_id, tranche_id: r.tranche_id,
     payment_intent_id: r.payment_intent_id, amount_cents: Number(r.amount_cents), currency_code: r.currency_code,
     provider: r.provider, provider_refund_id: r.provider_refund_id, status: r.status, failure_reason: r.failure_reason, completed_at: r.completed_at }
 }
@@ -49,7 +53,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
   const reserved = await rt.transaction(async tx => {
     const id = target === 'order' ? await resolveCustomOrderId(tx, identifier!) : identifier!
     const { order, intent } = await lockTarget(tx, target, id)
-    const selector = order ? 'custom_order_id=$1' : 'payment_intent_id=$1 AND custom_order_id IS NULL'
+    const selector = order ? 'custom_order_id=$1' : "payment_intent_id=$1 AND custom_order_id IS NULL AND metadata_json->>'shipping_fee_bill_id' IS NULL"
     let refund = (await tx.query<Refund>('SELECT * FROM d4u_custom_refund WHERE ' + selector + ' AND idempotency_key=$2 FOR UPDATE', [id, key])).rows[0]
     const retry = !!refund
     let origin: PaymentIntent | undefined = intent
@@ -112,6 +116,48 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
   return completeReservedRefund(rt, reserved.refund, reserved.origin, reserved.retry!, lookupId)
 }
 
+// A bill uses the settled card intent, never a custom order tranche. Namespace
+// its key per bill because several bills may share one provider capture.
+export async function refundShippingFeeBill(rt: CustomizationRuntime, { actor, id, body }: Command) {
+  requireFinance(actor)
+  const { amount_cents: amount, reason, idempotency_key, provider_refund_id: lookupId } = assertRefundShippingFeeBillInput(body)
+  const reserved = await rt.transaction(async tx => {
+    const bill = await getBill(tx,id!,true)
+    const key = JSON.stringify(['shipping',bill.id,idempotency_key])
+    const linked = (await tx.query(`SELECT id FROM d4u_custom_payment_intent WHERE status='settled'
+      AND payment_card_id=$1 AND payment_provider=$2 AND provider_payment_id=$3 AND currency_code=$4
+      AND selected_order_ids_json ? $5 AND deleted_at IS NULL`,
+      [bill.paid_payment_card_id,bill.provider,bill.provider_payment_id,bill.currency_code,bill.id])).rows[0]
+    if (!linked) conflict('A settled original payment is required')
+    const origin = await getIntent(tx,linked.id)
+    let refund = (await tx.query<Refund>(`SELECT * FROM d4u_custom_refund WHERE payment_intent_id=$1
+      AND custom_order_id IS NULL AND idempotency_key=$2 FOR UPDATE`,[origin.id,key])).rows[0]
+    const retry = !!refund
+    if (refund) {
+      if (refund.deleted_at || refund.metadata_json.shipping_fee_bill_id !== bill.id ||
+          refund.reason !== reason || Number(refund.amount_cents) !== amount) conflict('Refund idempotency key already used')
+      if (lookupId && (!refund.provider.startsWith('paypal_') || (refund.provider_refund_id && refund.provider_refund_id !== lookupId)))
+        conflict('Refund reference differs from the saved request')
+      if (refund.status !== 'pending' || Date.parse(refund.metadata_json.lease_until) > Date.now()) return { refund, execute: false }
+    } else {
+      if (lookupId) conflict('Only an existing pending PayPal refund can be reconciled by reference')
+      const pending = Number((await tx.query(`SELECT coalesce(sum(amount_cents),0) AS n FROM d4u_custom_refund
+        WHERE payment_intent_id=$1 AND metadata_json->>'shipping_fee_bill_id'=$2 AND status='pending'`,[origin.id,bill.id])).rows[0].n)
+      if (bill.status !== 'paid' || amount > bill.paid_total_cents - bill.refunded_total_cents - pending)
+        conflict('Refund exceeds available shipping payment')
+      refund = await insert<Refund>(tx,'refund',{ id: newId('rf'), refund_no: newId('d4u_rf'), payment_intent_id: origin.id,
+        idempotency_key: key, amount_cents: amount, raw_amount_cents: rawCents(amount), currency_code: bill.currency_code,
+        provider: origin.payment_provider, provider_family: refundProviderFamily(origin.payment_provider), reason,
+        actor_staff_id: actor.id, metadata_json: { shipping_fee_bill_id: bill.id } })
+    }
+    return { refund: await leaseRefund(tx,refund,randomUUID()), origin, retry, execute: true }
+  })
+  const refund = reserved.execute
+    ? await completeReservedRefund(rt,reserved.refund,reserved.origin,reserved.retry!,lookupId)
+    : publicRefund(reserved.refund)
+  return { bill: await getBill(rt.reader,id!), refund }
+}
+
 async function completeReservedRefund(rt: CustomizationRuntime, reservation: Refund, origin: PaymentIntent | undefined, retry: boolean, lookupId?: string | null) {
   const amount = Number(reservation.amount_cents)
   const offline = reservation.metadata_json.offline_reference
@@ -135,6 +181,8 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
       : { status: 'pending', id: reservation.provider_refund_id }
   }
   const receipt = await rt.transaction(async tx => {
+    const billId = reservation.metadata_json.shipping_fee_bill_id
+    const bill = billId ? await getBill(tx,billId,true) : undefined
     const { order, intent } = await lockTarget(tx, reservation.custom_order_id ? 'order' : 'intent', reservation.custom_order_id ?? reservation.payment_intent_id)
     const r = (await tx.query<Refund>(`SELECT r.*, t.payment_card_id FROM d4u_custom_refund r
       LEFT JOIN d4u_custom_payment_tranche t ON t.id=r.tranche_id AND t.custom_order_id=r.custom_order_id
@@ -142,7 +190,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
     if (r.status !== 'pending' || r.metadata_json.lease_token !== reservation.metadata_json.lease_token) return publicRefund(r)
     const complete = result.status === 'succeeded'
     const refund = await update<Refund>(tx, 'refund', r.id, { status: result.status, provider_refund_id: result.id,
-      metadata_json: { offline_reference: offline, authorization:r.metadata_json.authorization }, completed_at: complete ? new Date().toISOString() : null,
+      metadata_json: { offline_reference: offline, authorization:r.metadata_json.authorization, shipping_fee_bill_id: billId }, completed_at: complete ? new Date().toISOString() : null,
       failure_reason: result.failure_reason ?? unconfirmed ?? (result.status === 'failed' ? 'Gateway declined refund' : null) })
     if (complete && order) {
       if (amount > orderRefundableCents(order, 0)) conflict('Refund exceeds approved amount')
@@ -151,6 +199,16 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
         value_cents:amount,payment_stage:'refund',time:refund.completed_at}))
       await tx.eventSink.append(tx, [domainEvent(order, 'custom_order.refund_recorded', 'refund:' + r.id, {
         refund_id: r.id, tranche_id: r.tranche_id, amount_cents: amount, currency_code: order.currency_code })], r.payment_card_id ?? undefined)
+    } else if (complete && bill && intent) {
+      const total = bill.refunded_total_cents + amount
+      if (bill.status !== 'paid' || total > bill.paid_total_cents || intent.status !== 'settled' ||
+          intent.payment_card_id !== bill.paid_payment_card_id || intent.provider_payment_id !== bill.provider_payment_id ||
+          r.metadata_json.shipping_fee_bill_id !== bill.id) conflict('Shipping allocation changed')
+      await changeBill(tx,bill.id,{ refunded_total_cents: total, raw_refunded_total_cents: rawCents(total),
+        status: total === bill.paid_total_cents ? 'refunded' : 'paid' })
+      await tx.eventSink.append(tx,[paymentEvent('custom_payment_intent',intent.id,'custom_payment_intent.refund_recorded',
+        'refund:' + r.id,{ shipping_fee_bill_id: bill.id, refund_id: r.id, amount_cents: amount,
+          refunded_cents: total, currency_code: bill.currency_code })])
     } else if (complete && intent) {
       const paidBack = Number((await tx.query("SELECT sum(amount_cents) AS n FROM d4u_custom_refund WHERE payment_intent_id=$1 AND status='succeeded'", [intent.id])).rows[0].n)
       if (paidBack === intent.amount_cents) await updateCustomEvidence(tx,intent,'resolved','CAPTURE_REFUNDED')

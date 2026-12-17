@@ -50,7 +50,7 @@ const humanAuth = authenticate('user', ['bearer', 'session', 'api-key'])
 export async function adminIntegrationAccess(req, res, next) {
   if (crmPrincipal(req)) return next()
   const path = req.originalUrl.split('?')[0]
-  const projectAdmin = /^\/admin\/(?:custom-orders|payment-cards|staff-access)(?:\/|$)/i.test(path)
+  const projectAdmin = /^\/admin\/(?:custom-orders|payment-cards|shipping-fee-bills|staff-access)(?:\/|$)/i.test(path)
   const grants = () => {
     if (iamEnabled() && req.auth_context?.actor_type === 'user' &&
       staffIam(req)?.context !== req.auth_context &&

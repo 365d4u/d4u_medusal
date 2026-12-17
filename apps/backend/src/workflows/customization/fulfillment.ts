@@ -1,8 +1,9 @@
+import { recordShippingOverride, shippingGuard } from '../../modules/customization/shipping-guard'
 import { ContractValidationError, assertArtifactReviewBody, assertCompleteCustomOrderRequest, assertReviewArtifactRequest, assertShipCustomOrderRequest, type CustomOrderArtifactReviewEvent } from '../../shared/contracts'
 import { evaluateAutoReleases, shipmentStageBlock } from '../../shared/customization-core'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
 import { orderDetail, progress, progressInput } from '../../modules/customization/queries'
-import { assertOrderVersion, CustomizationError, expireUnissuedOrderIntents, forbidden, notFound, orderForChange, staff, update,
+import { newId, assertOrderVersion, CustomizationError, expireUnissuedOrderIntents, forbidden, notFound, orderForChange, staff, update,
   type CustomizationRuntime, type CustomOrder, type Transaction } from '../../modules/customization/store'
 import type { Command } from './orders'
 
@@ -17,6 +18,8 @@ export async function shipCustomOrder(rt: CustomizationRuntime, { actor, id, bod
   return rt.transaction(async tx => {
     const order = await orderForChange(tx, id!)
     const reason = shipmentStageBlock(order.status, order.stage_started ? order.current_stage : 0)
+    const override = !reason || reason === 'ORDER_NOT_READY_TO_SHIP'
+      ? await shippingGuard(tx,'custom_order',order.id,body,employee.id,'ship',newId('ship')) : undefined
     if (reason) {
       const messages = { ORDER_ALREADY_SHIPPED: 'Order has already shipped', ORDER_ALREADY_COMPLETED: 'Order has already completed',
         ORDER_CANCELLED: 'Order was cancelled', ORDER_NOT_READY_TO_SHIP: 'Final shipment has not been released' }
@@ -35,6 +38,7 @@ export async function shipCustomOrder(rt: CustomizationRuntime, { actor, id, bod
     await tx.checkOrder(order,'ship')
     await tx.query(`INSERT INTO d4u_order_task(order_id,kind,reference,cause) VALUES ($1,'ship','unit',$2)`,
       [order.medusa_order_id,order.id+':'+order.version])
+    await recordShippingOverride(tx,override)
     const shipped_at = await auditTime(tx)
     const result = await update<CustomOrder>(tx, 'order', order.id, { ...shipment, shipped_at, shipped_by: employee.id, status: 'shipped' })
     await expireUnissuedOrderIntents(tx, order.id)

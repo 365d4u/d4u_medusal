@@ -1,3 +1,4 @@
+import { createShippingFeeBill } from '../src/workflows/customization/shipping-bills'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
@@ -41,6 +42,32 @@ function broker(confirm: () => Promise<void>, unroutable = false) {
   }
   return { open, published, closed: () => closed }
 }
+
+test('standalone and bundled receipts include shipping without a fictitious order or extra progress link',async t=>{
+  const {rt,pg,card,settle,draft}=await fixture()
+  t.after(()=>pg.close())
+  const order=await draft()
+  for (const mixed of [false,true]) {
+    const {bill}=await createShippingFeeBill(rt,{actor:admin,body:{source_order_type:'custom_order',
+      source_order_id:order.id,source_order_no:order.order_no,customer_email:order.customer_email,amount_cents:500,
+      requested_shipping_method:'Express',note:'internal-only'}})
+    const issued=await card([{shipping_fee_bill_id:bill.id},...(mixed?[{custom_order_id:order.id,amount_cents:10000}]:[])])
+    await settle(issued.access_token,'shipping-'+mixed)
+  }
+  await receiptOwners(pg)
+  const messages:Row[]=[]
+  const createTransport=()=>({async sendMail(message:Row){messages.push(message);return {accepted:[message.to.address]}},close(){}})
+  await dispatchPendingCustomOutboxEvents(rt,{env:{...env,CUSTOM_ORDER_AMQP_URL:''},createTransport})
+  assert.equal(messages.length,2)
+  const standalone=messages.find(m=>m.subject.includes('shipping'))!
+  const mixed=messages.find(m=>m!==standalone)!
+  assert.match(standalone.text,/Shipping fee SHP-/)
+  assert.doesNotMatch(standalone.text,/Stage|Progress|internal-only/)
+  assert.match(mixed.text,/Express/)
+  assert.match(mixed.text,/105\.00/)
+  assert.match(mixed.text,/View Order Progress/)
+  assert.doesNotMatch(mixed.text,/custom-orders\/shp_|internal-only/)
+})
 
 test('Queue configuration rejects legacy routing before connecting or claiming a delivery', () => {
   for (const queue of [' order_paid ', 'Order_Paid_Test', 'ORDER_PAID.live', 'order_paid:beta', 'order_paid-old', ' LEGACY_Q ', 'ｏｒｄｅｒ＿ｐａｉｄ']) {

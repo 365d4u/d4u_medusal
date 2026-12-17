@@ -1,3 +1,4 @@
+import { Migration20261217093605 } from '../src/modules/customization/migrations/Migration20261217093605'
 import assert from 'node:assert/strict'
 import { Migration20261209000000 } from '../src/modules/customization/migrations/Migration20261209000000'
 import { Migration20261209000001 } from '../src/modules/customization/migrations/Migration20261209000001'
@@ -96,6 +97,8 @@ async function verifyMigrations(db: Connection) {
   assert.equal((await db.query('SELECT settlement_sequence FROM d4u_order_settlement')).rows[0].settlement_sequence,2)
   await apply(Migration20261215081443,'up')
   await apply(Migration20261215081443,'up')
+  await apply(Migration20261217093605,'up')
+  await apply(Migration20261217093605,'up')
   await verifyCheckoutCatalog(db)
 }
 

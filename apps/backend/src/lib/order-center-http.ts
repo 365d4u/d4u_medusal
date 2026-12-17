@@ -1,3 +1,4 @@
+import { UnpaidShippingBills } from '../modules/customization/shipping-guard'
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import type { OrderAccess } from '../adapters/order-center-query'
@@ -57,6 +58,7 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
       const result = await readOrderCenter(reader, access, query, id)
       return res.status(200).json(result)
     } catch (error) {
+      if (error instanceof UnpaidShippingBills) return res.status(409).json(error.response())
       // Never fall back to a second ledger or reveal driver errors, policy data or customer IDs.
       if ((mode==='action' || mode==='replay') && (error instanceof ContractValidationError || error instanceof CustomizationError)
           && !['INVALID_ORDER_QUERY','INVALID_ORDER_ACTION','ORDER_SIGN_IN_REQUIRED','ORDER_ACCESS_DENIED','ORDER_NOT_FOUND',

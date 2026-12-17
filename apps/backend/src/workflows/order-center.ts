@@ -1,3 +1,4 @@
+import { recordShippingOverride, shippingGuard } from '../modules/customization/shipping-guard'
 import { createHash } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { OrderAccess } from '../adapters/order-center-query'
@@ -83,7 +84,7 @@ async function local(rt: CustomizationRuntime,tx: Transaction,actor: Actor,row: 
     }
     case 'ship':
       if (cmd.fulfillment_id) conflict('Custom shipments use a single physical unit')
-      await shipCustomOrder(rt,{actor,id,body:{expected_version,shipping_carrier:cmd.carrier,tracking_number:cmd.tracking_number}})
+      await shipCustomOrder(rt,{actor,id,body:{...cmd,expected_version,shipping_carrier:cmd.carrier,tracking_number:cmd.tracking_number}})
       return id
     case 'complete':
       if (cmd.fulfillment_id) conflict('Custom orders have no native fulfillment')
@@ -144,7 +145,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     if (prior) {
       if (prior.state==='applied' && prior.result.status!=='pending') return {receipt:prior.result,row,replay:true,external:false}
       if (prior.state==='rejected') conflict('Original operation was rejected')
-      const {basis,...saved}=prior.result
+      const {basis,shippingOverride,...saved}=prior.result
       if (prior.state==='applied' && saved.status==='pending') {
         await tx.query("UPDATE d4u_order_action SET state='running' WHERE id=$1",[prior.id])
       }
@@ -155,6 +156,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       if (observed) {
         const receipt={...saved,resource_id:observed.resource_id}
         const state=await finish(tx,receipt,observed.status)
+        if (state==='applied') await recordShippingOverride(tx,shippingOverride)
         return {receipt,row,replay:true,external:false,rejected:state==='rejected'}
       }
       // COMMIT may have succeeded before the process received its reply.
@@ -183,6 +185,8 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     const receipt: OrderCommandReceipt={action_id:key,order_id:id,previous_version:cmd.version,action:cmd.action,status:'applied'}
     if (!native && !['pay','refund'].includes(cmd.action))
       receipt.resource_id=await local(boundRuntime(rt,key,tx),tx,actor,row,cmd,key)
+    const shippingOverride = native && (cmd.action==='fulfill' || cmd.action==='ship')
+      ? await shippingGuard(tx,'native_order',id,cmd,actor.id,cmd.action,key) : undefined
     if (native && ['fulfill','ship','complete'].includes(cmd.action)) {
       const reference=cmd.action==='fulfill' ? cmd.package_id : 'fulfillment_id' in cmd ? cmd.fulfillment_id : null
       const task=await tx.query(`INSERT INTO d4u_order_task(order_id,kind,reference,cause)
@@ -194,7 +198,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       action,previous_version,state,resource_id,address_digest,evidence_hash,result)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [...owner,key,id,hash,cmd.action,cmd.version,external?'running':'applied',receipt.resource_id??null,
-        cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,external?{...receipt,status:'pending',basis}:receipt])
+        cmd.action==='verify_address'?row.address_digest:null,evidence?digest(evidence):null,external?{...receipt,status:'pending',basis,shippingOverride}:receipt])
     if (cmd.action==='verify_address') tx.observeOrder?.(id)
     return {receipt,row,replay:false,external,basis}
   })
@@ -329,7 +333,13 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
       }
       pending()
     }
-    if (await finish(rt.reader,receipt)==='rejected') conflict('Original operation was rejected')
+    const state = cmd.action==='fulfill' || cmd.action==='ship' ? await rt.transaction(async tx=>{
+      const {rows}=await tx.query('SELECT result FROM d4u_order_action WHERE id=$1 FOR UPDATE',[key])
+      const outcome=await finish(tx,receipt)
+      if (outcome==='applied') await recordShippingOverride(tx,rows[0]?.result?.shippingOverride)
+      return outcome
+    }) : await finish(rt.reader,receipt)
+    if (state==='rejected') conflict('Original operation was rejected')
   }
   if (cmd.action==='pay' && receipt.resource_id) {
     const intent=await getIntent(rt.reader,receipt.resource_id)

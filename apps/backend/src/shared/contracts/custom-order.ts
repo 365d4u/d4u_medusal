@@ -1,4 +1,5 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+import type { ShippingBillOverrideInput } from './shipping-fee-bill'
 import { assertPhysicalJewelryAnchor, type PhysicalJewelryAnchor } from './compliance'
 import { isValidIsoDateTime, optionalBoolean } from './validation'
 import {
@@ -184,7 +185,7 @@ export interface PublicArtifactReviewFields {
   reviewed_at: string | null
 }
 
-export interface ShipCustomOrderRequest {
+export interface ShipCustomOrderRequest extends ShippingBillOverrideInput {
   expected_version?: number
   shipping_carrier: string
   tracking_number: string

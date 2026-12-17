@@ -35,13 +35,14 @@ export function renderInvoiceEmail(invoice:any,origin:string){
    text: invoiceEmailText(invoice.display_id, price, products, note, link.href, origin),
  }
 }
-export async function enqueueInvoiceEmail(record:any,invoice:any){
+export async function enqueueInvoiceEmail(record:any,invoice:any,resendKey?:string){
  if(process.env.INVOICE_EMAIL_ENABLED!=='true'||!record.invoice_email_enabled||!record.invoice_email_recipient)return
  const settings=invoiceEmailSettings(),recipient=String(record.invoice_email_recipient).toLowerCase()
  if(!validInvoiceEmail(recipient))throw Error('Invalid invoice recipient')
- const customerKey=invoiceMailKey(settings.environment!,record.display_id,recipient),mail=await customizedMail('invoice',{ORDER_ID:invoice.display_id,PAY_URL:invoice.payment_url,PRICE:'$'+Number(invoice.amount).toFixed(2),AMOUNT:'USD '+Number(invoice.amount).toFixed(2),PRODUCT:invoice.items.map((i:any)=>`${i.title} × ${i.quantity}`).join(', '),NOTE:invoice.customer_note||'',SITE_URL:settings.origin,EMAIL:recipient},renderInvoiceEmail(invoice,settings.origin))
+ const keyFor=(channel:string)=>invoiceMailKey(settings.environment!,record.display_id,recipient,channel)+(resendKey?':resend:'+resendKey:'')
+ const customerKey=keyFor('customer'),mail=await customizedMail('invoice',{ORDER_ID:invoice.display_id,PAY_URL:invoice.payment_url,PRICE:'$'+Number(invoice.amount).toFixed(2),AMOUNT:'USD '+Number(invoice.amount).toFixed(2),PRODUCT:invoice.items.map((i:any)=>`${i.title} × ${i.quantity}`).join(', '),NOTE:invoice.customer_note||'',SITE_URL:settings.origin,EMAIL:recipient},renderInvoiceEmail(invoice,settings.origin))
  for(const channel of ['customer','admin_copy']){
-  const target=channel==='customer'?recipient:settings.copy_to,key=invoiceMailKey(settings.environment!,record.display_id,recipient,channel)
+  const target=channel==='customer'?recipient:settings.copy_to,key=keyFor(channel)
   const payload={environment:settings.environment,order_email:String(invoice.email||'').trim().toLowerCase(),contact_version:Number(record.contact_version||0),order_id:record.order_id,invoice_number:String(record.display_id),channel,recipient:target,customer_recipient:recipient,depends_on:channel==='admin_copy'?customerKey:null,state:'pending',attempts:0,next_at:new Date().toISOString(),message_id:createHash('sha256').update(key).digest('hex'),mail:channel==='customer'?mail:invoiceCopyEmail(record.display_id,recipient,Number(invoice.amount).toFixed(2),mail)}
   if(channel==='admin_copy')payload.mail=await customizedMail('invoice_copy',{ORDER_ID:record.display_id,EMAIL:recipient,AMOUNT:'USD '+Number(invoice.amount).toFixed(2)},payload.mail)
   await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=CASE WHEN d4u_content_record.payload->>'state'='canceled' THEN EXCLUDED.payload WHEN d4u_content_record.payload->>'state' IN ('pending','retry') THEN d4u_content_record.payload||jsonb_build_object('mail',EXCLUDED.payload->'mail','contact_version',EXCLUDED.payload->'contact_version','order_email',EXCLUDED.payload->'order_email') ELSE d4u_content_record.payload END`,['invmail_'+randomUUID(),key,JSON.stringify(payload)])
