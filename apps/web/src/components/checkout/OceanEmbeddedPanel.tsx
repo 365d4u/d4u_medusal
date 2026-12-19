@@ -1,0 +1,348 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Lock } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { isAllowedOceanRedirectUrl } from '@/lib/cart-api'
+import { getOceanMessageGuardForWindow } from '@/lib/ocean-message-guard'
+
+const OCEAN_CARD_SCRIPT_SRC = '/vendor/oceanpayment-0e7a4e5cebd8.js'
+const OCEAN_APPLEPAY_SCRIPT_SRC = '/vendor/oceanpayment-applepay-b57c3ce46ca9.js'
+let oceanMountSequence = 0
+
+export { isAllowedOceanRedirectUrl }
+
+interface OceanWindow extends Window {
+  Oceanpayment?: {
+    init: (
+      sandbox: boolean,
+      cssUrl: string,
+      language: string,
+      options?: Record<string, unknown>
+    ) => void
+    checkout: (fields: Record<string, string>) => void
+  }
+  onePageApplePay?: {
+    init: (
+      sandbox: boolean,
+      options: {
+        language: string
+        terminal: string
+        transactionInfo: {
+          orderCurrency: string
+          orderAmount: string
+          billCountry: string
+          orderNumber: string
+          billAddress: string
+        }
+      }
+    ) => void
+    checkout: (fields: Record<string, string>) => void
+  }
+  oceanpaymentCallBack?: (result: unknown) => void
+  oceanpaymentApplePayCallBack?: (result: unknown) => void
+  opApplepay?: () => void
+}
+
+function loadPinnedScript(src: string): Promise<void> {
+  if (typeof document === 'undefined') {
+    return Promise.reject(new Error('Browser environment required.'))
+  }
+  const existing = document.querySelector<HTMLScriptElement>(
+    `script[src="${src}"]`
+  )
+  if (existing && existing.dataset.loaded === '1') {
+    return Promise.resolve()
+  }
+  return new Promise((resolve, reject) => {
+    const script = existing ?? document.createElement('script')
+    script.src = src
+    script.async = true
+    const onLoad = () => {
+      script.dataset.loaded = '1'
+      resolve()
+    }
+    const onError = () =>
+      reject(new Error('Unable to load secure payment frame. Please retry.'))
+    script.addEventListener('load', onLoad, { once: true })
+    script.addEventListener('error', onError, { once: true })
+    if (!existing) {
+      document.head.appendChild(script)
+    }
+  })
+}
+
+export interface OceanEmbeddedPanelProps {
+  attemptRef: string
+  method: 'Credit Card' | 'ApplePay'
+  sandbox: boolean
+  fields: Record<string, string>
+  onDeclinedOrError: (message: string, options?: { clearAttempt?: boolean }) => void
+  onPaymentComplete?: () => void
+  onProcessingChange?: (processing: boolean) => void
+  submitLabel?: string
+}
+
+/**
+ * Dynamically mounts the pinned Oceanpayment Embedded SDK ONLY while an attempt is
+ * in `awaiting_provider`. Never caches or logs server-signed `fields`.
+ */
+export function OceanEmbeddedPanel({
+  attemptRef,
+  method,
+  sandbox,
+  fields,
+  onDeclinedOrError,
+  onPaymentComplete,
+  onProcessingChange,
+  submitLabel,
+}: OceanEmbeddedPanelProps) {
+  const [ready, setReady] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [sdkError, setSdkError] = useState<string | null>(null)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const fieldsRef = useRef(fields)
+  fieldsRef.current = fields
+  const activeAttemptRef = useRef(attemptRef)
+  activeAttemptRef.current = attemptRef
+  const processingRef = useRef(false)
+  const onProcessingChangeRef = useRef(onProcessingChange)
+  onProcessingChangeRef.current = onProcessingChange
+  const setProcessing = useCallback((processing: boolean) => {
+    if (processingRef.current === processing) return
+    processingRef.current = processing
+    setSubmitting(processing)
+    onProcessingChangeRef.current?.(processing)
+  }, [])
+
+  const submit = useCallback((checkout: () => void) => {
+    if (processingRef.current) return
+    setProcessing(true)
+    try {
+      checkout()
+    } catch {
+      setProcessing(false)
+      onDeclinedOrError('Unable to start secure payment. Please try again.')
+    }
+  }, [setProcessing, onDeclinedOrError])
+
+  const onPaymentCompleteRef = useRef(onPaymentComplete)
+  onPaymentCompleteRef.current = onPaymentComplete
+
+  useEffect(() => {
+    let cancelled = false
+    const mountedAttemptRef = attemptRef
+    const mountToken = `${mountedAttemptRef}:${++oceanMountSequence}`
+    setReady(false)
+    setSdkError(null)
+
+    const win = window as unknown as OceanWindow
+    const guard = getOceanMessageGuardForWindow(window)
+    const expectedIframeId =
+      method === 'ApplePay'
+        ? 'oceanpayment-iframe-applepay'
+        : 'oceanpayment-iframe-card'
+
+    guard.activate({
+      mountToken,
+      attemptRef: mountedAttemptRef,
+      sandbox,
+      method,
+      getActiveIframeWindow: () => {
+        const container = containerRef.current
+        if (!container) return null
+        const iframe =
+          container.querySelector<HTMLIFrameElement>(
+            `iframe#${expectedIframeId}`
+          ) ?? container.querySelector<HTMLIFrameElement>('iframe')
+        if (!iframe || !container.contains(iframe)) return null
+        return iframe.contentWindow
+      },
+    })
+
+    const isStale = () =>
+      cancelled ||
+      activeAttemptRef.current !== mountedAttemptRef ||
+      !guard.isActive(mountToken)
+
+    const handleGatewayCallback = (result: unknown) => {
+      if (isStale()) return
+      setProcessing(false)
+      const rec =
+        result && typeof result === 'object'
+          ? (result as Record<string, unknown>)
+          : null
+      if (rec && typeof rec.msg === 'string' && rec.msg.trim()) {
+        onDeclinedOrError(rec.msg.trim())
+        return
+      }
+      const raw =
+        typeof result === 'string'
+          ? result
+          : rec && typeof rec.data === 'string'
+            ? rec.data
+            : null
+      if (typeof raw === 'string') {
+        try {
+          const parsed = new DOMParser().parseFromString(raw, 'text/xml')
+          const redirect = parsed.querySelector('pay_url')?.textContent?.trim()
+          if (redirect && isAllowedOceanRedirectUrl(redirect, sandbox)) {
+            window.location.assign(new URL(redirect).href)
+            return
+          }
+          if (parsed.querySelector('payment_status')?.textContent === '0') {
+            const details =
+              parsed.querySelector('payment_details')?.textContent?.trim() ||
+              'Card payment was declined. Please check your details or try another payment method.'
+            onDeclinedOrError(details, { clearAttempt: true })
+            return
+          }
+        } catch {
+          // Fall through to authoritative server verification on /checkout/return
+        }
+      }
+      if (onPaymentCompleteRef.current) {
+        onPaymentCompleteRef.current()
+        return
+      }
+      window.location.assign(
+        `/checkout/return?ref=${encodeURIComponent(mountedAttemptRef)}`
+      )
+    }
+
+    const applePayCallback = (result: unknown) => {
+      if (isStale()) return
+      const rec =
+        result && typeof result === 'object'
+          ? (result as Record<string, unknown>)
+          : null
+      if (rec?.code === 2) {
+        win.opApplepay?.()
+      } else if (rec?.code === 3) {
+        setProcessing(false)
+        onDeclinedOrError(
+          'Apple Pay sheet was closed. Choose a payment method to try again.'
+        )
+      } else {
+        handleGatewayCallback(result)
+      }
+    }
+
+    let registeredOpApplepay: (() => void) | undefined
+
+    win.oceanpaymentCallBack = handleGatewayCallback
+    win.oceanpaymentApplePayCallBack = applePayCallback
+
+    void (async () => {
+      try {
+        if (method === 'ApplePay') {
+          await loadPinnedScript(OCEAN_APPLEPAY_SCRIPT_SRC)
+          if (isStale()) return
+          const f = fieldsRef.current
+          win.onePageApplePay?.init(sandbox, {
+            language: 'en_US',
+            terminal: f.terminal ?? '',
+            transactionInfo: {
+              orderCurrency: f.order_currency ?? 'USD',
+              orderAmount: f.order_amount ?? '',
+              billCountry: f.billing_country ?? 'US',
+              orderNumber: f.order_number ?? '',
+              billAddress: f.billing_address ?? '',
+            },
+          })
+          registeredOpApplepay = () => {
+            if (isStale()) return
+            const sdk = win.onePageApplePay
+            if (sdk) submit(() => sdk.checkout(fieldsRef.current))
+          }
+          win.opApplepay = registeredOpApplepay
+          setReady(true)
+        } else {
+          await loadPinnedScript(OCEAN_CARD_SCRIPT_SRC)
+          if (isStale()) return
+          win.Oceanpayment?.init(sandbox, '', 'en_US', { showCardName: false })
+          setReady(true)
+        }
+      } catch {
+        if (isStale()) return
+        setSdkError('Unable to load the secure payment form. Please try again.')
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      setProcessing(false)
+      guard.deactivate(mountToken)
+      if (win.oceanpaymentCallBack === handleGatewayCallback) {
+        delete win.oceanpaymentCallBack
+      }
+      if (win.oceanpaymentApplePayCallBack === applePayCallback) {
+        delete win.oceanpaymentApplePayCallBack
+      }
+      if (registeredOpApplepay && win.opApplepay === registeredOpApplepay) {
+        delete win.opApplepay
+      }
+      const cardEl = document.getElementById('oceanpayment-element')
+      if (cardEl) cardEl.replaceChildren()
+      const appleEl = document.getElementById('oceanpayment-applepayelement')
+      if (appleEl) appleEl.replaceChildren()
+    }
+  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit])
+
+  const handleCardSubmit = () => {
+    const win = window as unknown as OceanWindow
+    const sdk = win.Oceanpayment
+    if (sdk) submit(() => sdk.checkout(fieldsRef.current))
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      data-testid="ocean-embedded-panel"
+      className="rounded-xl border border-[#111111]/20 bg-[#fafafa] p-4 sm:p-5 space-y-4"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <p className="m-0 text-sm font-semibold text-[#111111]">
+          {method === 'ApplePay'
+            ? 'Authorize with Apple Pay'
+            : 'Enter Card Details'}
+        </p>
+        <span className="inline-flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.08em] text-[#595959]">
+          <Lock className="h-3 w-3" strokeWidth={2} />
+          <span>PCI Encrypted</span>
+        </span>
+      </div>
+
+      {sdkError ? (
+        <p role="alert" className="m-0 text-xs text-[#b91c1c]">
+          {sdkError}
+        </p>
+      ) : null}
+
+      {method === 'ApplePay' ? (
+        <div
+          id="oceanpayment-applepayelement"
+          className="min-h-[55px] w-full"
+        />
+      ) : (
+        <>
+          <div
+            id="oceanpayment-element"
+            className="min-h-[135px] w-full rounded-lg bg-white p-2 border border-[#e5e5e5]"
+          />
+          <Button
+            type="button"
+            variant="primary"
+            size="lg"
+            fullWidth
+            loading={submitting}
+            disabled={!ready || Boolean(sdkError)}
+            onClick={handleCardSubmit}
+          >
+            {submitting ? 'Processing Secure Payment…' : submitLabel || 'Pay Securely'}
+          </Button>
+        </>
+      )}
+    </div>
+  )
+}

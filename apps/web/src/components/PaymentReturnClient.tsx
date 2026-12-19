@@ -1,0 +1,974 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
+import { formatDateTime, formatMilestoneFundingLabel } from '@/lib/format'
+import { captureBffOrderPaymentIntent } from '@/lib/account-api'
+import {
+  clearOrderReturnResume,
+  ORDER_RETURN_LOGIN_PATH,
+  prepareOrderReturnAuthAction,
+  readOrderReturnResume,
+  type OrderReturnResumeMatch,
+} from '@/lib/storage'
+import {
+  CANCELLED_NO_REF_RETURN_MESSAGE,
+  CANCELLED_ORDER_RETURN_MESSAGE,
+  captureCardPaymentIntent,
+  clearPaymentAttempt,
+  clearPaymentContext,
+  describeStoreError,
+  formatPaymentMethodLabel,
+  isCombinedCardCaptureReceipt,
+  isPaymentCardReceiptResponse,
+  resolvePaymentContext,
+  runStatelessReturnCheck,
+  StoreApiError,
+  type CaptureIntentResponse,
+  type PaymentCardReceipt,
+  type PendingPaymentContext,
+} from '@/lib/store-api'
+import { PageContainer } from '@/components/layout/PageContainer'
+import { Badge } from '@/components/ui/Badge'
+import { Button, ButtonLink } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
+import { MoneyText } from '@/components/ui/MoneyText'
+import { ComplianceAssurance } from './ComplianceAssurance'
+
+type ReturnPhase =
+  | 'verifying'
+  | 'settled'
+  | 'pending'
+  | 'cancelled'
+  | 'failed'
+  | 'refunded'
+  | 'unallocated'
+  | 'auth_required'
+  | 'missing_session'
+  | 'error'
+
+function cleanupMatchedPayment(
+  ctx: PendingPaymentContext | null,
+  fallbackMatch?: OrderReturnResumeMatch | null
+): void {
+  const match: OrderReturnResumeMatch | null = ctx
+    ? {
+        intentId: ctx.intent_id,
+        ref: ctx.ref ?? ctx.attempt_ref ?? fallbackMatch?.ref ?? null,
+        orderId: ctx.order_id ?? fallbackMatch?.orderId ?? null,
+      }
+    : fallbackMatch ?? null
+
+  if (match && (match.intentId || match.ref || match.orderId)) {
+    clearOrderReturnResume(match)
+  }
+  if (!ctx) return
+  clearPaymentContext(ctx)
+  const attemptRef = ctx.attempt_ref ?? ctx.ref
+  if (ctx.target === 'card' && ctx.card_no) {
+    clearPaymentAttempt(`card:${ctx.card_no}`, { returnRef: attemptRef })
+  } else if (ctx.target === 'order' && ctx.order_id) {
+    clearPaymentAttempt(`order:${ctx.order_id}`, { returnRef: attemptRef })
+  }
+}
+
+export function PaymentReturnClient() {
+  const searchParams = useSearchParams()
+  const isResumeReturn = searchParams.get('resume')?.trim() === '1'
+  const queryIntentId = searchParams.get('intent_id')?.trim() || null
+  const queryRef = searchParams.get('ref')?.trim() || null
+  const queryTarget = searchParams.get('target')?.trim() || null
+  const queryOrderId = searchParams.get('order_id')?.trim() || null
+  const queryProviderToken = searchParams.get('token')?.trim() || null
+  const queryPayerId = searchParams.get('PayerID')?.trim() || null
+  const queryCancelledRaw = searchParams.get('cancelled')?.trim().toLowerCase() || null
+  const isExplicitlyCancelled =
+    queryCancelledRaw === '1' || queryCancelledRaw === 'true'
+
+  const lookupKey = `${isResumeReturn ? 'resume' : ''}|${queryIntentId ?? ''}|${queryRef ?? ''}|${queryTarget ?? ''}|${queryOrderId ?? ''}|${queryProviderToken ?? ''}|${queryPayerId ?? ''}|${queryCancelledRaw ?? ''}`
+
+  const [phase, setPhase] = useState<ReturnPhase>('verifying')
+  const [context, setContext] = useState<PendingPaymentContext | null>(null)
+  const [receipt, setReceipt] = useState<CaptureIntentResponse | null>(null)
+  const [statelessReceipt, setStatelessReceipt] =
+    useState<PaymentCardReceipt | null>(null)
+  const [message, setMessage] = useState<string>('')
+  const [canRetryError, setCanRetryError] = useState<boolean>(true)
+  const [savedCardToken, setSavedCardToken] = useState<string | null>(null)
+  const [savedOrderId, setSavedOrderId] = useState<string | null>(null)
+  const [authLoginHref, setAuthLoginHref] = useState<string>(ORDER_RETURN_LOGIN_PATH)
+  const [authButtonLabel, setAuthButtonLabel] = useState<string>(
+    'Sign In & Continue Confirmation'
+  )
+  const [retrying, setRetrying] = useState(false)
+
+  const mountedRef = useRef(true)
+  const requestSeqRef = useRef(0)
+  const settledKeyRef = useRef<string | null>(null)
+  const isCardFlowRef = useRef<boolean>(!isResumeReturn && queryTarget !== 'order')
+  const statelessAuthRequiredRef = useRef<boolean>(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const verifyCapture = useCallback(async () => {
+    // Never overwrite an already settled confirmation for the exact same lookupKey.
+    if (settledKeyRef.current === lookupKey) {
+      return
+    }
+
+    const seq = ++requestSeqRef.current
+    setRetrying(true)
+    setPhase('verifying')
+    setMessage('')
+    setCanRetryError(true)
+
+    try {
+      const resumeState =
+        isResumeReturn && !queryIntentId && !queryRef
+          ? readOrderReturnResume()
+          : null
+
+      const effectiveLookupIntentId = queryIntentId ?? resumeState?.intent_id ?? null
+      const effectiveLookupRef = queryRef ?? resumeState?.ref ?? null
+      const effectiveLookupOrderId = queryOrderId ?? resumeState?.order_id ?? null
+
+      const localCtx = resolvePaymentContext({
+        intentId: effectiveLookupIntentId,
+        ref: effectiveLookupRef,
+      })
+
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
+
+      setContext(localCtx)
+      setSavedCardToken(localCtx?.card_token ?? null)
+      setSavedOrderId(
+        localCtx?.order_id ??
+          (queryTarget === 'order' || isResumeReturn
+            ? effectiveLookupOrderId
+            : null)
+      )
+
+      const shouldTryStatelessCardReturn =
+        !isResumeReturn &&
+        Boolean(queryRef) &&
+        queryTarget !== 'order' &&
+        !statelessAuthRequiredRef.current &&
+        localCtx?.target !== 'order'
+
+      // 1. Stateless cross-WebView verification (zero sessionStorage, zero card_token, zero Cookies).
+      if (shouldTryStatelessCardReturn && queryRef) {
+        isCardFlowRef.current = true
+        const outcome = await runStatelessReturnCheck({
+          returnRef: queryRef,
+          providerToken: queryProviderToken,
+          payerId: queryPayerId,
+          isExplicitlyCancelled,
+        })
+
+        if (!mountedRef.current || requestSeqRef.current !== seq) {
+          return
+        }
+        if (settledKeyRef.current === lookupKey) return
+
+        if (outcome.kind === 'settled') {
+          settledKeyRef.current = lookupKey
+          setStatelessReceipt(outcome.receipt)
+          setReceipt(null)
+          setPhase('settled')
+          cleanupMatchedPayment(localCtx, {
+            intentId: queryIntentId,
+            ref: queryRef,
+            orderId: queryOrderId,
+          })
+          return
+        }
+
+        if (outcome.kind === 'pending') {
+          setPhase('pending')
+          setMessage(outcome.message)
+          return
+        }
+
+        if (outcome.kind === 'cancelled') {
+          setPhase('cancelled')
+          setMessage(outcome.message)
+          if (outcome.cleanupLocal) {
+            cleanupMatchedPayment(localCtx, {
+              intentId: queryIntentId,
+              ref: queryRef,
+              orderId: queryOrderId,
+            })
+          }
+          return
+        }
+
+        if (outcome.kind === 'failed') {
+          setPhase('failed')
+          setMessage(outcome.message)
+          cleanupMatchedPayment(localCtx, {
+            intentId: queryIntentId,
+            ref: queryRef,
+            orderId: queryOrderId,
+          })
+          return
+        }
+
+        if (outcome.kind === 'error') {
+          setCanRetryError(outcome.canRetry)
+          setPhase('error')
+          setMessage(outcome.message)
+          return
+        }
+
+        // outcome.kind === 'auth_required': this return_ref belongs to a signed-in single-order payment.
+        statelessAuthRequiredRef.current = true
+        isCardFlowRef.current = false
+        if (isExplicitlyCancelled) {
+          setPhase('cancelled')
+          setMessage(CANCELLED_ORDER_RETURN_MESSAGE)
+          return
+        }
+        if (!localCtx) {
+          setPhase('missing_session')
+          setMessage(
+            'This return link belongs to a signed-in custom order. Visit My Account to view your latest order balance and payment status.'
+          )
+          return
+        }
+        // Fall through below to BFF-authenticated single-order capture via HttpOnly cookie.
+      }
+
+      if (isExplicitlyCancelled) {
+        const isOrderCancelled =
+          queryTarget === 'order' ||
+          localCtx?.target === 'order' ||
+          statelessAuthRequiredRef.current
+        isCardFlowRef.current = !isOrderCancelled
+        setPhase('cancelled')
+        setMessage(
+          isOrderCancelled
+            ? CANCELLED_ORDER_RETURN_MESSAGE
+            : CANCELLED_NO_REF_RETURN_MESSAGE
+        )
+        return
+      }
+
+      // 2. Signed-in single-order return (via HttpOnly Cookie BFF) or same-tab anonymous card fallback.
+      if (!localCtx) {
+        if (isResumeReturn && resumeState) {
+          clearOrderReturnResume({
+            intentId: resumeState.intent_id,
+            ref: resumeState.ref,
+            orderId: resumeState.order_id,
+          })
+        }
+        isCardFlowRef.current = queryTarget === 'card'
+        setPhase('missing_session')
+        return
+      }
+
+      const effectiveIntentId = localCtx.intent_id
+      const isCardFlow = localCtx.target === 'card'
+      isCardFlowRef.current = isCardFlow
+      const cardToken = localCtx.card_token ?? null
+
+      if (isCardFlow && !cardToken) {
+        setPhase('missing_session')
+        return
+      }
+
+      try {
+        const captured: CaptureIntentResponse = isCardFlow
+          ? await captureCardPaymentIntent(cardToken!, effectiveIntentId)
+          : await captureBffOrderPaymentIntent(
+              localCtx.order_id ?? effectiveLookupOrderId,
+              effectiveIntentId
+            )
+
+        if (!mountedRef.current || requestSeqRef.current !== seq) {
+          return
+        }
+
+        settledKeyRef.current = lookupKey
+        if (isPaymentCardReceiptResponse(captured)) {
+          setStatelessReceipt(captured.receipt)
+          setReceipt(null)
+        } else {
+          setReceipt(captured)
+          setStatelessReceipt(null)
+        }
+        setPhase('settled')
+        cleanupMatchedPayment(localCtx)
+      } catch (err) {
+        if (!mountedRef.current || requestSeqRef.current !== seq) {
+          return
+        }
+        if (settledKeyRef.current === lookupKey) return
+
+        if (err instanceof StoreApiError) {
+          if (err.status === 401 && !isCardFlow) {
+            const authAction = prepareOrderReturnAuthAction({
+              intent_id: effectiveIntentId,
+              ref: localCtx.ref ?? effectiveLookupRef,
+              order_id: localCtx.order_id ?? effectiveLookupOrderId,
+            })
+            setAuthLoginHref(authAction.loginHref)
+            setAuthButtonLabel(authAction.buttonLabel)
+            setPhase('auth_required')
+            setMessage(authAction.message)
+            return
+          }
+          if (
+            err.code === 'PAYMENT_PENDING' ||
+            err.code === 'SESSION_NOT_READY'
+          ) {
+            setPhase('pending')
+            setMessage(describeStoreError(err, { phase: 'capture' }))
+            return
+          }
+          if (err.code === 'CAPTURE_REFUNDED') {
+            setPhase('refunded')
+            setMessage(describeStoreError(err, { phase: 'capture' }))
+            cleanupMatchedPayment(localCtx)
+            return
+          }
+          if (err.code === 'UNALLOCATED_NEEDS_REFUND') {
+            setPhase('unallocated')
+            setMessage(describeStoreError(err, { phase: 'capture' }))
+            cleanupMatchedPayment(localCtx)
+            return
+          }
+        }
+
+        setPhase('error')
+        setMessage(describeStoreError(err, { phase: 'capture' }))
+      }
+    } finally {
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setRetrying(false)
+      }
+    }
+  }, [
+    lookupKey,
+    isResumeReturn,
+    queryIntentId,
+    queryRef,
+    queryTarget,
+    queryOrderId,
+    queryProviderToken,
+    queryPayerId,
+    isExplicitlyCancelled,
+  ])
+
+  useEffect(() => {
+    // Reset stale previous transaction state when query parameters change.
+    settledKeyRef.current = null
+    statelessAuthRequiredRef.current = false
+    isCardFlowRef.current = !isResumeReturn && queryTarget !== 'order'
+    setReceipt(null)
+    setStatelessReceipt(null)
+    setContext(null)
+    setSavedCardToken(null)
+    setSavedOrderId(null)
+    setAuthLoginHref(ORDER_RETURN_LOGIN_PATH)
+    setAuthButtonLabel('Sign In & Continue Confirmation')
+    void verifyCapture()
+  }, [verifyCapture, queryTarget, isResumeReturn])
+
+  return (
+    <PageContainer width="narrow">
+      {phase === 'verifying' ? (
+        <Card padding="lg" className="text-center space-y-4">
+          <div className="mx-auto h-10 w-10 rounded-full border-2 border-[#E5E5E5] border-t-[#0B0B0B] animate-spin" />
+          <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#595959]">
+            Payment Confirmation
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+            Confirming Your Custom Payment…
+          </h1>
+          <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
+            Please keep this tab open while we confirm settlement with your payment provider and update your custom order milestones.
+          </p>
+        </Card>
+      ) : phase === 'settled' && statelessReceipt ? (
+        <Card padding="lg" className="space-y-6">
+          <div className="text-center space-y-3 border-b border-[#E5E5E5] pb-6">
+            <Badge variant="success">✓ Payment Confirmed</Badge>
+            <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.02em] text-[#0B0B0B]">
+              Payment Confirmed Receipt
+            </h1>
+            <p className="text-3xl sm:text-4xl font-bold text-[#0B0B0B] tabular-nums">
+              <MoneyText
+                cents={statelessReceipt.amount_cents}
+                currencyCode={statelessReceipt.currency_code}
+              />
+            </p>
+            <p className="text-xs text-[#595959] tabular-nums">
+              {formatPaymentMethodLabel(statelessReceipt.payment_method)}
+              {statelessReceipt.paid_at
+                ? ` · Paid ${formatDateTime(statelessReceipt.paid_at)}`
+                : ''}
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959]">
+                Settled Jewelry Pieces
+              </h2>
+              {statelessReceipt.masked_customer_email ? (
+                <span className="text-xs text-[#737373] font-mono">
+                  {statelessReceipt.masked_customer_email}
+                </span>
+              ) : null}
+            </div>
+            {statelessReceipt.items.length > 0 ? (
+              <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
+                {statelessReceipt.items.map((item, idx) => (
+                  <div
+                    key={`${item.order_no}-${idx}`}
+                    className="p-4 flex items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-semibold text-[#0B0B0B]">
+                        {item.title || item.order_no}
+                      </p>
+                      <p className="text-xs text-[#595959] tabular-nums">
+                        Order {item.order_no} · Insured Physical Delivery
+                      </p>
+                    </div>
+                    <p className="text-sm font-semibold text-[#15803D] shrink-0">
+                      <MoneyText
+                        cents={item.amount_cents}
+                        currencyCode={statelessReceipt.currency_code}
+                      />
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-[#595959]">
+                Your payment has been confirmed and applied to the associated fine jewelry order(s).
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[#C9A96E]/45 bg-[#FAF7F0] p-4 text-xs sm:text-sm text-[#595959] leading-relaxed">
+            Order updates belong to{' '}
+            <span className="font-semibold text-[#0D0D0D]">
+              {statelessReceipt.masked_customer_email || 'the order owner'}
+            </span>
+            . Sign in with a one-time 6-digit email code to track 4-stage progress, approve 3D previews, and manage your order in My Account.
+          </div>
+
+          <ComplianceAssurance compact />
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <ButtonLink
+              href="/account/custom-orders"
+              variant="primary"
+              className="flex-1 bg-[#0D0D0D] hover:bg-[#262626]"
+            >
+              Manage your order in My Account
+            </ButtonLink>
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="secondary"
+              >
+                View Payment Card
+              </ButtonLink>
+            ) : (
+              <ButtonLink href="/" variant="secondary" prefetch={false}>
+                Continue Shopping
+              </ButtonLink>
+            )}
+          </div>
+        </Card>
+      ) : phase === 'settled' && receipt ? (
+        <Card padding="lg" className="space-y-6">
+          <div className="text-center space-y-3 border-b border-[#E5E5E5] pb-6">
+            <Badge variant="success">✓ Payment Confirmed &amp; Recorded</Badge>
+            <h1 className="text-3xl sm:text-4xl font-bold text-[#0B0B0B]">
+              Thank You for Your Payment
+            </h1>
+            {isCombinedCardCaptureReceipt(receipt) ? (
+              <p className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+                <MoneyText
+                  cents={receipt.total_charged_cents}
+                  currencyCode={receipt.card.currency_code}
+                />
+              </p>
+            ) : !isPaymentCardReceiptResponse(receipt) ? (
+              <p className="text-sm text-[#595959]">
+                Credited directly to order{' '}
+                <strong className="text-[#0B0B0B]">
+                  {receipt.order.order_no}
+                </strong>
+                {context ? (
+                  <>
+                    {' '}
+                    (
+                    <MoneyText
+                      cents={context.amount_cents}
+                      currencyCode={context.currency_code}
+                    />
+                    )
+                  </>
+                ) : null}
+                .
+              </p>
+            ) : null}
+            <p className="text-xs text-[#737373]">
+              When email notifications are enabled, a payment receipt is sent to the order&apos;s contact email.
+            </p>
+          </div>
+
+          {isCombinedCardCaptureReceipt(receipt) ? (
+            <div className="space-y-3">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959]">
+                Updated Custom Jewelry Orders
+              </h2>
+              <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
+                {receipt.receipts.map((item) => (
+                  <div
+                    key={item.tranche_id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-[#0B0B0B]">
+                        {item.order.title || item.order.order_no}
+                      </p>
+                      <p className="text-xs text-[#595959] mt-0.5">
+                        {item.order.order_no} · Remaining balance:{' '}
+                        <MoneyText
+                          cents={item.remaining_balance_cents}
+                          currencyCode={item.order.currency_code}
+                        />
+                      </p>
+                    </div>
+                    <Badge
+                      variant={
+                        item.is_fully_paid || item.highest_threshold_met_stage_no > 0
+                          ? 'success'
+                          : 'dark'
+                      }
+                      className="self-start sm:self-center"
+                    >
+                      {formatMilestoneFundingLabel(
+                        item.is_fully_paid,
+                        item.highest_threshold_met_stage_no,
+                        'card'
+                      )}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : !isPaymentCardReceiptResponse(receipt) ? (
+            <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 space-y-2.5 text-sm">
+              <div className="flex justify-between gap-3">
+                <span className="text-[#595959]">Custom Piece</span>
+                <span className="font-semibold text-[#0B0B0B] text-right">
+                  {receipt.order.title}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-[#595959]">Remaining Balance</span>
+                <span className="font-semibold text-[#0B0B0B]">
+                  <MoneyText
+                    cents={receipt.remaining_balance_cents}
+                    currencyCode={receipt.order.currency_code}
+                  />
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-[#595959]">Funding Status</span>
+                <span className="font-semibold text-[#15803D] text-right">
+                  {formatMilestoneFundingLabel(
+                    receipt.is_fully_paid,
+                    receipt.highest_threshold_met_stage_no,
+                    'order'
+                  )}
+                </span>
+              </div>
+            </div>
+          ) : null}
+
+          <ComplianceAssurance compact />
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            {savedOrderId ? (
+              <ButtonLink
+                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
+                variant="primary"
+                className="flex-1"
+              >
+                Return to Custom Order
+              </ButtonLink>
+            ) : (
+              <ButtonLink
+                href="/account/custom-orders"
+                variant="primary"
+                className="flex-1"
+              >
+                Go to My Custom Orders
+              </ButtonLink>
+            )}
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="secondary"
+              >
+                View Card Receipt
+              </ButtonLink>
+            ) : null}
+          </div>
+        </Card>
+      ) : phase === 'pending' ? (
+        <Card padding="lg" className="text-center space-y-5">
+          <Badge variant="warning">Awaiting Provider Confirmation</Badge>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+            Payment Still Confirming
+          </h1>
+          <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
+            {message ||
+              'Your bank or payment provider has not finalized this payment yet. Wait a moment and click Check Status Again below—no duplicate charge will be created.'}
+          </p>
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
+            <Button
+              variant="primary"
+              loading={retrying}
+              onClick={() => void verifyCapture()}
+              className="w-full sm:w-auto"
+            >
+              {retrying ? 'Checking…' : 'Check Status Again'}
+            </Button>
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="secondary"
+                className="w-full sm:w-auto"
+              >
+                Return to Payment Card
+              </ButtonLink>
+            ) : savedOrderId ? (
+              <ButtonLink
+                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
+                variant="secondary"
+                className="w-full sm:w-auto"
+              >
+                Return to Custom Order
+              </ButtonLink>
+            ) : (
+              <ButtonLink
+                href="/account/custom-orders"
+                prefetch={false}
+                variant="secondary"
+                className="w-full sm:w-auto"
+              >
+                My Custom Orders
+              </ButtonLink>
+            )}
+          </div>
+        </Card>
+      ) : phase === 'cancelled' ? (
+        <Card padding="lg" className="text-center space-y-5">
+          <Badge variant="neutral">Payment Cancelled</Badge>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+            Payment Was Cancelled
+          </h1>
+          <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
+            {message ||
+              'This payment session was cancelled or expired before completion. You can return to your payment link whenever you are ready.'}
+          </p>
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Return to Payment Card
+              </ButtonLink>
+            ) : savedOrderId ? (
+              <ButtonLink
+                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Return to Custom Order
+              </ButtonLink>
+            ) : (
+              <ButtonLink
+                href="/account/custom-orders"
+                prefetch={false}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                My Custom Orders
+              </ButtonLink>
+            )}
+            {queryRef &&
+            isExplicitlyCancelled &&
+            queryTarget !== 'order' &&
+            !statelessAuthRequiredRef.current ? (
+              <Button
+                variant="secondary"
+                loading={retrying}
+                onClick={() => void verifyCapture()}
+                className="w-full sm:w-auto"
+              >
+                {retrying ? 'Checking…' : 'Check Status Again'}
+              </Button>
+            ) : null}
+          </div>
+        </Card>
+      ) : phase === 'failed' ? (
+        <Card padding="lg" className="text-center space-y-5">
+          <Badge variant="danger">Payment Not Completed</Badge>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+            Payment Could Not Be Settled
+          </h1>
+          <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
+            {message ||
+              'Your payment could not be completed by the payment provider. Please return to your payment card link to try another method or contact support@custom365d.com.'}
+          </p>
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Return to Payment Card
+              </ButtonLink>
+            ) : (
+              <ButtonLink
+                href="/contact"
+                prefetch={false}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Contact Support
+              </ButtonLink>
+            )}
+            <ButtonLink
+              href="/account/custom-orders"
+              variant="secondary"
+              className="w-full sm:w-auto"
+            >
+              My Custom Orders
+            </ButtonLink>
+          </div>
+        </Card>
+      ) : phase === 'refunded' ? (
+        <Card padding="lg" className="space-y-5">
+          <div className="text-center space-y-3">
+            <Badge variant="success">Refund Completed</Badge>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+              Duplicate or Unallocated Charge Refunded
+            </h1>
+            <p className="text-sm text-[#595959] leading-relaxed max-w-lg mx-auto">
+              {message ||
+                'This duplicate or unallocated charge has already been refunded to your original payment method. Please allow standard bank processing time for the credit to appear on your statement.'}
+            </p>
+          </div>
+          {context?.intent_no ? (
+            <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
+              Reference Number:{' '}
+              <span className="font-semibold text-[#0B0B0B] tabular-nums">
+                {context.intent_no}
+              </span>
+            </div>
+          ) : null}
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+            {savedOrderId ? (
+              <ButtonLink
+                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Return to Custom Order
+              </ButtonLink>
+            ) : savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                Return to Payment Card
+              </ButtonLink>
+            ) : (
+              <ButtonLink
+                href="/account/custom-orders"
+                variant="primary"
+                className="w-full sm:w-auto"
+              >
+                View My Custom Orders
+              </ButtonLink>
+            )}
+            <ButtonLink href="/" variant="secondary" className="w-full sm:w-auto">
+              Studio Home
+            </ButtonLink>
+          </div>
+        </Card>
+      ) : phase === 'unallocated' ? (
+        <Card padding="lg" className="space-y-5">
+          <div className="text-center space-y-3">
+            <Badge variant="warning">Priority Concierge Assistance</Badge>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+              Funds Safely Recorded · Concierge &amp; Finance Notified
+            </h1>
+            <p className="text-sm text-[#595959] leading-relaxed max-w-lg mx-auto">
+              {message ||
+                'Your funds have been safely recorded. Because an order balance or status changed during checkout, our jewelry concierge and finance team have been notified automatically and will prioritize your refund or adjustment.'}
+            </p>
+          </div>
+          {context?.intent_no ? (
+            <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
+              Reference Number:{' '}
+              <span className="font-semibold text-[#0B0B0B] tabular-nums">
+                {context.intent_no}
+              </span>
+            </div>
+          ) : null}
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+            <ButtonLink
+              href="/account/custom-orders"
+              variant="primary"
+              className="w-full sm:w-auto"
+            >
+              View My Custom Orders
+            </ButtonLink>
+            <ButtonLink href="/" variant="secondary" className="w-full sm:w-auto">
+              Return to Studio Home
+            </ButtonLink>
+          </div>
+        </Card>
+      ) : phase === 'auth_required' ? (
+        <Card padding="lg" className="text-center space-y-5">
+          <Badge variant="warning">Sign In Required</Badge>
+          <h1 className="font-serif-luxury text-2xl sm:text-3xl font-semibold text-[#0D0D0D]">
+            Sign In to Confirm Your Payment
+          </h1>
+          <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
+            {message ||
+              'Please sign in with the order owner account to finish confirming this payment—your checkout reference is preserved.'}
+          </p>
+          {context?.intent_no ? (
+            <p className="text-xs text-[#737373] tabular-nums">
+              Pending Reference: {context.intent_no}
+            </p>
+          ) : null}
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
+            <ButtonLink
+              href={authLoginHref}
+              variant="primary"
+              className="w-full sm:w-auto bg-[#0D0D0D] hover:bg-[#262626]"
+            >
+              {authButtonLabel}
+            </ButtonLink>
+            <Button
+              variant="secondary"
+              loading={retrying}
+              onClick={() => void verifyCapture()}
+              className="w-full sm:w-auto"
+            >
+              {retrying ? 'Checking…' : 'Retry Confirmation'}
+            </Button>
+          </div>
+        </Card>
+      ) : phase === 'missing_session' ? (
+        <Card padding="lg" className="text-center space-y-5">
+          <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#595959]">
+            Payment Confirmation Notice
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+            Checkout Session Not Found on This Tab
+          </h1>
+          <p className="text-sm text-[#595959] max-w-lg mx-auto leading-relaxed">
+            {message ||
+              'No verifiable payment reference was found in this link or browser tab. If you already completed payment, re-open your original payment card link to view your receipt, or sign in to My Custom Orders to check your latest balance.'}
+          </p>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+            <ButtonLink
+              href="/account/custom-orders"
+              variant="primary"
+              className="w-full sm:w-auto"
+            >
+              Sign In to My Custom Orders
+            </ButtonLink>
+            <ButtonLink
+              href="/contact"
+              prefetch={false}
+              variant="secondary"
+              className="w-full sm:w-auto"
+            >
+              Contact Support
+            </ButtonLink>
+          </div>
+        </Card>
+      ) : (
+        <Card padding="lg" className="text-center space-y-5">
+          <Badge variant="danger">Confirmation Interrupted</Badge>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
+            Unable to Confirm Payment Status Right Now
+          </h1>
+          <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
+            {message ||
+              'We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—retry verification below or contact support@custom365d.com.'}
+          </p>
+          {context?.intent_no ? (
+            <p className="text-xs text-[#737373] tabular-nums">
+              Reference: {context.intent_no}
+            </p>
+          ) : null}
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
+            {canRetryError ? (
+              <Button
+                variant="primary"
+                loading={retrying}
+                onClick={() => void verifyCapture()}
+                className="w-full sm:w-auto"
+              >
+                {retrying ? 'Checking…' : 'Check Status Again'}
+              </Button>
+            ) : null}
+            {savedCardToken ? (
+              <ButtonLink
+                href={`/pay/${encodeURIComponent(savedCardToken)}`}
+                variant="secondary"
+                className="w-full sm:w-auto"
+              >
+                Return to Payment Card
+              </ButtonLink>
+            ) : savedOrderId ? (
+              <ButtonLink
+                href={`/account/custom-orders/${encodeURIComponent(savedOrderId)}`}
+                variant="secondary"
+                className="w-full sm:w-auto"
+              >
+                Return to Custom Order
+              </ButtonLink>
+            ) : (
+              <ButtonLink
+                href="/account/custom-orders"
+                prefetch={false}
+                variant="secondary"
+                className="w-full sm:w-auto"
+              >
+                My Custom Orders
+              </ButtonLink>
+            )}
+          </div>
+        </Card>
+      )}
+    </PageContainer>
+  )
+}

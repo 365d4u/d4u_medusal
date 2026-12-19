@@ -1,11 +1,13 @@
+import { recordNativeCapture, recordOceanNotice } from '../payment-shared/native-receipts'
+import { oceanFinality } from '../payment-shared/ocean-finality'
 import {assertMethodEnabled} from '../../lib/store-management'
 import {assertCatalogSession} from '../../lib/catalog-checkout'
 import { AbstractPaymentProvider, BigNumber, PaymentSessionStatus } from "@medusajs/framework/utils"
 import type { InitiatePaymentInput, InitiatePaymentOutput, AuthorizePaymentInput, AuthorizePaymentOutput, CapturePaymentInput, CapturePaymentOutput, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput, CancelPaymentInput, CancelPaymentOutput, DeletePaymentInput, DeletePaymentOutput, UpdatePaymentInput, UpdatePaymentOutput, GetPaymentStatusInput, GetPaymentStatusOutput, ProviderWebhookPayload, WebhookActionResult } from "@medusajs/framework/types"
 import { XMLParser } from "fast-xml-parser"
-import { isIP } from "node:net"
-import { database, decimal, equal, seal, verifySession, paymentReturnUrl } from "../payment-shared/security"
-import { signRequest, verifyNotification } from "./protocol"
+import { oceanSessionFields } from './session'
+import { database, decimal, equal, seal, verifySession, paymentReturnUrl, bindStorefrontProfile, saveStorefrontAction } from "../payment-shared/security"
+import { verifyNotification } from "./protocol"
 import { assertOceanSessionAllowed } from "../../lib/payment-policy"
 import { configuredPaymentOptions } from '../../lib/payment-connections'
 
@@ -22,26 +24,18 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const options = await configuredPaymentOptions(this.method === 'ApplePay' ? 'applepay' : 'ocean', this.options, undefined, true)
     const id = String(input.data?.session_id || input.context?.idempotency_key || "")
     if (!id.startsWith("payses_")) throw new Error("A Medusa payment session is required")
-    await assertCatalogSession(this.options.database_url,id)
+    const profile = await bindStorefrontProfile(this.options.database_url,this.options.session_secret,id,input.data)
+    await assertCatalogSession(this.options.database_url,id,!!profile,true)
     await assertOceanSessionAllowed(this.options.database_url, id, input.amount, input.currency_code)
     const customer = input.context?.customer, address: any = input.data?.billing_address || customer?.billing_address || {}
-    const clean = (value: unknown) => String(value || "").replace(/["'<>]/g, "").trim()
-    const email = clean(input.data?.email || customer?.email)
-    const ip = String(input.data?.ip_address || "").replace(/^::ffff:/, "")
-    if (!isIP(ip)) throw new Error("A valid billing IP address is required")
-    if (!email || !address.first_name || !address.last_name || !address.address_1 || !address.phone) throw new Error("Complete billing address, email and phone are required")
-    const credentials = this.credentials(options)
-    const fields: Record<string, string> = {
-      account: credentials.account, terminal: credentials.terminal, methods: this.method,
-      order_number: id, order_currency: input.currency_code.toUpperCase(), order_amount: decimal(input.amount), order_notes: "",
-      billing_firstName: clean(address.first_name), billing_lastName: clean(address.last_name), billing_email: email, billing_ip: ip,
-      billing_phone: String(address.phone), billing_country: String(address.country_code).toUpperCase(), billing_state: String(address.province || ""), billing_city: String(address.city || ""), billing_address: `${address.address_1} ${address.address_2 || ""}`.trim(), billing_zip: String(address.postal_code || ""),
-      backUrl: paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"), noticeUrl: this.options.backend_url + "/webhooks/oceanpayment",
-      pay_website: new URL(this.options.storefront_url).hostname, productName: "365D4U Jewelry", productNum: "1", productSku: id, productPrice: decimal(input.amount), cart_info: "Medusa|365D4U", cart_api: "V1.0",
-    }
-    if(this.method==="Credit Card"&&options.public_key)fields.key=options.public_key
-    fields.signValue = signRequest(fields, credentials.code)
-    const binding = { session_id: id, amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
+    const fields = oceanSessionFields(this.credentials(options), { id, address, method: this.method, amount: decimal(input.amount),
+      currency_code: input.currency_code, email: input.data?.email || customer?.email, ip: input.data?.ip_address,
+      storefront: this.options.storefront_url, backUrl: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"),
+      noticeUrl: this.options.backend_url + "/webhooks/oceanpayment", publicKey: options.public_key })
+    const binding = { session_id: id, ...(profile && {attempt_ref:profile.ref}), amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
+    if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,{
+      kind:'ocean_embedded',method:this.method === 'ApplePay' ? 'ApplePay' : 'Credit Card',sandbox:options.environment !== 'production',fields,
+    },binding)
     return { id, status: PaymentSessionStatus.PENDING, data: { fields, binding, seal: seal(binding, this.options.session_secret), sandbox: options.environment !== "production", method: this.method } }
   }
   protected binding(data: Record<string, unknown> = {}) {
@@ -60,13 +54,26 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
     const receipt = await this.receipt(input.data)
-    return { status: !receipt ? PaymentSessionStatus.PENDING : String(receipt.payment_status) === "1" ? PaymentSessionStatus.CAPTURED : String(receipt.payment_status) === "0" ? PaymentSessionStatus.ERROR : PaymentSessionStatus.PENDING }
+    const state = oceanFinality('notification',receipt)
+    return { status: state==='captured' ? PaymentSessionStatus.CAPTURED :
+      state==='declined' ? PaymentSessionStatus.ERROR : PaymentSessionStatus.PENDING }
   }
-  async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> { const result = await this.getPaymentStatus(input); const receipt=result.status===PaymentSessionStatus.CAPTURED?await this.receipt(input.data):null;return { ...result, data: {...input.data,...(receipt?{ocean_payment_id:receipt.payment_id}:{})} } }
+  async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
+    const receipt = await this.receipt(input.data)
+    const state = oceanFinality('notification',receipt)
+    if (state!=='captured') return {
+      status:state==='declined'?PaymentSessionStatus.ERROR:PaymentSessionStatus.PENDING, data:input.data,
+    }
+    // A signed receipt created before the ledger migration must pass the
+    // same allocation check as today's notifications.
+    if (!await recordNativeCapture(this.options.database_url,this.binding(input.data),'ocean',receipt.payment_id))
+      throw new Error('Captured payment requires reconciliation')
+    return {status:PaymentSessionStatus.CAPTURED,data:{...input.data,ocean_payment_id:receipt.payment_id}}
+  }
   async capturePayment(input: CapturePaymentInput): Promise<CapturePaymentOutput> {
-    if ((await this.getPaymentStatus(input)).status !== PaymentSessionStatus.CAPTURED) throw new Error("Oceanpayment has not confirmed capture")
-    const receipt=await this.receipt(input.data)
-    return { data: {...input.data,ocean_payment_id:receipt.payment_id} }
+    const result = await this.authorizePayment(input)
+    if (result.status!==PaymentSessionStatus.CAPTURED) throw new Error('Oceanpayment has not confirmed capture')
+    return {data:result.data}
   }
   async retrievePayment(input: RetrievePaymentInput): Promise<RetrievePaymentOutput> { return { data: { ...input.data, status: (await this.getPaymentStatus(input)).status } } }
   async updatePayment(input: UpdatePaymentInput): Promise<UpdatePaymentOutput> { const binding = this.binding(input.data); if (decimal(input.amount) !== binding.amount || input.currency_code.toUpperCase() !== binding.currency) throw new Error("Cart changed. Create a new payment session before paying."); return { data: input.data } }
@@ -86,15 +93,9 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     if (fields.notice_type && fields.notice_type !== "transaction") return { action: "not_supported" }
     const binding = this.binding(session.data)
     if (binding.session_id !== fields.order_number) throw new Error("Session mismatch")
-    // A captured receipt wins over later pending/failed deliveries. Each session has one durable receipt.
-    const db = database(this.options.database_url), key = "ocean-receipt:" + fields.order_number
-    await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at) VALUES ($1,$2,$3,NOW(),NOW())
-      ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW()
-      WHERE d4u_content_record.payload->>'payment_status'<>'1'
-        AND (d4u_content_record.payload->>'payment_status'<>'0' OR EXCLUDED.payload->>'payment_status'<>'-1')`,
-    ["ocean_" + fields.order_number, key, JSON.stringify(fields)])
-    const saved = await this.receipt(session.data)
-    if (String(saved.payment_status) !== "1") return { action: "not_supported" }
+    if (decimal(fields.order_amount)!==binding.amount || fields.order_currency!==binding.currency)
+      throw new Error('Receipt does not match the signed session')
+    if (!await recordOceanNotice(this.options.database_url,binding,fields)) return {action:'not_supported'}
     return { action: "captured", data: { session_id: fields.order_number, amount: new BigNumber(fields.order_amount) } }
   }
 }

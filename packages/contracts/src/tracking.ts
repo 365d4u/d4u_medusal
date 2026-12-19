@@ -1,0 +1,313 @@
+import { isUnifiedInvoiceToken } from './invoice-token'
+
+export const STORE_TRACKING_EVENTS = [
+  'page_view','view_item','search','add_to_wishlist','lead','add_to_cart','begin_checkout','payment_card_viewed',
+] as const
+export const SERVER_TRACKING_EVENTS = [
+  'complete_registration','purchase','custom_payment_received','order_refunded',
+] as const
+export const TRACKING_EVENTS = [...STORE_TRACKING_EVENTS,...SERVER_TRACKING_EVENTS] as const
+export const TRACKING_ENTITIES = ['cart','order','custom_order','invoice','customer','session'] as const
+export const TRACKING_MODES = ['dry_run','test','production'] as const
+export const TRACKING_ADAPTERS = ['zernio','meta_capi','google_ads','ga4_mp'] as const
+export const TRACKING_STATUSES = ['pending','sent','partial_failed','failed','skipped_dry_run'] as const
+export const TRACKING_ORDER_TYPES = ['standard','custom','invoice'] as const
+export const TRACKING_PAYMENT_STAGES = [
+  'standard_full','custom_deposit','custom_installment','custom_final','invoice_full','refund',
+] as const
+
+export type StandardTrackingEventName = typeof TRACKING_EVENTS[number]
+export type TrackingEntityType = typeof TRACKING_ENTITIES[number]
+export type TrackingMode = typeof TRACKING_MODES[number]
+export type TrackingAdapterName = typeof TRACKING_ADAPTERS[number]
+export type TrackingOutboxStatus = typeof TRACKING_STATUSES[number]
+export type TrackingDeliveryStatus = Exclude<TrackingOutboxStatus,'pending'> | 'not_supported_by_platform'
+export type TrackingOrderType = typeof TRACKING_ORDER_TYPES[number]
+export type TrackingPaymentStage = typeof TRACKING_PAYMENT_STAGES[number]
+
+export const TOUCH_LIMITS = {
+  utm_source:128, utm_medium:128, utm_campaign:256, utm_content:256, utm_term:256,
+  fbclid:512, gclid:512, gbraid:512, wbraid:512, ttclid:512, ad_id:128, adset_id:128, campaign_id:128,
+  fbp:256, fbc:512, ttp:256, landing_page:1024, referrer:1024, captured_at:40,
+} as const
+export type AttributionTouch = Partial<Record<keyof typeof TOUCH_LIMITS,string | null>>
+export interface AttributionSnapshot {
+  anonymous_id?: string | null
+  first_touch?: AttributionTouch | null
+  last_touch?: AttributionTouch | null
+  crm_contact_id?: string | null
+  zernio_visitor_id?: string | null
+}
+export interface TrackingItem { item_id: string; sku?: string; quantity: number; price_cents?: number }
+export interface StandardTrackingEvent {
+  event_id: string
+  event_name: StandardTrackingEventName
+  event_time: string
+  source: 'web' | 'app' | 'server'
+  order_type: TrackingOrderType | null
+  payment_stage: TrackingPaymentStage | null
+  currency: string | null
+  value_cents: number | null
+  items: TrackingItem[]
+  attribution: AttributionSnapshot
+  metadata: Record<string,string>
+}
+
+export type StoreAttributionSnapshot = Omit<AttributionSnapshot,'crm_contact_id'>
+export interface StoreTrackingAttributionRequest extends StoreAttributionSnapshot { cart_id?: string; customer_id?: string }
+export interface StoreTrackingAttributionResponse { entity_type: TrackingEntityType; entity_id: string; source_locked: boolean }
+export interface StoreTrackingEventRequest {
+  event_name: typeof STORE_TRACKING_EVENTS[number]
+  event_id: string
+  source: 'web' | 'app'
+  event_time?: string | number
+  items?: TrackingItem[]
+  attribution?: StoreAttributionSnapshot
+  metadata?: Partial<Record<'product_id'|'variant_id'|'payment_card_id'|'payment_card_no'|'page_type'|'search_term',string>>
+}
+export interface StoreTrackingEventResponse { event_id: string; queued: boolean }
+export interface TrackingPage { limit: number; offset: number }
+export interface AdminTrackingEventsQuery extends Partial<TrackingPage> {
+  status?: TrackingOutboxStatus
+  event_name?: StandardTrackingEventName
+  order_type?: TrackingOrderType
+  q?: string
+}
+export interface AdminTrackingAttributionsQuery extends Partial<TrackingPage> {
+  entity_type?: TrackingEntityType
+  entity_id?: string
+  ad_id?: string
+  utm_source?: string
+}
+export interface TrackingOutboxEvent extends Omit<StandardTrackingEvent,'items'|'attribution'|'metadata'|'event_time'> {
+  id: string
+  entity_type: TrackingEntityType
+  entity_id: string
+  customer_id: string | null
+  payload_json: StandardTrackingEvent
+  status: TrackingOutboxStatus
+  retry_count: number
+  max_retries: number
+  next_retry_at: string | null
+  last_error: string | null
+  dispatched_at: string | null
+  created_at: string
+  updated_at: string
+}
+export interface TrackingDeliveryLog {
+  id: string
+  outbox_event_id: string
+  event_id: string
+  adapter: TrackingAdapterName
+  mode: TrackingMode
+  status: TrackingDeliveryStatus
+  http_status: number | null
+  request_summary_json: Record<string,unknown>
+  response_summary_json: Record<string,unknown>
+  error_message: string | null
+  duration_ms: number
+  created_at: string
+}
+export interface TrackingAttributionRecord extends StoreTrackingAttributionResponse {
+  id: string
+  customer_id: string | null
+  anonymous_id: string | null
+  crm_contact_id: string | null
+  zernio_visitor_id: string | null
+  first_utm_source: string | null
+  first_utm_campaign: string | null
+  first_ad_id: string | null
+  last_utm_source: string | null
+  last_utm_medium: string | null
+  last_utm_campaign: string | null
+  last_ad_id: string | null
+  last_adset_id: string | null
+  last_campaign_id: string | null
+  fbclid: string | null
+  gclid: string | null
+  ttclid: string | null
+  fbp: string | null
+  fbc: string | null
+  first_touch_json: AttributionTouch | null
+  last_touch_json: AttributionTouch | null
+  created_at: string
+  updated_at: string
+}
+export interface AdminTrackingEventsResponse extends TrackingPage { events: TrackingOutboxEvent[]; count: number }
+export interface AdminTrackingAttributionsResponse extends TrackingPage { attributions: TrackingAttributionRecord[]; count: number }
+export interface AdminTrackingEventParams { id: string }
+export interface AdminTrackingEventResponse { event: TrackingOutboxEvent; deliveries: TrackingDeliveryLog[] }
+export interface AdminTrackingOverviewResponse {
+  mode: TrackingMode
+  enabled_adapters: TrackingAdapterName[]
+  counts: Record<TrackingOutboxStatus,number>
+  test_code_configured: boolean
+  success_rate_24h: number | null
+  warnings: string[]
+}
+export interface AdminTrackingDispatchRequest { limit?: number }
+export interface AdminTrackingDispatchResponse { processed: number }
+export interface AdminTrackingReplayResponse extends AdminTrackingDispatchResponse { event_id: string }
+
+export class TrackingInputError extends Error {}
+function invalid(field: string): never { throw new TrackingInputError('Invalid ' + field) }
+export function trackingObject(value: unknown, fields: readonly string[]) {
+  if (!value || typeof value !== 'object' || ![Object.prototype,null].includes(Object.getPrototypeOf(value)) ||
+      Object.keys(value).some(k => !fields.includes(k))) invalid('fields')
+  return value as Record<string,unknown>
+}
+export function trackingOption<T extends string>(input: unknown, options: readonly T[]): T {
+  if (typeof input !== 'string' || !options.includes(input as T)) invalid('option')
+  return input as T
+}
+const secretPattern = /(?:sk|rk)_(?:live|test)_|(?:api[_-]?key|password|secret|token)\s*[:=]|\bbearer\s+[A-Za-z0-9._-]{16,}/i
+const controls = /[\x00-\x1f\x7f-\x9f]/
+function boundedText(value: unknown, limit: number) {
+  if (typeof value !== 'string' || !value.trim() || value.length > limit ||
+      controls.test(value) || value.includes('@') || secretPattern.test(value)) invalid('text')
+  return value.trim()
+}
+
+// Only free text is screened for payment numbers. Ad IDs and cookie timestamps
+// often pass the checksum by coincidence.
+function looksLikeCard(value: string) {
+  for (const [,match] of value.matchAll(/(?:^|\D)(\d(?:[ -]?\d){12,18})(?!\d)/g)) {
+    const digits = match.replace(/\D/g,'')
+    const prefix = Number(digits.slice(0,4))
+    const mastercard = /^5[1-5]/.test(digits) || (prefix >= 2221 && prefix <= 2720)
+    if (!mastercard && !/^(?:4|3[47]|6011|65|64[4-9]|62|35|30[0-5]|3[689])/.test(digits)) continue
+    const sum = digits.split('').reverse().reduce((sum,n,i) => {
+      const digit = Number(n) * (i%2 ? 2 : 1)
+      return sum + (digit > 9 ? digit - 9 : digit)
+    },0)
+    if (sum % 10 === 0) return true
+  }
+  return false
+}
+export function trackingText(value: unknown, limit = 200) {
+  const text = boundedText(value,limit)
+  if (looksLikeCard(text)) invalid('text')
+  return text
+}
+const adIdentifiers = new Set<keyof AttributionTouch>([
+  'ad_id','adset_id','campaign_id','fbclid','gclid','gbraid','wbraid','ttclid','fbp','fbc','ttp',
+])
+export function trackingAdIdentifier(value: unknown, limit: number = TOUCH_LIMITS.ad_id) {
+  const id = boundedText(value,limit)
+  if (!/^[\w.:~+/=-]+$/.test(id)) invalid('ad identifier')
+  return id
+}
+export function trackingId(value: unknown) {
+  const id = trackingText(value)
+  if (!/^[\w.:-]+$/.test(id)) invalid('identifier')
+  return id
+}
+// Never treat a private checkout link or its bearer token as a public reference.
+function cardReference(value: unknown) {
+  const id = trackingId(value)
+  if (id.length > 128 || /^[A-Za-z0-9_-]{43}$/.test(id) || isUnifiedInvoiceToken(id)) invalid('card reference')
+  return id
+}
+export function trackingUnixSeconds(time: string | number): number {
+  const seconds = typeof time === 'number' ? time :
+    typeof time === 'string' && /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(time) ? Math.floor(Date.parse(time)/1000) : NaN
+  if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 253402300799) invalid('time')
+  return seconds
+}
+export function trackingIsoTime(time: string | number) {
+  const seconds = trackingUnixSeconds(time)
+  // Preserve subsecond ordering for consecutive touches. Only the wire format truncates.
+  return new Date(typeof time === 'string' ? time : seconds*1000).toISOString()
+}
+
+function publicPage(value: unknown, limit: number) {
+  if (typeof value !== 'string') invalid('page')
+  // Check controls before URL normalization can silently remove tabs/newlines.
+  const page = value.split(/[?#]/,1)[0]
+  if (controls.test(page) || page.includes('\\')) invalid('page')
+  try {
+    const raw = page.trim()
+    const relative = /^\/(?!\/)/.test(raw)
+    if (!relative && !/^https?:\/\//i.test(raw)) invalid('page')
+    const url = new URL(raw,'https://store.invalid')
+    const clean = (relative ? '' : url.origin) + url.pathname
+    const path = decodeURIComponent(url.pathname)
+    if (url.username || url.password || clean.length > limit || /[%?#\\]/.test(path) ||
+        controls.test(path) || secretPattern.test(path) || looksLikeCard(path) ||
+        path.split('/').some(part=>part.includes('@') && !/^@[A-Za-z0-9._-]+$/.test(part)) ||
+        /\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i.test(path)) invalid('page')
+    return clean
+  } catch { return invalid('page') }
+}
+export function parseAttributionTouch(value: unknown): AttributionTouch {
+  const input = trackingObject(value,Object.keys(TOUCH_LIMITS))
+  const result: AttributionTouch = {}
+  for (const key of Object.keys(TOUCH_LIMITS) as (keyof AttributionTouch)[]) {
+    if (input[key] == null) continue
+    const limit = TOUCH_LIMITS[key]
+    if (key === 'landing_page' || key === 'referrer') result[key] = publicPage(input[key],limit)
+    else if (adIdentifiers.has(key)) result[key] = trackingAdIdentifier(input[key],limit)
+    else {
+      const text = trackingText(input[key],limit)
+      result[key] = key === 'captured_at' ? trackingIsoTime(text) : text
+    }
+  }
+  return result
+}
+const snapshotFields = ['anonymous_id','first_touch','last_touch','crm_contact_id','zernio_visitor_id']
+export function parseAttributionSnapshot(value: unknown, trusted = false): AttributionSnapshot {
+  const input = trackingObject(value,snapshotFields)
+  const result: AttributionSnapshot = {}
+  if (input.crm_contact_id != null && !trusted) invalid('crm_contact_id')
+  for (const key of ['anonymous_id','crm_contact_id','zernio_visitor_id'] as const)
+    if (input[key] != null) result[key] = trackingId(input[key])
+  for (const key of ['first_touch','last_touch'] as const) {
+    if (input[key] == null) continue
+    const touch = parseAttributionTouch(input[key])
+    if (Object.keys(touch).length) result[key] = touch
+  }
+  return result
+}
+export function parseStoreTrackingAttribution(value: unknown): StoreTrackingAttributionRequest {
+  const {cart_id,customer_id,...snapshot} = trackingObject(value,[...snapshotFields,'cart_id','customer_id'])
+  const parsed = parseAttributionSnapshot(snapshot)
+  if (cart_id != null && customer_id != null || !cart_id && !customer_id && !parsed.anonymous_id) invalid('target')
+  return {...parsed,...(cart_id != null && {cart_id:trackingId(cart_id)}),
+    ...(customer_id != null && {customer_id:trackingId(customer_id)})}
+}
+export function trackingInteger(value: unknown, min: number, max: number) {
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < min || n > max) invalid('integer')
+  return n
+}
+function storeEventTime(value: unknown) {
+  const now = Date.now()
+  if (value == null) return new Date(now).toISOString()
+  if (typeof value !== 'number' && typeof value !== 'string') invalid('event_time')
+  const iso = trackingIsoTime(value)
+  // Compare Unix seconds at the precision supplied by the client.
+  const delta = Date.parse(iso) - (typeof value === 'number' ? Math.floor(now/1000)*1000 : now)
+  if (delta < -7*24*60*60*1000 || delta > 5*60*1000) invalid('event_time')
+  return iso
+}
+export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
+  const input = trackingObject(value,['event_id','event_name','source','event_time','attribution','metadata','items'])
+  const event_name = trackingOption(input.event_name,STORE_TRACKING_EVENTS)
+  const event_id = trackingId(input.event_id)
+  if (/^(std_pay|cst_pay|inv_pay|cust_reg|ref)_/i.test(event_id)) invalid('reserved event_id')
+  const items = input.items ?? []
+  if (!Array.isArray(items) || items.length > 100) invalid('items')
+  const metadata = trackingObject(input.metadata ?? {},['product_id','variant_id','payment_card_id','payment_card_no','page_type','search_term'])
+  return {event_id,event_name,source:trackingOption(input.source,['web','app'] as const),
+    event_time:storeEventTime(input.event_time),
+    order_type:null,payment_stage:null,currency:null,value_cents:null,
+    attribution:parseAttributionSnapshot(input.attribution ?? {}),
+    metadata:Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,
+      key==='payment_card_id' || key==='payment_card_no' ? cardReference(val) : trackingText(val,128)])),
+    items:items.map(raw=>{
+      const item = trackingObject(raw,['item_id','sku','quantity','price_cents'])
+      return {item_id:trackingId(item.item_id),quantity:trackingInteger(item.quantity,1,100000),
+        ...(item.sku != null && {sku:trackingText(item.sku,128)}),
+        ...(item.price_cents != null && {price_cents:trackingInteger(item.price_cents,0,100000000)})}
+    })}
+}

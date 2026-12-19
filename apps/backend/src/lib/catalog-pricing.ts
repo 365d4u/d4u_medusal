@@ -7,6 +7,11 @@ export function isDeposit(variant:any) {
   const options=variant.options||{}
   return Object.entries(options).some(([key,value])=>/payment/i.test(key)&&/deposit/i.test(String(value))) || /(?:^|\s\/\s)deposit(?:$|\s\/\s)/i.test(variant.title||'')
 }
+export function isSemiFullPaymentOnly(legacy?: Record<string, any> | null): boolean {
+  if (!legacy || typeof legacy !== 'object') return false
+  if (legacy.semi_full_payment_only !== undefined) return Boolean(legacy.semi_full_payment_only)
+  return Boolean(legacy.full_payment_only)
+}
 export function variantPrice(variant:any, sale?:Sale, now=Date.now()) {
   const regular=Number(variant.regular_price ?? variant.price)
   if(isDeposit(variant))return regular

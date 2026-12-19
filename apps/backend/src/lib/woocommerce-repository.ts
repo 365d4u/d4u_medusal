@@ -1,7 +1,12 @@
+import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
 import { legacyOrder, nativeOrder, orderSource, metaObject, wooError, wpDate } from './woocommerce-contract'
-import { orderSearchPredicate } from './woo-mobile-order-search'
+
+type OrderSearch = {
+  term: string
+  predicate: (term: string, params: any[]) => string
+}
 
 // Both namespaces retain their existing IDs. A collision fails closed; neither wins silently.
 export const wooOrdersCTE=`WITH native AS (
@@ -18,6 +23,7 @@ export const wooOrdersCTE=`WITH native AS (
    WHERE l.order_id=o.id AND l.deleted_at IS NULL
  ) p ON true
  WHERE o.deleted_at IS NULL AND NOT o.is_draft_order
+   AND ${ordinaryOrderSql}
 ), orders AS (
  SELECT id,number,source,metadata,created_at,updated_at,amount,
  CASE WHEN amount>0 AND captured>=amount THEN paid_at ELSE NULL END AS paid_at,
@@ -43,7 +49,7 @@ export class WooRepository {
     const visible=mobileStaffId===undefined?'':` AND bool_or(owner=$${params.push(mobileStaffId)})`
     // A number check does not require payment totals, timestamps or order snapshots.
     const result=await client.query(`SELECT number FROM (
-      SELECT display_id::text AS number,COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by') AS owner FROM "order" WHERE NOT is_draft_order AND deleted_at IS NULL
+      SELECT display_id::text AS number,COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by') AS owner FROM "order" o WHERE NOT o.is_draft_order AND o.deleted_at IS NULL AND ${ordinaryOrderSql}
       UNION ALL SELECT payload->>'id',NULL FROM d4u_content_record WHERE key LIKE 'order:%' AND deleted_at IS NULL AND COALESCE(payload->>'type','shop_order')='shop_order'
       ) numbers ${ids?'WHERE number=ANY($1::text[])':''} GROUP BY number HAVING count(*)>1${visible} LIMIT 1`,params)
     if(result.rows.length)throw wooError('woocommerce_order_id_conflict','An order number exists in both order sources. Resolve the mapping before serving this number.',409)
@@ -67,7 +73,7 @@ export class WooRepository {
     if(!row)throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
     return this.serialize(row)
   }
-  async list(options:any, mobileStaffId?:string){
+  async list(options:any, mobileStaffId?:string, search?:OrderSearch){
     const {status,after,before,page,per_page,order,orderby}=options
     const column=orderby==='id'?'number::bigint':orderby==='modified'?'updated_at':'created_at'
     let where=`($1='any' OR status=ANY(string_to_array($1,','))) AND ($2::timestamptz IS NULL OR created_at>$2) AND ($3::timestamptz IS NULL OR created_at<$3)`
@@ -79,9 +85,9 @@ export class WooRepository {
     if(options.modifiedAfter)where+=` AND updated_at>$${params.push(options.modifiedAfter)}::timestamptz`
     if(options.include?.length)where+=` AND number=ANY($${params.push(options.include)}::text[])`
     if(options.exclude?.length)where+=` AND NOT (number=ANY($${params.push(options.exclude)}::text[]))`
-    if(options.search)where+=' AND '+orderSearchPredicate(options.search,params)
+    if(search?.term)where+=' AND '+search.predicate(search.term,params)
     const direction=order==='asc'?'ASC':'DESC'
-    const exact=/^\d+$/.test(options.search??'')?'$'+params.push(options.search):null
+    const exact=search && /^\d+$/.test(search.term)?'$'+params.push(search.term):null
     const sorted=(prefix:string)=>`${prefix}${column} ${direction} NULLS LAST, ${prefix}number::bigint ${direction}`
     // Staff entering an existing order number expect that single order. A number
     // found only in another employee's orders must not suppress visible phone or postcode hits.
@@ -119,7 +125,7 @@ export class WooRepository {
   private async serialize(row:any){
     if(row.source==='wordpress')return {order:legacyOrder(row.payload,this.zone),partial:!row.payload.woo_rest}
     const {data}=await this.scope.resolve('query').graph({entity:'order',filters:{id:row.id},fields:['id','display_id','status','created_at','updated_at','email','currency_code','total','tax_total','discount_total','shipping_total','metadata','items.*','items.tax_lines.*','items.adjustments.*','shipping_methods.*','shipping_methods.tax_lines.*','shipping_methods.adjustments.*','credit_lines.*','summary.*','shipping_address.*','billing_address.*']})
-    if(!data[0])throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
+    if(!data[0]||isCustomNativeOrder(data[0].metadata))throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
     const invoice=(await this.pool.query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['invoice:'+row.number])).rows[0]?.payload
     const payments=(await this.pool.query(`SELECT p.*,COALESCE(r.refunds,'[]'::jsonb) AS refunds FROM payment p
       JOIN order_payment_collection l ON l.payment_collection_id=p.payment_collection_id AND l.deleted_at IS NULL

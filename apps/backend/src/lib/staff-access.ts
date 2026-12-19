@@ -4,18 +4,21 @@ import { database } from '../modules/payment-shared/security'
 import { feishuIdentity, feishuPermissions, FeishuUser } from './feishu-access'
 
 export const STAFF_PAGES = [
-  {id:'email-log',label:'Email log',paths:['/email-log'],api:['email-management']},
+  {id:'tracking',label:'Tracking reports',paths:['/tracking'],api:['tracking']},
+  {id:'email-log',label:'Email log',paths:['/settings/email-log','/email-log'],api:['email-management']},
   {id:'reviews',label:'Store reviews',paths:['/reviews'],api:['store-management/reviews']},
   {id:'product-reviews',label:'Product comments',paths:['/product-reviews'],api:['store-management/product-reviews']},
-  {id:'store-settings',label:'Store settings',paths:['/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
-  {id:'invoices',label:'Invoices',paths:['/billing'],api:['invoices']},
-  {id:'orders',label:'Orders',paths:['/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
-  {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types']},
+  {id:'store-settings',label:'Store settings',paths:['/settings/store-settings','/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
+  {id:'invoices',label:'Invoices',paths:['/order-center'],api:['invoices']},
+  {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards']},
+  {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
+  {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
   {id:'customers',label:'Customers',paths:['/customers','/customer-groups'],api:['customers','customer-groups']},
   {id:'inventory',label:'Inventory',paths:['/inventory','/reservations'],api:['inventory-items','reservations','stock-locations']},
 ]
-export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean}
-export function automaticFeishuAccess(){return process.env.FEISHU_DEFAULT_ROLE==='invoice'}
+export const CUSTOM_ORDER_ROLES = ['staff', 'supervisor', 'finance', 'admin'] as const
+export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean;custom_order_role?:typeof CUSTOM_ORDER_ROLES[number]}
+export function automaticFeishuAccess(){return process.env.STAFF_IAM_ENABLED!=='true' && process.env.FEISHU_DEFAULT_ROLE==='invoice'}
 export function isFeishuAdministrator(user:FeishuUser,env:NodeJS.ProcessEnv=process.env){
   if(!user||!env.FEISHU_TENANT_KEY||user.tenant_key!==env.FEISHU_TENANT_KEY)return false
   const ids:unknown=JSON.parse(env.FEISHU_ADMIN_IDENTITIES||'[]')
@@ -70,23 +73,64 @@ export async function currentFeishuPermissions(user:FeishuUser){
   // DB assignments take precedence over legacy environment bindings, including revocations.
   const admin_id=binding?(binding.enabled?binding.user_id:null):permissions.admin_id
   if(!admin_id)return {...permissions,admin_id:null}
-  if(process.env.STAFF_ACCESS_ENABLED==='true'&&!(await currentStaffGrant(admin_id))?.enabled)return {...permissions,admin_id:null}
-  return {...permissions,admin_id}
+  const grant=await currentStaffGrant(admin_id)
+  return {...permissions,admin_id:staffAccessEnabled()&&!grant?.enabled?null:admin_id}
 }
+export function staffAccessEnabled(env: NodeJS.ProcessEnv=process.env) {
+  return env.STAFF_IAM_ENABLED==='true' || env.STAFF_ACCESS_ENABLED==='true' || env.NODE_ENV==='production' || env.BUSINESS_ENVIRONMENT==='production' ||
+    !(['test','development'].includes(env.NODE_ENV ?? '') || env.BUSINESS_ENVIRONMENT==='test' || env.NODE_TEST_CONTEXT)
+}
+
+export function financeGrant(grant?: StaffGrant | null) {
+  return grant?.enabled===true && (grant.super_admin===true ||
+    grant.custom_order_role==='finance' || grant.custom_order_role==='admin')
+}
+
+export async function hasFinanceAccess(req: any) {
+  const ctx = req.auth_context
+  if (ctx?.actor_type!=='user' || !ctx.actor_id) return false
+  return financeGrant(req.staff_grant ?? await currentStaffGrant(ctx.actor_id))
+}
+
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   if(grant.super_admin)return true
   const clean=path.split('?')[0].replace(/\/+$/,'')
+  if (/^\/admin\/custom-orders\/product-specs(?:\/[^/]+)?$/.test(clean)) {
+    const products = grant.pages.includes('products')
+    const custom = grant.pages.includes('custom-orders')
+    if (method==='GET') return products || custom
+    return method==='PUT' && clean.startsWith('/admin/custom-orders/product-specs/') &&
+      (products || (custom && grant.custom_order_role==='admin'))
+  }
+  if (method==='GET' && /^\/admin\/order-center\/orders(?:\/[^/]+)?$/.test(clean))
+    return grant.pages.some(page=>['orders','custom-orders','invoices'].includes(page))
+  if (method==='POST' && /^\/admin\/order-center\/orders\/[^/]+\/actions$/.test(clean))
+    return grant.pages.includes('custom-orders')
+  if (method==='GET' && clean==='/admin/payment-reconciliation/anomalies') return financeGrant(grant)
+  if (method==='POST' && /^\/admin\/store-management\/(?:payment-connections|payment-policy|payments)$/.test(clean))
+    return financeGrant(grant)
   // No broad /admin GET grant: unknown endpoints and new plugins fail closed.
   if(method==='GET'&&['/admin/users/me','/admin/staff-access/me','/admin/feature-flags','/admin/stores','/admin/regions','/admin/currencies','/admin/countries','/admin/sales-channels'].includes(clean))return true
   if(method==='GET')return STAFF_PAGES.some(p=>grant.pages.includes(p.id)&&p.api.some(prefix=>clean==='/admin/'+prefix||clean.startsWith('/admin/'+prefix+'/')))
+  if(grant.pages.includes('custom-orders')){
+    if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true
+    if(method==='POST' && (clean==='/admin/custom-orders'||clean==='/admin/custom-orders/drafts'||clean==='/admin/payment-cards'||
+      /^\/admin\/custom-orders\/payment-intents\/[^/]+\/refund$/.test(clean)||
+      /^\/admin\/custom-orders\/refunds\/[^/]+\/close$/.test(clean)||
+      /^\/admin\/custom-orders\/outbox\/[^/]+\/(retry|replay)$/.test(clean)||
+      /^\/admin\/payment-cards\/[^/]+\/(cancel|payments)$/.test(clean)||
+      /^\/admin\/custom-orders\/[^/]+\/artifacts\/[^/]+\/review$/.test(clean)||
+      /^\/admin\/custom-orders\/[^/]+\/(ship|complete|quote-revisions|artifacts|payments|refunds|advance-stage|cancel)$/.test(clean)))return true
+  }
   if(method==='POST'&&clean==='/admin/invoices')return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+\/payment-policy$/.test(clean))return grant.pages.includes('invoices')&&grant.manage_payment_limit===true
+  if(method==='POST'&&(clean==='/admin/store-management/product-attributes'||clean==='/admin/r2-video-upload'))return grant.pages.includes('products')
   return false
 }
 export async function requireStaffAccess(req:any,_res:any,next:any){
-  if(process.env.STAFF_ACCESS_ENABLED!=='true')return next()
+  if(!staffAccessEnabled())return next()
   const ctx=req.auth_context
   if(ctx?.actor_type!=='user'||!ctx.actor_id)throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Administrator sign-in is required')
   const grant=await currentStaffGrant(ctx.actor_id)

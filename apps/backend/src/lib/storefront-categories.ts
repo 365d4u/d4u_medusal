@@ -1,0 +1,35 @@
+import type { Connection } from '../modules/customization/store'
+
+// UNION also terminates if imported category data contains a cycle.
+export const highCustomTree = `high_custom(id) AS (
+  SELECT id FROM product_category WHERE handle='high-custom' AND is_active AND deleted_at IS NULL
+  UNION SELECT c.id FROM product_category c JOIN high_custom h ON c.parent_category_id=h.id
+    WHERE c.is_active AND c.deleted_at IS NULL
+)`
+
+export async function checkoutPricing(db: Connection, ids: string[]) {
+  const {rows} = await db.query(`WITH RECURSIVE ${highCustomTree}
+    SELECT requested.id, spec.pricing_mode, EXISTS (
+      SELECT 1 FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
+      WHERE pc.product_id=requested.id) AS is_high_custom
+    FROM unnest($1::text[]) requested(id)
+    LEFT JOIN d4u_custom_product_spec spec ON spec.product_id=requested.id AND spec.deleted_at IS NULL`,[[...new Set(ids)]])
+  return new Map(rows.map(r=>[r.id,{is_high_custom:r.is_high_custom,product_spec:r.pricing_mode && {pricing_mode:r.pricing_mode}}]))
+}
+
+type ProductQuoteContext = {id:string; metadata:unknown; is_high_custom:boolean; legacy_favorites:unknown}
+
+// Resolve ancestry even when Store callers omit categories/metadata from native fields.
+export async function productQuoteContexts(db: Connection, ids: string[]) {
+  if (!ids.length) return new Map<string,ProductQuoteContext>()
+  const {rows} = await db.query<ProductQuoteContext>(`WITH RECURSIVE ${highCustomTree}
+    SELECT p.id,p.metadata#>'{legacy,favorites_count}' AS legacy_favorites,
+      jsonb_build_object('requires_quote',p.metadata->'requires_quote',
+      'is_ready_to_ship',p.metadata->'is_ready_to_ship',
+      'legacy',jsonb_build_object('category_slugs',p.metadata#>'{legacy,category_slugs}',
+        'is_ready_to_ship',p.metadata#>'{legacy,is_ready_to_ship}')) AS metadata,
+      EXISTS (SELECT 1 FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
+        WHERE pc.product_id=p.id) AS is_high_custom
+    FROM product p WHERE p.id=ANY($1::text[]) AND p.deleted_at IS NULL`, [[...new Set(ids)]])
+  return new Map(rows.map(row=>[row.id,row]))
+}

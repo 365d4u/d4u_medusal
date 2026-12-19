@@ -1,11 +1,54 @@
-import {test} from 'node:test'
+import {test,type TestContext} from 'node:test'
 import assert from 'node:assert/strict'
+import {PGlite} from '@electric-sql/pglite'
 import {database} from '../src/modules/payment-shared/security'
 import {PAYMENT_METHODS,validatePaymentSettings,assertMethodEnabled,publicReviews,validateReview,reviewImport,validateCommentThreads,validateWebsiteContent,validAdminMediaUrl} from '../src/lib/store-management'
-import {POST as saveManagement} from '../src/api/admin/store-management/[section]/route'
+import {GET as getManagement,POST as saveManagement} from '../src/api/admin/store-management/[section]/route'
+import {isSemiFullPaymentOnly} from '../src/lib/catalog-pricing'
+import {assertCatalogSession} from '../src/lib/catalog-checkout'
 import {EMAIL_DEFAULTS,validateTemplates,renderMailTemplate} from '../src/lib/email-management'
 import {allowsStaffRequest,STAFF_PAGES} from '../src/lib/staff-access'
 import {reportFilter} from '../src/lib/admin-order-report'
+
+const productAttributes={specifications:'ring size',short_description:'',personal_summary:'',checkout_summary:'',cd_no:'',
+ is_semi:true,is_ready_to_ship:false,semi_deposit:true,show_on_checkout:false,full_payment_only:true,sort:0,video:''}
+
+async function productFixture(t:TestContext,url:string,id:string,metadata:Record<string,unknown>|null,beforeSave?:(pg:PGlite)=>Promise<void>){
+ const pg=new PGlite()
+ t.after(()=>pg.close())
+ await pg.exec(`
+  CREATE TABLE product(id text PRIMARY KEY,title text,metadata jsonb,updated_at timestamptz,deleted_at timestamptz);
+  CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
+  CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;
+  CREATE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE SQL AS 'SELECT $1';
+ `)
+ await pg.query('INSERT INTO product(id,title,metadata) VALUES ($1,$2,$3)',[id,'Fixture product',JSON.stringify(metadata)])
+ const retrieveProduct=t.mock.fn(async(productId=id,{relations=[]}:{relations?:string[]}={})=>{
+  const product=(await pg.query<{id:string,title:string,metadata:any}>('SELECT id,title,metadata FROM product WHERE id=$1',[productId])).rows[0]
+  const option=relations.includes('options.values')?{title:'Metal',values:[{value:'Gold'}]}:{title:'Metal'}
+  return {
+   ...product,
+   ...(relations.includes('options')&&{options:[option]}),
+   ...(relations.includes('tags')&&{tags:[{value:'Fixture tag'}]}),
+  }
+ })
+ // Interleave a committed payment immediately before the first admin write, through either API.
+ const beforeWrite=async()=>{
+  const commit=beforeSave
+  beforeSave=undefined
+  if(commit)await commit(pg)
+ }
+ const updateProducts=async(productId:string,update:{metadata:Record<string,unknown>})=>{
+  await beforeWrite()
+  await pg.query('UPDATE product SET metadata=metadata || $2::jsonb WHERE id=$1',[productId,JSON.stringify(update.metadata)])
+  return retrieveProduct()
+ }
+ t.mock.method(database(url),'connect',async()=>{
+  await beforeWrite()
+  return {query:pg.query.bind(pg),release(){}}
+ })
+ return {pg,service:{retrieveProduct,updateProducts}}
+}
 test('Payment settings require unique known providers, valid limits and at least one enabled method',()=>{
  const value={methods:PAYMENT_METHODS.map(m=>({...m,enabled:true})),ocean:{enabled:true,threshold:1000}}
  assert.equal(validatePaymentSettings(value).ocean.threshold,1000)
@@ -83,21 +126,18 @@ test('Product video saves use scoped R2 uploads and stored review media can be r
  const previous=Object.fromEntries(Object.keys(config).map(key=>[key,process.env[key]]))
  Object.assign(process.env,config)
  try{
-  t.mock.method(database(config.DATABASE_URL),'connect',async()=>({query:async()=>({rows:[]}),release(){}}))
-  const saved:any[]=[]
   const previouslySaved='https://img.3654u.top/c365/2026/04/an-older-video.mp4'
-  const service={retrieveProduct:async()=>({id:'prod_media_fixture',metadata:{legacy:{video:previouslySaved}}}),
-   updateProducts:async(_id:string,update:any)=>{saved.push(update);return update}}
+  const {service}=await productFixture(t,config.DATABASE_URL,'prod_media_fixture',{legacy:{video:previouslySaved}})
   const attributes={specifications:'',short_description:'',personal_summary:'',checkout_summary:'',cd_no:'',
    is_semi:false,is_ready_to_ship:true,semi_deposit:false,full_payment_only:false,show_on_checkout:false,sort:0}
   const save=(video:string)=>saveManagement({params:{section:'product-attributes'},body:{id:'prod_media_fixture',
    attributes:{...attributes,video}},auth_context:{actor_id:'test-admin'},scope:{resolve:()=>service}} as any,{json:(value:any)=>value} as any)
   const r2='https://img.3654u.top/test_c365/medusa/new-video.mp4'
-  await save(r2)
   await save(previouslySaved)
+  await save(r2)
   await assert.rejects(()=>save('https://img.3654u.top/c365/medusa/wrong-stage.mp4'),/store media library/)
   await assert.rejects(()=>save('https://img.3654u.top.evil.invalid/test_c365/medusa/spoofed.mp4'),/store media library/)
-  assert.deepEqual(saved.map(row=>row.metadata.legacy.video),[r2,previouslySaved])
+  assert.equal((await service.retrieveProduct()).metadata.legacy.video,r2)
   const review={reviewer_name:'Fixture',content:'Review',media:[{type:'video',url:r2}]}
   assert.deepEqual(validateReview({...review,rating:5}).media,review.media)
   assert.deepEqual(validateReview({...review,product_id:'prod_media_fixture'},true).media,review.media)
@@ -117,6 +157,10 @@ test('Invoice-only staff cannot read or write management pages, mail logs or PDF
 
 test('One Orders permission covers both order sources without granting mutation or Invoice staff access',()=>{
  const grant={enabled:true,super_admin:false,pages:['orders'],create_invoices:false,manage_payment_limit:false}
+ assert.deepEqual(STAFF_PAGES.find(p=>p.id==='orders')?.paths,
+  ['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'])
+ assert.deepEqual(STAFF_PAGES.find(p=>p.id==='invoices'),
+  {id:'invoices',label:'Invoices',paths:['/order-center'],api:['invoices']})
  assert.equal(STAFF_PAGES.filter(p=>p.id==='orders').length,1)
  assert.equal(STAFF_PAGES.some(p=>['order-management','legacy-orders','promotions','prices'].includes(p.id)),false)
  for(const endpoint of ['/admin/orders','/admin/legacy-orders','/admin/order-management','/admin/order-management/pdf']){
@@ -125,3 +169,91 @@ test('One Orders permission covers both order sources without granting mutation 
   assert.equal(allowsStaffRequest({...grant,pages:['invoices']},'GET',endpoint),false)
  }
 })
+
+test('Full payment only toggle preserves a concurrent quota deduction, records history and blocks deposit checkout',async t=>{
+ assert.equal(isSemiFullPaymentOnly({semi_full_payment_only:true}),true)
+ assert.equal(isSemiFullPaymentOnly({full_payment_only:true}),true)
+ assert.equal(isSemiFullPaymentOnly({semi_full_payment_only:false,full_payment_only:true}),false)
+ assert.equal(isSemiFullPaymentOnly({}),false)
+
+ const url='postgres://full-payment-only-fixture'
+ const prevDb=process.env.DATABASE_URL
+ process.env.DATABASE_URL=url
+ try{
+  const soldOut={enabled:false,total:0,sold:5}
+  const {service,pg}=await productFixture(t,url,'prod_semi_1',{
+   source:'legacy',legacy:{parity_version:1,id:9001,semi_full_payment_only:true,seckill:{enabled:true,total:1,sold:4}},
+  },async db=>{
+   await db.query("UPDATE product SET metadata=jsonb_set(metadata,'{legacy,seckill}',$1::jsonb) WHERE id=$2",[JSON.stringify(soldOut),'prod_semi_1'])
+  })
+  const reqBase={params:{section:'product-attributes'},auth_context:{actor_id:'admin_1'},scope:{resolve:()=>service}} as any
+  const res={setHeader(){},json:(value:any)=>value} as any
+
+  // GET normalizes legacy semi_full_payment_only into full_payment_only for admin UI
+  const loaded:any=await getManagement({...reqBase,query:{id:'prod_semi_1'}},res)
+  assert.equal(loaded.attributes.full_payment_only,true)
+  assert.equal(loaded.attributes.semi_full_payment_only,true)
+
+  const baseAttributes={...loaded.attributes,...productAttributes}
+
+  // Admin saves full_payment_only: true -> dual-writes both keys
+  assert.deepEqual(loaded.attributes.seckill,{enabled:true,total:1,sold:4})
+  service.retrieveProduct.mock.resetCalls()
+  const saved=await saveManagement({...reqBase,body:{id:'prod_semi_1',attributes:{...baseAttributes,full_payment_only:true}}},res) as any
+  assert.deepEqual(service.retrieveProduct.mock.calls[0].arguments,['prod_semi_1',{relations:['options','options.values','tags']}])
+  assert.deepEqual(Object.keys(saved),['product'])
+  assert.deepEqual(saved.product.options,[{title:'Metal',values:[{value:'Gold'}]}])
+  assert.deepEqual(saved.product.tags,[{value:'Fixture tag'}])
+  let storedMetadata=(await service.retrieveProduct()).metadata
+  assert.deepEqual(saved.product.metadata,storedMetadata)
+  assert.deepEqual(storedMetadata.legacy.seckill,soldOut)
+  assert.equal(storedMetadata.legacy.id,9001)
+  assert.equal(storedMetadata.source,'legacy')
+  assert.equal(storedMetadata.legacy.specifications,'ring size')
+  const history=(await pg.query<{payload:any}>('SELECT payload FROM d4u_content_record WHERE key=$1',['product-attribute-history:prod_semi_1'])).rows[0].payload
+  assert.equal(history.revision,1)
+  assert.equal(history.attributes.specifications,'ring size')
+  assert.equal('seckill' in history.attributes,false)
+  const audit=(await pg.query<{payload:any}>("SELECT payload FROM d4u_content_record WHERE key LIKE 'admin-event:%'")).rows[0].payload
+  assert.equal(audit.actor,'admin_1')
+  assert.deepEqual(audit.after,history)
+  assert.equal(storedMetadata.legacy.full_payment_only,true)
+  assert.equal(storedMetadata.legacy.semi_full_payment_only,true)
+
+  // catalog-checkout immediately rejects deposit variant
+  const depositVariant={title:'Deposit',regular_price:100,price:100,options:{Payment:'Deposit'}}
+  t.mock.method(database(url),'query',async()=>({
+   rows:[{quantity:1,unit_price:100,status:'published',in_cart_channel:true,variant_id:'v',title:'Deposit',variant_metadata:{catalog_pricing:depositVariant},product_metadata:storedMetadata}],
+  }))
+  await assert.rejects(()=>assertCatalogSession(url,'payses_deposit_1'),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
+
+  // Admin can clear both import flags. Standard cart checkout still excludes deposit SKUs.
+  await saveManagement({...reqBase,body:{id:'prod_semi_1',attributes:{...baseAttributes,full_payment_only:false}}},res)
+  storedMetadata=(await service.retrieveProduct()).metadata
+  assert.equal(storedMetadata.legacy.full_payment_only,false)
+  assert.equal(storedMetadata.legacy.semi_full_payment_only,false)
+  await assert.rejects(()=>assertCatalogSession(url,'payses_deposit_1'),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
+ }finally{
+  if(prevDb===undefined)delete process.env.DATABASE_URL
+  else process.env.DATABASE_URL=prevDb
+ }
+})
+
+for(const metadata of [null,{legacy:[]},{legacy:''}]){
+ test(`Product attributes round-trip through POST and GET with stored metadata ${JSON.stringify(metadata)}`,async t=>{
+  const url='postgres://product-attributes-json-fixture',id='prod_attr'
+  const prevDb=process.env.DATABASE_URL
+  process.env.DATABASE_URL=url
+  try{
+   const {service}=await productFixture(t,url,id,metadata)
+   const req={params:{section:'product-attributes'},auth_context:{actor_id:'admin_1'},scope:{resolve:()=>service}} as any
+   const res={setHeader(){},json:(value:any)=>value} as any
+   await saveManagement({...req,body:{id,attributes:productAttributes}},res)
+   const loaded=await getManagement({...req,query:{id}},res) as any
+   assert.deepEqual(loaded.attributes,{...productAttributes,semi_full_payment_only:true})
+  }finally{
+   if(prevDb===undefined)delete process.env.DATABASE_URL
+   else process.env.DATABASE_URL=prevDb
+  }
+ })
+}

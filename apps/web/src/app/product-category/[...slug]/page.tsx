@@ -1,0 +1,120 @@
+import type { Metadata } from 'next'
+import { notFound, permanentRedirect } from 'next/navigation'
+import { CatalogBrowseView } from '@/components/catalog/CatalogBrowseView'
+import {
+  fetchCatalogBrowse,
+  fetchCategoryIndex,
+  fetchShopFacets,
+  parseShopSearchParams,
+  resolveCategoryRoute,
+} from '@/lib/catalog-api'
+import { appendPreservedQueryParams } from '@/lib/custom-taxonomy-map'
+
+export const dynamic = 'force-dynamic'
+
+interface CategoryPageProps {
+  params: Promise<{ slug: string[] }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}
+
+const CATEGORY_DESCRIPTIONS: Record<string, string> = {
+  'high-custom':
+    'One-of-a-kind bespoke commissions designed from scratch with 2D sketches, 3D CAD mockups, and direct bench previews. Request a custom quote for tailored pricing.',
+  'semi-custom':
+    'Signature 365D4U fine jewelry silhouettes ready to personalize by metal, finish, and size with transparent full-payment pricing.',
+  'ready-to-ship':
+    'In-stock diamond-tested pieces crafted and ready for express insured dispatch.',
+  fullsemi:
+    'Bespoke and signature signets, iced bands, and statement rings engineered for crisp fit and maximum brilliance.',
+}
+
+export async function generateMetadata({
+  params,
+}: CategoryPageProps): Promise<Metadata> {
+  const { slug } = await params
+  const index = await fetchCategoryIndex()
+  const resolution = resolveCategoryRoute(slug, index)
+
+  if (resolution.kind !== 'match') {
+    return { title: 'Category | 365D4U' }
+  }
+
+  const { node } = resolution
+  return {
+    title: `${node.name} | 365D4U`,
+    description:
+      CATEGORY_DESCRIPTIONS[node.handle] ??
+      `Shop ${node.name} custom fine jewelry from 365D4U — VVS moissanite, solid 14K/18K gold, and 1.5-year free warranty.`,
+    alternates: {
+      canonical: node.href,
+    },
+  }
+}
+
+export default async function ProductCategoryPage({
+  params,
+  searchParams,
+}: CategoryPageProps) {
+  const [{ slug }, rawSearchParams] = await Promise.all([params, searchParams])
+
+  const categoryIndex = await fetchCategoryIndex()
+  const resolution = resolveCategoryRoute(slug, categoryIndex)
+
+  if (resolution.kind === 'redirect') {
+    permanentRedirect(
+      appendPreservedQueryParams(resolution.destination, rawSearchParams)
+    )
+  }
+  if (resolution.kind === 'not_found') {
+    notFound()
+  }
+
+  const { node, breadcrumbs } = resolution
+  const browseParams = parseShopSearchParams(rawSearchParams)
+  const effectiveParams = {
+    ...browseParams,
+    category: node.id,
+  }
+
+  const [result, facets] = await Promise.all([
+    fetchCatalogBrowse(effectiveParams, { categoryIndex }),
+    fetchShopFacets({ categoryIndex }),
+  ])
+
+  const crumbItems = [
+    { label: 'Home', href: '/' },
+    { label: 'Shop', href: '/shop' },
+    ...breadcrumbs.map((b, idx) => ({
+      label: b.name,
+      href: idx < breadcrumbs.length - 1 ? b.href : undefined,
+    })),
+  ]
+
+  const rootHandle = node.pathSegments[0]
+  const description =
+    CATEGORY_DESCRIPTIONS[node.handle] ??
+    CATEGORY_DESCRIPTIONS[rootHandle] ??
+    `Explore ${node.name} crafted in the 365D4U fine jewelry atelier.`
+
+  return (
+    <CatalogBrowseView
+      basePath={node.href}
+      title={node.name}
+      eyebrow={
+        rootHandle === 'high-custom'
+          ? 'BESPOKE CUSTOM ATELIER'
+          : rootHandle === 'ready-to-ship'
+            ? 'EXPRESS DISPATCH'
+            : '365D4U CATEGORY'
+      }
+      description={description}
+      breadcrumbs={crumbItems}
+      params={effectiveParams}
+      result={result}
+      facets={facets}
+      subcategories={node.children}
+      activeCategoryHandle={node.handle}
+      categoryId={node.id}
+    />
+  )
+}

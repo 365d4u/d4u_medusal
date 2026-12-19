@@ -1,0 +1,728 @@
+'use client'
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from 'react'
+import Link from 'next/link'
+import { Heart } from 'lucide-react'
+import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
+import {
+  formatFavoritesAriaLabel,
+  formatFavoritesCount,
+  normalizeFavoritesCount,
+} from '@/lib/format'
+import type { CatalogProductCard } from '@/lib/storefront-api'
+import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
+import {
+  computeWaterfallAspectRatio,
+  type WaterfallAspectRatio,
+} from '@/lib/waterfall-layout'
+import { useWaterfallVideoCoordinator } from './WaterfallVideoContext'
+import { CardNavigationFeedback } from '@/components/storefront/CardNavigationFeedback'
+import { useIntentPrefetch } from '@/components/storefront/useIntentPrefetch'
+
+export interface WaterfallProductCardProps {
+  product: CatalogProductCard
+  index: number
+  aspect?: WaterfallAspectRatio
+  priority?: boolean
+  mediaHeightPx?: number
+  metaHeightPx?: number
+}
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
+function formatCatalogMoney(amount: string, currencyCode: string): string {
+  const num = Number(amount)
+  if (!Number.isFinite(num)) return `$${amount}`
+  const currency = /^[A-Z]{3}$/.test(currencyCode) ? currencyCode : 'USD'
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(num)
+  } catch {
+    return `$${num.toFixed(2)}`
+  }
+}
+
+function releaseVideoElement(video: HTMLVideoElement | null): void {
+  if (!video) return
+  try {
+    video.pause()
+  } catch {
+    // Ignore pause errors on detached elements
+  }
+  if (video.hasAttribute('src')) {
+    video.removeAttribute('src')
+    try {
+      video.load()
+    } catch {
+      // Ignore load reset errors on detached elements
+    }
+  }
+}
+
+/**
+ * Masonry waterfall product card engineered for true fixed-pool DOM recycling:
+ * - Deterministic aspect-ratio / exact pixel media box + fixed footer height (0.00px jump)
+ * - Zero stale-image ghost flash on slot reuse (hides `<img>` immediately over `#f4f2ee`
+ *   until the incoming product's image finishes loading or is confirmed cached)
+ * - Zero stale-video / hardware decoder leak on slot reuse (product-keyed video state
+ *   immediately unmounts and calls `pause(); removeAttribute('src'); load();` before paint)
+ * - Smooth `hoverImage` crossfade for photo-only cards with hover reset on product switch
+ * - Honest luxury pricing (`Custom Quote` vs `Unavailable` vs `$0.00`/priced)
+ */
+export function WaterfallProductCard({
+  product,
+  index,
+  aspect: providedAspect,
+  priority = false,
+  mediaHeightPx,
+  metaHeightPx,
+}: WaterfallProductCardProps) {
+  const coordinator = useWaterfallVideoCoordinator()
+  const cardRef = useRef<HTMLAnchorElement | null>(null)
+  const posterImgRef = useRef<HTMLImageElement | null>(null)
+  const hoverImgRef = useRef<HTMLImageElement | null>(null)
+  const videoElRef = useRef<HTMLVideoElement | null>(null)
+
+  const videoUrl = product.video_url ?? product.video ?? null
+  const hasVideo = Boolean(videoUrl)
+  const aspect = providedAspect ?? computeWaterfallAspectRatio(product)
+  const activeVideoKey = videoUrl ? `${product.id}:${videoUrl}` : null
+
+  // Poster image readiness keyed by URL so recycled slots NEVER flash Product A's
+  // photo under Product B's title. Initial mount starts ready so SSR HTML paints crisp.
+  const posterSrc = product.image || PLACEHOLDER_JEWELRY_IMAGE
+  const [failedPosterSrc, setFailedPosterSrc] = useState<string | null>(null)
+  const resolvedPosterSrc =
+    failedPosterSrc === posterSrc ? PLACEHOLDER_JEWELRY_IMAGE : posterSrc
+  const [loadedImageSrc, setLoadedImageSrc] = useState<string | null>(
+    () => resolvedPosterSrc
+  )
+  const isPosterReady =
+    resolvedPosterSrc === PLACEHOLDER_JEWELRY_IMAGE ||
+    loadedImageSrc === resolvedPosterSrc
+
+  // Hover image state keyed by URL + hover state keyed by product ID
+  const [failedHoverSrc, setFailedHoverSrc] = useState<string | null>(null)
+  const [warmedHoverSrc, setWarmedHoverSrc] = useState<string | null>(null)
+  const [loadedHoverSrc, setLoadedHoverSrc] = useState<string | null>(null)
+  const [hoveredProductId, setHoveredProductId] = useState<string | null>(null)
+  const isCardHovered = hoveredProductId === product.id
+
+  const markHoverReady = useCallback(
+    (url: string, img: HTMLImageElement | null) => {
+      if (!img || img.getAttribute('src') !== url || img.naturalWidth <= 0) {
+        return
+      }
+      const commitReady = () => {
+        if (hoverImgRef.current?.getAttribute('src') === url) {
+          setLoadedHoverSrc((prev) => (prev === url ? prev : url))
+        }
+      }
+      if (typeof img.decode === 'function') {
+        img.decode().then(commitReady, commitReady)
+      } else {
+        commitReady()
+      }
+    },
+    []
+  )
+
+  // Video state tagged with product.id so switching a recycled slot to a new product
+  // immediately unmounts the previous <video> and drops isFrameReady to false on frame 0.
+  const [videoState, setVideoState] = useState<{
+    productId: string
+    shouldMount: boolean
+    shouldPlay: boolean
+  }>({
+    productId: product.id,
+    shouldMount: false,
+    shouldPlay: false,
+  })
+  const [readyVideoKey, setReadyVideoKey] = useState<string | null>(null)
+  const [playingVideoKey, setPlayingVideoKey] = useState<string | null>(null)
+  const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null)
+
+  const shouldMountVideo =
+    hasVideo &&
+    videoState.productId === product.id &&
+    videoState.shouldMount &&
+    failedVideoKey !== activeVideoKey
+  const shouldPlayVideo = shouldMountVideo && videoState.shouldPlay
+  const isFrameReady =
+    shouldMountVideo &&
+    activeVideoKey !== null &&
+    readyVideoKey === activeVideoKey
+  const isPlaying =
+    shouldPlayVideo &&
+    activeVideoKey !== null &&
+    playingVideoKey === activeVideoKey
+
+  // Synchronously reveal cached poster & hover images before paint when recycling back to seen items
+  useIsomorphicLayoutEffect(() => {
+    if (resolvedPosterSrc === PLACEHOLDER_JEWELRY_IMAGE) {
+      setLoadedImageSrc(PLACEHOLDER_JEWELRY_IMAGE)
+      return
+    }
+    const img = posterImgRef.current
+    if (
+      img &&
+      img.complete &&
+      img.naturalWidth > 0 &&
+      img.getAttribute('src') === resolvedPosterSrc
+    ) {
+      setLoadedImageSrc(resolvedPosterSrc)
+    }
+  }, [resolvedPosterSrc])
+
+  useIsomorphicLayoutEffect(() => {
+    const hoverUrl =
+      !hasVideo &&
+      product.image &&
+      product.hoverImage &&
+      product.hoverImage !== product.image &&
+      failedHoverSrc !== product.hoverImage
+        ? product.hoverImage
+        : null
+    if (
+      !hoverUrl ||
+      (warmedHoverSrc !== hoverUrl && loadedHoverSrc !== hoverUrl)
+    ) {
+      return
+    }
+    const img = hoverImgRef.current
+    if (
+      img &&
+      img.complete &&
+      img.naturalWidth > 0 &&
+      img.getAttribute('src') === hoverUrl
+    ) {
+      markHoverReady(hoverUrl, img)
+    }
+  }, [
+    hasVideo,
+    product.image,
+    product.hoverImage,
+    failedHoverSrc,
+    warmedHoverSrc,
+    loadedHoverSrc,
+    markHoverReady,
+  ])
+
+  // Register video cards with the shared dual-zone IntersectionObserver coordinator.
+  // Cleanup runs immediately whenever product.id changes on a recycled slot.
+  useEffect(() => {
+    if (!hasVideo || failedVideoKey === activeVideoKey || !coordinator) return
+    const el = cardRef.current
+    if (!el) return
+    const registeredProductId = product.id
+    return coordinator.registerCard(registeredProductId, el, index, (nextState) => {
+      setVideoState((prev) =>
+        prev.productId === registeredProductId &&
+        prev.shouldMount === nextState.shouldMount &&
+        prev.shouldPlay === nextState.shouldPlay
+          ? prev
+          : {
+              productId: registeredProductId,
+              shouldMount: nextState.shouldMount,
+              shouldPlay: nextState.shouldPlay,
+            }
+      )
+    })
+  }, [coordinator, hasVideo, index, product.id, activeVideoKey, failedVideoKey])
+
+  // Bind video ref and deterministically release hardware decoder when removed or swapped
+  const bindVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    const prev = videoElRef.current
+    if (prev && prev !== el) {
+      releaseVideoElement(prev)
+    }
+    videoElRef.current = el
+  }, [])
+
+  // Release hardware decoder on card unmount
+  useEffect(() => {
+    return () => {
+      releaseVideoElement(videoElRef.current)
+      videoElRef.current = null
+    }
+  }, [])
+
+  // Immediately clear any lingering decoder when video unmounts or product changes
+  useEffect(() => {
+    if (!shouldMountVideo) {
+      releaseVideoElement(videoElRef.current)
+    }
+  }, [shouldMountVideo, activeVideoKey])
+
+  // Drive playback only when promoted by the coordinator for this exact product
+  useEffect(() => {
+    const video = videoElRef.current
+    if (!video || !shouldMountVideo || !videoUrl || !activeVideoKey) return
+
+    if (shouldPlayVideo) {
+      video.muted = true
+      video.playsInline = true
+      video.loop = true
+      if (video.getAttribute('src') !== videoUrl) {
+        video.setAttribute('src', videoUrl)
+      }
+      const playPromise = video.play()
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // Swallow browser AbortError / NotAllowedError silently; poster stays crisp
+        })
+      }
+    } else {
+      try {
+        video.pause()
+      } catch {
+        // Ignore
+      }
+      setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+    }
+  }, [shouldMountVideo, shouldPlayVideo, videoUrl, activeVideoKey])
+
+  const handlePosterLoad = useCallback(
+    (event: SyntheticEvent<HTMLImageElement>) => {
+      if (event.currentTarget.getAttribute('src') === resolvedPosterSrc) {
+        setLoadedImageSrc(resolvedPosterSrc)
+      }
+    },
+    [resolvedPosterSrc]
+  )
+
+  const handlePosterError = useCallback(() => {
+    if (resolvedPosterSrc !== PLACEHOLDER_JEWELRY_IMAGE) {
+      setFailedPosterSrc(posterSrc)
+    }
+  }, [posterSrc, resolvedPosterSrc])
+
+  const pillLabel =
+    product.sale?.label ||
+    product.badge ||
+    (product.isReadyToShip ? 'Ready to Ship' : null) ||
+    product.primaryTag?.name ||
+    null
+
+  const hoverImageUrl =
+    !hasVideo &&
+    product.image &&
+    product.hoverImage &&
+    product.hoverImage !== product.image &&
+    failedHoverSrc !== product.hoverImage
+      ? product.hoverImage
+      : null
+  const shouldMountHover = Boolean(
+    hoverImageUrl &&
+      (warmedHoverSrc === hoverImageUrl || loadedHoverSrc === hoverImageUrl)
+  )
+  const isHoverImageReady =
+    hoverImageUrl !== null && loadedHoverSrc === hoverImageUrl
+
+  const { onHoverStart, onHoverEnd, onFocusPrefetch } = useIntentPrefetch(
+    product.href
+  )
+
+  const activateHover = useCallback(() => {
+    setHoveredProductId(product.id)
+    if (hoverImageUrl) {
+      setWarmedHoverSrc(hoverImageUrl)
+    }
+    if (hasVideo && coordinator) {
+      coordinator.setCardHovered(product.id, true)
+    }
+    onHoverStart()
+  }, [product.id, hoverImageUrl, hasVideo, coordinator, onHoverStart])
+
+  const isQuoteOnly = product.requiresQuote
+  const customPricingDisplay = isQuoteOnly
+    ? resolveCustomProductPricingDisplay(product.customPricing)
+    : null
+  const formattedPrice =
+    !isQuoteOnly && product.price !== null
+      ? formatCatalogMoney(product.price, product.currencyCode)
+      : null
+  const formattedCompareAt =
+    !isQuoteOnly && product.compareAtPrice !== null
+      ? formatCatalogMoney(product.compareAtPrice, product.currencyCode)
+      : null
+  const isSaleActive = Boolean(product.isFlashSale || product.sale?.active)
+  const favoritesCount = normalizeFavoritesCount(product.favoritesCount)
+  const hasRating = product.ratingAvg !== null && product.reviewCount > 0
+  const hasFavorites = favoritesCount > 0
+
+  const mediaFrameStyle =
+    mediaHeightPx !== undefined
+      ? {
+          height: `${mediaHeightPx}px`,
+          contain: 'layout style paint' as const,
+        }
+      : {
+          aspectRatio: aspect.cssAspectRatio,
+          contain: 'layout style paint' as const,
+        }
+
+  // Poster stays permanently opacity-100 once ready (NEVER fades out on hover,
+  // eliminating any light `#f4f2ee` background flash during crossfade or network load)
+  const posterClassName = !isPosterReady
+    ? 'w-full h-full object-cover block opacity-0 transition-none backface-hidden'
+    : 'w-full h-full object-cover block opacity-100 transition-opacity duration-200 ease-out backface-hidden'
+
+  return (
+    <Link
+      ref={cardRef}
+      href={product.href}
+      prefetch={false}
+      data-waterfall-card={product.id}
+      data-has-video={hasVideo ? 'true' : 'false'}
+      data-has-hover-image={hoverImageUrl ? 'true' : undefined}
+      onMouseEnter={activateHover}
+      onMouseMove={() => {
+        if (!isCardHovered) activateHover()
+      }}
+      onMouseLeave={() => {
+        setHoveredProductId((prev) => (prev === product.id ? null : prev))
+        if (hasVideo && coordinator) {
+          coordinator.setCardHovered(product.id, false)
+        }
+        onHoverEnd()
+      }}
+      onFocus={() => {
+        if (hoverImageUrl) {
+          setWarmedHoverSrc(hoverImageUrl)
+        }
+        onFocusPrefetch()
+      }}
+      className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit no-underline transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+    >
+      <CardNavigationFeedback />
+      <div
+        style={mediaFrameStyle}
+        className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
+      >
+        {pillLabel ? (
+          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
+            {pillLabel}
+          </span>
+        ) : null}
+
+        {/* Subtle luxury video indicator (top-right) */}
+        {hasVideo && failedVideoKey !== activeVideoKey ? (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
+              isPlaying ? 'h-[22px] px-2 gap-1 opacity-80' : 'h-[24px] w-[24px] opacity-90'
+            }`}
+          >
+            {isPlaying ? (
+              <>
+                <span className="h-[5px] w-[5px] rounded-full bg-[#e6c88a]" />
+                <svg
+                  viewBox="0 0 12 12"
+                  fill="currentColor"
+                  className="h-[9px] w-[9px]"
+                >
+                  <path d="M2.5 2.2v7.6L9.5 6 2.5 2.2Z" />
+                </svg>
+              </>
+            ) : (
+              <svg
+                viewBox="0 0 12 12"
+                fill="currentColor"
+                className="h-[10px] w-[10px] translate-x-[0.5px]"
+              >
+                <path d="M2.5 2.2v7.6L9.5 6 2.5 2.2Z" />
+              </svg>
+            )}
+          </span>
+        ) : null}
+
+        <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
+          {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            ref={posterImgRef}
+            src={resolvedPosterSrc}
+            alt={product.title}
+            loading={priority ? 'eager' : 'lazy'}
+            fetchPriority={priority ? 'high' : 'auto'}
+            decoding="async"
+            onLoad={handlePosterLoad}
+            onError={handlePosterError}
+            className={posterClassName}
+          />
+
+          {/* Smooth ready-gated hover image overlay for photo-only cards */}
+          {shouldMountHover && hoverImageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              ref={hoverImgRef}
+              src={hoverImageUrl}
+              alt=""
+              aria-hidden="true"
+              loading="eager"
+              decoding="async"
+              data-hover-image="true"
+              onLoad={(event) => {
+                markHoverReady(hoverImageUrl, event.currentTarget)
+              }}
+              onError={() => {
+                setFailedHoverSrc(hoverImageUrl)
+              }}
+              className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
+              }`}
+            />
+          ) : null}
+
+          {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
+          {shouldMountVideo && videoUrl && activeVideoKey ? (
+            <video
+              ref={bindVideoRef}
+              muted
+              playsInline
+              loop
+              preload="none"
+              disablePictureInPicture
+              disableRemotePlayback
+              aria-hidden="true"
+              tabIndex={-1}
+              onPlaying={() => {
+                setReadyVideoKey(activeVideoKey)
+                setPlayingVideoKey(activeVideoKey)
+              }}
+              onPause={() => {
+                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+              }}
+              onEmptied={() => {
+                setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+              }}
+              onError={() => {
+                setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                setFailedVideoKey(activeVideoKey)
+                releaseVideoElement(videoElRef.current)
+              }}
+              className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
+                isFrameReady ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          ) : null}
+        </div>
+      </div>
+
+      {/* Deterministic fixed-height editorial footer (zero post-mount height mutation) */}
+      <div
+        style={metaHeightPx !== undefined ? { height: `${metaHeightPx}px` } : undefined}
+        className={`overflow-hidden box-border px-[2px] ${
+          customPricingDisplay || hasFavorites
+            ? 'pt-[6px] pb-[2px] sm:pt-[8px] sm:pb-[4px]'
+            : 'pt-[8px] pb-[4px]'
+        } ${metaHeightPx === undefined ? 'h-[74px] sm:h-[78px]' : ''}`}
+      >
+        {customPricingDisplay ? (
+          <>
+            <div className="mb-[2px] sm:mb-[3px] flex items-center justify-between gap-1.5">
+              <h3 className="m-0 min-w-0 flex-1 text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.25] sm:leading-[1.32] line-clamp-1 transition-colors duration-200 group-hover:text-[#000000]">
+                {product.title}
+              </h3>
+              {hasRating || hasFavorites ? (
+                <div className="inline-flex items-center gap-1.5 shrink-0">
+                  {hasRating && product.ratingAvg !== null ? (
+                    <span
+                      className="inline-flex items-center gap-[2.5px] text-[11px] sm:text-[11.5px] text-[#555555] tabular-nums shrink-0 whitespace-nowrap leading-[1.25]"
+                      aria-label={`Rated ${product.ratingAvg.toFixed(1)} out of 5 from ${product.reviewCount} reviews`}
+                    >
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 20 20"
+                        fill="currentColor"
+                        className="w-[11px] h-[11px] text-[#c89b3c] shrink-0"
+                      >
+                        <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+                      </svg>
+                      <span>{product.ratingAvg.toFixed(1)}</span>
+                    </span>
+                  ) : null}
+                  {hasFavorites ? (
+                    <span
+                      data-card-favorites="true"
+                      data-testid="card-favorites-count"
+                      aria-label={formatFavoritesAriaLabel(favoritesCount)}
+                      className="inline-flex items-center gap-[2.5px] text-[11px] sm:text-[11.5px] font-medium text-[#666666] tabular-nums shrink-0 whitespace-nowrap leading-[1.25]"
+                    >
+                      <Heart
+                        aria-hidden="true"
+                        className="w-[11px] h-[11px] text-[#737373] shrink-0"
+                        strokeWidth={1.65}
+                      />
+                      <span>{formatFavoritesCount(favoritesCount)}</span>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div
+              className="min-w-0 w-full tabular-nums"
+              data-custom-pricing-kind={customPricingDisplay.kind}
+            >
+              <div
+                data-card-price-primary="true"
+                className="text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
+              >
+                {customPricingDisplay.primary_label}
+              </div>
+              <div
+                data-card-price-secondary="true"
+                className="mt-[1px] sm:mt-[2px] text-[10px] sm:text-[11.5px] tracking-[-0.015em] sm:tracking-normal leading-[1.22] sm:leading-[1.28] font-normal text-[#595959]"
+              >
+                {customPricingDisplay.card_secondary_label}
+              </div>
+            </div>
+          </>
+        ) : hasFavorites ? (
+          <>
+            <div className="mb-[2px] sm:mb-[3px] flex items-center justify-between gap-1.5">
+              <h3 className="m-0 min-w-0 flex-1 text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.25] sm:leading-[1.32] line-clamp-1 transition-colors duration-200 group-hover:text-[#000000]">
+                {product.title}
+              </h3>
+              <div className="inline-flex items-center gap-1.5 shrink-0">
+                {hasRating && product.ratingAvg !== null ? (
+                  <span
+                    className="inline-flex items-center gap-[2.5px] text-[11px] sm:text-[11.5px] text-[#555555] tabular-nums shrink-0 whitespace-nowrap leading-[1.25]"
+                    aria-label={`Rated ${product.ratingAvg.toFixed(1)} out of 5 from ${product.reviewCount} reviews`}
+                  >
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 20 20"
+                      fill="currentColor"
+                      className="w-[11px] h-[11px] text-[#c89b3c] shrink-0"
+                    >
+                      <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+                    </svg>
+                    <span>{product.ratingAvg.toFixed(1)}</span>
+                  </span>
+                ) : null}
+                <span
+                  data-card-favorites="true"
+                  data-testid="card-favorites-count"
+                  aria-label={formatFavoritesAriaLabel(favoritesCount)}
+                  className="inline-flex items-center gap-[2.5px] text-[11px] sm:text-[11.5px] font-medium text-[#666666] tabular-nums shrink-0 whitespace-nowrap leading-[1.25]"
+                >
+                  <Heart
+                    aria-hidden="true"
+                    className="w-[11px] h-[11px] text-[#737373] shrink-0"
+                    strokeWidth={1.65}
+                  />
+                  <span>{formatFavoritesCount(favoritesCount)}</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="min-w-0 w-full">
+              {formattedPrice !== null ? (
+                <div
+                  data-card-standard-price-row="true"
+                  className="flex flex-wrap items-baseline gap-x-[6px] gap-y-[1px] text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] tabular-nums"
+                >
+                  <span
+                    data-card-standard-price="true"
+                    className={
+                      isSaleActive
+                        ? 'font-semibold text-[#b91c1c]'
+                        : 'font-medium text-[#111111]'
+                    }
+                  >
+                    {product.hasFromPrefix ? `From ${formattedPrice}` : formattedPrice}
+                  </span>
+                  {formattedCompareAt ? (
+                    <span
+                      data-card-standard-compare="true"
+                      className="text-[11.5px] sm:text-[12px] leading-[1.22] sm:leading-[1.28] line-through text-[#8c8c8c]"
+                    >
+                      {formattedCompareAt}
+                    </span>
+                  ) : null}
+                </div>
+              ) : isQuoteOnly ? (
+                <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#666666] tracking-[0.01em]">
+                  Custom Quote
+                </div>
+              ) : (
+                <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#737373] tracking-[0.01em]">
+                  Unavailable
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <h3 className="m-0 mb-[4px] text-[13.5px] sm:text-[14.5px] font-semibold text-[#222222] leading-[1.32] line-clamp-2 transition-colors duration-200 group-hover:text-[#000000]">
+              {product.title}
+            </h3>
+
+            <div className="flex items-baseline justify-between gap-2">
+              {formattedPrice !== null ? (
+                <div className="flex flex-wrap items-baseline gap-x-[6px] gap-y-0.5 text-[13px] sm:text-[13.5px] leading-[1.35] tabular-nums">
+                  <span
+                    className={
+                      isSaleActive
+                        ? 'font-semibold text-[#b91c1c]'
+                        : 'font-medium text-[#111111]'
+                    }
+                  >
+                    {product.hasFromPrefix ? `From ${formattedPrice}` : formattedPrice}
+                  </span>
+                  {formattedCompareAt ? (
+                    <span className="text-[11.5px] sm:text-[12px] line-through text-[#8c8c8c]">
+                      {formattedCompareAt}
+                    </span>
+                  ) : null}
+                </div>
+              ) : isQuoteOnly ? (
+                <div className="text-[13px] leading-[1.35] font-medium text-[#666666] tracking-[0.01em]">
+                  Custom Quote
+                </div>
+              ) : (
+                <div className="text-[13px] leading-[1.35] font-medium text-[#737373] tracking-[0.01em]">
+                  Unavailable
+                </div>
+              )}
+
+              {hasRating && product.ratingAvg !== null ? (
+                <span
+                  className="inline-flex items-center gap-[3px] text-[11.5px] text-[#555555] tabular-nums shrink-0"
+                  aria-label={`Rated ${product.ratingAvg.toFixed(1)} out of 5 from ${product.reviewCount} reviews`}
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 20 20"
+                    fill="currentColor"
+                    className="w-[11.5px] h-[11.5px] text-[#c89b3c]"
+                  >
+                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+                  </svg>
+                  <span>{product.ratingAvg.toFixed(1)}</span>
+                </span>
+              ) : null}
+            </div>
+          </>
+        )}
+      </div>
+    </Link>
+  )
+}

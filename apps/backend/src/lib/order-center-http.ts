@@ -1,0 +1,75 @@
+import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { customizationRuntime } from '../adapters/medusa-customization-acl'
+import type { OrderAccess } from '../adapters/order-center-query'
+import { ContractValidationError, ORDER_FILTERS, parseOrderId, parseOrderQuery } from '../shared/contracts'
+import { replayOrderEvent } from '../modules/customization/order-delivery'
+import { readOrderCenter } from '../modules/customization/order-center'
+import { executeOrderCommand } from '../workflows/order-center'
+import { CustomizationError, type Actor } from '../modules/customization/store'
+import { crmPrincipal } from './crm-integration-auth'
+import { currentStaffGrant, financeGrant, type StaffGrant } from './staff-access'
+
+type Request = AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }
+type Area = 'store' | 'admin'
+
+export async function orderAccess(req: Request, area: Area): Promise<OrderAccess> {
+  if (crmPrincipal(req) || req.headers?.['x-d4u-integration-key'] !== undefined)
+    throw new ContractValidationError('ORDER_ACCESS_DENIED', 'Order access denied')
+  const ctx = req.auth_context
+  if (!ctx?.actor_id?.trim() || ctx.actor_type !== (area === 'admin' ? 'user' : 'customer'))
+    throw new ContractValidationError('ORDER_SIGN_IN_REQUIRED', 'Sign-in required')
+  if (area === 'store') return { customerId: ctx.actor_id, kinds: [...ORDER_FILTERS.order_kind], finance: false }
+
+  const grant = req.staff_grant ?? await currentStaffGrant(ctx.actor_id)
+  const pages = { standard: 'orders', invoice: 'invoices', custom: 'custom-orders' }
+  const kinds = ORDER_FILTERS.order_kind.filter(kind => grant?.super_admin === true || grant?.pages.includes(pages[kind]))
+  if (grant?.enabled !== true || !kinds.length)
+    throw new ContractValidationError('ORDER_ACCESS_DENIED', 'Order access denied')
+  req.staff_grant=grant
+  return {customerId:null,kinds,finance:financeGrant(grant),manage:kinds.includes('custom'),nativeAdmin:grant.super_admin===true}
+}
+
+export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'action' | 'replay') {
+  return async (req: Request, res: MedusaResponse) => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    try {
+      const access = await orderAccess(req, area)
+      if (mode==='replay') {
+        if (area!=='admin' || !access.nativeAdmin) throw new ContractValidationError('ORDER_ACCESS_DENIED','Order access denied')
+        const replay=await replayOrderEvent(customizationRuntime(req.scope),req.auth_context.actor_id,req.body as Record<string,unknown>)
+        return res.status(202).json(replay)
+      }
+      if (mode==='action') {
+        if (Object.keys(req.query).length) throw new ContractValidationError('INVALID_ORDER_ACTION','Unexpected query')
+        const grant=req.staff_grant
+        const actor: Actor=area==='store' ? {type:'customer',id:access.customerId!}
+          : {type:'staff',id:req.auth_context.actor_id,is_superadmin:grant?.super_admin===true,
+            role:grant?.super_admin?'admin':grant?.custom_order_role??'staff'}
+        const result=await executeOrderCommand(customizationRuntime(req.scope),req.scope,actor,access,req.params.id,req.body,req.ip)
+        return res.status(result.status==='pending'?202:200).json({receipt:result})
+      }
+      const id = mode === 'detail' ? parseOrderId(req.params.id) : undefined
+      if (mode === 'detail' && Object.keys(req.query).length)
+        throw new ContractValidationError('INVALID_ORDER_QUERY', 'Expected an order ID only')
+      const query = parseOrderQuery(req.query)
+      const { reader } = customizationRuntime(req.scope)
+      const result = await readOrderCenter(reader, access, query, id)
+      return res.status(200).json(result)
+    } catch (error) {
+      // Never fall back to a second ledger or reveal driver errors, policy data or customer IDs.
+      if ((mode==='action' || mode==='replay') && (error instanceof ContractValidationError || error instanceof CustomizationError)
+          && !['INVALID_ORDER_QUERY','INVALID_ORDER_ACTION','ORDER_SIGN_IN_REQUIRED','ORDER_ACCESS_DENIED','ORDER_NOT_FOUND',
+            'ORDER_ACTION_PENDING','ORDER_VERSION_CONFLICT'].includes(error.code) && error.httpStatus<500) {
+        const status=error.httpStatus===403 ? 403 : error.httpStatus===404 ? 404 : 409
+        const code=status===403?'ORDER_ACCESS_DENIED':status===404?'ORDER_NOT_FOUND':'ORDER_ACTION_CONFLICT'
+        return res.status(status).json({code,message:'Order operation unavailable'})
+      }
+      const failure = error instanceof ContractValidationError
+        && ['INVALID_ORDER_QUERY','ORDER_SIGN_IN_REQUIRED','ORDER_ACCESS_DENIED','ORDER_NOT_FOUND',
+          'INVALID_ORDER_ACTION','ORDER_ACTION_PENDING','ORDER_VERSION_CONFLICT'].includes(error.code)
+        ? error : new ContractValidationError('ORDER_SOURCE_UNAVAILABLE', 'Orders require reconciliation')
+      return res.status(failure.httpStatus).json({ code: failure.code, message: failure.message })
+    }
+  }
+}

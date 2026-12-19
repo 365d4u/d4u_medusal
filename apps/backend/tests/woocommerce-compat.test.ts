@@ -1,11 +1,15 @@
+import { POST as retired } from '../src/api/wp-json/cus365d/v1/auto_create_order/route'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateWoo,createInput,listOptions,statusIds,legacyOrder,nativeOrder,orderSource } from '../src/lib/woocommerce-contract'
-import { wooHandler,createRequestId } from '../src/lib/woocommerce-http'
+import { wooHandler,wooDependencies } from '../src/lib/woocommerce-http'
+import { GET as wooOrders } from '../src/api/wp-json/wc/v3/orders/route'
+import { GET as wooOrder } from '../src/api/wp-json/wc/v3/orders/[id]/route'
+import { GET as wooStatus } from '../src/api/wp-json/cus365d/v1/get_order_status/route'
 import { WooRepository } from '../src/lib/woocommerce-repository'
 import { importWooSnapshots,validateWooSnapshots } from '../src/lib/woocommerce-snapshot'
-import { invoiceCompatKey,invoiceShortKey,validInvoiceKey } from '../src/lib/invoices'
+import { invoiceCompatKey,invoiceShortKey,validInvoiceKey,invoicePayPath } from '../src/lib/invoices'
 import { paidPayload } from '../src/lib/paid-notifications'
 import { redactWooUrl,registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 
@@ -22,6 +26,19 @@ test('HTTP logging redacts Woo query credentials including failed requests and r
   const morgan=require('morgan'),req={originalUrl:url,headers:{referer:'https://example.invalid'+url}}
   assert.equal(morgan.url(req).includes('PRIVATE'),false)
   assert.equal(morgan.referrer(req).includes('PRIVATE'),false)
+})
+
+test('HTTP request URL and Referer redact custom payment card tokens on both token routes', () => {
+  registerWooLogRedaction()
+  const morgan = require('morgan')
+  for (const path of ['/pay/secret-test-token', '/store/payment-cards/secret-test-token/payment-intents',
+    '/custom-payment-cards/secret-test-token', '/store/custom-orders/payment-cards/secret-test-token/pay',
+    '/custom-payment/return?ref=secret-test-token', '/custom-payment/callback?token=secret-test-token&PayerID=secret-test-token&intent_id=secret-test-token']) {
+    const safe = path.replaceAll('secret-test-token', '[REDACTED]')
+    const req = { originalUrl: path, headers: { referer: 'https://example.invalid' + path } }
+    assert.equal(morgan.url(req), safe)
+    assert.equal(morgan.referrer(req), 'https://example.invalid' + safe)
+  }
 })
 
 test('Woo authentication preserves Basic and query credentials and fails closed',()=>{
@@ -60,11 +77,11 @@ test('Source flags, token aliases and existing Medusa links remain consistent',(
 })
 test('Serialization preserves native IDs and excludes internal metadata and gateway secrets',()=>{
   const order={id:'order_internal',display_id:200000,currency_code:'usd',total:12,created_at:'2026-09-01T00:00:00Z',updated_at:'2026-09-02T00:00:00Z',metadata:{woo_compat:true,is_crm_order:1,_crm:'fixture',invoice_request_key:'PRIVATE'},items:[{title:'Fee',quantity:1,unit_price:12}]}
-  const invoice={token:'a'.repeat(64)},key=invoiceCompatKey(invoice.token)
+  const invoice={display_id:order.display_id,token:'a'.repeat(64)},key=invoiceCompatKey(invoice.token)
   const out=nativeOrder(order,{status:'processing',paid_at:'2026-09-02T00:00:00Z'},invoice,[{provider_id:'pp_paypal_paypal',captured_at:'2026-09-02',data:{binding:{order_id:'paypal-fixture'},capture_id:'capture-fixture',seal:'PRIVATE'},refunds:[{id:'ref_fixture',amount:2}]}],key,env.STOREFRONT_URL,'Asia/Shanghai')
   assert.equal(out.id,200000);assert.equal(out.total,'12.00');assert.equal(out.status,'processing');assert.equal(out.date_created,'2026-09-01T08:00:00')
   assert.equal(out.fee_lines.length,1);assert.equal(out.line_items.length,0)
-  assert.equal(out.order_key,key);assert.equal(out.payment_url,env.STOREFRONT_URL+'/payit/200000/'+key)
+  assert.equal(out.order_key,key);assert.equal(out.payment_url,env.STOREFRONT_URL+invoicePayPath(invoice))
   assert.equal(out.transaction_id,'capture-fixture');assert.equal(out.refunds[0].total,'-2.00')
   assert.equal(JSON.stringify(out).includes('PRIVATE'),false)
   assert.ok(out.meta_data.some(m=>m.key==='_ppcp_paypal_order_id'&&m.value==='paypal-fixture'))
@@ -73,7 +90,7 @@ test('Serialization preserves native IDs and excludes internal metadata and gate
   assert.equal(legacyOrder(old).payment_url,'')
   assert.deepEqual(legacyOrder({id:123,woo_rest:snapshot(123)}),snapshot(123))
 })
-test('HTTP contracts: authenticated reads, anonymous batch, HTTP 200 creation and no extra sends',async()=>{
+test('HTTP contracts: authenticated reads, anonymous batch, retired writes and no extra sends',async()=>{
   let received:any,reads=0
   const repository:any={list:async()=>{reads++;return {orders:[snapshot(12)],total:1,pages:1,partial:true}},detail:async()=>({order:snapshot(12),partial:false}),summaries:async()=>[],status:async()=>({'12':{status:'processing',source_type:'Respond',exists:true}})}
   const deps:any={repository:()=>repository,createInvoice:async(...args:any[])=>{received=args;return {display_id:200000}},invoiceRecord:async()=>({token:'a'.repeat(64)})}
@@ -83,12 +100,11 @@ test('HTTP contracts: authenticated reads, anonymous batch, HTTP 200 creation an
   res=response();await wooHandler('status',deps,env)({body:{order_ids:[-1]},headers:{}},res);assert.deepEqual(res.body,{success:true,data:[]})
   res=response();await wooHandler('status',deps,env)({body:{},headers:{}},res);assert.equal(res.code,400);assert.equal(res.body.code,'invalid_order_ids')
   const req={scope:{},headers:{'idempotency-key':'stable-request'},body:{name:'Custom',amount:12.9,respond_id:'42',note:'Customer note',metadata:{invoice_created_by:'attacker'}}}
-  res=response();await wooHandler('create',deps,env)(req,res);assert.equal(res.code,200);assert.equal(res.body.order_id,200000);assert.equal(res.body.source,'Respond');assert.match(res.body.payment_url,/\/payit\/200000\/wc_order_/)
-  assert.equal(received[1].items[0].unit_price,12);assert.equal(received[2],'api:woocommerce-compat');assert.equal(received[4].suppressEmail,true);assert.equal(received[4].metadata._respond,'42');assert.equal(received[4].metadata.invoice_created_by,undefined)
-  assert.equal(received[3],createRequestId('stable-request'));assert.notEqual(createRequestId(undefined),createRequestId(undefined))
-  res=response();await wooHandler('create',deps,{...env,WOO_COMPAT_CREATE_ENABLED:'false'})(req,res);assert.equal(res.code,503)
-  res=response();await wooHandler('create',{...deps,createInvoice:async()=>{throw Error('SECRET')}},env)(req,res);assert.equal(res.code,500);assert.equal(res.body.code,'create_order_failed');assert.equal(JSON.stringify(res.body).includes('SECRET'),false)
-  res=response();await wooHandler('create',{...deps,createInvoice:async()=>{throw {type:'invalid_data',message:'This request ID was already used for a different invoice.'}}},env)(req,res);assert.equal(res.code,409)
+  res=response();await retired(req as any,res as any)
+  assert.equal(res.code,410)
+  assert.deepEqual(res.body,{code:'LEGACY_WOO_RETIRED',message:'Legacy WooCommerce order creation endpoint is retired.'})
+  assert.equal(received,undefined)
+
 })
 
 test('PostgreSQL repository: mixed-source pagination, payment states, collisions and snapshot import',async(t)=>{
@@ -97,6 +113,7 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
   try{
     await db.exec(`CREATE TABLE "order"(id text PRIMARY KEY,display_id integer,metadata jsonb DEFAULT '{}',created_at timestamptz,updated_at timestamptz,status text,version int DEFAULT 1,is_draft_order boolean DEFAULT false,deleted_at timestamptz);
       CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
+      CREATE TABLE d4u_custom_order(medusa_order_id text,deleted_at timestamptz);
       CREATE TABLE payment_collection(id text PRIMARY KEY,amount numeric,captured_amount numeric,refunded_amount numeric,authorized_amount numeric,deleted_at timestamptz);
       CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
       CREATE TABLE payment(id text,payment_collection_id text,provider_id text,data jsonb,captured_at timestamptz,canceled_at timestamptz,created_at timestamptz,deleted_at timestamptz);
@@ -110,6 +127,40 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
     await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',['legacy','order:123',JSON.stringify({id:123,type:'shop_order',status:'wc-pending',total_amount:9,date_created_gmt:'2026-09-01 00:00:00',date_updated_gmt:'2026-09-01 00:00:00',origin:'Respond'})])
     const scope={resolve:()=>({graph:async()=>({data:[{id:'native',display_id:200000,currency_code:'usd',total:12,created_at:'2026-09-01',updated_at:'2026-09-02',metadata:{is_crm_order:1,_crm:'fixture'},items:[]}]})})}
     const repo=new WooRepository(scope,pool,'UTC')
+    await t.test('Woo routes hide promoted custom orders from reads, counts and display number collisions', async t => {
+      t.mock.method(wooDependencies, 'repository', () => repo)
+      const original = process.env.WOO_COMPAT_API_KEYS
+      process.env.WOO_COMPAT_API_KEYS = JSON.stringify([credentials])
+      t.after(() => {
+        if (original === undefined) delete process.env.WOO_COMPAT_API_KEYS
+        else process.env.WOO_COMPAT_API_KEYS = original
+      })
+      await db.exec(`INSERT INTO "order"(id,display_id,status,metadata) VALUES
+        ('custom-both',200001,'pending','{"d4u_ledger_authority":"customization_module","order_kind":"custom_bespoke"}'),
+        ('early-custom',123,'pending','{"custom_order_id":"co_early"}'),
+        ('custom-authority',123,'pending','{"d4u_ledger_authority":"customization_module"}'),
+        ('custom-kind',200002,'pending','{"order_kind":"custom_bespoke"}')`)
+      const list = response()
+      await wooOrders({ query: credentials }, list)
+      assert.equal(list.code, 200)
+      assert.equal(list.headers['X-WP-Total'], '2')
+      assert.deepEqual(list.body.map(order => order.id), [200000, 123])
+      const history = response()
+      await wooOrder({ params: { id: '123' }, query: credentials }, history)
+      assert.equal(history.code, 200)
+      assert.equal(history.body.id, 123)
+      const status = response()
+      await wooStatus({ query: { order_ids: '200000,200001,200002,123' } }, status)
+      assert.equal(status.code, 200)
+      assert.deepEqual(status.body.data['200000'], { status: 'processing', source_type: 'CRM', exists: true })
+      assert.deepEqual(status.body.data['123'], { status: 'pending', source_type: 'Respond', exists: true })
+      for (const id of ['200001', '200002']) {
+        assert.deepEqual(status.body.data[id], { status: null, source_type: '', exists: false })
+        const detail = response()
+        await wooOrder({ params: { id }, query: credentials }, detail)
+        assert.equal(detail.code, 404)
+      }
+    })
     await t.test('Pagination combines namespaces before sorting and filters; empty pages retain totals',async()=>{
       const one=await repo.list(listOptions({per_page:1})),two=await repo.list(listOptions({per_page:1,page:2})),empty=await repo.list(listOptions({page:3,per_page:1}))
       assert.equal(one.total,2);assert.equal(one.pages,2);assert.equal(one.orders[0].id,200000);assert.equal(two.orders[0].id,123);assert.equal(two.partial,true);assert.deepEqual(empty.orders,[]);assert.equal(empty.total,2)

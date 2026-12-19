@@ -3,32 +3,38 @@ import path from "node:path"
 import { Pool } from "pg"
 import type { ExecArgs } from "@medusajs/framework/types"
 import { Modules, ContainerRegistrationKeys } from "@medusajs/framework/utils"
+import { accountDatabase } from "../modules/customer-account/database"
+import { database } from "../modules/payment-shared/security"
 import { LEGACY_CONTENT } from "../modules/legacy-content"
 
+// Historical customer files may contain password_hash. Never import that
+// credential into Medusa. Existing WordPress identities remain archival only.
 export default async function importHistory({container}:ExecArgs){
   if(!process.env.WORDPRESS_HISTORY_DIR)throw new Error("WORDPRESS_HISTORY_DIR required")
   const read=(file:string)=>JSON.parse(fs.readFileSync(path.join(process.env.WORDPRESS_HISTORY_DIR!,file+".json"),"utf8"))
-  const customers=container.resolve(Modules.CUSTOMER),auth=container.resolve(Modules.AUTH)
+  const customers=container.resolve(Modules.CUSTOMER)
   const logger=container.resolve(ContainerRegistrationKeys.LOGGER),content:any=container.resolve(LEGACY_CONTENT)
   const meta:Record<string,any>={}
   for(const m of read("customer_meta"))(meta[m.user_id]||={})[m.key]=m.value
   const mapping:Record<string,string>={}
+  const accounts = accountDatabase(database(process.env.DATABASE_URL!))
   let count=0
   for(const c of read("customers")){
     const email=c.email.trim().toLowerCase(),m=meta[c.id]||{}
-    let [customer]=await customers.listCustomers({email})
-    if(customer&&Number(customer.metadata?.legacy_id)!==Number(c.id))throw new Error(`Customer mapping collision for legacy ID ${c.id}`)
-    if(!customer){
-      const addresses=["billing","shipping"].filter(kind=>m[kind+"_address_1"]).map(kind=>({
-        address_name:kind,first_name:m[kind+"_first_name"]||"",last_name:m[kind+"_last_name"]||"",phone:m[kind+"_phone"]||null,
-        address_1:m[kind+"_address_1"],address_2:m[kind+"_address_2"]||null,city:m[kind+"_city"]||null,province:m[kind+"_state"]||null,
-        postal_code:m[kind+"_postcode"]||null,country_code:(m[kind+"_country"]||"").toLowerCase()||null,is_default_shipping:kind==="shipping",is_default_billing:kind==="billing",
-      }))
-      customer=await customers.createCustomers({email,first_name:m.first_name||m.billing_first_name||"",last_name:m.last_name||m.billing_last_name||"",phone:m.billing_phone||null,has_account:true,addresses,metadata:{legacy_id:c.id,source:"wordpress",registered_at:c.registered_at}})
-    }
-    mapping[c.id]=customer.id
-    if(!(await auth.listAuthIdentities({provider_identities:{provider:"wordpress",entity_id:email}})).length)
-      await auth.createAuthIdentities({app_metadata:{customer_id:customer.id},provider_identities:[{provider:"wordpress",entity_id:email,provider_metadata:{password_hash:c.password_hash}}]})
+    await accounts.run(async work => {
+      await work.lock("email:"+email)
+      let [customer]=await customers.listCustomers({email})
+      if(customer&&Number(customer.metadata?.legacy_id)!==Number(c.id))throw new Error(`Customer mapping collision for legacy ID ${c.id}`)
+      if(!customer){
+        const addresses=["billing","shipping"].filter(kind=>m[kind+"_address_1"]).map(kind=>({
+          address_name:kind,first_name:m[kind+"_first_name"]||"",last_name:m[kind+"_last_name"]||"",phone:m[kind+"_phone"]||null,
+          address_1:m[kind+"_address_1"],address_2:m[kind+"_address_2"]||null,city:m[kind+"_city"]||null,province:m[kind+"_state"]||null,
+          postal_code:m[kind+"_postcode"]||null,country_code:(m[kind+"_country"]||"").toLowerCase()||null,is_default_shipping:kind==="shipping",is_default_billing:kind==="billing",
+        }))
+        customer=await customers.createCustomers({email,first_name:m.first_name||m.billing_first_name||"",last_name:m.last_name||m.billing_last_name||"",phone:m.billing_phone||null,has_account:true,addresses,metadata:{legacy_id:c.id,source:"wordpress",registered_at:c.registered_at}})
+      }
+      mapping[c.id]=customer.id
+    })
     if(++count%500===0)logger.info(`Migrated ${count} customer accounts`)
   }
   const addresses:Record<string,any[]>={},items:Record<string,any[]>={},itemMeta:Record<string,any>={}

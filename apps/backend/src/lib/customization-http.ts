@@ -1,0 +1,107 @@
+import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { crmPrincipal } from './crm-integration-auth'
+import { currentStaffGrant, allowsStaffRequest, type StaffGrant } from './staff-access'
+import { oceanPolicy } from './payment-policy'
+import { customizationRuntime } from '../adapters/medusa-customization-acl'
+import { CardConflict, CustomizationError, forbidden, getCard, staff, staffCapabilities, type Actor, type CustomizationRuntime, type PaymentCard, type Row } from '../modules/customization/store'
+import { listOrders, orderDetail, publicCard, publicOrder, requirePaidReceipt } from '../modules/customization/queries'
+import { adminCard } from '../modules/customization/workbench-queries'
+import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
+import { ContractValidationError, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU } from '../shared/contracts'
+import { capturePaymentIntent } from '../workflows/customization/intents'
+import { recordCustomPayment } from '../workflows/customization/payments'
+import { cancelPaymentCard, createCombinedPaymentCard } from '../workflows/customization/cards'
+import type { Command } from '../workflows/customization/orders'
+
+type Request = AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }
+type Access = 'staff' | 'customer' | 'card' | 'return'
+async function verifiedActor(req: Request, access: Access): Promise<Actor> {
+  const crm = crmPrincipal(req)
+  if (access === 'staff' && crm) return crm
+  if (access === 'card' || access === 'return') return { type: 'card', id: 'token-holder' }
+  const ctx = req.auth_context
+  if (!ctx?.actor_id || ctx.actor_type !== (access === 'staff' ? 'user' : 'customer'))
+    throw new CustomizationError(401, 'UNAUTHORIZED', 'Sign-in required')
+  if (access === 'customer') return { type: 'customer', id: ctx.actor_id }
+  const grant = req.staff_grant ?? await currentStaffGrant(ctx.actor_id)
+  if (!grant || !allowsStaffRequest(grant, req.method, req.originalUrl)) forbidden()
+  return { type: 'staff', id: ctx.actor_id, role: grant.super_admin ? 'admin' : grant.custom_order_role ?? 'staff',
+    is_superadmin: grant.super_admin === true, can_manage_payment_limit: grant.super_admin === true || grant.manage_payment_limit === true }
+}
+const paymentFields = new Set(['amount_cents','currency_code','payment_mode','payment_provider','payment_method',
+  'receipt_reference','idempotency_key','expected_version','selected_order_ids','amount_overrides_cents','installment_metadata'])
+type Execute = (rt: CustomizationRuntime, input: Command) => Promise<unknown>
+export function endpoint(access: Access, execute: Execute, status = 200, acceptedFields = paymentFields) {
+  return async (req: Request, res: MedusaResponse) => {
+    res.setHeader('Cache-Control', access === 'staff' ? 'private, no-store' : 'no-store')
+    if (access !== 'staff') res.setHeader('Referrer-Policy', 'no-referrer')
+    try {
+      const actor = await verifiedActor(req, access)
+      const body = (req.method === 'GET' ? req.query : req.body ?? {}) as Row
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new CustomizationError(400, 'INVALID_BODY', 'Expected a JSON object')
+      if (access !== 'staff' && req.method === 'POST' && Object.keys(body).some(key => !acceptedFields.has(key)))
+        throw new CustomizationError(400, req.params.artifactId ? 'INVALID_ARTIFACT_FIELD' : 'INVALID_PAYMENT_FIELD', 'Unsupported request field')
+      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.product_id ?? req.params.intentId ?? req.params.token ?? req.params.id, artifactId: req.params.artifactId, body, ip: req.ip, cardToken: req.params.token })
+      return res.status(status).json(result)
+    } catch (e) {
+      if (e instanceof ContractValidationError) {
+        return res.status(e.httpStatus).json(access === 'staff' ? e.toJSON() : { code: e.code, message: e.message })
+      }
+      if (e instanceof CardConflict) return res.status(409).json({ code: e.code, message: e.message, conflicts: e.conflicts })
+      if (access === 'card' && !req.params.intentId && ((e instanceof CustomizationError && e.httpStatus === 409) || (e as { code?: string }).code === '23505')) {
+        return res.status(409).json({ code: 'COMBINED_PAYMENT_CONFLICT', message: 'Payment conflicts with an existing record',
+          conflicts: [{ reason: 'CARD_NOT_PAYABLE' }] })
+      }
+      if (e instanceof CustomizationError) return res.status(e.httpStatus).json({ code: e.code, message: e.message })
+      if ((e as { code?: string }).code === '23505') return res.status(409).json({ code: 'CONFLICT', message: 'Resource or payment already exists' })
+      return res.status(500).json({ code: 'CUSTOMIZATION_UNAVAILABLE', message: 'Request could not be completed' })
+    }
+  }
+}
+export const list: Execute = (rt, c) => rt.reader.snapshot(db => listOrders(db, c.body, c.actor))
+export const detail: Execute = (rt, c) => rt.reader.snapshot(db => orderDetail(db, c.id!, c.actor))
+export const policies = async (rt: CustomizationRuntime) => ({ policies: (await rt.reader.query(
+  'SELECT code,name,mode,stages_json,lock_final_shipment_full_payment,is_default FROM d4u_custom_threshold_policy WHERE active AND deleted_at IS NULL ORDER BY is_default DESC,code')).rows })
+export const workbenchContext: Execute = async (rt, c) => {
+  const employee = staff(c.actor)
+  const [templates, configuredPolicy] = await Promise.all([policies(rt), rt.oceanPolicy?.()])
+  const policy = configuredPolicy ?? oceanPolicy()
+  // A fractional-cent threshold blocks the first whole-cent charge at or above it.
+  const cents = Math.round(policy.threshold * 100)
+  return {
+    actor: { staff_id: employee.id, role: employee.role, is_superadmin: employee.is_superadmin, ...staffCapabilities(employee) },
+    ocean_policy: { enabled: policy.enabled, limit_cents: cents / 100 < policy.threshold ? cents + 1 : cents, currency_code: policy.currency },
+    ...templates, default_sku: DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, storefront_origin: resolveCustomStorefrontUrl(),
+  }
+}
+function adminCardDetail(card: PaymentCard) {
+  const view = adminCard(card, resolveCustomStorefrontUrl())
+  return { ...view, created_by_staff_id: card.created_by_staff_id,
+    items_json: card.items_json.map(item => ({ ...item, allow_amount_edit: false })), version: card.version,
+    updated_at: card.updated_at, deleted_at: card.deleted_at, raw_total_amount_cents: card.raw_total_amount_cents,
+    idempotency_key: card.idempotency_key, provider: card.provider, provider_payment_id: card.provider_payment_id,
+    ...(card.receipt_json === null && { receipt_json: null }),
+    ...(view.effective_status === 'open' && { access_token: card.access_token }) }
+}
+export const issueCard: Execute = async (rt, c) => adminCardDetail(await createCombinedPaymentCard(rt, c))
+export const cancelCard: Execute = async (rt, c) => adminCardDetail(await cancelPaymentCard(rt, c))
+export const cardDetail: Execute = async (rt, c) => {
+  const card = await getCard(rt.reader, c.id!, c.actor.type === 'card')
+  return c.actor.type === 'card' ? publicCard(card) : adminCardDetail(card)
+}
+function publicReceipt(r: Row) {
+  return { tranche_id: r.tranche_id, order: publicOrder(r.order), remaining_balance_cents: r.progress.remaining_balance_cents,
+    is_fully_paid: r.progress.is_fully_paid, highest_threshold_met_stage_no: r.progress.highest_threshold_met_stage_no }
+}
+export const customerPayment: Execute = async (rt, c) => publicReceipt(await recordCustomPayment(rt, c))
+export const sessionFields = new Set(['payment_provider','payment_mode','currency_code','amount_cents','expected_version','idempotency_key',
+  'selected_order_ids','amount_overrides_cents','return_path','billing_address'])
+export const captureCardIntent: Execute = async (rt, c) => {
+  await capturePaymentIntent(rt, c)
+  return { status: 'settled', receipt: requirePaidReceipt(await getCard(rt.reader, c.cardToken!, true)) }
+}
+
+export const capturePublicIntent: Execute = async (rt, c) => {
+  const r = await capturePaymentIntent(rt, c)
+  return publicReceipt(r)
+}

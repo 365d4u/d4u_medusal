@@ -1,0 +1,92 @@
+import { iamIssues } from '../modules/staff-iam/config'
+import { isIP } from 'node:net'
+import { Pool } from 'pg'
+import type { Connection } from '../modules/customization/store'
+
+const required = [
+  'BUSINESS_ENVIRONMENT','DATABASE_URL','REDIS_URL','JWT_SECRET','COOKIE_SECRET','CUSTOMER_AUTH_OTP_SECRET',
+  'STOREFRONT_URL','CUSTOM_STOREFRONT_URL','PUBLIC_BACKEND_URL','STORE_CORS','ADMIN_CORS','AUTH_CORS',
+  'CUSTOMER_AUTH_TRUSTED_PROXIES','STAFF_ACCESS_ENABLED','R2_ENDPOINT','R2_BUCKET','R2_ACCESS_KEY_ID',
+  'R2_SECRET_ACCESS_KEY','PAID_SMTP_HOST','PAID_SMTP_USER','PAID_SMTP_PASSWORD','PAID_SMTP_FROM',
+]
+export function productionRuntime(env: NodeJS.ProcessEnv) {
+  return env.NODE_ENV==='production' || env.BUSINESS_ENVIRONMENT==='production'
+}
+
+export function runtimeIssues(env: NodeJS.ProcessEnv) {
+  if (!productionRuntime(env)) return []
+  const keys = [...required]
+  if (env.CRM_INTEGRATION_ENABLED==='true') keys.push('CRM_INTEGRATION_SECRET')
+  if (env.STAFF_IAM_ENABLED!=='true' && env.FEISHU_ENABLED==='true') keys.push('FEISHU_APP_ID','FEISHU_APP_SECRET','FEISHU_BRIDGE_SECRET','FEISHU_TENANT_KEY')
+  if (env.CUSTOM_ORDER_WEBHOOK_URL || env.CUSTOM_ORDER_WEBHOOK_SECRET) keys.push('CUSTOM_ORDER_WEBHOOK_URL','CUSTOM_ORDER_WEBHOOK_SECRET')
+  if (env.CUSTOM_ORDER_AMQP_URL || env.CUSTOM_ORDER_AMQP_QUEUE) keys.push('CUSTOM_ORDER_AMQP_URL','CUSTOM_ORDER_AMQP_QUEUE')
+  if (env.PAYPAL_ENABLED==='true') keys.push('PAYPAL_CLIENT_ID','PAYPAL_CLIENT_SECRET','PAYPAL_WEBHOOK_ID','PAYPAL_ENVIRONMENT')
+  if (env.OCEAN_ENABLED==='true' || env.APPLEPAY_ENABLED==='true') keys.push('OCEAN_ACCOUNT','OCEAN_TERMINAL','OCEAN_SECURE_CODE','OCEAN_ENVIRONMENT')
+  const issues = new Set(keys.filter(k=>!env[k]?.trim()))
+  for (const key of iamIssues(env, true)) issues.add(key)
+  if (!['test','production'].includes(env.BUSINESS_ENVIRONMENT ?? '')) issues.add('BUSINESS_ENVIRONMENT')
+  if (env.STAFF_ACCESS_ENABLED!=='true') issues.add('STAFF_ACCESS_ENABLED')
+  if (env.MEDUSA_MEDIA_PROVIDER && env.MEDUSA_MEDIA_PROVIDER!=='r2') issues.add('MEDUSA_MEDIA_PROVIDER')
+  const secrets = new Set<string>()
+  for (const key of ['JWT_SECRET','COOKIE_SECRET','CUSTOMER_AUTH_OTP_SECRET']) {
+    const value = env[key]?.trim() || ''
+    if (value.length<32 || secrets.has(value)) issues.add(key)
+    secrets.add(value)
+  }
+  if (env.CUSTOMER_AUTH_TRUSTED_PROXIES?.split(',').some(ip=>!isIP(ip.trim()))) issues.add('CUSTOMER_AUTH_TRUSTED_PROXIES')
+  if (env.PAID_SMTP_PORT && !(/^[0-9]+$/.test(env.PAID_SMTP_PORT) && +env.PAID_SMTP_PORT>0 && +env.PAID_SMTP_PORT<=65535))
+    issues.add('PAID_SMTP_PORT')
+  for (const key of ['CUSTOM_STOREFRONT_URL','STOREFRONT_URL','PUBLIC_BACKEND_URL','R2_ENDPOINT','CUSTOM_ORDER_WEBHOOK_URL','REDIS_URL','DATABASE_URL']) {
+    if (!env[key]) continue
+    try {
+      const url = new URL(env[key]!)
+      if (!url.hostname || (key==='REDIS_URL' ? !['redis:','rediss:'].includes(url.protocol) :
+          key==='DATABASE_URL' ? !['postgresql:','postgres:'].includes(url.protocol) :
+            url.protocol!=='https:' || url.username || url.password || url.hash ||
+            (key!=='CUSTOM_ORDER_WEBHOOK_URL' && (url.pathname!=='/' || url.search)))) issues.add(key)
+    } catch { issues.add(key) }
+  }
+  return [...issues].sort()
+}
+
+export async function invoiceAuditHealthy(db: Connection) {
+  const {rows:[row]} = await db.query(`SELECT
+    to_regclass('d4u_invoice_audit') IS NOT NULL AND to_regclass('d4u_invoice_audit_event_key') IS NOT NULL
+    AND to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL
+    AND to_regprocedure('d4u_invoice_snapshot(text,jsonb)') IS NOT NULL
+    AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('d4u_invoice_audit')
+      AND tgname='d4u_invoice_actor_name' AND tgfoid=to_regprocedure('d4u_set_invoice_actor_name()') AND tgenabled IN ('O','A'))
+    AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['d4u_content_record','order','order_address','order_line_item',
+      'order_item','order_change','payment_session','payment','capture','refund','payment_collection']) t(name)
+      WHERE NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(quote_ident(t.name))
+        AND tgname='d4u_invoice_change' AND tgfoid=to_regprocedure('d4u_record_invoice_change()')
+        AND tgenabled IN ('O','A'))) AS healthy`)
+  return row?.healthy===true
+}
+
+let probe: Pool | undefined
+function probeDatabase(env: NodeJS.ProcessEnv) {
+  if (!probe) {
+    probe = new Pool({connectionString:env.DATABASE_URL,max:2,connectionTimeoutMillis:800,
+      query_timeout:1000,statement_timeout:900,idleTimeoutMillis:5000,allowExitOnIdle:true})
+    probe.on('error',()=>console.warn('Readiness database unavailable'))
+  }
+  return probe
+}
+
+export async function runtimePreflight(env: NodeJS.ProcessEnv=process.env, db?: Connection) {
+  const issues = runtimeIssues(env)
+  if (issues.length) throw new Error(issues.join(', '))
+  let healthy = false
+  try {
+    const connection = db ?? probeDatabase(env)
+    healthy = productionRuntime(env) ? await invoiceAuditHealthy(connection) : !!(await connection.query('SELECT 1')).rows.length
+  } catch { throw new Error('DATABASE_URL') }
+  if (!healthy) throw new Error('invoice-audit')
+}
+
+// Medusa awaits module loaders before accepting requests. Application start
+// callbacks may swallow errors, so the production gate belongs in a loader.
+export async function checkProductionRuntime() {
+  if (productionRuntime(process.env)) await runtimePreflight()
+}

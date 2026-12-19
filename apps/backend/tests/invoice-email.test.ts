@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {parseInvoiceNote,validInvoiceEmail} from '../src/lib/invoice-note'
-import {validateInvoiceContact,invoiceView} from '../src/lib/invoices'
+import {validateInvoiceContact,invoiceView,invoicePayPath} from '../src/lib/invoices'
 import {invoiceMailKey,invoiceEmailSettings,renderInvoiceEmail,deliverInvoiceEmail} from '../src/lib/invoice-email'
 test('Only Email is a recipient; Note preserves email-looking lines, line breaks and literal text',()=>{
  const note='  note@example.com\r\nCustom <piece>\rSecond line  '
@@ -11,11 +11,15 @@ test('Only Email is a recipient; Note preserves email-looking lines, line breaks
  for(const email of ['a@b.com\r\nBcc:evil@b.com','a@b.com,b@b.com','<a@b.com>','a@b','a b@c.com'])assert.equal(validInvoiceEmail(email),false)
  assert.throws(()=>validateInvoiceContact({email:'not-an-email'}));assert.throws(()=>validateInvoiceContact({note:'a'.repeat(2001)}))
 })
-test('Invoice mail reuses the legacy template, escapes customer text, and uses the correct short payment URL',()=>{
- const origin='https://testmedusa.365d4u.com',invoice={display_id:200001,payment_url:origin+'/payit/200001/mo_abc1234',amount:1,items:[{title:'<img src=x>',quantity:2}],customer_note:'first@example.com\n<script>alert(1)</script>'}
+test('Invoice mail escapes customer text and requires the matching unified payment URL',()=>{
+ const origin='https://testmedusa.365d4u.com',path=invoicePayPath({display_id:200001,token:'d'.repeat(64)})
+ const invoice={display_id:200001,payment_url:origin+path,amount:1,items:[{title:'<img src=x>',quantity:2}],customer_note:'first@example.com\n<script>alert(1)</script>'}
  const mail=renderInvoiceEmail(invoice,origin)
- assert.equal(mail.subject,'Invoice #200001');assert.match(mail.html,/Complete your purchase/);assert.ok(mail.html.includes(invoice.payment_url));assert.match(mail.html,/first@example.com<br>&lt;script&gt;/);assert.doesNotMatch(mail.html,/<script>|<img src=x>|\{\{/)
- assert.throws(()=>renderInvoiceEmail({...invoice,payment_url:'https://other.invalid/'},origin))
+ assert.equal(mail.subject,'Invoice #200001');assert.match(mail.html,/Complete your payment/);assert.ok(mail.html.includes(invoice.payment_url));assert.match(mail.html,/first@example.com<br>&lt;script&gt;/);assert.doesNotMatch(mail.html,/<script>|<img src=x>|\{\{/)
+ assert.ok(mail.text.includes(invoice.payment_url))
+ for(const payment_url of ['https://other.invalid'+path,origin+'/payit/200001/mo_abc1234',origin+path+'?redirect=/','https://user@testmedusa.365d4u.com'+path])
+   assert.throws(()=>renderInvoiceEmail({...invoice,payment_url},origin))
+ assert.throws(()=>renderInvoiceEmail({...invoice,display_id:200002},origin))
  assert.equal(invoiceMailKey('test',200001,'a@b.com'),invoiceMailKey('test',200001,'A@B.COM'))
  assert.notEqual(invoiceMailKey('test',200001,'a@b.com'),invoiceMailKey('test',200001,'c@d.com'))
  assert.notEqual(invoiceMailKey('test',200001,'a@b.com'),invoiceMailKey('production',200001,'a@b.com'))

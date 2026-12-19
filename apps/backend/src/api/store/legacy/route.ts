@@ -2,34 +2,37 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
 import { LEGACY_CONTENT } from "../../../modules/legacy-content"
 
-import {publicReviews,managementDb} from '../../../lib/store-management'
+import {legacyCategories} from '../../../lib/legacy-categories'
+import {popularity} from '../../../modules/legacy-content/product-favorites'
+import {projectStoreProduct,storeProductDataById} from '../../../lib/store-product-pricing'
+import {comparePrice,priceAmount} from '../../../lib/storefront-pricing'
+import {managementDb,publicProductReviews,publicReviews} from '../../../lib/store-management'
 import {catalogPresentation,freshDrops,homepageReviews} from '../../../lib/catalog-pricing'
 
 let cachedCatalog: any[] | undefined
 let cachedAt = 0
 let pendingCatalog: Promise<any[]> | undefined
 
+function legacyPrice(value: unknown) {
+  return typeof value === 'number' || (typeof value === 'string' && value.trim()) ? priceAmount(value) : null
+}
+
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const action = String(req.query.action || "")
   const content: any = req.scope.resolve(LEGACY_CONTENT)
   const getContent = async (key: string) => (await content.listContentRecords({ key }))[0]?.payload
-  if (["homepage_settings", "category_tree_all", "all_tags", "store", "feishu_daily_shipments", "waterfall_ads", "global_policies"].includes(action)) {
+  if (["homepage_settings", "all_tags", "store", "feishu_daily_shipments", "waterfall_ads", "global_policies"].includes(action)) {
     return res.json(await getContent(action) || {})
   }
   if (["reviews","product_reviews"].includes(action)) {
-    const data: any = await getContent("reviews") || { reviews: [] }
     const size = Math.max(1, Math.min(100, Number(req.query.per_page) || 10))
     const page = Math.max(1, Number(req.query.page) || 1)
-    let reviews=await publicReviews(action==='product_reviews'?'product-reviews':'reviews')
+    let reviews = action === 'product_reviews'
+      ? await publicProductReviews(String(req.query.product_id || '').split(',').slice(0,20))
+      : await publicReviews()
     if(action==='reviews'&&req.query.context==='home'){
       const selected=homepageReviews(reviews);res.setHeader('Cache-Control','no-store')
       return res.json({reviews:selected,total:selected.length,current_page:1,max_pages:1,per_page:10})
-    }
-    if(action==='product_reviews'){
-      const ids=String(req.query.product_id||'').split(',').slice(0,20)
-      const aliases=await managementDb().query(`SELECT id,metadata->'legacy'->>'id' AS legacy_id FROM product WHERE deleted_at IS NULL AND (id=ANY($1::text[]) OR metadata->'legacy'->>'id'=ANY($1::text[]))`,[ids])
-      for(const p of aliases.rows)ids.push(p.id,String(p.legacy_id||''))
-      reviews=reviews.filter(r=>ids.includes(String(r.product_id)))
     }
     if(req.query.rating_filter)reviews=reviews.filter(r=>Number(r.rating)===Number(req.query.rating_filter))
     reviews.sort((a,b)=>req.query.sort_by==='rating_desc'?Number(b.rating)-Number(a.rating):req.query.sort_by==='rating_asc'?Number(a.rating)-Number(b.rating):String(b.review_date).localeCompare(String(a.review_date)))
@@ -43,17 +46,28 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     return res.json({reviews:reviews.slice((page-1)*size,page*size),total:reviews.length,current_page:page,max_pages:Math.ceil(reviews.length/size)})
   }
   if (action === "top_ads") return res.json({ status: 200, data: {top_ads: (await getContent("homepage_settings"))?.data?.top_ads || []} })
-  if (action === "category_tree") {
-    const tree: any[] = await getContent("category_tree_all") || []
-    return res.json(tree.find((c: any) => c.slug === req.query.slug)?.children || [])
+  const db = managementDb()
+  const getCategories = async () => legacyCategories(db,await getContent("category_tree_all"))
+  if (action === "category_tree" || action === "category_tree_all") {
+    const {tree,bySlug} = await getCategories()
+    return res.json(action === "category_tree_all" ? tree : bySlug.get(String(req.query.slug))?.children ?? [])
   }
   const service = req.scope.resolve(Modules.PRODUCT)
   // The compatibility response always derives from native published Medusa products.
   if (!cachedCatalog || Date.now()-cachedAt > 30000) {
-    pendingCatalog ||= service.listProducts({ status: "published" }, { take: 2000, relations: ["variants"] }).then(products => products.filter(p => p.metadata?.legacy).map(p => ({ ...(p.metadata!.legacy as object), name:p.title, description:p.description, image:p.thumbnail, medusa_id: p.id, variants: p.variants.map(v => ({ id: v.id, legacy_id: v.metadata?.legacy_id, title: v.title, requires_quote: v.metadata?.requires_quote })) })))
+    pendingCatalog ||= service.listProducts({ status: "published" }, { take: 2000, relations: ["variants"] })
+      .then(products => products.filter(p => p.metadata?.legacy).map(p => {
+        const legacy = p.metadata!.legacy as Record<string,unknown>
+        return {...legacy,total_sales:legacy.total_sales ?? p.metadata!.total_sales,
+          name:p.title,description:p.description,image:p.thumbnail,medusa_id:p.id,
+          variants:p.variants.map(v=>({id:v.id,legacy_id:v.metadata?.legacy_id,title:v.title,requires_quote:v.metadata?.requires_quote}))}
+      }))
     try {cachedCatalog=await pendingCatalog;cachedAt=Date.now()} finally {pendingCatalog=undefined}
   }
-  let catalog: any[] = cachedCatalog!.map(p=>catalogPresentation(p))
+  const [data,taxonomy] = await Promise.all([
+    storeProductDataById(db,cachedCatalog!.map(p=>p.medusa_id)),getCategories(),
+  ])
+  let catalog: any[] = cachedCatalog!.map(p=>projectStoreProduct(catalogPresentation(taxonomy.project(p)),data.get(p.medusa_id)!))
   if(action==="wishlist")return res.json({products:catalog.filter(p=>String(req.query.ids||"").split(',').includes(p.medusa_id))})
   if (action === "resolve_handle") {
     const found=catalog.find(p=>p.original_url && decodeURIComponent(p.original_url)===`/product/${String(req.query.handle)}/`)
@@ -101,10 +115,12 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     }
     catalog.sort((a,b) => average(b) - average(a) || b.id-a.id)
   } else if (sort === 'price' || sort === 'price-desc') {
-    const direction = sort === 'price' ? 1 : -1
-    catalog.sort((a,b) => direction * (Number(a.price) - Number(b.price)) || b.id-a.id)
+    catalog.sort((a,b) => {
+      const x = legacyPrice(a.price), y = legacyPrice(b.price)
+      return comparePrice(x,y,sort === 'price-desc') || (x === null ? 0 : b.id-a.id)
+    })
   } else if (sort === 'popularity') {
-    catalog.sort((a,b) => Number(b.total_sales ?? b.favorites_count ?? 0) - Number(a.total_sales ?? a.favorites_count ?? 0) || b.id-a.id)
+    catalog.sort((a,b) => popularity(b.total_sales,b.favorites_count) - popularity(a.total_sales,a.favorites_count) || b.id-a.id)
   } else {
     catalog.sort((a,b) => sort === 'myshop_sort' || sort === 'menu_order' || ['products_by_tags','products_by_collection'].includes(action) ? b.sort-a.sort || b.id-a.id : String(b.created_at||'').localeCompare(String(a.created_at||''))||b.id-a.id)
   }

@@ -1,14 +1,16 @@
+import {hasFinanceAccess} from '../../../../lib/staff-access'
 import type {MedusaRequest,MedusaResponse} from '@medusajs/framework/http'
-import {Modules} from '@medusajs/framework/utils'
+import {MedusaError,Modules} from '@medusajs/framework/utils'
 import {randomUUID,createHash} from 'node:crypto'
 import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
+import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
 import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,validAdminMediaUrl,WEBSITE_CONTENT} from '../../../../lib/store-management'
 const actor=(req:any)=>req.auth_context.actor_id
 export async function GET(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section
  res.setHeader('Cache-Control','private, no-store')
  if(section==='payments')return res.json({settings:await paymentSettings(),environment:process.env.BUSINESS_ENVIRONMENT})
- if(section==='payment-connections')return res.json({connections:redactConnections(await paymentConnections()),can_edit:process.env.STAFF_ACCESS_ENABLED!=='true'||(req as any).staff_grant?.super_admin===true,webhooks:{paypal:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/hooks/payment/paypal_paypal',ocean:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/webhooks/oceanpayment'},storefront_url:process.env.STOREFRONT_URL||''})
+ if(section==='payment-connections')return res.json({connections:redactConnections(await paymentConnections()),can_edit:await hasFinanceAccess(req),webhooks:{paypal:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/hooks/payment/paypal_paypal',ocean:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/webhooks/oceanpayment'},storefront_url:process.env.STOREFRONT_URL||''})
  if(section==='website'){
   const records=await Promise.all(WEBSITE_CONTENT.map(async key=>{const value=await contentRecord(key)||{};return {key,value,version:createHash('sha256').update(JSON.stringify(value)).digest('hex')}}))
   return res.json({records})
@@ -27,17 +29,21 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
  }
  if(section==='product-attributes'){
   const p=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(String(req.query.id),{select:['id','title','metadata']})
-  return res.json({product:p,attributes:p.metadata?.legacy||{}})
+  const legacy:any=p.metadata?.legacy||{}
+  const fullPaymentOnly=isSemiFullPaymentOnly(legacy)
+  return res.json({product:p,attributes:{...legacy,full_payment_only:fullPaymentOnly,semi_full_payment_only:fullPaymentOnly}})
  }
  return res.status(404).json({message:'Page not found'})
 }
 export async function POST(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section,body=req.body as any
+ if(['payments','payment-policy','payment-connections'].includes(section) && !await hasFinanceAccess(req))
+   return res.status(403).json({code:'FORBIDDEN'})
  if(section==='payment-connections'){
   res.setHeader('Cache-Control','private, no-store')
   return res.json({connections:await savePaymentConnections(body,actor(req))})
  }
- if(section==='payments'){
+ if(section==='payments'||section==='payment-policy'){
   const settings=validatePaymentSettings(body)
   return res.json({settings:await editContent('settings:payments',actor(req),old=>{if(Number(body.revision)!==Number(old?.revision||0))throw bad('Settings changed. Refresh before saving.');return {...settings,revision:Number(old?.revision||0)+1}})})
  }
@@ -50,7 +56,7 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
  }
  if(['reviews','product-reviews'].includes(section)){
   if(body.action==='settings'){
-   const settings=validateReviewOptions(body.settings,section==='product-reviews')
+   const settings=validateReviewOptions(body.settings)
    return res.json({settings:await editContent('settings:'+section,actor(req),old=>{if(Number(body.settings.revision)!==Number(old?.revision||0))throw bad('Settings changed. Reload first.');return {...settings,revision:Number(old?.revision||0)+1}})})
   }
   const input=body.action==='import'?reviewImport(body,section==='product-reviews'):[body.review]
@@ -75,24 +81,37 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
    const reviews=[...(old?.reviews||[])]
    for(const r of validated){const i=reviews.findIndex(x=>String(x.id)===r.id);if(i<0)reviews.unshift(r);else reviews[i]={...reviews[i],...r}}
    if(section==='product-reviews')validateCommentThreads(reviews)
-   for(let i=0;i<validated.length;i++)if(emails[i]!==undefined)await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=now()`,['review_private_'+randomUUID(),'review-private:'+section+':'+validated[i].id,JSON.stringify({review_id:validated[i].id,email:emails[i]})])
+   // Approving a customer submission must preserve its verified private identity.
+   for(let i=0;i<validated.length;i++)if(emails[i]!==undefined)await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=now() WHERE d4u_content_record.payload->>'customer_id' IS NULL`,['review_private_'+randomUUID(),'review-private:'+section+':'+validated[i].id,JSON.stringify({review_id:validated[i].id,email:emails[i]})])
    return {...old,reviews,revision:Number(old?.revision||0)+1,total:reviews.length}
   })
   return res.json({success:true,revision:result.revision})
  }
  if(section==='product-attributes'){
-  const service=req.scope.resolve(Modules.PRODUCT),p=await service.retrieveProduct(body.id),old:any=p.metadata?.legacy||{},input=body.attributes||{},patch:any={}
+  const input=body.attributes||{},patch:any={}
   for(const key of ['specifications','short_description','personal_summary','checkout_summary','cd_no']){if(typeof input[key]!=='string'||input[key].length>20000)throw bad('Invalid '+key);patch[key]=input[key]}
-  for(const key of ['is_semi','is_ready_to_ship','semi_deposit','full_payment_only','show_on_checkout']){if(typeof input[key]!=='boolean')throw bad('Invalid '+key);patch[key]=input[key]}
+  for(const key of ['is_semi','is_ready_to_ship','semi_deposit','show_on_checkout']){if(typeof input[key]!=='boolean')throw bad('Invalid '+key);patch[key]=input[key]}
+  const fullPaymentOnly=typeof input.full_payment_only==='boolean'?input.full_payment_only:typeof input.semi_full_payment_only==='boolean'?input.semi_full_payment_only:null
+  if(fullPaymentOnly===null)throw bad('Invalid full_payment_only')
+  patch.full_payment_only=fullPaymentOnly
+  patch.semi_full_payment_only=fullPaymentOnly
   if(!Number.isFinite(Number(input.sort)))throw bad('Invalid sort order.');patch.sort=Number(input.sort)
   const video=String(input.video||'')
-  const retainsSavedVideo=video===old.video&&/^https?:\/\//.test(video)
-  if(video&&!retainsSavedVideo&&!validAdminMediaUrl(video))throw bad('Upload videos to the store media library.')
   patch.video=video
-  // Native product/options/prices/inventory continue to use Medusa's workflows.
-  const updated=await service.updateProducts(p.id,{metadata:{...p.metadata,legacy:{...old,...patch}}})
-  await editContent('product-attribute-history:'+p.id,actor(req),r=>({revision:(r?.revision||0)+1,attributes:patch}))
-  return res.json({product:updated})
+  await editContent('product-attribute-history:'+body.id,actor(req),async(history,client)=>{
+   const {rows}=await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[body.id])
+   if(!rows.length)throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found.')
+   const retainsSavedVideo=video===rows[0].metadata?.legacy?.video&&/^https?:\/\//.test(video)
+   if(video&&!retainsSavedVideo&&!validAdminMediaUrl(video))throw bad('Upload videos to the store media library.')
+   await client.query(`UPDATE product SET metadata=jsonb_set(
+     CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END, '{legacy}',
+     CASE WHEN jsonb_typeof(metadata->'legacy') = 'object' THEN metadata->'legacy' ELSE '{}'::jsonb END || $2::jsonb),
+     updated_at=now() WHERE id=$1`,
+    [body.id,JSON.stringify(patch)])
+   return {revision:(history?.revision||0)+1,attributes:patch}
+  })
+  const product=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(body.id,{relations:['options','options.values','tags']})
+  return res.json({product})
  }
  return res.status(404).json({message:'Page not found'})
 }

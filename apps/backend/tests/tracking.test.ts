@@ -1,0 +1,389 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { PGlite } from '@electric-sql/pglite'
+import { trackingSchema } from '../src/modules/tracking/schema-v1'
+import TrackingService, { attribution, mergeAttribution, enqueue, type TrackingDatabase } from '../src/modules/tracking/service'
+import { registration } from '../src/lib/tracking/authoritative'
+import { projectNativeOrder } from '../src/lib/tracking/native'
+import { dispatcher, TrackingDispatcher } from '../src/lib/tracking/dispatcher'
+import { ZernioTrackingAdapter, zernioConfig } from '../src/lib/tracking/zernio'
+import { POST as storeEvent } from '../src/api/store/tracking/events/route'
+import { POST as storeAttribution } from '../src/api/store/tracking/attribution/route'
+import { GET as events } from '../src/api/admin/tracking/events/route'
+import { GET as detail } from '../src/api/admin/tracking/events/[id]/route'
+import { POST as replay } from '../src/api/admin/tracking/events/[id]/replay/route'
+import { POST as dispatch } from '../src/api/admin/tracking/dispatch/route'
+import { GET as overview } from '../src/api/admin/tracking/overview/route'
+import { GET as attributions } from '../src/api/admin/tracking/attributions/route'
+import { refundOrder } from '../src/workflows/customization/refunds'
+import { accountService } from '../src/modules/customer-account/account'
+import { accountFixture } from './account-fixture'
+import { finance, fixture } from './customization-fixture'
+import type { Row } from '../src/modules/customization/store'
+import { SERVER_TRACKING_EVENTS, parseStoreTrackingEvent } from '../src/shared/contracts'
+
+async function setup(t: TestContext, pg = new PGlite()) {
+  t.after(()=>pg.close())
+  for (const sql of trackingSchema) await pg.query(sql)
+  return pg
+}
+const rows = async (db: TrackingDatabase) => (await db.query('SELECT * FROM d4u_tracking_outbox_event ORDER BY created_at')).rows
+
+async function trackedFixture(t: TestContext) {
+  const context = await fixture()
+  const {pg,rt} = context
+  await setup(t,pg)
+  const transaction = rt.transaction
+  rt.transaction = async run=>{
+    const callbacks: (()=>Promise<unknown>)[] = []
+    const result = await transaction(tx=>run({...tx,afterCommit:fn=>callbacks.push(()=>fn(pg))}))
+    for (const work of callbacks) await work()
+    return result
+  }
+  return context
+}
+
+test('custom workflows publish each posted allocation and refund once and preserve the CRM source across assisted checkout',async t=>{
+  const {pg,rt,draft,pay,card,settle,failOn} = await trackedFixture(t)
+  const source = {utm_source:'crm',ad_id:'original'}
+  const order = await draft({crm_contact_id:'crm_1',attribution:{first_touch:source},sku:'RING'})
+  const issued = await card([{custom_order_id:order.id,amount_cents:10000}],{
+    attribution:{first_touch:{utm_source:'payer'},last_touch:{fbclid:'other'}}})
+  await settle(issued.access_token,'deposit')
+  const middle = await pay(order.id,25000,'second')
+  await pay(order.id,25000,'second')
+  await pay(order.id,118500,'last')
+  const cmd = {actor:finance,id:order.id,body:{tranche_id:middle.tranche_id,amount_cents:1000,
+    reason:'Adjustment',offline_reference:'audited',idempotency_key:'refund'}}
+  const refund = await refundOrder(rt,cmd)
+  await refundOrder(rt,cmd)
+  const failed = await draft()
+  failOn(failed.id)
+  await assert.rejects(pay(failed.id,500,'rollback'))
+  const results = await rows(pg)
+  assert.equal(results.length,4)
+  assert.deepEqual(results.map(r=>[r.payment_stage,Number(r.value_cents)]),
+    [['custom_deposit',10000],['custom_installment',25000],['custom_final',118500],['refund',1000]])
+  for (const row of results) {
+    assert.deepEqual(row.payload_json.attribution.first_touch,source)
+    assert.equal(row.payload_json.attribution.crm_contact_id,'crm_1')
+    assert.equal(row.payload_json.items[0].sku,'RING')
+    assert.equal(row.payload_json.metadata.custom_order_no,order.order_no)
+    assert.doesNotMatch(JSON.stringify(row),/access_token|@example|other|audited/)
+  }
+  assert.equal(results[0].payload_json.metadata.payment_card_id,issued.id)
+  assert.equal(results[1].event_id,'cst_pay_'+middle.tranche_id)
+  assert.equal(results[3].event_id,'ref_'+refund.id)
+  assert.equal(results[3].payload_json.metadata.original_event_id,results[1].event_id)
+})
+
+test('one combined card view joins both receipts while each order keeps its own locked source',async t=>{
+  const {pg,draft,card,settle} = await trackedFixture(t)
+  const customer = {entity_type:'customer' as const,entity_id:'cus_a',customer_id:'cus_a'}
+  const first = {utm_source:'meta',fbclid:'fb_a'}
+  const last = {utm_source:'search',gclid:'google_a'}
+  await mergeAttribution(pg,customer,{first_touch:first,last_touch:last,anonymous_id:'anon_a'})
+  const a = await draft({sku:'RING',crm_contact_id:'crm_a'})
+  const explicit = {utm_source:'tiktok',ttclid:'tt_b'}
+  const b = await draft({sku:'PENDANT',crm_contact_id:'crm_b',attribution:{first_touch:explicit}})
+  const inherited = await attribution(pg,'custom_order',a.id)
+  assert.equal(inherited.source_locked,true)
+  assert.equal(inherited.anonymous_id,'anon_a')
+  assert.deepEqual(inherited.first_touch_json,first)
+  assert.deepEqual(inherited.last_touch_json,last)
+  await mergeAttribution(pg,customer,{last_touch:{utm_source:'later_visit'}})
+  const issued = await card([{custom_order_id:a.id,amount_cents:12345},{custom_order_id:b.id,amount_cents:6789}],
+    {attribution:{first_touch:{utm_source:'payer'},last_touch:{fbclid:'payer_click'}}})
+  const call = http(pg)
+  const body = {event_name:'payment_card_viewed',event_id:'card_view',source:'web',metadata:{payment_card_id:issued.card_no}}
+  assert.deepEqual(await call(storeEvent,{body}),{status:202,data:{event_id:'card_view',queued:true}})
+  for (const metadata of [{card_token:issued.access_token},{payment_card_id:issued.access_token},{payment_card_no:issued.access_token}])
+    assert.equal((await call(storeEvent,{body:{...body,event_id:'private',metadata}})).status,400)
+  const receipt = await settle(issued.access_token,'combined')
+  await settle(issued.access_token,'combined')
+  const [view,...results] = await rows(pg)
+  assert.equal(view.event_name,'payment_card_viewed')
+  assert.deepEqual(view.payload_json.metadata,{payment_card_id:issued.id,payment_card_no:issued.card_no})
+  assert.ok(!JSON.stringify([view,...results]).includes(issued.access_token))
+  assert.equal(results.length,2)
+  assert.equal(receipt.total_charged_cents,19134)
+  assert.equal(results.reduce((sum,r)=>sum+r.payload_json.value_cents,0),receipt.total_charged_cents)
+  for (const expected of [
+    {order:a,sku:'RING',amount:12345,crm:'crm_a',first,last},
+    {order:b,sku:'PENDANT',amount:6789,crm:'crm_b',first:explicit,last:explicit},
+  ]) {
+    const row = results.find(r=>r.entity_id===expected.order.id)!
+    const payment = receipt.receipts.find((r:Row)=>r.order.id===expected.order.id)
+    assert.equal(row.event_id,'cst_pay_'+payment.tranche_id)
+    assert.equal(row.event_name,'custom_payment_received')
+    assert.equal(row.payment_stage,'custom_deposit')
+    assert.equal(Number(row.value_cents),expected.amount)
+    const {metadata,items,attribution:source} = row.payload_json
+    assert.equal(metadata.custom_order_id,expected.order.id)
+    assert.equal(metadata.payment_card_id,view.payload_json.metadata.payment_card_id)
+    assert.equal(metadata.payment_card_no,view.payload_json.metadata.payment_card_no)
+    assert.equal(items[0].sku,expected.sku)
+    assert.equal(items[0].price_cents,expected.amount)
+    assert.equal(source.crm_contact_id,expected.crm)
+    assert.deepEqual(source.first_touch,expected.first)
+    assert.deepEqual(source.last_touch,expected.last)
+    assert.doesNotMatch(JSON.stringify(row),/later_visit|payer/)
+  }
+})
+
+test('a receipt can inherit customer attribution that arrived after draft creation',async t=>{
+  const {pg,draft,pay} = await trackedFixture(t)
+  const order = await draft()
+  assert.equal(await attribution(pg,'custom_order',order.id),undefined)
+  const first = {utm_source:'search',gclid:'google'}
+  await mergeAttribution(pg,{entity_type:'customer',entity_id:'cus_a'},{first_touch:first})
+  await pay(order.id,3000,'deposit')
+  assert.deepEqual((await rows(pg))[0].payload_json.attribution.first_touch,first)
+  assert.equal((await attribution(pg,'custom_order',order.id)).source_locked,true)
+})
+
+test('OTP and Google record only first registration after successful session issuance',async t=>{
+  const pg = await setup(t,(await fixture()).pg)
+  const f = await accountFixture(pg,'local-only')
+  const posted: Promise<boolean>[] = []
+  const service = accountService({...f.deps,onRegistered:id=>{
+    const promise = registration(pg,id)
+    posted.push(promise)
+    return promise
+  }})
+  const email = 'otp@account.test'
+  for (let i=0;i<2;i++) {
+    await service.requestOtp({email},'fixture')
+    await service.verifyOtp({email,code:f.messages.at(-1)!.code})
+    await pg.query("UPDATE d4u_customer_auth_otp SET created_at=now()-interval '2 minutes'")
+    await service.google({id_token:'first'})
+  }
+  assert.deepEqual(await Promise.all(posted),[true,true])
+  for (const row of await rows(pg)) {
+    assert.equal(row.event_name,'complete_registration')
+    assert.equal(row.event_id,'cust_reg_'+row.entity_id)
+    assert.equal(await registration(pg,row.entity_id),false)
+  }
+})
+
+test('a failed session copy still issues credentials and attempts the registration projection',async t=>{
+  const {pg} = await fixture() // Deliberately missing the tracking schema.
+  t.after(()=>pg.close())
+  const f = await accountFixture(pg,'local-only')
+  const warn = t.mock.method(console,'warn',()=>{})
+  let posted!: (id:string)=>void
+  const projected = new Promise<string>(resolve=>{posted=resolve})
+  const service = accountService({...f.deps,onRegistered:async id=>posted(id)})
+  const session = await service.google({id_token:'first',anonymous_id:'private_visitor'})
+  assert.ok(session.access_token)
+  assert.equal(await projected,session.customer.id)
+  assert.deepEqual(warn.mock.calls.map(c=>c.arguments),[['Registration attribution inheritance failed']])
+})
+
+test('cart inheritance, terminal native captures, invoice payments and successful refunds are idempotent',async t=>{
+  const pg = await setup(t)
+  const first = {utm_source:'original',gclid:'abc'}
+  await mergeAttribution(pg,{entity_type:'cart',entity_id:'cart'},{first_touch:first})
+  const payment = {id:'pay',currency_code:'USD',captured_at:'',captures:[{amount:'20.10'},{amount:'10.00'}],
+    refunds:['pending','failed','succeeded'].map(status=>({id:status,status,amount:1,created_at:'2026-12-01'}))}
+  const order = {id:'order',currency_code:'usd',items:[{id:'line',variant_sku:'SKU',quantity:2,unit_price:15.05}],
+    payment_collections:[{payments:[payment]}]}
+  await projectNativeOrder(pg,order,'cart')
+  assert.equal((await rows(pg)).length,0)
+  assert.deepEqual((await attribution(pg,'order','order')).first_touch_json,first)
+  payment.captured_at='2026-12-01'
+  await projectNativeOrder(pg,{...order,currency_code:'eur'})
+  assert.equal((await rows(pg)).length,0)
+  const invoiceId = 'order_invoice'
+  const view = {event_id:'invoice_view',event_name:'payment_card_viewed',source:'app',metadata:{payment_card_id:invoiceId}}
+  assert.deepEqual(await http(pg)(storeEvent,{body:view}),{status:202,data:{event_id:view.event_id,queued:true}})
+  for (let i=0;i<2;i++) {
+    await projectNativeOrder(pg,order,'cart')
+    await projectNativeOrder(pg,{...order,id:invoiceId,metadata:{is_invoice:true},
+      payment_collections:[{payments:[{...payment,id:'inv',refunds:[]}]}]})
+    await projectNativeOrder(pg,{...order,id:'anchor',metadata:{custom_order_id:'custom'}})
+  }
+  const [viewed,...results] = await rows(pg)
+  assert.deepEqual(results.map(r=>r.event_id),['std_pay_pay','ref_succeeded','inv_pay_inv'])
+  assert.equal(results[0].payload_json.value_cents,3010)
+  assert.equal(results[0].payload_json.items[0].price_cents,1505)
+  assert.equal(results[1].payload_json.metadata.original_event_id,'std_pay_pay')
+  assert.equal(results[2].payment_stage,'invoice_full')
+  assert.deepEqual(viewed.payload_json.metadata,view.metadata)
+  assert.deepEqual(results[2].payload_json.metadata,{order_id:invoiceId,payment_card_id:invoiceId})
+  assert.deepEqual(results[0].payload_json.metadata,{order_id:order.id})
+})
+
+function http(db: TrackingDatabase) {
+  const service = Object.defineProperty(new TrackingService(),'db',{value:db})
+  const scope = {resolve:(key:string)=>key==='tracking' ? service : {graph:async()=>({data:[{
+    customer_id:'owner',customer:{has_account:true},sales_channel_id:'channel',email:'buyer@example.test',phone:'12125550111'}]})}}
+  return async (handler:Function, options: Row={})=>{
+    const req = {scope,body:{},query:{},params:{},publishable_key_context:{sales_channel_ids:['channel']},...options}
+    let status = 200, data: any
+    await handler(req,{setHeader(){},status(n:number){status=n;return this},json(body:unknown){data=body}})
+    return {status,data}
+  }
+}
+
+test('card lookup outages keep the original view and never expose lookup details',async t=>{
+  const pg = await setup(t) // No customization table.
+  const warn = t.mock.method(console,'warn',()=>{})
+  const body = {event_id:'view',source:'app',event_name:'payment_card_viewed',metadata:{payment_card_id:'PC-123'}}
+  assert.deepEqual(await http(pg)(storeEvent,{body}),{status:202,data:{event_id:'view',queued:true}})
+  assert.deepEqual((await rows(pg))[0].payload_json.metadata,body.metadata)
+  assert.deepEqual(warn.mock.calls.map(c=>c.arguments),[['Payment card tracking lookup failed']])
+})
+
+test('Store rejects forged conversions, protected targets and reserved keys. Admin permissions, preview, replay and filters use persisted data',async t=>{
+  const pg = await setup(t)
+  const call = http(pg)
+  const original = {...process.env}
+  t.after(()=>{process.env=original})
+  Object.assign(process.env,{ANALYTICS_ZERNIO_MODE:'dry_run',ANALYTICS_ZERNIO_ENABLED:'false',
+    ANALYTICS_ZERNIO_API_KEY:'private-key',ANALYTICS_ZERNIO_TEST_CODE:'secret-code',ANALYTICS_STORE_OUTBOX_EVENTS:'lead'})
+  const send = t.mock.method(globalThis,'fetch',async()=>{throw new Error('No network')})
+  const base = {event_name:'lead',event_id:'client',source:'app'}
+  for (const event_name of SERVER_TRACKING_EVENTS)
+    assert.equal((await call(storeEvent,{body:{...base,event_name}})).status,400)
+  for (const extra of [{event_id:'ref_123'},{metadata:{api_key:'secret'}},{source:'server'}])
+    assert.equal((await call(storeEvent,{body:{...base,...extra}})).status,400)
+  const customer = {auth_context:{actor_type:'customer',actor_id:'buyer'}}
+  for (const body of [{customer_id:'victim'},{cart_id:'cart'}])
+    assert.equal((await call(storeAttribution,{body,...customer})).status,403)
+  assert.equal((await call(storeAttribution,{body:{order_id:'x',anonymous_id:'a'}})).status,400)
+  const ad_id = '420123456789012347'
+  assert.equal((await call(storeAttribution,{body:{anonymous_id:'session_a',first_touch:{ad_id,utm_source:'ad'}}})).status,200)
+  assert.equal((await call(storeAttribution,{...customer,body:{customer_id:'buyer',anonymous_id:'session_a'}})).status,200)
+  assert.equal((await attribution(pg,'customer','buyer')).first_ad_id,ad_id)
+  for (const queued of [true,false])
+    assert.equal((await call(storeEvent,{...customer,body:base})).data.queued,queued)
+  const staff = {auth_context:{actor_type:'user',actor_id:'staff'},method:'GET',originalUrl:'/admin/tracking/events',
+    staff_grant:{enabled:true,pages:['tracking']}}
+  const admin = {...staff,staff_grant:{...staff.staff_grant,super_admin:true}}
+  for (const handler of [overview,events,attributions,detail,dispatch,replay]) {
+    assert.equal((await call(handler)).status,401)
+    assert.equal((await call(handler,{...staff,staff_grant:{enabled:true,pages:[]}})).status,403)
+  }
+  assert.equal((await call(dispatch,{...staff,method:'POST'})).status,403)
+  assert.equal((await call(dispatch,{...admin,method:'POST'})).data.processed,1)
+  const page = await call(events,{...staff,query:{status:'skipped_dry_run',event_name:'lead',q:'cli'}})
+  assert.equal(page.data.count,1)
+  const params = {id:page.data.events[0].id}
+  assert.ok(page.data.events[0].dispatched_at)
+  assert.equal((await call(attributions,{...staff,query:{entity_type:'customer',ad_id,utm_source:'ad'}})).data.count,1)
+  const summary = (await call(overview,admin)).data
+  assert.equal(summary.counts.skipped_dry_run,1)
+  assert.equal(summary.success_rate_24h,null)
+  assert.equal(summary.test_code_configured,true)
+  assert.doesNotMatch(JSON.stringify(summary),/secret-code|private-key/)
+  assert.equal((await call(replay,{...admin,params,method:'POST'})).data.event_id,'client')
+  const view = (await call(detail,{...staff,params})).data
+  assert.equal(view.deliveries.length,2)
+  assert.equal(view.deliveries[0].request_summary_json.body.events[0].eventName,'Lead')
+  assert.match(view.deliveries[0].request_summary_json.body.events[0].user.email,/^[a-f0-9]{64}$/)
+  assert.doesNotMatch(JSON.stringify(view),/private-key|secret-code|example.test|12125550111|lease_token/)
+  assert.equal(send.mock.callCount(),0)
+})
+
+test('server conversions take priority, retries are capped and failures have no dispatch timestamp',async t=>{
+  const pg = await setup(t)
+  const target = {entity_type:'session' as const,entity_id:'s'}
+  const lead = parseStoreTrackingEvent({event_id:'older',event_name:'lead',source:'app'})
+  await enqueue(pg,target,lead)
+  await pg.query("UPDATE d4u_tracking_outbox_event SET next_retry_at=now()-interval '1 hour'")
+  await registration(pg,'cus_123')
+  const attempts: string[] = []
+  const worker = new TrackingDispatcher(pg,[{name:'ga4_mp',enabled:true,mode:'test',async deliver(event) {
+    attempts.push(event.event_id)
+    return event.source==='server'
+      ? {status:'failed',request:{},retry:true,httpStatus:429,retryAfterMs:Number.MAX_SAFE_INTEGER}
+      : {status:'failed',request:{},retry:false}
+  }}])
+  assert.equal((await worker.dispatch(1)).processed,1)
+  assert.deepEqual(attempts,['cust_reg_cus_123'])
+  const retry = (await rows(pg)).find(row=>row.source==='server')!
+  assert.equal(retry.status,'failed')
+  assert.equal(retry.dispatched_at,null)
+  assert.equal(retry.lease_token,null)
+  assert.equal(new Date(retry.next_retry_at).getTime()-new Date(retry.updated_at).getTime(),3_600_000)
+  assert.equal(await worker.replay(retry.id),undefined)
+  assert.equal((await worker.dispatch()).processed,1)
+  assert.deepEqual(attempts,['cust_reg_cus_123','older'])
+  const terminal = (await rows(pg)).find(row=>row.source==='app')!
+  assert.equal(terminal.status,'failed')
+  assert.equal(terminal.next_retry_at,null)
+  assert.equal(terminal.dispatched_at,null)
+})
+
+test('order and invoice previews use a missing customer phone fallback without persisting contact details',async t=>{
+  const pg = await setup(t)
+  const original = {...process.env}
+  t.after(()=>{process.env=original})
+  Object.assign(process.env,{ANALYTICS_ZERNIO_MODE:'dry_run',ANALYTICS_ZERNIO_ENABLED:'false'})
+  const orders = ['order','invoice','known']
+  for (const id of orders) {
+    await projectNativeOrder(pg,{id,currency_code:'usd',customer_id:'cus_'+id,metadata:{is_invoice:id==='invoice'},
+      items:[],payment_collections:[{payments:[{id,currency_code:'usd',captured_at:'2026-01-01',
+        captures:[{amount:1}],refunds:[]}]}]})
+  }
+  const lookedUp: string[] = []
+  const query = {graph:async ({entity,filters}:Row)=>{
+    if (entity==='customer') return {data:[{email:'buyer@example.test',phone:filters.id==='cus_known' ? '+1 555 0123' : ' '}]}
+    lookedUp.push(filters.id)
+    return {data:[{billing_address:{phone:'+1 555 0456'}}]}
+  }}
+  const worker = dispatcher({resolve:(key:string)=>key==='tracking' ? {db:pg} : query} as any)
+  assert.equal((await worker.dispatch()).processed,3)
+  assert.deepEqual(lookedUp.sort(),['invoice','order'])
+  const logs = (await pg.query<Row>('SELECT event_id,request_summary_json FROM d4u_tracking_delivery_log')).rows
+  assert.equal(logs.length,3)
+  const digest = (s:string)=>createHash('sha256').update(s).digest('hex')
+  for (const log of logs) {
+    const user = log.request_summary_json.body.events[0].user
+    assert.equal(user.email,digest('buyer@example.test'))
+    assert.equal(user.phone,digest(log.event_id==='std_pay_known' ? '15550123' : '15550456'))
+  }
+  assert.doesNotMatch(JSON.stringify([logs,await rows(pg)]),/example.test|15550123|15550456/)
+})
+
+test('dispatcher persists partial failure, honors Retry-After, stops unsupported refunds and serializes replay',async t=>{
+  const pg = await setup(t)
+  const target = {entity_type:'session' as const,entity_id:'s'}
+  const event = parseStoreTrackingEvent({event_id:'client',event_name:'lead',source:'web'})
+  await enqueue(pg,target,event)
+  const calls: string[] = []
+  const adapter = new ZernioTrackingAdapter(zernioConfig({ANALYTICS_ZERNIO_MODE:'test',ANALYTICS_ZERNIO_ENABLED:'true',
+    ANALYTICS_ZERNIO_TEST_CODE:'code',ANALYTICS_ZERNIO_PROFILE_ID:'profile',ANALYTICS_ZERNIO_API_KEY:'private'}),async (_,init)=>{
+    calls.push(new Headers(init?.headers).get('Idempotency-Key')!)
+    if (init?.method==='DELETE') return Response.json({code:'not_supported'},{status:422})
+    if (calls.length===1) return Response.json({destinations:[{eventsFailed:1,failures:[{reason:'bad pixel'}]}]})
+    if (calls.length===2) return Response.json({},{status:429,headers:{'Retry-After':'120'}})
+    return Response.json({destinations:[{eventsFailed:0}]})
+  })
+  const worker = new TrackingDispatcher(pg,[adapter])
+  assert.equal((await worker.dispatch()).processed,1)
+  const [row] = await rows(pg)
+  assert.equal(row.status,'partial_failed')
+  assert.equal(row.dispatched_at,null)
+  assert.match(row.last_error,/bad pixel/)
+  await worker.replay(row.id)
+  assert.ok(new Date((await rows(pg))[0].next_retry_at).getTime()-Date.now()>115000)
+  assert.equal((await worker.dispatch()).processed,0)
+  assert.equal(await worker.replay(row.id),undefined)
+  await pg.query("UPDATE d4u_tracking_outbox_event SET next_retry_at=now() WHERE id=$1",[row.id])
+  await Promise.all([worker.replay(row.id),worker.replay(row.id)])
+  assert.equal((await rows(pg))[0].status,'sent')
+  assert.ok((await rows(pg))[0].dispatched_at)
+  assert.equal(await worker.replay(row.id),undefined)
+  assert.deepEqual(calls,['client','client','client'])
+  await enqueue(pg,target,{...event,source:'server',event_id:'ref_1',event_name:'order_refunded',metadata:{original_event_id:'std_pay_1'}})
+  await worker.dispatch()
+  assert.equal((await worker.dispatch()).processed,0)
+  const last = (await rows(pg))[1]
+  assert.equal(last.next_retry_at,null)
+  assert.equal(await worker.replay(last.id),undefined)
+  assert.equal((await pg.query<Row>("SELECT status FROM d4u_tracking_delivery_log WHERE event_id='ref_1'")).rows[0].status,
+    'not_supported_by_platform')
+})

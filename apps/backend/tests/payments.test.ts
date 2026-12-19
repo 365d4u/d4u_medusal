@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import { decimal, sha256, seal } from "../src/modules/payment-shared/security"
 import { RESPONSE_FIELDS, signRequest, verifyNotification } from "../src/modules/oceanpayment/protocol"
 import OceanPaymentProvider, { OceanApplePayProvider } from "../src/modules/oceanpayment/service"
+import { protocolFixture } from './custom-gateway-fixture'
+import { PayPalClient } from '../src/modules/paypal/client'
 import PayPalProvider from "../src/modules/paypal/service"
 
 import {database} from '../src/modules/payment-shared/security'
@@ -19,7 +21,7 @@ test('Shared PayPal app ignores WooCommerce captures only after verifying the si
   ;(provider as any).request=async()=>({verification_status:'FAILURE'})
   await assert.rejects(()=>provider.getWebhookActionAndData(payload),/signature/)
 })
-test('PayPal invoice eCheck stays pending until verified settlement or denial', async () => {
+test('PayPal invoice eCheck stays pending until verified settlement or denial', async t => {
   const binding = { session_id: 'payses_echeck', order_id: 'ORDER123', amount: '12.30', currency: 'USD' }
   const data = { binding, seal: seal(binding, secret), invoice_number: 200028 }
   const amount = { value: '12.30', currency_code: 'USD' }
@@ -33,6 +35,21 @@ test('PayPal invoice eCheck stays pending until verified settlement or denial', 
     }
     return { rows: [record] }
   })
+  t.mock.method(database('postgres://invalid'), 'connect', async () => ({
+    release() {},
+    async query(sql: string, params: string[]) {
+      if (sql.includes('SELECT s.payment_collection_id'))
+        return { rows: [{ invoice_id: 'order_fixture', payment_collection_id: 'paycol_fixture' }] }
+      if (sql.includes('INSERT INTO d4u_payment_gateway_evidence')) {
+        const [, gateway, captureId, target_type, target_ref, session_id, amount_minor, currency_code, allocation_status] = params
+        assert.equal(gateway, 'paypal')
+        assert.equal(captureId, capture.id)
+        assert.equal(allocation_status, 'allocated')
+        return { rows: [{ target_type, target_ref, session_id, amount_minor, currency_code, allocation_status }] }
+      }
+      return { rows: [], command: sql }
+    },
+  }))
   const provider = new PayPalProvider({}, { client_id: 'fixture', client_secret: secret, webhook_id: 'fixture', environment: 'sandbox', storefront_url: 'https://store.example.invalid', database_url: 'postgres://invalid', session_secret: secret })
   let validSignature = true
   ;(provider as any).request = async (path: string, method: string) => {
@@ -95,4 +112,18 @@ test('Apple Pay uses its method and terminal, server amount and same-origin retu
  assert.equal(fields.backUrl,'https://store.example.invalid/payit/200000/mo_abcdefg');assert.equal(fields.key,undefined)
  assert.equal(fields.signValue,signRequest(fields,'apple-test-secret'));assert.equal(result.data!.method,'ApplePay')
  await assert.rejects(()=>provider.authorizePayment({data:{verified:true,payment_status:'1'}}),/binding/)
+})
+
+test('PayPal default OAuth and API deadlines stay at 20s and 30s, while custom checkout explicitly uses 8s for both',async t=>{
+  const timeouts:number[] = []
+  const timeout = AbortSignal.timeout
+  t.mock.method(AbortSignal,'timeout',(ms:number)=>{ timeouts.push(ms); return timeout(ms) })
+  const stub:typeof fetch = async url => Response.json(String(url).endsWith('/token') ? {access_token:'fixture',expires_in:1800} : {})
+  await new PayPalClient(stub).request({client_id:'fixture',client_secret:secret,environment:'sandbox'},'/v2/checkout/orders/example')
+  assert.deepEqual(timeouts,[20_000,30_000])
+  timeouts.length = 0
+  const protocol = protocolFixture()
+  await protocol.gateway.createSession({payment_config_version:1,payment_provider:'paypal_ppcp',amount_cents:100,
+    intent_no:'fixture',currency_code:'usd',return_path:'/return'} as any, {})
+  assert.deepEqual(timeouts,[8_000,8_000])
 })

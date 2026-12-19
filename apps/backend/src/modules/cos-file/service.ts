@@ -1,6 +1,8 @@
-import {S3FileService} from '@medusajs/file-s3/dist/services/s3-file'
+import {resolveS3FileService} from '../../lib/medusa-file-providers'
 import {DeleteObjectCommand} from '@aws-sdk/client-s3'
 import type {FileTypes} from '@medusajs/framework/types'
+
+const S3FileService=resolveS3FileService()
 
 export default class CosFileProvider extends S3FileService {
  static identifier='cos'

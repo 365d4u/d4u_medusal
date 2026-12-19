@@ -9,7 +9,7 @@ export default class FeishuAuth extends AbstractAuthModuleProvider {
   static DISPLAY_NAME='Feishu'
   async authenticate(input:AuthenticationInput,identities:AuthIdentityProviderService):Promise<AuthenticationResponse> {
     try {
-      if(process.env.FEISHU_ENABLED!=='true')throw new Error('Feishu login is not configured')
+      if(process.env.STAFF_IAM_ENABLED==='true'||process.env.FEISHU_ENABLED!=='true')throw new Error('Feishu login is not configured')
       const actor=String((input as any).actor_type)
       const adminOnly=process.env.FEISHU_ADMIN_ONLY==='true'
       if(adminOnly&&actor!=='user')throw new Error('Feishu login is available only for the administrator account')

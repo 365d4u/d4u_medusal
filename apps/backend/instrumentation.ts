@@ -1,24 +1,17 @@
-// Uncomment this file to enable instrumentation and observability using OpenTelemetry
-// Refer to the docs for installation instructions: https://docs.medusajs.com/learn/debugging-and-testing/instrumentation
+import { ApiLoader } from '@medusajs/framework/http'
+import { authenticateStaffIam } from './src/modules/staff-iam/http'
+import { crmIntegrationAccess } from './src/lib/crm-integration-auth'
 
-// import { registerOtel } from "@medusajs/medusa"
-// // If using an exporter other than Zipkin, require it here.
-// import { ZipkinExporter } from "@opentelemetry/exporter-zipkin"
-
-// // If using an exporter other than Zipkin, initialize it here.
-// const exporter = new ZipkinExporter({
-//   serviceName: 'my-medusa-project',
-// })
-
-// export function register() {
-//   registerOtel({
-//     serviceName: 'medusajs',
-//     // pass exporter
-//     exporter,
-//     instrument: {
-//       http: true,
-//       workflows: true,
-//       query: true
-//     },
-//   })
-// }
+// Medusa mounts root parsers, native Admin auth and Store publishable-key
+// checks before file middleware. Install the same CRM guard at the root
+// during startup, including when middleware files are lazy-loaded.
+export function register() {
+  const previous = ApiLoader.traceMiddleware
+  ApiLoader.traceMiddleware = (handler, route) => {
+    const wrapped = previous?.(handler, route) ?? handler
+    if (route.route === '/admin' && !route.method)
+      return (req, res, next) => authenticateStaffIam(req, res, () => wrapped(req, res, next))
+    if (route.route !== '/' || route.method) return wrapped
+    return (req, res, next) => crmIntegrationAccess(req, res, () => wrapped(req, res, next))
+  }
+}

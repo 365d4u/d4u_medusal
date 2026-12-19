@@ -1,0 +1,233 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("/fonts/dm-sans-normal-300.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/dm-sans-normal-400.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/dm-sans-normal-500.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/dm-sans-normal-600.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/dm-sans-normal-700.woff2") format("woff2");
+}
+
+:root {
+  --d4u-canvas: #ffffff;
+  --d4u-surface: #ffffff;
+  --d4u-surface-subtle: #f8f9fa;
+  --d4u-border: #e8e8e8;
+  --d4u-border-strong: #d4d4d4;
+  --d4u-ink: #111111;
+  --d4u-ink-primary: #111111;
+  --d4u-ink-secondary: #595959;
+  --d4u-ink-muted: #737373;
+  --d4u-gold: #c9a96e;
+  --d4u-gold-wash: #faf7f0;
+  --d4u-footer-bg: #0f1014;
+  --d4u-success: #15803d;
+  --d4u-success-wash: #f0fdf4;
+  --d4u-warning: #b45309;
+  --d4u-warning-wash: #fffbeb;
+  --d4u-danger: #b91c1c;
+  --d4u-danger-wash: #fef2f2;
+  --font-d4u-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-d4u-serif: Georgia, "Times New Roman", serif;
+  --d4u-header-height: 90px;
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --d4u-header-height: 105px;
+  }
+}
+
+@media (min-width: 1280px) {
+  :root {
+    --d4u-header-height: 105px;
+  }
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  html,
+  body {
+    background-color: var(--d4u-canvas);
+    color: var(--d4u-ink-primary);
+    font-family: var(--font-d4u-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-d4u-sans);
+    color: var(--d4u-ink);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes d4u-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes d4u-slide-in-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes d4u-slide-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes d4u-slide-in-top {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes d4u-scroll-left {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes d4u-announcement-swap {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes d4u-product-zoom {
+  0% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.d4u-overlay-animate {
+  animation: d4u-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.d4u-sheet-right-animate {
+  animation: d4u-slide-in-right 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.d4u-sheet-left-animate {
+  animation: d4u-slide-in-left 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes d4u-megamenu-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.d4u-modal-top-animate {
+  animation: d4u-slide-in-top 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.d4u-megamenu-enter {
+  animation: d4u-megamenu-enter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.d4u-brand-marquee {
+  animation: d4u-scroll-left 15s linear infinite;
+  width: max-content;
+}
+
+.d4u-announcement-swap {
+  animation: d4u-announcement-swap 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .d4u-announcement-swap {
+    animation: none;
+  }
+}
+
+.d4u-product-img:hover {
+  animation: d4u-product-zoom 0.8s ease-in-out;
+}
+
+.d4u-ribbon-clip {
+  clip-path: polygon(0 0, 100% 0, 100% 85%, 50% 100%, 0 85%);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

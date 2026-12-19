@@ -1,2 +1,1 @@
-import { wooHandler } from '../../../../../lib/woocommerce-http'
-export const POST=wooHandler('create')
+export { retiredWooOrderCreation as POST } from '../../../../../lib/woocommerce-http'

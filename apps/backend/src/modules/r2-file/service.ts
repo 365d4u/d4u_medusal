@@ -1,9 +1,10 @@
 import { DeleteObjectCommand } from '@aws-sdk/client-s3'
 import type { FileTypes, Logger } from '@medusajs/framework/types'
 import { AbstractFileProviderService, MedusaError } from '@medusajs/framework/utils'
-import { LocalFileService } from '@medusajs/file-local/dist/services/local-file'
-import { S3FileService } from '@medusajs/file-s3/dist/services/s3-file'
+import { LocalFileService, resolveS3FileService } from '../../lib/medusa-file-providers'
 import type { R2FileOptions } from '../../lib/media-storage'
+
+const S3FileService = resolveS3FileService()
 
 class ScopedR2Client extends S3FileService {
   owns(key: string) {

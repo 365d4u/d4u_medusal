@@ -1,119 +1,197 @@
-"""Deploy only /var/www/d4u_medusa and its explicitly named test site/services.
-Requires DEPLOY_SSH_PASSWORD. Local secret files are never packaged as public assets.
-"""
-import os,sys,tarfile,json,shlex,secrets
-from pathlib import Path
-import paramiko
-from storefront_release import add_storefront
+"""Deploy only the pinned test installation, one operation at a time.
 
-ROOT=Path(__file__).resolve().parents[1]
-REMOTE='/var/www/d4u_medusa'
-def connect():
-    c = paramiko.SSHClient()
-    c.load_system_host_keys()
+Use --preflight-only, --prepare-runtime and --backup-only before deploying.
+--deploy-backend [--commit SHA] accepts the six IAM settings from the process
+environment or --iam-env FILE. Only process settings can explicitly supply
+STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS and STAFF_PASSWORD_LOGIN_ENABLED.
+Deploy Web separately, then --apply-nginx. --rollback ID undoes that change
+only, in reverse deployment order. No imports, migrations or database restores.
+"""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import importlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tarfile
+
+SCRIPTS = Path(__file__).resolve().parent
+ROOT = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+import staging_host as host
+
+HOST, PORT, PG_PORT = '177.3.43.115', 32783, 8432
+ACTIONS = ('preflight-only', 'prepare-runtime', 'backup-only', 'deploy-backend', 'deploy-web', 'apply-nginx')
+STAGES = {*ACTIONS, 'rollback', 'validating', 'building', 'activating', 'restoring', 'restored',
+          'runtime-present', 'runtime-missing', 'swap-active', 'swap-missing', 'npm-ci', 'npm-build',
+          'check-shared', 'runtime-preflight', 'iam-configured', 'iam-required', 'merging-iam'}
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse's default error includes arbitrary CLI values.
+        self.exit(2, 'Invalid deployment arguments. See --help.\n')
+
+
+def parse_args(argv=None, nginx_only=False):
+    description = 'Validate or switch only the pinned test vhost. Use deploy-test.py for rollback.'
+    parser = Parser(description=description if nginx_only else __doc__, allow_abbrev=False)
+    group = parser.add_mutually_exclusive_group(required=True)
+    for action in (('preflight-only', 'apply-nginx') if nginx_only else ACTIONS):
+        group.add_argument('--' + action, dest='action', action='store_const', const=action)
+    if not nginx_only:
+        group.add_argument('--rollback', metavar='RELEASE_ID')
+        parser.add_argument('--iam-env', type=Path)
+        parser.add_argument('--commit', default='HEAD')
+    parser.add_argument('--ssh-host', default=os.getenv('DEPLOY_SSH_HOST', HOST))
+    parser.add_argument('--ssh-port', type=int, default=os.getenv('DEPLOY_SSH_PORT', str(PORT)))
+    parser.add_argument('--pg-port', type=int, default=os.getenv('DEPLOY_PG_PORT', str(PG_PORT)))
+    parser.add_argument('--ssh-user', default=os.getenv('DEPLOY_SSH_USER', 'root'))
+    parser.add_argument('--ssh-key', default=os.getenv('DEPLOY_SSH_KEY'))
+    parser.add_argument('--node-bin', default=os.getenv('DEPLOY_NODE_BIN', host.NODE_BIN))
+    args = parser.parse_args(argv)
+    if getattr(args, 'rollback', None) is not None:
+        host.require(re.fullmatch(host.RELEASE_ID, args.rollback), 'Invalid release ID')
+        args.action = 'rollback'
+    if getattr(args, 'iam_env', None) and args.action != 'deploy-backend':
+        parser.error('IAM settings are backend only')
+    check_target(args)
+    return args
+
+
+def check_target(args):
+    host.require((args.ssh_host, args.ssh_port, args.pg_port) == (HOST, PORT, PG_PORT), 'Wrong test target')
+    host.validate_node_bin(args.node_bin)
+
+
+def connect(args=None):
+    # Legacy in-place uploaders must not silently inherit the new target.
+    if args is None:
+        raise RuntimeError('Legacy deployment disabled. Use deploy-test.py --help.')
+    import paramiko
+    check_target(args)
+    client = paramiko.SSHClient()
+    client.load_system_host_keys()
     pinned_hosts = Path.home() / '.ssh' / 'feishu_task_177_3_43_115_known_hosts'
     if pinned_hosts.is_file():
-        c.load_host_keys(str(pinned_hosts))
-    c.set_missing_host_key_policy(paramiko.RejectPolicy())
-    c.connect('177.3.43.115', port=32783, username='root',
-              password=os.environ['DEPLOY_SSH_PASSWORD'], timeout=30)
-    c.get_transport().set_keepalive(30)
-    return c
-def run(c,command):
-    _,out,err=c.exec_command(command,timeout=900)
-    result=out.read().decode();error=err.read().decode()
-    if out.channel.recv_exit_status():raise RuntimeError(error[-2000:]+result[-2000:])
-    return result
-def upload(c,include_build=False):
-    package=ROOT/'.private/deploy.tar.gz'
-    with tarfile.open(package,'w:gz') as tar:
-        for base,dirs,files in os.walk(ROOT/'apps/backend'):
-            dirs[:]=[d for d in dirs if d not in ['node_modules','.git','.next'] and (d!='.medusa' or include_build)]
-            for name in files:
-                if name.startswith('.env') or name.endswith('.log'):continue
-                file=Path(base)/name
-                tar.add(file,arcname=file.relative_to(ROOT).as_posix())
-        add_storefront(tar, ROOT)
-        if '--history' in sys.argv and (ROOT/'.private/history').exists():tar.add(ROOT/'.private/history',arcname='shared/history')
-    s=c.open_sftp();s.put(str(package),REMOTE+'/deploy.tar.gz');s.close()
-    run(c,f'cd {REMOTE} && tar -xzf deploy.tar.gz && chmod 700 shared/history')
+        client.load_host_keys(str(pinned_hosts))
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    client.connect(HOST, port=PORT, username=args.ssh_user, timeout=20, look_for_keys=True,
+                   key_filename=str(Path(args.ssh_key).expanduser()) if args.ssh_key else None,
+                   password=os.getenv('DEPLOY_SSH_PASSWORD') or None, allow_agent=True)
+    client.get_transport().set_keepalive(30)
+    return client
 
-def preserve_media_environment(local, remote, names, prefixes=()):
-    def is_media(name):
-        return name in names or name.startswith(prefixes)
 
-    if any(is_media(name) for name in remote):
-        local = {name: value for name, value in local.items() if not is_media(name)}
-        local.update({name: value for name, value in remote.items() if is_media(name)})
-    return local
+def iam_settings(path):
+    source = {}
+    if path:
+        lines = path.read_text(encoding='utf-8-sig').splitlines()
+        source = host.parse_env('\n'.join(line for line in lines if line.partition('=')[0].strip() in host.IAM_KEYS))
+    settings = {k: os.environ.get(k, source.get(k, '')) for k in host.IAM_KEYS}
+    for key in host.OPTIONAL:
+        if key in os.environ:
+            settings[key] = os.environ[key]
+    for key in ('IAM_REDIRECT_URI', 'STAFF_IAM_LOGOUT_REDIRECT_URI'):
+        host.require(os.getenv(key, host.FIXED[key]) == host.FIXED[key], 'Unexpected callback override')
+    return settings
 
-def environments(c):
-    saved=json.loads((ROOT/'.private/deployment.json').read_text())
-    if 'redis_password' not in saved:
-        saved['redis_password']=secrets.token_hex(32)
-        (ROOT/'.private/deployment.json').write_text(json.dumps(saved))
-    def parse(text):return dict(line.split('=',1) for line in text.splitlines() if '=' in line and not line.startswith('#'))
-    backend=parse((ROOT/'apps/backend/.env').read_text())
-    for field in ('PAID_RABBIT_USER','PAID_RABBIT_PASSWORD','PAID_RABBIT_PUBLISH_URL'):
-        backend.pop(field, None)
-    backend.update(BUSINESS_ENVIRONMENT='test', PAID_RABBIT_PUBLISH_URL='https://medusa.365d4u.com/v1/order-paid-test')
-    backend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',HOST='127.0.0.1',PORT='9055',DATABASE_URL='postgres://d4u_medusa_app:'+saved['database_password']+'@127.0.0.1:5432/d4u_medusa',REDIS_URL='redis://:'+saved['redis_password']+'@127.0.0.1:6389/0',WORDPRESS_IMPORT_FILE=REMOTE+'/shared/medusa-import.json',WORDPRESS_HISTORY_DIR=REMOTE+'/shared/history',STORE_CORS='https://testmedusa.365d4u.com',ADMIN_CORS='https://testmedusa.365d4u.com',AUTH_CORS='https://testmedusa.365d4u.com',STOREFRONT_URL='https://testmedusa.365d4u.com',PUBLIC_BACKEND_URL='https://testmedusa.365d4u.com')
-    frontend=parse((ROOT/'apps/storefront/.env').read_text())
-    frontend.pop('REVIEW_MEDIA_DIR',None)
-    frontend.update(NODE_ENV='production',BUSINESS_ENVIRONMENT='test',PORT='8100',HOST='127.0.0.1',COOKIE_SECURE='true',MEDUSA_BACKEND_URL='http://127.0.0.1:9055',PAYPAL_CLIENT_ID=backend.get('PAYPAL_CLIENT_ID',''),OCEAN_ENVIRONMENT=backend.get('OCEAN_ENVIRONMENT','sandbox'))
-    with c.open_sftp() as s:
-        def remote_environment(app):
-            try:
-                with s.file(f'{REMOTE}/apps/{app}/.env') as source:
-                    return parse(source.read().decode('utf-8-sig'))
-            except FileNotFoundError:
-                return {}
 
-        backend = preserve_media_environment(backend, remote_environment('backend'),
-            {'MEDUSA_MEDIA_PROVIDER', 'MEDUSA_NONMEDIA_PROVIDER'}, ('R2_',))
-        backend = {name: value for name, value in backend.items() if not name.startswith('COS_')}
-        backend['MEDUSA_MEDIA_PROVIDER'] = 'r2'
-        if not all(backend.get(name) for name in ('R2_ENDPOINT', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY')):
-            raise RuntimeError('Test Medusa requires its existing R2 credentials before deployment')
-        frontend = preserve_media_environment(frontend, remote_environment('storefront'),
-            {'LEGACY_REVIEW_MEDIA_BASE_URL', 'LEGACY_REVIEW_MEDIA_FILES'})
-        frontend.pop('COS_MEDIA_BASE_URL', None)
-        for name,data in [('backend',backend),('storefront',frontend)]:
-            file=REMOTE+'/apps/'+name+'/.env'
-            with s.file(file,'w') as f:f.write('\n'.join(k+'='+v for k,v in data.items())+'\n')
-            s.chmod(file,0o600)
+def package(app, ref):
+    host.require(app in ('backend', 'web'))
+    paths = ['apps/' + app, 'packages/contracts']
+    if app == 'backend':
+        paths.extend(['package.json', 'package-lock.json', 'packages/customization-core'])
+    sha = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'],
+                                  cwd=ROOT, stderr=subprocess.DEVNULL, text=True).strip()
+    excludes = [':(exclude,glob)**/' + pattern for pattern in ('.env*', '.env*/**', '.medusa/**', '.next/**')]
+    archive = subprocess.check_output(['git', 'archive', '--format=tar.gz', sha, '--', *paths, *excludes],
+                                      cwd=ROOT, stderr=subprocess.DEVNULL)
+    validate_archive(app, paths, archive)
+    return sha, archive
 
-def infrastructure(c):
-    saved=json.loads((ROOT/'.private/deployment.json').read_text())
-    run(c,f'id d4umedusa >/dev/null 2>&1 || useradd --system --home {REMOTE} --shell /usr/sbin/nologin d4umedusa')
-    run(c,f'mkdir -p {REMOTE}/shared/redis && chown d4umedusa:d4umedusa {REMOTE}/shared/redis')
-    redis=f'bind 127.0.0.1\nport 6389\nprotected-mode yes\nrequirepass {saved["redis_password"]}\ndir {REMOTE}/shared/redis\nappendonly yes\nmaxmemory 192mb\nmaxmemory-policy noeviction\ndaemonize no\n'
-    s=c.open_sftp()
-    with s.file(REMOTE+'/shared/redis.conf','w') as f:f.write(redis)
-    s.chmod(REMOTE+'/shared/redis.conf',0o600)
-    from paid_queue_config import install_client
-    install_client(s, lambda command: run(c, command), 'test')
-    definitions={
-        'd4u-medusa-redis':('Dedicated Medusa Redis',REMOTE+'/shared','/usr/bin/redis-server '+REMOTE+'/shared/redis.conf',''),
-        'd4u-medusa-backend':('365D4U Medusa Backend',REMOTE+'/apps/backend/.medusa/server','/usr/bin/node '+REMOTE+'/apps/backend/node_modules/@medusajs/cli/cli.js start --host 127.0.0.1 --port 9055',REMOTE+'/apps/backend/.env'),
-        'd4u-medusa-storefront':('365D4U Storefront',REMOTE+'/apps/storefront','/usr/bin/node src/server.mjs',REMOTE+'/apps/storefront/.env'),
-    }
-    for name,(description,cwd,command,env) in definitions.items():
-        service=f'[Unit]\nDescription={description}\nAfter=network.target postgresql.service d4u-medusa-redis.service\n\n[Service]\nType=simple\nUser=d4umedusa\nGroup=d4umedusa\nWorkingDirectory={cwd}\nExecStart={command}\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=30\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\n'
-        if name=='d4u-medusa-redis':service=service.replace(' d4u-medusa-redis.service','')
-        if env:service+=f'EnvironmentFile={env}\n'
-        service+='\n[Install]\nWantedBy=multi-user.target\n'
-        with s.file('/etc/systemd/system/'+name+'.service','w') as f:f.write(service)
-    s.close()
-    run(c,f'chown d4umedusa:d4umedusa {REMOTE}/shared/redis.conf && systemctl daemon-reload && systemctl enable --now d4u-medusa-redis')
 
-if __name__=='__main__':
-    sys.stdout.reconfigure(encoding='utf8')
-    c=connect()
+def validate_archive(app, paths, archive):
+    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as tar:
+        files = set()
+        for member in tar:
+            path = Path(member.name)
+            host.require(not path.is_absolute() and '..' not in path.parts and (member.isdir() or member.isfile()))
+            if member.isfile():
+                host.require(any(path.is_relative_to(p) for p in paths)
+                             and not set(path.parts).intersection({'.git', '.medusa', '.next', 'node_modules', '.private'})
+                             and not any(part.startswith('.env') for part in path.parts)
+                             and path.suffix not in ('.key', '.pem', '.log'))
+                files.add(path.as_posix())
+    host.require(all(f'apps/{app}/{name}' in files for name in ('package.json', 'package-lock.json')))
+    host.require('packages/contracts/src/index.ts' in files)
+    if app == 'backend':
+        host.require({'package.json', 'package-lock.json', 'packages/customization-core/src/index.ts'} <= files)
+        for pkg in ('contracts', 'customization-core'):
+            host.require(f'apps/backend/src/shared/{pkg}/index.ts' in files)
+        host.require(all('apps/backend/src/' + p + '.ts' in files for p in host.WOO_ENTRIES),
+                     'Woo Mobile is missing from the selected commit')
+
+
+def run(client, request, archive=b''):
+    # Keep code, settings and source out of argv, shell history and command logs.
+    source = (SCRIPTS / 'staging_host.py').read_bytes()
+    command = f"""python3 -IB -c 'import sys; exec(sys.stdin.buffer.read({len(source)}))' 2>/dev/null"""
+    stdin, stdout, _ = client.exec_command(command, timeout=3600)
+    stdin.write(source)
+    stdin.write(json.dumps(request).encode() + b'\n')
+    if archive:
+        stdin.write(archive)
+    stdin.flush()
+    stdin.channel.shutdown_write()
+    for line in stdout:
+        name = line.strip()
+        if name in STAGES:
+            print(name, flush=True)
+    if stdout.channel.recv_exit_status():
+        raise RuntimeError('Remote operation failed')
+
+
+def main(argv=None, nginx_only=False):
     try:
-        upload(c,'--build' in sys.argv);environments(c)
-        infrastructure(c)
-        print('Uploaded application and private configuration')
-        if '--upload-only' in sys.argv:sys.exit(0)
-        print(run(c,f'cd {REMOTE}/apps/backend && npm install --no-audit --no-fund > {REMOTE}/npm-install.log 2>&1 && nohup sh -c "npx medusa exec ./src/scripts/configure-store.ts && npx medusa exec ./src/scripts/import-history.ts" > {REMOTE}/import-history.log 2>&1 < /dev/null &'))
-    finally:c.close()
+        args = parse_args(argv, nginx_only)
+        action = args.action
+        request = {'action': action, 'node': args.node_bin}
+        sha, archive = secrets.token_hex(6), b''
+        if action in ('deploy-backend', 'deploy-web'):
+            sha, archive = package(action.split('-')[1], args.commit)
+            request['sha256'] = hashlib.sha256(archive).hexdigest()
+            if action == 'deploy-backend':
+                request['iam'] = iam_settings(args.iam_env)
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        release = args.rollback if action == 'rollback' else f'{stamp}-{sha[:12]}-{secrets.token_hex(3)}'
+        request['release'] = release
+        with connect(args) as client:
+            if action in ('apply-nginx', 'preflight-only'):
+                with client.open_sftp() as sftp, sftp.file(str(host.VHOST), 'rb') as stream:
+                    current = stream.read()
+                request['original'] = hashlib.sha256(current).hexdigest()
+                candidate = importlib.import_module('configure-nginx').render_test_config(current)
+                if action == 'apply-nginx':
+                    request['candidate'] = candidate.decode()
+            if action not in ('preflight-only', 'prepare-runtime'):
+                print('Operation ID', release, flush=True)
+            run(client, request, archive)
+        print('Completed', action)
+    except host.ValidationError as exc:
+        print('Deployment stopped. ' + str(exc), file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print('Deployment stopped (' + type(exc).__name__ + '). No command or private output shown.', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

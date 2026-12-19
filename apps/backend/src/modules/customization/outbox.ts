@@ -1,0 +1,240 @@
+import { safeRoutingPayload } from './crm'
+import { authoritativeOrder, internalAccess } from './order-authority'
+import { reviewNotification } from '../../lib/notification-scan'
+import { SmtpUnknown } from '../../lib/mail-outbox'
+import { createHmac, randomUUID } from 'node:crypto'
+import type { CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
+import { customAmqpSender, amqpEvent } from '../../adapters/custom-outbox-amqp'
+import { customEmailSender, type ReceiptEmail } from '../../adapters/custom-outbox-email'
+import { validInvoiceEmail } from '../../lib/invoice-note'
+import { redactPaymentUrlSecrets } from '../../lib/payment-url-redaction'
+import type { CustomDeliveryChannel, CustomOutboxEvent, CustomPaymentEvent } from '../../shared/contracts'
+import { allPaymentRows } from './index-scopes'
+import { conflict, forbidden, newId, notFound, staff, staffCapabilities, type Actor, type Connection, type CustomizationRuntime } from './store'
+
+export function paymentEvent(aggregate_type: CustomPaymentEvent['aggregate_type'], aggregate_id: string,
+  event_type: CustomPaymentEvent['event_type'], key: string, payload: CustomPaymentEvent['payload']): CustomPaymentEvent {
+  return { event_id: newId('evt'), event_schema_version: '1.0', occurred_at: new Date().toISOString(),
+    aggregate_type, aggregate_id, event_type, idempotency_key: key, payload }
+}
+
+function outboundBody(event: unknown) {
+  return JSON.stringify(event, (_key, value) => typeof value === 'string' ? redactPaymentUrlSecrets(value) : value)
+}
+
+type EventIdentity = Pick<CustomOutboxEvent, 'event_id' | 'idempotency_key' | 'event_type'>
+async function enqueue(db: Connection, channel: CustomDeliveryChannel, identity: EventIdentity,
+  aggregateType: string, aggregateId: string, payload: unknown, eventType: string = identity.event_type) {
+  return db.query(`INSERT INTO d4u_custom_outbox_event
+    (id,delivery_channel,event_key,aggregate_type,aggregate_id,event_type,payload_json,next_retry_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+    ON CONFLICT (delivery_channel,event_key) WHERE ${allPaymentRows} DO NOTHING RETURNING id`,
+    [channel === 'webhook' ? identity.event_id : newId('delivery'), channel, identity.idempotency_key,
+      aggregateType, aggregateId, eventType, outboundBody(payload)])
+}
+
+async function routingMetadata(db: Connection, type: string, id: string, paymentCardId?: string) {
+  const columns = ['crm_contact_id', 'crm_channel', 'crm_conversation_id']
+  // A card issued for a different DM must never inherit that order's conversation.
+  const joined = columns.map(col =>
+    'CASE WHEN c.crm_contact_id IS NOT NULL OR c.crm_conversation_id IS NOT NULL THEN c.' + col +
+    ' ELSE coalesce(o.' + col + ',c.' + col + ') END AS ' + col).join(',')
+  if (type === 'custom_order' && paymentCardId) {
+    const { rows } = await db.query('SELECT ' + joined +
+      ' FROM d4u_custom_order o LEFT JOIN d4u_custom_payment_card c ON c.id=$2 WHERE o.id=$1', [id, paymentCardId])
+    return Object.fromEntries(Object.entries(rows[0] ?? {}).filter(([, value]) => value != null))
+  }
+  const target = type === 'custom_payment_intent'
+    ? 'SELECT ' + joined +
+      ' FROM d4u_custom_payment_intent i LEFT JOIN d4u_custom_order o ON i.custom_order_id=o.id LEFT JOIN d4u_custom_payment_card c ON i.payment_card_id=c.id WHERE i.id=$1'
+    : 'SELECT ' + columns.join(',') + ' FROM ' + (type === 'custom_order' ? 'd4u_custom_order' : 'd4u_custom_payment_card') + ' WHERE id=$1'
+  const { rows } = await db.query(target, [id])
+  return Object.fromEntries(Object.entries(rows[0] ?? {}).filter(([, value]) => value != null))
+}
+
+export const customOutbox: CustomDomainEventSink = {
+  async append(db, events, paymentCardId) {
+    for (const event of events) {
+      const aggregate = 'custom_order_id' in event
+        ? { type: 'custom_order', id: event.custom_order_id } : { type: event.aggregate_type, id: event.aggregate_id }
+      const metadata = await routingMetadata(db, aggregate.type, aggregate.id, paymentCardId)
+      const crm = await safeRoutingPayload(db, metadata, event.event_id, 'legacy-source')
+      const inserted = await enqueue(db, 'webhook', event, aggregate.type, aggregate.id, { ...event, payload: { ...event.payload, ...crm } })
+      if (inserted.rows.length) {
+        const message = amqpEvent(event)
+        await enqueue(db, 'amqp', event, aggregate.type, aggregate.id, { ...message, payload: { ...message.payload, ...crm } }, message.event_type)
+      }
+    }
+  },
+}
+
+export async function enqueueReceipt(db: Connection, event: CustomOutboxEvent, email: ReceiptEmail) {
+  if (!validInvoiceEmail(email.recipient)) {
+    await reviewNotification(db,'custom-email',event.idempotency_key,'1','INVALID_RECIPIENT')
+    return
+  }
+  const id = 'custom_order_id' in event ? event.custom_order_id : event.aggregate_id
+  await enqueue(db, 'customer_email', event, 'custom_order_id' in event ? 'custom_order' : event.aggregate_type, id, email)
+}
+
+type DispatchOptions = {
+  url?: string
+  secret?: string
+  transport?: typeof fetch
+  limit?: number
+  env?: NodeJS.ProcessEnv
+  connect?: Parameters<typeof customAmqpSender>[1]
+  createTransport?: Parameters<typeof customEmailSender>[1]
+}
+type Delivery = { id: string; event_key: string; payload_json: any; attempts: number }
+type Deliver = (row: Delivery) => Promise<string | null>
+
+function webhookSender(options: DispatchOptions, env: NodeJS.ProcessEnv): Deliver | null {
+  const url = options.url ?? env.CUSTOM_ORDER_WEBHOOK_URL
+  const secret = options.secret ?? env.CUSTOM_ORDER_WEBHOOK_SECRET
+  if (!url || !secret) return null
+  if (!options.transport && (!URL.canParse(url) || new URL(url).protocol !== 'https:'))
+    throw new Error('Custom order webhook requires an HTTPS URL')
+  return async event => {
+    const body = outboundBody(event.payload_json)
+    const timestamp = String(Math.floor(Date.now() / 1000))
+    const signature = createHmac('sha256', secret).update(timestamp + '.' + event.event_key + '.' + body).digest('hex')
+    const response = await (options.transport ?? fetch)(url, { method: 'POST', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-Event-Key': event.event_key, 'X-Event-Timestamp': timestamp,
+        'X-Event-Signature': 'sha256=' + signature }, body, signal: AbortSignal.timeout(8000) })
+    await response.body?.cancel()
+    return response.ok ? null : 'HTTP_' + response.status
+  }
+}
+
+async function dispatchChannel(rt: CustomizationRuntime, channel: CustomDeliveryChannel, limit: number, deliver: Deliver | null) {
+  if (!deliver) return 0
+  const token = randomUUID()
+  const events = await rt.transaction(async tx => {
+    // A lease belongs to one delivery. Fence late completions after recovering an abandoned batch.
+    await tx.query(`WITH stale AS (
+      SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$1 AND status='processing' AND locked_at < now()-interval '2 minutes'
+        AND deleted_at IS NULL ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    ) UPDATE d4u_custom_outbox_event e SET
+      status=CASE WHEN delivery_channel='customer_email' THEN 'suppressed'
+        WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
+      last_error=CASE WHEN delivery_channel='customer_email' THEN 'SMTP_UNCONFIRMED' ELSE 'DELIVERY_UNCONFIRMED' END,locked_at=NULL,lock_token=NULL,updated_at=now()
+      FROM stale WHERE e.id=stale.id`, [channel])
+    const result = await tx.query<Delivery>(`WITH batch AS (
+      SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$3 AND status='pending' AND next_retry_at <= now() AND deleted_at IS NULL
+      ORDER BY created_at,id LIMIT $1 FOR UPDATE SKIP LOCKED
+    ) UPDATE d4u_custom_outbox_event e SET status='processing',locked_at=now(),lock_token=$2,updated_at=now(),attempts=attempts+1
+      FROM batch WHERE e.id=batch.id RETURNING e.id,e.event_key,e.payload_json,e.attempts,e.max_attempts`, [limit, token, channel])
+    return result.rows
+  })
+  await Promise.all(events.map(async event => {
+    let error: string | null
+    try {
+      if (channel!=='customer_email' && (!event.payload_json?.event_id || !event.payload_json?.event_type ||
+          event.payload_json?.idempotency_key!==event.event_key)) error='INVALID_OUTBOX_PAYLOAD'
+      else {
+        if (channel!=='customer_email')
+          event.payload_json.payload=await safeRoutingPayload(rt.reader,event.payload_json.payload,event.id,channel)
+        error=await deliver(event)
+      }
+    } catch (cause) {
+      // Preserve known transport outcomes without storing provider messages or connection credentials.
+      const safeCodes = ['AMQP_UNROUTABLE','SMTP_INVALID_RECIPIENT','SMTP_RECIPIENT_REJECTED']
+      error = cause instanceof SmtpUnknown ? 'SMTP_UNCONFIRMED'
+        : cause instanceof Error && safeCodes.includes(cause.message) ? cause.message : 'DELIVERY_UNCONFIRMED'
+    }
+    await rt.transaction(tx => tx.query(`UPDATE d4u_custom_outbox_event SET
+      status=CASE WHEN $3::text IS NULL THEN 'delivered'
+        WHEN $3='SMTP_UNCONFIRMED' OR starts_with($3,'SUPPRESS_') THEN 'suppressed'
+        WHEN $3 IN ('INVALID_OUTBOX_PAYLOAD','SMTP_INVALID_RECIPIENT') OR attempts >= max_attempts THEN 'dead_letter'
+        ELSE 'pending' END,
+      delivered_at=CASE WHEN $3::text IS NULL THEN now() END, last_error=$3, locked_at=NULL, lock_token=NULL,
+      next_retry_at=now()+$4::int * interval '1 second', updated_at=now()
+      WHERE id=$1 AND status='processing' AND lock_token=$2`, [event.id, token, error, Math.min(3600, 10 * 2 ** Math.min(event.attempts - 1, 9))]))
+  }))
+  return events.length
+}
+
+// Check every selected unit against the captured tranche, native anchor and
+// current owner. A combined receipt is indivisible, never redirect part of it.
+async function verifyReceipt(db:Connection,event:Delivery) {
+  const email=event.payload_json
+  if (!Array.isArray(email?.items) || !email.items.length || !validInvoiceEmail(email.recipient??''))
+    return 'INVALID_OUTBOX_PAYLOAD'
+  const [kind,id]=event.event_key.split(':')
+  if (!id || !['captured','card-settled'].includes(kind)) return 'INVALID_OUTBOX_PAYLOAD'
+  const {rows}=await db.query(`SELECT c.id,c.order_no,c.medusa_order_id,c.customer_id,c.customer_email,
+    u.email AS current_email,o.email AS native_email,t.amount_cents,t.currency_code
+    FROM d4u_custom_payment_tranche t JOIN d4u_custom_order c ON c.id=t.custom_order_id AND c.deleted_at IS NULL
+    JOIN "order" o ON o.id=c.medusa_order_id AND o.deleted_at IS NULL
+    JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL
+    WHERE t.deleted_at IS NULL AND t.status='captured'
+      AND CASE WHEN $1='captured' THEN t.id=$2 AND t.payment_card_id IS NULL ELSE t.payment_card_id=$2 END`,[kind,id])
+  if (rows.length!==email.items.length || new Set(rows.map(r=>r.customer_id)).size!==1) return 'SUPPRESS_OWNER_CONFLICT'
+  for (const r of rows) {
+    const item=email.items.find((i:ReceiptEmail['items'][number])=>i?.order_id===r.id)
+    if (item?.order_no!==r.order_no || item.amount_cents!==Number(r.amount_cents) ||
+        r.currency_code!==email.currency_code) return 'INVALID_OUTBOX_PAYLOAD'
+    if ([r.current_email,r.customer_email,r.native_email].some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))
+      return 'SUPPRESS_RECIPIENT_CHANGED'
+    const row=await authoritativeOrder(db,r.medusa_order_id,internalAccess)
+    if (row.order_status==='cancelled' || ['cancelled','canceled'].includes(row.native_status)) return 'SUPPRESS_ORDER_CANCELLED'
+    if (row.refund_status==='full') return 'SUPPRESS_FULL_REFUND'
+    if (!row.valid_owner || row.custom_id!==r.id || !row.priced || row.refund_status!=='none' || row.order_status==='review')
+      return 'SUPPRESS_LEDGER_REVIEW'
+  }
+  return null
+}
+
+// Pre-upgrade email rows contain the original totals but no timestamp. Use their immutable payment key.
+async function receiptForDelivery(db: Connection, event: Delivery): Promise<ReceiptEmail> {
+  const email = event.payload_json
+  if (email.paid_at) return email
+  const [kind, id] = event.event_key.split(':')
+  const table = kind === 'captured' ? 'd4u_custom_payment_tranche' : kind === 'card-settled' ? 'd4u_custom_payment_card' : null
+  if (!table) return email
+  const { rows } = await db.query('SELECT paid_at FROM ' + table + ' WHERE id=$1', [id])
+  return rows[0]?.paid_at ? { ...email, paid_at: new Date(rows[0].paid_at).toISOString() } : email
+}
+
+export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime, options: DispatchOptions = {}) {
+  const env = options.env ?? process.env
+  const limit = options.limit ?? 20
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid outbox batch size')
+  const senders: Record<CustomDeliveryChannel, () => Deliver | null> = {
+    webhook: () => webhookSender(options, env),
+    amqp: () => {
+      const send = customAmqpSender(env, options.connect)
+      return send && (async event => { await send(JSON.parse(outboundBody(event.payload_json))); return null })
+    },
+    customer_email: () => {
+      const send = customEmailSender(env, options.createTransport)
+      return send && (async event => {
+        const reason=await verifyReceipt(rt.reader,event)
+        if (reason) return reason
+        await send(event.id, JSON.parse(outboundBody(await receiptForDelivery(rt.reader, event))))
+        return null
+      })
+    },
+  }
+  // Even a configuration error is isolated to its channel. Surface it after all enabled channels finish.
+  const channels = Object.keys(senders) as CustomDeliveryChannel[]
+  const results = await Promise.allSettled(channels.map(async channel => dispatchChannel(rt, channel, limit, senders[channel]())))
+  let count = 0
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason
+    count += result.value
+  }
+  return count
+}
+
+export async function retryOutboxEvent(rt: CustomizationRuntime, { actor, id }: { actor: Actor; id?: string }) {
+  const employee = staff(actor)
+  if (!staffCapabilities(employee).can_admin) forbidden()
+  return rt.transaction(async tx => {
+    const row = (await tx.query('SELECT status,attempts FROM d4u_custom_outbox_event WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id])).rows[0] ?? notFound()
+    if (row.status !== 'dead_letter' && !(row.status === 'pending' && row.attempts > 0)) conflict('Only failed deliveries can be retried')
+    return (await tx.query(`UPDATE d4u_custom_outbox_event SET status='pending',attempts=0,last_error=NULL,
+      next_retry_at=now(),updated_at=now() WHERE id=$1 RETURNING id,status,next_retry_at`, [id])).rows[0]
+  })
+}

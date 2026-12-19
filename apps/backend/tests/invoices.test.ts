@@ -1,7 +1,13 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { validateInvoice,cleanInvoiceAddress,invoiceShortKey,invoicePayPath,validInvoiceKey,invoicePaymentChoice,assertInvoiceChoice,currentInvoiceSession,validateInvoiceProvider,OCEAN_INVOICE_PROVIDERS } from "../src/lib/invoices"
-import { paymentReturnUrl } from "../src/modules/payment-shared/security"
+import { PGlite } from "@electric-sql/pglite"
+import { Modules } from "@medusajs/framework/utils"
+import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
+import { beginInvoicePayment, validateInvoice, cleanInvoiceAddress, invoiceShortKey, invoicePayPath, validInvoiceKey,
+  invoicePaymentChoice, assertInvoiceChoice, currentInvoiceSession, validateInvoiceProvider, OCEAN_INVOICE_PROVIDERS,
+  invoiceUnifiedToken, invoiceCompatKey, invoiceView } from '../src/lib/invoices'
+import { database, paymentReturnUrl } from "../src/modules/payment-shared/security"
+import { redactWooUrl } from '../src/lib/woocommerce-logging'
 test('Invoice amount is calculated from validated line items, ignoring supplied totals',()=>{
   const invoice=validateInvoice({items:[{title:'Custom deposit',quantity:3,unit_price:'0.10'},{title:'Delivery',quantity:1,unit_price:'0.20'}],amount:0.01})
   assert.equal(invoice.amount,.5)
@@ -14,20 +20,46 @@ test('Invoice address validates required fields and normalizes country',()=>{
 test('Payment return paths remain on this store and cannot redirect to another origin',()=>{
   const base='https://store.example.invalid',path='/checkout/order-pay/200000/?pay_for_order=true&key='+'a'.repeat(64)+'&payment_return=1'
   assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+path)
-  const short=invoicePayPath({display_id:200005,token:'b'.repeat(64)})
-  for(const path of [short,short+'?payment_return=1'])assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+path)
-  for(const path of ['https://attacker.invalid/','//attacker.invalid/','/\\attacker.invalid/','javascript:alert(1)',short+'?redirect=https://attacker.invalid',short+'\n',short+'/../',short.slice(0,-1)])assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+'/checkout/')
+  const pay=invoicePayPath({display_id:200005,token:'b'.repeat(64)})
+  assert.equal(paymentReturnUrl(base+'/',pay,'/checkout/'),base+pay)
+  for(const path of [pay,pay+'?payment_return=1','/payit/200005/mo_abc1234?payment_return=1'])assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+path)
+  for(const path of ['https://attacker.invalid/','//attacker.invalid/','/\\attacker.invalid/','javascript:alert(1)',pay+'?redirect=https://attacker.invalid',pay+'\n',pay+'/../',pay.slice(0,-1),pay+'?payment_return=1&next=/','/pay/'+'A'.repeat(43)])assert.equal(paymentReturnUrl(base,path,'/checkout/'),base+'/checkout/')
 })
 
-test('Short invoice keys are stable, URL safe, bound to the invoice secret, and retain legacy access',()=>{
+test('Unified invoice token matches the v1 digest vector, binds both ID and secret and retains legacy access',()=>{
   const record={display_id:200005,token:'a'.repeat(64)},key=invoiceShortKey(record.token)
   assert.match(key,/^mo_[a-z0-9]{7}$/)
   assert.equal(key.length,10)
-  assert.equal(invoicePayPath(record),'/payit/200005/'+key)
+  const token='inv_4abp.dlltXvAz9fcGwy6rU7fxZTE-'
+  assert.equal(invoiceUnifiedToken(record),token)
+  assert.equal(invoiceUnifiedToken({...record,display_id:'200005'}),token)
+  for (const display_id of ['0200005','0x10',0,-1,1.5,Number.MAX_SAFE_INTEGER+1])
+    assert.throws(() => invoiceUnifiedToken({...record,display_id}), {type:'not_found'})
+  assert.equal(invoicePayPath(record),'/pay/'+token)
+  assert.ok(validInvoiceKey(record,token))
+  assert.ok(validInvoiceKey(record,invoiceCompatKey(record.token)))
+  assert.equal(validInvoiceKey({...record,display_id:200006},token),false)
+  assert.equal(validInvoiceKey({...record,token:'b'.repeat(64)},token),false)
+  assert.equal(validInvoiceKey(record,token.replace('4abp','04abp')),false)
+  assert.equal(redactWooUrl('/store/invoices/by-token/'+token+'/payment'),'/store/invoices/by-token/[REDACTED]/payment')
+  assert.equal(redactWooUrl('/pay/'+token),'/pay/[REDACTED]')
   assert.equal(invoiceShortKey(record.token),key)
   assert.ok(validInvoiceKey(record,key))
   assert.ok(validInvoiceKey(record,record.token))
   for(const other of ['',key.slice(1),key+'a','mo_abc_def','mo_abc-def','wc_order_32e234','!'.repeat(15),invoiceShortKey('b'.repeat(64)),'b'.repeat(64)])assert.equal(validInvoiceKey(record,other),false)
+})
+
+test('Admin and public invoice views share a canonical path without exposing the original invoice key',t=>{
+  const record={display_id:200005,token:'a'.repeat(64),amount:30,currency_code:'usd'}
+  const order={items:[],payment_collections:[]}
+  const prior=process.env.STOREFRONT_URL
+  t.after(()=>{if(prior===undefined) delete process.env.STOREFRONT_URL; else process.env.STOREFRONT_URL=prior})
+  process.env.STOREFRONT_URL='https://store.example.test/'
+  const view=invoiceView(record,order),admin=invoiceView(record,order,true)
+  assert.equal(admin.payment_url,'https://store.example.test'+invoicePayPath(record))
+  assert.equal(view.payment_path,admin.payment_path)
+  assert.equal(view.payment_url,undefined)
+  assert.equal(JSON.stringify(view).includes(record.token),false)
 })
 
 
@@ -59,4 +91,107 @@ test('Apple Pay invoices require enablement and retain the same version protecti
  assert.ok(OCEAN_INVOICE_PROVIDERS.includes(provider))
  assert.throws(()=>validateInvoiceProvider('pp_untrusted',true),/Choose/)
  assert.equal(currentInvoiceSession({payment_provider:provider,payment_version:2},{provider_id:provider,data:{invoice_payment_version:1}}),false)
+})
+
+test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspecting open sessions', async t => {
+  const url = 'postgres://invoice-soft-delete-receipt-fixture'
+  const prev = { DATABASE_URL: process.env.DATABASE_URL, OCEAN_ENABLED: process.env.OCEAN_ENABLED, OCEAN_LIMIT_ENABLED: process.env.OCEAN_LIMIT_ENABLED }
+  process.env.DATABASE_URL = url
+  process.env.OCEAN_ENABLED = 'true'
+  process.env.OCEAN_LIMIT_ENABLED = 'false'
+  const pg = new PGlite(), pool = database(url)
+  await pg.exec(eventSchemaV8[0])
+  await pg.exec(`CREATE TABLE "order"(id text,metadata jsonb,deleted_at timestamptz);
+    INSERT INTO "order" VALUES ('order_inv_sd_1','{}',NULL);
+    CREATE TABLE d4u_custom_order(medusa_order_id text);
+    CREATE TABLE d4u_order_action(order_id text,business_env text,state text,action text,result jsonb)`)
+  await pg.exec(`CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);`)
+  t.mock.method(pool, 'query', (sql: string, args?: any[]) => pg.query(sql, args))
+  try {
+    const record = {
+      order_id: 'order_inv_sd_1',
+      display_id: 200777,
+      token: 'c'.repeat(64),
+      payment_collection_id: 'pay_col_sd_1',
+      amount: 120,
+      currency_code: 'usd',
+      payment_provider: 'pp_oceanpayment_oceanpayment',
+      payment_version: 1,
+      created_at: '2026-06-01T00:00:00Z',
+    }
+    await pg.query(
+      `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),NULL)`,
+      ['inv_sd_1', 'invoice:200777', JSON.stringify(record)]
+    )
+    // Soft-deleted failed receipt should NOT trigger session deletion
+    await pg.query(
+      `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),now())`,
+      ['rcpt_deleted', 'ocean-receipt:payses_sd_1', JSON.stringify({ payment_status: '0' })]
+    )
+    const billing = { first_name: 'Test', last_name: 'Buyer', address_1: '1 Main St', address_2: '', city: 'San Jose', province: 'CA', postal_code: '95110', country_code: 'us', phone: '2025550100' }
+    const existingSession = {
+      id: 'payses_sd_1',
+      provider_id: 'pp_oceanpayment_oceanpayment',
+      status: 'pending',
+      data: { invoice_payment_version: 1, billing_address: billing, email: 'buyer@example.invalid' },
+    }
+    const deletedSessions: string[] = []
+    const createdSessions: any[] = []
+    const scope = {
+      resolve: (name: string) => {
+        if (name === Modules.LOCKING) return { execute: async (_k: string, fn: any) => fn() }
+        if (name === 'query') return {
+          graph: async () => ({
+            data: [{
+              id: record.order_id,
+              display_id: record.display_id,
+              status: 'pending',
+              created_at: record.created_at,
+              email: 'buyer@example.invalid',
+              currency_code: 'usd',
+              total: 120,
+              metadata: {},
+              items: [{ title: 'Item', quantity: 1, unit_price: 120 }],
+              payment_collections: [{ id: record.payment_collection_id, captured_amount: 0, payment_sessions: [existingSession], payments: [] }],
+            }],
+          }),
+        }
+        if (name === Modules.PAYMENT) return {
+          listPaymentSessions: async () => [existingSession],
+          deletePaymentSession: async (id: string) => { deletedSessions.push(id) },
+          createPaymentSession: async (_col: string, input: any) => { createdSessions.push(input); return { id: 'payses_sd_2', provider_id: input.provider_id, data: input.data } },
+        }
+        if (name === Modules.ORDER) return { updateOrders: async () => ({}) }
+        throw new Error('Unexpected resolve: ' + name)
+      },
+    }
+    const input = {
+      provider_id: 'pp_oceanpayment_oceanpayment',
+      payment_version: 1,
+      email: 'buyer@example.invalid',
+      same_address: true,
+      shipping_address: billing,
+    }
+    // Soft-deleted receipt is ignored -> existing open session is reused without deletion
+    const reused = await beginInvoicePayment(scope, record, input, '192.0.2.10')
+    assert.equal(reused.session.id, 'payses_sd_1')
+    assert.deepEqual(deletedSessions, [])
+    assert.equal(createdSessions.length, 0)
+
+    // Non-deleted failed receipt IS honored -> failed session is deleted and a new session is created
+    await pg.query(
+      `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),NULL)`,
+      ['rcpt_active', 'ocean-receipt:payses_sd_1', JSON.stringify({ payment_status: '0' })]
+    )
+    const recreated = await beginInvoicePayment(scope, record, input, '192.0.2.10')
+    assert.deepEqual(deletedSessions, ['payses_sd_1'])
+    assert.equal(recreated.session.id, 'payses_sd_2')
+    assert.equal(recreated.session.data.back_path, invoicePayPath(record))
+    assert.equal(recreated.session.data.cancel_path, invoicePayPath(record))
+    assert.equal(recreated.session.data.return_path, invoicePayPath(record) + '?payment_return=1')
+  } finally {
+    for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+    await pg.close()
+    await pool.end()
+  }
 })

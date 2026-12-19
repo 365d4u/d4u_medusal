@@ -1,8 +1,10 @@
 import {bad,contentRecord,managementDb} from './store-management'
 import {invoiceEmailTemplate} from './invoice-email-template'
+import {mailEscape} from './mail-escape'
+export {mailEscape}
 export const EMAIL_DEFAULTS:any={
  invoice:{name:'Invoice / payment link',enabled:true,subject:'Invoice #{{ORDER_ID}}',html:invoiceEmailTemplate,trigger:'Explicit invoice Email field; unpaid invoice only',recipient:'Invoice Email'},
- invoice_copy:{name:'Invoice sent - internal copy',enabled:true,subject:'We sent your invoice #{{ORDER_ID}}',html:'<p>Invoice #{{ORDER_ID}} was sent to {{EMAIL}} for {{AMOUNT}}.</p>{{CONTENT}}',trigger:'After customer invoice email is accepted',recipient:'Existing environment-specific invoice copy address'},
+ invoice_copy:{name:'Invoice sent - internal copy',enabled:true,subject:'We sent your invoice #{{ORDER_ID}}',html:'{{CONTENT}}',trigger:'After customer invoice email is accepted',recipient:'Existing environment-specific invoice copy address'},
  paid_notification:{name:'Internal payment success',enabled:true,subject:'Order Pay Success#{{ORDER_ID}}',html:'{{CONTENT}}',trigger:'Verified full capture; existing paid-notification outbox',recipient:'Existing environment-specific payment notification address'},
  customer_processing_order:{name:'Payment received - customer',enabled:true,subject:'Your 365D4U order has been received!',html:'{{CONTENT}}',trigger:'Verified full payment after customer email activation; excludes manual Paypal Direct',recipient:'Payer email saved at checkout'},
  new_order:{name:'New order',enabled:false,subject:'[365D4U]: New order #{{ORDER_ID}}',html:'<h2>New order #{{ORDER_ID}}</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Store administrator'},
@@ -24,7 +26,6 @@ export function validateTemplates(input:any){
   return {id:t.id,enabled:base.enabled,subject:t.subject,html:t.html}
  })
 }
-export const mailEscape=(v:any)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
 export function renderMailTemplate(template:any,values:any,content=''){
  const replace=(s:string,html:boolean)=>s.replace(/\{\{([A-Z_]+)\}\}/g,(_:string,k:string)=>k==='CONTENT'?(html?content:''):html?mailEscape(values[k]):String(values[k]??''))
  return {subject:replace(template.subject,false),html:replace(template.html,true)}

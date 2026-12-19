@@ -1,10 +1,15 @@
+import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
+import { Quarantine, scanNotifications } from './notification-scan'
+import { drainMailOutbox, sendMail } from './mail-outbox'
+import { paidSmtpSettings } from './paid-smtp'
 import {customizedMail} from './email-management'
 import { randomUUID,createHash } from 'node:crypto'
 import { database } from '../modules/payment-shared/security'
-import { invoiceEmailTemplate } from './invoice-email-template'
+import { buildInvoiceEmailTemplate, invoiceCopyEmail, invoiceEmailText } from './invoice-email-template'
+import { mailEscape as esc } from './mail-escape'
 import { validInvoiceEmail } from './invoice-note'
+import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 const db=()=>database(process.env.DATABASE_URL!)
-const esc=(v:unknown)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
 export function invoiceEmailSettings(env:NodeJS.ProcessEnv=process.env){
  const origin=new URL(env.STOREFRONT_URL||'http://invalid'),environment=env.BUSINESS_ENVIRONMENT
  if(environment==='test'&&origin.hostname!=='testmedusa.365d4u.com'||environment==='production'&&!['medusa.365d4u.com','www.365d4u.com','365d4u.com'].includes(origin.hostname)||!['test','production'].includes(environment||''))throw Error('Invalid invoice email environment')
@@ -15,10 +20,20 @@ export function invoiceMailKey(environment:string,number:string|number,recipient
 }
 export function renderInvoiceEmail(invoice:any,origin:string){
  const link=new URL(invoice.payment_url)
- if(link.origin!==origin||!/^\/payit\/\d+\/mo_[a-z0-9]{7}$/.test(link.pathname))throw Error('Invalid invoice email payment URL')
- const amount=Number(invoice.amount).toFixed(2),products=invoice.items.map((i:any)=>`${i.title} × ${i.quantity}`).join(', ')
- const values:any={ORDER_ID:esc(invoice.display_id),PAY_URL:esc(link.href),PRICE:'$'+amount,PRODUCT:esc(products),NOTE:esc(invoice.customer_note||'').replace(/\n/g,'<br>'),SITE_URL:esc(origin)}
- return {subject:`Invoice #${invoice.display_id}`,html:invoiceEmailTemplate.replace(/\{\{([A-Z_]+)\}\}/g,(_,key)=>values[key]??''),text:`Invoice #${invoice.display_id}\nComplete your purchase\n${products}\nTotal: $${amount} USD\n${invoice.customer_note||''}\n${link.href}`}
+ if(invoice.payment_url!==origin+link.pathname||!link.pathname.startsWith('/pay/')||
+    parseUnifiedInvoiceDisplayId(link.pathname.slice('/pay/'.length))!==Number(invoice.display_id))throw Error('Invalid invoice email payment URL')
+ const price = '$' + Number(invoice.amount).toFixed(2)
+ const products = invoice.items.map((i:any) => `${i.title} × ${i.quantity}`).join(', ')
+ const note = String(invoice.customer_note || '').trim()
+ const values: Record<string, string> = {
+   ORDER_ID: esc(invoice.display_id), PAY_URL: esc(link.href), PRICE: price, PRODUCT: esc(products),
+   NOTE: esc(note).replace(/\r\n?|\n/g, '<br>'), SITE_URL: esc(origin),
+ }
+ return {
+   subject: `Invoice #${invoice.display_id}`,
+   html: buildInvoiceEmailTemplate().replace(/\{\{([A-Z_]+)\}\}/g, (_, key) => values[key] ?? ''),
+   text: invoiceEmailText(invoice.display_id, price, products, note, link.href, origin),
+ }
 }
 export async function enqueueInvoiceEmail(record:any,invoice:any){
  if(process.env.INVOICE_EMAIL_ENABLED!=='true'||!record.invoice_email_enabled||!record.invoice_email_recipient)return
@@ -27,53 +42,67 @@ export async function enqueueInvoiceEmail(record:any,invoice:any){
  const customerKey=invoiceMailKey(settings.environment!,record.display_id,recipient),mail=await customizedMail('invoice',{ORDER_ID:invoice.display_id,PAY_URL:invoice.payment_url,PRICE:'$'+Number(invoice.amount).toFixed(2),AMOUNT:'USD '+Number(invoice.amount).toFixed(2),PRODUCT:invoice.items.map((i:any)=>`${i.title} × ${i.quantity}`).join(', '),NOTE:invoice.customer_note||'',SITE_URL:settings.origin,EMAIL:recipient},renderInvoiceEmail(invoice,settings.origin))
  for(const channel of ['customer','admin_copy']){
   const target=channel==='customer'?recipient:settings.copy_to,key=invoiceMailKey(settings.environment!,record.display_id,recipient,channel)
-  const payload={environment:settings.environment,order_id:record.order_id,invoice_number:String(record.display_id),channel,recipient:target,customer_recipient:recipient,depends_on:channel==='admin_copy'?customerKey:null,state:'pending',attempts:0,next_at:new Date().toISOString(),message_id:createHash('sha256').update(key).digest('hex'),mail:channel==='customer'?mail:{subject:`We sent your invoice #${record.display_id} for $${Number(invoice.amount).toFixed(2)} USD`,html:`<p>We sent invoice #${esc(record.display_id)} to ${esc(recipient)} for $${Number(invoice.amount).toFixed(2)} USD.</p><hr>${mail.html}`,text:`Invoice sent to ${recipient}\n${mail.text}`}}
+  const payload={environment:settings.environment,order_email:String(invoice.email||'').trim().toLowerCase(),contact_version:Number(record.contact_version||0),order_id:record.order_id,invoice_number:String(record.display_id),channel,recipient:target,customer_recipient:recipient,depends_on:channel==='admin_copy'?customerKey:null,state:'pending',attempts:0,next_at:new Date().toISOString(),message_id:createHash('sha256').update(key).digest('hex'),mail:channel==='customer'?mail:invoiceCopyEmail(record.display_id,recipient,Number(invoice.amount).toFixed(2),mail)}
   if(channel==='admin_copy')payload.mail=await customizedMail('invoice_copy',{ORDER_ID:record.display_id,EMAIL:recipient,AMOUNT:'USD '+Number(invoice.amount).toFixed(2)},payload.mail)
-  await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=CASE WHEN d4u_content_record.payload->>'state'='canceled' THEN EXCLUDED.payload WHEN d4u_content_record.payload->>'state' IN ('pending','retry') THEN d4u_content_record.payload||jsonb_build_object('mail',EXCLUDED.payload->'mail') ELSE d4u_content_record.payload END`,['invmail_'+randomUUID(),key,JSON.stringify(payload)])
+  await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=CASE WHEN d4u_content_record.payload->>'state'='canceled' THEN EXCLUDED.payload WHEN d4u_content_record.payload->>'state' IN ('pending','retry') THEN d4u_content_record.payload||jsonb_build_object('mail',EXCLUDED.payload->'mail','contact_version',EXCLUDED.payload->'contact_version','order_email',EXCLUDED.payload->'order_email') ELSE d4u_content_record.payload END`,['invmail_'+randomUUID(),key,JSON.stringify(payload)])
  }
 }
 export async function deliverInvoiceEmail(envelope:any){
  const settings=invoiceEmailSettings()
  if(envelope.environment!==settings.environment||!validInvoiceEmail(envelope.recipient)||!['customer','admin_copy'].includes(envelope.channel)||envelope.channel==='admin_copy'&&envelope.recipient!==settings.copy_to)throw Error('Invoice email target mismatch')
- if(!process.env.PAID_SMTP_HOST||!process.env.PAID_SMTP_USER||!process.env.PAID_SMTP_PASSWORD||!process.env.PAID_SMTP_FROM)throw Error('Invoice SMTP is not configured')
- const nodemailer=require('nodemailer'),transport=nodemailer.createTransport({host:process.env.PAID_SMTP_HOST,port:Number(process.env.PAID_SMTP_PORT||465),secure:process.env.PAID_SMTP_SECURE!=='false',requireTLS:true,auth:{user:process.env.PAID_SMTP_USER,pass:process.env.PAID_SMTP_PASSWORD},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:20000})
+ const smtp=paidSmtpSettings()
+ if(!smtp)throw Error('Invoice SMTP is not configured')
+ const transport=require('nodemailer').createTransport(smtp.options)
  try{
-  const sent=await transport.sendMail({from:{name:'365D4U',address:process.env.PAID_SMTP_FROM},to:envelope.recipient,messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`,...envelope.mail})
-  if(!sent.accepted?.some((v:string)=>v.toLowerCase()===envelope.recipient.toLowerCase()))throw Error('SMTP did not accept the invoice recipient')
+  const {subject,html,text}=envelope.mail
+  return await sendMail(transport,{subject,html,text,from:smtp.from,to:envelope.recipient,
+    messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`},envelope.recipient)
  }finally{transport.close()}
 }
-export async function drainInvoiceEmails(deliver=deliverInvoiceEmail,onlyInvoice?:string){
- if(process.env.INVOICE_EMAIL_ENABLED!=='true')return
- const environment=invoiceEmailSettings().environment
- for(let i=0;i<20;i++){
-  const lease=randomUUID(),{rows}=await db().query(`WITH candidate AS (
-   SELECT r.id FROM d4u_content_record r WHERE r.key LIKE 'invoice-mail:%' AND r.deleted_at IS NULL
-   AND r.payload->>'environment'=$1 AND r.payload->>'state' IN ('pending','retry','sending') AND (r.payload->>'next_at')::timestamptz<=now()
-   AND ($3::text IS NULL OR r.payload->>'invoice_number'=$3)
-   AND (r.payload->>'depends_on' IS NULL OR EXISTS(SELECT 1 FROM d4u_content_record parent WHERE parent.key=r.payload->>'depends_on' AND parent.payload->>'state'='sent' AND parent.deleted_at IS NULL))
-   ORDER BY r.created_at FOR UPDATE SKIP LOCKED LIMIT 1
-  ) UPDATE d4u_content_record r SET payload=r.payload||jsonb_build_object('state','sending','lease',$2::text,'next_at',now()+interval '2 minutes','attempts',COALESCE((r.payload->>'attempts')::int,0)+1),updated_at=now()
-  FROM candidate WHERE r.id=candidate.id RETURNING r.id,r.payload`,[environment,lease,onlyInvoice||null])
-  if(!rows.length)break
-  const {id,payload}=rows[0];let patch:any
-  try{
-   if(payload.channel==='customer'){
-    const current=await db().query(`SELECT r.payload,o.status,pc.captured_amount FROM d4u_content_record r JOIN "order" o ON o.id=r.payload->>'order_id' JOIN payment_collection pc ON pc.id=r.payload->>'payment_collection_id' WHERE r.key=$1 AND r.deleted_at IS NULL`,['invoice:'+payload.invoice_number])
-    const r=current.rows[0]
-    if(!r||r.status==='canceled'||Number(r.captured_amount)>=Number(r.payload.amount)||r.payload.invoice_email_recipient!==payload.recipient)patch={state:'canceled',last_error:null}
-   }
-   if(!patch){await deliver(payload);patch={state:'sent',sent_at:new Date().toISOString(),last_error:null}}
-  }
-  catch(error:any){patch={state:payload.attempts>=6?'failed':'retry',last_error:String(error.code||'SMTP_DELIVERY_FAILED').replace(/[^A-Z0-9_-]/gi,'').slice(0,80),next_at:new Date(Date.now()+Math.min(3600000,30000*2**Math.min(payload.attempts,7))).toISOString()}}
-  await db().query(`UPDATE d4u_content_record SET payload=payload||$2::jsonb,updated_at=now() WHERE id=$1 AND payload->>'lease'=$3`,[id,JSON.stringify(patch),lease])
- }
+export async function drainInvoiceEmails(deliver:(p:any)=>Promise<unknown>=deliverInvoiceEmail,onlyInvoice?:string,logger?:any) {
+  if (process.env.INVOICE_EMAIL_ENABLED!=='true') return
+  const settings=invoiceEmailSettings()
+  return drainMailOutbox(db(),{prefix:'invoice-mail',environment:settings.environment!,invoice:onlyInvoice,logger,deliver,
+    verify:async p=>{
+      const {rows:[r]}=await db().query(`SELECT i.payload,o.email AS order_email FROM d4u_content_record i
+        JOIN "order" o ON o.id=i.payload->>'order_id' AND o.deleted_at IS NULL WHERE i.key=$1 AND i.deleted_at IS NULL`,
+        ['invoice:'+p.invoice_number])
+      const record=r?.payload
+      if (!record || record.order_id!==p.order_id || !record.invoice_email_enabled ||
+          record.invoice_email_recipient!==p.customer_recipient || Number(record.contact_version||0)!==Number(p.contact_version||0) ||
+          p.recipient!==(p.channel==='customer'?record.invoice_email_recipient:settings.copy_to)) return 'RECIPIENT_CHANGED'
+      if (p.channel==='admin_copy') return null
+      const row=await authoritativeOrder(db(),p.order_id,internalAccess)
+      if (row.order_status==='cancelled' || ['canceled','cancelled'].includes(row.native_status)) return 'ORDER_CANCELLED'
+      if (row.refund_status==='full') return 'FULL_REFUND'
+      if (Number(row.captured)>0) return 'PAYMENT_RECEIVED'
+      if ((record.owner_id??null)!==(row.customer_id??null) || p.order_email!==String(r.order_email??'').trim().toLowerCase())
+        return 'OWNER_CHANGED'
+      if (row.order_kind!=='invoice' || row.order_status!=='active' || row.display_id!==p.invoice_number ||
+          row.payment_status!=='unpaid' || !row.priced || row.busy_id || row.open_authorization ||
+          row.reasons.some((reason:string)=>reason!=='INVOICE_MANUAL')) return 'LEDGER_REVIEW'
+      return null
+    }})
 }
-export async function reconcileInvoiceEmails(scope:any){
- if(process.env.INVOICE_EMAIL_ENABLED!=='true')return
- // Imports stay lazy to avoid a createInvoice -> mailer -> invoices cycle.
- const {invoiceOrder,invoiceView}=require('./invoices'),{rows}=await db().query(`SELECT r.payload FROM d4u_content_record r WHERE r.key LIKE 'invoice:%' AND r.deleted_at IS NULL AND r.payload->>'invoice_email_enabled'='true' AND COALESCE(r.payload->>'invoice_email_recipient','')<>''
- AND (NOT EXISTS(SELECT 1 FROM d4u_content_record m WHERE m.key LIKE 'invoice-mail:%' AND m.payload->>'order_id'=r.payload->>'order_id' AND m.payload->>'customer_recipient'=r.payload->>'invoice_email_recipient' AND m.payload->>'channel'='customer' AND m.deleted_at IS NULL)
- OR NOT EXISTS(SELECT 1 FROM d4u_content_record m WHERE m.key LIKE 'invoice-mail:%' AND m.payload->>'order_id'=r.payload->>'order_id' AND m.payload->>'customer_recipient'=r.payload->>'invoice_email_recipient' AND m.payload->>'channel'='admin_copy' AND m.deleted_at IS NULL)) ORDER BY r.created_at LIMIT 100`)
- for(const {payload} of rows){try{await enqueueInvoiceEmail(payload,invoiceView(payload,await invoiceOrder(scope,payload),true))}catch{scope.resolve('logger').warn('Invoice email queue reconciliation failed')}}
- await drainInvoiceEmails()
+
+export async function reconcileInvoiceEmails(scope:any) {
+  if (process.env.INVOICE_EMAIL_ENABLED!=='true') return
+  const {invoiceOrder,invoiceView}=require('./invoices')
+  const logger=scope.resolve('logger')
+  try {
+    return await scanNotifications(db(),'invoice',`SELECT r.id,r.payload,coalesce(r.created_at,'epoch'::timestamptz) AS created_at,
+      coalesce(r.updated_at,r.created_at,'epoch'::timestamptz)::text AS revision
+      FROM d4u_content_record r WHERE starts_with(r.key,'invoice:') AND r.deleted_at IS NULL
+      AND r.payload->>'invoice_email_enabled'='true'
+      AND EXISTS (SELECT 1 FROM (VALUES ('customer'),('admin_copy')) AS channels(name)
+        WHERE NOT EXISTS(SELECT 1 FROM d4u_content_record m WHERE starts_with(m.key,'invoice-mail:'||$1||':')
+        AND m.payload->>'order_id'=r.payload->>'order_id'
+        AND m.payload->>'customer_recipient'=r.payload->>'invoice_email_recipient'
+        AND m.payload->>'channel'=channels.name AND m.deleted_at IS NULL))`,[],async ({payload})=>{
+      if (!payload.order_id || !payload.display_id || !payload.payment_collection_id ||
+          !validInvoiceEmail(payload.invoice_email_recipient??'')) throw new Quarantine('INVALID_INVOICE')
+      const order=await invoiceOrder(scope,payload)
+      await enqueueInvoiceEmail(payload,invoiceView(payload,order,true))
+    },logger)
+  } finally { await drainInvoiceEmails(undefined,undefined,logger) }
 }

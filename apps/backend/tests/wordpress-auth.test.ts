@@ -1,13 +1,12 @@
-import { test } from "node:test"
-import assert from "node:assert/strict"
-import { createHmac } from "node:crypto"
-import { hash } from "bcryptjs"
-import { verifyWordPressPassword } from "../src/modules/wordpress-auth/service"
-test("Migrated WordPress 6.8 passwords accept the original password and reject alternatives",async()=>{
-  const original='migration-fixture-password-\u4e2d\u6587'
-  const stored='$wp'+await hash(createHmac('sha384','wp-sha384').update(original).digest('base64'),10)
-  assert.equal(await verifyWordPressPassword(original,stored),true)
-  assert.equal(await verifyWordPressPassword(original+'x',stored),false)
-  assert.equal(await verifyWordPressPassword('x'.repeat(4097),stored),false)
-  assert.equal(await verifyWordPressPassword(original,'not-a-wordpress-hash'),false)
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import WordPressAuth from '../src/modules/wordpress-auth/service'
+
+test('archived WordPress provider rejects all logins without retrieving a historical hash',async () => {
+  const provider = new WordPressAuth()
+  let calls = 0
+  const result = await provider.authenticate({body:{email:'legacy@example.test',password:'Legacy123'}},
+    {retrieve:async () => { calls++; throw new Error('must not read hashes') }} as any)
+  assert.equal(calls,0)
+  assert.deepEqual(result,{success:false,error:'Invalid email or password'})
 })

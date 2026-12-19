@@ -36,7 +36,8 @@ export default async function migrate({container}:ExecArgs){
    if(!listId){const [created]=await pricing.createPriceLists([{title:'365D source offer '+legacy.id,description:'Migrated WooCommerce limited offer; deposit variants excluded.',type:'sale',status:'active',ends_at:sale.end_ts?new Date(sale.end_ts*1000).toISOString():null,prices,metadata:{d4u_product_id:p.id}}]);listId=created.id;lists++}
   }
   const labels=input.labels||{}
-  await product.updateProducts(p.id,{metadata:{...p.metadata,legacy:{...legacy,parity_version:1,seckill:sale,sale_price_list_id:listId||null,pricing_variants:variants,option_labels:labels,semi_full_payment_only:m._myshop_semi_full_payment_only==='1'||m._myshop_semi_full_payment_only==='yes',specifications:m._myshop_specifications??legacy.specifications,checkout_summary:m._checkout_summary||'',personal_summary:m._personal_summary||'',tags:(legacy.tags||[]).map((t:any)=>({...t,type:Number(t.display_type||0)}))}}})
+  const semiFullPaymentOnly=m._myshop_semi_full_payment_only==='1'||m._myshop_semi_full_payment_only==='yes'
+  await product.updateProducts(p.id,{metadata:{...p.metadata,legacy:{...legacy,parity_version:1,seckill:sale,sale_price_list_id:listId||null,pricing_variants:variants,option_labels:labels,semi_full_payment_only:semiFullPaymentOnly,full_payment_only:semiFullPaymentOnly,specifications:m._myshop_specifications??legacy.specifications,checkout_summary:m._checkout_summary||'',personal_summary:m._personal_summary||'',tags:(legacy.tags||[]).map((t:any)=>({...t,type:Number(t.display_type||0)}))}}})
   count++
  }
  for(const [key,payload] of Object.entries({global_policies:input.policies,'settings:catalog-parity':{enabled:true,activated_at:new Date().toISOString()}})){
