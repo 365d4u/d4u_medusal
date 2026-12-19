@@ -47,7 +47,7 @@ export async function adminOrderDetail(scope:any,id:string){
  }
  const raw=await invoiceOrder(scope,{order_id:id})
  const {payment_collections,payment_settings,...order}=raw
- if(order.metadata?.is_invoice)return {order,...await invoiceStaffDetail(scope,String(order.display_id)),legacy:false}
+ if(order.metadata?.is_invoice)return {order,...await invoiceStaffDetail(scope,String(order.display_id),true),legacy:false}
  const rows=await managementDb().query(`SELECT p.* FROM payment p JOIN order_payment_collection l ON l.payment_collection_id=p.payment_collection_id WHERE l.order_id=$1 AND l.deleted_at IS NULL AND p.deleted_at IS NULL`,[id])
  return {order,legacy:false,payments:rows.rows.map(p=>paymentDetails(p)),history:{events:[]}}
 }

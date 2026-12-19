@@ -62,15 +62,18 @@ function setCookie(res,name,value,maxAge=60*60*24*30,sameSite='Lax') {
   const body=Buffer.from(value).toString('base64url')
   res.append('Set-Cookie',`${name}=${body}.${sign(body)}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAge}${process.env.COOKIE_SECURE==='true'?'; Secure':''}`)
 }
-async function medusa(route,{method='GET',body,token,headers={}}={}) {
-  const response=await fetch(backend+route,{method,headers:{'Content-Type':'application/json',...(key?{'x-publishable-api-key':key}:{}),...(token?{Authorization:`Bearer ${token}`}:{}) ,...headers},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(30000)})
+function medusaResponse(route,{method='GET',body,token,headers={},signal=AbortSignal.timeout(30000)}={}) {
+  return fetch(backend+route,{method,headers:{'Content-Type':'application/json',...(key?{'x-publishable-api-key':key}:{}),...(token?{Authorization:`Bearer ${token}`}:{}) ,...headers},body:body===undefined?undefined:JSON.stringify(body),signal})
+}
+async function medusa(route,options) {
+  const response=await medusaResponse(route,options)
   const data=await response.json().catch(()=>({message:'Backend returned an invalid response'}))
   if (!response.ok) throw Object.assign(new Error(data.message||data.error||'Request failed'),{status:response.status})
   return data
 }
 const legacy = params => medusa('/store/legacy?'+new URLSearchParams(params))
 mountFeishuLogin(app,{cookie,setCookie,medusa,backend})
-mountInvoiceRoutes(app,{root,medusa,cookie,setCookie})
+mountInvoiceRoutes(app,{root,medusa,medusaResponse,cookie,setCookie})
 async function cart(req,res,create=true) {
   const id=cookie(req,'d4u_cart')
   if(id) {

@@ -1,6 +1,7 @@
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
-import { legacyOrder, nativeOrder, orderSource, metaObject, wooError } from './woocommerce-contract'
+import { legacyOrder, nativeOrder, orderSource, metaObject, wooError, wpDate } from './woocommerce-contract'
+import { orderSearchPredicate } from './woo-mobile-order-search'
 
 // Both namespaces retain their existing IDs. A collision fails closed; neither wins silently.
 export const wooOrdersCTE=`WITH native AS (
@@ -37,14 +38,21 @@ export const wooOrdersCTE=`WITH native AS (
 
 export class WooRepository {
   constructor(private scope:any,private pool:any=database(process.env.DATABASE_URL!),private zone=process.env.WOO_COMPAT_TIMEZONE||'UTC'){}
-  private async assertUnique(client:any,ids?:string[]){
-    const result=await client.query(wooOrdersCTE+` SELECT number FROM orders ${ids?'WHERE number=ANY($1::text[])':''} GROUP BY number HAVING count(*)>1 LIMIT 1`,ids?[ids]:[])
+  private async assertUnique(client:any,ids?:string[],mobileStaffId?:string){
+    const params:any[]=ids?[ids]:[]
+    const visible=mobileStaffId===undefined?'':` AND bool_or(owner=$${params.push(mobileStaffId)})`
+    // A number check does not require payment totals, timestamps or order snapshots.
+    const result=await client.query(`SELECT number FROM (
+      SELECT display_id::text AS number,COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by') AS owner FROM "order" WHERE NOT is_draft_order AND deleted_at IS NULL
+      UNION ALL SELECT payload->>'id',NULL FROM d4u_content_record WHERE key LIKE 'order:%' AND deleted_at IS NULL AND COALESCE(payload->>'type','shop_order')='shop_order'
+      ) numbers ${ids?'WHERE number=ANY($1::text[])':''} GROUP BY number HAVING count(*)>1${visible} LIMIT 1`,params)
     if(result.rows.length)throw wooError('woocommerce_order_id_conflict','An order number exists in both order sources. Resolve the mapping before serving this number.',409)
   }
-  async summaries(ids:string[]){
+  async summaries(ids:string[],mobileStaffId?:string){
     if(!ids.length)return []
-    await this.assertUnique(this.pool,ids)
-    return (await this.pool.query(wooOrdersCTE+' SELECT * FROM orders WHERE number=ANY($1::text[])',[ids])).rows
+    await this.assertUnique(this.pool,ids,mobileStaffId)
+    const where=mobileStaffId===undefined?'':" AND source='medusa' AND COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by')=$2"
+    return (await this.pool.query(wooOrdersCTE+' SELECT * FROM orders WHERE number=ANY($1::text[])'+where,mobileStaffId===undefined?[ids]:[ids,mobileStaffId])).rows
   }
   async status(ids:string[]){
     const rows=await this.summaries(ids),byId=new Map(rows.map(r=>[r.number,r]))
@@ -54,26 +62,58 @@ export class WooRepository {
       return [id,r?{status:r.status,source_type:orderSource(meta,r.payload?.origin||''),exists:true}:{status:null,source_type:'',exists:false}]
     }))
   }
-  async detail(id:string){
-    const [row]=await this.summaries([id])
+  async detail(id:string, mobileStaffId?:string){
+    const [row]=await this.summaries([id],mobileStaffId)
     if(!row)throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
     return this.serialize(row)
   }
-  async list(options:any){
+  async list(options:any, mobileStaffId?:string){
     const {status,after,before,page,per_page,order,orderby}=options
     const column=orderby==='id'?'number::bigint':orderby==='modified'?'updated_at':'created_at'
-    const where=`($1='any' OR status=$1) AND ($2::timestamptz IS NULL OR created_at>$2) AND ($3::timestamptz IS NULL OR created_at<$3)`
-    const params=[status,after,before],client=await this.pool.connect()
+    let where=`($1='any' OR status=ANY(string_to_array($1,','))) AND ($2::timestamptz IS NULL OR created_at>$2) AND ($3::timestamptz IS NULL OR created_at<$3)`
+    const params:any[]=[status,after,before]
+    if(mobileStaffId !== undefined){
+      where+=" AND source='medusa' AND COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by')=$4"
+      params.push(mobileStaffId)
+    }
+    if(options.modifiedAfter)where+=` AND updated_at>$${params.push(options.modifiedAfter)}::timestamptz`
+    if(options.include?.length)where+=` AND number=ANY($${params.push(options.include)}::text[])`
+    if(options.exclude?.length)where+=` AND NOT (number=ANY($${params.push(options.exclude)}::text[]))`
+    if(options.search)where+=' AND '+orderSearchPredicate(options.search,params)
+    const direction=order==='asc'?'ASC':'DESC'
+    const exact=/^\d+$/.test(options.search??'')?'$'+params.push(options.search):null
+    const sorted=(prefix:string)=>`${prefix}${column} ${direction} NULLS LAST, ${prefix}number::bigint ${direction}`
+    // Staff entering an existing order number expect that single order. A number
+    // found only in another employee's orders must not suppress visible phone or postcode hits.
+    const visibleResults=exact?'preferred':'filtered'
+    const exactLookup=exact?`, preferred AS (
+      SELECT * FROM filtered WHERE number=${exact} OR NOT EXISTS (SELECT 1 FROM filtered WHERE number=${exact})
+    )`:''
+    const client=await this.pool.connect()
     let rows:any[],total:number
     try{
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
-      await this.assertUnique(client)
-      total=Number((await client.query(wooOrdersCTE+` SELECT count(*) AS total FROM orders WHERE ${where}`,params)).rows[0].total)
-      rows=(await client.query(wooOrdersCTE+` SELECT * FROM orders WHERE ${where} ORDER BY ${column} ${order==='asc'?'ASC':'DESC'} NULLS LAST,number::bigint ${order==='asc'?'ASC':'DESC'} LIMIT $4 OFFSET $5`,[...params,per_page,(page-1)*per_page])).rows
+      await this.assertUnique(client,undefined,mobileStaffId)
+      // Match once for both totals and pagination. Only the requested page needs
+      // archived documents. Android's first (timestamp-only) pass needs none.
+      const pageRows=await client.query(wooOrdersCTE+`, filtered AS MATERIALIZED (
+          SELECT id,number,source,created_at,updated_at,amount,status,paid_at,
+            source='wordpress' AND NOT (payload ? 'woo_rest') AS partial FROM orders WHERE ${where}
+        )${exactLookup} SELECT page.*, counts.total AS match_count ${options.summaryOnly?'':', archive.payload'}
+        FROM (SELECT count(*) AS total FROM ${visibleResults}) counts
+        LEFT JOIN LATERAL (SELECT * FROM ${visibleResults} ORDER BY ${sorted('')}
+          LIMIT $${params.length+1} OFFSET $${params.length+2}) page ON true
+        ${options.summaryOnly?'':"LEFT JOIN d4u_content_record archive ON page.source='wordpress' AND archive.id=page.id AND archive.deleted_at IS NULL"}
+        ORDER BY ${sorted('page.')}`,
+        [...params,per_page,options.offset??(page-1)*per_page])
+      total=Number(pageRows.rows[0].match_count)
+      rows=pageRows.rows.filter((row:any)=>row.id!=null)
       await client.query('COMMIT')
     }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
     const serialized:{order:any,partial:boolean}[]=[]
-    for(const row of rows!)serialized.push(await this.serialize(row))
+    for(const row of rows!)serialized.push(options.summaryOnly
+      ? {order:{id:Number(row.number),date_created_gmt:wpDate(row.created_at),date_modified_gmt:wpDate(row.updated_at)},partial:row.partial}
+      : await this.serialize(row))
     return {orders:serialized.map(s=>s.order),partial:serialized.some(s=>s.partial),total:total!,pages:Math.ceil(total!/per_page)}
   }
   private async serialize(row:any){

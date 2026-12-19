@@ -1,6 +1,7 @@
 import { loadEnv, defineConfig } from '@medusajs/framework/utils'
 import { staffAdminPlugin } from './src/lib/staff-admin-vite'
 import { adminWorkspacePlugin } from './src/lib/admin-workspace-vite'
+import { adminLogoutPlugin } from './src/lib/admin-logout-vite'
 import { mediaFileProvider } from './src/lib/media-storage'
 import { registerWooLogRedaction } from './src/lib/woocommerce-logging'
 
@@ -28,7 +29,7 @@ providers.push({
 })
 
 module.exports = defineConfig({
-  admin: { vite: config=>({...config,plugins:[...(config.plugins||[]),staffAdminPlugin(),adminWorkspacePlugin()]}) },
+  admin: { vite: config=>({...config,plugins:[...(config.plugins||[]),staffAdminPlugin(),adminWorkspacePlugin(),adminLogoutPlugin()]}) },
   projectConfig: {
     databaseUrl: process.env.DATABASE_URL,
     redisUrl: process.env.REDIS_URL,
@@ -38,7 +39,7 @@ module.exports = defineConfig({
       authCors: process.env.AUTH_CORS!,
       jwtSecret: process.env.JWT_SECRET!,
       cookieSecret: process.env.COOKIE_SECRET!,
-      authMethodsPerActor: { user: ['emailpass','feishu'], customer: ['customer-emailpass','wordpress'], invoice_staff: ['feishu'] },
+      authMethodsPerActor: { user: ['emailpass','feishu'], customer: ['customer-emailpass','wordpress'], invoice_staff: process.env.FEISHU_ADMIN_ONLY === 'true' ? [] : ['feishu'] },
     }
   },
   modules: [

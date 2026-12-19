@@ -80,7 +80,7 @@ def main():
         backend.update(media_environment)
         frontend=dict(NODE_ENV='production',HOST='127.0.0.1',PORT='8100',MEDUSA_BACKEND_URL='http://127.0.0.1:9055',MEDUSA_PUBLISHABLE_KEY='',COOKIE_SECURE='true',COOKIE_SECRET=cfg['session_secret'],STOREFRONT_URL=origin,CHECKOUT_ENABLED='false',APPLEPAY_ENABLED='false',OCEAN_ENVIRONMENT='production',REVIEW_MEDIA_DIR=REMOTE+'/shared/review-media')
         sftp=client.open_sftp()
-        with sftp.open(REMOTE+'/shared/admin-bootstrap.json','w') as f:f.write(json.dumps({'email':'admin@365d4u.com','password':cfg['admin_password']}))
+        with sftp.open(REMOTE+'/shared/admin-bootstrap.json','w') as f:f.write(json.dumps({'email':cfg.get('admin_email','admin@365d4u.com'),'password':cfg['admin_password']}))
         sftp.chmod(REMOTE+'/shared/admin-bootstrap.json',0o600)
         for app,env in [('backend',backend),('storefront',frontend)]:
             destination=REMOTE+'/apps/'+app+'/.env'

@@ -6,6 +6,9 @@ import { database, decimal, equal, sha256, seal } from "../modules/payment-share
 import { assertOceanAllowed, oceanAllowed } from "./payment-policy"
 import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
 import { enqueueInvoiceEmail } from './invoice-email'
+import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState } from './invoice-payment-status'
+
+export { currentInvoiceSession } from './invoice-payment-status'
 
 const invalid=(message:string)=>new MedusaError(MedusaError.Types.INVALID_DATA,message)
 const db=()=>database(process.env.DATABASE_URL!)
@@ -55,13 +58,17 @@ export async function invoiceRecord(number:string,key?:string){
 export async function invoiceOrder(scope:any,record:any){
   const {data}=await scope.resolve("query").graph({entity:"order",filters:{id:record.order_id},fields:["id","display_id","status","created_at","email","currency_code","total","metadata","items.*","items.tax_lines.*","items.adjustments.*","shipping_methods.*","shipping_methods.tax_lines.*","shipping_methods.adjustments.*","credit_lines.*","transactions.*","summary.*","shipping_address.*","billing_address.*","payment_collections.*","payment_collections.payment_sessions.*","payment_collections.payments.*","payment_collections.payments.captures.*"]})
   if(!data[0])throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice order not found.")
-  data[0].payment_settings=await checkoutPaymentSettings()
+  const order=data[0]
+  const keys=(order.payment_collections??[]).flatMap((collection:any)=>collection.payment_sessions??[]).map(invoiceAttemptKey).filter(Boolean)
+  const [settings,receipts]=await Promise.all([checkoutPaymentSettings(),keys.length
+    ? db().query('SELECT key,payload FROM d4u_content_record WHERE key=ANY($1::text[]) AND deleted_at IS NULL',[keys])
+    : {rows:[]}])
+  order.payment_settings=settings
+  order.invoice_receipts=Object.fromEntries(receipts.rows.map(row=>[row.key,row.payload]))
   return data[0]
 }
 export function invoiceView(record:any,order:any,admin=false){
-  const captured=(order.payment_collections||[]).reduce((n:number,p:any)=>n+Number(p.captured_amount||0),0)
-  const paid=captured>=Number(record.amount)
-  const view:any={id:record.order_id,display_id:record.display_id,created_at:record.created_at,amount:record.amount,currency_code:record.currency_code,status:order.status==="canceled"?"canceled":paid?"paid":"unpaid",email:order.email||"",items:order.items.map((i:any)=>({title:i.title,quantity:i.quantity,unit_price:i.unit_price,thumbnail:i.thumbnail})),shipping_address:order.shipping_address,billing_address:order.billing_address}
+  const view:any={id:record.order_id,display_id:record.display_id,created_at:record.created_at,amount:record.amount,currency_code:record.currency_code,...invoicePaymentState(record,order),email:order.email||"",items:order.items.map((i:any)=>({title:i.title,quantity:i.quantity,unit_price:i.unit_price,thumbnail:i.thumbnail})),shipping_address:order.shipping_address,billing_address:order.billing_address}
   view.payment_choice=invoicePaymentChoice(record,order)
   view.ocean_allowed=oceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
   view.payment_methods=order.payment_settings?.methods
@@ -98,7 +105,7 @@ export async function updateInvoiceContact(scope:any,record:any,input:any,actor:
  return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
   record=await invoiceRecord(String(record.display_id))
   const order=await invoiceOrder(scope,record)
-  if(invoiceView(record,order).status!=='unpaid')throw invalid('Only unpaid invoices can be edited.')
+  if(!canPayInvoice(invoiceView(record,order).status))throw invalid('Only unpaid invoices can be edited.')
   if(input.contact_version!==Number(record.contact_version||0))throw invalid('Invoice details changed in another page. Refresh before saving.')
   const next={...record,email,note,customer_note:note,invoice_email_recipient:email,invoice_email_enabled:process.env.INVOICE_EMAIL_ENABLED==='true',contact_version:Number(record.contact_version||0)+1,contact_updated_by:actor,contact_updated_at:new Date().toISOString()}
   // Persist the send intent before updating the order so retries can reconcile
@@ -130,8 +137,10 @@ export function validateInvoiceProvider(provider:string,appleEnabled=process.env
   if(!['pp_paypal_paypal',...OCEAN_INVOICE_PROVIDERS].includes(provider))throw invalid('Choose PayPal, credit card or Apple Pay.')
   if(provider==='pp_oceanpayment-applepay_oceanpayment'&&!appleEnabled)throw invalid('Apple Pay is not enabled on this store.')
 }
-export function currentInvoiceSession(record:any,session:any){
-  return Number(session.data?.invoice_payment_version||0)===Number(record.payment_version||0)&&(!record.payment_provider||session.provider_id===record.payment_provider)
+function assertInvoicePayable(status:string){
+  if(canPayInvoice(status))return
+  const notices:Record<string,string>={paid:'This invoice has already been paid.',canceled:'This invoice is canceled.',refunded:'This invoice has been refunded.',on_hold:'Payment is awaiting confirmation. Please do not pay again.'}
+  throw invalid(notices[status]||'This invoice cannot be paid.')
 }
 export function assertInvoiceChoice(choice:any,input:any){
   if(input.payment_version!==choice.version||input.provider_id!==choice.provider_id)throw invalid("The payment method changed in another page. Refresh this page before paying.")
@@ -140,7 +149,7 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
   return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
     record=await invoiceRecord(String(record.display_id))
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
-    if(view.status!=='unpaid')throw invalid(view.status==='paid'?'This invoice has already been paid.':'This invoice is canceled.')
+    assertInvoicePayable(view.status)
     const provider=String(input.provider_id||''),choice=invoicePaymentChoice(record,order)
     validateInvoiceProvider(provider,order.payment_settings?.applepay_enabled===true)
     if(!order.payment_settings.methods.some((method:any)=>method.id===provider&&method.enabled))throw invalid('This payment method is no longer available. Please choose another method.')
@@ -164,7 +173,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
   return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
     record=await invoiceRecord(String(record.display_id))
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
-    if(view.status!=="unpaid")throw invalid(view.status==="paid"?"This invoice has already been paid.":"This invoice is canceled.")
+    assertInvoicePayable(view.status)
     if(decimal(Number(order.total))!==decimal(record.amount))throw invalid("This invoice was changed. Please contact the sender for an updated payment link.")
     const provider=String(input.provider_id||"")
     validateInvoiceProvider(provider,order.payment_settings?.applepay_enabled===true)
@@ -176,12 +185,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     if(email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email))throw invalid("Enter a valid email address.")
     const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
     for(const session of sessions.filter((s:any)=>currentInvoiceSession(record,s))){
-      let failed=session.status==='error'||session.status==='canceled'
-      if(OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)){
-        const receipt=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1",['ocean-receipt:'+session.id])).rows[0]?.payload
-        failed ||= receipt?.payment_status==='0'
-      }
-      if(failed){await service.deletePaymentSession(session.id);continue}
+      if(invoiceAttemptFailed(session,order.invoice_receipts)){await service.deletePaymentSession(session.id);continue}
       if(session.provider_id!==provider)throw invalid("A payment is already open for this invoice. Continue using the same payment method to avoid paying twice.")
       if(seal(session.data.billing_address,'address-comparison')!==seal(billing,'address-comparison')||session.data.email!==email)throw invalid("A payment is already open. Refresh this page to continue with its saved billing details.")
       return {session:{id:session.id,provider_id:session.provider_id,data:session.data}}
@@ -189,7 +193,8 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     // Unpaid fixed-price invoices collect their addresses here; tax and shipping are already included in the issued amount.
     await scope.resolve(Modules.ORDER).updateOrders(order.id,{email,shipping_address:{...shipping,...(order.shipping_address?.id?{id:order.shipping_address.id}:{})},billing_address:{...billing,...(order.billing_address?.id?{id:order.billing_address.id}:{})}})
     const path=invoicePayPath(record)
-    const result=await service.createPaymentSession(record.payment_collection_id,{provider_id:provider,amount:record.amount,currency_code:record.currency_code,data:{billing_address:billing,email,ip_address:ip,invoice_number:record.display_id,invoice_payment_version:Number(record.payment_version||0),return_path:path+'?payment_return=1',cancel_path:path,back_path:path}})
+    const returnPath=path+'?payment_return=1'
+    const result=await service.createPaymentSession(record.payment_collection_id,{provider_id:provider,amount:record.amount,currency_code:record.currency_code,data:{billing_address:billing,email,ip_address:ip,invoice_number:record.display_id,invoice_payment_version:Number(record.payment_version||0),return_path:returnPath,cancel_path:path,back_path:returnPath}})
     return {session:{id:result.id,provider_id:result.provider_id,data:result.data}}
   },{timeout:30})
 }
@@ -198,19 +203,24 @@ export async function completeInvoicePayment(scope:any,record:any){
     record=await invoiceRecord(String(record.display_id))
     let order=await invoiceOrder(scope,record)
     if(order.status==='canceled')throw invalid('This invoice is canceled.')
-    if(invoiceView(record,order).status==='paid')return {invoice:invoiceView(record,order)}
+    const view=invoiceView(record,order)
+    if(view.status==='paid'||view.status==='refunded')return {invoice:view}
     const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
     // A signed successful card receipt, including an earlier selection, wins before any new PayPal capture.
     const confirmed:any[]=[]
     for(const session of sessions){
       if(!OCEAN_INVOICE_PROVIDERS.includes(session.provider_id))continue
-      const receipt=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['ocean-receipt:'+session.id])).rows[0]?.payload
+      const receipt=order.invoice_receipts[invoiceAttemptKey(session)]
       if(receipt?.payment_status==='1')confirmed.push(session)
     }
-    const candidates=confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s))
+    const candidates=confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s)&&!invoiceAttemptFailed(s,order.invoice_receipts))
     for(const session of candidates){
       try{const payment=await service.authorizePaymentSession(session.id,{});if(payment)await capturePaymentWorkflow(scope).run({input:{payment_id:payment.id}})}
-      catch(error){throw invalid('Payment has not been confirmed. Please complete payment or try again shortly.')}
+      catch(error){
+        const invoice=invoiceView(record,await invoiceOrder(scope,record))
+        if(invoice.status==='failed'||invoice.status==='on_hold')return {invoice}
+        throw invalid('Payment has not been confirmed. Please complete payment or try again shortly.')
+      }
       order=await invoiceOrder(scope,record)
       if(invoiceView(record,order).status==='paid')break
     }

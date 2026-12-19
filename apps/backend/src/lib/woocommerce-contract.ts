@@ -24,7 +24,7 @@ export function localDate(value:any,zone:string){
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(utc+'Z'))
   const p=Object.fromEntries(parts.map(v=>[v.type,v.value]));return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`
 }
-function queryDate(value:any,zone:string){
+export function queryDate(value:any,zone:string){
   if(value===undefined)return null
   const s=scalar(value)
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})?$/.test(s)||!Number.isFinite(Date.parse(s)))throw wooError('rest_invalid_param','Invalid date parameter.')
@@ -113,7 +113,16 @@ export function nativeOrder(order:any,summary:any,invoice:any,payments:any[],key
   Object.assign(result,{status:summary.status,currency:String(order.currency_code).toUpperCase(),total:money(order.total??summary.amount),total_tax:money(order.tax_total),discount_total:money(order.discount_total),shipping_total:money(order.shipping_total),order_key:invoice?key:'',created_via:meta.woo_compat?'rest-api':meta.is_invoice?'admin':'checkout',billing:address(order.billing_address,order.email),shipping:address(order.shipping_address),customer_note:invoice?.customer_note||'',payment_method:method,payment_method_title:method==='ppcp-gateway'?'PayPal':method?'Credit Card':'',transaction_id:data.capture_id||data.ocean_payment_id||'',meta_data:publicMeta})
   for(const [out,value] of [['created',order.created_at],['modified',order.updated_at],['paid',summary.paid_at],['completed',summary.status==='completed'?order.updated_at:null]]){result['date_'+out+'_gmt']=wpDate(value);result['date_'+out]=localDate(value,zone)}
   const lines=(order.items||[]).map((i:any,index:number)=>({id:index+1,name:i.title||'',product_id:0,variation_id:0,quantity:Number(i.quantity),subtotal:money(Number(i.unit_price)*Number(i.quantity)),total:money(i.total??Number(i.unit_price)*Number(i.quantity)),total_tax:money(i.tax_total),sku:i.variant_sku||'',price:Number(i.unit_price),meta_data:[]}))
-  if(meta.woo_compat)result.fee_lines=lines.map(({id,name,total,total_tax})=>({id,name,total,total_tax,tax_class:'',tax_status:'none',meta_data:[]}));else result.line_items=lines
+  if (meta.woo_mobile_staff_id && Array.isArray(meta.woo_mobile_fees)) {
+    result.currency_symbol = '$'
+    result.created_via = 'rest-api'
+    const fees = [...meta.woo_mobile_fees]
+    result.fee_lines = lines.map(({id, name, total, total_tax}) => {
+      const index = fees.findIndex(fee => fee.name === name && money(fee.total) === total)
+      const source = index >= 0 ? fees.splice(index, 1)[0] : undefined
+      return {id: source?.id ?? id, name, total, total_tax, tax_class: '', tax_status: source?.tax_status ?? 'none', taxes: [], meta_data: []}
+    })
+  } else if(meta.woo_compat)result.fee_lines=lines.map(({id,name,total,total_tax})=>({id,name,total,total_tax,tax_class:'',tax_status:'none',meta_data:[]}));else result.line_items=lines
   result.refunds=payments.flatMap(p=>(p.refunds||[]).map(r=>({id:r.id,reason:r.note||'',total:(-Math.abs(Number(r.amount))).toFixed(2)})))
   result.needs_payment=['pending','failed','on-hold'].includes(result.status)
   result.needs_processing=result.status==='processing'

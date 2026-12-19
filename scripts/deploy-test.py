@@ -9,8 +9,14 @@ from storefront_release import add_storefront
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/var/www/d4u_medusa'
 def connect():
-    c=paramiko.SSHClient();c.load_system_host_keys();c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect('38.47.238.242',port=36524,username='root',password=os.environ['DEPLOY_SSH_PASSWORD'],timeout=30)
+    c = paramiko.SSHClient()
+    c.load_system_host_keys()
+    pinned_hosts = Path.home() / '.ssh' / 'feishu_task_177_3_43_115_known_hosts'
+    if pinned_hosts.is_file():
+        c.load_host_keys(str(pinned_hosts))
+    c.set_missing_host_key_policy(paramiko.RejectPolicy())
+    c.connect('177.3.43.115', port=32783, username='root',
+              password=os.environ['DEPLOY_SSH_PASSWORD'], timeout=30)
     c.get_transport().set_keepalive(30)
     return c
 def run(c,command):

@@ -88,7 +88,11 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     if (binding.session_id !== fields.order_number) throw new Error("Session mismatch")
     // A captured receipt wins over later pending/failed deliveries. Each session has one durable receipt.
     const db = database(this.options.database_url), key = "ocean-receipt:" + fields.order_number
-    await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at) VALUES ($1,$2,$3,NOW(),NOW()) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET payload=CASE WHEN d4u_content_record.payload->>'payment_status'='1' THEN d4u_content_record.payload ELSE EXCLUDED.payload END,updated_at=NOW()`, ["ocean_" + fields.order_number, key, JSON.stringify(fields)])
+    await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at) VALUES ($1,$2,$3,NOW(),NOW())
+      ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW()
+      WHERE d4u_content_record.payload->>'payment_status'<>'1'
+        AND (d4u_content_record.payload->>'payment_status'<>'0' OR EXCLUDED.payload->>'payment_status'<>'-1')`,
+    ["ocean_" + fields.order_number, key, JSON.stringify(fields)])
     const saved = await this.receipt(session.data)
     if (String(saved.payment_status) !== "1") return { action: "not_supported" }
     return { action: "captured", data: { session_id: fields.order_number, amount: new BigNumber(fields.order_amount) } }

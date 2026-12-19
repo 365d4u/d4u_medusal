@@ -137,6 +137,8 @@ server {
 }
 '''
 if __name__=='__main__':
+    from woo_mobile_test_nginx import mobile_test_vhost
+    conf=mobile_test_vhost(conf)
     c=deploy.connect()
     try:
         s=c.open_sftp()

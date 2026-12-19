@@ -19,6 +19,30 @@ test('Feishu grants fail closed, bind stable IDs and never match by email or nam
  assert.throws(()=>feishuPermissions(user,{...env,FEISHU_ADMIN_BINDINGS:'{"union:on_test":"user_1","open:ou_test":"user_2"}'}))
  assert.notEqual(feishuIdentity(user),feishuIdentity({...user,tenant_key:'other'}))
 })
+test('Admin-only mode grants only the configured Feishu employee, without invoice access',()=>{
+ const policy={...env,FEISHU_ADMIN_ONLY:'true',FEISHU_INVOICE_ACCESS:'app',FEISHU_ADMIN_BINDINGS:'{"user:employee_id":"user_existing"}'}
+ assert.deepEqual(feishuPermissions({...user,user_id:'employee_id'},policy),{invoice:false,admin_id:'user_existing'})
+ assert.deepEqual(feishuPermissions({...user,user_id:'another_employee'},policy),{invoice:false,admin_id:null})
+ assert.throws(()=>feishuPermissions({...user,tenant_key:'external',user_id:'employee_id'},policy))
+})
+test('Admin-only login rejects other employees before recording or linking their identity',async t=>{
+ const original={...process.env}
+ Object.assign(process.env,env,{FEISHU_ADMIN_ONLY:'true',FEISHU_ADMIN_BINDINGS:'{"user:employee_id":"user_existing"}',FEISHU_BRIDGE_SECRET:secret,STOREFRONT_URL:origin,DATABASE_URL:'postgres://admin-only-test'})
+ const query=t.mock.method(database(process.env.DATABASE_URL!),'query',async()=>({rows:[]}))
+ const fetchMock=t.mock.method(globalThis,'fetch',async(url:any)=>new Response(JSON.stringify(String(url).endsWith('/oauth/token')
+  ?{code:0,access_token:'fixture-token'}:{code:0,data:{...user,user_id:'other_employee'}})))
+ const attempt=(actor:string)=>{
+  const assertion=JSON.stringify({actor,timestamp:Date.now(),code:'code-once',verifier:'v'.repeat(64),redirect_uri:origin+'/api/staff/feishu/callback'})
+  return new FeishuAuth().authenticate({actor_type:actor,body:{assertion,signature:createHmac('sha256',secret).update(assertion).digest('hex')}} as any,{} as any)
+ }
+ try{
+  assert.equal((await attempt('invoice_staff')).success,false)
+  assert.equal(fetchMock.mock.callCount(),0)
+  assert.equal((await attempt('user')).success,false)
+  assert.equal(fetchMock.mock.callCount(),2)
+  assert.equal(query.mock.callCount(),0)
+ }finally{for(const key of Object.keys(process.env))if(!(key in original))delete process.env[key];Object.assign(process.env,original)}
+})
 test('The login bridge rejects tampering, expiry, actor escalation and callback replacement',()=>{
  const make=(overrides={})=>JSON.stringify({actor:'invoice_staff',timestamp:100000,code:'code-once',verifier:'v'.repeat(64),redirect_uri:origin+'/api/staff/feishu/callback',...overrides})
  const sign=(s:string)=>createHmac('sha256',secret).update(s).digest('hex')

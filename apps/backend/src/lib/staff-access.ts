@@ -66,12 +66,12 @@ export async function ensureFeishuStaff(user:FeishuUser){
 }
 export async function currentFeishuPermissions(user:FeishuUser){
   const permissions=feishuPermissions(user)
-  const binding=await readAccessRecord('feishu-binding:'+feishuIdentity(user))
+  const binding=process.env.FEISHU_ADMIN_ONLY==='true'?null:await readAccessRecord('feishu-binding:'+feishuIdentity(user))
   // DB assignments take precedence over legacy environment bindings, including revocations.
   const admin_id=binding?(binding.enabled?binding.user_id:null):permissions.admin_id
   if(!admin_id)return {...permissions,admin_id:null}
-  const grant=await currentStaffGrant(admin_id)
-  return {...permissions,admin_id:process.env.STAFF_ACCESS_ENABLED==='true'&&!grant?.enabled?null:admin_id}
+  if(process.env.STAFF_ACCESS_ENABLED==='true'&&!(await currentStaffGrant(admin_id))?.enabled)return {...permissions,admin_id:null}
+  return {...permissions,admin_id}
 }
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false

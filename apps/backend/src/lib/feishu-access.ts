@@ -8,10 +8,11 @@ export function feishuIdentity(user:FeishuUser) {
 export function feishuPermissions(user:FeishuUser,env:NodeJS.ProcessEnv=process.env) {
   if(env.FEISHU_ENABLED!=='true'||!env.FEISHU_TENANT_KEY||user.tenant_key!==env.FEISHU_TENANT_KEY)throw new Error('This Feishu organization is not authorized')
   const keys=[`open:${user.open_id}`,...(user.union_id?[`union:${user.union_id}`]:[]),...(user.user_id?[`user:${user.user_id}`]:[])]
-  const allowed:string[]=JSON.parse(env.FEISHU_INVOICE_ALLOWLIST||'[]')
   const admins:Record<string,string>=JSON.parse(env.FEISHU_ADMIN_BINDINGS||'{}')
   const bindings=[...new Set(keys.map(key=>admins[key]).filter(Boolean))]
   if(bindings.length>1)throw new Error('Conflicting Feishu administrator bindings')
+  if(env.FEISHU_ADMIN_ONLY==='true')return {invoice:false,admin_id:bindings[0]||null}
+  const allowed:string[]=JSON.parse(env.FEISHU_INVOICE_ALLOWLIST||'[]')
   return {invoice:env.FEISHU_INVOICE_ACCESS==='app'||keys.some(key=>allowed.includes(key))||bindings.length===1,admin_id:bindings[0]||null}
 }
 export function verifyFeishuBridge(assertion:unknown,signature:unknown,secret:string,actor:string,origin:string,now=Date.now()) {

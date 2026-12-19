@@ -46,9 +46,30 @@ test('Backend Feishu sign-in sends ordinary staff straight to invoices and admin
    administrator=isAdmin
    const start=await fetch(base+'/api/staff/feishu/start?target=admin',{redirect:'manual'}),cookie=start.headers.get('set-cookie').split(';')[0],flow=JSON.parse(decodeURIComponent(cookie.split('=')[1]))
    const done=await fetch(base+'/api/staff/feishu/callback?state='+flow.state+'&code=fixture',{redirect:'manual',headers:{cookie}})
-   assert.equal(done.headers.get('location'),isAdmin?'/app/staff-home':'/app/billing')
+   assert.equal(done.headers.get('location'),isAdmin?'/app/orders':'/app/billing')
    assert.ok(done.headers.get('set-cookie').includes('connect.sid=backend-session'))
   }
+ }finally{await new Promise(r=>server.close(r));for(const key of Object.keys(process.env))if(!(key in previous))delete process.env[key];Object.assign(process.env,previous)}
+})
+test('Admin-only mode starts only administrator sign-in and uses the existing user profile',async t=>{
+ const previous={...process.env}
+ Object.assign(process.env,{FEISHU_ENABLED:'true',FEISHU_ADMIN_ONLY:'true',FEISHU_APP_ID:'cli_fixture',FEISHU_BRIDGE_SECRET:'fixture-secret-with-more-than-32-characters',STOREFRONT_URL:'https://example.invalid'})
+ const app=express(),routes=[],realFetch=globalThis.fetch
+ t.mock.method(globalThis,'fetch',async(url,options)=>String(url)==='http://backend.invalid/auth/session'
+  ?new Response('{}',{headers:{'Set-Cookie':'connect.sid=backend-session; HttpOnly; Secure; Path=/'}})
+  :realFetch(url,options))
+ mountFeishuLogin(app,{backend:'http://backend.invalid',cookie:req=>req.headers.cookie,setCookie:()=>{},medusa:async route=>{
+  routes.push(route)
+  return route==='/auth/user/feishu'?{token:'fixture-user-token'}:{user:{id:'existing-user'}}
+ }})
+ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const base='http://127.0.0.1:'+server.address().port
+ try{
+  const denied=await fetch(base+'/api/staff/feishu/start',{redirect:'manual'});assert.equal(denied.status,404)
+  const allowed=await fetch(base+'/api/staff/feishu/start?target=admin',{redirect:'manual'});assert.equal(allowed.status,302)
+  const flow=createFeishuFlow('admin')
+  const done=await fetch(base+'/api/staff/feishu/callback?state='+flow.state+'&code=fixture',{redirect:'manual',headers:{cookie:JSON.stringify(flow)}})
+  assert.equal(done.headers.get('location'),'/app/orders')
+  assert.deepEqual(routes,['/auth/user/feishu','/admin/users/me'])
  }finally{await new Promise(r=>server.close(r));for(const key of Object.keys(process.env))if(!(key in previous))delete process.env[key];Object.assign(process.env,previous)}
 })
 test('OAuth flow binds callback to a browser state, expires and has independent PKCE material',()=>{
