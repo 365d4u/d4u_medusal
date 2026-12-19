@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { GET as tasks } from '../src/api/wp-json/wc-admin/onboarding/tasks/route'
 import { GET as settings } from '../src/api/wp-json/wc/v3/settings/wc_admin/route'
 import { GET as setting } from '../src/api/wp-json/wc/v3/settings/wc_admin/[id]/route'
-import { mobileAdminSetting, mobileAdminSettings, mobileOnboardingGroups } from '../src/lib/woo-mobile-dashboard-settings'
+import { mobileAdminSetting, mobileAdminSettings, mobileOnboardingGroups } from '../src/compat/woo-mobile/dashboard-settings'
 
 test('Android can read the setup task group and the live reporting settings', () => {
   assert.deepEqual(mobileOnboardingGroups, [{ id: 'setup', tasks: [] }])

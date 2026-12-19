@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { legacyOrder } from '../src/lib/woocommerce-contract'
-import { mobileOrderResponse } from '../src/lib/woo-mobile-order-response'
+import { mobileOrderResponse } from '../src/compat/woo-mobile/order-response'
 
 test('mobile search returns decodable old catalog lines, custom amounts, shipping and a missing payment URL',() => {
   const archive=legacyOrder({id:22,currency:'USD',items:[

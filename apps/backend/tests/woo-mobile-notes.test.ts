@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
 import { GET } from '../src/api/wp-json/wc/v3/orders/[id]/notes/route'
-import { issueWooMobilePassword } from '../src/lib/woo-mobile-auth'
+import { issueWooMobilePassword } from '../src/compat/woo-mobile/auth'
 import { database } from '../src/modules/payment-shared/security'
 
 test('order notes follow staff order access while draft aliases stay private', async t => {
@@ -19,13 +19,16 @@ test('order notes follow staff order access while draft aliases stay private', a
     }
   })
   await db.exec(`CREATE TABLE "user"(id text PRIMARY KEY, email text, first_name text, last_name text, deleted_at timestamptz);
-    CREATE TABLE "order"(display_id integer, metadata jsonb, deleted_at timestamptz, is_draft_order boolean default false);
+    CREATE TABLE "order"(id text PRIMARY KEY, display_id integer, metadata jsonb, deleted_at timestamptz, is_draft_order boolean default false);
+    CREATE TABLE d4u_custom_order(medusa_order_id text, deleted_at timestamptz);
     CREATE TABLE d4u_content_record(id text PRIMARY KEY, key text UNIQUE, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
     INSERT INTO "user"(id,email) VALUES ('staff-a','staff-a@example.invalid');
     INSERT INTO "order" VALUES
-      (210001,'{"woo_mobile_staff_id":"staff-a","woo_mobile_draft_id":"4000000000000001"}',NULL),
-      (210002,'{"woo_mobile_staff_id":"staff-b","woo_mobile_draft_id":"4000000000000002"}',NULL),
-      (210003,'{}',NULL);
+      ('own-order',210001,'{"woo_mobile_staff_id":"staff-a","woo_mobile_draft_id":"4000000000000001"}',NULL),
+      ('other-order',210002,'{"woo_mobile_staff_id":"staff-b","woo_mobile_draft_id":"4000000000000002"}',NULL),
+      ('unassigned-order',210003,'{}',NULL),
+      ('custom-order',210004,'{"woo_mobile_staff_id":"staff-a"}',NULL);
+    INSERT INTO d4u_custom_order VALUES ('custom-order',NULL);
     INSERT INTO d4u_content_record(id,key,payload) VALUES
       ('own','woo-mobile-order:4000000000000001','{"actor":"staff-a","phase":"issued","number":210001,"amount":{"note":"Private buyer message"}}'),
       ('other','woo-mobile-order:4000000000000002','{"actor":"staff-b","phase":"issued","number":210002}'),
@@ -49,7 +52,7 @@ test('order notes follow staff order access while draft aliases stay private', a
     assert.deepEqual(res.data, [])
   }
   assert.equal((await get('210001')).code, 401)
-  for (const id of ['4000000000000002','999','bad']) {
+  for (const id of ['4000000000000002','210004','999','bad']) {
     assert.equal((await get(id, basic)).code, 404)
   }
   process.env.STAFF_ACCESS_ENABLED='true'

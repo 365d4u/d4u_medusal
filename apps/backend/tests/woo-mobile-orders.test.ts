@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
-import { parseMobileAmount } from '../src/lib/woo-mobile-order-input'
-import { WooMobileOrders } from '../src/lib/woo-mobile-orders'
+import { parseMobileAmount } from '../src/compat/woo-mobile/order-input'
+import { WooMobileOrders } from '../src/compat/woo-mobile/orders'
 import { nativeOrder } from '../src/lib/woocommerce-contract'
 
 const fee = {id: 0, name: 'Custom pendant', tax_status: 'taxable', tax_class: '', total: '12.90000000'}
@@ -12,7 +12,7 @@ const draft = {status: 'auto-draft', currency: 'USD', fee_lines: [fee], customer
 test('Woo iOS custom fee payloads preserve cents and reject unsupported payment and order fields', () => {
   const {amount} = parseMobileAmount(draft)
   assert.deepEqual(amount.fees, [{id: 1, name: fee.name, total: '12.90', tax_status: 'taxable'}])
-  const removed = parseMobileAmount({fee_lines: [{...fee, id: 1, name: null, total: '0'}]}, amount)
+  const removed = parseMobileAmount({fee_lines: [{...fee, id: 1, name: null, total: '0.00'}]}, amount)
   assert.equal(removed.amount.fees.length, 0)
   const withEmail = parseMobileAmount({billing:{email:'buyer@example.invalid'}},amount).amount
   assert.equal(parseMobileAmount({billing:{}},withEmail).amount.email,'buyer@example.invalid')
@@ -29,7 +29,8 @@ test('PostgreSQL draft sync, submit, staff isolation and retry of interrupted is
   try {
     await db.exec(`CREATE TABLE d4u_content_record(id text primary key, key text unique, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
       CREATE TABLE region(id text primary key, automatic_taxes boolean, deleted_at timestamptz);
-      CREATE TABLE "order"(display_id integer, metadata jsonb, deleted_at timestamptz);
+      CREATE TABLE "order"(id text PRIMARY KEY, display_id integer, metadata jsonb, deleted_at timestamptz);
+      CREATE TABLE d4u_custom_order(medusa_order_id text, deleted_at timestamptz);
       INSERT INTO region(id, automatic_taxes) VALUES ('reg_1', false);
       INSERT INTO d4u_content_record(id,key,payload) VALUES ('store','store','{"region_id":"reg_1"}');`)
     const scope = {resolve: () => ({execute: (_key: string, task: () => unknown) => task()})}
@@ -44,7 +45,8 @@ test('PostgreSQL draft sync, submit, staff isolation and retry of interrupted is
         assert.equal(options?.metadata?.woo_mobile_staff_id, actor)
         assert.equal(options?.suppressEmail, true)
         assert.equal(input.items[0].unit_price, '12.90')
-        await db.query('INSERT INTO "order"(display_id,metadata) VALUES($1,$2)',[invoice.display_id,JSON.stringify(options?.metadata)])
+        await db.query('INSERT INTO "order"(id,display_id,metadata) VALUES($1,$2,$3)',
+          ['order_'+invoice.display_id,invoice.display_id,JSON.stringify(options?.metadata)])
       }
       if (interrupt) { interrupt = false; throw Error('simulated loss after native order creation') }
       return invoice
@@ -85,10 +87,11 @@ test('a mobile invoice reads back as named Woo fees including required iOS curre
   const savedFee = {id: 14, name: fee.name, total: '12.90', tax_status: 'taxable'}
   const order = nativeOrder({display_id: 2,currency_code:'usd',total:12.9,
     metadata: {woo_mobile_staff_id:'user_1',woo_mobile_fees:[savedFee]}, items:[{title:fee.name,quantity:1,unit_price:12.9}]},
-    {status:'pending'}, {customer_note:'Gift'}, [], 'wc_order_key', 'https://example.invalid')
+    {status:'pending'}, {display_id:2,token:'a'.repeat(64),customer_note:'Gift'}, [], 'wc_order_key', 'https://example.invalid')
   assert.equal(order.currency_symbol, '$')
   assert.deepEqual(order.fee_lines[0], {...savedFee,tax_class:'',total_tax:'0.00',taxes:[],meta_data:[]})
   assert.equal(order.line_items.length, 0)
   assert.equal(order.needs_payment, true)
-  assert.match(order.payment_url, /\/payit\/2\//)
+  assert.equal(order.order_key, 'wc_order_key')
+  assert.match(order.payment_url, /^https:\/\/example\.invalid\/pay\/inv_2\./)
 })

@@ -1,6 +1,6 @@
-import { decimal } from '../../modules/payment-shared/security'
 import { wooError } from '../../lib/woocommerce-contract'
 import { validateInvoiceContact } from '../../lib/invoices'
+import { storefrontAmount } from '../../shared/contracts/storefront'
 
 export type MobileFee = {id: number, name: string, total: string, tax_status: 'taxable' | 'none'}
 export type MobileAmount = {fees: MobileFee[], note: string, email: string}
@@ -24,7 +24,7 @@ function fees(value: unknown, previous: MobileFee[]): MobileFee[] {
     let total: string
     if (!['string','number'].includes(typeof row.total) || String(row.total).length > 32) throw invalid('Enter an amount in dollars and cents.')
     // Accept Woo decimal strings with insignificant trailing zeros from its dp setting.
-    try { total = decimal(String(row.total).replace(/(\.\d{2})0+$/, '$1')) } catch { throw invalid('Enter an amount in dollars and cents.') }
+    try { total = storefrontAmount(row.total) } catch { throw invalid('Enter an amount in dollars and cents.') }
     if (id) seen.add(id)
     if (id && ((row.name == null && total === '0.00') || (row.name === null && total === saved.get(id)?.total))) {
       saved.delete(id)

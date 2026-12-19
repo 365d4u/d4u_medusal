@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import { listOptions } from '../src/lib/woocommerce-contract'
 import { WooRepository } from '../src/lib/woocommerce-repository'
-import { mobileOrderDates, mobileOrderSearchOptions } from '../src/lib/woo-mobile-order-search'
+import { mobileOrderDates, mobileOrderSearchOptions, orderSearchPredicate } from '../src/compat/woo-mobile/order-search'
 
 const androidFields = 'id,date_created_gmt,date_modified_gmt'
 
@@ -21,13 +21,15 @@ test('native and archived orders search only visible order data before paging, c
   const repo = new WooRepository({resolve:()=>{throw Error('The Android summary pass must not hydrate full orders.')}}, {...conn,connect:async()=>conn}, 'UTC')
   const list = (q:Record<string,any>, owner?:string) => {
     const {zone,modifiedAfter} = mobileOrderDates(q,'America/New_York')
-    return repo.list({...listOptions(q,zone), modifiedAfter, ...mobileOrderSearchOptions({_fields:androidFields,...q})},owner)
+    const {search, ...filters} = mobileOrderSearchOptions({_fields:androidFields,...q})
+    return repo.list({...listOptions(q,zone), modifiedAfter, ...filters},owner,{term:search,predicate:orderSearchPredicate})
   }
   try {
     await db.exec(`CREATE TABLE "order"(id text PRIMARY KEY,display_id int,status text DEFAULT 'pending',is_draft_order boolean DEFAULT false,
       metadata jsonb DEFAULT '{}',version int DEFAULT 1,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),deleted_at timestamptz,
       email text, billing_address_id text, shipping_address_id text);
       CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
+      CREATE TABLE d4u_custom_order(medusa_order_id text,deleted_at timestamptz);
       CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
       CREATE TABLE payment_collection(id text,amount numeric,captured_amount numeric,refunded_amount numeric,authorized_amount numeric,deleted_at timestamptz);
       CREATE TABLE payment(id text,payment_collection_id text,captured_at timestamptz,deleted_at timestamptz,
@@ -40,7 +42,9 @@ test('native and archived orders search only visible order data before paging, c
       INSERT INTO "order"(id,display_id,email,billing_address_id,metadata) VALUES
         ('own',200010,'customer@example.invalid','addr','{"woo_mobile_staff_id":"A","secret":"private marker"}'),
         ('other',200011,'other@example.invalid',null,'{"woo_mobile_staff_id":"B"}'),
-        ('own-admin',200012,'mine-from-admin@example.invalid',null,'{"invoice_created_by":"A"}');
+        ('own-admin',200012,'mine-from-admin@example.invalid',null,'{"invoice_created_by":"A"}'),
+        ('custom',200013,'custom-native@example.invalid',null,'{"invoice_created_by":"A"}');
+      INSERT INTO d4u_custom_order VALUES ('custom',NULL);
       INSERT INTO order_address VALUES ('addr','Sofia','Diaz','Jewelry LLC','+1 (415) 555-0165',null,
         '42 Daisy Drive','Unit 28','Baytown','California','94107','US');
       INSERT INTO order_payment_collection VALUES ('own','collection',null);
@@ -61,6 +65,8 @@ test('native and archived orders search only visible order data before paging, c
     for (const q of ['other@','archive@','removed item','private marker','private capture marker','abandoned-attempt','200011','Green Lane','new-snapshot-ref']) assert.deepEqual(await search(q,'A'),[],q)
     assert.deepEqual(await search('mine-from-admin','A'),[200012])
     assert.deepEqual(await search('mine-from-admin','B'),[])
+    assert.deepEqual(await search('custom-native'),[])
+    assert.deepEqual(await search('custom-native','A'),[])
     assert.deepEqual(await search('pendant'),[101,102,200010,200011])
     assert.deepEqual(await search('200010'),[200010])
     assert.deepEqual(await search('010123456200010'),[101])

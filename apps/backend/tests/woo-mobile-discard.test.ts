@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
-import { WooMobileOrders } from '../src/lib/woo-mobile-orders'
+import { WooMobileOrders } from '../src/compat/woo-mobile/orders'
 
 test('discard removes only an owned, unsubmitted mobile draft and serializes with invoice submission', async () => {
   const db = new PGlite()

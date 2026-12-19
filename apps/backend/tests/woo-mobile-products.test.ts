@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
-import { listWooMobileProducts, wooProductIdSql } from '../src/lib/woo-mobile-products'
+import { listWooMobileProducts, wooProductIdSql } from '../src/compat/woo-mobile/products'
 
 test('the Woo product include request returns the published products with the exact leaderboard IDs, prices and images', async () => {
   const db = new PGlite()

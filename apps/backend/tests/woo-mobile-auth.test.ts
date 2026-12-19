@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { database } from '../src/modules/payment-shared/security'
-import { issueWooMobilePassword, requireWooMobileStaff, wooMobileReadOwner } from '../src/lib/woo-mobile-auth'
+import { issueWooMobilePassword, requireWooMobileStaff, wooMobileReadOwner } from '../src/compat/woo-mobile/auth'
 import { mobileAdminPage, mobileApprovalPage, mobileApprovalPost, mobileLoginPage, mobileLoginPost, mobileNewPassword,
-  mobileNonce, mobilePasswords, mobileRevokePassword, mobileUser } from '../src/lib/woo-mobile-auth-http'
+  mobileNonce, mobilePasswords, mobileRevokePassword, mobileUser } from '../src/compat/woo-mobile/auth-http'
 
 function response() {
   return {
@@ -23,7 +23,8 @@ function response() {
 test('Direct Woo site login, renewable device passwords, browser pairing and access revocation',async t=>{
   const env={...process.env}, origin='https://woo.example'
   Object.assign(process.env,{WOO_MOBILE_ENABLED:'true', COOKIE_SECRET:'a'.repeat(40), STOREFRONT_URL:origin,
-    STAFF_ACCESS_ENABLED:'true',FEISHU_DEFAULT_ROLE:'',DATABASE_URL:'postgres://mobile-auth-test'})
+    STAFF_ACCESS_ENABLED:'true',STAFF_IAM_ENABLED:'false',STAFF_PASSWORD_LOGIN_ENABLED:'true',
+    FEISHU_DEFAULT_ROLE:'',DATABASE_URL:'postgres://mobile-auth-test'})
   const sql=new PGlite()
   t.after(async()=>{
     await sql.close()
@@ -37,10 +38,17 @@ test('Direct Woo site login, renewable device passwords, browser pairing and acc
     INSERT INTO d4u_content_record(id,key,payload) VALUES ('grant_1','staff:staff_1','{"enabled":true,"pages":["invoices"],"create_invoices":true}');`)
   t.mock.method(database(process.env.DATABASE_URL!),'query',(query:string,args:any[])=>sql.query(query,args))
   const login={log:'Staff@example.com',pwd:'staff password'}
-  const scope={resolve:()=>({authenticate:async(provider:string,input:any)=>{
-    assert.equal(provider,'emailpass')
-    return {success:input.body.email==='staff@example.com' && input.body.password===login.pwd,authIdentity:{app_metadata:{user_id:'staff_1'}}}
-  }})}
+  const scope={resolve:()=>({
+    async authenticate(provider:string,input:any){
+      assert.equal(provider,'emailpass')
+      return {success:input.body.email==='staff@example.com' && input.body.password===login.pwd,
+        authIdentity:{id:'identity_1',app_metadata:{user_id:'staff_1'}}}
+    },
+    async listAuthMfa(filters:{auth_identity_id:string,status:string}){
+      assert.deepEqual(filters,{auth_identity_id:'identity_1',status:'enabled'})
+      return []
+    },
+  })}
   const call = async (handler:any, req:any={})=>{
     const res=response()
     await handler({headers:{},body:{},query:{},scope,...req},res)
@@ -48,17 +56,17 @@ test('Direct Woo site login, renewable device passwords, browser pairing and acc
   }
   const loginPage=await call(mobileLoginPage)
   assert.match(loginPage.body,/name="loginform"/)
-  const deniedLogin=await call(mobileLoginPost,{body:{...login,pwd:'wrong'}})
+  const deniedLogin=await call(mobileLoginPost,{headers:{origin},body:{...login,pwd:'wrong'}})
   assert.match(deniedLogin.body,/login_error/); assert.ok(!deniedLogin.headers['Set-Cookie'])
   const nonceURL=origin+'/wp-admin/admin-ajax.php?action=rest-nonce'
-  const signedIn=await call(mobileLoginPost,{body:{...login,redirect_to:nonceURL}})
+  const signedIn=await call(mobileLoginPost,{headers:{origin},body:{...login,redirect_to:nonceURL}})
   assert.equal(signedIn.headers.Location,nonceURL)
   assert.match(signedIn.headers['Set-Cookie'],/; Secure; HttpOnly; SameSite=Strict/)
   const cookie=signedIn.headers['Set-Cookie'].split(';')[0]
   const session={cookie}
   const nonce=(await call(mobileNonce,{headers:session,query:{action:'rest-nonce'}})).body
   assert.match(nonce,/^[a-z0-9]+$/)
-  const csrfHeaders={cookie,'x-wp-nonce':nonce}
+  const csrfHeaders={cookie,'x-wp-nonce':nonce,origin}
   assert.equal((await call(mobileNewPassword,{headers:session,body:{name:'iPhone'}})).statusCode,401)
   assert.equal((await call(mobileNewPassword,{headers:{...csrfHeaders,origin:'https://other.test'},body:{name:'iPhone'}})).statusCode,401)
   const paired=await call(mobileNewPassword,{headers:csrfHeaders,body:{name:'iPhone'}})
@@ -80,6 +88,7 @@ test('Direct Woo site login, renewable device passwords, browser pairing and acc
   assert.equal(devices.length,1); assert.equal(devices[0].uuid,uuid)
   assert.ok(!('digest' in devices[0])); assert.ok(!('password' in devices[0]))
   const stored=await sql.query("SELECT payload FROM d4u_content_record WHERE id=$1",['woo_device_'+uuid])
+  assert.equal(stored.rows.length,1)
   assert.ok(!JSON.stringify(stored.rows).includes(password))
   assert.match((await call(mobileAdminPage,{headers:session})).body,/Revoke/)
 

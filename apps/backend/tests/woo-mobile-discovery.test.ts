@@ -4,7 +4,7 @@ import { XMLParser } from 'fast-xml-parser'
 import { GET as systemStatus } from '../src/api/wp-json/wc/v3/system_status/route'
 import { GET as generalSettings } from '../src/api/wp-json/wc/v3/settings/general/route'
 import { GET as orderTotals } from '../src/api/wp-json/wc/v3/reports/orders/totals/route'
-import { mobileGeneralSettings, mobileSiteIndex, mobileSystemStatus, mobileXmlRpc } from '../src/lib/woo-mobile-discovery'
+import { mobileGeneralSettings, mobileSiteIndex, mobileSystemStatus, mobileXmlRpc } from '../src/compat/woo-mobile/discovery'
 import { wooError } from '../src/lib/woocommerce-contract'
 
 const fixtureOrigin = 'https://mobile.example.invalid'

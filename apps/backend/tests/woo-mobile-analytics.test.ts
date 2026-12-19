@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
-import { wooMobileStats } from '../src/lib/woo-mobile-analytics'
-import { mobileProductsReportRows, productsLeaderboard, topSellingProducts } from '../src/lib/woo-mobile-leaderboards'
+import { wooMobileStats } from '../src/compat/woo-mobile/analytics'
+import { mobileProductsReportRows, productsLeaderboard, topSellingProducts } from '../src/compat/woo-mobile/leaderboards'
 import { database } from '../src/modules/payment-shared/security'
 import { GET as revenueRoute } from '../src/api/wp-json/wc-analytics/reports/revenue/stats/route'
 import { GET as ordersRoute } from '../src/api/wp-json/wc-analytics/reports/orders/stats/route'
@@ -16,6 +16,7 @@ test('mobile revenue and order stats group native payments and Woo history by lo
   t.mock.method(database(process.env.DATABASE_URL), 'query', (sql:string,args:any[]) => db.query(sql,args))
   await db.exec(`
     CREATE TABLE "order"(id text,display_id int,version int,metadata jsonb,currency_code text,created_at timestamptz,is_draft_order boolean DEFAULT false,deleted_at timestamptz);
+    CREATE TABLE d4u_custom_order(medusa_order_id text,deleted_at timestamptz);
     CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
     CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
     CREATE TABLE payment_collection(id text,amount numeric,deleted_at timestamptz);
@@ -32,10 +33,13 @@ test('mobile revenue and order stats group native payments and Woo history by lo
       ('native',11,1,'{"woo_mobile_staff_id":"a","woo_mobile_fees":[{}]}','usd','2026-01-01 03:00Z'),
       ('admin',12,1,'{"invoice_created_by":"a"}','usd','2026-01-02 03:00Z'),
       ('other',13,1,'{"woo_mobile_staff_id":"b"}','usd','2026-01-02 03:00Z'),
-      ('pending',14,1,'{"woo_mobile_staff_id":"a"}','usd','2026-01-02 03:00Z');
+      ('pending',14,1,'{"woo_mobile_staff_id":"a"}','usd','2026-01-02 03:00Z'),
+      ('custom',15,1,'{"invoice_created_by":"a"}','usd','2026-01-02 03:00Z');
+    INSERT INTO d4u_custom_order(medusa_order_id) VALUES ('custom');
     INSERT INTO order_summary SELECT id,version,jsonb_build_object('current_order_total',CASE id WHEN 'native' THEN 50 WHEN 'admin' THEN 24 ELSE 8 END),NULL FROM "order";
     INSERT INTO order_payment_collection SELECT id,'pc-'||id,NULL FROM "order";
-    INSERT INTO payment VALUES ('p1','pc-native',50,'2026-01-02 00:00Z'),('p2','pc-admin',24,'2026-01-02 03:00Z'),('p3','pc-other',8,'2026-01-02 02:00Z'),('p4','pc-pending',8,NULL);
+    INSERT INTO payment VALUES ('p1','pc-native',50,'2026-01-02 00:00Z'),('p2','pc-admin',24,'2026-01-02 03:00Z'),('p3','pc-other',8,'2026-01-02 02:00Z'),('p4','pc-pending',8,NULL),
+      ('p5','pc-custom',8,'2026-01-02 03:00Z');
     INSERT INTO capture VALUES ('c1','p1',20,'2026-01-01 15:59:59Z'),('c2','p1',30,'2026-01-01 16:00Z'),('c3','p4',1,'2026-01-02 02:00Z');
     INSERT INTO refund VALUES ('r1','p1',10,'2026-01-02 15:59:59.999Z'),('r2','p1',40,'2026-01-03 15:00Z');
     INSERT INTO order_item VALUES ('native','l1',1,NULL,1),('admin','l2',1,NULL,2);
@@ -118,7 +122,7 @@ test('mobile revenue and order stats group native payments and Woo history by lo
       INSERT INTO "return" VALUES ('ret-1','admin','2026-01-02T12:00:00Z');
       INSERT INTO return_item VALUES ('ret-1','l2',1);
       INSERT INTO order_line_item(id,unit_price,is_tax_inclusive,product_id) VALUES ('l3',8,false,'prod-43');
-      INSERT INTO order_item(order_id,item_id,version,quantity) VALUES ('other','l3',1,1),('pending','l3',1,20);
+      INSERT INTO order_item(order_id,item_id,version,quantity) VALUES ('other','l3',1,1),('pending','l3',1,20),('custom','l3',1,1);
       UPDATE d4u_content_record SET payload=jsonb_set(payload,'{items,0,metadata}',(payload#>'{items,0,metadata}')||'{"_product_id":"42","_line_total":"60.00"}')
         WHERE key='order:1';
       UPDATE d4u_content_record SET payload=jsonb_set(payload,'{items,0,metadata}',(payload#>'{items,0,metadata}')||'{"_product_id":"42","_line_total":"-8"}')

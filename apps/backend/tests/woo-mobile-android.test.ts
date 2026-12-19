@@ -2,9 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import * as orderDetailRoute from '../src/api/wp-json/wc/v3/orders/[id]/route'
-import { saveMobileDraft } from '../src/lib/woo-mobile-order-routes'
-import { parseMobileAmount } from '../src/lib/woo-mobile-order-input'
-import { WooMobileOrders } from '../src/lib/woo-mobile-orders'
+import { saveMobileDraft } from '../src/compat/woo-mobile/order-routes'
+import { parseMobileAmount } from '../src/compat/woo-mobile/order-input'
+import { WooMobileOrders } from '../src/compat/woo-mobile/orders'
 
 // Woo Android 26.1: OrderCreateEditRepository.createOrUpdateOrder and
 // OrderRestClient.toNetworkRequest. Only the initial POST has attribution.
