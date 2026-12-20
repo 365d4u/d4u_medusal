@@ -267,6 +267,7 @@ function createWave1StaffMockMedusa() {
     delayedDetailEnteredResolve: null as (() => void) | null,
     delayRevokeMs: 0,
     concurrentHookBeforeNextWrite: null as (() => void) | null,
+    afterNextRolePutHook: null as (() => void) | null,
     clearSyncCooldown: () => {
       syncState.manualSyncAfter = null
     },
@@ -709,7 +710,16 @@ function createWave1StaffMockMedusa() {
       })
       roles = sim.nextRoles
       revNum++
-      return sendJson(200, { revision: currentRevision(), role: sim.createdOrUpdatedRole })
+      const responsePayload = {
+        revision: currentRevision(),
+        role: structuredClone(sim.createdOrUpdatedRole),
+      }
+      if (hooks.afterNextRolePutHook) {
+        const fn = hooks.afterNextRolePutHook
+        hooks.afterNextRolePutHook = null
+        fn()
+      }
+      return sendJson(200, responsePayload)
     }
 
     if (roleIdMatch && method === 'DELETE') {
@@ -1425,6 +1435,12 @@ test(`Item 317 Wave 2 Staff Directory RBAC E2E (${BASE_PATH || 'root'})`, { time
       // Click 「立即刷新」 -> full snapshot loads & 3-way merges remote description + email-log + local tracking!
       await page.click('[data-testid="staff-post-save-retry-btn"]')
       await page.waitForSelector('[data-testid="staff-post-save-refresh-warning"]', { state: 'detached' })
+      // R3: Top sync bar must also clear the stale 「已暂停保存」 warning notice once retry succeeds!
+      assert.equal(
+        await page.locator('[data-testid="directory-sync-notice"]').count(),
+        0,
+        'R3: residual top sync warning notice must clear after retry refresh succeeds'
+      )
       assert.equal(
         await page.locator('[data-testid="role-desc-input"]').inputValue(),
         '同步期间他人更新的说明'
@@ -1476,6 +1492,67 @@ test(`Item 317 Wave 2 Staff Directory RBAC E2E (${BASE_PATH || 'root'})`, { time
         'R2 P2-1: saving an employee must NEVER clear unsaved role description draft'
       )
       await page.waitForSelector('[data-testid="role-dirty-badge"]')
+    })
+
+    await t.test('11. R3 P1-2: Role PUT v3 followed by post-save readback v4 merges concurrent description B so next save never reverts to A', async () => {
+      await page.click('[data-testid="staff-main-tab-roles"]')
+      await page.click('[data-testid="role-item-role_ops_base"]')
+      await page.fill('[data-testid="role-desc-input"]', '说明A_本次保存')
+
+      // Right after PUT commits v3 with 说明A_本次保存 (before client post-save readback runs),
+      // simulate another admin updating description to 说明B_并发更新 at v4!
+      hooks.afterNextRolePutHook = () => {
+        hooks.mutateRoleConcurrent('role_ops_base', {
+          description: '说明B_并发更新',
+        })
+      }
+
+      await page.click('[data-testid="role-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+
+      // Post-save readback returned v4 with 说明B_并发更新 -> editor MUST update to B (not stay on A)!
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="role-desc-input"]') as HTMLTextAreaElement | null)
+            ?.value === '说明B_并发更新'
+      )
+      assert.equal(
+        await page.locator('[data-testid="role-dirty-badge"]').count(),
+        0,
+        'R3 P1-2: editor should be cleanly synced to v4 description B with no false dirty badge'
+      )
+
+      // Now only check `reviews`, preview and save -> BOTH preview and PUT must preserve 说明B_并发更新!
+      await page.click('[data-testid="role-subtab-permissions"]')
+      await page.click('[data-testid="role-perm-checkbox-reviews"]')
+      await page.click('[data-testid="role-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+
+      const lastPreview = [...hooks.capturedRequests]
+        .reverse()
+        .find(r => r.method === 'POST' && r.pathname === '/admin/staff-access/preview')
+      const lastPut = [...hooks.capturedRequests]
+        .reverse()
+        .find(r => r.method === 'PUT' && r.pathname === '/admin/staff-access/roles/role_ops_base')
+      assert.ok(lastPreview && lastPut)
+      assert.equal(
+        (lastPreview.body.role as { description: string }).description,
+        '说明B_并发更新',
+        'R3 P1-2: next preview must carry concurrent description B, never stale A'
+      )
+      assert.equal(
+        (lastPut.body.role as { description: string }).description,
+        '说明B_并发更新',
+        'R3 P1-2: next PUT must preserve concurrent description B, never revert to A'
+      )
+      assert.ok(
+        (lastPut.body.role as { permissions: string[] }).permissions.includes('reviews'),
+        'R3 P1-2: next PUT must include newly checked reviews permission'
+      )
     })
 
     assert.deepEqual(leakedRootApiRequests, [], `Leaked root /api requests: ${JSON.stringify(leakedRootApiRequests)}`)

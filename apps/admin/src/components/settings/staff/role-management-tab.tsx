@@ -149,11 +149,16 @@ export function RoleManagementTab({
     setValidationError(null)
     setMergeNotice(null)
     setFieldConflicts([])
+    fieldConflictsRef.current = []
     setDeletedRoleNotice(null)
     if (lastSavedRoleId) {
       const saved = roles.find(r => r.id === lastSavedRoleId)
       if (saved) {
         const snap = roleToDraft(saved)
+        isCreatingRef.current = false
+        selectedRoleIdRef.current = saved.id
+        baselineRef.current = snap
+        draftRef.current = snap
         setIsCreating(false)
         setSelectedRoleId(saved.id)
         setBaseline(snap)
@@ -163,15 +168,24 @@ export function RoleManagementTab({
     }
     if (roles.length > 0) {
       const snap = roleToDraft(roles[0])
+      isCreatingRef.current = false
+      selectedRoleIdRef.current = roles[0].id
+      baselineRef.current = snap
+      draftRef.current = snap
       setIsCreating(false)
       setSelectedRoleId(roles[0].id)
       setBaseline(snap)
       setDraft(snap)
     } else {
+      const empty = emptyRoleDraft()
+      isCreatingRef.current = true
+      selectedRoleIdRef.current = null
+      baselineRef.current = null
+      draftRef.current = empty
       setIsCreating(true)
       setSelectedRoleId(null)
       setBaseline(null)
-      setDraft(emptyRoleDraft())
+      setDraft(empty)
     }
   }, [roleSaveVersion, lastSavedRoleId, roles])
 

@@ -130,6 +130,7 @@ export function StaffAccessPanel() {
         setEmployeeConflictBanner(null)
         setPostSaveRefreshWarning(null)
         setWorkspaceRefreshRequired(false)
+        setSyncNotice(prev => (prev && prev.type !== 'info' ? null : prev))
         if (options.triggerMerge) {
           setRefreshMergeNonce(n => n + 1)
         }
@@ -456,10 +457,11 @@ export function StaffAccessPanel() {
         setRoleSaveVersion(v => v + 1)
       }
 
-      // Attempt full refresh; if it fails, keep the saved state and warn clearly (never revert to stale data or claim full refresh!)
+      // Attempt full refresh & 3-way merge for BOTH role and employee saves so concurrent edits (e.g. PUT v3 -> readback v4)
+      // are immediately merged into the editor & baseline rather than silently overwritten on the next save!
       const refreshed = await loadWorkspace({
         silent: true,
-        triggerMerge: isEmployeeSave,
+        triggerMerge: true,
         suppressErrorToast: true,
       })
 
