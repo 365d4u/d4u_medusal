@@ -49,7 +49,7 @@ test('Woo authentication preserves Basic and query credentials and fails closed'
   assert.throws(()=>authenticateWoo({},credentials,{}),{status:503})
   assert.doesNotThrow(()=>authenticateWoo({},credentials,{WOO_COMPAT_API_KEYS:JSON.stringify([{...credentials}])}))
 })
-test('Woo parameters match observed callers, timezone boundaries and PHP integer amounts',()=>{
+test('Woo parameters match observed callers, timezone boundaries and decimal invoice amounts',()=>{
   assert.deepEqual(statusIds(['00123','-1','missing','123','4abc',0]),['123','4'])
   assert.deepEqual(statusIds('-1,0'),[])
   assert.throws(()=>statusIds([]),{code:'invalid_order_ids'})
@@ -59,11 +59,14 @@ test('Woo parameters match observed callers, timezone boundaries and PHP integer
   assert.equal(q.page,2)
   for(const query of [{page:'-1'},{per_page:101},{order:'desc; SELECT 1'},{after:'tomorrow'},{status:'captured'}])assert.throws(()=>listOptions(query))
   assert.throws(()=>listOptions({after:'2026-03-08T02:30:00'},'America/Los_Angeles'))
-  assert.equal(createInput({name:'<b>Custom Piece</b>',amount:'12.9',respond_id:'42'}).amount,12)
-  const crm=createInput({name:'Fee',amount:'1e2',crm_id:'42'}).metadata
+  assert.equal(createInput({name:'<b>Custom Piece</b>',amount:'12.9',respond_id:'42'}).amount,12.9)
+  const crm=createInput({name:'Fee',amount:'12.09',crm_id:'42'}).metadata
   assert.ok('_crm' in crm);assert.equal(crm._crm,'42')
   assert.throws(()=>createInput({name:'Fee',amount:1,respond_id:'1',crm_id:'2'}),{code:'invalid_source_id'})
-  assert.throws(()=>createInput({name:'Fee',amount:0.99,respond_id:'1'}),{code:'invalid_amount'})
+  assert.equal(createInput({name:'Fee',amount:0.99,respond_id:'1'}).amount,0.99)
+  for (const amount of ['1e2', '12.009', '12abc', '0.00', '-3']) {
+    assert.throws(()=>createInput({name:'Fee',amount,crm_id:'42'}),{code:'invalid_amount'})
+  }
 })
 test('Source flags, token aliases and existing Medusa links remain consistent',()=>{
   const r={token:'a'.repeat(64)},key=invoiceCompatKey(r.token)

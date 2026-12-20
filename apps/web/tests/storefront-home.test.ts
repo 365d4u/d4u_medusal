@@ -262,6 +262,24 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
     assert.equal(noDiscount.discountPercent, null)
   })
 
+  it('preserves the live-sale hero, accessible label and complete statement video pair', () => {
+    const previewUrl = 'https://img.3654u.top/c365/preview.mp4'
+    const videoUrl = 'https://img.3654u.top/c365/statement.mp4'
+    const settings = projectHomepageSettings({
+      slides: [
+        { pc_image_url: 'https://img.3654u.top/c365/live.jpg', alt: 'Live collection', show_during_live_sale: true },
+        { pc_image_url: 'https://img.3654u.top/c365/regular.jpg' },
+      ],
+      statement_video: { preview_url: previewUrl, video_url: videoUrl },
+    })
+    assert.deepEqual(settings.statementVideo, { previewUrl, videoUrl })
+    assert.deepEqual(settings.slides.filter(s => s.showDuringLiveSale).map(s => s.alt), ['Live collection'])
+    assert.equal(projectHomepageSettings({
+      statement_video: { preview_url: previewUrl, video_url: 'https://untrusted.invalid/video.mp4' },
+    }).statementVideo, null)
+    assert.equal(projectHomepageSettings({ statement_video: { video_url: videoUrl } }).statementVideo, null)
+  })
+
   it('projects homepage settings, merges categories cleanly, and strips private fields from reviews', () => {
     const settings = projectHomepageSettings({
       data: {
