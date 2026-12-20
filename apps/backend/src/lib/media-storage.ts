@@ -6,6 +6,13 @@ const prefixes = { test: 'test_c365/medusa/', production: 'c365/medusa/' } as co
 const privatePrefixes = { test: 'test_c365/medusa-private/', production: 'c365/medusa-private/' } as const
 type Environment = keyof typeof prefixes
 
+// The production default is R2 even when MEDUSA_MEDIA_PROVIDER is unset.
+export function allowReviewMediaRelay(env: NodeJS.ProcessEnv = process.env) {
+  if (env.NODE_ENV === 'production' || env.BUSINESS_ENVIRONMENT === 'production') return false
+  return env.MEDUSA_MEDIA_PROVIDER === 'local' ||
+    (env.MEDUSA_MEDIA_PROVIDER === 'cos' && env.ALLOW_REVIEW_MEDIA_RELAY === 'true')
+}
+
 export type R2FileOptions = {
   publicFiles: S3FileServiceOptions
   privateFiles?: S3FileServiceOptions

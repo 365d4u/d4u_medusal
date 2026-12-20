@@ -7,8 +7,19 @@ export function cosFileOptions(env:NodeJS.ProcessEnv=process.env){
   bucket:env.COS_BUCKET,region:env.COS_REGION,endpoint:`https://cos.${env.COS_REGION}.myqcloud.com`,prefix:env.COS_PREFIX,
   acl:false,additional_client_config:{forcePathStyle:false,requestChecksumCalculation:'WHEN_REQUIRED',responseChecksumValidation:'WHEN_REQUIRED'}}
 }
-export function reviewMediaType(data:Buffer){
- if(!Buffer.isBuffer(data)||data.length<12||data.length>10*1024*1024)return null
- const ext=data.subarray(0,3).equals(Buffer.from([255,216,255]))?'jpg':data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'png':data.subarray(0,4).toString()==='RIFF'&&data.subarray(8,12).toString()==='WEBP'?'webp':/^GIF8[79]a$/.test(data.subarray(0,6).toString())?'gif':data.subarray(4,8).toString()==='ftyp'&&/^(isom|iso2|mp4[12]|avc1|M4V )$/.test(data.subarray(8,12).toString())?'mp4':null
- return ext?{ext,type:ext==='mp4'?'video':'image',mimeType:ext==='mp4'?'video/mp4':ext==='jpg'?'image/jpeg':'image/'+ext}:null
+export function imageHeaderType(data: Buffer) {
+  if (data.subarray(0, 3).equals(Buffer.from([255, 216, 255]))) return 'image/jpeg'
+  if (data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png'
+  if (data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP') return 'image/webp'
+  if (/^GIF8[79]a$/.test(data.toString('latin1', 0, 6))) return 'image/gif'
+  return null
+}
+
+export function reviewMediaType(data: Buffer) {
+  if (!Buffer.isBuffer(data) || data.length < 12 || data.length > 10 * 1024 * 1024) return null
+  const mimeType = imageHeaderType(data)
+  if (mimeType) return { ext: mimeType === 'image/jpeg' ? 'jpg' : mimeType.slice(6), type: 'image', mimeType }
+  if (data.toString('latin1', 4, 8) === 'ftyp' && /^(isom|iso2|mp4[12]|avc1|M4V )$/.test(data.toString('latin1', 8, 12)))
+    return { ext: 'mp4', type: 'video', mimeType: 'video/mp4' }
+  return null
 }

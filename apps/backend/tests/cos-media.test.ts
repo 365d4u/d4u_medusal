@@ -16,13 +16,16 @@ test('Review media allows only this COS upload namespace and matching image/vide
  for(const bad of [url.replace('media.example.com','evil.example.com'),url.replace('/test/','/production/'),url+'?x=1',url.replace('review-','../review-'),'/review-media/11111111-1111-4111-8111-111111111111.png'])assert.equal(validReviewMedia({url:bad,type:'image'},env),false)
  assert.equal(validReviewMedia({url,type:'video'},env),false);assert.equal(reviewMediaType(png)?.mimeType,'image/png');assert.equal(reviewMediaType(Buffer.from('<script>fake image</script>')),null);assert.equal(reviewMediaType(Buffer.alloc(10*1024*1024+1)),null)
 })
-test('Review upload uses File Module memory bytes and returns errors without local fallback',async()=>{
+test('Explicit non-production COS relay uses File Module memory bytes without local fallback',async t=>{
+ const before=process.env
+ process.env={...env,BUSINESS_ENVIRONMENT:'test',ALLOW_REVIEW_MEDIA_RELAY:'true'}
+ t.after(()=>{process.env=before})
  const auth_context={actor_type:'customer',actor_id:'cos-customer'}
  let received:any,result:any,status=200
  const res:any={status:(s:number)=>{status=s;return res},json:(v:any)=>{result=v;return res}}
- await POST({auth_context,body:png,scope:{resolve:()=>({createFiles:async(f:any)=>{received=f;return {url:'https://media.example.com/upload.png'}}})}} as any,res)
+ await POST({auth_context,headers:{},body:png,scope:{resolve:()=>({createFiles:async(f:any)=>{received=f;return {url:'https://media.example.com/upload.png'}}})}} as any,res)
  assert.equal(received.content,png.toString('base64'));assert.equal(received.access,'public');assert.equal(received.mimeType,'image/png');assert.deepEqual(result,{url:'https://media.example.com/upload.png',type:'image'})
- await POST({auth_context,body:png,scope:{resolve:()=>({createFiles:async()=>{throw Error('secret credentials')}})}} as any,res)
+ await POST({auth_context,headers:{},body:png,scope:{resolve:()=>({createFiles:async()=>{throw Error('secret credentials')}})}} as any,res)
  assert.equal(status,502);assert.doesNotMatch(JSON.stringify(result),/secret credentials/)
 })
 test('COS deletion uses individual objects, checks every key before deleting and propagates errors',async()=>{

@@ -14,6 +14,10 @@ import { authenticateStaffIam, guardPassword, legacyFeishu, logoutOnNativeSessio
 import { limitPaymentReturns } from '../lib/payment-return-limit'
 import { limitTrackingIp } from '../lib/tracking/store-http'
 import { readSmsConsent } from '../lib/sms-consent-http'
+import { allowReviewMediaRelay } from '../lib/media-storage'
+
+const reviewMediaBytes = express.raw({ type:'application/octet-stream', limit:'10mb', inflate:false })
+const imageUploadJson = express.json({ limit:'4kb', inflate:false })
 
 const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
   res.setHeader('Cache-Control','private, no-store, max-age=0')
@@ -84,13 +88,20 @@ export default defineMiddlewares({ routes: [
     authenticate('customer',['bearer','session'],{ allowUnauthenticated:true, requireMfa:true }), validateAccountAccess(),
   ] },
   { matcher: '/store/review-media', method: 'POST', bodyParser: false, middlewares: [
-    authenticate('customer',['bearer','session']), validateAccountAccess(),
-    express.raw({type:'application/octet-stream',limit:'10mb'}),
+    authenticate('customer',['bearer','session']), privateStoreHeaders, validateAccountAccess(),
+    // Leave the stream untouched in direct-upload mode. The route returns 410.
+    (req,res,next) => allowReviewMediaRelay() ? reviewMediaBytes(req,res,next) : next(),
+  ] },
+  { matcher: '/store/review-media-upload/*', method: 'POST', bodyParser: false, middlewares: [
+    privateStoreHeaders, authenticate('customer',['bearer']), validateAccountAccess(), imageUploadJson,
   ] },
   { matcher: '/store/review-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'}, middlewares: [
     authenticate('customer',['bearer','session']), validateAccountAccess(),
   ] },
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
+  { matcher: '/admin/r2-media-upload/*', method: 'POST', bodyParser: false, middlewares: [
+    privateAccountHeaders, imageUploadJson,
+  ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/*', middlewares: [authenticateStaffIam, adminIntegrationAccess] },
   { matcher: '/auth/staff/iam/console/exchange', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
