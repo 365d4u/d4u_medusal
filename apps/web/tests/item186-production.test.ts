@@ -290,11 +290,12 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
 
   before(async () => { browser = await chromium.launch() })
   after(async () => { await browser?.close() })
-  beforeEach(async () => {
+  async function setupPage(scale = 1) {
     notifyStatus = undefined
     calls.length = replies.length = errors.length = 0
     page = await browser.newPage({
       baseURL: origin,
+      ...(scale > 1 && { isMobile: true, hasTouch: true, deviceScaleFactor: scale, viewport: {width: 375, height: 667} }),
       extraHTTPHeaders: { 'X-Real-IP': '203.0.113.45', 'CF-Connecting-IP': '192.0.2.99' },
     })
     page.setDefaultTimeout(5000)
@@ -304,12 +305,16 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     })
     await page.route('**/*', route => {
       const url = new URL(route.request().url())
+      if (url.origin === 'https://frame.example.test') return route.fulfill({
+        contentType:'text/html',
+        body:'<!doctype html><style>body{margin:0}input{height:44px;box-sizing:border-box;width:50%}input:first-child{width:100%;margin-bottom:18px}</style><body><input id="first"><input id="second"><input id="third"></body>',
+      })
       if (url.origin !== origin) return route.abort()
       if (url.pathname.startsWith('/vendor/oceanpayment-')) {
         return route.fulfill({ contentType: 'application/javascript', body:
           `window.onePageApplePay = window.Oceanpayment = { init() {
              const node=document.getElementById('oceanpayment-element')
-             if (node) node.innerHTML='<iframe id="oceanpayment-iframe-card" srcdoc="test"></iframe>'
+             if (node) node.innerHTML='<iframe id="oceanpayment-iframe-card" width="100%" height="125" ${scale > 1 ? 'src="https://frame.example.test/"' : 'srcdoc="test"'}></iframe>'
           }, checkout(fields) { window.submitted = fields.order_number; window.submissionCount = (window.submissionCount || 0) + 1 } }` })
       }
       return route.continue()
@@ -323,7 +328,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     terms = page.getByRole('checkbox', { name: /By proceeding with/ })
     email = page.getByTestId('invoice-email')
     street = page.getByTestId('invoice-shipping-address-1')
-  })
+  }
+  beforeEach(async () => { await setupPage() })
   afterEach(async () => {
     await page?.close()
     assert.deepEqual(errors, [])
@@ -389,6 +395,45 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.goto(thankYou + '?payment_return=1')
     await page.getByText('Payment not confirmed').waitFor()
     assert.equal(await receipt.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  for (const scale of [2, 3]) it('keeps all three card fields visible and tappable at mobile scale ' + scale, async () => {
+    await page.close()
+    await setupPage(scale)
+    replies.push(unpaid)
+    await page.goto(link)
+    const host = page.locator('#oceanpayment-element')
+    const fields = page.frameLocator('#oceanpayment-iframe-card').locator('input')
+    await fields.nth(2).waitFor()
+    await page.locator('iframe[title="Layout measurement"]').waitFor({ state: 'detached' })
+    for (const [width, height] of [[375,667], [667,375], [320,568]]) {
+      await page.setViewportSize({width,height})
+      await page.locator('iframe[title="Layout measurement"]').waitFor({ state: 'detached' })
+      await host.evaluate(el => el.scrollIntoView({block:'start', behavior:'instant'}))
+      await secure.focus()
+      await page.waitForFunction(() => Math.abs(document.getElementById('oceanpayment-element')!.getBoundingClientRect().top -
+        (window.visualViewport?.offsetTop ?? 0)) < 2)
+      const box = await host.boundingBox()
+      assert.ok(box && box.width >= 240 && box.height >= 120 && box.height <= 135)
+      const viewport = await fields.first().evaluate(el => [el.ownerDocument.documentElement.clientWidth,el.ownerDocument.documentElement.clientHeight])
+      assert.ok(Math.abs(viewport[0] - box.width) <= 1 && viewport[1] >= 122)
+      for (const [index,x,y] of [[0,.5,22],[1,.25,84],[2,.75,84]]) {
+        await page.touchscreen.tap(box.x + x*box.width, box.y + y)
+        assert.ok(await fields.nth(index).evaluate(el => el.ownerDocument.activeElement === el))
+      }
+      // Chrome can preserve a slight pinch zoom across orientation changes.
+      const visible = await page.evaluate(() => ({
+        scroll: window.scrollX, width: visualViewport!.width, scale: visualViewport!.scale,
+      }))
+      assert.equal(visible.scroll, 0)
+      assert.ok(box.x >= 0 && box.x + box.width <= visible.width + 1)
+      assert.ok(Math.abs(width - visible.width * visible.scale) < 1)
+      await pay.scrollIntoViewIfNeeded()
+      assert.ok(await pay.isVisible())
+    }
+    await secure.evaluate(el => el.setAttribute('height','195'))
+    await page.waitForFunction(() => document.getElementById('oceanpayment-element')?.clientHeight === 195)
     assert.deepEqual(apiPaths(), ['GET'])
   })
 

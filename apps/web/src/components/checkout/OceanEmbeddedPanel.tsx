@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
+import { fitSecureCardFrame } from './secure-card-frame'
 import { isAllowedOceanRedirectUrl } from '@/lib/cart-api'
 import { getOceanMessageGuardForWindow, OCEAN_PROD_ORIGIN, OCEAN_SANDBOX_ORIGIN } from '@/lib/ocean-message-guard'
 
@@ -154,6 +155,7 @@ export function OceanEmbeddedPanel({
 
   useEffect(() => {
     let cancelled = false
+    let releaseFrame: (() => void) | undefined
     const mountedAttemptRef = attemptRef
     let timeout: ReturnType<typeof setTimeout> | undefined
     const mountToken = `${mountedAttemptRef}:${++oceanMountSequence}`
@@ -289,6 +291,7 @@ export function OceanEmbeddedPanel({
           const frame = containerRef.current?.querySelector<HTMLIFrameElement>('#oceanpayment-iframe-card')
           if (!frame) throw new Error('Card form unavailable')
           frame.title = 'Secure card details'
+          releaseFrame = fitSecureCardFrame(frame)
           frame.addEventListener('load', () => {
             if (isStale()) return
             clearTimeout(timeout)
@@ -316,6 +319,7 @@ export function OceanEmbeddedPanel({
 
     return () => {
       cancelled = true
+      releaseFrame?.()
       clearTimeout(timeout)
       onInlineCardChange?.(null)
       setProcessing(false)
@@ -377,12 +381,11 @@ export function OceanEmbeddedPanel({
         />
       ) : (
         <>
-          <div
-            id="oceanpayment-element"
-            className={onInlineCardChange
-              ? 'min-h-[150px] w-full border border-[#aaa] bg-white p-2 [&_iframe]:block [&_iframe]:w-full'
-              : 'min-h-[135px] w-full rounded-lg bg-white p-2 border border-[#e5e5e5]'}
-          />
+          <div className={onInlineCardChange
+            ? 'min-h-[150px] w-full border border-[#aaa] bg-white p-2'
+            : 'min-h-[135px] w-full rounded-lg bg-white p-2 border border-[#e5e5e5]'}>
+            <div id="oceanpayment-element" className="w-full [&_iframe]:block [&_iframe]:w-full" />
+          </div>
           {!onInlineCardChange && <Button
             type="button"
             variant="primary"
