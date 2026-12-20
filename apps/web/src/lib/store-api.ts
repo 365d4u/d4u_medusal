@@ -376,6 +376,18 @@ export function resolvePaymentCardItemTitle(
   return item.custom_order_no
 }
 
+export function isInternalCustomOrderNo(orderNo?: string | null): boolean {
+  const trimmed = typeof orderNo === 'string' ? orderNo.trim() : ''
+  if (!trimmed) return true
+  return (
+    /^CO[_-][0-9a-f-]{16,}$/i.test(trimmed) ||
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      trimmed
+    ) ||
+    /^[0-9a-f]{32}$/i.test(trimmed)
+  )
+}
+
 export function formatPaymentCardItemKind(
   kind?: PublicPaymentCardItem['item_kind'] | string
 ): string {
@@ -383,7 +395,8 @@ export function formatPaymentCardItemKind(
     case 'shipping_fee_bill':
       return 'Shipping Fee'
     case 'new_draft_deposit':
-      return 'Draft Deposit'
+    case 'draft_deposit':
+      return 'Design Deposit'
     case 'active_order_installment':
       return 'Order Installment'
     case 'active_order_balance':

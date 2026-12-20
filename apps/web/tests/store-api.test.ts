@@ -25,6 +25,7 @@ import {
   hashBillingAddress,
   isAllowedOceanEndpoint,
   isAllowedPaypalEndpoint,
+  isInternalCustomOrderNo,
   parseRetryAfterSeconds,
   resolveOceanCheckoutUrl,
   resolvePaymentCardItemTitle,
@@ -1002,8 +1003,16 @@ describe('Store API request contracts and honest error mapping', () => {
     )
     assert.equal(
       formatPaymentCardItemKind(card.items[0].item_kind),
-      'Draft Deposit'
+      'Design Deposit'
     )
+    assert.equal(formatPaymentCardItemKind('draft_deposit'), 'Design Deposit')
+    assert.equal(isInternalCustomOrderNo('CO_550e8400-e29b-41d4-a716-446655440000'), true)
+    assert.equal(isInternalCustomOrderNo('CO_0195a1b2c3d47e8f9a0b1c2d3e4f5a6b'), true)
+    assert.equal(isInternalCustomOrderNo('550e8400-e29b-41d4-a716-446655440000'), true)
+    assert.equal(isInternalCustomOrderNo(''), true)
+    assert.equal(isInternalCustomOrderNo('D4U-2026-297'), false)
+    assert.equal(isInternalCustomOrderNo('CO-2026-8841'), false)
+    assert.equal(isInternalCustomOrderNo('CO_2026_0101'), false)
 
     assert.equal(card.items[1].label, '18K Rose Gold Pavé Eternity Band')
     assert.equal(card.items[1].item_kind, 'active_order_installment')

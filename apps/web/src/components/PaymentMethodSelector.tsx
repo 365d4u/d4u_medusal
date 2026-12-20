@@ -138,14 +138,9 @@ export function PaymentMethodSelector({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-base sm:text-lg font-semibold text-[#0B0B0B]">
-          Select Payment Method
-        </h3>
-        <span className="text-[11px] font-medium tracking-[0.08em] uppercase text-[#737373]">
-          Encrypted Checkout
-        </span>
-      </div>
+      <h3 className="text-base sm:text-lg font-semibold text-[#0B0B0B]">
+        Select Payment Method
+      </h3>
 
       {oceanBlocked ? (
         <Alert variant="warning" title="Single-Transaction Card Limit Reached">
