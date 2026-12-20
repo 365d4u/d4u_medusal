@@ -267,6 +267,9 @@ function createWave1StaffMockMedusa() {
     delayedDetailEnteredResolve: null as (() => void) | null,
     delayRevokeMs: 0,
     concurrentHookBeforeNextWrite: null as (() => void) | null,
+    clearSyncCooldown: () => {
+      syncState.manualSyncAfter = null
+    },
     capturedRequests: [] as Array<{ method: string; pathname: string; body: Record<string, unknown> }>,
     revokedCalls: [] as Array<{ openId: string; revision: string }>,
     syncCount: 0,
@@ -597,6 +600,11 @@ function createWave1StaffMockMedusa() {
       hooks.capturedRequests.push({ method, pathname, body })
       const target = people.find(p => p.openId === body.openId)
       if (!target) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
+      // Capture snapshot BEFORE awaiting delay so delayed response genuinely delivers pre-save revision & state!
+      const capturedPayload = {
+        revision: currentRevision(),
+        employee: structuredClone(projectEmployee(target, roles)),
+      }
       if (hooks.delayEmployeeDetailOpenId && hooks.delayEmployeeDetailOpenId === target.openId) {
         hooks.delayEmployeeDetailOpenId = null
         hooks.delayedDetailEnteredResolve?.()
@@ -605,10 +613,7 @@ function createWave1StaffMockMedusa() {
         })
         hooks.delayedDetailRelease = null
       }
-      return sendJson(200, {
-        revision: currentRevision(),
-        employee: projectEmployee(target, roles),
-      })
+      return sendJson(200, capturedPayload)
     }
 
     if (pathname === '/admin/staff-access/employees/revoke' && method === 'POST') {
@@ -1319,6 +1324,158 @@ test(`Item 317 Wave 2 Staff Directory RBAC E2E (${BASE_PATH || 'root'})`, { time
       // Retry recovers cleanly
       await page.click('[data-testid="staff-error-retry-btn"]')
       await page.waitForSelector('[data-testid="directory-sync-bar"]')
+    })
+
+    await t.test('8. R2 P1-1: Late pre-save employee detail response (old revision) never rolls back newly saved permission', async () => {
+      await page.click('[data-testid="staff-main-tab-employees"]')
+      await page.waitForSelector('[data-testid="employee-table"]')
+
+      // Delay 林安's pre-save detail response (captures old revision WITHOUT `product-reviews`)
+      hooks.delayedDetailEnteredPromise = new Promise<void>(resolve => {
+        hooks.delayedDetailEnteredResolve = resolve
+      })
+      hooks.delayEmployeeDetailOpenId = 'ou_ops_lin'
+
+      await page.locator('[data-employee-name="林安"]').click()
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]')
+      await hooks.delayedDetailEnteredPromise
+
+      // While pre-save detail is still in flight, check `product-reviews` and SAVE!
+      await page.click('[data-testid="employee-tab-direct"]')
+      await page.click('[data-testid="employee-direct-perm-checkbox-product-reviews"]')
+      await page.click('[data-testid="employee-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+
+      // Confirm `product-reviews` is checked after save
+      assert.equal(
+        await page.locator('[data-testid="employee-direct-perm-checkbox-product-reviews"]').getAttribute('data-state'),
+        'checked'
+      )
+
+      // Now release the stale pre-save detail response (old revision without `product-reviews`)!
+      hooks.delayedDetailRelease?.()
+      await page.waitForTimeout(200)
+
+      // MUST STILL be checked (never rolled back by stale pre-save detail!)
+      assert.equal(
+        await page.locator('[data-testid="employee-direct-perm-checkbox-product-reviews"]').getAttribute('data-state'),
+        'checked',
+        'R2 P1-1: late pre-save detail response must NEVER uncheck newly saved product-reviews'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]', { state: 'detached' })
+    })
+
+    await t.test('9. R2 P1-2: Repeated refresh preserves unresolved conflicts, and sync+503 readback pauses save until full merge', async () => {
+      // 9a. Repeated Refresh MUST NOT clear unresolved same-field conflict!
+      await page.click('[data-testid="staff-main-tab-roles"]')
+      await page.click('[data-testid="role-item-role_ops_base"]')
+      await page.fill('[data-testid="role-desc-input"]', '本地待决冲突说明')
+      hooks.concurrentHookBeforeNextWrite = () => {
+        hooks.mutateRoleConcurrent('role_ops_base', {
+          description: '远端并发冲突说明',
+        })
+      }
+      await page.click('[data-testid="role-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="preview-conflict-alert"]')
+      await page.click('[data-testid="preview-conflict-reload-btn"]')
+      await page.waitForSelector('[data-testid="role-merge-conflicts"]')
+
+      // Click top 「刷新列表」 WITHOUT picking a conflict resolution -> conflict MUST remain & save MUST stay disabled!
+      await page.click('[data-testid="staff-refresh-btn"]')
+      await page.waitForTimeout(250)
+      await page.waitForSelector('[data-testid="role-merge-conflicts"]')
+      assert.equal(
+        await page.locator('[data-testid="role-save-preview-btn"]').isDisabled(),
+        true,
+        'R2 P1-2: second refresh must NOT clear unresolved conflict or unlock save'
+      )
+      // Resolve explicitly
+      await page.click('[data-testid="role-conflict-use-remote-description"]')
+      await page.waitForSelector('[data-testid="role-merge-conflicts"]', { state: 'detached' })
+
+      // 9b. Manual sync 200 + directory readback 503 MUST pause save until full snapshot merges!
+      hooks.clearSyncCooldown()
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="directory-sync-bar"]')
+      await page.click('[data-testid="role-item-role_ops_base"]')
+      await page.click('[data-testid="role-subtab-permissions"]')
+      await page.click('[data-testid="role-perm-checkbox-tracking"]')
+
+      // Concurrent admin updates description + adds email-log; sync succeeds (200) but follow-up GET /directory returns 503!
+      hooks.mutateRoleConcurrent('role_ops_base', {
+        description: '同步期间他人更新的说明',
+        permissions: ['orders', 'products', 'customers', 'inventory', 'email-log'],
+      })
+      hooks.failNextDirectoryWith503 = true
+      await page.click('[data-testid="directory-sync-btn"]')
+      await page.waitForSelector('[data-testid="staff-post-save-refresh-warning"]')
+
+      // Preview & save MUST be locked while full readback has not succeeded!
+      assert.equal(
+        await page.locator('[data-testid="role-save-preview-btn"]').isDisabled(),
+        true,
+        'R2 P1-2: save must be paused after sync 200 + readback 503 so stale draft cannot overwrite concurrent edits'
+      )
+
+      // Click 「立即刷新」 -> full snapshot loads & 3-way merges remote description + email-log + local tracking!
+      await page.click('[data-testid="staff-post-save-retry-btn"]')
+      await page.waitForSelector('[data-testid="staff-post-save-refresh-warning"]', { state: 'detached' })
+      assert.equal(
+        await page.locator('[data-testid="role-desc-input"]').inputValue(),
+        '同步期间他人更新的说明'
+      )
+      assert.equal(
+        await page.locator('[data-testid="role-perm-checkbox-email-log"]').getAttribute('data-state'),
+        'checked'
+      )
+      assert.equal(
+        await page.locator('[data-testid="role-perm-checkbox-tracking"]').getAttribute('data-state'),
+        'checked'
+      )
+      assert.equal(
+        await page.locator('[data-testid="role-save-preview-btn"]').isDisabled(),
+        false
+      )
+      await page.click('[data-testid="role-reset-btn"]')
+    })
+
+    await t.test('10. R2 P2-1: Saving an employee in Employee tab preserves selected role & unsaved role draft', async () => {
+      await page.click('[data-testid="staff-main-tab-roles"]')
+      await page.click('[data-testid="role-item-role_finance"]')
+      await page.fill('[data-testid="role-desc-input"]', '切页保存员工后仍须保留的财务角色草稿')
+      await page.waitForSelector('[data-testid="role-dirty-badge"]')
+
+      // Switch to Employee tab and save a direct grant on 谢锋
+      await page.click('[data-testid="staff-main-tab-employees"]')
+      await page.locator('[data-employee-name="谢锋"]').click()
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]')
+      await page.click('[data-testid="employee-tab-direct"]')
+      await page.click('[data-testid="employee-direct-perm-checkbox-manage_payment_limit"]')
+      await page.click('[data-testid="employee-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]', { state: 'detached' })
+
+      // Switch back to Role tab -> MUST STILL have role_finance selected with its unsaved draft intact!
+      await page.click('[data-testid="staff-main-tab-roles"]')
+      assert.equal(
+        await page.locator('[data-testid="role-name-input"]').inputValue(),
+        '财务对账',
+        'R2 P2-1: saving an employee must NEVER reset the selected role in Role Management tab'
+      )
+      assert.equal(
+        await page.locator('[data-testid="role-desc-input"]').inputValue(),
+        '切页保存员工后仍须保留的财务角色草稿',
+        'R2 P2-1: saving an employee must NEVER clear unsaved role description draft'
+      )
+      await page.waitForSelector('[data-testid="role-dirty-badge"]')
     })
 
     assert.deepEqual(leakedRootApiRequests, [], `Leaked root /api requests: ${JSON.stringify(leakedRootApiRequests)}`)

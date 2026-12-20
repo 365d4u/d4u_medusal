@@ -478,6 +478,28 @@ test('P1-2: 3-way baseline merge preserves concurrent remote edits and flags ove
   assert.equal(roleConflict.conflicts[0].localDisplay, '本地修改的说明')
   assert.equal(roleConflict.conflicts[0].remoteDisplay, '另一位管理员更新后的说明')
 
+  // R2 P1-2: Clicking Refresh a second time WITHOUT resolving conflict MUST preserve the conflict!
+  const roleConflictSecondRefresh = mergeRoleDraftOnRefresh({
+    baseline: roleConflict.newBaseline,
+    draft: roleConflict.merged,
+    remote: { ...roleRemote, permissions: [...roleRemote.permissions], subjects: [...roleRemote.subjects] },
+    existingConflicts: roleConflict.conflicts,
+    locale: 'zh-CN',
+  })
+  assert.equal(roleConflictSecondRefresh.conflicts.length, 1)
+  assert.equal(roleConflictSecondRefresh.conflicts[0].field, 'description')
+  assert.equal(roleConflictSecondRefresh.conflicts[0].remoteDisplay, '另一位管理员更新后的说明')
+
+  // Once draft converges with remote value, conflict resolves automatically
+  const roleConflictConverged = mergeRoleDraftOnRefresh({
+    baseline: roleConflictSecondRefresh.newBaseline,
+    draft: { ...roleConflictSecondRefresh.merged, description: '另一位管理员更新后的说明' },
+    remote: { ...roleRemote, permissions: [...roleRemote.permissions], subjects: [...roleRemote.subjects] },
+    existingConflicts: roleConflictSecondRefresh.conflicts,
+    locale: 'zh-CN',
+  })
+  assert.equal(roleConflictConverged.conflicts.length, 0)
+
   // Employee non-overlapping merge: remote adds direct `orders`, local adds direct `email-log`
   const empBase = {
     roleIds: ['role_custom_adv'],

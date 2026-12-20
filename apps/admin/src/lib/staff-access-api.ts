@@ -1088,18 +1088,38 @@ export function mergeRoleDraftOnRefresh(params: {
   baseline: StaffRoleInput
   draft: StaffRoleInput
   remote: StaffRoleInput
+  existingConflicts?: readonly MergeFieldConflict[]
   locale?: AdminLocale
 }): RoleMergeResult {
   const isEn = params.locale === 'en'
   const { baseline, draft, remote } = params
+  const existing = params.existingConflicts || []
+  const hasUnresolvedName = existing.some(c => c.field === 'name')
+  const hasUnresolvedDesc = existing.some(c => c.field === 'description')
   const conflicts: MergeFieldConflict[] = []
   const remoteChanges: string[] = []
 
-  // 1. Name 3-way merge
+  // 1. Name 3-way merge (preserve unresolved conflicts across repeated refreshes until resolved or converged)
   const localNameChanged = draft.name.trim() !== baseline.name.trim()
   const remoteNameChanged = remote.name.trim() !== baseline.name.trim()
   let mergedName = remote.name
-  if (!localNameChanged) {
+  let baselineName = remote.name
+  if (hasUnresolvedName) {
+    if (draft.name.trim() === remote.name.trim()) {
+      mergedName = remote.name
+      baselineName = remote.name
+    } else {
+      mergedName = draft.name
+      baselineName = baseline.name
+      conflicts.push({
+        field: 'name',
+        label: isEn ? 'Role Name' : '角色名称',
+        localDisplay: draft.name.trim() || (isEn ? '(empty)' : '（空）'),
+        remoteDisplay: remote.name.trim() || (isEn ? '(empty)' : '（空）'),
+        remoteValue: remote.name,
+      })
+    }
+  } else if (!localNameChanged) {
     mergedName = remote.name
     if (remoteNameChanged) {
       remoteChanges.push(
@@ -1112,6 +1132,7 @@ export function mergeRoleDraftOnRefresh(params: {
     mergedName = remote.name
   } else {
     mergedName = draft.name
+    baselineName = baseline.name
     conflicts.push({
       field: 'name',
       label: isEn ? 'Role Name' : '角色名称',
@@ -1121,11 +1142,27 @@ export function mergeRoleDraftOnRefresh(params: {
     })
   }
 
-  // 2. Description 3-way merge
+  // 2. Description 3-way merge (preserve unresolved conflicts across repeated refreshes until resolved or converged)
   const localDescChanged = draft.description.trim() !== baseline.description.trim()
   const remoteDescChanged = remote.description.trim() !== baseline.description.trim()
   let mergedDescription = remote.description
-  if (!localDescChanged) {
+  let baselineDescription = remote.description
+  if (hasUnresolvedDesc) {
+    if (draft.description.trim() === remote.description.trim()) {
+      mergedDescription = remote.description
+      baselineDescription = remote.description
+    } else {
+      mergedDescription = draft.description
+      baselineDescription = baseline.description
+      conflicts.push({
+        field: 'description',
+        label: isEn ? 'Description' : '角色职责说明',
+        localDisplay: draft.description.trim() || (isEn ? '(empty)' : '（空）'),
+        remoteDisplay: remote.description.trim() || (isEn ? '(empty)' : '（空）'),
+        remoteValue: remote.description,
+      })
+    }
+  } else if (!localDescChanged) {
     mergedDescription = remote.description
     if (remoteDescChanged) {
       remoteChanges.push(
@@ -1138,6 +1175,7 @@ export function mergeRoleDraftOnRefresh(params: {
     mergedDescription = remote.description
   } else {
     mergedDescription = draft.description
+    baselineDescription = baseline.description
     conflicts.push({
       field: 'description',
       label: isEn ? 'Description' : '角色职责说明',
@@ -1202,7 +1240,11 @@ export function mergeRoleDraftOnRefresh(params: {
       permissions: [...mergedPerms],
       subjects: [...mergedSubjMap.values()],
     },
-    newBaseline: cloneRoleInput(remote),
+    newBaseline: {
+      ...cloneRoleInput(remote),
+      name: baselineName,
+      description: baselineDescription,
+    },
     conflicts,
     remoteChanges,
   }
@@ -1212,10 +1254,13 @@ export function mergeEmployeeDraftOnRefresh(params: {
   baseline: StaffEmployeeInput
   draft: StaffEmployeeInput
   remote: StaffEmployeeInput
+  existingConflicts?: readonly MergeFieldConflict[]
   locale?: AdminLocale
 }): EmployeeMergeResult {
   const isEn = params.locale === 'en'
   const { baseline, draft, remote } = params
+  const existing = params.existingConflicts || []
+  const hasUnresolvedSuper = existing.some(c => c.field === 'isSuperAdmin')
   const conflicts: MergeFieldConflict[] = []
   const remoteChanges: string[] = []
 
@@ -1261,11 +1306,39 @@ export function mergeEmployeeDraftOnRefresh(params: {
     )
   }
 
-  // 3. SuperAdmin boolean 3-way merge
+  // 3. SuperAdmin boolean 3-way merge (preserve unresolved conflict across repeated refreshes)
   const localSuperChanged = draft.directGrant.isSuperAdmin !== baseline.directGrant.isSuperAdmin
   const remoteSuperChanged = remote.directGrant.isSuperAdmin !== baseline.directGrant.isSuperAdmin
   let mergedSuper = remote.directGrant.isSuperAdmin
-  if (!localSuperChanged) {
+  let baselineSuper = remote.directGrant.isSuperAdmin
+  if (hasUnresolvedSuper) {
+    if (draft.directGrant.isSuperAdmin === remote.directGrant.isSuperAdmin) {
+      mergedSuper = remote.directGrant.isSuperAdmin
+      baselineSuper = remote.directGrant.isSuperAdmin
+    } else {
+      mergedSuper = draft.directGrant.isSuperAdmin
+      baselineSuper = baseline.directGrant.isSuperAdmin
+      conflicts.push({
+        field: 'isSuperAdmin',
+        label: isEn ? 'Super Administrator' : '超级管理员开关',
+        localDisplay: draft.directGrant.isSuperAdmin
+          ? isEn
+            ? 'Enabled'
+            : '开启'
+          : isEn
+            ? 'Disabled'
+            : '关闭',
+        remoteDisplay: remote.directGrant.isSuperAdmin
+          ? isEn
+            ? 'Enabled'
+            : '开启'
+          : isEn
+            ? 'Disabled'
+            : '关闭',
+        remoteValue: remote.directGrant.isSuperAdmin,
+      })
+    }
+  } else if (!localSuperChanged) {
     mergedSuper = remote.directGrant.isSuperAdmin
     if (remoteSuperChanged) {
       remoteChanges.push(
@@ -1280,6 +1353,7 @@ export function mergeEmployeeDraftOnRefresh(params: {
     mergedSuper = remote.directGrant.isSuperAdmin
   } else {
     mergedSuper = draft.directGrant.isSuperAdmin
+    baselineSuper = baseline.directGrant.isSuperAdmin
     conflicts.push({
       field: 'isSuperAdmin',
       label: isEn ? 'Super Administrator' : '超级管理员开关',
@@ -1309,7 +1383,13 @@ export function mergeEmployeeDraftOnRefresh(params: {
         permissions: [...mergedDirect],
       },
     },
-    newBaseline: cloneEmployeeInput(remote),
+    newBaseline: {
+      ...cloneEmployeeInput(remote),
+      directGrant: {
+        ...cloneEmployeeInput(remote).directGrant,
+        isSuperAdmin: baselineSuper,
+      },
+    },
     conflicts,
     remoteChanges,
   }

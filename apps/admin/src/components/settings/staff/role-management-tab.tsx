@@ -47,6 +47,7 @@ export interface RoleManagementTabProps {
   employeeByOpenId: ReadonlyMap<string, StaffEmployee>
   departmentAccessEnabled: boolean
   previewing: boolean
+  mutationsPaused?: boolean
   conflictBanner: string | null
   onReloadWorkspace: () => void
   onRequestSaveRole: (params: {
@@ -57,10 +58,10 @@ export interface RoleManagementTabProps {
   onRequestDeleteRole: (role: StaffRole) => void
   onDirtyChange?: (dirty: boolean) => void
   onEditingRoleIdChange?: (roleId: string | null) => void
-  /** Incremented whenever a save/delete succeeds so the tab syncs its draft & baseline cleanly. */
+  /** Incremented ONLY when a role create/update/delete succeeds (never on employee save). */
   lastSavedRoleId: string | null
-  saveSuccessNonce: number
-  /** Incremented whenever server data is refreshed (409 reload, manual sync, refresh button) for baseline-aware 3-way merge. */
+  roleSaveVersion: number
+  /** Incremented whenever server data is refreshed (409 reload, manual sync, refresh button, or employee save) for baseline-aware 3-way merge. */
   refreshMergeNonce: number
 }
 
@@ -91,6 +92,7 @@ export function RoleManagementTab({
   employeeByOpenId,
   departmentAccessEnabled,
   previewing,
+  mutationsPaused = false,
   conflictBanner,
   onReloadWorkspace,
   onRequestSaveRole,
@@ -98,7 +100,7 @@ export function RoleManagementTab({
   onDirtyChange,
   onEditingRoleIdChange,
   lastSavedRoleId,
-  saveSuccessNonce,
+  roleSaveVersion,
   refreshMergeNonce,
 }: RoleManagementTabProps) {
   const { locale, t } = useAdminI18n()
@@ -123,6 +125,8 @@ export function RoleManagementTab({
   draftRef.current = draft
   const baselineRef = React.useRef(baseline)
   baselineRef.current = baseline
+  const fieldConflictsRef = React.useRef(fieldConflicts)
+  fieldConflictsRef.current = fieldConflicts
   const isCreatingRef = React.useRef(isCreating)
   isCreatingRef.current = isCreating
   const selectedRoleIdRef = React.useRef(selectedRoleId)
@@ -137,11 +141,11 @@ export function RoleManagementTab({
     onEditingRoleIdChange?.(isCreating ? null : selectedRoleId)
   }, [isCreating, selectedRoleId, onEditingRoleIdChange])
 
-  // Sync after a confirmed save or delete
-  const prevSaveNonceRef = React.useRef(saveSuccessNonce)
+  // Sync ONLY after a confirmed role save or delete (never triggered by employee saves!)
+  const prevRoleSaveVersionRef = React.useRef(roleSaveVersion)
   React.useEffect(() => {
-    if (saveSuccessNonce === prevSaveNonceRef.current) return
-    prevSaveNonceRef.current = saveSuccessNonce
+    if (roleSaveVersion === prevRoleSaveVersionRef.current) return
+    prevRoleSaveVersionRef.current = roleSaveVersion
     setValidationError(null)
     setMergeNotice(null)
     setFieldConflicts([])
@@ -169,7 +173,7 @@ export function RoleManagementTab({
       setBaseline(null)
       setDraft(emptyRoleDraft())
     }
-  }, [saveSuccessNonce, lastSavedRoleId, roles])
+  }, [roleSaveVersion, lastSavedRoleId, roles])
 
   // Baseline-aware 3-way merge on server refresh / 409 conflict reload
   const prevRefreshNonceRef = React.useRef(refreshMergeNonce)
@@ -207,7 +211,11 @@ export function RoleManagementTab({
     const remoteSnap = roleToDraft(freshRole)
     const baseSnap = baselineRef.current
     const currentDraft = draftRef.current
-    if (!baseSnap || !isRoleDraftDirty(currentDraft, baseSnap)) {
+    const existingConflicts = fieldConflictsRef.current
+    if (
+      (!baseSnap || !isRoleDraftDirty(currentDraft, baseSnap)) &&
+      existingConflicts.length === 0
+    ) {
       setBaseline(remoteSnap)
       setDraft(remoteSnap)
       setFieldConflicts([])
@@ -216,9 +224,10 @@ export function RoleManagementTab({
     }
 
     const merged = mergeRoleDraftOnRefresh({
-      baseline: baseSnap,
+      baseline: baseSnap || remoteSnap,
       draft: currentDraft,
       remote: remoteSnap,
+      existingConflicts,
       locale,
     })
     setBaseline(merged.newBaseline)
@@ -231,12 +240,6 @@ export function RoleManagementTab({
         locale === 'en'
           ? `Merged server updates (${merged.remoteChanges.join('; ')}) with your local changes. Review and preview again before saving.`
           : `已按字段增量合并服务端最新变更（${merged.remoteChanges.join('；')}），您的本地修改已保留。请核对后重新点击「预览影响并保存」。`
-      )
-    } else {
-      setMergeNotice(
-        locale === 'en'
-          ? 'Latest server data loaded with your draft preserved. Preview again before saving.'
-          : '已同步最新服务端数据并保留您的本地修改，请重新点击「预览影响并保存」。'
       )
     }
   }, [refreshMergeNonce, roles, locale])
@@ -299,7 +302,11 @@ export function RoleManagementTab({
       }
       return
     }
-    if (baseline) {
+    if (selectedRole) {
+      const snap = roleToDraft(selectedRole)
+      setBaseline(snap)
+      setDraft(snap)
+    } else if (baseline) {
       setDraft({
         name: baseline.name,
         description: baseline.description,
@@ -312,18 +319,24 @@ export function RoleManagementTab({
   const handleResolveConflict = (field: MergeFieldConflict['field'], choice: 'local' | 'remote') => {
     const conflict = fieldConflicts.find(c => c.field === field)
     if (!conflict) return
-    if (choice === 'remote') {
-      if (field === 'name' && typeof conflict.remoteValue === 'string') {
-        setDraft(prev => ({ ...prev, name: conflict.remoteValue as string }))
-      } else if (field === 'description' && typeof conflict.remoteValue === 'string') {
-        setDraft(prev => ({ ...prev, description: conflict.remoteValue as string }))
+    if (field === 'name' && typeof conflict.remoteValue === 'string') {
+      const remoteVal = conflict.remoteValue
+      setBaseline(prev => (prev ? { ...prev, name: remoteVal } : prev))
+      if (choice === 'remote') {
+        setDraft(prev => ({ ...prev, name: remoteVal }))
+      }
+    } else if (field === 'description' && typeof conflict.remoteValue === 'string') {
+      const remoteVal = conflict.remoteValue
+      setBaseline(prev => (prev ? { ...prev, description: remoteVal } : prev))
+      if (choice === 'remote') {
+        setDraft(prev => ({ ...prev, description: remoteVal }))
       }
     }
     setFieldConflicts(prev => prev.filter(c => c.field !== field))
   }
 
   const handlePreviewAndSave = () => {
-    if (fieldConflicts.length > 0) return
+    if (fieldConflicts.length > 0 || mutationsPaused) return
     const err = validateRoleDraft({
       draft,
       existingRoles: roles,
@@ -538,7 +551,7 @@ export function RoleManagementTab({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={previewing}
+                      disabled={previewing || mutationsPaused}
                       onClick={() => onRequestDeleteRole(selectedRole)}
                       data-testid="role-delete-btn"
                       className="h-8 border-red-200 bg-[#FFFFFF] text-xs text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-900/60 dark:bg-zinc-950 dark:text-red-400"
@@ -564,7 +577,12 @@ export function RoleManagementTab({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={previewing || fieldConflicts.length > 0 || (!isCreating && !dirty)}
+                    disabled={
+                      previewing ||
+                      mutationsPaused ||
+                      fieldConflicts.length > 0 ||
+                      (!isCreating && !dirty)
+                    }
                     onClick={handlePreviewAndSave}
                     data-testid="role-save-preview-btn"
                     className="h-8 bg-[#0B0B0B] px-3.5 text-xs text-[#FFFFFF] hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"

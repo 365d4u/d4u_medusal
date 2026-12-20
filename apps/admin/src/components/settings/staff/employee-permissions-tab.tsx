@@ -33,6 +33,7 @@ import {
   type MergeFieldConflict,
   type StaffDepartmentNode,
   type StaffEmployee,
+  type StaffEmployeeDetail,
   type StaffEmployeeInput,
   type StaffEmployeeStatus,
   type StaffPermission,
@@ -82,16 +83,18 @@ export interface EmployeePermissionsTabProps {
   departmentAccessEnabled: boolean
   previewing: boolean
   revoking: boolean
+  mutationsPaused?: boolean
   conflictBanner: string | null
   onReloadWorkspace: () => void
-  onLoadEmployeeDetail: (openId: string) => Promise<StaffEmployee | null>
+  onLoadEmployeeDetail: (openId: string) => Promise<StaffEmployeeDetail | null>
   onRequestSaveEmployee: (params: {
     employee: StaffEmployee
     draft: StaffEmployeeInput
   }) => void
   onRevokeEmployee: (employee: StaffEmployee) => Promise<boolean>
   onDirtyChange?: (dirty: boolean) => void
-  saveSuccessNonce: number
+  /** Incremented ONLY when an employee save succeeds (invalidates pre-save in-flight detail requests). */
+  employeeSaveVersion: number
   refreshMergeNonce: number
 }
 
@@ -118,13 +121,14 @@ export function EmployeePermissionsTab({
   departmentAccessEnabled,
   previewing,
   revoking,
+  mutationsPaused = false,
   conflictBanner,
   onReloadWorkspace,
   onLoadEmployeeDetail,
   onRequestSaveEmployee,
   onRevokeEmployee,
   onDirtyChange,
-  saveSuccessNonce,
+  employeeSaveVersion,
   refreshMergeNonce,
 }: EmployeePermissionsTabProps) {
   const { locale, t } = useAdminI18n()
@@ -151,6 +155,8 @@ export function EmployeePermissionsTab({
   const drawerOpenRef = React.useRef(false)
   const baselineRef = React.useRef<StaffEmployeeInput | null>(null)
   const draftRef = React.useRef<StaffEmployeeInput | null>(null)
+  const fieldConflictsRef = React.useRef<MergeFieldConflict[]>([])
+  fieldConflictsRef.current = fieldConflicts
   const revokingLocalRef = React.useRef(false)
 
   const setBaselineSynced = React.useCallback((next: StaffEmployeeInput | null) => {
@@ -190,8 +196,12 @@ export function EmployeePermissionsTab({
       const remoteSnap = employeeToDraft(fresh)
       const currentBase = baselineRef.current
       const currentDraft = draftRef.current
+      const existingConflicts = fieldConflictsRef.current
 
-      if (!currentBase || !currentDraft || !isEmployeeDraftDirty(currentDraft, currentBase)) {
+      if (
+        (!currentBase || !currentDraft || !isEmployeeDraftDirty(currentDraft, currentBase)) &&
+        existingConflicts.length === 0
+      ) {
         setBaselineSynced(remoteSnap)
         setDraftSynced(remoteSnap)
         setFieldConflicts([])
@@ -202,9 +212,10 @@ export function EmployeePermissionsTab({
       }
 
       const merged = mergeEmployeeDraftOnRefresh({
-        baseline: currentBase,
-        draft: currentDraft,
+        baseline: currentBase || remoteSnap,
+        draft: currentDraft || remoteSnap,
         remote: remoteSnap,
+        existingConflicts,
         locale,
       })
       setBaselineSynced(merged.newBaseline)
@@ -218,22 +229,18 @@ export function EmployeePermissionsTab({
             ? `Merged server updates (${merged.remoteChanges.join('; ')}) with your local edits. Review and preview again.`
             : `已按字段增量合并服务端最新变更（${merged.remoteChanges.join('；')}），您的本地修改已保留。请核对后重新预览保存。`
         )
-      } else if (options.announceIfCleanMerge) {
-        setMergeNotice(
-          locale === 'en'
-            ? 'Latest server data loaded with your draft preserved. Preview again before saving.'
-            : '已同步最新服务端数据并保留您的本地修改，请重新点击「预览影响并保存」。'
-        )
       }
     },
     [locale, setBaselineSynced, setDraftSynced]
   )
 
-  // Sync baseline & draft cleanly after a confirmed save
-  const prevSaveNonceRef = React.useRef(saveSuccessNonce)
+  // P1-1 & P2-1: Sync baseline & draft cleanly after a confirmed employee save AND invalidate all pre-save in-flight detail requests!
+  const prevEmpSaveVersionRef = React.useRef(employeeSaveVersion)
   React.useEffect(() => {
-    if (saveSuccessNonce === prevSaveNonceRef.current) return
-    prevSaveNonceRef.current = saveSuccessNonce
+    if (employeeSaveVersion === prevEmpSaveVersionRef.current) return
+    prevEmpSaveVersionRef.current = employeeSaveVersion
+    ++detailReqSeqRef.current
+    setDetailLoading(false)
     if (!activeOpenIdRef.current) return
     const updated = employees.find(e => e.openId === activeOpenIdRef.current)
     if (updated) {
@@ -245,7 +252,7 @@ export function EmployeePermissionsTab({
       setMergeNotice(null)
       setFieldConflicts([])
     }
-  }, [saveSuccessNonce, employees, setBaselineSynced, setDraftSynced])
+  }, [employeeSaveVersion, employees, setBaselineSynced, setDraftSynced])
 
   // P1-2: Baseline-aware 3-way merge when workspace refreshes (409 reload / manual sync / refresh button)
   const prevRefreshNonceRef = React.useRef(refreshMergeNonce)
@@ -260,11 +267,11 @@ export function EmployeePermissionsTab({
       reconcileWithRemoteEmployee(fromList, { announceIfCleanMerge: true })
     }
 
-    // Also pull latest detail endpoint guarded by sequence + identity
+    // Also pull latest detail endpoint guarded by sequence + identity + revision
     const seq = ++detailReqSeqRef.current
     setDetailLoading(true)
     void onLoadEmployeeDetail(targetOpenId)
-      .then(fresh => {
+      .then(detail => {
         if (
           seq !== detailReqSeqRef.current ||
           !drawerOpenRef.current ||
@@ -272,8 +279,8 @@ export function EmployeePermissionsTab({
         ) {
           return
         }
-        if (fresh && fresh.openId === targetOpenId) {
-          reconcileWithRemoteEmployee(fresh)
+        if (detail?.employee && detail.employee.openId === targetOpenId) {
+          reconcileWithRemoteEmployee(detail.employee)
         }
       })
       .finally(() => {
@@ -330,7 +337,7 @@ export function EmployeePermissionsTab({
     setDetailLoading(true)
 
     try {
-      const fresh = await onLoadEmployeeDetail(targetOpenId)
+      const detail = await onLoadEmployeeDetail(targetOpenId)
       if (
         seq !== detailReqSeqRef.current ||
         !drawerOpenRef.current ||
@@ -338,8 +345,8 @@ export function EmployeePermissionsTab({
       ) {
         return
       }
-      if (fresh && fresh.openId === targetOpenId) {
-        reconcileWithRemoteEmployee(fresh)
+      if (detail?.employee && detail.employee.openId === targetOpenId) {
+        reconcileWithRemoteEmployee(detail.employee)
       }
     } finally {
       if (seq === detailReqSeqRef.current) {
@@ -422,14 +429,19 @@ export function EmployeePermissionsTab({
   }
 
   const handleResetDraft = () => {
-    if (!baselineRef.current) return
-    setDraftSynced({
-      roleIds: [...baselineRef.current.roleIds],
-      directGrant: {
-        isSuperAdmin: baselineRef.current.directGrant.isSuperAdmin,
-        permissions: [...baselineRef.current.directGrant.permissions],
-      },
-    })
+    if (selectedEmployee) {
+      const snap = employeeToDraft(selectedEmployee)
+      setBaselineSynced(snap)
+      setDraftSynced(snap)
+    } else if (baselineRef.current) {
+      setDraftSynced({
+        roleIds: [...baselineRef.current.roleIds],
+        directGrant: {
+          isSuperAdmin: baselineRef.current.directGrant.isSuperAdmin,
+          permissions: [...baselineRef.current.directGrant.permissions],
+        },
+      })
+    }
     setValidationError(null)
     setMergeNotice(null)
     setFieldConflicts([])
@@ -438,21 +450,32 @@ export function EmployeePermissionsTab({
   const handleResolveConflict = (field: MergeFieldConflict['field'], choice: 'local' | 'remote') => {
     const conflict = fieldConflicts.find(c => c.field === field)
     if (!conflict) return
-    if (choice === 'remote' && field === 'isSuperAdmin' && typeof conflict.remoteValue === 'boolean') {
-      setDraftSynced(prev =>
-        prev
+    if (field === 'isSuperAdmin' && typeof conflict.remoteValue === 'boolean') {
+      const remoteVal = conflict.remoteValue
+      setBaselineSynced(
+        baselineRef.current
           ? {
-              ...prev,
-              directGrant: { ...prev.directGrant, isSuperAdmin: conflict.remoteValue as boolean },
+              ...baselineRef.current,
+              directGrant: { ...baselineRef.current.directGrant, isSuperAdmin: remoteVal },
             }
-          : prev
+          : null
       )
+      if (choice === 'remote') {
+        setDraftSynced(prev =>
+          prev
+            ? {
+                ...prev,
+                directGrant: { ...prev.directGrant, isSuperAdmin: remoteVal },
+              }
+            : prev
+        )
+      }
     }
     setFieldConflicts(prev => prev.filter(c => c.field !== field))
   }
 
   const handlePreviewAndSave = () => {
-    if (!selectedEmployee || !draft || fieldConflicts.length > 0) return
+    if (!selectedEmployee || !draft || fieldConflicts.length > 0 || mutationsPaused) return
     const err = validateEmployeeDraft({
       employee: selectedEmployee,
       draft,
@@ -1312,7 +1335,12 @@ export function EmployeePermissionsTab({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={previewing || fieldConflicts.length > 0 || !dirty}
+                    disabled={
+                      previewing ||
+                      mutationsPaused ||
+                      fieldConflicts.length > 0 ||
+                      !dirty
+                    }
                     onClick={handlePreviewAndSave}
                     data-testid="employee-save-preview-btn"
                     className="h-8 bg-[#0B0B0B] px-3.5 text-xs text-[#FFFFFF] hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
