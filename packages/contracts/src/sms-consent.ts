@@ -1,17 +1,19 @@
-export const SMS_CONSENT_COPY_VERSION = '2026-12-18'
-export const SMS_CONSENT_ORDER_SUPPORT_COPY = 'I agree to receive SMS messages from 365d4u regarding my custom jewelry orders, design updates, shipping notifications, and customer support.'
-export const SMS_CONSENT_OPTIONAL_DISCLAIMER = 'SMS consent is optional and is not a condition of purchase or service. You may submit this form without agreeing to receive text messages.'
-export const SMS_CONSENT_TERMS_COPY = 'I agree to the Terms of Service and acknowledge the Privacy Policy.'
+export const SMS_CONSENT_COPY_VERSION = '2026-12-20'
+export const SMS_CONSENT_ORDER_SUPPORT_COPY = 'I agree to receive SMS messages from 365D4U regarding my custom jewelry orders, design updates, shipping notifications, and customer support.'
+export const SMS_CONSENT_CARRIER_DISCLOSURE = 'Message frequency varies. Msg & data rates may apply. Reply STOP to opt out. Reply HELP for help.'
+export const SMS_CONSENT_OPTIONAL_DISCLAIMER = 'SMS consent is optional and is not a condition of purchase or service. You may submit this form without providing a phone number or agreeing to receive text messages.'
+export const SMS_CONSENT_TERMS_COPY = 'By submitting this form, you agree to our Terms of Service and acknowledge our Privacy Policy.'
 export const SMS_CONSENT_SUCCESS_WITH_SMS = 'Thank you. Your contact details and SMS consent have been saved.'
 export const SMS_CONSENT_SUCCESS_WITHOUT_SMS = 'Thank you. Your contact details have been saved without SMS consent.'
+export const SMS_CONSENT_PHONE_REQUIRED_MESSAGE = 'Please enter a valid phone number to receive SMS updates.'
 
 export interface SmsConsentSubmissionRequest {
   first_name: string
   last_name: string
-  phone: string
-  email?: string | null
+  email: string
+  phone?: string | null
   sms_consent?: boolean
-  terms_accepted: boolean
+  terms_accepted?: boolean
   sms_form_version?: typeof SMS_CONSENT_COPY_VERSION
   source_url?: string
   company?: string
@@ -42,9 +44,9 @@ export const SMS_CONSENT_ERRORS = {
 export interface ValidatedSmsConsentSubmission {
   first_name: string
   last_name: string
-  phone: string
-  phone_normalized: string
-  email: string | null
+  phone: string | null
+  phone_normalized: string | null
+  email: string
   sms_consent: boolean
   terms_accepted: true
   source_url: string
@@ -56,8 +58,8 @@ type ValidationResult =
   | { ok: true; honeypot: true; sms_consent: boolean }
   | { ok: true; honeypot: false; value: ValidatedSmsConsentSubmission }
 
-function invalid(code: InvalidCode): ValidationResult {
-  return { ok: false, code, message: SMS_CONSENT_ERRORS[code] }
+function invalid(code: InvalidCode, message: string = SMS_CONSENT_ERRORS[code]): ValidationResult {
+  return { ok: false, code, message }
 }
 
 const controls = /[\p{Cc}\p{Cs}]/u
@@ -101,25 +103,39 @@ export function validateSmsConsentSubmission(input: unknown): ValidationResult {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid('INVALID_BODY')
   if (Object.keys(input).some(key => !SMS_CONSENT_FIELDS.includes(key as keyof SmsConsentSubmissionRequest)))
     return invalid('INVALID_BODY')
-  const { first_name, last_name, phone, email, terms_accepted, sms_consent = false,
+  const { first_name, last_name, phone, email, terms_accepted = true, sms_consent = false,
     sms_form_version, source_url, company = '' } = input as Record<string, unknown>
   if (typeof company !== 'string' || lengthOf(company) > 200) return invalid('INVALID_BODY')
   if (company.trim()) return { ok: true, honeypot: true, sms_consent: Boolean(sms_consent) }
   if (typeof sms_consent !== 'boolean' ||
       (sms_form_version !== undefined && sms_form_version !== SMS_CONSENT_COPY_VERSION)) return invalid('INVALID_BODY')
-  if ([first_name, last_name, phone].some(field => field == null || (typeof field === 'string' && !field.trim())))
+  if ([first_name, last_name, email].some(field => field == null || (typeof field === 'string' && !field.trim())))
     return invalid('MISSING_REQUIRED_FIELDS')
   if (!validName(first_name) || !validName(last_name)) return invalid('INVALID_BODY')
-  const phone_normalized = normalizeSmsConsentPhone(phone)
-  if (!phone_normalized || typeof phone !== 'string') return invalid('INVALID_PHONE')
-  if (email != null && typeof email !== 'string') return invalid('INVALID_EMAIL')
-  const address = email?.trim().toLowerCase() || null
-  if (address && !validEmail(address)) return invalid('INVALID_EMAIL')
+  if (typeof email !== 'string') return invalid('INVALID_EMAIL')
+  const address = email.trim().toLowerCase()
+  if (!validEmail(address)) return invalid('INVALID_EMAIL')
+
+  const hasPhone = phone != null && !(typeof phone === 'string' && !phone.trim())
+  let phoneValue: string | null = null
+  let phoneNormalized: string | null = null
+  if (sms_consent) {
+    if (!hasPhone || typeof phone !== 'string') return invalid('INVALID_PHONE', SMS_CONSENT_PHONE_REQUIRED_MESSAGE)
+    phoneNormalized = normalizeSmsConsentPhone(phone)
+    if (!phoneNormalized) return invalid('INVALID_PHONE', SMS_CONSENT_PHONE_REQUIRED_MESSAGE)
+    phoneValue = phone.trim()
+  } else if (hasPhone) {
+    if (typeof phone !== 'string') return invalid('INVALID_PHONE')
+    phoneNormalized = normalizeSmsConsentPhone(phone)
+    if (!phoneNormalized) return invalid('INVALID_PHONE')
+    phoneValue = phone.trim()
+  }
+
   if (terms_accepted !== true) return invalid('TERMS_REQUIRED')
   const page = sourcePage(source_url)
   if (!page) return invalid('INVALID_BODY')
   return { ok: true, honeypot: false, value: {
-    first_name: first_name.trim(), last_name: last_name.trim(), phone: phone.trim(),
-    phone_normalized, email: address, sms_consent, terms_accepted, source_url: page,
+    first_name: first_name.trim(), last_name: last_name.trim(), phone: phoneValue,
+    phone_normalized: phoneNormalized, email: address, sms_consent, terms_accepted, source_url: page,
   } }
 }
