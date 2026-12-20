@@ -2633,14 +2633,14 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         () => document.querySelectorAll('[data-testid="custom-fulfillment-sheet"]').length === 0
       )
 
-      // CommandSearch INV-9001 now routes directly to /invoices?bill=medusa_invoice:9001 (not /orders/legacy)
+      // CommandSearch INV-9001 now routes directly to /payment-bills?bill=medusa_invoice:9001 (not /orders/legacy)
       await page.click('[data-testid="global-search-trigger"]')
       await page.fill('[data-testid="command-search-input"]', 'INV-9001')
       await page.waitForSelector('[data-testid="command-hit-INV-9001"]')
       await page.click('[data-testid="command-hit-INV-9001"]')
       await page.waitForURL(
         u =>
-          u.pathname === '/invoices' &&
+          u.pathname === '/payment-bills' &&
           u.searchParams.get('bill') === 'medusa_invoice:9001'
       )
       await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')

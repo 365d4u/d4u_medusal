@@ -223,7 +223,7 @@ function PaymentBillsFocusedDashboard() {
               className="h-9 bg-primary text-primary-foreground hover:bg-primary/90 px-3.5"
               data-testid="dashboard-new-bill-btn"
             >
-              <Link href="/invoices?action=new">
+              <Link href="/payment-bills?action=new">
                 <Plus className="h-4 w-4" />
                 <span>{t('新建支付账单', 'New Payment Bill')}</span>
               </Link>
@@ -237,7 +237,7 @@ function PaymentBillsFocusedDashboard() {
               className="h-9"
               data-testid="dashboard-all-bills-btn"
             >
-              <Link href="/invoices">
+              <Link href="/payment-bills">
                 <ReceiptText className="h-3.5 w-3.5" />
                 <span>{t('查看全部账单', 'All Payment Bills')}</span>
               </Link>
@@ -382,7 +382,7 @@ function PaymentBillsFocusedDashboard() {
           <CardTitle className="text-base">{t('最近实付账单', 'Recent Paid Bills')}</CardTitle>
           {permissions.canAccessPaymentBills && (
             <Button variant="outline" size="sm" asChild>
-              <Link href="/invoices">{t('查看全部账单', 'View All')}</Link>
+              <Link href="/payment-bills">{t('查看全部账单', 'View All')}</Link>
             </Button>
           )}
         </CardHeader>
@@ -421,7 +421,7 @@ function PaymentBillsFocusedDashboard() {
                 {recentPaidBills.map(bill => {
                   const txId = bill.transaction_id || bill.paypal_order_id
                   const email = bill.payer_email || bill.recipient_email
-                  const href = `/invoices?bill=${encodeURIComponent(
+                  const href = `/payment-bills?bill=${encodeURIComponent(
                     encodeBillQueryParam(bill.source, bill.ref)
                   )}`
                   return (

@@ -73,7 +73,7 @@ function resolveBreadcrumbs(
   t: (zh: string, en: string) => string
 ): Array<{ label: string; href?: string }> {
   if (pathname === '/') return [{ label: t('工作台', 'Dashboard') }]
-  if (pathname === '/invoices') return [{ label: t('支付账单', 'Payment Bills') }]
+  if (pathname === '/payment-bills') return [{ label: t('支付账单', 'Payment Bills') }]
   if (pathname === '/orders') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('全部订单', 'All Orders') }]
   if (pathname === '/orders/custom') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
   if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
@@ -330,9 +330,9 @@ function AdminSidebarBody() {
             {permissions.canAccessPaymentBills && (
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  active={pathname === '/invoices'}
+                  active={pathname === '/payment-bills'}
                   tooltip={t('支付账单', 'Payment Bills')}
-                  onClick={() => navigate('/invoices')}
+                  onClick={() => navigate('/payment-bills')}
                   data-testid="nav-payment-bills"
                 >
                   <ReceiptText className="h-4 w-4 shrink-0" />
@@ -748,7 +748,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                   className="h-9 bg-primary hover:bg-primary/90 text-primary-foreground px-3.5"
                   data-testid="header-new-payment-bill"
                 >
-                  <Link href="/invoices?action=new">
+                  <Link href="/payment-bills?action=new">
                     <Plus className="h-3.5 w-3.5" />
                     <span className="hidden md:inline">{t('新建支付账单', 'New Payment Bill')}</span>
                     <span className="md:hidden">{t('新建账单', 'New Bill')}</span>

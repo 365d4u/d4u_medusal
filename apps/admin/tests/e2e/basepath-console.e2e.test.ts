@@ -985,9 +985,9 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         `Expected POST ${BASE_PATH}/api/admin/store-management/website 200 for Crisp toggle`
       )
 
-      // 3e. Payment Bills workbench + PDF export under basePath
-      await page.goto(`${subpathBaseUrl}/invoices`, { waitUntil: 'networkidle' })
-      assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/invoices`)
+      // 3e. Payment Bills workbench + PDF export under basePath (/payment-bills, leaving /invoices free for legacy Nginx)
+      await page.goto(`${subpathBaseUrl}/payment-bills`, { waitUntil: 'networkidle' })
+      assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/payment-bills`)
       await page.waitForSelector('[data-testid="payment-bills-table"]')
       assert.ok(
         seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/payment-bills` && r.status === 200),

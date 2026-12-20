@@ -123,9 +123,9 @@ export function CommandSearch({
     if (order.order_kind === 'invoice') {
       const invoiceRef = buildLegacyInvoiceSearchParam(order.order_no, order.order_id)
       if (/^\d+$/.test(invoiceRef)) {
-        go(`/invoices?bill=${encodeURIComponent(`medusa_invoice:${invoiceRef}`)}`)
+        go(`/payment-bills?bill=${encodeURIComponent(`medusa_invoice:${invoiceRef}`)}`)
       } else {
-        go(`/invoices?q=${encodeURIComponent(order.order_no)}`)
+        go(`/payment-bills?q=${encodeURIComponent(order.order_no)}`)
       }
       return
     }
@@ -155,7 +155,7 @@ export function CommandSearch({
       items.push({
         label: t('支付账单', 'Payment Bills'),
         keywords: 'payment bills invoices 支付账单 账单 收款',
-        href: '/invoices',
+        href: '/payment-bills',
         icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
       })
     }

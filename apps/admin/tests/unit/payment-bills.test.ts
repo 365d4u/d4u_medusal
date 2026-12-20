@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
+import { sanitizeReturnTo } from '../../src/lib/bff/cookies.ts'
 import { isPaymentCardsWorkbenchEnabled } from '../../src/lib/feature-flags.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
 import { translateStaffPage } from '../../src/lib/phase3-api.ts'
@@ -304,4 +305,27 @@ test('P1-5, P2-2, P1-2 helpers: source authorization intersection, custom date v
   assert.equal(isInvoiceStatusChangeConflict('INVOICE_CANCELED'), true)
   assert.equal(isInvoiceStatusChangeConflict('INVOICE_VERSION_CONFLICT'), false)
   assert.equal(isInvoiceStatusChangeConflict(undefined), false)
+})
+
+test('Payment bills route (/payment-bills) deep links survive returnTo sanitization with or without /app basePath', () => {
+  const prevBasePath = process.env.NEXT_PUBLIC_BASE_PATH
+  try {
+    delete process.env.NEXT_PUBLIC_BASE_PATH
+    assert.equal(sanitizeReturnTo('/payment-bills?action=new'), '/payment-bills?action=new')
+    assert.equal(
+      sanitizeReturnTo('/payment-bills?bill=medusa_invoice%3A200027'),
+      '/payment-bills?bill=medusa_invoice%3A200027'
+    )
+
+    process.env.NEXT_PUBLIC_BASE_PATH = '/app'
+    assert.equal(sanitizeReturnTo('/app/payment-bills'), '/payment-bills')
+    assert.equal(sanitizeReturnTo('/app/payment-bills?action=new'), '/payment-bills?action=new')
+    assert.equal(
+      sanitizeReturnTo('/app/payment-bills?bill=medusa_invoice:200027'),
+      '/payment-bills?bill=medusa_invoice:200027'
+    )
+  } finally {
+    if (prevBasePath === undefined) delete process.env.NEXT_PUBLIC_BASE_PATH
+    else process.env.NEXT_PUBLIC_BASE_PATH = prevBasePath
+  }
 })

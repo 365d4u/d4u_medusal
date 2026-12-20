@@ -174,7 +174,7 @@ function PaymentBillsContent() {
       if (patch.action === null) next.delete('action')
       else if (patch.action) next.set('action', patch.action)
       const qs = next.toString()
-      const href = qs ? `/invoices?${qs}` : '/invoices'
+      const href = qs ? `/payment-bills?${qs}` : '/payment-bills'
       if (mode === 'push') {
         router.push(href, { scroll: false })
       } else {
@@ -1357,7 +1357,7 @@ function PaymentBillsContent() {
   )
 }
 
-export default function InvoicesPage() {
+export default function PaymentBillsPage() {
   return (
     <React.Suspense
       fallback={

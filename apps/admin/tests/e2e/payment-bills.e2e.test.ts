@@ -1309,6 +1309,20 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       assert.equal(await page.locator('[data-testid="dashboard-bill-row-medusa_invoice:200025"]').count(), 1)
       assert.equal(await page.locator('[data-testid="dashboard-bill-row-medusa_invoice:200027"]').count(), 0)
 
+      // Verify dashboard links point to /payment-bills (preserving Nginx /app/invoices for legacy page)
+      assert.equal(
+        await page.locator('[data-testid="dashboard-new-bill-btn"]').getAttribute('href'),
+        '/payment-bills?action=new'
+      )
+      assert.equal(
+        await page.locator('[data-testid="dashboard-all-bills-btn"]').getAttribute('href'),
+        '/payment-bills'
+      )
+      assert.equal(
+        await page.locator('[data-testid="header-new-payment-bill"]').getAttribute('href'),
+        '/payment-bills?action=new'
+      )
+
       await assertZeroBackdropBlur('Dashboard default mode')
       await page.screenshot({ path: SHOT_DASHBOARD, fullPage: true })
     })
@@ -1328,8 +1342,9 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       assert.ok(reviewStdRow?.includes('需复核'), `Review order should show 需复核 in Risk column: ${reviewStdRow}`)
     })
 
-    await t.test('4. Primary /invoices workbench: KPIs, search, filters, Path A full lifecycle, Path B read-only, mixed PDF export & 2x shots', async () => {
+    await t.test('4. Primary /payment-bills workbench: KPIs, search, filters, Path A full lifecycle, Path B read-only, mixed PDF export & 2x shots', async () => {
       await page.click('[data-testid="nav-payment-bills"]')
+      await page.waitForURL(u => u.pathname === '/payment-bills')
       await page.waitForSelector('[data-testid="payment-bills-table"]')
 
       // Verify Shanghai Today KPI: 22 bills / $3,059 (A 7/$750 + B 15/$2,309)
@@ -1535,8 +1550,8 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
     })
 
     await t.test('5b. Codex P1-1..P1-6 & P2-1..P2-5 Regressions: cross-bill delayed write, void+503, create idempotency/replay, single-source scope, refreshTick, URL back/forward, custom dates & anomalies', async () => {
-      // Navigate to /invoices?action=new to test P1-3, P1-4, P2-1, P2-4
-      await page.goto(`${defaultOrigin}/invoices?action=new`, { waitUntil: 'networkidle' })
+      // Navigate to /payment-bills?action=new to test P1-3, P1-4, P2-1, P2-4
+      await page.goto(`${defaultOrigin}/payment-bills?action=new`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
 
       // P1-3: First create returns 503 -> close sheet -> reopen -> draft & Idempotency-Key MUST be preserved!
@@ -1788,11 +1803,11 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       assert.ok(invOnlyDashBreak?.includes('新账单') && !invOnlyDashBreak.includes('老 Woo'), `Expected only 新账单 subtotal, got ${invOnlyDashBreak}`)
 
       state.capturedDetailGets.length = 0
-      await page.goto(`${defaultOrigin}/invoices?bill=woo_legacy:woo_189760_tx1`, { waitUntil: 'networkidle' })
+      await page.goto(`${defaultOrigin}/payment-bills?bill=woo_legacy:woo_189760_tx1`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="bill-deeplink-forbidden"]')
       assert.equal(await page.locator('[data-testid="bills-filter-source"]').count(), 0, 'Single-source staff must not see multi-source dropdown')
       const invOnlyBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()
-      assert.ok(invOnlyBreak?.includes('新账单') && !invOnlyBreak.includes('老 Woo'), `Expected only 新账单 on /invoices, got ${invOnlyBreak}`)
+      assert.ok(invOnlyBreak?.includes('新账单') && !invOnlyBreak.includes('老 Woo'), `Expected only 新账单 on /payment-bills, got ${invOnlyBreak}`)
       assert.equal(
         state.capturedDetailGets.filter(k => k.startsWith('woo_legacy:')).length,
         0,
@@ -1802,10 +1817,10 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       // P1-5: Single-source orders_only staff: hides New Bills subtotal & blocks medusa_invoice deep link with 0 GETs!
       state.actorRole = 'orders_only'
       state.capturedDetailGets.length = 0
-      await page.goto(`${defaultOrigin}/invoices?bill=medusa_invoice:200025`, { waitUntil: 'networkidle' })
+      await page.goto(`${defaultOrigin}/payment-bills?bill=medusa_invoice:200025`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="bill-deeplink-forbidden"]')
       const ordOnlyBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()
-      assert.ok(ordOnlyBreak?.includes('老 Woo') && !ordOnlyBreak.includes('新账单'), `Expected only 老 Woo on /invoices, got ${ordOnlyBreak}`)
+      assert.ok(ordOnlyBreak?.includes('老 Woo') && !ordOnlyBreak.includes('新账单'), `Expected only 老 Woo on /payment-bills, got ${ordOnlyBreak}`)
       assert.equal(
         state.capturedDetailGets.filter(k => k.startsWith('medusa_invoice:')).length,
         0,
@@ -1816,7 +1831,7 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
     })
 
     await t.test('5c. Codex R2 Regressions: P1-1 same-bill reopen (void/contact), P1-2 all 4 write 409s + reload preserves notice, P1-3 Back+Forward create transitions to receipt, P2-1 dual-param close, P2-2 empty custom date suspends page 2', async () => {
-      await page.goto(`${defaultOrigin}/invoices`, { waitUntil: 'networkidle' })
+      await page.goto(`${defaultOrigin}/payment-bills`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="payment-bills-table"]')
 
       // Helper: create a fresh unpaid bill with email and return its display_id
@@ -1996,7 +2011,7 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
 
       // 5) P2-1 (Legacy dual-param URL ?action=new&bill=medusa_invoice:200025&q=200025 normalizes & single Esc closes both!):
-      await page.goto(`${defaultOrigin}/invoices?action=new&bill=medusa_invoice:200025&q=200025`, {
+      await page.goto(`${defaultOrigin}/payment-bills?action=new&bill=medusa_invoice:200025&q=200025`, {
         waitUntil: 'networkidle',
       })
       await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
@@ -2013,7 +2028,7 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
 
       // 6) P2-2 (Empty custom date on Page 2 suspends old table, pagination, bulk bar, and filtered summary — 0 invalid GETs!):
       state.extraSyntheticBillsCount = 60
-      await page.goto(`${defaultOrigin}/invoices`, { waitUntil: 'networkidle' })
+      await page.goto(`${defaultOrigin}/payment-bills`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="payment-bills-table"]')
       await page.click('[data-testid="bills-next-page"]')
       await page.waitForFunction(() =>
