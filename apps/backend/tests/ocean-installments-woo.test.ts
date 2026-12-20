@@ -4,12 +4,33 @@ import { readFileSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
 import { GET, POST } from '../src/api/webhooks/woo-legacy/[gateway]/route'
 import {
-  availablePlans, installmentItems, installmentRequest, plans, sendTrade, verifyPlanIdentity,
+  availablePlans, closePendingInstallment, installmentItems, installmentRequest, plans, sendTrade, verifyPlanIdentity,
 } from '../src/modules/oceanpayment/installments'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 
 const credentials = { account: 'fixture', terminal: 'test', code: 'offline' }
+test('installment cancellation requires a confirmed close for the bound trade', async () => {
+  const order = 'order_fixture', trade = 'trade_fixture'
+  const respond = (orderNumber: string, details: string): typeof fetch => async (url, init) => {
+    assert.equal(new URL(String(url)).pathname, '/gateway/service/auth')
+    const request = new URLSearchParams(String(init?.body))
+    assert.equal(request.get('payment_id'), trade)
+    assert.equal(request.get('order_number'), order)
+    assert.equal(request.get('payment_authType'), '4')
+    const reply = { account: credentials.account, terminal: credentials.terminal, payment_id: trade,
+      order_number: orderNumber, payment_status: '1', payment_details: details }
+    const signValue = sha256(Object.values(reply).join('') + credentials.code)
+    return new Response('<response>' + Object.entries({ ...reply, signValue })
+      .map(([key, value]) => `<${key}>${value}</${key}>`).join('') + '</response>')
+  }
+  const close = (number: string, details: string) => closePendingInstallment(credentials, order, trade, respond(number, details))
+  assert.equal(await close(order, '80103:closed'), true)
+  assert.equal(await close('', '50009:closed'), true)
+  assert.equal(await close('other', '80103:closed'), false)
+  assert.equal(await close(order, 'pending'), false)
+})
+
 const input = {
   id: 'cart_fixture', method: '', amount: '12.01', currency_code: 'usd',
   email: 'customer@example.test', ip: '127.0.0.1', storefront: 'https://store.invalid',
@@ -33,7 +54,7 @@ for (const plan of plans) {
       items: [{ id: 'ring', title: 'Ring', quantity: 2, total: '10.01', tax_total: '0.21' }],
       shipping_total: '2.00',
     }, true)
-    const fields = installmentRequest(credentials, input, plan.method, input.address, items)
+    const fields: Record<string,string> = installmentRequest(credentials, input, plan.method, input.address, items)
     assert.equal(fields.productPrice, '5.00,5.01')
     assert.equal(JSON.parse(fields.itemList)['2'].type, '4')
     assert.throws(() => installmentRequest(credentials, { ...input, amount: '12.00' }, plan.method, input.address, items), /totals/)

@@ -8,6 +8,14 @@ import { beginInvoicePayment, validateInvoice, cleanInvoiceAddress, invoiceShort
   invoiceUnifiedToken, invoiceCompatKey, invoiceView, invoiceOrderSnapshot, invoiceStatus } from '../src/lib/invoices'
 import { database, paymentReturnUrl } from "../src/modules/payment-shared/security"
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
+import { legacyInstallments } from '../src/lib/payment-policy'
+test('only archived Woo USD invoices in the legacy number range qualify for the installment exception', () => {
+  const legacy = {created_by:'api:woo-bill',display_id:100123,currency_code:'usd'}
+  assert.equal(legacyInstallments(legacy),true)
+  for (const change of [{created_by:'staff'},{display_id:99999},{display_id:200000},{currency_code:'cad'}])
+    assert.equal(legacyInstallments({...legacy,...change}),false)
+})
+
 test('Invoice amount is calculated from validated line items, ignoring supplied totals',()=>{
   const invoice=validateInvoice({items:[{title:'Custom deposit',quantity:3,unit_price:'0.10'},{title:'Delivery',quantity:1,unit_price:'0.20'}],amount:0.01})
   assert.equal(invoice.amount,.5)
@@ -56,7 +64,8 @@ test('Admin and public invoice views share a canonical path without exposing the
   t.after(()=>{if(prior===undefined) delete process.env.STOREFRONT_URL; else process.env.STOREFRONT_URL=prior})
   process.env.STOREFRONT_URL='https://store.example.test/'
   const view=invoiceView(record,order),admin=invoiceView(record,order,true)
-  assert.equal(admin.payment_url,'https://store.example.test'+invoicePayPath(record))
+  assert.equal(admin.payment_url,'https://store.example.test/payit/200005/'+invoiceCompatKey(record.token))
+  assert.equal(view.payment_path,invoicePayPath(record))
   assert.equal(view.payment_path,admin.payment_path)
   assert.equal(view.payment_url,undefined)
   assert.equal(JSON.stringify(view).includes(record.token),false)
