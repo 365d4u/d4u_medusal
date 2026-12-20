@@ -849,7 +849,12 @@ export function InvoiceCheckoutClient({
                             aria-checked={selected} checked={selected} disabled={busy || !method.available}
                             data-testid={'invoice-method-' + method.id}
                             onChange={() => void handleSelectMethod(method.id)} />
-                          {label}
+                          <span>{label}</span>
+                          {(!card || !selected) && (
+                            <span className={styles.methodLogo} aria-hidden="true">
+                              <InstallmentBadge provider={method.id} compact />
+                            </span>
+                          )}
                           {!method.available && <small>{method.unavailableReason}</small>}
                         </label>
                         {selected && (

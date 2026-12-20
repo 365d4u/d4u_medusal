@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { InstallmentBadge } from '@/components/checkout/InstallmentBadge'
 import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
   isOceanProvider,
@@ -85,6 +86,7 @@ export function PaymentMethodSelector({
 
   const paypalOption = {
     id: 'paypal_ppcp' as CustomProvider,
+    logoProvider: 'pp_paypal_paypal',
     title: 'PayPal & Pay in 4',
     subtitle:
       'Express mobile checkout · Pay in Full or Pay Later / Pay in 4 inside PayPal',
@@ -96,6 +98,7 @@ export function PaymentMethodSelector({
 
   const applePayOption = {
     id: 'ocean_applepay' as CustomProvider,
+    logoProvider: 'pp_oceanpayment-applepay_oceanpayment',
     title: 'Apple Pay',
     subtitle:
       applePayChecked && !applePaySupported
@@ -112,6 +115,7 @@ export function PaymentMethodSelector({
 
   const cardOption = {
     id: 'ocean_card' as CustomProvider,
+    logoProvider: 'pp_oceanpayment_oceanpayment',
     title: 'Credit or Debit Card',
     subtitle:
       'Visa, Mastercard, American Express · Encrypted hosted checkout',
@@ -203,6 +207,9 @@ export function PaymentMethodSelector({
                     {method.subtitle}
                   </p>
                 </div>
+                <span className="shrink-0" aria-hidden="true">
+                  <InstallmentBadge provider={method.logoProvider} compact />
+                </span>
               </div>
             </button>
           )
