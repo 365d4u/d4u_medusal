@@ -32,7 +32,7 @@ medusaIntegrationTestRunner({
         return {headers:{authorization:'Bearer '+token},validateStatus:()=>true}
       }
       const admin = await staff([],true), invoices = await staff(['invoices']), orders = await staff(['orders'])
-      const both = await staff(['invoices','orders']), neither = await staff(['custom-orders'])
+      const both = await staff(['invoices','orders']), neither = await staff(['products'])
       const list = async (params: Record<string,unknown> = {}, actor = admin): Promise<PaymentBillsListResponse>=>{
         const res = await api.get(root,{...actor,params})
         expect(res.status).toBe(200)
@@ -124,7 +124,7 @@ medusaIntegrationTestRunner({
           FROM generate_series(1,51);
       `)
       const initial = await list()
-      expect(initial.visible_sources).toEqual([native,legacy])
+      expect(initial.visible_sources).toEqual([native,legacy,'self_serve_deposit'])
       expect(initial.summary).toMatchObject({today_paid_count:22,today_paid_gross_cents:305900,
         today_by_source:{medusa_invoice:{count:7,gross_cents:75000},woo_legacy:{count:15,gross_cents:230900}}})
       expect(initial.total).toBe(26)
@@ -140,7 +140,7 @@ medusaIntegrationTestRunner({
       expect(filtered.summary).toMatchObject({filtered_count:22,filtered_paid_count:22,filtered_paid_gross_cents:305900})
       expect((await list({source:legacy,limit:1})).summary.today_paid_count).toBe(22)
       expect((await list({paid_from:initial.summary.shanghai_date,paid_to:initial.summary.shanghai_date})).total).toBe(22)
-      expect((await list({},invoices)).visible_sources).toEqual([native])
+      expect((await list({},invoices)).visible_sources).toEqual([native,'self_serve_deposit'])
       expect((await list({},invoices)).summary.today_paid_count).toBe(7)
       expect((await list({},orders)).visible_sources).toEqual([legacy])
       expect((await list({},orders)).summary.today_paid_count).toBe(15)
@@ -274,6 +274,69 @@ medusaIntegrationTestRunner({
       expect((await list({q:'ord_1'})).items[0]).toMatchObject({payer_email:null,risk_status:'review'})
       expect((await list({q:'payer@example.test'})).total).toBe(0)
       expect((await db.query('SELECT count(*)::int AS n FROM d4u_notification_review')).rows[0].n).toBe(0)
+      const beforeDeposits = (await list()).summary
+      const custom = await staff(['custom-orders'])
+      const source = 'self_serve_deposit'
+      await db.query(`
+        INSERT INTO customer(id,email,first_name,last_name,phone)
+          VALUES('buyer','jewel@example.test','Jane','Diamond','+1 415-555-0799');
+        INSERT INTO d4u_custom_order(id,order_no,customer_id,customer_email,title,product_id,variant_id,sku,
+          product_classification,product_total_cents,threshold_policy_code,threshold_policy_snapshot_json,
+          spec_json,staff_id,status,source)
+          SELECT 'co_'||i,'CO_deposit-'||i,'buyer','jewel@example.test','Opal ring','p','v','SHIPPING',
+            'physical_jewelry',90000,'policy','{}',
+            '{"product_sku":"OPAL-SKU","product_title":"Ice opal","notes":"Use white gold","private":"NEVER-SEARCH"}',
+            'system',CASE WHEN i=3 THEN 'draft' ELSE 'active' END,
+            CASE WHEN i=4 THEN 'admin_workbench' ELSE 'storefront_self_serve' END FROM generate_series(1,4) i;
+        INSERT INTO d4u_custom_payment_tranche(id,custom_order_id,idempotency_key,amount_cents,currency_code,provider,
+          payment_method,status,paid_at,actor_type,actor_id,metadata_json)
+          SELECT 't'||i,'co_'||n,'k'||i,amt,'usd','paypal_ppcp','card',state,(${today})+mins*interval '1 minute','card','test','{}'
+          FROM (VALUES(1,1,12500,'captured',9),(2,1,22000,'captured',19),(3,2,2500,'captured',-1),
+            (4,4,15500,'captured',6),(5,1,900,'failed',1)) v(i,n,amt,state,mins);
+        INSERT INTO d4u_custom_refund(id,refund_no,custom_order_id,tranche_id,idempotency_key,amount_cents,raw_amount_cents,
+          currency_code,provider,provider_family,status,reason,actor_staff_id,metadata_json)
+          SELECT 'r'||i,'R'||i,'co_'||n,'t'||t,'key'||i,amt,'{}','usd','paypal_ppcp','paypal',state,'test','staff','{}'
+          FROM (VALUES(1,1,1,300,'succeeded'),(2,1,1,500,'succeeded'),(3,1,1,900,'pending'),
+            (4,1,2,1000,'succeeded'),(5,2,3,2500,'succeeded'),(6,1,1,200,'failed')) v(i,n,t,amt,state);
+      `)
+      const all = await list()
+      const position = all.items.findIndex(row=>row.source===source)
+      expect(all.items.slice(position-1,position+2).map(row=>row.source)).toEqual([legacy,source,native])
+      expect((await list({limit:1,offset:position})).items).toEqual([all.items[position]])
+      const scoped = await list({},custom)
+      expect(scoped.visible_sources).toEqual([source])
+      expect(scoped.summary).toMatchObject({today_paid_count:1,today_paid_gross_cents:12500,
+        today_by_source:{self_serve_deposit:{count:1,gross_cents:12500}},filtered_paid_count:2,filtered_refunded_cents:3300})
+      expect(all.summary.today_paid_gross_cents).toBe(beforeDeposits.today_paid_gross_cents+12500)
+      expect(all.summary.today_paid_count).toBe(beforeDeposits.today_paid_count+1)
+      expect((await list({source},orders)).total).toBe(0)
+      expect((await list({source:'woo_receipt'})).total).toBe((await list({source:legacy})).total)
+      expect((await list({source,sort:'number_desc'})).items.map(x=>x.ref)).toEqual(['co_2','co_1'])
+      expect((await list({source,status:'refunded'})).items).toMatchObject([{ref:'co_2',net_cents:0}])
+      expect((await list({source,status:'partially_refunded',date_preset:'today_shanghai'})).items).toMatchObject([
+        {ref:'co_1',gross_cents:12500,captured_cents:12500,refunded_cents:800,net_cents:11700,pdf_available:false,
+          capabilities:{can_export_pdf:false,can_void:false,can_edit_contact:false},self_serve_deposit:{reference_product_sku:'OPAL-SKU'}}])
+      for (const q of ['CO_deposit-1','jewel@example.test','Jane Diamond','4155550799','Ice opal','OPAL-SKU'])
+        expect((await list({source,q,date_preset:'today_shanghai'},invoices)).total).toBe(1)
+      expect((await list({source,q:'NEVER-SEARCH'})).total).toBe(0)
+      for (const actor of [admin,custom,invoices]) {
+        for (const suffix of ['/self_serve_deposit/co_1','/co_1','/self_serve_deposit%3Aco_1']) {
+          const detail = await api.get(root+suffix,actor)
+          expect(detail.status).toBe(200)
+          expect(detail.data).toMatchObject({pdf_available:false,note:'Use white gold',customer_name:'Jane Diamond',
+            self_serve_deposit:{customer_phone:'+1 415-555-0799',payment_method_label:'PayPal'}})
+          expect(JSON.stringify(detail.data)).not.toContain('NEVER-SEARCH')
+        }
+        const response = await api.post(root+'/pdf',{items:[{source,ref:'co_1'}]},actor)
+        expect([response.status,response.data.code]).toEqual([400,'PDF_NOT_AVAILABLE_FOR_SELF_SERVE_DEPOSIT'])
+      }
+      expect((await api.get(root+'/self_serve_deposit/co_1',orders)).status).toBe(403)
+      for (const actor of [invoices,orders]) {
+        for (const path of ['payment-cards','payment-cards/card/cancel','custom-orders/co_1/advance-stage',
+          'custom-orders/co_1/quote-revisions','custom-orders/co_1/refunds','order-center/orders/id/actions'])
+          expect((await api.post('/admin/'+path,{},actor)).status).toBe(403)
+        expect((await api.patch('/admin/custom-orders/co_1',{},actor)).status).toBe(403)
+      }
       // A same-number but unrelated Woo snapshot cannot be unpacked by
       // jsonb_to_record. Neither an empty candidate set nor a targeted lookup
       // may expand it. The two verified migration paths must still apply.

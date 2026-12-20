@@ -2,12 +2,21 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { startSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
 import { fixture } from './customization-fixture'
+import { createHmac } from 'node:crypto'
+import { feishuSender } from '../src/adapters/custom-outbox-feishu'
+import { dispatchPendingCustomOutboxEvents } from '../src/modules/customization/outbox'
+import { readOrderCenter } from '../src/modules/customization/order-center'
+import { parseOrderQuery } from '../src/shared/contracts'
+import { nativeReadFixture, linkPromotions } from './order-center-fixture'
+import type { Row } from '../src/modules/customization/store'
 
 async function depositFixture(t: TestContext) {
   const setup = await fixture()
   const { pg, rt } = setup
   t.after(() => pg.close())
-  await pg.exec(`CREATE TEMP VIEW customer AS SELECT id,email,null AS deleted_at FROM (VALUES
+  await pg.exec(`CREATE TEMP TABLE product_variant(product_id text,sku text,variant_rank int,id text,deleted_at timestamptz);
+    INSERT INTO product_variant VALUES ('one','ONE-2',2,'v2',null),('one','ONE-1',1,'v1',null);
+    CREATE TEMP VIEW customer AS SELECT id,email,'Jane' AS first_name,'Doe' AS last_name,'123' AS phone,null::timestamptz AS deleted_at FROM (VALUES
       ('a','a@example.test'),('b','b@example.test'),('bad','no-mail'),('empty',null)) c(id,email);
     CREATE TEMP VIEW product AS SELECT id,id AS title,id AS handle,null AS thumbnail,'published' AS status,
       CASE WHEN id='deleted' THEN now() END AS deleted_at FROM (VALUES ('one'),('two'),('three'),('deleted')) p(id);
@@ -106,4 +115,181 @@ test('only a matching normalized brief can replay a paid receipt after staff opt
   assert.deepEqual(await submit('paid', brief), { ...replay, expires_at })
   await pg.query('UPDATE d4u_custom_order SET deleted_at=now() WHERE id=$1', [issued.draft_id])
   await assert.rejects(submit('paid', brief), conflict)
+})
+
+const notify = {
+  CUSTOM_ORDER_FEISHU_WEBHOOK_URL:'https://open.feishu.cn/open-apis/bot/v2/hook/private-key',
+  CUSTOM_ORDER_FEISHU_WEBHOOK_SECRET:'private-secret', STAFF_CONSOLE_ORIGIN:'https://staff.example.test',
+  CUSTOM_ORDER_EMAIL_ENABLED:'true', PAID_SMTP_HOST:'mail.example.test', PAID_SMTP_USER:'sender',
+  PAID_SMTP_PASSWORD:'password', PAID_SMTP_FROM:'unused@example.test', STOREFRONT_ORIGIN:'https://shop.example.test',
+}
+
+async function paidFixture(t: TestContext) {
+  const setup = await depositFixture(t)
+  const {pg,submit,settle} = setup
+  const checkout = await submit('paid',{ notes:'💍'.repeat(450)+'CUT-OFF-MARKER', metal_preference:'Rose gold',size_note:'7' })
+  await settle(checkout.card_token,'checkout')
+  await settle(checkout.card_token,'checkout')
+  await nativeReadFixture(pg)
+  await linkPromotions(pg)
+  await pg.exec(`UPDATE "order" SET email='a@example.test' WHERE customer_id='a';
+    UPDATE product_variant SET sku='CHANGED'`)
+  const deliveries = async () => (await pg.query<Row>(`SELECT * FROM d4u_custom_outbox_event
+    WHERE delivery_channel='customer_email' OR event_type='self_serve_deposit.feishu' ORDER BY delivery_channel`)).rows
+  return {...setup,checkout,deliveries}
+}
+
+test('robot destination stays within the two HTTPS hook paths, including redirects and encoded paths',async t=>{
+  const {pg} = await depositFixture(t)
+  assert.equal(feishuSender(pg,{}),null)
+  const url = notify.CUSTOM_ORDER_FEISHU_WEBHOOK_URL
+  for (const invalid of [url.replace('https:','http:'),url.replace('open.feishu.cn','127.0.0.1'),
+    url.replace('open.feishu.cn','10.0.0.1'),url.replace('open.feishu.cn','[::1]'),
+    url.replace('open.feishu.cn','user:pw@open.feishu.cn'),url.replace('.cn/','.cn.example.test/'),
+    url.replace('.cn/','.cn:444/'),url.replace('/bot/','/bot/../bot/'),url+'/extra',url+'?url=secret',
+    url+'%2f..',url+'#fragment',url.replace('v2','v1')]) {
+    assert.throws(()=>feishuSender(pg,{...notify,CUSTOM_ORDER_FEISHU_WEBHOOK_URL:invalid}),error=>{
+      assert.doesNotMatch(String(error),/private-key|private-secret|https:/)
+      return true
+    })
+  }
+})
+
+test('robot rejects failed HTTP, malformed JSON and nonnumeric success codes without echoing the URL',async t=>{
+  const {rt,deliveries} = await paidFixture(t)
+  const event = (await deliveries())[1]
+  const timeout = t.mock.method(AbortSignal,'timeout',()=>new AbortController().signal)
+  for (const [response,expected] of [
+    [Response.json({code:0},{status:500}),'HTTP_500'],[new Response('not-json'),'DELIVERY_UNCONFIRMED'],
+    [Response.json({StatusCode:'0'}),'FEISHU_REJECTED'],[Response.json({code:0}),null],
+  ] as const) {
+    const send = feishuSender(rt.reader,notify,async ()=>response)!
+    assert.equal(await send({event_key:event.event_key,payload_json:event.payload_json}),expected)
+  }
+  const failing = feishuSender(rt.reader,notify,async url=>{throw new Error(String(url))})!
+  assert.equal(await failing({event_key:event.event_key,payload_json:event.payload_json}),'DELIVERY_UNCONFIRMED')
+  assert.ok(timeout.mock.calls.length>=5 && timeout.mock.calls.every(call=>call.arguments[0]===8000))
+})
+
+for (const failed of ['feishu','email'] as const) test('only the failed '+failed+' delivery retries after deposit capture',async t=>{
+  const {rt,pg,checkout,deliveries} = await paidFixture(t)
+  const initial = await deliveries()
+  assert.equal(initial.length,2)
+  assert.doesNotMatch(JSON.stringify(initial[1]),/a@example.test|private-key|private-secret|hidden/)
+  const mail:Row[] = [], cards:Row[] = [], requests:RequestInit[] = []
+  let retry = false
+  const options = {env:notify,transport:async (url: string|URL|Request,init?: RequestInit)=>{
+    requests.push(init!)
+    cards.push({url,...JSON.parse(String(init!.body))})
+    return Response.json(!retry && failed==='feishu' ? {code:1001,msg:'private-key'} : {StatusCode:0})
+  },createTransport:()=>({async sendMail(message:Row){
+    mail.push(message)
+    if (!retry && failed==='email') throw Object.assign(new Error('password'),{responseCode:451})
+    return {accepted:[message.to.address]}
+  },close(){}})}
+  await Promise.all([dispatchPendingCustomOutboxEvents(rt,options),dispatchPendingCustomOutboxEvents(rt,options)])
+  const rows = await deliveries()
+  assert.deepEqual(rows.map(row=>row.status),failed==='feishu'?['delivered','pending']:['pending','delivered'])
+  assert.equal(mail.length,1)
+  assert.equal(cards.length,1)
+  assert.doesNotMatch(JSON.stringify(rows),/password|private-secret|private-key/)
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt,options),0)
+  retry = true
+  await pg.exec("UPDATE d4u_custom_outbox_event SET next_retry_at=now() WHERE status='pending'")
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt,options),1)
+  assert.deepEqual((await deliveries()).map(row=>row.status),['delivered','delivered'])
+  assert.equal(mail.length,failed==='email'?2:1)
+  assert.equal(cards.length,failed==='feishu'?2:1)
+  assert.equal(requests[0].redirect,'error')
+  assert.ok(requests[0].signal)
+  const robot = cards[0]
+  assert.equal(robot.url,notify.CUSTOM_ORDER_FEISHU_WEBHOOK_URL)
+  assert.equal(robot.msg_type,'interactive')
+  assert.match(robot.timestamp,/^\d{10}$/)
+  assert.equal(robot.sign,createHmac('sha256',robot.timestamp+'\nprivate-secret').update('').digest('base64'))
+  assert.equal(robot.card.header.title.content,'收到新的高定自助定金')
+  const body = robot.card.elements[0].text.content
+  for (const part of [checkout.draft_number,'30.00 USD','PayPal','one','ONE-1','Jane Doe','a@example.test','123',
+    'Rose gold','北京时间','UTC']) assert.ok(body.includes(part),part)
+  assert.equal(Array.from(body.split('定制需求  ')[1].split('\n')[0]).length,400)
+  assert.doesNotMatch(body,/CUT-OFF-MARKER|CHANGED|tranche|Medusa|Outbox/)
+  assert.equal(robot.card.elements[1].actions[0].url,
+    notify.STAFF_CONSOLE_ORIGIN+'/app/payment-bills?source=self_serve_deposit&q='+checkout.draft_number)
+  assert.equal(mail[0].from.address,'support@365d4u.com')
+  assert.equal(mail[0].replyTo,'support@365d4u.com')
+  for (const content of [mail[0].text,mail[0].html]) {
+    for (const part of [checkout.draft_number,'one','30.00 USD','designer will contact you','support@365d4u.com',
+      'https://shop.example.test/account/custom-orders/'+checkout.draft_id]) assert.ok(content.includes(part),part)
+    assert.doesNotMatch(content,/CUT-OFF-MARKER|tranche|Outbox|Medusa|private-secret|unused@example.test/)
+  }
+})
+
+test('old payments and old events are suppressed independently of the integration webhook',async t=>{
+  const {rt,pg,deliveries} = await paidFixture(t)
+  const messages:Row[]=[]
+  const options = {env:{...notify,CUSTOM_ORDER_NOTIFY_SINCE:'2026-01-02T00:00:00+08:00'},
+    createTransport:()=>({async sendMail(m:Row){messages.push(m);return {accepted:[m.to.address]}},close(){}}),
+    transport:async (_url:unknown,init?:RequestInit)=>{ messages.push(JSON.parse(String(init!.body)));return Response.json({code:0}) }}
+  await assert.rejects(dispatchPendingCustomOutboxEvents(rt,{...options,env:{...notify,CUSTOM_ORDER_NOTIFY_SINCE:'invalid'}}))
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt,{env:{}}),0)
+  await pg.exec(`UPDATE d4u_custom_outbox_event SET created_at='2025-12-01' WHERE delivery_channel='customer_email';
+    UPDATE d4u_custom_outbox_event SET payload_json=payload_json||'{"paid_at":"2026-01-01T15:59:59Z"}'
+      WHERE event_type='self_serve_deposit.feishu'`)
+  assert.equal(await dispatchPendingCustomOutboxEvents(rt,options),2)
+  assert.equal(messages.length,0)
+  assert.deepEqual((await deliveries()).map(r=>r.last_error),['SUPPRESS_BEFORE_CUTOFF','SUPPRESS_BEFORE_CUTOFF'])
+  await dispatchPendingCustomOutboxEvents(rt,{...options,url:'https://integration.example.test/',secret:'test'})
+  assert.ok(messages.length>0 && messages.every(m=>m.event_type && !m.card))
+})
+
+test('the after-commit dispatch only claims the new pair, with a default storefront and unsigned Lark card',async t=>{
+  const {rt,pg,submit,settle,deliveries} = await paidFixture(t)
+  const callbacks:(()=>Promise<unknown>)[]=[]
+  const transaction=rt.transaction
+  rt.transaction=run=>transaction(tx=>run({...tx,afterCommit:fn=>callbacks.push(()=>fn(pg,rt))}))
+  const next=await submit('next')
+  await settle(next.card_token,'second')
+  assert.equal((await deliveries()).length,4)
+  await linkPromotions(pg)
+  await pg.exec(`UPDATE "order" SET email='a@example.test' WHERE customer_id='a'`)
+  const original=process.env
+  t.after(()=>{process.env=original})
+  process.env={...original,...notify,STOREFRONT_ORIGIN:'',CUSTOM_ORDER_FEISHU_WEBHOOK_SECRET:'',
+    CUSTOM_ORDER_FEISHU_WEBHOOK_URL:notify.CUSTOM_ORDER_FEISHU_WEBHOOK_URL.replace('feishu.cn','larksuite.com')}
+  const sent:Row[]=[]
+  t.mock.method(globalThis,'fetch',async (_url:unknown,init:RequestInit)=>{
+    sent.push(JSON.parse(String(init.body)))
+    return Response.json({code:0})
+  })
+  t.mock.method(require('nodemailer'),'createTransport',()=>({async sendMail(mail:Row){
+    sent.push(mail)
+    return {accepted:[mail.to.address]}
+  },close(){}}))
+  assert.equal(sent.length,0)
+  // Tracking observers use separate tables in production.
+  const results=await Promise.allSettled(callbacks.map(fn=>fn()))
+  assert.ok(results.some(result=>result.status==='fulfilled' && result.value===2))
+  assert.equal(sent.length,2)
+  assert.equal(sent.find(m=>m.card)?.sign,undefined)
+  assert.match(sent.find(m=>m.text)?.text,/https:\/\/www\.365d4u\.com\/account\/custom-orders/)
+  assert.ok(sent.every(m=>JSON.stringify(m).includes(next.draft_number!)))
+  assert.equal((await deliveries()).filter(r=>r.status==='delivered').length,2)
+  assert.equal((await deliveries()).filter(r=>r.status==='pending' && r.attempts===0).length,2)
+})
+
+test('read-only center scope excludes ordinary custom orders from totals and direct lookups',async t=>{
+  const {pg,draft,pay,checkout} = await paidFixture(t)
+  const other = await draft()
+  await pay(other.id,3000,'other')
+  await linkPromotions(pg)
+  for (const kind of ['standard','invoice'] as const) {
+    const access = {customerId:null,kinds:[kind],finance:false,readSelfServe:true}
+    const page = await readOrderCenter(pg,access,parseOrderQuery({order_kind:'custom'}))
+    assert.ok('orders' in page)
+    assert.equal(page.count,1)
+    assert.equal(page.totals[0].captured_minor,3000)
+    assert.equal(page.orders[0].order_no,checkout.draft_number)
+    assert.deepEqual(page.orders[0].allowed_actions,[])
+    await assert.rejects(readOrderCenter(pg,access,parseOrderQuery({}),'order_'+other.id),{httpStatus:404})
+  }
 })

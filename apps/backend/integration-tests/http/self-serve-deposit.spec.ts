@@ -4,6 +4,8 @@ import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
 import { asValue } from '@medusajs/framework/awilix'
 import { Modules, ProductStatus } from '@medusajs/framework/utils'
 import { createProductsWorkflow, linkSalesChannelsToApiKeyWorkflow } from '@medusajs/medusa/core-flows'
+import { customizationRuntime } from '../../src/adapters/medusa-customization-acl'
+import { dispatchPendingCustomOutboxEvents } from '../../src/modules/customization/outbox'
 import { medusaAccount } from '../../src/adapters/medusa-account'
 import { newSession, revokeCustomer } from '../../src/modules/customer-account/sessions'
 import { database } from '../../src/modules/payment-shared/security'
@@ -42,14 +44,14 @@ medusaIntegrationTestRunner({
         title: 'Custom ring ' + name, status, thumbnail: 'https://example.test/ring.jpg',
         shipping_profile_id: profile.id, sales_channels: id ? [{ id }] : [],
         options: [{ title: 'Size', values: ['7','8'] }],
-        variants: ['7','8'].map(size => ({ title: size, options: { Size: size }, manage_inventory: false, prices: [] })),
+        variants: ['7','8'].map(size => ({ title: size, sku: name+'-'+size, options: { Size: size }, manage_inventory: false, prices: [] })),
       })
       const { result: [design, hidden, ...unavailable] } = await createProductsWorkflow(scope).run({ input: {
         products: [ring('published', channel.id), ring('draft', channel.id, ProductStatus.DRAFT),
           ring('private', privateChannel.id), ring('disabled', disabled.id), ring('unassigned')],
       } })
       await channels.updateSalesChannels(disabled.id, { is_disabled: true })
-      const customer = await scope.resolve(Modules.CUSTOMER).createCustomers({ email: 'buyer@example.test', has_account: true })
+      const customer = await scope.resolve(Modules.CUSTOMER).createCustomers({ email: 'buyer@example.test',first_name:'Dee',last_name:'Lee',phone:'+12125550123',has_account: true })
       const session = await newSession(db, medusaAccount(scope), customer.id)
       const user = await scope.resolve(Modules.USER).createUsers({ email: 'staff@example.test' })
       await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
@@ -183,6 +185,52 @@ medusaIntegrationTestRunner({
       })])
       for (const event_type of ['custom_order.promoted','custom_order.payment_recorded','custom_payment_card.settled'])
         expect(events).toContainEqual(expect.objectContaining({ event_type, delivery_channel: 'webhook' }))
+
+      const sent: string[] = []
+      const dispatch = () => dispatchPendingCustomOutboxEvents(customizationRuntime(scope),{
+        env:{CUSTOM_ORDER_FEISHU_WEBHOOK_URL:'https://open.feishu.cn/open-apis/bot/v2/hook/local-test',
+          STAFF_CONSOLE_ORIGIN:'https://staff.example.test',CUSTOM_ORDER_EMAIL_ENABLED:'true',
+          PAID_SMTP_HOST:'mail.example.test',PAID_SMTP_USER:'support',PAID_SMTP_PASSWORD:'test'},
+        transport:async (_url,init)=>{ sent.push(String(init?.body));return Response.json({code:0}) },
+        createTransport:()=>({async sendMail(m:{text:string;to:{address:string}}){
+          sent.push(m.text)
+          return {accepted:[m.to.address]}
+        },close(){}}),
+      })
+      expect(await dispatch()).toBe(2)
+      expect(await dispatch()).toBe(0)
+      expect(sent).toHaveLength(2)
+      for (const body of sent) {
+        expect(body).toContain(result.draft_number)
+        expect(body).toContain('125.00 USD')
+        expect(body).toContain(design.title)
+        expect(body).not.toContain(result.card_token)
+      }
+      expect(sent.some(body=>body.includes('designer will contact you'))).toBe(true)
+      expect(sent.some(body=>body.includes('收到新的高定自助定金'))).toBe(true)
+
+      const bill = (await api.get('/admin/payment-bills/self_serve_deposit/'+result.draft_id,admin)).data
+      expect(bill).toMatchObject({display_number:result.draft_number,customer_name:'Dee Lee',pdf_available:false,
+        captured_cents:12500,net_cents:12500,self_serve_deposit:{reference_product_title:design.title,
+          reference_product_sku:expect.stringMatching(/^published-[78]$/),reference_product_handle:design.handle,
+          reference_product_thumbnail_url:design.thumbnail,customer_email:customer.email,customer_phone:'+12125550123',
+          customization_notes:'Round stone',preferred_contact:'Email',size_note:'7',metal_preference:'Gold'}})
+      expect(JSON.stringify(bill)).not.toContain(result.card_token)
+      for (const page of ['orders','invoices','custom-orders']) {
+        const operator = await scope.resolve(Modules.USER).createUsers({email:page+'@example.test'})
+        await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',
+          [randomUUID(),'staff:'+operator.id,{enabled:true,super_admin:false,pages:[page]}])
+        const token = sign({actor_id:operator.id,actor_type:'user',auth_identity_id:randomUUID()},
+          scope.resolve('configModule').projectConfig.http.jwtSecret!)
+        const viewer = {headers:{authorization:'Bearer '+token},validateStatus:()=>true}
+        for (const prefix of ['/admin/order-center','/admin/order-center/orders']) {
+          const list = await api.get(prefix+'?order_kind=custom&source=storefront_self_serve',viewer)
+          expect(list.data).toMatchObject({count:1,orders:[{order_id:native.id,source:'storefront_self_serve'}]})
+          const detail = await api.get(prefix+'/'+native.id,viewer)
+          expect(detail.data.order.order_no).toBe(result.draft_number)
+          if (page!=='custom-orders') expect(detail.data.order.allowed_actions).toEqual([])
+        }
+      }
 
       // Authentication and session revocation run before the per-account limiter.
       let limited = await start()

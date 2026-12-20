@@ -1,5 +1,5 @@
 import { customReceipt } from '../../lib/tracking/authoritative'
-import { enqueueReceipt } from '../../modules/customization/outbox'
+import { enqueueDepositNotice, enqueueReceipt } from '../../modules/customization/outbox'
 import { sha256 } from '../../modules/payment-shared/security'
 import { oceanAllowed } from '../../lib/payment-policy'
 import { assertRecordPaymentTrancheRequest, formatCentsToMajorString, type CustomOrderDomainWebhookEvent, type PaymentProviderCode } from '../../shared/contracts'
@@ -90,6 +90,8 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
     value_cents:p.amount_cents,payment_stage:promoted ? 'custom_deposit' :
       evaluation.is_fully_paid ? 'custom_final' : 'custom_installment'}))
   await tx.eventSink.append(tx, events, cardId ?? undefined)
+  if (promoted && order.source==='storefront_self_serve')
+    await enqueueDepositNotice(tx, payment, order.id, trancheId, paidAt, cardId ? 'card-settled:'+cardId : payment.idempotency_key)
   if (!cardId) await enqueueReceipt(tx, payment, { recipient: order.customer_email, currency_code: order.currency_code, paid_at: paidAt,
     items: [receiptItem(receipt, p.amount_cents)] })
   return receipt

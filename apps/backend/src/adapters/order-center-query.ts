@@ -8,6 +8,7 @@ export interface OrderAccess {
   customerId: string | null
   kinds: OrderKind[]
   finance: boolean
+  readSelfServe?: boolean
   manage?: boolean
   nativeAdmin?: boolean
 }
@@ -76,9 +77,12 @@ numbered AS (
     CASE WHEN order_kind='custom' THEN coalesce(custom_number,'#'||display_id)
       WHEN order_kind='invoice' THEN 'INV-'||display_id ELSE '#'||display_id END AS order_no,
     CASE WHEN order_kind='standard' THEN 'storefront' WHEN order_kind='invoice' THEN 'manual_invoice'
-      WHEN custom_source IN ('crm_inbox','admin_workbench') THEN custom_source ELSE 'customization' END AS source
+      WHEN custom_source IN ('crm_inbox','admin_workbench','storefront_self_serve') THEN custom_source ELSE 'customization' END AS source
   FROM identities i
-  WHERE order_kind=ANY($3::text[]) AND ($2 IS NULL OR order_kind<>'custom' OR valid_owner)
+  WHERE (order_kind=ANY($3::text[]) OR
+    ($2 IS NULL AND 'storefront_self_serve'=ANY($3::text[]) AND order_kind='custom'
+      AND custom_source='storefront_self_serve' AND valid_owner AND promoted_at IS NOT NULL))
+    AND ($2 IS NULL OR order_kind<>'custom' OR valid_owner)
 ),
 scoped AS (
   SELECT * FROM numbered
@@ -271,7 +275,9 @@ const orderFacts = [identities,nativeLedger,invoiceLedger,customLedger(),allocat
 const captureFacts = [identities,nativeLedger,invoiceLedger,customLedger(true),allocations,facts].join(',\n')
 
 function factParams(access: OrderAccess, query: Partial<OrderQuery>, id?: string) {
-  const kinds = access.kinds.filter(kind => !query.order_kind || query.order_kind === kind)
+  const kinds: string[] = access.kinds.filter(kind => !query.order_kind || query.order_kind === kind)
+  if (access.readSelfServe && access.customerId===null && (!query.order_kind || query.order_kind==='custom'))
+    kinds.push('storefront_self_serve')
   return [businessEnvironment(),access.customerId,kinds,id ?? null,query.currency_code ?? null,
     query.q ?? null,query.source ?? null,query.order_status ?? null,query.payment_status ?? null,
     query.refund_status ?? null,query.fulfillment_status ?? null,query.risk_status ?? null]

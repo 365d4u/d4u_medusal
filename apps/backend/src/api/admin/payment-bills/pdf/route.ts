@@ -1,12 +1,15 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import type { PaymentBillsPdfRequest } from '../../../../shared/contracts'
+import { SELF_SERVE_PDF_ERROR, type PaymentBillsPdfRequest } from '../../../../shared/contracts'
 import { orderPdf } from '../../../../lib/order-pdf'
-import { billAccess, selectedBills } from '../../../../lib/payment-bills-query'
+import { billAccess, billRefs, selectedBills } from '../../../../lib/payment-bills-query'
 import { billItem, billSnapshot } from '../../../../lib/payment-bills-view'
 
 export async function POST(req: AuthenticatedMedusaRequest<PaymentBillsPdfRequest>, res: MedusaResponse) {
   const access = await billAccess(req)
-  const rows = await selectedBills(access,req.body?.items)
+  const refs = billRefs(req.body?.items,access)
+  if (refs.some(item=>item.source==='self_serve_deposit'))
+    return res.status(400).json({code:SELF_SERVE_PDF_ERROR,message:'高定自助定金暂不提供发票 PDF，请在账单详情查看收款记录。'})
+  const rows = await selectedBills(access,refs)
   const pdf = await orderPdf(rows.map(row=>{
     const bill = billItem(row,access.grant)
     const snapshot = billSnapshot(row)

@@ -1,7 +1,7 @@
 import { formatCentsToMajorString, formatCentsUsd } from '../shared/contracts'
 import {
   amountCard, brandEmailLayout, brandFooterText, detailCard, emailButton, emailIntro,
-  emailMoney, emailNote, paymentBadge, paymentConfirmed,
+  emailMoney, emailNote, paymentBadge, paymentConfirmed, secureEmailUrl,
 } from '../lib/brand-email-layout'
 import { SmtpUnknown } from '../lib/mail-outbox'
 import { validInvoiceEmail } from '../lib/invoice-note'
@@ -19,6 +19,7 @@ export interface ReceiptItem {
   stage: number
 }
 export interface ReceiptEmail {
+  self_serve_deposit?: boolean
   paid_at?: string | null
   recipient: string
   currency_code: string
@@ -45,6 +46,23 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
   const progressMoney = currency === 'USD' ? formatCentsUsd : money
   const total = money(receipt.items.reduce((sum, item) => sum + item.amount_cents, 0))
   const ordersUrl = origin + '/account/custom-orders'
+  if (receipt.self_serve_deposit) {
+    const item = receipt.items[0]
+    const title = 'Order #'+item.order_no
+    const design = 'Reference design: '+item.label
+    const heading = 'Your custom jewelry deposit is confirmed'
+    const note = 'Thank you for your deposit. Your designer will contact you to review your ideas and confirm the next steps for your piece.'
+    const received = receiptDate(receipt.paid_at)
+    const url = ordersUrl+'/'+encodeURIComponent(item.order_id)
+    const action = 'View your order'
+    const html = brandEmailLayout({
+      heading,badge:'CUSTOM STUDIO',preheader:'We received your deposit of '+total+'.',
+      bodyHtml:[paymentBadge(),emailIntro(heading,received),amountCard('Deposit received',total),
+        detailCard({title,details:design}),emailNote(note),emailButton(action,url)].join('\n'),
+    })
+    const text = [heading,received,title,design,'Deposit received  '+total,note,action,url,brandFooterText].join('\n')
+    return {subject:'365D4U deposit received · '+title,html,text}
+  }
   const orders = receipt.items.map(item => {
     if (item.item_type === 'shipping_fee_bill') {
       const title = 'Shipping fee ' + item.order_no
@@ -87,19 +105,24 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
 
 export function customEmailSender(env: NodeJS.ProcessEnv = process.env, createTransport = require('nodemailer').createTransport) {
   if (!['1', 'true'].includes(env.CUSTOM_ORDER_EMAIL_ENABLED ?? '')) return null
-  const settings = paidSmtpSettings(env)
-  const origin = resolveCustomStorefrontUrl(env.CUSTOM_STOREFRONT_URL?.trim() || env.STOREFRONT_URL)
-  if (!settings || !origin) return null
+  const support = 'support@365d4u.com'
+  const settings = paidSmtpSettings({...env,PAID_SMTP_FROM:support})
+  const depositOrigin = secureEmailUrl(env.STOREFRONT_ORIGIN?.trim() || 'https://www.365d4u.com')?.origin
+  const customOrigin = resolveCustomStorefrontUrl(env.CUSTOM_STOREFRONT_URL?.trim() || env.STOREFRONT_URL)
+  if (!settings) return null
   return async (id: string, email: ReceiptEmail) => {
     if (!validInvoiceEmail(email.recipient)) throw new Error('SMTP_INVALID_RECIPIENT')
+    const origin = email.self_serve_deposit ? depositOrigin : customOrigin ?? depositOrigin
+    if (!origin) throw new Error('Invalid storefront address')
     const transport = createTransport(settings.options)
     try {
-      const result = await transport.sendMail({ ...receiptMail(email, origin), from: settings.from,
+      const result = await transport.sendMail({ ...receiptMail(email, origin), from: settings.from,replyTo:support,
         to: { address: email.recipient }, messageId: '<' + id + '@' + new URL(origin).hostname + '>' })
       if (!result.accepted?.some((value: string) => value.toLowerCase() === email.recipient.toLowerCase()))
         throw new Error('SMTP_RECIPIENT_REJECTED')
     } catch (error:any) {
-      if (error.message==='SMTP_RECIPIENT_REJECTED' || (error.responseCode>=400 && error.responseCode<600)) throw error
+      if (error.message==='SMTP_RECIPIENT_REJECTED' || (error.responseCode>=400 && error.responseCode<600) ||
+          ['ECONNREFUSED','ENOTFOUND','EAI_AGAIN'].includes(error.code) || error.command==='CONN') throw error
       throw new SmtpUnknown('SMTP_UNCONFIRMED')
     } finally { transport.close() }
   }

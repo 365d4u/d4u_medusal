@@ -60,6 +60,7 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
     attempts:[],payments:[],captures:[],refunds:[],ocean_verified_receipt:null,notifications:[],receipt_events:[],
     legacy_receipt_review:item.risk_reasons.includes('LEGACY_RECEIPT_REVIEW'),audit_history:[],audit_next_cursor:null,
   }
+  if (item.source==='self_serve_deposit') return detail
   const db = database(process.env.DATABASE_URL!)
   if (item.source==='woo_legacy') {
     const events = await db.query(`SELECT method,transaction_id,state,amount,created_at FROM public.d4u_woo_receipt

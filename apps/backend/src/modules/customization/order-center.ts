@@ -113,7 +113,7 @@ function detail(row: Row, access: OrderAccess): OrderDetail | StaffOrderDetail {
   if (row.order_kind === 'invoice') aliases.push({ source: 'invoice', value: row.order_no })
   if (row.cd_no) aliases.push({ source: 'cd_no', value: row.cd_no })
   return { ...order, aliases, review_reasons: row.reasons,
-    ...(access.finance && row.priced && { finance: financeDetail(row) }) }
+    ...(access.finance && row.priced && !(row.order_kind==='custom' && access.readSelfServe) && { finance: financeDetail(row) }) }
 }
 
 function totals(row: Row): OrderPage['totals'][number] {
