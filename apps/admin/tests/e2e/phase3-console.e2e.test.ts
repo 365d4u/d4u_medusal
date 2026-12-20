@@ -126,6 +126,8 @@ function createStrictPhase3MockMedusa() {
     heldStaffGetCapturedResolve: null as (() => void) | null,
     // Store fault injection hooks
     omitHomepageValueInNextGet: false,
+    failNextWebsiteGet503Count: 0,
+    onAfterHomepagePost: null as null | (() => void),
     failConnectionsGet503Count: 0,
     failEmailLog503: false,
     expireNextEmailLog401: false,
@@ -862,6 +864,10 @@ function createStrictPhase3MockMedusa() {
     // ---- Store Management Endpoints (Strict RBAC + Revision Checks!) ----
     if (pathname === '/admin/store-management/website' && method === 'GET') {
       state.websiteGetCount++
+      if (state.failNextWebsiteGet503Count > 0) {
+        state.failNextWebsiteGet503Count--
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Temporary 503 during resync' })
+      }
       const records = Object.entries(websiteStore).map(([key, value]) => {
         if (state.omitHomepageValueInNextGet && key === 'homepage_settings') {
           return { key, version: sha256Hex(value) } // P0-3 corrupted response missing value!
@@ -918,7 +924,13 @@ function createStrictPhase3MockMedusa() {
       } else {
         websiteStore[key] = incoming
       }
-      return sendJson(200, { value: websiteStore[key] })
+      const responseValue = structuredClone(websiteStore[key])
+      if (key === 'homepage_settings' && state.onAfterHomepagePost) {
+        const hook = state.onAfterHomepagePost
+        state.onAfterHomepagePost = null
+        hook()
+      }
+      return sendJson(200, { value: responseValue })
     }
 
     if (pathname === '/admin/store-management/payments' && method === 'GET') {
@@ -1483,13 +1495,14 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
         data: { crisp_enabled: false },
       })
 
-      // Version conflict (HTTP 400): mutate homepage_settings remotely -> attempt toggle save -> clear conflict alert + reload button!
+      // Version conflict (HTTP 400) + P1-B: reload preserves unsaved top_ads & contact_email drafts!
+      await page.fill('[data-testid="top-ad-text-0"]', 'Unsaved Banner 400')
+      await page.fill('[data-testid="hp-field-contact_email"]', 'unsaved400@365d4u.com')
       websiteStore.homepage_settings = {
         ...websiteStore.homepage_settings,
         data: {
           ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
           crisp_enabled: true,
-          contact_email: 'conflict-remote@365d4u.com',
         },
       }
       await page.click('[data-testid="crisp-enabled-switch"]')
@@ -1505,6 +1518,186 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
         (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
         /已开启|Enabled/
       )
+      assert.equal(
+        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
+        'Unsaved Banner 400',
+        'P1-B: 400 conflict reload MUST preserve unsaved top_ads draft'
+      )
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'unsaved400@365d4u.com',
+        'P1-B: 400 conflict reload MUST preserve unsaved contact_email draft'
+      )
+
+      // Reset drafts cleanly before next P1-A / P1-B / P2-1 scenarios
+      await page.click('[data-testid="top-ads-reset-btn"]')
+
+      // P1-A (Non-overlapping): local edits ONLY top_ads; between Crisp POST and follow-up GET,
+      // another admin updates contact_email -> frontend adopts remote email, preserves top_ads draft,
+      // and subsequent Save Settings does NOT revert remote contact_email!
+      await page.fill('[data-testid="top-ad-text-0"]', 'Local Banner NonOverlap')
+      state.onAfterHomepagePost = () => {
+        websiteStore.homepage_settings = {
+          ...websiteStore.homepage_settings,
+          data: {
+            ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
+            contact_email: 'other-admin-live@365d4u.com',
+          },
+        }
+      }
+      await page.click('[data-testid="crisp-enabled-switch"]') // true -> false
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForFunction(() => {
+        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
+        return /已关闭|Disabled/.test(badge)
+      })
+      assert.equal(
+        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
+        'Local Banner NonOverlap',
+        'P1-A: local top_ads draft must be preserved'
+      )
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'other-admin-live@365d4u.com',
+        'P1-A: untouched contact_email MUST sync to remote latest value'
+      )
+      // Save Settings now -> remote contact_email MUST NOT be reverted!
+      await page.click('[data-testid="top-ads-save-btn"]')
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="top-ads-dirty-badge"]') === null
+      )
+      assert.equal(
+        ((websiteStore.homepage_settings.data as Record<string, unknown>) || {}).contact_email,
+        'other-admin-live@365d4u.com',
+        'P1-A: saving top_ads must NEVER overwrite another admin email change'
+      )
+
+      // P1-A (Overlapping): local edits contact_email AND remote edits contact_email between POST and GET ->
+      // local dirty draft preserved, explicit conflict banner shown, Save Settings hard-blocked!
+      await page.fill('[data-testid="hp-field-contact_email"]', 'local-overlap@365d4u.com')
+      state.onAfterHomepagePost = () => {
+        websiteStore.homepage_settings = {
+          ...websiteStore.homepage_settings,
+          data: {
+            ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
+            contact_email: 'remote-overlap@365d4u.com',
+          },
+        }
+      }
+      await page.click('[data-testid="crisp-enabled-switch"]') // false -> true
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForSelector('[data-testid="website-remote-conflict-alert"]')
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'local-overlap@365d4u.com',
+        'P1-A overlap: local edited email draft must be preserved'
+      )
+      assert.equal(
+        await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(),
+        true,
+        'P1-A overlap: Save Settings must be blocked until conflict is resolved'
+      )
+      await page.click('[data-testid="website-conflict-accept-remote-btn"]')
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'remote-overlap@365d4u.com'
+      )
+
+      // P1-B (503 on follow-up GET after Crisp POST 200):
+      // Keeps editor & drafts mounted (NO store-website-load-error, NO misleading saved toast),
+      // blocks saves until Resync succeeds, and Resync preserves all unsaved drafts!
+      await page.fill('[data-testid="top-ad-text-0"]', 'Draft Across 503 Resync')
+      await page.fill('[data-testid="hp-field-contact_email"]', 'draft503@365d4u.com')
+      state.failNextWebsiteGet503Count = 1
+      await page.click('[data-testid="crisp-enabled-switch"]') // true -> false
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForSelector('[data-testid="crisp-toggle-sync-error"]')
+      assert.equal(
+        await page.locator('[data-testid="store-website-load-error"]').count(),
+        0,
+        'P1-B 503: must NOT unmount website editor with load-error banner'
+      )
+      assert.equal(
+        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
+        'Draft Across 503 Resync',
+        'P1-B 503: unsaved top_ads draft must stay intact'
+      )
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'draft503@365d4u.com',
+        'P1-B 503: unsaved contact_email draft must stay intact'
+      )
+      assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
+      assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
+      await page.click('[data-testid="crisp-toggle-resync-btn"]')
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="crisp-toggle-sync-error"]') === null
+      )
+      assert.equal(
+        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
+        'Draft Across 503 Resync',
+        'P1-B 503 resync: unsaved top_ads draft must survive resync'
+      )
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'draft503@365d4u.com',
+        'P1-B 503 resync: unsaved contact_email draft must survive resync'
+      )
+      assert.match(
+        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
+        /已关闭|Disabled/
+      )
+
+      // P2-1 (Decoupled Crisp switch draft vs non-Crisp saves):
+      // 1) Toggle Crisp ON (unsaved!), then click Save Settings on homepage_settings ->
+      //    server keeps crisp_enabled: false AND local unsaved Crisp switch draft stays ON!
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'true')
+      await page.click('[data-testid="top-ads-save-btn"]')
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="top-ads-dirty-badge"]') === null
+      )
+      assert.equal(
+        ((websiteStore.homepage_settings.data as Record<string, unknown>) || {}).crisp_enabled,
+        false,
+        'P2-1: saving top_ads must NOT publish an unsaved Crisp toggle override'
+      )
+      assert.equal(
+        await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'),
+        'true',
+        'P2-1: saving top_ads must preserve unsaved Crisp switch draft'
+      )
+      assert.equal(await page.locator('[data-testid="crisp-toggle-dirty-badge"]').count(), 1)
+
+      // 2) Undo local Crisp switch back to OFF (untouched!), mutate remote crisp_enabled=true,
+      //    then edit & save waterfall_ads -> Crisp switch & badge BOTH sync cleanly to ON with ZERO Unsaved badge!
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      assert.equal(await page.locator('[data-testid="crisp-toggle-dirty-badge"]').count(), 0)
+      websiteStore.homepage_settings = {
+        ...websiteStore.homepage_settings,
+        data: {
+          ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
+          crisp_enabled: true,
+        },
+      }
+      await page.click('[data-testid="website-section-btn-waterfall_ads"]')
+      await page.locator('[data-testid="store-section-website"] textarea').fill('{"items":["wf_p2_1"]}')
+      await page.locator('[data-testid="store-section-website"] button:has-text("Save Section"), [data-testid="store-section-website"] button:has-text("保存配置")').click()
+      await page.waitForFunction(() => {
+        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
+        return /已开启|Enabled/.test(badge)
+      })
+      assert.equal(
+        await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'),
+        'true',
+        'P2-1: untouched Crisp switch MUST sync to remote Enabled without split-brain'
+      )
+      assert.equal(
+        await page.locator('[data-testid="crisp-toggle-dirty-badge"]').count(),
+        0,
+        'P2-1: untouched Crisp switch must NOT show Unsaved badge after remote sync'
+      )
+      assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
 
       // P2: Payment label 80 'A's + trailing space trims consistently in validation & POST (accepted 200!)
       await page.click('[data-testid="store-subtab-payments"]')

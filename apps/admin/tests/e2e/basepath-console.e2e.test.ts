@@ -503,6 +503,19 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       return sendJson(200, { records })
     }
 
+    if (pathname === '/admin/store-management/website' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const key = String(body.key || '')
+      const current = websiteStore[key] || {}
+      if (body.revision !== sha256Hex(current)) {
+        return sendJson(400, { message: 'This section changed. Reload it first.' })
+      }
+      const incoming = (body.value as Record<string, unknown>) || {}
+      websiteStore[key] =
+        key === 'homepage_settings' ? { ...current, ...incoming } : incoming
+      return sendJson(200, { value: websiteStore[key] })
+    }
+
     if (pathname === '/admin/store-management/payments' && method === 'GET') {
       return sendJson(200, {
         settings: {
@@ -808,12 +821,25 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         'Expected /test-admin/api/admin/staff-access 200'
       )
 
-      // 3d. Store Settings & Email Log page
+      // 3d. Store Settings & Email Log page (including Crisp Live Chat toggle under basePath)
       await page.goto(`${subpathBaseUrl}/settings/store`, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/settings/store`)
       assert.ok(
         seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200),
         'Expected /test-admin/api/admin/store-management/website 200'
+      )
+      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForFunction(() => {
+        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
+        return /已开启|Enabled/.test(badge)
+      })
+      assert.ok(
+        seenApiRequests.some(
+          r => r.method === 'POST' && r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200
+        ),
+        'Expected POST /test-admin/api/admin/store-management/website 200 for Crisp toggle'
       )
 
       // Assert zero root /api/* leaks, zero API errors, zero pageerror, zero console.error

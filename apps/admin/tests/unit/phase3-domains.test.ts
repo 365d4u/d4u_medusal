@@ -37,6 +37,7 @@ import {
   normalizeBlockedWords,
   normalizeStorePaymentSettings,
   parseTrackingOverviewStrict,
+  reconcileHomepageNonCrispFields,
   reorderTopAds,
   sortIamIdentities,
   translateCustomOrderRole,
@@ -559,7 +560,71 @@ test('Item 314: Crisp runtime toggle helpers in Store Settings (enveloped, flat,
     false
   )
 
-  // 5. Solid surface / zero backdrop-blur guardrail
+  // 5. P1 Field-level reconciliation for non-Crisp homepage fields
+  const baseDoc = {
+    status: 200,
+    msg: 'success',
+    data: {
+      top_ads: [{ id: 'b1', text: 'Original Banner', link_url: '/shop' }],
+      contact_email: 'support@365d4u.com',
+      whatsapp: '+1-212-555-0199',
+      crisp_enabled: false,
+    },
+  }
+  const postDoc = {
+    ...baseDoc,
+    data: { ...baseDoc.data, crisp_enabled: true },
+  }
+  // 5a. Non-overlapping: local edited top_ads, remote edited contact_email -> adopt remote email, keep local top_ads, NO conflict
+  const remoteEmailChangedDoc = {
+    ...postDoc,
+    data: { ...postDoc.data, contact_email: 'other-admin@365d4u.com' },
+  }
+  const nonOverlap = reconcileHomepageNonCrispFields({
+    baseValue: baseDoc,
+    referenceValue: postDoc,
+    workingValue: baseDoc,
+    workingTopAds: [{ text: 'Local Edited Banner', link_url: '/shop', rawExtra: { id: 'b1' } }],
+    remoteValue: remoteEmailChangedDoc,
+  })
+  assert.equal(nonOverlap.hasNonCrispConflict, false)
+  assert.equal(nonOverlap.hasDirtyNonCrispDrafts, true)
+  assert.equal(nonOverlap.mergedTopAds[0].text, 'Local Edited Banner')
+  assert.equal((nonOverlap.mergedWorkingValue.data as Record<string, unknown>).contact_email, 'other-admin@365d4u.com')
+  assert.equal((nonOverlap.mergedWorkingValue.data as Record<string, unknown>).crisp_enabled, true)
+
+  // 5b. Overlapping: BOTH local and remote edited contact_email -> preserve local draft AND flag conflict!
+  const overlap = reconcileHomepageNonCrispFields({
+    baseValue: baseDoc,
+    referenceValue: postDoc,
+    workingValue: { ...baseDoc, data: { ...baseDoc.data, contact_email: 'local@365d4u.com' } },
+    workingTopAds: extractTopAdsFromHomepage(baseDoc),
+    remoteValue: remoteEmailChangedDoc,
+  })
+  assert.equal(overlap.hasNonCrispConflict, true)
+  assert.deepEqual(overlap.conflictingFields, ['contact_email'])
+  assert.equal((overlap.mergedWorkingValue.data as Record<string, unknown>).contact_email, 'local@365d4u.com')
+
+  // 5c. Overlapping top_ads edit -> preserve local top_ads AND flag conflict!
+  const remoteBannerChangedDoc = {
+    ...postDoc,
+    data: {
+      ...postDoc.data,
+      top_ads: [{ id: 'b1', text: 'Remote Banner', link_url: '/shop' }],
+    },
+  }
+  const topAdsOverlap = reconcileHomepageNonCrispFields({
+    baseValue: baseDoc,
+    referenceValue: postDoc,
+    workingValue: baseDoc,
+    workingTopAds: [{ text: 'Local Banner', link_url: '/shop', rawExtra: { id: 'b1' } }],
+    remoteValue: remoteBannerChangedDoc,
+  })
+  assert.equal(topAdsOverlap.hasNonCrispConflict, true)
+  assert.deepEqual(topAdsOverlap.conflictingFields, ['top_ads'])
+  assert.equal(topAdsOverlap.mergedTopAds[0].text, 'Local Banner')
+
+  // 6. Solid surface / zero backdrop-blur guardrail
   const adminRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
   for (const rel of [
     'src/components/settings/store-settings-panel.tsx',

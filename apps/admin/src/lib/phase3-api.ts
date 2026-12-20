@@ -1656,6 +1656,157 @@ export function isWebsiteVersionConflictError(err: unknown): boolean {
   return /section changed|reload it first|revision|version|冲突/i.test(err.message)
 }
 
+function canonicalJson(val: unknown): string {
+  if (val === undefined) return '__undefined__'
+  if (val === null || typeof val !== 'object') {
+    return JSON.stringify(val)
+  }
+  if (Array.isArray(val)) {
+    return `[${val.map(canonicalJson).join(',')}]`
+  }
+  const obj = val as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`
+}
+
+function splitHomepageDocument(value: Record<string, unknown> | null | undefined): {
+  enveloped: boolean
+  envelope: Record<string, unknown>
+  node: Record<string, unknown>
+} {
+  if (isPlainObject(value) && isPlainObject(value.data)) {
+    const { data, crisp_enabled: _rootCrisp, ...envelope } = value
+    return {
+      enveloped: true,
+      envelope: structuredClone(envelope),
+      node: structuredClone(data),
+    }
+  }
+  if (isPlainObject(value) && Object.keys(value).length > 0 && !Object.prototype.hasOwnProperty.call(value, 'data')) {
+    return {
+      enveloped: false,
+      envelope: {},
+      node: structuredClone(value),
+    }
+  }
+  return {
+    enveloped: true,
+    envelope: {},
+    node: {},
+  }
+}
+
+export interface HomepageReconcileInput {
+  baseValue: Record<string, unknown>
+  /** Exact server value immediately after a successful Crisp POST, if applicable (defaults to baseValue). */
+  referenceValue?: Record<string, unknown>
+  workingValue: Record<string, unknown>
+  workingTopAds: TopAdItem[]
+  remoteValue: Record<string, unknown>
+}
+
+export interface HomepageReconcileResult {
+  mergedWorkingValue: Record<string, unknown>
+  mergedTopAds: TopAdItem[]
+  hasNonCrispConflict: boolean
+  conflictingFields: string[]
+  hasDirtyNonCrispDrafts: boolean
+  remoteNonCrispChanged: boolean
+}
+
+/**
+ * Field-level reconciliation for `homepage_settings` non-Crisp fields when syncing with a
+ * newer remote record (after saving the Crisp toggle or reloading from a 400/503 sync recovery):
+ * - Unmodified non-Crisp fields adopt the latest remote value (never reverting other admins' edits).
+ * - Locally modified non-Crisp fields untouched on remote are preserved cleanly as dirty drafts.
+ * - Fields modified BOTH locally and remotely keep the local dirty draft AND report an explicit
+ *   conflict (`hasNonCrispConflict = true`) so the UI enters conflict state and blocks overwrite.
+ */
+export function reconcileHomepageNonCrispFields(
+  input: HomepageReconcileInput
+): HomepageReconcileResult {
+  const baseParts = splitHomepageDocument(input.baseValue)
+  const refParts = splitHomepageDocument(input.referenceValue ?? input.baseValue)
+  const workingParts = splitHomepageDocument(input.workingValue)
+  const remoteParts = splitHomepageDocument(input.remoteValue)
+
+  const baseTopAds = extractTopAdsFromHomepage(input.baseValue)
+  const remoteTopAds = extractTopAdsFromHomepage(input.remoteValue)
+  const localTopAdsChanged = canonicalJson(input.workingTopAds) !== canonicalJson(baseTopAds)
+  const remoteTopAdsChanged =
+    canonicalJson(refParts.node.top_ads ?? []) !== canonicalJson(remoteParts.node.top_ads ?? [])
+
+  const conflictingFields: string[] = []
+  let hasDirtyNonCrispDrafts = false
+  let remoteNonCrispChanged = remoteTopAdsChanged
+
+  let mergedTopAds: TopAdItem[]
+  if (localTopAdsChanged && remoteTopAdsChanged) {
+    conflictingFields.push('top_ads')
+    hasDirtyNonCrispDrafts = true
+    mergedTopAds = structuredClone(input.workingTopAds)
+  } else if (localTopAdsChanged) {
+    hasDirtyNonCrispDrafts = true
+    mergedTopAds = structuredClone(input.workingTopAds)
+  } else {
+    mergedTopAds = structuredClone(remoteTopAds)
+  }
+
+  const allFieldKeys = new Set<string>([
+    ...Object.keys(baseParts.node),
+    ...Object.keys(refParts.node),
+    ...Object.keys(workingParts.node),
+    ...Object.keys(remoteParts.node),
+  ])
+  allFieldKeys.delete('top_ads')
+  allFieldKeys.delete('crisp_enabled')
+
+  const mergedNode: Record<string, unknown> = {}
+  if (Object.prototype.hasOwnProperty.call(remoteParts.node, 'top_ads')) {
+    mergedNode.top_ads = structuredClone(remoteParts.node.top_ads)
+  }
+
+  for (const key of allFieldKeys) {
+    const localChanged = canonicalJson(baseParts.node[key]) !== canonicalJson(workingParts.node[key])
+    const remoteChanged = canonicalJson(refParts.node[key]) !== canonicalJson(remoteParts.node[key])
+    if (remoteChanged) {
+      remoteNonCrispChanged = true
+    }
+    if (localChanged && remoteChanged) {
+      conflictingFields.push(key)
+      hasDirtyNonCrispDrafts = true
+      if (Object.prototype.hasOwnProperty.call(workingParts.node, key)) {
+        mergedNode[key] = structuredClone(workingParts.node[key])
+      }
+    } else if (localChanged) {
+      hasDirtyNonCrispDrafts = true
+      if (Object.prototype.hasOwnProperty.call(workingParts.node, key)) {
+        mergedNode[key] = structuredClone(workingParts.node[key])
+      }
+    } else if (Object.prototype.hasOwnProperty.call(remoteParts.node, key)) {
+      mergedNode[key] = structuredClone(remoteParts.node[key])
+    }
+  }
+
+  mergedNode.crisp_enabled = extractCrispEnabledFromHomepage(input.remoteValue)
+
+  const mergedWorkingValue: Record<string, unknown> = remoteParts.enveloped
+    ? {
+        ...remoteParts.envelope,
+        data: mergedNode,
+      }
+    : mergedNode
+
+  return {
+    mergedWorkingValue,
+    mergedTopAds,
+    hasNonCrispConflict: conflictingFields.length > 0,
+    conflictingFields,
+    hasDirtyNonCrispDrafts,
+    remoteNonCrispChanged,
+  }
+}
+
 /**
  * Extracts `top_ads` items from `homepage_settings`, preserving all unknown extra fields
  * (e.g. `id`, `color`, `badge`) so edits and reordering never drop CMS attributes (P1-8).

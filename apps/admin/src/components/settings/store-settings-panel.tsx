@@ -34,6 +34,7 @@ import {
   isWebsiteVersionConflictError,
   looksLikeMaskedSecret,
   phase3Api,
+  reconcileHomepageNonCrispFields,
   reorderTopAds,
   translateWebsiteSectionKey,
   validateBlockedWords,
@@ -180,10 +181,21 @@ export function StoreSettingsPanel() {
   const [websiteKeyOrder, setWebsiteKeyOrder] = React.useState<string[]>([])
   const [selectedWebsiteKey, setSelectedWebsiteKey] = React.useState<string>('homepage_settings')
   const [websiteSaving, setWebsiteSaving] = React.useState(false)
-  const [crispDraftEnabled, setCrispDraftEnabled] = React.useState(false)
+  // P2-1: Track explicit local Crisp switch draft independently (`null` = untouched, tracks server value)
+  const [crispDraftOverride, setCrispDraftOverride] = React.useState<boolean | null>(null)
   const [crispSaving, setCrispSaving] = React.useState(false)
   const [crispActionError, setCrispActionError] = React.useState<string | null>(null)
   const [crispConflict, setCrispConflict] = React.useState(false)
+  // P1-B: Post-POST follow-up GET sync failure state (keeps drafts mounted and blocks overwrite until resynced)
+  const [crispSyncPending, setCrispSyncPending] = React.useState(false)
+  const [crispSyncErrorObj, setCrispSyncErrorObj] = React.useState<unknown>(null)
+  const [crispSyncing, setCrispSyncing] = React.useState(false)
+  const crispPendingPostRef = React.useRef<{
+    submittedEnabled: boolean
+    postValue: Record<string, unknown>
+  } | null>(null)
+  const crispDraftOverrideRef = React.useRef<boolean | null>(null)
+  crispDraftOverrideRef.current = crispDraftOverride
 
   // ---- 2. Payments independent state machine (P1-5) ----
   const [paymentsStatus, setPaymentsStatus] = React.useState<SectionLoadStatus>('idle')
@@ -233,35 +245,52 @@ export function StoreSettingsPanel() {
   const storeReviewsSeqRef = React.useRef(0)
   const productReviewsSeqRef = React.useRef(0)
 
-  // P1-9 & P1-B: Zero `locale` dependency in ANY load function!
-  // When `preserveDirtyExceptKey` is supplied (e.g. after saving one section), ONLY that saved section
-  // and all clean (non-dirty) sections are replaced; dirty sections keep their local drafts & baseVersion,
-  // and surface an explicit remote conflict notice if the server version changed in the meantime.
-  // When `syncHomepageCrispAfterSave` is true, homepage_settings' `savedRecord` (including new revision
-  // and crisp_enabled) is updated while preserving any unsaved top_ads / scalar drafts on the page.
+  // P1-9, P1-B, Item 314 P1 & P2-1: Zero `locale` dependency in ANY load function!
+  // Supports:
+  // - Full initial/manual load (default)
+  // - `preserveDirtyExceptKey`: after saving a non-Crisp section, replaces saved & clean sections while
+  //   preserving dirty sections (and surfacing remote conflicts), WITHOUT clearing untouched/dirty Crisp switch drafts.
+  // - `reconcileHomepageWithRemote`: after saving the Crisp toggle OR reloading from a 400 conflict / 503 resync,
+  //   reconciles `homepage_settings` non-Crisp fields one-by-one: unmodified fields adopt remote latest,
+  //   locally edited non-overlapping fields stay preserved as drafts, and overlapping edits enter explicit conflict
+  //   state while pinning `savedRecord` to the original base revision to hard-block silent overwrite.
   const loadWebsite = React.useCallback(
     async (options?: {
       preserveDirtyExceptKey?: string
-      syncHomepageCrispAfterSave?: boolean
-    }) => {
-      const seq = ++websiteSeqRef.current
-      const silent = options?.syncHomepageCrispAfterSave === true
-      if (!silent) {
-        setWebsiteStatus('loading')
+      reconcileHomepageWithRemote?: {
+        mode: 'after_crisp_save' | 'conflict_reload'
+        postSavedValue?: Record<string, unknown>
+        submittedEnabled?: boolean
       }
-      setWebsiteLoadErrorObj(null)
+      preserveUiOnFailure?: boolean
+    }): Promise<{
+      ok: boolean
+      error?: unknown
+      homepageNonCrispConflict?: boolean
+      crispChangedConcurrently?: boolean
+    }> => {
+      const seq = ++websiteSeqRef.current
+      const preserveUiOnFailure =
+        options?.preserveUiOnFailure === true || Boolean(options?.reconcileHomepageWithRemote)
+      if (!preserveUiOnFailure) {
+        setWebsiteStatus('loading')
+        setWebsiteLoadErrorObj(null)
+      }
       setWebsiteActionError(null)
       try {
         const res = await phase3Api.getWebsiteContent()
-        if (seq !== websiteSeqRef.current) return
+        if (seq !== websiteSeqRef.current) return { ok: false }
         const rawList = Array.isArray(res?.records) ? res.records : null
         if (!rawList) {
-          setWebsiteLoadErrorObj(new Error('Invalid website records response'))
-          setWebsiteStatus('error')
-          return
+          const invalidErr = new Error('Invalid website records response')
+          if (!preserveUiOnFailure) {
+            setWebsiteLoadErrorObj(invalidErr)
+            setWebsiteStatus('error')
+          }
+          return { ok: false, error: invalidErr }
         }
         const preserveExcept = options?.preserveDirtyExceptKey
-        const syncCrispAfterSave = options?.syncHomepageCrispAfterSave === true
+        const reconcileOpts = options?.reconcileHomepageWithRemote
         const freshMap: Record<string, WebsiteSectionEntry> = {}
         const keys: string[] = []
         rawList.forEach((raw, idx) => {
@@ -274,27 +303,89 @@ export function StoreSettingsPanel() {
           freshHomepage?.valid && freshHomepage.savedRecord
             ? extractCrispEnabledFromHomepage(freshHomepage.savedRecord.value)
             : false
+
+        let homepageNonCrispConflict = false
+        let crispChangedConcurrently = false
+        let crispRemoteConflictForDraft = false
+
         setWebsiteEntries(prev => {
-          if (!preserveExcept && !syncCrispAfterSave) {
+          const prevHomepage = prev['homepage_settings']
+          const prevCrispSavedRecord = prevHomepage?.remoteConflictRecord ?? prevHomepage?.savedRecord
+          const prevCrispSaved =
+            prevHomepage?.valid && prevCrispSavedRecord
+              ? extractCrispEnabledFromHomepage(prevCrispSavedRecord.value)
+              : false
+
+          if (
+            !reconcileOpts &&
+            crispDraftOverrideRef.current !== null &&
+            freshHomepage?.valid &&
+            freshHomepage.savedRecord &&
+            nextCrispSaved !== prevCrispSaved
+          ) {
+            crispRemoteConflictForDraft = true
+          }
+
+          if (!preserveExcept && !reconcileOpts) {
             return freshMap
           }
+
           const merged: Record<string, WebsiteSectionEntry> = {}
           for (const key of keys) {
             const fresh = freshMap[key]
             const existing = prev[key]
-            if (syncCrispAfterSave && key === 'homepage_settings') {
-              if (fresh.valid && fresh.savedRecord && existing?.valid && existing.dirty) {
-                merged[key] = {
-                  ...existing,
-                  savedRecord: structuredClone(fresh.savedRecord),
-                  remoteConflictRecord: undefined,
-                  workingValue: applyCrispEnabledToHomepage(existing.workingValue, nextCrispSaved),
+
+            if (reconcileOpts && key === 'homepage_settings') {
+              if (!fresh.valid || !fresh.savedRecord) {
+                merged[key] = fresh
+                continue
+              }
+              if (
+                reconcileOpts.mode === 'after_crisp_save' &&
+                typeof reconcileOpts.submittedEnabled === 'boolean' &&
+                nextCrispSaved !== reconcileOpts.submittedEnabled
+              ) {
+                crispChangedConcurrently = true
+              }
+
+              if (existing?.valid && existing.savedRecord && (existing.dirty || existing.remoteConflictRecord)) {
+                const reconciled = reconcileHomepageNonCrispFields({
+                  baseValue: existing.savedRecord.value,
+                  referenceValue: reconcileOpts.postSavedValue ?? existing.savedRecord.value,
+                  workingValue: existing.workingValue,
+                  workingTopAds: existing.topAds,
+                  remoteValue: fresh.savedRecord.value,
+                })
+                if (reconciled.hasNonCrispConflict) {
+                  homepageNonCrispConflict = true
+                  // Keep original base savedRecord + version and surface fresh remote record as explicit conflict!
+                  merged[key] = {
+                    ...existing,
+                    remoteConflictRecord: structuredClone(fresh.savedRecord),
+                    topAds: reconciled.mergedTopAds,
+                    workingValue: reconciled.mergedWorkingValue,
+                    rawJsonDraft: JSON.stringify(reconciled.mergedWorkingValue, null, 2),
+                    dirty: true,
+                  }
+                } else {
+                  // Zero overlapping non-Crisp conflicts: advance savedRecord to fresh version while
+                  // adopting remote values for unmodified fields and preserving locally modified drafts.
+                  merged[key] = {
+                    ...existing,
+                    savedRecord: structuredClone(fresh.savedRecord),
+                    remoteConflictRecord: undefined,
+                    topAds: reconciled.mergedTopAds,
+                    workingValue: reconciled.mergedWorkingValue,
+                    rawJsonDraft: JSON.stringify(reconciled.mergedWorkingValue, null, 2),
+                    dirty: reconciled.hasDirtyNonCrispDrafts,
+                  }
                 }
               } else {
                 merged[key] = fresh
               }
               continue
             }
+
             if (key !== preserveExcept && existing?.valid && existing.dirty) {
               if (!fresh.valid) {
                 merged[key] = fresh
@@ -315,21 +406,50 @@ export function StoreSettingsPanel() {
           }
           return merged
         })
-        if (!preserveExcept || preserveExcept === 'homepage_settings' || syncCrispAfterSave) {
-          setCrispDraftEnabled(nextCrispSaved)
+
+        if (reconcileOpts) {
+          setCrispDraftOverride(null)
+          setCrispConflict(false)
+          setCrispSyncPending(false)
+          setCrispSyncErrorObj(null)
+          crispPendingPostRef.current = null
+          setCrispActionError(
+            crispChangedConcurrently
+              ? localeRef.current === 'en'
+                ? 'Crisp Live Chat was changed by another admin right after your save. Synced to the latest state.'
+                : '开关保存后已被其他管理员修改，已同步为最新状态。'
+              : null
+          )
+        } else if (!preserveExcept) {
+          setCrispDraftOverride(null)
           setCrispActionError(null)
           setCrispConflict(false)
+          setCrispSyncPending(false)
+          setCrispSyncErrorObj(null)
+          crispPendingPostRef.current = null
+        } else if (crispRemoteConflictForDraft) {
+          // P2-1: Local user had an explicit unsaved Crisp switch draft AND remote Crisp changed!
+          setCrispConflict(true)
         }
+
         setWebsiteKeyOrder(keys)
         setSelectedWebsiteKey(prev =>
           keys.includes(prev) ? prev : keys.includes('homepage_settings') ? 'homepage_settings' : keys[0] || 'homepage_settings'
         )
         setWebsiteStatus('loaded')
+        return {
+          ok: true,
+          homepageNonCrispConflict,
+          crispChangedConcurrently,
+        }
       } catch (err) {
-        if (seq !== websiteSeqRef.current) return
-        // P1-5: On reload/load failure, transition strictly to error so stale drafts can NEVER submit
-        setWebsiteLoadErrorObj(err)
-        setWebsiteStatus('error')
+        if (seq !== websiteSeqRef.current) return { ok: false, error: err }
+        if (!preserveUiOnFailure) {
+          // P1-5: On initial/full load failure, transition strictly to error so stale drafts can NEVER submit
+          setWebsiteLoadErrorObj(err)
+          setWebsiteStatus('error')
+        }
+        return { ok: false, error: err }
       }
     },
     []
@@ -462,54 +582,127 @@ export function StoreSettingsPanel() {
 
   const activeEntry = websiteEntries[selectedWebsiteKey] || null
   const homepageEntry = websiteEntries['homepage_settings'] || null
-  const homepageCrispReady =
-    websiteStatus === 'loaded' && Boolean(homepageEntry?.valid && homepageEntry.savedRecord)
-  const crispSavedEnabled =
-    homepageCrispReady && homepageEntry?.savedRecord
-      ? extractCrispEnabledFromHomepage(homepageEntry.savedRecord.value)
-      : false
-  const crispDirty = homepageCrispReady && crispDraftEnabled !== crispSavedEnabled
-  const canWriteCrisp = canWriteWebsite && homepageCrispReady && !crispSaving && !websiteSaving
+  // Latest authoritative remote snapshot for the Crisp toggle (includes remoteConflictRecord when
+  // non-Crisp fields are in conflict so Crisp status badge & minimal toggle revision stay accurate).
+  const crispAuthoritativeRecord =
+    homepageEntry?.valid ? (homepageEntry.remoteConflictRecord ?? homepageEntry.savedRecord ?? null) : null
+  const homepageCrispReady = websiteStatus === 'loaded' && Boolean(crispAuthoritativeRecord)
+  const crispSavedEnabled = crispAuthoritativeRecord
+    ? extractCrispEnabledFromHomepage(crispAuthoritativeRecord.value)
+    : false
+  const crispDisplayedEnabled = crispDraftOverride ?? crispSavedEnabled
+  const crispDirty =
+    homepageCrispReady && crispDraftOverride !== null && crispDraftOverride !== crispSavedEnabled
+  const canWriteCrisp =
+    canWriteWebsite &&
+    homepageCrispReady &&
+    !crispSaving &&
+    !crispSyncing &&
+    !crispSyncPending &&
+    !websiteSaving
+
+  const handleResyncCrispAfterError = async () => {
+    if (crispSyncing || crispSaving || websiteSaving) return
+    setCrispSyncing(true)
+    try {
+      const pending = crispPendingPostRef.current
+      const result = await loadWebsite({
+        reconcileHomepageWithRemote: pending
+          ? {
+              mode: 'after_crisp_save',
+              postSavedValue: pending.postValue,
+              submittedEnabled: pending.submittedEnabled,
+            }
+          : { mode: 'conflict_reload' },
+        preserveUiOnFailure: true,
+      })
+      if (!result.ok) {
+        setCrispSyncErrorObj(result.error ?? new Error('Failed to sync latest revision'))
+        return
+      }
+      if (result.homepageNonCrispConflict) {
+        toast.warning(
+          t(
+            '已同步最新版本，但检测到未保存的首页字段存在并发冲突，请先查看提示。',
+            'Synced latest revision, but unsaved homepage edits have a concurrent conflict.'
+          )
+        )
+      } else {
+        toast.success(t('已同步最新配置版本', 'Synced latest configuration revision'))
+      }
+    } finally {
+      setCrispSyncing(false)
+    }
+  }
 
   const handleSaveCrispToggle = async () => {
     if (
       !canWriteWebsite ||
       websiteStatus !== 'loaded' ||
-      !homepageEntry?.valid ||
-      !homepageEntry.savedRecord ||
+      !crispAuthoritativeRecord ||
+      !crispDirty ||
       crispSaving ||
+      crispSyncing ||
+      crispSyncPending ||
+      crispConflict ||
       websiteSaving
     ) {
       return
     }
+    const targetEnabled = crispDisplayedEnabled
     setCrispActionError(null)
     setCrispConflict(false)
     setCrispSaving(true)
     try {
       const payloadValue = buildCrispToggleSavePayload(
-        homepageEntry.savedRecord.value,
-        crispDraftEnabled
+        crispAuthoritativeRecord.value,
+        targetEnabled
       )
-      await phase3Api.saveWebsiteContent({
+      const postRes = await phase3Api.saveWebsiteContent({
         key: 'homepage_settings',
-        revision: homepageEntry.savedRecord.version,
+        revision: crispAuthoritativeRecord.version,
         value: payloadValue,
       })
-      await loadWebsite({ syncHomepageCrispAfterSave: true })
-      toast.success(
-        crispDraftEnabled
-          ? t('Crisp 在线聊天已开启', 'Crisp Live Chat enabled')
-          : t('Crisp 在线聊天已关闭', 'Crisp Live Chat disabled')
-      )
+      const postValue =
+        postRes && typeof postRes.value === 'object' && postRes.value !== null
+          ? postRes.value
+          : applyCrispEnabledToHomepage(crispAuthoritativeRecord.value, targetEnabled)
+      crispPendingPostRef.current = {
+        submittedEnabled: targetEnabled,
+        postValue,
+      }
+      const syncResult = await loadWebsite({
+        reconcileHomepageWithRemote: {
+          mode: 'after_crisp_save',
+          postSavedValue: postValue,
+          submittedEnabled: targetEnabled,
+        },
+        preserveUiOnFailure: true,
+      })
+      if (!syncResult.ok) {
+        // P1-B: Do NOT fire a misleading "saved" toast or wipe drafts when follow-up GET fails (e.g. 503).
+        setCrispSyncPending(true)
+        setCrispSyncErrorObj(syncResult.error ?? new Error('Failed to sync latest revision'))
+        return
+      }
+      if (syncResult.homepageNonCrispConflict) {
+        toast.warning(
+          t(
+            'Crisp 开关已保存，但检测到其他未保存首页字段与远端存在冲突，已保留您的草稿并阻止覆盖。',
+            'Crisp toggle saved, but unsaved homepage edits conflict with remote changes. Drafts preserved; overwrite blocked.'
+          )
+        )
+      } else if (!syncResult.crispChangedConcurrently) {
+        toast.success(
+          targetEnabled
+            ? t('Crisp 在线聊天已开启', 'Crisp Live Chat enabled')
+            : t('Crisp 在线聊天已关闭', 'Crisp Live Chat disabled')
+        )
+      }
     } catch (err) {
       if (isWebsiteVersionConflictError(err)) {
         setCrispConflict(true)
-        setCrispActionError(
-          t(
-            '配置版本已变更，请先刷新最新配置后再保存。',
-            'This section changed. Reload the latest settings before saving.'
-          )
-        )
+        setCrispActionError(null)
       } else {
         setCrispConflict(false)
         setCrispActionError(formatPhase3Error(err, localeRef.current))
@@ -532,15 +725,18 @@ export function StoreSettingsPanel() {
   }
 
   const handleSaveWebsite = async () => {
-    // P0-3 & P1-4 & P1-5: Hard guard in submit handler too!
+    // P0-3, P1-4, P1-5 & Item 314 P1: Hard guard in submit handler (also block when conflict or Crisp sync unresolved)!
     if (
       !canWriteWebsite ||
       websiteStatus !== 'loaded' ||
       !activeEntry ||
       !activeEntry.valid ||
       !activeEntry.savedRecord ||
+      Boolean(activeEntry.remoteConflictRecord) ||
+      (activeEntry.key === 'homepage_settings' && crispSyncPending) ||
       websiteSaving ||
-      crispSaving
+      crispSaving ||
+      crispSyncing
     ) {
       return
     }
@@ -552,7 +748,11 @@ export function StoreSettingsPanel() {
         setWebsiteActionError(check.error)
         return
       }
-      nextValue = applyTopAdsToHomepage(activeEntry.workingValue, activeEntry.topAds)
+      // P2-1: Never publish an unsaved Crisp toggle override when saving non-Crisp homepage fields.
+      nextValue = applyCrispEnabledToHomepage(
+        applyTopAdsToHomepage(activeEntry.workingValue, activeEntry.topAds),
+        crispSavedEnabled
+      )
     } else {
       try {
         const parsed = JSON.parse(activeEntry.rawJsonDraft)
@@ -576,7 +776,19 @@ export function StoreSettingsPanel() {
         revision: activeEntry.savedRecord.version,
       })
       // P1-B: Only replace the saved section & clean sections; preserve unsaved dirty drafts in other sections!
-      await loadWebsite({ preserveDirtyExceptKey: savedKey })
+      const syncResult = await loadWebsite({
+        preserveDirtyExceptKey: savedKey,
+        preserveUiOnFailure: true,
+      })
+      if (!syncResult.ok) {
+        setWebsiteActionError(
+          t(
+            '配置已提交，但刷新最新配置版本失败，请稍后重试。',
+            'Settings submitted, but reloading the latest revision failed. Please retry.'
+          )
+        )
+        return
+      }
       toast.success(t('官网与公告配置已保存生效', 'Storefront & announcement settings saved'))
     } catch (err) {
       setWebsiteActionError(formatPhase3Error(err, localeRef.current))
@@ -597,11 +809,6 @@ export function StoreSettingsPanel() {
       rawJsonDraft: JSON.stringify(targetRecord.value, null, 2),
       dirty: false,
     }))
-    if (targetRecord.key === 'homepage_settings') {
-      setCrispDraftEnabled(extractCrispEnabledFromHomepage(targetRecord.value))
-      setCrispActionError(null)
-      setCrispConflict(false)
-    }
     toast.info(t('已还原当前分区为最新已保存配置', 'Reset section to latest saved settings'))
   }
 
@@ -904,20 +1111,19 @@ export function StoreSettingsPanel() {
                       <div className="flex items-center gap-3 shrink-0">
                         <Switch
                           id="crisp-enabled-switch"
-                          checked={crispDraftEnabled}
-                          disabled={!canWriteCrisp}
+                          checked={crispDisplayedEnabled}
+                          disabled={!canWriteCrisp || crispConflict}
                           aria-label={t('Crisp 在线聊天开关', 'Toggle Crisp Live Chat')}
                           onCheckedChange={next => {
-                            setCrispDraftEnabled(next)
+                            setCrispDraftOverride(next === crispSavedEnabled ? null : next)
                             setCrispActionError(null)
-                            setCrispConflict(false)
                           }}
                           data-testid="crisp-enabled-switch"
                         />
                         <Button
                           type="button"
                           size="sm"
-                          disabled={!canWriteCrisp || !crispDirty}
+                          disabled={!canWriteCrisp || !crispDirty || crispConflict}
                           onClick={() => void handleSaveCrispToggle()}
                           data-testid="crisp-toggle-save-btn"
                         >
@@ -927,6 +1133,37 @@ export function StoreSettingsPanel() {
                       </div>
                     </div>
 
+                    {crispSyncPending && (
+                      <Alert variant="warning" data-testid="crisp-toggle-sync-error">
+                        <AlertTriangle className="h-4 w-4" />
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                          <AlertDescription>
+                            {t(
+                              '开关已提交，但回读最新配置版本失败。您的其他未保存草稿已保留，请先重新同步版本后再继续保存。',
+                              'Toggle was submitted, but syncing the latest revision failed. Unsaved drafts are preserved; resync before saving again.'
+                            )}
+                            {crispSyncErrorObj
+                              ? ` (${formatPhase3Error(crispSyncErrorObj, locale)})`
+                              : ''}
+                          </AlertDescription>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="bg-background shrink-0"
+                            disabled={crispSyncing}
+                            onClick={() => void handleResyncCrispAfterError()}
+                            data-testid="crisp-toggle-resync-btn"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            {crispSyncing
+                              ? t('同步中...', 'Syncing...')
+                              : t('重新同步版本', 'Resync Revision')}
+                          </Button>
+                        </div>
+                      </Alert>
+                    )}
+
                     {(crispConflict || crispActionError) && (
                       <Alert variant="destructive" data-testid="crisp-toggle-error">
                         <AlertTriangle className="h-4 w-4" />
@@ -934,8 +1171,8 @@ export function StoreSettingsPanel() {
                           <AlertDescription>
                             {crispConflict
                               ? t(
-                                  '配置版本已变更，请先刷新最新配置后再保存。',
-                                  'This section changed. Reload the latest settings before saving.'
+                                  '配置版本已变更，请先刷新最新配置后再保存（未保存的公告与联系草稿将被保留）。',
+                                  'This section changed. Reload the latest settings before saving (unsaved drafts will be preserved).'
                                 )
                               : crispActionError}
                           </AlertDescription>
@@ -945,9 +1182,8 @@ export function StoreSettingsPanel() {
                               size="sm"
                               variant="outline"
                               className="bg-background shrink-0"
-                              onClick={() =>
-                                void loadWebsite({ preserveDirtyExceptKey: 'homepage_settings' })
-                              }
+                              disabled={crispSyncing}
+                              onClick={() => void handleResyncCrispAfterError()}
                               data-testid="crisp-toggle-conflict-reload-btn"
                             >
                               <RefreshCw className="h-3.5 w-3.5" />
@@ -1312,7 +1548,14 @@ export function StoreSettingsPanel() {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={!canWriteWebsite || websiteSaving}
+                            disabled={
+                              !canWriteWebsite ||
+                              websiteSaving ||
+                              crispSaving ||
+                              crispSyncing ||
+                              crispSyncPending ||
+                              Boolean(activeEntry.remoteConflictRecord)
+                            }
                             onClick={() => void handleSaveWebsite()}
                             data-testid="top-ads-save-btn"
                           >
@@ -1370,7 +1613,13 @@ export function StoreSettingsPanel() {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={!canWriteWebsite || websiteSaving}
+                            disabled={
+                              !canWriteWebsite ||
+                              websiteSaving ||
+                              crispSaving ||
+                              crispSyncing ||
+                              Boolean(activeEntry.remoteConflictRecord)
+                            }
                             onClick={() => void handleSaveWebsite()}
                           >
                             <Save className="h-3.5 w-3.5" />

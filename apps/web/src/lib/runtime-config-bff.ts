@@ -8,7 +8,8 @@ import {
 import { parseCrispWebsiteId } from './crisp.ts'
 
 export const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 3_000
-export const MAX_RUNTIME_CONFIG_UPSTREAM_BYTES = 256 * 1024 // 256 KiB
+// 1 MiB safely covers backend's 300,000-character homepage_settings limit including multi-byte UTF-8.
+export const MAX_RUNTIME_CONFIG_UPSTREAM_BYTES = 1024 * 1024
 
 export interface StorefrontRuntimeConfig {
   crisp_enabled: boolean

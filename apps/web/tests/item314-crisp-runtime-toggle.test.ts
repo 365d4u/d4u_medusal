@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
@@ -21,6 +21,7 @@ import {
   type CrispScriptElementLike,
 } from '../src/lib/crisp.ts'
 import {
+  MAX_RUNTIME_CONFIG_UPSTREAM_BYTES,
   extractCrispEnabledFromHomepageSettings,
   handleRuntimeConfigQuery,
   resolveRuntimeCrispWebsiteId,
@@ -384,6 +385,53 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
       crisp_enabled: false,
       crisp_website_id: null,
     })
+
+    // 9. P2-3: Large >265 KiB homepage_settings payload (aligned with backend 300k-char cap) succeeds!
+    assert.equal(MAX_RUNTIME_CONFIG_UPSTREAM_BYTES, 1024 * 1024)
+    const largePayload = JSON.stringify({
+      status: 200,
+      msg: 'success',
+      data: {
+        top_ads: [{ text: 'A'.repeat(275_000), link_url: '/shop' }],
+        crisp_enabled: true,
+      },
+    })
+    assert.ok(Buffer.byteLength(largePayload, 'utf8') > 265 * 1024)
+    const resLarge = await handleRuntimeConfigQuery(req, {
+      env: baseEnv,
+      fetchImpl: async () =>
+        new Response(largePayload, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+    assert.equal(resLarge.status, 200)
+    assert.equal(resLarge.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await resLarge.json(), {
+      crisp_enabled: true,
+      crisp_website_id: SYNTHETIC_CRISP_WEBSITE_ID,
+    })
+
+    // 10. >1 MiB oversized upstream response still fails closed cleanly
+    const hugePayload = JSON.stringify({
+      data: {
+        padding: 'B'.repeat(1024 * 1024 + 1024),
+        crisp_enabled: true,
+      },
+    })
+    const resHuge = await handleRuntimeConfigQuery(req, {
+      env: baseEnv,
+      fetchImpl: async () =>
+        new Response(hugePayload, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+    assert.equal(resHuge.status, 200)
+    assert.deepEqual(await resHuge.json(), {
+      crisp_enabled: false,
+      crisp_website_id: null,
+    })
   })
 
   it('defaults openCrispChat() to disabled until setCrispRuntimeConfig enables a valid UUID', () => {
@@ -448,12 +496,35 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
     assert.equal(uuidPattern.test(bffSrc), false)
     assert.equal(/backdrop-(?:blur|filter)/i.test(bffSrc), false)
     assert.equal(bffSrc.includes('location.href') || bffSrc.includes('location.search'), false)
+
+    // P2-2: Client crisp.ts must never statically reference process.env.NEXT_PUBLIC_CRISP_WEBSITE_ID
+    const crispSrc = readFileSync(path.join(WEB_ROOT, 'src/lib/crisp.ts'), 'utf8')
+    assert.equal(
+      crispSrc.includes('process.env.NEXT_PUBLIC_CRISP_WEBSITE_ID'),
+      false,
+      'apps/web/src/lib/crisp.ts must not reference process.env.NEXT_PUBLIC_CRISP_WEBSITE_ID'
+    )
   })
 })
 
 interface NextRuntimeHandle {
   origin: string
+  chunksDir: string
   close: () => Promise<void>
+}
+
+function collectJsFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const entry of readdirSync(dir)) {
+    const full = path.join(dir, entry)
+    const st = statSync(full)
+    if (st.isDirectory()) {
+      out.push(...collectJsFiles(full))
+    } else if (entry.endsWith('.js')) {
+      out.push(full)
+    }
+  }
+  return out
 }
 
 async function startBuiltWebApp(
@@ -535,6 +606,7 @@ async function startBuiltWebApp(
 
   return {
     origin,
+    chunksDir: path.join(cwd, '.next/static/chunks'),
     async close() {
       if (
         nextProc.pid &&
@@ -694,6 +766,10 @@ describe('Item 314: Production Next.js & Playwright E2E — Zero-Rebuild Runtime
       onCrispRequest?: (url: string) => void
       onRuntimeConfigRequest?: (url: string) => void
       onSessionProbe?: (path: string) => void
+      delayRuntimeConfigGate?: () => Promise<void> | undefined
+      delayCrispGate?: () => Promise<void> | undefined
+      delayNavigationDocMs?: (pathname: string) => number
+      crispScriptBody?: () => string
       sessionHandler?: () => { authenticated: boolean; customer: Record<string, unknown> | null }
     } = {}
   ): Promise<{ page: Page; pageErrors: string[] }> {
@@ -709,10 +785,12 @@ describe('Item 314: Production Next.js & Playwright E2E — Zero-Rebuild Runtime
       const url = route.request().url()
       if (url.startsWith('https://client.crisp.chat/')) {
         handlers.onCrispRequest?.(url)
+        const gate = handlers.delayCrispGate?.()
+        if (gate) await gate
         await route.fulfill({
           status: 200,
           contentType: 'application/javascript; charset=utf-8',
-          body: MOCK_CRISP_LJS_SCRIPT,
+          body: handlers.crispScriptBody ? handlers.crispScriptBody() : MOCK_CRISP_LJS_SCRIPT,
         })
         return
       }
@@ -720,6 +798,8 @@ describe('Item 314: Production Next.js & Playwright E2E — Zero-Rebuild Runtime
         const parsed = new URL(url)
         if (parsed.pathname === '/shop/api/runtime-config') {
           handlers.onRuntimeConfigRequest?.(parsed.pathname)
+          const cfgGate = handlers.delayRuntimeConfigGate?.()
+          if (cfgGate) await cfgGate
           await route.continue()
           return
         }
@@ -764,6 +844,12 @@ describe('Item 314: Production Next.js & Playwright E2E — Zero-Rebuild Runtime
           })
           return
         }
+        if (handlers.delayNavigationDocMs && route.request().isNavigationRequest()) {
+          const delayMs = handlers.delayNavigationDocMs(parsed.pathname)
+          if (delayMs > 0) {
+            await new Promise((r) => setTimeout(r, delayMs))
+          }
+        }
         await route.continue()
         return
       }
@@ -776,6 +862,19 @@ describe('Item 314: Production Next.js & Playwright E2E — Zero-Rebuild Runtime
 
     return { page, pageErrors }
   }
+
+  it('P2-2: never leaks synthetic NEXT_PUBLIC_CRISP_WEBSITE_ID into any client .next/static/chunks/*.js bundle', () => {
+    const chunkFiles = collectJsFiles(webApp.chunksDir)
+    assert.ok(chunkFiles.length > 5, `Expected built client JS chunks, found ${chunkFiles.length}`)
+    for (const file of chunkFiles) {
+      const content = readFileSync(file, 'utf8').toLowerCase()
+      assert.equal(
+        content.includes(SYNTHETIC_CRISP_WEBSITE_ID.toLowerCase()),
+        false,
+        `Client bundle leaked NEXT_PUBLIC_CRISP_WEBSITE_ID in ${path.basename(file)}`
+      )
+    }
+  })
 
   it('defaults to OFF even when NEXT_PUBLIC_CRISP_WEBSITE_ID was present at build time (0 client.crisp.chat requests, Live Chat hidden everywhere)', async (t) => {
     backendHomepageMode = 'false'
@@ -974,6 +1073,158 @@ describe('Item 314: Production Next.js & Playwright E2E — Zero-Rebuild Runtime
         await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
         'undefined'
       )
+    }
+
+    assert.deepEqual(pageErrors, [])
+  })
+
+  it('P0 E2E: unconditionally forces cross-document boundary when entering /pay/DEMO or /payit/DEMO while first /shop/api/runtime-config is still pending, so Back+Forward with delayed l.js NEVER executes on payment URL', async (t) => {
+    backendHomepageMode = 'true'
+    const executedOnPaths: string[] = []
+    let cfgGate: Promise<void> | undefined
+    let releaseCfgGate!: () => void
+    let cfgRequestedResolve!: () => void
+    let cfgRequestedPromise!: Promise<void>
+    let crispGate: Promise<void> | undefined
+    let releaseCrispGate!: () => void
+    let crispRequestedResolve!: () => void
+    let crispRequestedPromise!: Promise<void>
+    let delayedForwardPath: string | null = null
+
+    const INSTRUMENTED_LJS = `
+      console.info('[p0-crisp-exec]', window.location.pathname, String(window.CRISP_WEBSITE_ID || ''));
+      ${MOCK_CRISP_LJS_SCRIPT}
+    `
+
+    const { page, pageErrors } = await openPage(t, {
+      delayRuntimeConfigGate: () => cfgGate,
+      delayCrispGate: () => crispGate,
+      delayNavigationDocMs: (pathname) =>
+        delayedForwardPath && pathname === delayedForwardPath ? 210 : 0,
+      crispScriptBody: () => INSTRUMENTED_LJS,
+      onRuntimeConfigRequest: () => cfgRequestedResolve?.(),
+      onCrispRequest: () => crispRequestedResolve?.(),
+    })
+
+    page.on('console', (msg) => {
+      const text = msg.text()
+      if (text.startsWith('[p0-crisp-exec]')) {
+        executedOnPaths.push(text)
+      }
+    })
+
+    for (const payPath of ['/pay/DEMO', '/payit/DEMO']) {
+      executedOnPaths.length = 0
+      delayedForwardPath = null
+      crispGate = undefined
+      cfgGate = new Promise<void>((r) => {
+        releaseCfgGate = r
+      })
+      cfgRequestedPromise = new Promise<void>((r) => {
+        cfgRequestedResolve = r
+      })
+
+      // 1. Open /contact while first /shop/api/runtime-config is held pending (SDK NOT active!)
+      await page.goto('/contact', { waitUntil: 'load' })
+      await cfgRequestedPromise
+      await page.evaluate(() => {
+        ;(window as unknown as { __contactDocSentinel?: string }).__contactDocSentinel =
+          'contact_pending_cfg'
+      })
+
+      // 2. Programmatic pushState into payment path MUST still force full-document transition!
+      await Promise.all([
+        page.waitForURL((u) => u.pathname === payPath, { waitUntil: 'load' }),
+        page.evaluate((dest) => {
+          window.history.pushState(null, '', dest)
+        }, payPath),
+      ])
+      releaseCfgGate()
+      cfgGate = undefined
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __contactDocSentinel?: string }).__contactDocSentinel
+        ),
+        undefined,
+        `pushState to ${payPath} while runtime-config is pending MUST force cross-document navigation`
+      )
+
+      // 3. Anchor click <a href="${payPath}"> while first /shop/api/runtime-config is held pending
+      //    forces a full-document transition AND creates a real Back/Forward history pair!
+      cfgGate = new Promise<void>((r) => {
+        releaseCfgGate = r
+      })
+      cfgRequestedPromise = new Promise<void>((r) => {
+        cfgRequestedResolve = r
+      })
+      await page.goto('/contact', { waitUntil: 'load' })
+      await cfgRequestedPromise
+      await page.evaluate((dest) => {
+        ;(window as unknown as { __contactDocSentinel?: string }).__contactDocSentinel =
+          'contact_link_pending'
+        const a = document.createElement('a')
+        a.id = 'p0-pay-anchor'
+        a.href = dest
+        a.textContent = 'Pay Now'
+        document.body.appendChild(a)
+      }, payPath)
+      await Promise.all([
+        page.waitForURL((u) => u.pathname === payPath, { waitUntil: 'load' }),
+        page.locator('#p0-pay-anchor').click(),
+      ])
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __contactDocSentinel?: string }).__contactDocSentinel
+        ),
+        undefined,
+        `Clicking <a href="${payPath}"> while runtime-config is pending MUST cross a full-document boundary`
+      )
+
+      // 4. Release pending runtime-config gate, hold l.js, go Back to /contact -> l.js starts loading!
+      releaseCfgGate()
+      cfgGate = undefined
+      crispGate = new Promise<void>((r) => {
+        releaseCrispGate = r
+      })
+      crispRequestedPromise = new Promise<void>((r) => {
+        crispRequestedResolve = r
+      })
+      const backToContact = page.waitForURL((u) => u.pathname === '/contact', {
+        waitUntil: 'domcontentloaded',
+      })
+      await Promise.all([page.goBack({ waitUntil: 'domcontentloaded' }), backToContact])
+      await crispRequestedPromise
+
+      // 5. Go Forward to payment path with 210ms doc delay, release delayed l.js at 50ms -> MUST NEVER execute on payment URL!
+      delayedForwardPath = payPath
+      const forwardUrlDone = page.waitForURL((u) => u.pathname === payPath, { waitUntil: 'load' })
+      const forwardPromise = page.goForward({ waitUntil: 'load' })
+      await page.waitForTimeout(50)
+      releaseCrispGate()
+      crispGate = undefined
+      await Promise.all([forwardPromise, forwardUrlDone])
+      delayedForwardPath = null
+      await page.waitForTimeout(150)
+
+      assert.equal(
+        executedOnPaths.some((line) => line.includes(payPath)),
+        false,
+        `Delayed l.js MUST NEVER execute on ${payPath} after Back->Forward, saw: ${JSON.stringify(executedOnPaths)}`
+      )
+      const finalPayState = await page.evaluate(() => ({
+        pathname: window.location.pathname,
+        hasCrisp: typeof (window as unknown as { $crisp?: unknown }).$crisp !== 'undefined',
+        hasWebsiteId:
+          typeof (window as unknown as { CRISP_WEBSITE_ID?: unknown }).CRISP_WEBSITE_ID !==
+          'undefined',
+        scriptCount: document.querySelectorAll('script[data-d4u-crisp]').length,
+      }))
+      assert.deepEqual(finalPayState, {
+        pathname: payPath,
+        hasCrisp: false,
+        hasWebsiteId: false,
+        scriptCount: 0,
+      })
     }
 
     assert.deepEqual(pageErrors, [])

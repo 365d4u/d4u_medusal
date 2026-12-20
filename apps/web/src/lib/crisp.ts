@@ -569,18 +569,16 @@ function flushDeferredOpenIfRequested(
 }
 
 /**
- * Static `process.env.NEXT_PUBLIC_CRISP_WEBSITE_ID` property access so Next.js 15
- * reliably inlines the public value into client bundles at build time.
+ * Reads a Crisp Website ID ONLY from an explicitly passed `env` object (e.g. unit tests).
+ * Intentionally avoids reading any build-time public env var directly so Next.js never
+ * inlines a Crisp Website ID into client-side `.next/static/chunks/*.js` bundles.
+ * Real browser sessions obtain the website ID strictly from `GET /shop/api/runtime-config`
+ * when Crisp is enabled.
  */
 export function readPublicCrispWebsiteId(
   env?: Record<string, string | undefined>
 ): string | undefined {
-  if (env) {
-    return env.NEXT_PUBLIC_CRISP_WEBSITE_ID
-  }
-  return typeof process !== 'undefined'
-    ? process.env.NEXT_PUBLIC_CRISP_WEBSITE_ID
-    : undefined
+  return env ? env['NEXT_PUBLIC_CRISP_WEBSITE_ID'] : undefined
 }
 
 export function parseCrispWebsiteId(raw: unknown): string | null {
@@ -1062,10 +1060,6 @@ function resolveBidirectionalBoundaryTarget(
   const currentlyExcluded = isCrispExcludedRoute(currentPath)
   const crispActive = isCrispActiveInDocument(overrides)
 
-  if (!currentlyExcluded && !crispActive) {
-    return null
-  }
-
   let resolved: URL
   try {
     resolved = new URL(str, `${origin}${currentPath}`)
@@ -1078,9 +1072,12 @@ function resolveBidirectionalBoundaryTarget(
 
   const targetExcluded = isCrispExcludedRoute(resolved.pathname)
 
-  // Direction 1: Entering an excluded payment route from a Crisp-bearing document.
-  if (targetExcluded && crispActive) {
-    return { resolved, teardownCrisp: true }
+  // Direction 1: Unconditionally entering an excluded payment route from ANY non-excluded
+  // route (even while /shop/api/runtime-config is still in-flight or Crisp is disabled)
+  // MUST cross a clean full-document boundary so normal pages and payment pages NEVER
+  // share browser SPA document history.
+  if (!currentlyExcluded && targetExcluded) {
+    return { resolved, teardownCrisp: crispActive }
   }
 
   // Direction 2: Leaving an excluded payment route to any non-excluded route.
