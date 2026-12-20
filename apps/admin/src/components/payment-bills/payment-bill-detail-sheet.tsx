@@ -213,6 +213,15 @@ export function PaymentBillDetailSheet({
     )
   }, [])
 
+  // P1-1: Distinguishes same-bill reopen (same source/ref) from cross-bill switch / close
+  const isSameActiveTarget = React.useCallback((target: PaymentBillRef): boolean => {
+    if (!mountedRef.current) return false
+    return (
+      activeTargetRef.current?.source === target.source &&
+      activeTargetRef.current?.ref === target.ref
+    )
+  }, [])
+
   const setBillOp = React.useCallback(
     (key: string, op: 'contact' | 'resend' | 'void' | 'ocean' | null) => {
       if (!mountedRef.current) return
@@ -424,6 +433,63 @@ export function PaymentBillDetailSheet({
     }
   }
 
+  // P1-2: Unified immediate capability revocation + reload for status-change 409 across ALL 4 write entries
+  const revokeActiveBillCapabilities = React.useCallback(
+    (target: PaymentBillRef, nextStatus?: PaymentBillDetail['payment_status']) => {
+      setDetail(prev =>
+        prev && prev.source === target.source && prev.ref === target.ref
+          ? {
+              ...prev,
+              ...(nextStatus ? { payment_status: nextStatus } : {}),
+              payment_url: null,
+              capabilities: {
+                ...prev.capabilities,
+                can_copy_payment_url: false,
+                can_edit_contact: false,
+                can_resend: false,
+                can_void: false,
+                can_manage_payment_limit: false,
+              },
+            }
+          : prev
+      )
+    },
+    []
+  )
+
+  const handleStatusConflict409 = React.useCallback(
+    async (err: unknown, opTarget: PaymentBillRef, treatAny409AsStatusChange: boolean): Promise<boolean> => {
+      if (!(err instanceof AdminApiError) || err.status !== 409) return false
+      const isStatusChange =
+        isInvoiceStatusChangeConflict(err.code) || treatAny409AsStatusChange
+      if (!isStatusChange) return false
+
+      const conflictMsg =
+        invoiceContactConflictMessage(err, locale) ||
+        t('账单状态已变更，操作未执行，正在刷新最新状态。', 'Bill status changed. Refreshing latest details.')
+
+      onMutated()
+      if (!isSameActiveTarget(opTarget)) return true
+
+      // Immediately revoke copy/open/write actions BEFORE awaiting follow-up GET (even if slow or 503!)
+      setVoidDialogTarget(null)
+      setVoidError(null)
+      setStaleAfterWrite(true)
+      setStatusConflictNotice(conflictMsg)
+      revokeActiveBillCapabilities(opTarget)
+      toast.warning(conflictMsg)
+
+      const activeToken = sessionTokenRef.current
+      await loadDetail(opTarget, {
+        expectedToken: activeToken,
+        preserveOnError: true,
+        preserveStatusConflict: true,
+      })
+      return true
+    },
+    [isSameActiveTarget, loadDetail, locale, onMutated, revokeActiveBillCapabilities, t]
+  )
+
   const handleSaveContact = async (e: React.FormEvent) => {
     e.preventDefault()
     if (
@@ -451,34 +517,30 @@ export function PaymentBillDetailSheet({
         contact_version: version,
       })
       onMutated()
-      if (!isCurrentSession(opToken, opTarget)) return
-      toast.success(t('收件邮箱与备注已更新', 'Email and note updated'))
-      await loadDetail(opTarget, { expectedToken: opToken, preserveOnError: true })
-    } catch (err) {
-      if (!isCurrentSession(opToken, opTarget)) {
-        if (err instanceof AdminApiError && err.status === 409) {
-          onMutated()
-        }
-        return
+      // P1-1: Ignore if closed or switched to another bill, but synchronize if same bill was reopened!
+      if (!isSameActiveTarget(opTarget)) return
+      const activeToken = sessionTokenRef.current
+      if (activeToken === opToken) {
+        toast.success(t('收件邮箱与备注已更新', 'Email and note updated'))
       }
+      await loadDetail(opTarget, { expectedToken: activeToken, preserveOnError: true })
+    } catch (err) {
+      // P1-2: Status-change 409 (INVOICE_PAID / ON_HOLD / REFUNDED / CANCELED)
+      if (await handleStatusConflict409(err, opTarget, false)) return
+
       const conflictMsg = invoiceContactConflictMessage(err, locale)
       if (conflictMsg) {
-        const isStatusChange =
-          err instanceof AdminApiError && isInvoiceStatusChangeConflict(err.code)
-        if (isStatusChange) {
-          setStatusConflictNotice(conflictMsg)
-        } else {
-          setContactError(conflictMsg)
-        }
-        toast.warning(conflictMsg)
         onMutated()
+        if (!isSameActiveTarget(opTarget)) return
+        const activeToken = sessionTokenRef.current
+        setContactError(conflictMsg)
+        toast.warning(conflictMsg)
         await loadDetail(opTarget, {
-          expectedToken: opToken,
+          expectedToken: activeToken,
           preserveOnError: true,
-          preserveContactError: !isStatusChange,
-          preserveStatusConflict: isStatusChange,
+          preserveContactError: true,
         })
-      } else {
+      } else if (isCurrentSession(opToken, opTarget)) {
         setContactError(err instanceof Error ? err.message : t('保存失败', 'Update failed'))
       }
     } finally {
@@ -515,13 +577,19 @@ export function PaymentBillDetailSheet({
     try {
       await adminApi.resendManualInvoiceEmail(opTarget.ref, idempotencyKey)
       onMutated()
-      if (!isCurrentSession(opToken, opTarget)) return
+      if (!isSameActiveTarget(opTarget)) return
+      const activeToken = sessionTokenRef.current
       resendIdempRef.current = null
-      toast.success(t(`已重发邮件至 ${recipient}`, `Email resent to ${recipient}`))
-      await loadDetail(opTarget, { expectedToken: opToken, preserveOnError: true })
+      if (activeToken === opToken) {
+        toast.success(t(`已重发邮件至 ${recipient}`, `Email resent to ${recipient}`))
+      }
+      await loadDetail(opTarget, { expectedToken: activeToken, preserveOnError: true })
     } catch (err) {
-      if (!isCurrentSession(opToken, opTarget)) return
-      toast.error(err instanceof Error ? err.message : t('重发邮件失败', 'Resend failed'))
+      // P1-2: Resend status-change 409 immediately revokes copy/writes & refreshes!
+      if (await handleStatusConflict409(err, opTarget, true)) return
+      if (isCurrentSession(opToken, opTarget)) {
+        toast.error(err instanceof Error ? err.message : t('重发邮件失败', 'Resend failed'))
+      }
     } finally {
       setBillOp(key, null)
     }
@@ -563,32 +631,21 @@ export function PaymentBillDetailSheet({
       await adminApi.voidManualInvoice(opTarget.ref)
       voidedBillsRef.current.add(key)
       onMutated()
-      if (!isCurrentSession(opToken, opTarget)) return
+      // P1-1: Cross-bill / closed drawer untouched; same-bill reopen immediately revoked & reloaded!
+      if (!isSameActiveTarget(opTarget)) return
 
+      const activeToken = sessionTokenRef.current
       // P1-2: Immediately strip payment_url and revoke ALL write capabilities before awaiting follow-up GET!
-      setDetail(prev =>
-        prev && prev.source === opTarget.source && prev.ref === opTarget.ref
-          ? {
-              ...prev,
-              payment_status: 'canceled',
-              payment_url: null,
-              capabilities: {
-                ...prev.capabilities,
-                can_copy_payment_url: false,
-                can_edit_contact: false,
-                can_resend: false,
-                can_void: false,
-                can_manage_payment_limit: false,
-              },
-            }
-          : prev
-      )
+      revokeActiveBillCapabilities(opTarget, 'canceled')
       setVoidDialogTarget(null)
       toast.success(t(`账单 #${displayNumber} 已作废`, `Bill #${displayNumber} voided`))
-      await loadDetail(opTarget, { expectedToken: opToken, preserveOnError: true })
+      await loadDetail(opTarget, { expectedToken: activeToken, preserveOnError: true })
     } catch (err) {
-      if (!isCurrentSession(opToken, opTarget)) return
-      setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
+      // P1-2: Void status-change 409 closes dialog, immediately revokes copy/writes, & refreshes!
+      if (await handleStatusConflict409(err, opTarget, true)) return
+      if (isCurrentSession(opToken, opTarget)) {
+        setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
+      }
     } finally {
       setBillOp(key, null)
     }
@@ -612,21 +669,29 @@ export function PaymentBillDetailSheet({
     try {
       await adminApi.updateManualInvoicePaymentPolicy(opTarget.ref, checked)
       onMutated()
-      if (!isCurrentSession(opToken, opTarget)) return
+      // P1-1: Cross-bill / closed drawer untouched; same-bill reopen immediately synced & reloaded!
+      if (!isSameActiveTarget(opTarget)) return
+
+      const activeToken = sessionTokenRef.current
       setDetail(prev =>
         prev && prev.source === opTarget.source && prev.ref === opTarget.ref
           ? { ...prev, no_ocean_limit: checked }
           : prev
       )
-      toast.success(
-        checked
-          ? t('已豁免本单 Oceanpayment 限额', 'Oceanpayment limit exempted')
-          : t('已恢复本单 Oceanpayment 限额', 'Oceanpayment limit restored')
-      )
-      await loadDetail(opTarget, { expectedToken: opToken, preserveOnError: true })
+      if (activeToken === opToken) {
+        toast.success(
+          checked
+            ? t('已豁免本单 Oceanpayment 限额', 'Oceanpayment limit exempted')
+            : t('已恢复本单 Oceanpayment 限额', 'Oceanpayment limit restored')
+        )
+      }
+      await loadDetail(opTarget, { expectedToken: activeToken, preserveOnError: true })
     } catch (err) {
-      if (!isCurrentSession(opToken, opTarget)) return
-      toast.error(err instanceof Error ? err.message : t('限额设置失败', 'Failed to update limit'))
+      // P1-2: Ocean limit status-change 409 immediately revokes copy/writes & refreshes!
+      if (await handleStatusConflict409(err, opTarget, true)) return
+      if (isCurrentSession(opToken, opTarget)) {
+        toast.error(err instanceof Error ? err.message : t('限额设置失败', 'Failed to update limit'))
+      }
     } finally {
       setBillOp(key, null)
     }
@@ -868,6 +933,8 @@ export function PaymentBillDetailSheet({
                     void loadDetail(billRef, {
                       expectedToken: sessionTokenRef.current,
                       preserveOnError: true,
+                      preserveStatusConflict: Boolean(refreshError && statusConflictNotice),
+                      preserveContactError: Boolean(refreshError && contactError),
                     })
                   }
                   aria-label={t('刷新详情', 'Refresh detail')}
@@ -889,27 +956,41 @@ export function PaymentBillDetailSheet({
                   <Skeleton className="h-16 w-full rounded-xl" />
                   <Skeleton className="h-32 w-full rounded-xl" />
                 </div>
-              ) : error && !matchedDetail ? (
-                <Alert variant="destructive" data-testid="detail-error">
-                  <AlertTriangle className="h-4 w-4" />
-                  <AlertTitle>{t('加载失败', 'Failed to Load')}</AlertTitle>
-                  <AlertDescription className="flex items-center justify-between gap-2">
-                    <span>{error}</span>
-                    {billRef && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="bg-background"
-                        onClick={() =>
-                          void loadDetail(billRef, { expectedToken: sessionTokenRef.current })
-                        }
-                      >
-                        {t('重试', 'Retry')}
-                      </Button>
-                    )}
-                  </AlertDescription>
-                </Alert>
+              ) : (error || refreshError) && !matchedDetail ? (
+                <div className="space-y-3">
+                  {statusConflictNotice && (
+                    <Alert variant="warning" data-testid="detail-status-conflict-notice">
+                      <AlertTriangle className="h-4 w-4" />
+                      <AlertTitle>{t('账单状态已变更', 'Bill Status Changed')}</AlertTitle>
+                      <AlertDescription className="text-xs">{statusConflictNotice}</AlertDescription>
+                    </Alert>
+                  )}
+                  <Alert variant="destructive" data-testid={refreshError ? 'detail-refresh-error' : 'detail-error'}>
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>{t('加载失败', 'Failed to Load')}</AlertTitle>
+                    <AlertDescription className="flex items-center justify-between gap-2">
+                      <span>{refreshError || error}</span>
+                      {billRef && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="bg-background"
+                          onClick={() =>
+                            void loadDetail(billRef, {
+                              expectedToken: sessionTokenRef.current,
+                              preserveStatusConflict: Boolean(statusConflictNotice),
+                              preserveContactError: Boolean(contactError),
+                            })
+                          }
+                          data-testid="detail-reload-btn"
+                        >
+                          {t('重新加载', 'Reload')}
+                        </Button>
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                </div>
               ) : matchedDetail ? (
                 <>
                   {/* P1-2: Post-write refresh failure alert (never swallowed when detail exists!) */}
@@ -936,6 +1017,8 @@ export function PaymentBillDetailSheet({
                               void loadDetail(billRef, {
                                 expectedToken: sessionTokenRef.current,
                                 preserveOnError: true,
+                                preserveStatusConflict: Boolean(statusConflictNotice),
+                                preserveContactError: Boolean(contactError),
                               })
                             }
                             data-testid="detail-reload-btn"
@@ -1088,10 +1171,11 @@ export function PaymentBillDetailSheet({
                     </Alert>
                   )}
 
-                  {/* Action Bar (strictly gated by source, capabilities, and fresh state) */}
+                  {/* Action Bar (strictly gated by source, capabilities, fresh state, and in-flight void lock) */}
                   <div className="flex flex-wrap items-center gap-2" data-testid="detail-action-bar">
                     {isPathA &&
                       !actionsLockedByStale &&
+                      !voiding &&
                       matchedDetail.capabilities.can_copy_payment_url &&
                       matchedDetail.payment_url && (
                         <>

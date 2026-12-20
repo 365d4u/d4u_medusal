@@ -166,9 +166,31 @@ function PaymentBillsContent() {
     }
   }, [qParam])
 
+  const updateUrlParams = React.useCallback(
+    (patch: { bill?: string | null; action?: string | null }, mode: 'push' | 'replace' = 'replace') => {
+      const next = new URLSearchParams(searchParams.toString())
+      if (patch.bill === null) next.delete('bill')
+      else if (patch.bill) next.set('bill', patch.bill)
+      if (patch.action === null) next.delete('action')
+      else if (patch.action) next.set('action', patch.action)
+      const qs = next.toString()
+      const href = qs ? `/invoices?${qs}` : '/invoices'
+      if (mode === 'push') {
+        router.push(href, { scroll: false })
+      } else {
+        router.replace(href, { scroll: false })
+      }
+    },
+    [router, searchParams]
+  )
+
   React.useEffect(() => {
     const parsed = parseBillQueryParam(billParam)
     if (parsed) {
+      // P2-1: Normalize legacy dual-param deep links (?action=new&bill=...) by removing conflicting action=new
+      if (actionParam !== null) {
+        updateUrlParams({ action: null }, 'replace')
+      }
       // P1-5: Gate unauthorized deep-link sources BEFORE issuing any detail GET request!
       if (!authorizedSources.includes(parsed.source)) {
         setForbiddenDeepLink(parsed)
@@ -195,25 +217,7 @@ function PaymentBillsContent() {
       // URL no longer has ?action=new (e.g. Browser Back) -> close create drawer cleanly
       setCreateOpen(false)
     }
-  }, [billParam, actionParam, authorizedSources, permissions.canCreateManualInvoices])
-
-  const updateUrlParams = React.useCallback(
-    (patch: { bill?: string | null; action?: string | null }, mode: 'push' | 'replace' = 'replace') => {
-      const next = new URLSearchParams(searchParams.toString())
-      if (patch.bill === null) next.delete('bill')
-      else if (patch.bill) next.set('bill', patch.bill)
-      if (patch.action === null) next.delete('action')
-      else if (patch.action) next.set('action', patch.action)
-      const qs = next.toString()
-      const href = qs ? `/invoices?${qs}` : '/invoices'
-      if (mode === 'push') {
-        router.push(href, { scroll: false })
-      } else {
-        router.replace(href, { scroll: false })
-      }
-    },
-    [router, searchParams]
-  )
+  }, [billParam, actionParam, authorizedSources, permissions.canCreateManualInvoices, updateUrlParams])
 
   const buildQuery = React.useCallback((): PaymentBillsQuery => {
     const q: PaymentBillsQuery = {
@@ -246,12 +250,15 @@ function PaymentBillsContent() {
     paidTo,
   ])
 
+  const [customDateAwaitingFetch, setCustomDateAwaitingFetch] = React.useState(false)
+
   React.useEffect(() => {
     if (!permissions.canAccessPaymentBills) return
     // P2-2: Never fire date_preset=custom until at least one valid date is provided and paid_from <= paid_to
     if (datePreset === 'custom' && !customDateValidation.ready) {
       listAbortRef.current?.abort()
       setLoading(false)
+      setCustomDateAwaitingFetch(true)
       return
     }
 
@@ -267,6 +274,7 @@ function PaymentBillsContent() {
       .then(res => {
         if (controller.signal.aborted || seq !== reqSeqRef.current) return
         setData(res)
+        setCustomDateAwaitingFetch(false)
       })
       .catch(err => {
         if (controller.signal.aborted || seq !== reqSeqRef.current) return
@@ -339,8 +347,8 @@ function PaymentBillsContent() {
     setDetailOpen(nextOpen)
     if (!nextOpen) {
       setActiveBill(null)
-      if (searchParams.has('bill')) {
-        updateUrlParams({ bill: null }, 'replace')
+      if (searchParams.has('bill') || searchParams.has('action')) {
+        updateUrlParams({ bill: null, action: null }, 'replace')
       }
     }
   }
@@ -498,9 +506,11 @@ function PaymentBillsContent() {
   const medusaToday = summary?.today_by_source?.medusa_invoice ?? { count: 0, gross_cents: 0 }
   const wooToday = summary?.today_by_source?.woo_legacy ?? { count: 0, gross_cents: 0 }
 
-  // P2-2: Hide/suspend stale table while an active list request error or invalid custom date error exists
+  // P2-2: Gate table, filtered summary, bulk bar, and pagination by query readiness (not just error)
   const isCustomDateInvalid = datePreset === 'custom' && Boolean(customDateValidation.error)
+  const isCustomDatePending = datePreset === 'custom' && customDateValidation.needsInput
   const isListBlockedByError = Boolean(error) || isCustomDateInvalid
+  const isListSuspended = isListBlockedByError || isCustomDatePending
 
   return (
     <div className="space-y-5" data-testid="payment-bills-page">
@@ -565,7 +575,7 @@ function PaymentBillsContent() {
               className="h-7 bg-background text-xs"
               onClick={() => {
                 setForbiddenDeepLink(null)
-                updateUrlParams({ bill: null }, 'replace')
+                updateUrlParams({ bill: null, action: null }, 'replace')
               }}
               data-testid="bill-deeplink-forbidden-dismiss"
             >
@@ -650,7 +660,7 @@ function PaymentBillsContent() {
                 <Skeleton className="h-10 w-full" />
                 <Skeleton className="h-10 w-full" />
               </div>
-            ) : summary && !isListBlockedByError ? (
+            ) : summary && !isListSuspended ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
                 <div>
                   <div className="text-[11px] text-muted-foreground">{t('总笔数', 'Total')}</div>
@@ -917,8 +927,8 @@ function PaymentBillsContent() {
           </div>
         </div>
 
-        {/* Cross-page Bulk Selection Bar (hidden when list is in error state) */}
-        {selectedMap.size > 0 && !isListBlockedByError && (
+        {/* Cross-page Bulk Selection Bar (hidden when list is suspended/not ready) */}
+        {selectedMap.size > 0 && !isListSuspended && (
           <div
             className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E2DC] dark:border-border bg-[#F7F6F3] dark:bg-muted/40 px-4 py-2.5 text-xs"
             data-testid="bills-bulk-bar"
@@ -998,7 +1008,37 @@ function PaymentBillsContent() {
               </AlertDescription>
             </Alert>
           </div>
-        ) : loading && !data ? (
+        ) : isCustomDatePending ? (
+          <div
+            className="flex flex-col items-center justify-center gap-2.5 px-6 py-12 text-center"
+            data-testid="bills-custom-date-pending"
+          >
+            <Calendar className="h-5 w-5 text-muted-foreground" />
+            <div className="text-sm font-medium text-foreground">
+              {t('请选择开始或结束日期以筛选', 'Select a start or end date to filter')}
+            </div>
+            <div className="text-xs text-muted-foreground">
+              {t(
+                '填写任意一端上海实付日期后将自动加载对应账单。',
+                'Enter at least one Shanghai paid date above to load matching bills.'
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1 h-8 text-xs"
+              onClick={() => {
+                setDatePreset('all')
+                setOffset(0)
+                setError(null)
+              }}
+              data-testid="bills-custom-date-back-all"
+            >
+              {t('返回全部时间', 'Show All Dates')}
+            </Button>
+          </div>
+        ) : loading && (!data || customDateAwaitingFetch) ? (
           <div className="p-6 space-y-3">
             <Skeleton className="h-11 w-full" />
             <Skeleton className="h-11 w-full" />
@@ -1262,7 +1302,7 @@ function PaymentBillsContent() {
         )}
 
         {/* Pagination Footer */}
-        {!isListBlockedByError && (
+        {!isListSuspended && !(loading && customDateAwaitingFetch) && (
           <div className="flex flex-col gap-2 border-t border-[#E5E2DC] dark:border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between text-xs text-muted-foreground">
             <div className="tabular-nums" data-testid="bills-pagination-summary">
               {t(

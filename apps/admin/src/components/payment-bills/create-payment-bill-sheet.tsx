@@ -68,6 +68,7 @@ function makeEmptyExtraItem(): ManualInvoiceDraftItem {
 interface PendingCreateIntent {
   fingerprint: string
   key: string
+  status: 'in_flight' | 'failed'
   items: ManualInvoiceDraftItem[]
   multiLineMode: boolean
   email: string
@@ -111,11 +112,12 @@ export function CreatePaymentBillSheet({
   const [receipt, setReceipt] = React.useState<ReceiptState | null>(null)
   const [copied, setCopied] = React.useState(false)
 
-  // P1-3: Decouple unconfirmed Idempotency-Key & submission generation from sheet open/close
+  // P1-3: Decouple unconfirmed Idempotency-Key & submission intent from sheet open/close
   const mountedRef = React.useRef(true)
   const openRef = React.useRef(open)
   openRef.current = open
   const formGenRef = React.useRef(1)
+  const activeIntentKeyRef = React.useRef<string | null>(null)
   const idempRef = React.useRef<{ fingerprint: string; key: string } | null>(null)
   const pendingIntentRef = React.useRef<PendingCreateIntent | null>(null)
   const detailAbortRef = React.useRef<AbortController | null>(null)
@@ -124,6 +126,7 @@ export function CreatePaymentBillSheet({
     detailAbortRef.current?.abort()
     detailAbortRef.current = null
     formGenRef.current += 1
+    activeIntentKeyRef.current = null
     setItems([makeDefaultItem()])
     setMultiLineMode(false)
     setEmail('')
@@ -145,13 +148,14 @@ export function CreatePaymentBillSheet({
     prevOpenRef.current = open
 
     if (wasOpen && !open) {
-      // Closing the sheet: abort any receipt detail fetch & bump generation so late completions cannot hijack next open
+      // Closing the sheet: abort any receipt detail fetch & detach active form intent so late completions cannot hijack a different draft
       detailAbortRef.current?.abort()
       detailAbortRef.current = null
       formGenRef.current += 1
+      activeIntentKeyRef.current = null
       setReceipt(null)
       setCopied(false)
-      // Preserve pendingIntentRef & idempRef when an unconfirmed submission failed so reopening can retry with the SAME key!
+      // Preserve pendingIntentRef & idempRef when an unconfirmed submission is in-flight or failed so reopening recovers the exact same intent!
       if (!pendingIntentRef.current) {
         setItems([makeDefaultItem()])
         setMultiLineMode(false)
@@ -163,14 +167,16 @@ export function CreatePaymentBillSheet({
     }
 
     if (!wasOpen && open) {
-      // Opening the sheet: restore unconfirmed pending intent if any; otherwise guarantee a fresh clean form
+      // Opening the sheet: restore unconfirmed pending intent if any (binding activeIntentKeyRef so in-flight 201 transitions straight into receipt!)
       const pending = pendingIntentRef.current
       if (pending) {
+        formGenRef.current += 1
+        activeIntentKeyRef.current = pending.key
         setItems(pending.items.map(row => ({ ...row })))
         setMultiLineMode(pending.multiLineMode)
         setEmail(pending.email)
         setNote(pending.note)
-        setError(pending.lastError)
+        setError(pending.lastError || null)
         setPendingRecovery(pending)
         setReceipt(null)
         idempRef.current = { fingerprint: pending.fingerprint, key: pending.key }
@@ -317,8 +323,7 @@ export function CreatePaymentBillSheet({
       idempRef.current = { fingerprint, key: idempotencyKey }
     }
 
-    const submitGen = formGenRef.current
-    const draftSnapshot: Omit<PendingCreateIntent, 'lastError'> = {
+    const draftSnapshot: Omit<PendingCreateIntent, 'status' | 'lastError'> = {
       fingerprint,
       key: idempotencyKey,
       items: items.map(row => ({ ...row })),
@@ -327,9 +332,11 @@ export function CreatePaymentBillSheet({
       note,
     }
 
-    // Record unconfirmed intent BEFORE awaiting network so even a forced close preserves the key
+    // Bind current form to this exact submission intent BEFORE awaiting network
+    activeIntentKeyRef.current = idempotencyKey
     pendingIntentRef.current = {
       ...draftSnapshot,
+      status: 'in_flight',
       lastError: '',
     }
 
@@ -338,11 +345,12 @@ export function CreatePaymentBillSheet({
     try {
       const { invoice } = await adminApi.createManualInvoice(check.payload, idempotencyKey)
 
-      // Confirmed creation: immediately clear pending intent & idempotency key so future independent creates get a fresh key
-      idempRef.current = null
-      pendingIntentRef.current = null
-      if (mountedRef.current) {
-        setPendingRecovery(null)
+      // Confirmed creation: clear this intent's idempotency key so future independent creates allocate a fresh key
+      if (idempRef.current?.key === idempotencyKey) {
+        idempRef.current = null
+      }
+      if (pendingIntentRef.current?.key === idempotencyKey) {
+        pendingIntentRef.current = null
       }
 
       toast.success(
@@ -350,10 +358,17 @@ export function CreatePaymentBillSheet({
       )
       onCreated(invoice)
 
-      // P1-3: Isolate late receipts — NEVER pollute a closed or newly opened form session!
-      if (!mountedRef.current || !openRef.current || submitGen !== formGenRef.current) {
+      // P1-3: If the open drawer STILL represents this exact submission intent (including Back -> Forward reopen!),
+      // transition it immediately into the completed Receipt view so the old draft can NEVER be re-submitted with a new key!
+      // Conversely, if the drawer is closed or user started a fresh different draft, do NOT pollute it.
+      if (!mountedRef.current || !openRef.current || activeIntentKeyRef.current !== idempotencyKey) {
         return
       }
+
+      const currentFormGen = formGenRef.current
+      activeIntentKeyRef.current = null
+      setPendingRecovery(null)
+      setError(null)
 
       const displayId = String(invoice.display_id)
       // P1-4: Do NOT hardcode status='unpaid' or expose invoice.payment_url before verifying authoritative detail
@@ -368,16 +383,19 @@ export function CreatePaymentBillSheet({
         authoritativeDetail: null,
       })
 
-      void loadAuthoritativeReceiptDetail(displayId, submitGen)
+      void loadAuthoritativeReceiptDetail(displayId, currentFormGen)
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : t('创建账单失败', 'Failed to create bill')
       // Preserve pending intent with the EXACT same Idempotency-Key across sheet close/reopen
       const preserved: PendingCreateIntent = {
         ...draftSnapshot,
+        status: 'failed',
         lastError: errMsg,
       }
-      pendingIntentRef.current = preserved
-      if (mountedRef.current && openRef.current && submitGen === formGenRef.current) {
+      if (!pendingIntentRef.current || pendingIntentRef.current.key === idempotencyKey) {
+        pendingIntentRef.current = preserved
+      }
+      if (mountedRef.current && openRef.current && activeIntentKeyRef.current === idempotencyKey) {
         setError(errMsg)
         setPendingRecovery(preserved)
       }
@@ -590,27 +608,36 @@ export function CreatePaymentBillSheet({
                   <Alert variant="warning" data-testid="create-bill-pending-recovery">
                     <AlertTriangle className="h-4 w-4" />
                     <AlertTitle>
-                      {t('检测到未确认的提交草稿', 'Unconfirmed Draft Restored')}
+                      {pendingRecovery.status === 'in_flight'
+                        ? t('正在提交上一笔账单', 'Submission In Progress')
+                        : t('检测到未确认的提交草稿', 'Unconfirmed Draft Restored')}
                     </AlertTitle>
                     <AlertDescription className="space-y-2 text-xs">
                       <div>
-                        {t(
-                          '上次创建未收到明确结果。保持原内容重试将复用同一请求键以防重复建单；如需重新开新单请点击下方换键。',
-                          'Previous submission was not confirmed. Retrying unchanged reuses the same Idempotency-Key to prevent duplicates, or start a fresh bill with a new key.'
-                        )}
+                        {pendingRecovery.status === 'in_flight'
+                          ? t(
+                              '该笔创建请求仍在等待服务端确认，请稍候，完成后将自动展示回执。',
+                              'This bill submission is still awaiting server confirmation. The receipt will appear automatically once confirmed.'
+                            )
+                          : t(
+                              '上次创建未收到明确结果。保持原内容重试将复用同一请求键以防重复建单；如需重新开新单请点击下方换键。',
+                              'Previous submission was not confirmed. Retrying unchanged reuses the same Idempotency-Key to prevent duplicates, or start a fresh bill with a new key.'
+                            )}
                       </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 bg-background text-xs"
-                        disabled={submitting}
-                        onClick={() => resetToFreshForm(true)}
-                        data-testid="create-bill-start-fresh"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>{t('放弃并新建另一笔', 'Start Fresh Bill')}</span>
-                      </Button>
+                      {pendingRecovery.status === 'failed' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 bg-background text-xs"
+                          disabled={submitting}
+                          onClick={() => resetToFreshForm(true)}
+                          data-testid="create-bill-start-fresh"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>{t('放弃并新建另一笔', 'Start Fresh Bill')}</span>
+                        </Button>
+                      )}
                     </AlertDescription>
                   </Alert>
                 )}

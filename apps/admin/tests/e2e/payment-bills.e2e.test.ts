@@ -69,6 +69,11 @@ function createPaymentBillsMockMedusa() {
     replayPaidNextCreate: false,
     failNextDetailGetFor: null as string | null,
     returnStatusConflictPaidOnceFor: null as string | null,
+    return409PaidOnResendOnceFor: null as string | null,
+    return409PaidOnVoidOnceFor: null as string | null,
+    return409PaidOnPolicyOnceFor: null as string | null,
+    returnVersionConflictOnceFor: null as string | null,
+    extraSyntheticBillsCount: 0,
     holdPolicyOnce: false,
     policyStartedPromise: Promise.resolve(),
     releaseHeldPolicy: null as (() => void) | null,
@@ -79,6 +84,39 @@ function createPaymentBillsMockMedusa() {
         notifyStarted = r
       })
       ;(this as unknown as { _notifyPolicyStarted: () => void })._notifyPolicyStarted = notifyStarted
+    },
+    holdVoidOnce: false,
+    voidStartedPromise: Promise.resolve(),
+    releaseHeldVoid: null as (() => void) | null,
+    armHoldNextVoid() {
+      this.holdVoidOnce = true
+      let notifyStarted!: () => void
+      this.voidStartedPromise = new Promise<void>(r => {
+        notifyStarted = r
+      })
+      ;(this as unknown as { _notifyVoidStarted: () => void })._notifyVoidStarted = notifyStarted
+    },
+    holdContactOnce: false,
+    contactStartedPromise: Promise.resolve(),
+    releaseHeldContact: null as (() => void) | null,
+    armHoldNextContact() {
+      this.holdContactOnce = true
+      let notifyStarted!: () => void
+      this.contactStartedPromise = new Promise<void>(r => {
+        notifyStarted = r
+      })
+      ;(this as unknown as { _notifyContactStarted: () => void })._notifyContactStarted = notifyStarted
+    },
+    holdDetailGetOnceFor: null as string | null,
+    detailGetStartedPromise: Promise.resolve(),
+    releaseHeldDetailGet: null as (() => void) | null,
+    armHoldNextDetailGetFor(key: string) {
+      this.holdDetailGetOnceFor = key
+      let notifyStarted!: () => void
+      this.detailGetStartedPromise = new Promise<void>(r => {
+        notifyStarted = r
+      })
+      ;(this as unknown as { _notifyDetailGetStarted: () => void })._notifyDetailGetStarted = notifyStarted
     },
     holdCreateOnce: false,
     createStartedPromise: Promise.resolve(),
@@ -632,7 +670,22 @@ function createPaymentBillsMockMedusa() {
             ? ['woo_legacy']
             : ['medusa_invoice', 'woo_legacy']
 
-      let filtered = bills.filter(b => {
+      const allBills: PaymentBillDetail[] = [...bills]
+      if (state.extraSyntheticBillsCount > 0) {
+        for (let i = 0; i < state.extraSyntheticBillsCount; i += 1) {
+          const synNo = String(190000 - i)
+          allBills.push({
+            ...billAPaid,
+            ref: synNo,
+            bill_key: `medusa_invoice:${synNo}`,
+            display_number: synNo,
+            title: `Synthetic Archive Bill #${synNo}`,
+            medusa_order_id: `order_syn_${synNo}`,
+          })
+        }
+      }
+
+      let filtered = allBills.filter(b => {
         if (!visibleSources.includes(b.source)) return false
         if (source && b.source !== source) return false
         if (status && b.payment_status !== status) return false
@@ -722,6 +775,15 @@ function createPaymentBillsMockMedusa() {
         (state.actorRole === 'orders_only' && src !== 'woo_legacy')
       ) {
         return sendJson(403, { code: 'FORBIDDEN', message: 'Source not authorized' })
+      }
+
+      if (state.holdDetailGetOnceFor === fullKey || state.holdDetailGetOnceFor === decodedRef) {
+        state.holdDetailGetOnceFor = null
+        ;(state as unknown as { _notifyDetailGetStarted?: () => void })._notifyDetailGetStarted?.()
+        await new Promise<void>(resolve => {
+          state.releaseHeldDetailGet = resolve
+        })
+        state.releaseHeldDetailGet = null
       }
 
       if (state.failNextDetailGetFor === fullKey || state.failNextDetailGetFor === decodedRef) {
@@ -886,6 +948,22 @@ function createPaymentBillsMockMedusa() {
       }
       const target = bills.find(b => b.source === 'medusa_invoice' && b.ref === num)
       if (!target) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
+      if (state.return409PaidOnPolicyOnceFor === num) {
+        state.return409PaidOnPolicyOnceFor = null
+        target.payment_status = 'paid'
+        target.paid_at = '2026-12-20T05:10:00.000Z'
+        target.time_basis = 'capture_settled_at'
+        target.payment_url = null
+        target.capabilities.can_copy_payment_url = false
+        target.capabilities.can_edit_contact = false
+        target.capabilities.can_resend = false
+        target.capabilities.can_void = false
+        target.capabilities.can_manage_payment_limit = false
+        return sendJson(409, {
+          code: 'INVOICE_PAID',
+          message: 'This invoice has already been paid and payment policy cannot be updated.',
+        })
+      }
       target.no_ocean_limit = body.no_ocean_limit === true
       return sendJson(200, { invoice: { id: target.medusa_order_id, display_id: Number(num), no_ocean_limit: target.no_ocean_limit } })
     }
@@ -897,6 +975,22 @@ function createPaymentBillsMockMedusa() {
       state.capturedResends.push({ number: num, idempotencyKey: idemp })
       const target = bills.find(b => b.source === 'medusa_invoice' && b.ref === num)
       if (!target) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
+      if (state.return409PaidOnResendOnceFor === num) {
+        state.return409PaidOnResendOnceFor = null
+        target.payment_status = 'paid'
+        target.paid_at = '2026-12-20T05:11:00.000Z'
+        target.time_basis = 'capture_settled_at'
+        target.payment_url = null
+        target.capabilities.can_copy_payment_url = false
+        target.capabilities.can_edit_contact = false
+        target.capabilities.can_resend = false
+        target.capabilities.can_void = false
+        target.capabilities.can_manage_payment_limit = false
+        return sendJson(409, {
+          code: 'INVOICE_PAID',
+          message: 'This invoice has already been paid and cannot be resent.',
+        })
+      }
       return sendJson(202, {
         invoice: { id: target.medusa_order_id, display_id: Number(num), invoice_email: target.recipient_email },
         queued: true,
@@ -907,9 +1001,34 @@ function createPaymentBillsMockMedusa() {
     if (voidMatch && method === 'POST') {
       const num = voidMatch[1]
       state.capturedVoids.push(num)
+      if (state.holdVoidOnce) {
+        state.holdVoidOnce = false
+        ;(state as unknown as { _notifyVoidStarted?: () => void })._notifyVoidStarted?.()
+        await new Promise<void>(resolve => {
+          state.releaseHeldVoid = resolve
+        })
+        state.releaseHeldVoid = null
+      }
       const target = bills.find(b => b.source === 'medusa_invoice' && b.ref === num)
       if (!target) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
+      if (state.return409PaidOnVoidOnceFor === num) {
+        state.return409PaidOnVoidOnceFor = null
+        target.payment_status = 'paid'
+        target.paid_at = '2026-12-20T05:12:00.000Z'
+        target.time_basis = 'capture_settled_at'
+        target.payment_url = null
+        target.capabilities.can_copy_payment_url = false
+        target.capabilities.can_edit_contact = false
+        target.capabilities.can_resend = false
+        target.capabilities.can_void = false
+        target.capabilities.can_manage_payment_limit = false
+        return sendJson(409, {
+          code: 'INVOICE_PAID',
+          message: 'This invoice has already been paid and cannot be voided.',
+        })
+      }
       target.payment_status = 'canceled'
+      target.payment_url = null
       target.capabilities.can_copy_payment_url = false
       target.capabilities.can_edit_contact = false
       target.capabilities.can_resend = false
@@ -925,6 +1044,14 @@ function createPaymentBillsMockMedusa() {
       const num = contactMatch[1]
       const body = await readJsonBody(req)
       state.capturedContactSaves.push({ number: num, body })
+      if (state.holdContactOnce) {
+        state.holdContactOnce = false
+        ;(state as unknown as { _notifyContactStarted?: () => void })._notifyContactStarted?.()
+        await new Promise<void>(resolve => {
+          state.releaseHeldContact = resolve
+        })
+        state.releaseHeldContact = null
+      }
       const target = bills.find(b => b.source === 'medusa_invoice' && b.ref === num)
       if (!target) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
       if (state.returnStatusConflictPaidOnceFor === num) {
@@ -941,6 +1068,14 @@ function createPaymentBillsMockMedusa() {
         return sendJson(409, {
           code: 'INVOICE_PAID',
           message: 'This invoice has already been paid and cannot be edited.',
+        })
+      }
+      if (state.returnVersionConflictOnceFor === num) {
+        state.returnVersionConflictOnceFor = null
+        target.contact_version = Number(target.contact_version ?? 1) + 1
+        return sendJson(409, {
+          code: 'INVOICE_VERSION_CONFLICT',
+          message: 'Invoice changed in another page (contact_version mismatch).',
         })
       }
       if (num === '200027' && contactConflictOnce) {
@@ -1508,9 +1643,13 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
 
-      // Same-bill close/reopen while Ocean POST in flight: old session callback MUST NOT issue a second GET after reopen!
+      // R2 P1-1: Same-bill close/reopen while Ocean POST is in flight MUST sync the reopened sheet to the new authoritative state!
       await page.click('[data-testid="bill-row-medusa_invoice:200031"]')
       await page.waitForSelector('[data-testid="detail-ocean-limit-switch"]')
+      const checkedBeforeSameReopen = await page
+        .locator('[data-testid="detail-ocean-limit-switch"]')
+        .getAttribute('aria-checked')
+      const expectedAfterToggle = checkedBeforeSameReopen === 'true' ? 'false' : 'true'
       state.armHoldNextPolicy()
       await page.click('[data-testid="detail-ocean-limit-switch"]')
       await state.policyStartedPromise
@@ -1518,13 +1657,31 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
       await page.click('[data-testid="bill-row-medusa_invoice:200031"]')
       await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
-      const getsBeforeSameReopenRelease = state.capturedDetailGets.length
       state.releaseHeldPolicy?.()
-      await page.waitForTimeout(300)
+      await page.waitForFunction(
+        expected =>
+          document
+            .querySelector('[data-testid="detail-ocean-limit-switch"]')
+            ?.getAttribute('aria-checked') === expected &&
+          !document
+            .querySelector('[data-testid="detail-ocean-limit-switch"]')
+            ?.hasAttribute('disabled'),
+        expectedAfterToggle
+      )
+      // Clicking again after sync MUST send the opposite boolean (proving no stale no_ocean_limit!)
+      const policiesBeforeSecondClick = state.capturedPolicies.length
+      await page.click('[data-testid="detail-ocean-limit-switch"]')
+      await page.waitForFunction(
+        expected =>
+          document
+            .querySelector('[data-testid="detail-ocean-limit-switch"]')
+            ?.getAttribute('aria-checked') === expected,
+        checkedBeforeSameReopen
+      )
       assert.equal(
-        state.capturedDetailGets.slice(getsBeforeSameReopenRelease).includes('medusa_invoice:200031'),
-        false,
-        'Stale write from prior open instance of same bill MUST NOT re-GET into reopened sheet'
+        state.capturedPolicies[policiesBeforeSecondClick].noOceanLimit,
+        checkedBeforeSameReopen === 'true',
+        'Subsequent toggle after same-bill reopen MUST flip from synced authoritative state'
       )
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
@@ -1656,6 +1813,229 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       )
 
       state.actorRole = 'superadmin'
+    })
+
+    await t.test('5c. Codex R2 Regressions: P1-1 same-bill reopen (void/contact), P1-2 all 4 write 409s + reload preserves notice, P1-3 Back+Forward create transitions to receipt, P2-1 dual-param close, P2-2 empty custom date suspends page 2', async () => {
+      await page.goto(`${defaultOrigin}/invoices`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="payment-bills-table"]')
+
+      // Helper: create a fresh unpaid bill with email and return its display_id
+      const createFreshUnpaidBill = async (title: string, amount: string, email: string): Promise<string> => {
+        await page.click('[data-testid="payment-bills-new-btn"]')
+        await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
+        await page.fill('[data-testid="create-bill-title"]', title)
+        await page.fill('[data-testid="create-bill-amount"]', amount)
+        await page.fill('[data-testid="create-bill-email"]', email)
+        await page.click('[data-testid="create-bill-submit"]')
+        await page.waitForSelector('[data-testid="created-bill-payment-url"]')
+        const receiptText = (await page.locator('[data-testid="created-bill-receipt"]').textContent()) || ''
+        const m = /#(\d+)/.exec(receiptText)
+        assert.ok(m, `Expected created bill number in receipt, got ${receiptText}`)
+        const num = m[1]
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+        return num
+      }
+
+      // 1) P1-1 (Void same-bill close + reopen): Void held -> close -> reopen -> Copy Link hidden while voiding -> release -> immediately canceled & locked even on 503 reload!
+      const voidReopenNum = await createFreshUnpaidBill('R2 Void Reopen Bill', '110', 'void-reopen@example.com')
+      await page.click(`[data-testid="bill-row-medusa_invoice:${voidReopenNum}"]`)
+      await page.waitForSelector('[data-testid="detail-copy-payment-url"]')
+      state.armHoldNextVoid()
+      await page.click('[data-testid="detail-void-btn"]')
+      await page.waitForSelector('[data-testid="void-bill-dialog"]')
+      await page.click('[data-testid="void-bill-confirm"]')
+      await state.voidStartedPromise
+
+      // Close sheet via Browser Back (or Esc) & reopen SAME bill while Void POST is still in flight
+      await page.goBack()
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+      await page.click(`[data-testid="bill-row-medusa_invoice:${voidReopenNum}"]`)
+      await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
+      // Wait for initial reopen GET to settle, verify Copy Link is ALREADY hidden while voiding!
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="detail-loading"]').length === 0)
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0, 'Reopened bill with in-flight void MUST NOT show copy link')
+
+      // Make post-void reload fail with 503 -> verify Copy Link stays revoked and refresh error + reload appear!
+      state.failNextDetailGetFor = `medusa_invoice:${voidReopenNum}`
+      state.releaseHeldVoid?.()
+      await page.waitForSelector('[data-testid="detail-refresh-error"]')
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="detail-void-btn"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="detail-edit-email"]').count(), 0)
+      await page.click('[data-testid="detail-reload-btn"]')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="detail-refresh-error"]').length === 0)
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // 2) P1-1 (Contact 409 version conflict same-bill close + reopen): Contact POST held -> close -> reopen -> release 409 -> reopened sheet reloads contact_version=2!
+      const contactReopenNum = await createFreshUnpaidBill('R2 Contact Reopen Bill', '120', 'contact-reopen@example.com')
+      await page.click(`[data-testid="bill-row-medusa_invoice:${contactReopenNum}"]`)
+      await page.waitForSelector('[data-testid="detail-edit-email"]')
+      state.armHoldNextContact()
+      state.returnVersionConflictOnceFor = contactReopenNum
+      await page.fill('[data-testid="detail-edit-email"]', 'updated-reopen@example.com')
+      await page.click('[data-testid="detail-save-contact"]')
+      await state.contactStartedPromise
+
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+      await page.click(`[data-testid="bill-row-medusa_invoice:${contactReopenNum}"]`)
+      await page.waitForSelector('[data-testid="detail-edit-email"]')
+
+      state.releaseHeldContact?.()
+      await page.waitForSelector('[data-testid="detail-contact-error"]')
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="detail-edit-email"]') as HTMLInputElement | null
+        return Boolean(el && !el.disabled && el.value === 'contact-reopen@example.com')
+      })
+      const savesBeforeRetry = state.capturedContactSaves.length
+      await page.fill('[data-testid="detail-edit-email"]', 'updated-reopen@example.com')
+      await page.click('[data-testid="detail-save-contact"]')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="detail-contact-error"]').length === 0)
+      assert.equal(
+        state.capturedContactSaves[savesBeforeRetry].body.contact_version,
+        2,
+        'Reopened sheet after late 409 version conflict MUST sync contact_version to 2'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // 3) P1-2 (All 4 write entries status-change 409 + immediate revoke BEFORE slow/503 GET + Reload preserves notice):
+      // 3a) Edit Contact 409 with held GET -> immediate revoke BEFORE GET returns -> 503 -> Reload -> notice preserved!
+      const contact409Num = await createFreshUnpaidBill('R2 Contact 409 Bill', '130', 'c409@example.com')
+      await page.click(`[data-testid="bill-row-medusa_invoice:${contact409Num}"]`)
+      await page.waitForSelector('[data-testid="detail-copy-payment-url"]')
+      state.returnStatusConflictPaidOnceFor = contact409Num
+      state.armHoldNextDetailGetFor(`medusa_invoice:${contact409Num}`)
+      state.failNextDetailGetFor = `medusa_invoice:${contact409Num}`
+      await page.fill('[data-testid="detail-edit-email"]', 'c409-new@example.com')
+      await page.click('[data-testid="detail-save-contact"]')
+      await state.detailGetStartedPromise
+      // While follow-up GET is still PAUSED, copy link and write controls MUST ALREADY be revoked and notice visible!
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0, 'Copy link must vanish IMMEDIATELY on 409 before reload completes')
+      assert.equal(await page.locator('[data-testid="detail-edit-email"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="detail-void-btn"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="detail-status-conflict-notice"]').count(), 1)
+      // Release held GET -> returns 503 -> refresh error appears, notice preserved, copy link still gone
+      state.releaseHeldDetailGet?.()
+      await page.waitForSelector('[data-testid="detail-refresh-error"]')
+      assert.equal(await page.locator('[data-testid="detail-status-conflict-notice"]').count(), 1)
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
+      // Click Reload -> GET succeeds -> refresh error clears, 409 notice STILL preserved!
+      await page.click('[data-testid="detail-reload-btn"]')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="detail-refresh-error"]').length === 0)
+      assert.equal(await page.locator('[data-testid="detail-status-conflict-notice"]').count(), 1, 'Reload after 409 MUST preserve status conflict notice')
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // 3b) Resend 409 INVOICE_PAID
+      const resend409Num = await createFreshUnpaidBill('R2 Resend 409 Bill', '131', 'r409@example.com')
+      await page.click(`[data-testid="bill-row-medusa_invoice:${resend409Num}"]`)
+      await page.waitForSelector('[data-testid="detail-resend-email"]')
+      state.return409PaidOnResendOnceFor = resend409Num
+      await page.click('[data-testid="detail-resend-email"]')
+      await page.waitForSelector('[data-testid="detail-status-conflict-notice"]')
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="detail-resend-email"]').count(), 0)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // 3c) Void 409 INVOICE_PAID
+      const void409Num = await createFreshUnpaidBill('R2 Void 409 Bill', '132', 'v409@example.com')
+      await page.click(`[data-testid="bill-row-medusa_invoice:${void409Num}"]`)
+      await page.waitForSelector('[data-testid="detail-void-btn"]')
+      state.return409PaidOnVoidOnceFor = void409Num
+      await page.click('[data-testid="detail-void-btn"]')
+      await page.waitForSelector('[data-testid="void-bill-dialog"]')
+      await page.click('[data-testid="void-bill-confirm"]')
+      await page.waitForSelector('[data-testid="detail-status-conflict-notice"]')
+      assert.equal(await page.locator('[data-testid="void-bill-dialog"]').count(), 0, 'Void dialog must close on 409')
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="detail-void-btn"]').count(), 0)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // 3d) Ocean Limit 409 INVOICE_PAID
+      const policy409Num = await createFreshUnpaidBill('R2 Policy 409 Bill', '133', 'p409@example.com')
+      await page.click(`[data-testid="bill-row-medusa_invoice:${policy409Num}"]`)
+      await page.waitForSelector('[data-testid="detail-ocean-limit-switch"]')
+      state.return409PaidOnPolicyOnceFor = policy409Num
+      await page.click('[data-testid="detail-ocean-limit-switch"]')
+      await page.waitForSelector('[data-testid="detail-status-conflict-notice"]')
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="detail-ocean-limit-switch"]').count(), 0)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // 4) P1-3 (Create in-flight + Browser Back + Browser Forward -> late 201 transitions straight into Receipt, NEVER unlocks duplicate new-key submit!):
+      const createsBeforeBF = state.capturedCreates.length
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
+      await page.fill('[data-testid="create-bill-title"]', 'R2 BackForward Piece')
+      await page.fill('[data-testid="create-bill-amount"]', '245')
+      state.armHoldNextCreate()
+      await page.click('[data-testid="create-bill-submit"]')
+      await state.createStartedPromise
+
+      await page.goBack()
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+      await page.goForward()
+      await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
+      await page.waitForSelector('[data-testid="create-bill-pending-recovery"]')
+      assert.equal(await page.locator('[data-testid="create-bill-start-fresh"]').count(), 0, 'Start fresh must be hidden while intent is in flight')
+
+      state.releaseHeldCreate?.()
+      await page.waitForSelector('[data-testid="created-bill-receipt"]')
+      await page.waitForSelector('[data-testid="created-bill-payment-url"]')
+      assert.equal(await page.locator('[data-testid="create-bill-amount"]').count(), 0, 'Completed Back+Forward intent MUST NOT unlock form for duplicate submit')
+      assert.equal(state.capturedCreates.length, createsBeforeBF + 1)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+
+      // 5) P2-1 (Legacy dual-param URL ?action=new&bill=medusa_invoice:200025&q=200025 normalizes & single Esc closes both!):
+      await page.goto(`${defaultOrigin}/invoices?action=new&bill=medusa_invoice:200025&q=200025`, {
+        waitUntil: 'networkidle',
+      })
+      await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
+      await page.waitForURL(
+        u =>
+          !u.searchParams.has('action') &&
+          u.searchParams.get('bill') === 'medusa_invoice:200025' &&
+          u.searchParams.get('q') === '200025'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+      await page.waitForTimeout(150)
+      assert.equal(await page.locator('[data-testid="create-payment-bill-sheet"]').count(), 0, 'Closing dual-param detail must NEVER pop open create sheet')
+
+      // 6) P2-2 (Empty custom date on Page 2 suspends old table, pagination, bulk bar, and filtered summary — 0 invalid GETs!):
+      state.extraSyntheticBillsCount = 60
+      await page.goto(`${defaultOrigin}/invoices`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="payment-bills-table"]')
+      await page.click('[data-testid="bills-next-page"]')
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="bills-pagination-summary"]')?.textContent || '').includes('51–')
+      )
+      const queriesBeforeEmptyCustom = state.capturedQueries.length
+      await page.click('[data-testid="bills-date-custom"]')
+      await page.waitForSelector('[data-testid="bills-custom-date-pending"]')
+      await page.waitForTimeout(200)
+      assert.equal(await page.locator('[data-testid="payment-bills-table"]').count(), 0, 'Old page-2 table MUST be hidden when custom date is empty')
+      assert.equal(await page.locator('[data-testid="bills-pagination-summary"]').count(), 0, 'Pagination MUST be hidden when custom date is empty')
+      assert.equal(await page.locator('[data-testid="bills-bulk-bar"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="bills-filtered-count"]').count(), 0, 'Stale filtered totals MUST be suspended when custom date is empty')
+      assert.equal(state.capturedQueries.length, queriesBeforeEmptyCustom, 'Empty custom date MUST fire 0 GETs')
+
+      // Enter single start date -> cleanly loads fresh page 1!
+      await page.fill('[data-testid="bills-paid-from"]', '2026-12-20')
+      await page.waitForSelector('[data-testid="payment-bills-table"]')
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="bills-pagination-summary"]')?.textContent || '').includes('1–')
+      )
+      state.extraSyntheticBillsCount = 0
     })
 
     await context.close()
