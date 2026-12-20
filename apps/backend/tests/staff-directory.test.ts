@@ -40,6 +40,29 @@ function snapshot(dept='child',known=true) {
   }
 }
 
+function multiDepartmentSnapshot() {
+  const sample=snapshot('')
+  sample.departments=[
+    {id:'0',name:'Root',parentId:null,archived:false,directMemberCount:0,totalMemberCount:2},
+    {id:'ops',name:'Ops',parentId:'0',archived:false,directMemberCount:0,totalMemberCount:2},
+    {id:'warehouse',name:'Warehouse',parentId:'ops',archived:false,directMemberCount:2,totalMemberCount:2},
+    {id:'sales',name:'Sales',parentId:'0',archived:false,directMemberCount:0,totalMemberCount:1},
+    {id:'shop',name:'Shop',parentId:'sales',archived:false,directMemberCount:1,totalMemberCount:1},
+  ]
+  sample.people[1]={...member('none','warehouse'),ancestorDepartmentIds:['0','ops']}
+  sample.people[2]={...member('person'),departmentIds:['warehouse','shop'],ancestorDepartmentIds:['0','sales','ops']}
+  return sample
+}
+
+test('ancestor order is immaterial but duplicates, omissions and non-ancestors are rejected',()=>{
+  const sample=multiDepartmentSnapshot()
+  assert.doesNotThrow(()=>parseSnapshot(sample,config))
+  for (const ids of [['0','ops','sales','ops'],['0','ops'],['0','ops','warehouse'],['0','ops','unknown']]) {
+    sample.people[2].ancestorDepartmentIds=ids
+    assert.throws(()=>parseSnapshot(sample,config),/invalid_membership/)
+  }
+})
+
 test('snapshot validation rejects broken scopes, times, duplicates, counts and forged ancestry',()=>{
   const good = snapshot()
   assert.deepEqual(parseSnapshot(good,config),good)
@@ -187,6 +210,23 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
     assert.deepEqual((await currentStaffGrant(personId))?.pages,['orders','products'])
     assert(await validateSession(config,sid,false,true))
     assert.equal(mock.mock.callCount(),2)
+  })
+  await t.test('three-level and multi-department sync accepts unordered ancestors without spurious version bumps',async()=>{
+    const sample=multiDepartmentSnapshot()
+    sample.people[2].departmentIds.reverse()
+    await pull(sample)
+    const directory=await read()
+    const person=directory.people.get('person')!
+    assert.deepEqual(directory.people.get('none')!.ancestorDepartmentIds,['ops','0'])
+    assert.deepEqual(new Set(person.ancestorDepartmentIds),new Set(['ops','0','sales']))
+    assert.equal(directory.departments.get('0')!.totalMemberCount,2)
+    assert.equal(effective(directory,person).sources.products?.length,2)
+    const reordered=multiDepartmentSnapshot()
+    reordered.people[2].name='Updated'
+    await pull(reordered)
+    const updated=(await read()).people.get('person')!
+    assert.equal(updated.name,'Updated')
+    assert.equal(updated.permissionVersion,person.permissionVersion)
   })
   await t.test('transfers, unknown memberships, loss of freshness, disconnect and stale explicit denial',async()=>{
     const version=(await read()).people.get('person')!.permissionVersion!

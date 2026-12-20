@@ -37,8 +37,10 @@ export function parseSnapshot(raw: unknown, config: IamConfig, previous?: string
   for (const p of snapshot.people) {
     const ids = p.departmentIds
     const parents = ancestors(ids,departments)
+    const reported = new Set(p.ancestorDepartmentIds)
     if ((!p.membershipsKnown && ids.length) || new Set(ids).size !== ids.length ||
-      ids.some(key => !departments.has(key)) || JSON.stringify(parents) !== JSON.stringify(p.ancestorDepartmentIds))
+      ids.some(key => !departments.has(key)) || reported.size !== p.ancestorDepartmentIds.length ||
+      reported.size !== parents.length || parents.some(key => !reported.has(key)))
       throw new SyncFailure('invalid_membership')
     for (const key of ids) direct.set(key,(direct.get(key) ?? 0)+1)
     for (const key of [...ids,...parents]) total.set(key,(total.get(key) ?? 0)+1)
@@ -103,7 +105,7 @@ async function persist(db: Connection, config: IamConfig, snapshot: Snapshot, st
     if (state.directory_fresh !== snapshot.directoryFresh || (p.membershipsKnown && next?.membershipsKnown === false) ||
       (snapshot.directoryFresh && (
       (p.status === 'active') !== !!next || p.membershipsKnown !== !!next?.membershipsKnown ||
-      JSON.stringify(p.departmentIds) !== JSON.stringify(next?.departmentIds ?? []) ||
+      JSON.stringify([...p.departmentIds].sort()) !== JSON.stringify([...(next?.departmentIds ?? [])].sort()) ||
       p.departmentIds.some(id => JSON.stringify(lineage(id,previous.departments)) !== JSON.stringify(lineage(id,parents))))))
       changed.push(p.openId)
   }
