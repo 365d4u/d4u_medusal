@@ -2,16 +2,19 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import { ContainerRegistrationKeys, Modules, ProductStatus } from '@medusajs/framework/utils'
 import {
   ContractValidationError, normalizeCustomProductPricingInput, validateCatalogCliPublishPayload, validateCatalogCliUpsertPayload,
-  type CatalogCliPublishResult, type CatalogCliUpsertPayload, type CatalogCliUpsertResult,
+  type CliStaffUser, type CatalogCliPublishResult, type CatalogCliUpsertPayload, type CatalogCliUpsertResult,
 } from '../../shared/contracts'
 import { adminProductVideo, assertDistinctProductVideos } from '../admin-product-video'
 import { bad } from '../store-management'
 import { customization, loadProducts, snapshots, storefrontChannel, taxonomy, type CatalogProduct, type Snapshot } from './reads'
 import { planVariantEdits, flows, offer, stock, variantInput } from './variants'
 
-function audit(scope: MedusaContainer, actor: string, action: string, product: CatalogProduct) {
+type Actor = Pick<CliStaffUser, 'user_id' | 'name'>
+const actorFields = (actor: Actor) => ({ actor_id: actor.user_id, actor_name: actor.name })
+
+function audit(scope: MedusaContainer, actor: Actor, action: string, product: CatalogProduct) {
   scope.resolve(ContainerRegistrationKeys.LOGGER).info(JSON.stringify({
-    event: 'catalog-cli', actor, action, product_id: product.id, handle: product.handle,
+    event: 'catalog-cli', ...actorFields(actor), action, product_id: product.id, handle: product.handle,
   }))
 }
 
@@ -35,14 +38,14 @@ function reference(rows: { id: string }[], name: string) {
   return rows[0].id
 }
 
-export async function upsert(scope: MedusaContainer, actor: string, body: unknown): Promise<CatalogCliUpsertResult> {
+export async function upsert(scope: MedusaContainer, actor: Actor, body: unknown): Promise<CatalogCliUpsertResult> {
   const input = validateCatalogCliUpsertPayload(body)
   // Concurrent retries must re-read the handle after the first write finishes.
   return scope.resolve(Modules.LOCKING).execute('catalog-cli:' + input.handle,
     () => saveProduct(scope, actor, input), { timeout: 30 })
 }
 
-async function saveProduct(scope: MedusaContainer, actor: string, input: CatalogCliUpsertPayload): Promise<CatalogCliUpsertResult> {
+async function saveProduct(scope: MedusaContainer, actor: Actor, input: CatalogCliUpsertPayload): Promise<CatalogCliUpsertResult> {
   const { handle, title, mode, categories, collection, tags, images, thumbnail, description, subtitle } = input
   const [[current], tax] = await Promise.all([loadProducts(scope, { handle: [handle] }), taxonomy(scope)])
   const action = current ? 'updated' : 'created'
@@ -83,11 +86,11 @@ async function saveProduct(scope: MedusaContainer, actor: string, input: Catalog
     id = result[0].id
   }
   await customization(scope).upsertProductSpec({
-    ...normalizeCustomProductPricingInput({ ...input, pricing_mode: mode }), product_id: id, updated_by: 'catalog-cli:' + actor,
+    ...normalizeCustomProductPricingInput({ ...input, pricing_mode: mode }), product_id: id, updated_by: actor.user_id,
   })
   const [product] = await loadProducts(scope, { id: [id] })
   const patch: Record<string, unknown> = { cli_audit: { ...product.metadata?.cli_audit,
-    last_actor: actor, last_action: action, last_pushed_at: new Date().toISOString() } }
+    ...actorFields(actor), last_actor: actor.user_id, last_action: action, last_pushed_at: new Date().toISOString() } }
   if (input.mode === 'standard') {
     await stock(scope, product, input, tax.default_location.id)
     const sale = await offer(scope, product, input)
@@ -113,7 +116,7 @@ function issue({ product, spec, item }: Snapshot) {
   return null
 }
 
-export async function publish(scope: MedusaContainer, actor: string, body: unknown): Promise<CatalogCliPublishResult> {
+export async function publish(scope: MedusaContainer, actor: Actor, body: unknown): Promise<CatalogCliPublishResult> {
   const { handles = [], product_ids = [] } = validateCatalogCliPublishPayload(body)
   const result: CatalogCliPublishResult = { published: [], failed: [] }
   const [channel, byHandle, byId] = await Promise.all([
@@ -134,8 +137,8 @@ export async function publish(scope: MedusaContainer, actor: string, body: unkno
     try {
       await flows.updateProductsWorkflow(scope).run({ input: { products: [{
         id, status: ProductStatus.PUBLISHED, sales_channels: [{ id: channel.id }],
-        metadata: { cli_audit: { ...product.metadata?.cli_audit, last_actor: actor, last_action: 'published',
-          last_published_by: actor, last_published_at: new Date().toISOString() } },
+        metadata: { cli_audit: { ...product.metadata?.cli_audit, ...actorFields(actor), last_actor: actor.user_id, last_action: 'published',
+          last_published_by: actor.user_id, last_published_at: new Date().toISOString() } },
       }] } })
     } catch {
       result.failed.push({ product_id: id, handle, message: 'Publication failed. Check product status and retry.' })

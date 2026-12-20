@@ -381,7 +381,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     for (const secret of sensitive) assert(![text,...res.headers.values()].join(' ').includes(secret),'private data in response')
     return { res,location:res.headers.get('location'),data:text.startsWith('{') ? JSON.parse(text) : null }
   }
-  async function begin(paramsQuery = 'returnTo=/app/products') {
+  async function begin(paramsQuery = 'returnTo=/app/products', txCookie = 'd4u_staff_iam_tx') {
     const { res,location } = await request(prefix+'/start?reauth=1&'+paramsQuery,302)
     const params = new URL(location!).searchParams
     assert.equal(params.get('response_type'),'code')
@@ -397,7 +397,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     const code = randomToken(),state = params.get('state')!
     codes.set(code,params)
     sensitive.push(code)
-    return { path:prefix+'/callback?state='+state+'&code='+code,tx:cookie(res,'d4u_staff_iam_tx'),params,code,state }
+    return { path:prefix+'/callback?state='+state+'&code='+code,tx:cookie(res,txCookie),params,code,state }
   }
   const sidHeader = (res: Response) => res.headers.getSetCookie().find(c => c.startsWith('d4u_staff_iam_sid=')) ?? ''
   function checkAge(res: Response, seconds: number, tolerance = 0) {
@@ -485,6 +485,30 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal(grants,1)
     assert(!cookie((await request(me,200,root)).res,'connect.sid'))
     await request(me,401)
+  })
+
+  await t.test('CLI and browser sessions remain isolated through Medusa routing and shared IAM callback',async () => {
+    const cli = prefix+'/cli', whoami = '/admin/catalog-cli/whoami'
+    const { poll_id,poll_secret,authorize_url } = (await request(cli+'/start',200,'',{})).data
+    sensitive.push(poll_id,poll_secret)
+    const flow = await begin(new URL(authorize_url).search.slice(1),'d4u_staff_iam_cli_tx')
+    const { res } = await request(flow.path,200,flow.tx+'; '+root)
+    assert.equal(sidHeader(res),'')
+    const poll = () => request(cli+'/poll',200,'',{ poll_id,poll_secret })
+    const { access_token,user } = (await poll()).data
+    assert.equal(user.user_id,adminId)
+    assert.equal((await poll()).data.status,'expired')
+    sensitive.push(access_token)
+    const bearer = { authorization:'Bearer '+access_token }
+    const count = validations
+    await request(whoami,401,root)
+    assert.deepEqual((await request(whoami,200,'',undefined,bearer)).data.cli_domains,['catalog'])
+    await request('/admin/orders',401,'',undefined,bearer)
+    await request(me,401,'',undefined,bearer)
+    await request(cli+'/logout',200,'',{},bearer)
+    await request(whoami,401,'',undefined,bearer)
+    await request(me,200,root)
+    assert.equal(validations,count)
   })
 
   const same = { origin:base }

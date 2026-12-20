@@ -109,7 +109,7 @@ export async function login(scope: MedusaContainer, config: IamConfig, data: Ide
 
 export async function validateSession(config: IamConfig, sid: string, apps: boolean, originAllowed: boolean) {
   const { rows:[s] } = await pool().query(`SELECT s.id,s.access_token_enc,s.user_id,s.issuer,s.subject,
-    s.iam_session_id,s.applications,b.id AS binding_id,b.display_name,b.avatar_url
+    s.iam_session_id,s.applications,s.expires_at,b.upstream_subject,b.id AS binding_id,b.display_name,b.avatar_url
     FROM d4u_staff_iam_session s JOIN d4u_staff_iam_binding b
       ON b.issuer=s.issuer AND b.subject=s.subject AND b.user_id=s.user_id
     JOIN "user" u ON u.id=s.user_id AND u.deleted_at IS NULL AND ${human}
@@ -128,6 +128,7 @@ export async function validateSession(config: IamConfig, sid: string, apps: bool
       auth_provider:'staff-iam',app_metadata:{user_id:s.user_id},
       user_metadata:{ iam:{issuer:s.issuer,subject:s.subject,session_id:s.iam_session_id} } },
     profile: { subject:s.subject,display_name:s.display_name,email:null,avatar_url:s.avatar_url },
+    openId: s.upstream_subject as string, expiresAt: new Date(s.expires_at).toISOString(),
     applications: apps ? s.applications : undefined,
   }
 }

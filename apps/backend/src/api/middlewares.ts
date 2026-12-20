@@ -17,7 +17,7 @@ import { readSmsConsent } from '../lib/sms-consent-http'
 import { allowReviewMediaRelay } from '../lib/media-storage'
 import { storeReviewScope } from '../lib/feedback-access'
 import { validateNativeProductVideos } from '../lib/admin-product-video'
-import { catalogAccess } from '../lib/catalog-cli/auth'
+import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
 
 const reviewMediaBytes = express.raw({ type:'application/octet-stream', limit:'10mb', inflate:false })
 const imageUploadJson = express.json({ limit:'4kb', inflate:false })
@@ -119,10 +119,11 @@ export default defineMiddlewares({ routes: [
     privateAccountHeaders, imageUploadJson,
   ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
-  { matcher: '/admin/catalog-cli/*', middlewares: [catalogAccess] },
+  { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
   { matcher: '/admin/catalog-cli/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: /^\/admin(?!\/catalog-cli(?:\/|$))(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
   { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [validateNativeProductVideos] },
+  { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/staff/iam/console/exchange', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/user/emailpass', method: ['GET','POST'], middlewares: [guardPassword] },
   { matcher: '/api/staff/feishu/*', middlewares: [legacyFeishu] },

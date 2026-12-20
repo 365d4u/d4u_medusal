@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
-import { api, asJson, configure, output, showConfig } from './runtime'
+import { asJson, configure, logout, output, showConfig } from './runtime'
+import { login, whoami } from './commands/iam'
 import { catalog } from './commands/catalog'
 
 const usage = [
-  'd4u config set --url <api_url> --token <token>',
+  'd4u login [--url <api_url>] [--no-open]',
+  'd4u logout',
+  'd4u config set --url <api_url>',
   'd4u config show',
   'd4u whoami',
   'd4u catalog taxonomy',
@@ -20,24 +23,27 @@ async function main() {
     allowPositionals: true,
     options: {
       json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
-      url: { type: 'string' }, token: { type: 'string' }, offline: { type: 'boolean' },
+      url: { type: 'string' }, 'no-open': { type: 'boolean' }, offline: { type: 'boolean' },
       'dry-run': { type: 'boolean' }, concurrency: { type: 'string' }, from: { type: 'string' }, yes: { type: 'boolean' },
     },
   })
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const allowed: Record<string, string[]> = {
-    'config set': ['url','token'], 'config show': [], whoami: [],
+    'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'catalog validate': ['offline'], 'catalog push': ['dry-run','concurrency'],
     'catalog taxonomy': [], 'catalog publish': ['from','yes'], 'catalog status': ['from'],
   }
-  const key = command === 'whoami' ? command : command + ' ' + args[0]
+  const key = ['config', 'catalog'].includes(command) ? command + ' ' + args[0] : command
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
   for (const flag of Object.keys(values)) {
     if (flag !== 'json' && !allowed[key].includes(flag)) throw new Error('Unsupported flag for ' + key + ': --' + flag)
   }
   if (command === 'catalog') return catalog(args, values)
-  if (command === 'whoami') return output(await api().request('whoami'))
-  if (args[0] === 'set') configure(values.url, values.token)
+  if (args.length !== (command === 'config' ? 1 : 0)) throw new Error('Unexpected arguments. Run d4u --help')
+  if (command === 'login') return login(values.url, values['no-open'])
+  if (command === 'logout') return logout()
+  if (command === 'whoami') return whoami()
+  if (args[0] === 'set') configure(values.url)
   showConfig()
 }
 

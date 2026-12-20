@@ -9,7 +9,10 @@ const fs = require('node:fs')
 
 const binary = join(__dirname, '../dist/bin.js')
 const sample = require('../examples/custom-pendant/product.json')
-const token = 'test-catalog-only'.repeat(2)
+const token = 'test-iam-session'.repeat(2)
+const secret = 'poll-secret-private'
+const user = { user_id: 'user_1', open_id: 'open_1', name: 'Lin', department_names: ['Ops'],
+  is_super_admin: false, permissions: ['products','orders'], cli_domains: ['catalog'] }
 const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')
 function workspace(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'd4u-cli-'))
@@ -22,7 +25,7 @@ function workspace(t) {
     const shim = join(dir, 'tty.cjs')
     if (tty) fs.writeFileSync(shim, 'process.stdin.isTTY = process.stdout.isTTY = true')
     const child = spawn(process.execPath, [...(tty ? ['--require', shim] : []), bin, ...args, ...(human ? [] : ['--json'])], {
-      cwd: dir, env: { ...process.env, HOME: dir, D4U_API_URL: '', D4U_CATALOG_TOKEN: '', ...env },
+      cwd: dir, env: { ...process.env, HOME: dir, USERPROFILE: dir, D4U_API_URL: '', D4U_TOKEN: '', ...env },
     })
     let out = '', err = ''
     child.stdout.on('data', data => out += data)
@@ -33,21 +36,24 @@ function workspace(t) {
     if (!tty) child.stdin.end()
     const [exit] = await once(child, 'exit')
     assert.equal(exit, code, out + err)
-    assert.ok(!(out + err).includes(token))
+    assert.ok(!(out + err).includes(token) && !(out + err).includes(secret))
+    if (args.includes('--no-open')) assert.match(err, /auth\/staff\/iam\/start\?client=cli&cli_tx=fixture/)
     if (tty) assert.match(err, /Publish 1 product\(s\) to live store\? \[y\/N\]/)
     return human ? out : JSON.parse(out)
   }
   return { dir, read, put, run }
 }
 
-test('config uses mode 0600, hides token, honors env overrides and rejects unsafe API URLs', async t => {
+test('default API, URL-only config with mode 0600, env overrides and safe API URLs', async t => {
   const { dir, read, run } = workspace(t)
-  const config = ['config','set','--token',token,'--url']
+  assert.equal((await run(['config','show'])).url, 'https://madmin.365d4u.com')
+  assert.match((await run(['whoami'], { code: 1 })).error, /d4u login/)
+  const config = ['config','set','--url']
   assert.match((await run([...config, 'http://public.example'], { code: 1 })).error, /HTTPS/)
   await run([...config, 'https://api.example/'])
   const path = '.d4u/config.json'
   assert.equal(fs.statSync(join(dir, path)).mode & 0o777, 0o600)
-  assert.equal(read(path).token, token)
+  assert.deepEqual(read(path), { url: 'https://api.example' })
   assert.equal((await run(['config','show'])).url, 'https://api.example')
   assert.equal((await run(['config','show'], { env: { D4U_API_URL: 'https://api2.example' } })).url, 'https://api2.example')
   assert.match((await run(['catalog','publish','one','--dry-run'], { code: 1 })).error, /Unsupported flag/)
@@ -96,12 +102,24 @@ async function mock(t) {
       item.content = raw
       return send({})
     }
-    assert.equal(req.headers.authorization, 'Bearer ' + token)
     const body = raw.length ? JSON.parse(raw) : undefined
-    const action = path.pathname.replace('/admin/catalog-cli/', '')
+    const action = path.pathname.replace('/admin/catalog-cli/', '').replace('/auth/staff/iam/cli/', '')
     calls.push({ action, body })
+    if (action === 'start' || action === 'poll') {
+      assert.equal(req.method, 'POST')
+      assert.equal(req.headers.authorization, undefined)
+      if (action === 'start') return send({ poll_id: 'fixture', poll_secret: secret, expires_in: 300,
+        authorize_url: state.link || base + '/auth/staff/iam/start?client=cli&cli_tx=fixture' })
+      assert.deepEqual(body, { poll_id: 'fixture', poll_secret: secret })
+      if (state.pending) { state.pending = false; return send({ status: 'pending' }) }
+      if (state.failure) return send({ status: 'failed', message: 'Login denied' })
+      return send({ status: 'approved', access_token: token, expires_at: new Date(Date.now()+3600000).toISOString(), user })
+    }
+    assert.equal(req.headers.authorization, 'Bearer ' + token)
+    if (state.error) return send({ message: 'Access denied', permission: 'products' }, state.error)
     switch (action) {
-      case 'whoami': return send({ actor: 'operator' })
+      case 'logout': return send({ logged_out: true })
+      case 'whoami': return send({ ...user, environment: 'test', storefront_origin: 'https://www.365d4u.com' })
       case 'taxonomy': return send({ categories: [{ handle: 'high-custom' }, { handle: 'rings' }] })
       case 'media/prepare': {
         const n = uploads.push(body) - 1
@@ -141,14 +159,23 @@ async function mock(t) {
   await once(server, 'listening')
   const base = 'http://127.0.0.1:' + server.address().port
   t.after(() => server.close())
-  return { base, state, calls, products, uploads, env: { D4U_API_URL: base, D4U_CATALOG_TOKEN: token } }
+  return { base, state, calls, products, uploads, env: { D4U_API_URL: base, D4U_TOKEN: token } }
 }
 
-test('mock HTTP from whoami to resumable direct PUT, batch drafts, non-TTY approval and status', async t => {
+test('mock HTTP IAM login, whoami, resumable direct PUT, batch drafts, non-TTY approval, status and logout', async t => {
   const { dir, run, put, read } = workspace(t)
   const { base, calls, uploads, state } = await mock(t)
-  await run(['config','set','--url',base,'--token',token])
-  assert.equal((await run(['whoami'])).actor, 'operator')
+  state.pending = true
+  const login = await run(['login','--url',base,'--no-open'])
+  assert.deepEqual(login.user, user)
+  const credentials = '.d4u/credentials.json'
+  assert.equal(fs.statSync(join(dir, credentials)).mode & 0o777, 0o600)
+  assert.equal(read(credentials).access_token, token)
+  assert.equal(read(credentials).url, base)
+  assert.equal(calls.filter(c => c.action === 'poll').length, 2)
+  assert.equal((await run(['whoami'])).name, 'Lin')
+  assert.match(await run(['whoami'], { human: true }), /Lin[\s\S]+Ops[\s\S]+catalog[\s\S]+products/)
+  assert.match((await run(['whoami'], { code: 1, env: { D4U_API_URL: 'https://other.example' } })).error, /d4u login/)
   assert.ok((await run(['catalog','taxonomy'])).categories.length)
   fs.mkdirSync(join(dir, 'quote'))
   fs.mkdirSync(join(dir, 'ring'))
@@ -194,6 +221,30 @@ test('mock HTTP from whoami to resumable direct PUT, batch drafts, non-TTY appro
   assert.equal((await run(['catalog','status',sample.handle])).products[0].status, 'published')
   assert.deepEqual((await run(['catalog','publish','unknown','--yes'], { code: 1 })).missing, ['unknown'])
   assert.equal(calls.filter(c => c.action === 'products/publish').length, 1)
+  assert.equal((await run(['logout'])).logged_out, true)
+  assert.equal(calls.at(-1).action, 'logout')
+  assert.equal(fs.existsSync(join(dir, credentials)), false)
+  assert.match((await run(['whoami'], { code: 1 })).error, /d4u login/)
+})
+
+test('failed login, unsafe browser redirect, live permission denial and revoked session guidance', async t => {
+  const { run, dir } = workspace(t)
+  const { base, state, env } = await mock(t)
+  state.link = 'https://other.example/auth/staff/iam/start?client=cli&cli_tx=fixture'
+  assert.match((await run(['login','--url',base], { code: 1 })).error, /Invalid IAM/)
+  state.link = ''
+  state.failure = true
+  assert.match((await run(['login','--no-open'], { code: 1, env })).error, /Login denied/)
+  assert.equal(fs.existsSync(join(dir,'.d4u/credentials.json')), false)
+  state.failure = false
+  await run(['config','set','--url',base])
+  await run(['login','--no-open'])
+  state.error = 403
+  assert.match((await run(['catalog','taxonomy'], { code: 1 })).error, /403.*products/)
+  state.error = 401
+  assert.match((await run(['whoami'], { code: 1 })).error, /401.*d4u login/)
+  assert.match((await run(['logout'], { code: 1 })).error, /401.*d4u login/)
+  assert.equal(fs.existsSync(join(dir,'.d4u/credentials.json')), false)
 })
 
 test('upload uses optional WebP optimization when available and recomputes hashes after edits', async t => {

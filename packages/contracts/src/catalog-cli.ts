@@ -1,6 +1,32 @@
 import { normalizeCustomProductPricingInput, type StoreCustomProductPricing } from './custom-product-pricing'
 import { normalizeComparableVideoUrl, storefrontHttpsUrl, storefrontProductVideoUrl } from './storefront'
 import { ContractValidationError, ContractErrorCode } from './errors'
+import type { StaffPermission } from './staff-access'
+
+export interface CliStaffUser {
+  user_id: string
+  name: string
+  open_id: string
+  department_names: string[]
+  is_super_admin: boolean
+  permissions: StaffPermission[]
+  cli_domains: string[]
+}
+export interface CliWhoami extends CliStaffUser {
+  environment: string
+  admin_origin: string
+  storefront_origin: string
+}
+export interface CliLoginStart {
+  poll_id: string
+  poll_secret: string
+  authorize_url: string
+  expires_in: number
+}
+export type CliLoginResult =
+  | { status: 'pending' }
+  | { status: 'expired' | 'failed'; message: string }
+  | { status: 'approved'; access_token: string; expires_at: string; user: CliStaffUser }
 
 export const CATALOG_CLI_VIDEO_MAX_BYTES = 50 * 1024 * 1024
 export const CATALOG_CLI_CHANNEL = '365D4U Storefront'

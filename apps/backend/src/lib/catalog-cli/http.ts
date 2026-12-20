@@ -3,25 +3,25 @@ import { MedusaError } from '@medusajs/framework/utils'
 import { ContractValidationError, validateCatalogCliHandle } from '../../shared/contracts'
 import { directImageUpload } from '../r2-media-upload'
 import { handleR2VideoUpload } from '../r2-video-upload'
-import { catalogActor } from './auth'
+import { cliActor } from './auth'
 import { loadProducts, origins, snapshots, taxonomy } from './reads'
 import { publish, upsert } from './products'
 
 export function catalogRoute(action: 'whoami' | 'taxonomy' | 'prepare' | 'complete' | 'upsert' | 'status' | 'publish') {
   return async (req: MedusaRequest, res: MedusaResponse) => {
-    const actor = catalogActor(req)
+    const actor = cliActor(req)
     if (!actor) return res.status(401).json({ message: 'Catalog authentication required' })
     const { scope, body } = req
     try {
       switch (action) {
         case 'whoami':
-          return res.json({ actor, scopes: ['catalog:read','catalog:write','catalog:publish'], ...origins() })
+          return res.json({ ...actor, ...origins() })
         case 'taxonomy':
           return res.json(await taxonomy(scope))
         case 'prepare':
         case 'complete': {
           const { kind, ...data } = (body ?? {}) as Record<string, unknown>
-          const owner = 'catalog-cli:' + actor
+          const owner = 'catalog-cli:' + actor.user_id
           if (kind === 'image') return directImageUpload(data, res, { scope: 'admin-product', actor_id: owner }, action)
           if (kind === 'video' && (action === 'complete' || data.content_type === 'video/mp4')) {
             return handleR2VideoUpload({ action, bytes: data.content_length, receipt: data.upload_ticket },

@@ -2,20 +2,23 @@
 
 ## 一分钟上手
 
-需要 Node.js 22 或更新版本。在仓库根目录执行以下命令。发布给同事时也可在 `packages/cli` 运行 `npm pack`，同事用 `npm install -g ./365d4u-cli-0.1.0.tgz` 安装，包内已包含共享契约。
+安装 Node.js 22 或更高版本。在收到的安装包所在目录运行以下命令，然后用本人员工账号在浏览器完成 365D IAM 登录。
 
 ```sh
-cd packages/cli
-npm ci
-npm run build
-npm link
-d4u config set --url https://medusa.365d4u.com --token "$D4U_CATALOG_TOKEN"
-d4u config show
+npm install -g ./365d4u-cli-0.1.0.tgz
+d4u login
 d4u whoami
 d4u catalog taxonomy --json
 ```
 
-用分配给本人的目录令牌设置 `D4U_CATALOG_TOKEN`。也可直接用 `D4U_API_URL` 和 `D4U_CATALOG_TOKEN` 覆盖本机 `~/.d4u/config.json`（权限 0600）。`config show` 只显示令牌是否已配置。核对 `whoami` 输出的环境和账号。仅本机测试允许 HTTP。
+默认连接 `https://madmin.365d4u.com`。只打开自己终端刚生成的链接，勿转发。无法自动打开浏览器时复制终端链接，或使用 `d4u login --no-open`。登录链接 5 分钟有效。加 `--json` 时链接显示在标准错误流，标准输出仅含最终结果。
+
+- `whoami` 实时显示员工、部门、权限和可用模块。商品管理需 `products` 或超级管理员权限。遇 401 请重新运行 `d4u login`，遇 403 请联系管理员核对所缺权限。
+- 会话保存在 `~/.d4u/credentials.json`，权限为 `0600`。运行 `d4u logout` 吊销当前 CLI 会话并删除对应本地凭证，运营台保持登录。
+- `d4u config show` 查看配置。通过 `d4u config set --url <地址>` 切换环境，或用 `d4u login --url <地址>` 登录并保存地址。仅本机测试可用 HTTP。切换后需为新地址登录。
+- 可选的 `D4U_API_URL` 优先于已保存地址，`D4U_TOKEN` 可在 CI 中覆盖本地会话，仅接受仍有效的 CLI 员工会话。使用后清除环境变量。不要把凭证写入商品清单或发送给 Codex。
+
+在源码目录 `packages/cli` 开发时可运行 `npm ci && npm run build && npm link`。运行 `npm pack` 生成包含共享契约、示例与 Skill 的安装包。
 
 要让 Codex 处理素材，把包内 [d4u-catalog](skills/d4u-catalog/SKILL.md) 所在目录复制到 `~/.codex/skills/`。可直接说「用 $d4u-catalog 把这个文件夹整理成草稿，发我预览，等我确认上架」。
 
@@ -40,4 +43,4 @@ d4u catalog publish --from .d4u-last-push.json
 
 ## 后端配置
 
-配置 `CATALOG_CLI_TOKENS`，每人一条 `actor:token`，逗号或换行分隔，令牌至少 24 个字符且互不重复。也支持 `CATALOG_CLI_TOKEN`，默认操作人是 `catalog-cli`。均未配置时接口返回 503。只启用 `/admin/catalog-cli/*`，沿用现有 R2、店铺默认仓位及唯一有效的 `365D4U Storefront` 销售渠道。无需数据库迁移。
+复用运营台现有的 IAM、Redis、员工目录和会话。沿用原 `IAM_REDIRECT_URI`，无需新增环境变量、数据库迁移或 IAM 回调。生产环境通过 Redis 保存登录事务，浏览器回调完成后只有原终端可以在 2 分钟内领取一次。每次目录操作都读取本地会话与最新有效权限。上传仍使用现有 R2，商品使用默认仓位及唯一有效的 `365D4U Storefront` 销售渠道。
