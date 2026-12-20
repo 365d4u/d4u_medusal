@@ -1,0 +1,90 @@
+.receipt {
+  max-width: 900px;
+  margin: 0 auto;
+  color: #171717;
+  font-size: 18px;
+  line-height: 1.45;
+}
+
+.receipt h1 {
+  margin: 0 0 22px;
+  font-size: clamp(34px, 4vw, 44px);
+  font-weight: 700;
+  line-height: 1.18;
+}
+
+.receipt h2 { margin: 0 0 20px; font-size: 16px; font-weight: 650; }
+.thanks { max-width: 25ch; margin: 0 0 20px; }
+.summary { display: grid; gap: 14px; margin: 0 0 18px; }
+.summary dt, .summary dd { display: inline; margin: 0; }
+.summary dt { margin-inline-end: 4px; font-weight: 700; }
+.highlight { border-inline-start: 3px solid #222; background: #f3f3f3; padding: 10px 12px; }
+.highlight dt, .highlight dd { display: block; margin: 0; }
+.highlight dt { font-size: 14px; }
+.highlight dd { font-size: 24px; font-weight: 700; overflow-wrap: anywhere; line-height: 1.25; }
+.highlight:first-child dd { font-size: 30px; }
+
+.items {
+  width: 100%;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+}
+
+.items th, .items td { padding: 16px; }
+.items th, .items tfoot td { font-weight: 700; }
+.items :is(tbody, tfoot) tr > * { border-top: 1px solid #ddd; }
+.items tr > :last-child { text-align: right; white-space: nowrap; }
+.items tbody td { font-weight: 400; overflow-wrap: anywhere; }
+.note { margin-top: 5px; font-size: 14px; white-space: pre-wrap; }
+.quantity { white-space: nowrap; }
+.address { margin-top: 16px; }
+.address h2 { margin-bottom: 8px; }
+.address address { font-style: normal; font-size: 16px; overflow-wrap: anywhere; }
+
+.paidLink { max-width: 900px; margin: 16px auto 0; }
+.paidNotice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #d20d0d;
+  border-radius: 4px;
+  background: #fff1f1;
+  color: #272727;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.paidNotice h1 { margin: 0 0 10px; font-size: 25px; font-weight: 700; line-height: 1.35; }
+.paidNotice p { margin: 0; }
+.paidNotice p + p { margin-top: 5px; }
+.paidNotice a { font-weight: 700; text-decoration: underline; }
+.paidIcon {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: #fff;
+  background: #cf1010;
+  text-align: center;
+  font-weight: 700;
+  line-height: 28px;
+}
+.paidCheck {
+  display: inline-block;
+  width: 16px;
+  border-radius: 2px;
+  background: #619a41;
+  color: #fff;
+  text-align: center;
+  font-size: 13px;
+  line-height: 16px;
+}
+.receiptLink { display: inline-block; margin: 15px 0 0; text-decoration: underline; }
+
+@media (max-width: 767px) {
+  .paidNotice p + p { text-indent: 1em; }
+}

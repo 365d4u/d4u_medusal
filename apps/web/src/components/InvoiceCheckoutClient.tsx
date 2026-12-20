@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ComplianceAssurance } from '@/components/ComplianceAssurance'
 import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
 import { InvoiceAddressFields, InvoiceHeader, InvoiceOrder } from '@/components/invoice/InvoiceOrder'
+import { InvoiceAlreadyPaid, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import styles from '@/components/invoice/OrderPay.module.css'
 import { submitHostedApplePay } from '@/lib/store-api'
 import { installmentMethod, installmentUrl } from '@/lib/installments'
@@ -14,7 +14,6 @@ import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
-import { formatDateTime, toSafeHttpUrl } from '@/lib/format'
 import {
   beginInvoicePaymentSession,
   canPayInvoice,
@@ -22,7 +21,6 @@ import {
   describeInvoiceError,
   EMPTY_INVOICE_ADDRESS,
   fetchInvoiceByToken,
-  formatInvoiceLineTotal,
   formatInvoiceMajorMoney,
   invoiceAddressesDiffer,
   isInvoiceOceanProvider,
@@ -31,7 +29,6 @@ import {
   isInvoiceVersionConflictError,
   INVOICE_VERSION_NOTICE,
   SAVED_INVOICE_DETAILS_NOTICE,
-  maskEmailForReceipt,
   pickDefaultInvoiceProvider,
   resolveInvoicePaymentMethods,
   switchInvoicePaymentMethod,
@@ -68,14 +65,6 @@ function revealInvoiceControl(element: HTMLElement | null) {
   if (!element) return
   element.focus({ preventScroll: true })
   element.scrollIntoView({ block: 'center', behavior: 'instant' })
-}
-
-function paidWith(provider: string) {
-  return installmentMethod(provider) ?? ({
-    pp_paypal_paypal: 'PayPal',
-    pp_oceanpayment_oceanpayment: 'Debit or credit card',
-    'pp_oceanpayment-applepay_oceanpayment': 'Apple Pay',
-  } as Record<string, string>)[provider]
 }
 
 type QueryKind = 'load' | 'refresh' | 'status' | 'details' | 'version' | 'verify'
@@ -709,149 +698,9 @@ export function InvoiceCheckoutClient({
           </div>
         </Card>
       ) : invoice.status === 'paid' && !receiptMode ? (
-        <Card padding="lg" className="mx-auto max-w-xl space-y-4 text-center" data-testid="invoice-already-paid">
-          <Badge variant="success">✓ Paid</Badge>
-          <h1 className="text-2xl font-bold">This order has already been paid</h1>
-          <p>Order #{invoice.display_id} · {formattedTotal}</p>
-          <p className="text-sm">No further payment is needed. Questions?{' '}
-            <a className="underline" href={SITE_CONTACT_CONFIG.email.href}>Contact us</a>
-          </p>
-          <a className="inline-block underline" href={receiptPath}>View receipt</a>
-        </Card>
+        <InvoiceAlreadyPaid number={invoice.display_id} receiptPath={receiptPath} />
       ) : invoice.status === 'paid' ? (
-        (() => {
-          const maskedEmail = maskEmailForReceipt(invoice.email)
-          const receipt = invoice.receipt_payment
-          const method = receipt && paidWith(receipt.provider_id)
-          return (
-            <div
-              className="mx-auto max-w-2xl space-y-6"
-              data-testid="invoice-paid-receipt"
-            >
-              <Card padding="lg" className="space-y-6">
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-[#E5E5E5] pb-6">
-                  <div>
-                    <Badge variant="success">✓ Paid · Payment Receipt</Badge>
-                    <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-                      Thank you! Payment confirmed
-                    </h1>
-                    <p className="mt-1 text-xs text-[#595959] tabular-nums">
-                      Order #{invoice.display_id}
-                      {receipt?.paid_at ? ` · Paid ${formatDateTime(receipt.paid_at)}` : ''}
-                    </p>
-                    {method && <p className="mt-1 text-sm">Paid with {method}</p>}
-                    {maskedEmail ? (
-                      <p className="mt-1 text-xs text-[#737373]">
-                        Receipt for {maskedEmail}
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="sm:text-right">
-                    <p className="text-[11px] uppercase tracking-[0.1em] text-[#737373]">
-                      Total Settled
-                    </p>
-                    <p
-                      className="text-2xl sm:text-3xl font-bold text-[#0B0B0B] mt-0.5 tabular-nums"
-                      data-testid="invoice-receipt-total"
-                    >
-                      {formattedTotal}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#595959]">
-                    Settled Order Details
-                  </h2>
-                  <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
-                    {invoice.items.map((item, idx) => {
-                      const safeThumb = toSafeHttpUrl(item.thumbnail)
-                      return (
-                        <div
-                          key={`${item.title}-${idx}`}
-                          className="p-4 flex items-center justify-between gap-4"
-                        >
-                          <div className="flex items-center gap-3.5 min-w-0">
-                            {safeThumb ? (
-                              <img
-                                src={safeThumb}
-                                alt={item.title}
-                                className="h-14 w-14 shrink-0 rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] object-cover"
-                              />
-                            ) : null}
-                            <div className="min-w-0 space-y-1">
-                              <p className="text-sm font-semibold text-[#0B0B0B] break-words">
-                                {item.title}
-                              </p>
-                              <p className="text-xs text-[#595959] tabular-nums">
-                                Qty {item.quantity} · Insured Physical Delivery
-                              </p>
-                            </div>
-                          </div>
-                          <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
-                            {formatInvoiceLineTotal(
-                              item.unit_price,
-                              item.quantity,
-                              invoice.currency_code
-                            )}
-                          </p>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                {invoice.customer_note ? (
-                  <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F6F3] p-4 space-y-1">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#595959]">
-                      Advisor Note
-                    </p>
-                    <p className="text-xs sm:text-sm text-[#111111] whitespace-pre-wrap break-words leading-relaxed">
-                      {invoice.customer_note}
-                    </p>
-                  </div>
-                ) : null}
-
-                <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-xs sm:text-sm text-[#595959] leading-relaxed space-y-1">
-                  {maskedEmail ? (
-                    <p>
-                      Order confirmation and shipping updates will be sent to{' '}
-                      <span className="font-semibold text-[#0B0B0B]">
-                        {maskedEmail}
-                      </span>
-                      .
-                    </p>
-                  ) : null}
-                  <p>
-                    This order has been paid in full and is locked against duplicate charges. Questions? Contact{' '}
-                    <a
-                      href={SITE_CONTACT_CONFIG.email.href}
-                      className="font-semibold text-[#0B0B0B] underline underline-offset-4"
-                    >
-                      {SITE_CONTACT_CONFIG.email.displayValue}
-                    </a>
-                    .
-                  </p>
-                </div>
-
-                <ComplianceAssurance compact />
-
-                <div className="flex flex-col sm:flex-row gap-3 pt-2">
-                  <ButtonLink
-                    href="/account/orders"
-                    variant="primary"
-                    className="flex-1"
-                  >
-                    Track in My Account
-                  </ButtonLink>
-                  <ButtonLink href="/" variant="secondary">
-                    Studio Home
-                  </ButtonLink>
-                </div>
-              </Card>
-            </div>
-          )
-        })()
+        <InvoiceReceipt invoice={invoice} />
       ) : receiptMode && canPayInvoice(invoice.status) ? (
         <Card padding="lg" className="mx-auto max-w-xl space-y-4 text-center">
           <h1 className="text-2xl font-bold">Payment not confirmed</h1>
