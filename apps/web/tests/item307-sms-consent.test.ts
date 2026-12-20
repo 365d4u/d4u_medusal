@@ -11,10 +11,12 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { chromium, type Browser, type Page } from 'playwright'
 import {
+  SMS_CONSENT_CARRIER_DISCLOSURE,
   SMS_CONSENT_COPY_VERSION,
   SMS_CONSENT_ERRORS,
   SMS_CONSENT_OPTIONAL_DISCLAIMER,
   SMS_CONSENT_ORDER_SUPPORT_COPY,
+  SMS_CONSENT_PHONE_REQUIRED_MESSAGE,
   SMS_CONSENT_SUCCESS_WITHOUT_SMS,
   SMS_CONSENT_SUCCESS_WITH_SMS,
   SMS_CONSENT_TERMS_COPY,
@@ -1049,7 +1051,29 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     )
   }
 
-  it('renders unchecked checkboxes by default, authoritative copy, zero backdrop-blur, and submits WITH SMS consent', async (t) => {
+  it('renders a single optional unchecked SMS checkbox, optional tel input without required, required email, and submits WITH SMS consent', async (t) => {
+    // 1) Assert raw SSR HTML guarantees zero forced opt-in attributes before JS even runs
+    const ssrResponse = await fetch(`${origin}/sms-consent`)
+    assert.equal(ssrResponse.status, 200)
+    const ssrHtml = await ssrResponse.text()
+    const formMatch = ssrHtml.match(/<form\b[^>]*data-testid="sms-consent-form"[\s\S]*?<\/form>/i)
+    assert.ok(formMatch, 'SSR HTML must contain the sms-consent form')
+    const formHtml = formMatch[0]
+    const ssrTelMatch = formHtml.match(/<input\b[^>]*type="tel"[^>]*>/i)
+    assert.ok(ssrTelMatch, 'SSR HTML must contain input[type="tel"]')
+    assert.equal(/\brequired\b/i.test(ssrTelMatch[0]), false, 'SSR input[type="tel"] must NOT have required attribute')
+    assert.equal(/\baria-required\b/i.test(ssrTelMatch[0]), false, 'SSR input[type="tel"] must NOT have aria-required attribute')
+    const ssrEmailMatch = formHtml.match(/<input\b[^>]*type="email"[^>]*>/i)
+    assert.ok(ssrEmailMatch, 'SSR HTML must contain input[type="email"]')
+    assert.equal(/\brequired\b/i.test(ssrEmailMatch[0]), true, 'SSR input[type="email"] must have required attribute')
+    const ssrCheckboxes = formHtml.match(/<input\b[^>]*type="checkbox"[^>]*>/gi) ?? []
+    assert.equal(ssrCheckboxes.length, 1, 'SSR form must contain ONLY 1 checkbox (optional SMS)')
+    assert.equal(/\brequired\b/i.test(ssrCheckboxes[0]), false, 'SSR SMS checkbox must NOT have required attribute')
+    assert.equal(/\baria-required\b/i.test(ssrCheckboxes[0]), false, 'SSR SMS checkbox must NOT have aria-required attribute')
+    assert.equal(/\bchecked\b/i.test(ssrCheckboxes[0]), false, 'SSR SMS checkbox must NOT be pre-checked')
+    assert.equal(formHtml.includes('id="sms-consent-terms"'), false, 'SSR form must NOT contain legacy required terms checkbox')
+    assert.equal(formHtml.includes('name="terms_accepted"'), false, 'SSR form must NOT contain legacy terms_accepted input')
+
     const page = await openConsentPage(t, { width: 1440, height: 900 })
 
     // Verify heading & authoritative copy
@@ -1059,7 +1083,10 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     )
     const bodyText = await page.locator('main').innerText()
     assert.ok(bodyText.includes(SMS_CONSENT_ORDER_SUPPORT_COPY))
+    assert.ok(bodyText.includes(SMS_CONSENT_CARRIER_DISCLOSURE))
     assert.ok(bodyText.includes(SMS_CONSENT_OPTIONAL_DISCLAIMER))
+    assert.ok(bodyText.includes('365D4U'))
+    assert.ok(bodyText.includes('custom jewelry orders, design updates, shipping notifications, and customer support'))
     assert.ok(bodyText.includes('Order & Customer Support SMS'))
     assert.ok(bodyText.includes('Message frequency varies'))
     assert.ok(bodyText.includes('Msg & data rates may apply'))
@@ -1067,24 +1094,33 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     assert.ok(bodyText.includes('Reply HELP for help'))
     assert.ok(bodyText.includes('support@365d4u.com'))
 
-    // Exactly 2 checkboxes on page (optional SMS + required Terms), strictly unchecked by default
+    // Exactly 1 checkbox in the entire form (optional SMS only), strictly unchecked and non-required
     const checkboxes = page.locator('form[data-testid="sms-consent-form"] input[type="checkbox"]')
-    assert.equal(await checkboxes.count(), 2)
+    assert.equal(await checkboxes.count(), 1)
     const smsCheckbox = page.locator('#sms-consent-sms-opt-in')
-    const termsCheckbox = page.locator('#sms-consent-terms')
     assert.equal(await smsCheckbox.isChecked(), false)
-    assert.equal(await termsCheckbox.isChecked(), false)
+    assert.equal(await smsCheckbox.getAttribute('required'), null)
+    assert.equal(await smsCheckbox.getAttribute('aria-required'), null)
+    assert.equal(await page.locator('#sms-consent-terms').count(), 0)
 
-    // Verify exact shared Terms copy and policy links open in new tab with safe rel
+    // Email is required; Phone is strictly optional (no required/aria-required even when SMS is checked)
+    const emailInput = page.locator('#sms-consent-email')
+    const phoneInput = page.locator('#sms-consent-phone')
+    assert.notEqual(await emailInput.getAttribute('required'), null)
+    assert.equal(await emailInput.getAttribute('aria-required'), 'true')
+    assert.equal(await phoneInput.getAttribute('required'), null)
+    assert.equal(await phoneInput.getAttribute('aria-required'), null)
+
+    // Verify exact static Terms copy below submit button and policy links open in new tab with safe rel
     assert.equal(
       await page.getByTestId('sms-consent-terms-copy').textContent(),
       SMS_CONSENT_TERMS_COPY
     )
     const termsLink = page.locator(
-      'label[for="sms-consent-terms"] a[href="/terms-conditions#messaging-terms"]'
+      '[data-testid="sms-consent-terms-copy"] a[href="/terms-conditions"]'
     )
     const privacyLink = page.locator(
-      'label[for="sms-consent-terms"] a[href="/privacy-policy#section-10"]'
+      '[data-testid="sms-consent-terms-copy"] a[href="/privacy-policy"]'
     )
     assert.equal(await termsLink.getAttribute('target'), '_blank')
     assert.equal(await termsLink.getAttribute('rel'), 'noopener noreferrer')
@@ -1093,20 +1129,23 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
 
     await assertZeroBackdropAndNoOverflow(page, 'desktop-default')
 
-    if (captureScreenshots) {
+    if (captureScreenshots || process.env.ITEM333_CAPTURE_SCREENSHOT === '1') {
       await page.screenshot({
-        path: '/tmp/item307-sms-consent-desktop.png',
+        path: process.env.ITEM333_CAPTURE_SCREENSHOT === '1'
+          ? '/tmp/item333-sms-consent-10dlc.png'
+          : '/tmp/item307-sms-consent-desktop.png',
         fullPage: true,
       })
     }
 
-    // Submit WITH SMS consent checked
+    // Submit WITH SMS consent checked (phone input must still have NO required attribute even when checked)
     await page.fill('#sms-consent-first-name', 'Ana')
     await page.fill('#sms-consent-last-name', 'Chen')
-    await page.fill('#sms-consent-phone', '+1 (212) 555-0142')
     await page.fill('#sms-consent-email', 'ana@example.com')
+    await page.fill('#sms-consent-phone', '+1 (212) 555-0142')
     await smsCheckbox.check()
-    await termsCheckbox.check()
+    assert.equal(await phoneInput.getAttribute('required'), null)
+    assert.equal(await phoneInput.getAttribute('aria-required'), null)
 
     await page.click('[data-testid="sms-consent-submit"]')
     await page.getByTestId('sms-consent-success').waitFor()
@@ -1157,18 +1196,16 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     await page.getByTestId('sms-consent-form').waitFor()
     assert.equal(await page.inputValue('#sms-consent-first-name'), '')
     assert.equal(await smsCheckbox.isChecked(), false)
-    assert.equal(await termsCheckbox.isChecked(), false)
   })
 
-  it('submits WITHOUT SMS consent checked (and succeeds even when server returns id: null)', async (t) => {
+  it('submits email-only WITHOUT phone or SMS consent (and succeeds even when server returns id: null)', async (t) => {
     const page = await openConsentPage(t, { width: 1440, height: 900 })
     nextUpstreamBehavior = { mode: 'honeypot_null_id' }
 
     await page.fill('#sms-consent-first-name', 'Marcus')
     await page.fill('#sms-consent-last-name', 'Vance')
-    await page.fill('#sms-consent-phone', '+1 415 555 0199')
-    // Leave sms_consent unchecked; check only terms
-    await page.locator('#sms-consent-terms').check()
+    await page.fill('#sms-consent-email', 'marcus@example.com')
+    // Leave phone blank and sms_consent unchecked
 
     await page.click('[data-testid="sms-consent-submit"]')
     await page.getByTestId('sms-consent-success').waitFor()
@@ -1183,15 +1220,17 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     )
     assert.equal(upstreamCalls.length, 1)
     assert.equal(upstreamCalls[0].body.sms_consent, false)
-    assert.equal(upstreamCalls[0].body.email, null)
+    assert.equal(upstreamCalls[0].body.phone, null)
+    assert.equal(upstreamCalls[0].body.email, 'marcus@example.com')
+    assert.equal(upstreamCalls[0].body.terms_accepted, true)
   })
 
-  it('displays accurate validation errors for missing required fields, invalid phone, invalid email, and unchecked terms', async (t) => {
+  it('displays accurate validation errors for missing required fields, SMS opt-in without/invalid phone, optional invalid phone, and invalid email', async (t) => {
     const page = await openConsentPage(t, { width: 1440, height: 900 })
     const submitBtn = page.getByTestId('sms-consent-submit')
     const errorBox = page.getByTestId('sms-consent-error')
 
-    // Missing required fields
+    // Missing required fields (first name, last name, email)
     await submitBtn.click()
     await errorBox.waitFor()
     assert.ok(
@@ -1203,26 +1242,15 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
       await page.locator('#sms-consent-first-name').getAttribute('aria-invalid'),
       'true'
     )
-    assert.equal(upstreamCalls.length, 0)
-
-    // Invalid phone
-    await page.fill('#sms-consent-first-name', 'Ana')
-    await page.fill('#sms-consent-last-name', 'Chen')
-    await page.fill('#sms-consent-phone', '123')
-    await page.locator('#sms-consent-terms').check()
-    await submitBtn.click()
-    await errorBox.waitFor()
-    assert.ok(
-      (await errorBox.innerText()).includes(SMS_CONSENT_ERRORS.INVALID_PHONE)
-    )
     assert.equal(
-      await page.locator('#sms-consent-phone').getAttribute('aria-invalid'),
+      await page.locator('#sms-consent-email').getAttribute('aria-invalid'),
       'true'
     )
     assert.equal(upstreamCalls.length, 0)
 
     // Invalid email
-    await page.fill('#sms-consent-phone', '+1 212 555 0142')
+    await page.fill('#sms-consent-first-name', 'Ana')
+    await page.fill('#sms-consent-last-name', 'Chen')
     await page.fill('#sms-consent-email', 'not-an-email')
     await submitBtn.click()
     await errorBox.waitFor()
@@ -1235,19 +1263,60 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     )
     assert.equal(upstreamCalls.length, 0)
 
-    // Unchecked terms
-    await page.fill('#sms-consent-email', '')
-    await page.locator('#sms-consent-terms').uncheck()
+    // Checked SMS with empty phone -> clear SMS phone prompt & highlights phone input
+    await page.fill('#sms-consent-email', 'ana@example.com')
+    await page.locator('#sms-consent-sms-opt-in').check()
     await submitBtn.click()
     await errorBox.waitFor()
     assert.ok(
-      (await errorBox.innerText()).includes(SMS_CONSENT_ERRORS.TERMS_REQUIRED)
+      (await errorBox.innerText()).includes(SMS_CONSENT_PHONE_REQUIRED_MESSAGE)
     )
     assert.equal(
-      await page.locator('#sms-consent-terms').getAttribute('aria-invalid'),
+      await page.locator('#sms-consent-phone').getAttribute('aria-invalid'),
       'true'
     )
     assert.equal(upstreamCalls.length, 0)
+
+    // Checked SMS with invalid phone (short, letters, extension, misplaced plus) -> clear SMS phone prompt
+    for (const badPhone of ['123', '212abc5550142', '+1 212 555 0142 ext 9', '123+4567890']) {
+      await page.fill('#sms-consent-phone', badPhone)
+      await submitBtn.click()
+      await errorBox.waitFor()
+      assert.ok(
+        (await errorBox.innerText()).includes(SMS_CONSENT_PHONE_REQUIRED_MESSAGE),
+        `Expected SMS phone error for checked SMS with "${badPhone}"`
+      )
+      assert.equal(
+        await page.locator('#sms-consent-phone').getAttribute('aria-invalid'),
+        'true'
+      )
+      assert.equal(upstreamCalls.length, 0)
+    }
+
+    // Unchecked SMS with invalid phone (short, letters, extension, misplaced plus) -> standard invalid phone message
+    await page.locator('#sms-consent-sms-opt-in').uncheck()
+    for (const badPhone of ['123', '212abc5550142', '+1 212 555 0142 ext 9', '123+4567890']) {
+      await page.fill('#sms-consent-phone', badPhone)
+      await submitBtn.click()
+      await errorBox.waitFor()
+      assert.ok(
+        (await errorBox.innerText()).includes(SMS_CONSENT_ERRORS.INVALID_PHONE),
+        `Expected invalid phone error for unchecked SMS with "${badPhone}"`
+      )
+      assert.equal(
+        await page.locator('#sms-consent-phone').getAttribute('aria-invalid'),
+        'true'
+      )
+      assert.equal(upstreamCalls.length, 0)
+    }
+
+    // Unchecked SMS with valid optional phone -> saves cleanly without SMS opt-in
+    await page.fill('#sms-consent-phone', '+1 212 555 0142')
+    await submitBtn.click()
+    await page.getByTestId('sms-consent-success').waitFor()
+    assert.equal(upstreamCalls.length, 1)
+    assert.equal(upstreamCalls[0].body.sms_consent, false)
+    assert.equal(upstreamCalls[0].body.phone, '+1 212 555 0142')
   })
 
   it('prevents duplicate submissions while in flight and handles 429 cooldown countdown', async (t) => {
@@ -1262,8 +1331,7 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     nextUpstreamBehavior = { mode: 'normal', delayMs: 350 }
     await page.fill('#sms-consent-first-name', 'Ana')
     await page.fill('#sms-consent-last-name', 'Chen')
-    await page.fill('#sms-consent-phone', '+1 212 555 0142')
-    await page.locator('#sms-consent-terms').check()
+    await page.fill('#sms-consent-email', 'ana@example.com')
 
     await submitBtn.click()
     // Button immediately disables while request is in flight
@@ -1280,8 +1348,7 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
 
     await page.fill('#sms-consent-first-name', 'Ana')
     await page.fill('#sms-consent-last-name', 'Chen')
-    await page.fill('#sms-consent-phone', '+1 212 555 0142')
-    await page.locator('#sms-consent-terms').check()
+    await page.fill('#sms-consent-email', 'ana@example.com')
     await submitBtn.click()
 
     await page.getByTestId('sms-consent-cooldown').waitFor()
@@ -1345,9 +1412,8 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
 
     await noJsPage.fill('#sms-consent-first-name', 'NoJsFirst')
     await noJsPage.fill('#sms-consent-last-name', 'NoJsLast')
-    await noJsPage.fill('#sms-consent-phone', '+1 212 555 0188')
     await noJsPage.fill('#sms-consent-email', 'nojs-pii@example.com')
-    await noJsPage.locator('#sms-consent-terms').check()
+    await noJsPage.fill('#sms-consent-phone', '+1 212 555 0188')
     await noJsPage.locator('#sms-consent-phone').press('Enter')
     await noJsPage.locator('#sms-consent-email').press('Enter')
     await noJsPage.getByTestId('sms-consent-submit').click({ force: true })
@@ -1440,9 +1506,8 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
 
     await preHydratePage.fill('#sms-consent-first-name', 'PreHydrateFirst')
     await preHydratePage.fill('#sms-consent-last-name', 'PreHydrateLast')
-    await preHydratePage.fill('#sms-consent-phone', '+1 415 555 0177')
     await preHydratePage.fill('#sms-consent-email', 'prehydrate@example.com')
-    await preHydratePage.locator('#sms-consent-terms').check()
+    await preHydratePage.fill('#sms-consent-phone', '+1 415 555 0177')
     await preHydratePage.locator('#sms-consent-phone').press('Enter')
     await preHydratePage.getByTestId('sms-consent-submit').click({ force: true })
     await preHydratePage.waitForTimeout(300)
@@ -1462,8 +1527,7 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     // Controlled React state starts empty upon hydration; fill & submit normally
     await preHydratePage.fill('#sms-consent-first-name', 'PostHydrateFirst')
     await preHydratePage.fill('#sms-consent-last-name', 'PostHydrateLast')
-    await preHydratePage.fill('#sms-consent-phone', '+1 415 555 0177')
-    await preHydratePage.locator('#sms-consent-terms').check()
+    await preHydratePage.fill('#sms-consent-email', 'posthydrate@example.com')
     await preHydratePage.getByTestId('sms-consent-submit').click()
     await preHydratePage.getByTestId('sms-consent-success').waitFor()
     assert.equal(upstreamCalls.length, 1)
@@ -1475,6 +1539,7 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
       'PostHydrateFirst',
       '555',
       'prehydrate@example.com',
+      'posthydrate@example.com',
     ]) {
       for (const recordedUrl of allPrePostUrls) {
         assert.equal(
@@ -1500,7 +1565,8 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
       body: JSON.stringify({
         first_name: 'Proxy',
         last_name: 'Test',
-        phone: '+1 212 555 0166',
+        email: 'proxy@example.com',
+        phone: null,
         sms_consent: false,
         terms_accepted: true,
         sms_form_version: SMS_CONSENT_COPY_VERSION,
@@ -1557,10 +1623,9 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
 
     assert.ok(visitedIds.includes('sms-consent-first-name'))
     assert.ok(visitedIds.includes('sms-consent-last-name'))
-    assert.ok(visitedIds.includes('sms-consent-phone'))
     assert.ok(visitedIds.includes('sms-consent-email'))
+    assert.ok(visitedIds.includes('sms-consent-phone'))
     assert.ok(visitedIds.includes('sms-consent-sms-opt-in'))
-    assert.ok(visitedIds.includes('sms-consent-terms'))
     assert.ok(visitedIds.includes('sms-consent-submit'))
   })
 })

@@ -1,11 +1,16 @@
 import { MedusaService } from '@medusajs/framework/utils'
 import { SmsConsentSubmission } from './models/sms-consent-submission'
 import {
-  SMS_CONSENT_COPY_VERSION, SMS_CONSENT_ORDER_SUPPORT_COPY, SMS_CONSENT_OPTIONAL_DISCLAIMER,
-  SMS_CONSENT_TERMS_COPY, type ValidatedSmsConsentSubmission,
+  SMS_CONSENT_CARRIER_DISCLOSURE, SMS_CONSENT_COPY_VERSION, SMS_CONSENT_ORDER_SUPPORT_COPY,
+  SMS_CONSENT_OPTIONAL_DISCLAIMER, SMS_CONSENT_TERMS_COPY, type ValidatedSmsConsentSubmission,
 } from '../../shared/contracts'
 
-const copy = [SMS_CONSENT_ORDER_SUPPORT_COPY, SMS_CONSENT_OPTIONAL_DISCLAIMER, SMS_CONSENT_TERMS_COPY].join('\n\n')
+const copy = [
+  SMS_CONSENT_ORDER_SUPPORT_COPY,
+  SMS_CONSENT_CARRIER_DISCLOSURE,
+  SMS_CONSENT_OPTIONAL_DISCLAIMER,
+  SMS_CONSENT_TERMS_COPY,
+].join('\n\n')
 
 export default class SmsConsentService extends MedusaService({ SmsConsentSubmission }) {
   async record(input: ValidatedSmsConsentSubmission, ip: string, agent?: string) {

@@ -8,7 +8,11 @@ import { readSmsConsent } from '../src/lib/sms-consent-http'
 import { accountIp } from '../src/lib/account-rate-limit'
 import { allowsStaffRequest } from '../src/lib/staff-access'
 import { redactWooUrl, registerWooLogRedaction } from '../src/lib/woocommerce-logging'
-import { SMS_CONSENT_SUCCESS_WITHOUT_SMS } from '../src/shared/contracts'
+import { Migration20261220210000 } from '../src/modules/sms-consent/migrations/Migration20261220210000'
+import {
+  SMS_CONSENT_COPY_VERSION, SMS_CONSENT_ERRORS, SMS_CONSENT_PHONE_REQUIRED_MESSAGE,
+  SMS_CONSENT_SUCCESS_WITHOUT_SMS, SMS_CONSENT_SUCCESS_WITH_SMS,
+} from '../src/shared/contracts'
 
 const path = '/store/sms-consent'
 const admin = '/admin/sms-consent-submissions'
@@ -38,13 +42,131 @@ test('a decoy never resolves the module and a storage error never returns SQL or
     return { record() { throw new Error('INSERT ... private@example.test') } }
   } } } as unknown as MedusaStoreRequest
   assert.deepEqual(await POST(req, res), { status: 201, body: { ok: true, id: null, sms_consent: false,
-    consent_copy_version: '2026-12-18', message: SMS_CONSENT_SUCCESS_WITHOUT_SMS } })
+    consent_copy_version: SMS_CONSENT_COPY_VERSION, message: SMS_CONSENT_SUCCESS_WITHOUT_SMS } })
   assert.equal(resolves, 0)
   req.body = { first_name: 'A', last_name: 'B', phone: '1234567', email: 'private@example.test', terms_accepted: true }
   assert.deepEqual(await POST(req, res), { status: 503, body: {
     code: 'SUBMISSION_UNAVAILABLE', message: 'Unable to save your submission. Please try again.',
   } })
   assert.equal(resolves, 1)
+})
+
+test('store POST allows email-only submissions with null phone and enforces phone only on SMS opt-in', async () => {
+  const res = { status(status: number) { return { json: (body: unknown) => ({ status, body }) } } } as unknown as MedusaResponse
+  const recorded: unknown[] = []
+  const makeReq = (body: unknown) => ({
+    body,
+    headers: { 'user-agent': 'test-agent' },
+    socket: { remoteAddress: '127.0.0.1' },
+    scope: {
+      resolve() {
+        return {
+          async record(input: unknown) {
+            recorded.push(input)
+            return `smsconsent_${recorded.length}`
+          },
+        }
+      },
+    },
+  }) as unknown as MedusaStoreRequest
+
+  // Email-only without phone or SMS consent succeeds
+  assert.deepEqual(
+    await POST(makeReq({ first_name: 'Ana', last_name: 'Chen', email: 'Ana@Example.com' }), res),
+    {
+      status: 201,
+      body: {
+        ok: true,
+        id: 'smsconsent_1',
+        sms_consent: false,
+        consent_copy_version: SMS_CONSENT_COPY_VERSION,
+        message: SMS_CONSENT_SUCCESS_WITHOUT_SMS,
+      },
+    }
+  )
+  assert.deepEqual(recorded[0], {
+    first_name: 'Ana',
+    last_name: 'Chen',
+    phone: null,
+    phone_normalized: null,
+    email: 'ana@example.com',
+    sms_consent: false,
+    terms_accepted: true,
+    source_url: '/sms-consent',
+  })
+
+  // SMS opt-in without phone is rejected with clear SMS-specific phone prompt
+  assert.deepEqual(
+    await POST(makeReq({ first_name: 'Ana', last_name: 'Chen', email: 'ana@example.com', sms_consent: true }), res),
+    {
+      status: 400,
+      body: { code: 'INVALID_PHONE', message: SMS_CONSENT_PHONE_REQUIRED_MESSAGE },
+    }
+  )
+
+  // SMS opt-in with valid phone succeeds
+  assert.deepEqual(
+    await POST(
+      makeReq({
+        first_name: 'Ana',
+        last_name: 'Chen',
+        email: 'ana@example.com',
+        phone: '+1 (212) 555-0142',
+        sms_consent: true,
+        terms_accepted: true,
+      }),
+      res
+    ),
+    {
+      status: 201,
+      body: {
+        ok: true,
+        id: 'smsconsent_2',
+        sms_consent: true,
+        consent_copy_version: SMS_CONSENT_COPY_VERSION,
+        message: SMS_CONSENT_SUCCESS_WITH_SMS,
+      },
+    }
+  )
+
+  // Unchecked and checked SMS with malformed phones (letters, extensions, misplaced plus) are rejected without calling record()
+  const countBeforeInvalidPhones = recorded.length
+  for (const badPhone of ['123', '212abc5550142', '+1 212 555 0142 ext 9', '123+4567890']) {
+    assert.deepEqual(
+      await POST(makeReq({ first_name: 'Ana', last_name: 'Chen', email: 'ana@example.com', phone: badPhone, sms_consent: false }), res),
+      {
+        status: 400,
+        body: { code: 'INVALID_PHONE', message: SMS_CONSENT_ERRORS.INVALID_PHONE },
+      }
+    )
+    assert.deepEqual(
+      await POST(makeReq({ first_name: 'Ana', last_name: 'Chen', email: 'ana@example.com', phone: badPhone, sms_consent: true }), res),
+      {
+        status: 400,
+        body: { code: 'INVALID_PHONE', message: SMS_CONSENT_PHONE_REQUIRED_MESSAGE },
+      }
+    )
+  }
+  assert.equal(recorded.length, countBeforeInvalidPhones)
+
+  // Missing email is rejected
+  assert.deepEqual(
+    await POST(makeReq({ first_name: 'Ana', last_name: 'Chen', phone: '+1 212 555 0142', sms_consent: false }), res),
+    {
+      status: 400,
+      body: { code: 'MISSING_REQUIRED_FIELDS', message: SMS_CONSENT_ERRORS.MISSING_REQUIRED_FIELDS },
+    }
+  )
+
+  // Non-destructive migration drops NOT NULL on phone columns and keeps down() safe
+  const migration = new Migration20261220210000(null!, null!)
+  await migration.up()
+  assert.deepEqual(migration.getQueries().map(String), [
+    'ALTER TABLE IF EXISTS "d4u_sms_consent_submission" ALTER COLUMN "phone" DROP NOT NULL, ALTER COLUMN "phone_normalized" DROP NOT NULL;',
+  ])
+  const rollback = new Migration20261220210000(null!, null!)
+  await rollback.down()
+  assert.deepEqual(rollback.getQueries(), [])
 })
 
 test('the parser accepts exactly 8 KiB, rejects one byte more and keeps malformed JSON out of responses', async t => {

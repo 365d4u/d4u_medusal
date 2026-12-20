@@ -39,7 +39,7 @@ export default function SmsConsentPage() {
     <EditorialPageShell
       eyebrow="365D4U Messaging Preferences"
       title="Receive 365D4U Order & Design Updates"
-      subtitle="Receive updates about your custom jewelry inquiry, design progress, order status, shipping updates, and customer support from 365D4U."
+      subtitle="Save your contact details to receive order and design updates by email, and optionally opt in to SMS updates from 365D4U. Providing a phone number and opting in to SMS are both optional."
       breadcrumbs={[
         { label: 'Home', href: '/' },
         { label: 'SMS Consent' },

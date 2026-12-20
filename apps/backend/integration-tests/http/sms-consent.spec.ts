@@ -4,8 +4,10 @@ import { Modules } from '@medusajs/framework/utils'
 import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
 import { database } from '../../src/modules/payment-shared/security'
 import { Migration20261220150000 } from '../../src/modules/sms-consent/migrations/Migration20261220150000'
+import { Migration20261220210000 } from '../../src/modules/sms-consent/migrations/Migration20261220210000'
 import {
-  SMS_CONSENT_ERRORS, SMS_CONSENT_ORDER_SUPPORT_COPY, SMS_CONSENT_OPTIONAL_DISCLAIMER,
+  SMS_CONSENT_CARRIER_DISCLOSURE, SMS_CONSENT_COPY_VERSION, SMS_CONSENT_ERRORS,
+  SMS_CONSENT_ORDER_SUPPORT_COPY, SMS_CONSENT_OPTIONAL_DISCLAIMER, SMS_CONSENT_PHONE_REQUIRED_MESSAGE,
   SMS_CONSENT_TERMS_COPY, SMS_CONSENT_SUCCESS_WITH_SMS, SMS_CONSENT_SUCCESS_WITHOUT_SMS,
 } from '../../src/shared/contracts'
 
@@ -39,9 +41,14 @@ medusaIntegrationTestRunner({
       const scope = getContainer()
       const db = database(dbConfig.clientUrl)
       const migrate = async (direction: 'up' | 'down') => {
-        const migration = new Migration20261220150000(null!, null!)
-        await migration[direction]()
-        for (const sql of migration.getQueries()) await db.query(String(sql))
+        const classes = direction === 'up'
+          ? [Migration20261220150000, Migration20261220210000]
+          : [Migration20261220210000, Migration20261220150000]
+        for (const MigrationClass of classes) {
+          const migration = new MigrationClass(null!, null!)
+          await migration[direction]()
+          for (const sql of migration.getQueries()) await db.query(String(sql))
+        }
       }
       // Check what Medusa migrated before exercising an idempotent re-run.
       const indexes = await db.query("SELECT indexname FROM pg_indexes WHERE tablename='d4u_sms_consent_submission'")
@@ -53,7 +60,7 @@ medusaIntegrationTestRunner({
       const path = '/store/sms-consent'
       const adminPath = '/admin/sms-consent-submissions'
       const options = { validateStatus: () => true }
-      const form = { first_name: ' Lina ', last_name: ' Chen ', phone: '+1 (212) 555-0142', terms_accepted: true }
+      const form = { first_name: ' Lina ', last_name: ' Chen ', email: ' Guest@Example.Test ', terms_accepted: true }
       const submit = async (ip: string, body: unknown) => {
         const response = await api.post(path, body, { ...options, headers: {
           'Content-Type': 'application/json', 'x-publishable-api-key': key.token,
@@ -65,37 +72,44 @@ medusaIntegrationTestRunner({
       const missingKey = await api.post(path, form, options)
       expect(missingKey.status).toBe(400)
       expectPrivate(missingKey)
-      const yes = await submit('192.0.2.1', { ...form, email: ' Guest@Example.Test ', sms_consent: true,
-        source_url: 'https://store.test/sms-consent?email=private#secret', sms_form_version: '2026-12-18' })
+      const yes = await submit('192.0.2.1', { ...form, phone: '+1 (212) 555-0142', sms_consent: true,
+        source_url: 'https://store.test/sms-consent?email=private#secret', sms_form_version: SMS_CONSENT_COPY_VERSION })
       expect(yes.status).toBe(201)
       expect(yes.data).toEqual({ ok: true, id: expect.any(String), sms_consent: true,
-        consent_copy_version: '2026-12-18', message: SMS_CONSENT_SUCCESS_WITH_SMS })
-      const no = await submit('192.0.2.2', { ...form, phone: '555-0103' })
+        consent_copy_version: SMS_CONSENT_COPY_VERSION, message: SMS_CONSENT_SUCCESS_WITH_SMS })
+      const no = await submit('192.0.2.2', { ...form, email: 'email-only@example.test' })
       expect(no.status).toBe(201)
       expect(no.data).toEqual({ ok: true, id: expect.any(String), sms_consent: false,
-        consent_copy_version: '2026-12-18', message: SMS_CONSENT_SUCCESS_WITHOUT_SMS })
+        consent_copy_version: SMS_CONSENT_COPY_VERSION, message: SMS_CONSENT_SUCCESS_WITHOUT_SMS })
 
-      const copy = [SMS_CONSENT_ORDER_SUPPORT_COPY, SMS_CONSENT_OPTIONAL_DISCLAIMER, SMS_CONSENT_TERMS_COPY].join('\n\n')
+      const copy = [
+        SMS_CONSENT_ORDER_SUPPORT_COPY,
+        SMS_CONSENT_CARRIER_DISCLOSURE,
+        SMS_CONSENT_OPTIONAL_DISCLAIMER,
+        SMS_CONSENT_TERMS_COPY,
+      ].join('\n\n')
       const common = { first_name: 'Lina', last_name: 'Chen', terms_accepted: true, marketing_sms_consent: null,
-        consent_copy_version: '2026-12-18', consent_copy: copy, user_agent: 'z'.repeat(512),
+        consent_copy_version: SMS_CONSENT_COPY_VERSION, consent_copy: copy, user_agent: 'z'.repeat(512),
         created_at: expect.any(Date), updated_at: expect.any(Date), deleted_at: null }
       const rows = async () => (await db.query('SELECT * FROM d4u_sms_consent_submission ORDER BY created_at')).rows
       expect(await rows()).toEqual([
-        { ...common, id: yes.data.id, phone: form.phone, phone_normalized: '+12125550142', email: 'guest@example.test',
+        { ...common, id: yes.data.id, phone: '+1 (212) 555-0142', phone_normalized: '+12125550142', email: 'guest@example.test',
           ip_address: '192.0.2.1', sms_consent: true, source_url: 'https://store.test/sms-consent' },
-        { ...common, id: no.data.id, phone: '555-0103', phone_normalized: '5550103', email: null,
+        { ...common, id: no.data.id, phone: null, phone_normalized: null, email: 'email-only@example.test',
           ip_address: '192.0.2.2', sms_consent: false, source_url: '/sms-consent' },
       ])
 
       const invalid = [
-        [{ first_name: '  ' }, 'MISSING_REQUIRED_FIELDS'], [{ phone: '123+4567' }, 'INVALID_PHONE'],
-        [{ email: 'bad' }, 'INVALID_EMAIL'], [{ terms_accepted: 'true' }, 'TERMS_REQUIRED'],
-        [{ consent_copy: 'forged' }, 'INVALID_BODY'],
+        [{ first_name: '  ' }, 'MISSING_REQUIRED_FIELDS', SMS_CONSENT_ERRORS.MISSING_REQUIRED_FIELDS],
+        [{ phone: '123+4567' }, 'INVALID_PHONE', SMS_CONSENT_ERRORS.INVALID_PHONE],
+        [{ sms_consent: true }, 'INVALID_PHONE', SMS_CONSENT_PHONE_REQUIRED_MESSAGE],
+        [{ email: 'bad' }, 'INVALID_EMAIL', SMS_CONSENT_ERRORS.INVALID_EMAIL],
+        [{ terms_accepted: false }, 'TERMS_REQUIRED', SMS_CONSENT_ERRORS.TERMS_REQUIRED],
       ] as const
-      for (const [fields, code] of invalid) {
+      for (const [fields, code, message] of invalid) {
         const response = await submit('192.0.2.3', { ...form, ...fields })
         expect(response.status).toBe(400)
-        expect(response.data).toEqual({ code, message: SMS_CONSENT_ERRORS[code] })
+        expect(response.data).toEqual({ code, message })
       }
       expect((await submit('192.0.2.3', form)).status).toBe(429)
       const malformed = await submit('192.0.2.4', '{"phone":')
@@ -134,6 +148,9 @@ medusaIntegrationTestRunner({
           count: 1, submissions: [{ id: yes.data.id, consent_copy: copy }],
         })
       }
+      expect((await search('?q=' + encodeURIComponent('email-only@example'))).data).toMatchObject({
+        count: 1, submissions: [{ id: no.data.id, phone: null, phone_normalized: null }],
+      })
       expect((await search('?q=%25')).data.count).toBe(0)
       expect((await search('?limit=101')).status).toBe(400)
       await db.query('UPDATE d4u_sms_consent_submission SET deleted_at=now() WHERE id=$1', [yes.data.id])

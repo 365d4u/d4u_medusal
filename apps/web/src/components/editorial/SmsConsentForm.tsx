@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AlertCircle, Check, Loader2, ShieldCheck } from 'lucide-react'
 import {
+  SMS_CONSENT_CARRIER_DISCLOSURE,
   SMS_CONSENT_COPY_VERSION,
   SMS_CONSENT_ERRORS,
   SMS_CONSENT_OPTIONAL_DISCLAIMER,
@@ -69,7 +70,7 @@ function renderTermsCopyWithLinks(copy: string) {
     <>
       {beforeTerms}
       <a
-        href="/terms-conditions#messaging-terms"
+        href="/terms-conditions"
         target="_blank"
         rel="noopener noreferrer"
         className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
@@ -78,7 +79,7 @@ function renderTermsCopyWithLinks(copy: string) {
       </a>
       {betweenLinks}
       <a
-        href="/privacy-policy#section-10"
+        href="/privacy-policy"
         target="_blank"
         rel="noopener noreferrer"
         className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
@@ -94,11 +95,10 @@ export function SmsConsentForm() {
   const [isHydrated, setIsHydrated] = useState(false)
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
-  const [phone, setPhone] = useState('')
   const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
   const [company, setCompany] = useState('')
   const [smsConsent, setSmsConsent] = useState(false)
-  const [termsAccepted, setTermsAccepted] = useState(false)
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<FormErrorState | null>(null)
@@ -139,11 +139,10 @@ export function SmsConsentForm() {
   function handleReset() {
     setFirstName('')
     setLastName('')
-    setPhone('')
     setEmail('')
+    setPhone('')
     setCompany('')
     setSmsConsent(false)
-    setTermsAccepted(false)
     setError(null)
     setSuccess(null)
   }
@@ -158,10 +157,10 @@ export function SmsConsentForm() {
     const payload = {
       first_name: firstName,
       last_name: lastName,
-      phone,
-      email: email.trim() ? email : null,
+      email,
+      phone: phone.trim() ? phone : null,
       sms_consent: smsConsent,
-      terms_accepted: termsAccepted,
+      terms_accepted: true,
       sms_form_version: SMS_CONSENT_COPY_VERSION,
       source_url: '/sms-consent',
       company,
@@ -262,11 +261,10 @@ export function SmsConsentForm() {
   const isLastNameInvalid =
     (error?.code === 'MISSING_REQUIRED_FIELDS' && !lastName.trim()) ||
     (error?.code === 'INVALID_BODY' && /[<>]/.test(lastName))
-  const isPhoneInvalid =
-    (error?.code === 'MISSING_REQUIRED_FIELDS' && !phone.trim()) ||
-    error?.code === 'INVALID_PHONE'
-  const isEmailInvalid = error?.code === 'INVALID_EMAIL'
-  const isTermsInvalid = error?.code === 'TERMS_REQUIRED'
+  const isEmailInvalid =
+    (error?.code === 'MISSING_REQUIRED_FIELDS' && !email.trim()) ||
+    error?.code === 'INVALID_EMAIL'
+  const isPhoneInvalid = error?.code === 'INVALID_PHONE'
 
   const isButtonDisabled = !isHydrated || isSubmitting || cooldownSeconds > 0
 
@@ -460,43 +458,10 @@ export function SmsConsentForm() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label
-              htmlFor="sms-consent-phone"
-              className="block mb-1.5 text-[13px] font-medium text-[#111111]"
-            >
-              Phone number <span aria-hidden="true" className="text-[#B91C1C]">*</span>
-            </label>
-            <input
-              id="sms-consent-phone"
-              name="phone"
-              type="tel"
-              inputMode="tel"
-              maxLength={32}
-              autoComplete="tel"
-              placeholder="+1 555 123 4567"
-              required
-              aria-required="true"
-              aria-invalid={isPhoneInvalid || undefined}
-              aria-describedby={isPhoneInvalid ? 'sms-consent-error-banner' : undefined}
-              value={phone}
-              onChange={(event) => {
-                setPhone(event.target.value)
-                clearInteractiveError()
-              }}
-              className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-[15px] leading-[1.4] text-[#111111] placeholder:text-[#9A958E] transition-colors focus:outline-none ${
-                isPhoneInvalid
-                  ? 'border-[#B91C1C] focus:border-[#B91C1C] focus:ring-2 focus:ring-[#B91C1C]/15'
-                  : 'border-[#D8D4CC] hover:border-[#B5B0A6] focus:border-[#0B0B0B] focus:ring-2 focus:ring-[#0B0B0B]/10'
-              }`}
-            />
-          </div>
-
-          <div>
-            <label
               htmlFor="sms-consent-email"
               className="block mb-1.5 text-[13px] font-medium text-[#111111]"
             >
-              Email address{' '}
-              <span className="font-normal text-[#73706A]">(optional)</span>
+              Email address <span aria-hidden="true" className="text-[#B91C1C]">*</span>
             </label>
             <input
               id="sms-consent-email"
@@ -505,6 +470,8 @@ export function SmsConsentForm() {
               maxLength={190}
               autoComplete="email"
               placeholder="you@example.com"
+              required
+              aria-required="true"
               aria-invalid={isEmailInvalid || undefined}
               aria-describedby={isEmailInvalid ? 'sms-consent-error-banner' : undefined}
               value={email}
@@ -519,9 +486,50 @@ export function SmsConsentForm() {
               }`}
             />
           </div>
+
+          <div>
+            <label
+              htmlFor="sms-consent-phone"
+              className="block mb-1.5 text-[13px] font-medium text-[#111111]"
+            >
+              Phone number{' '}
+              <span className="font-normal text-[#73706A]">(optional)</span>
+            </label>
+            <input
+              id="sms-consent-phone"
+              name="phone"
+              type="tel"
+              inputMode="tel"
+              maxLength={32}
+              autoComplete="tel"
+              placeholder="+1 555 123 4567"
+              aria-invalid={isPhoneInvalid || undefined}
+              aria-describedby={
+                isPhoneInvalid
+                  ? 'sms-consent-phone-hint sms-consent-error-banner'
+                  : 'sms-consent-phone-hint'
+              }
+              value={phone}
+              onChange={(event) => {
+                setPhone(event.target.value)
+                clearInteractiveError()
+              }}
+              className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-[15px] leading-[1.4] text-[#111111] placeholder:text-[#9A958E] transition-colors focus:outline-none ${
+                isPhoneInvalid
+                  ? 'border-[#B91C1C] focus:border-[#B91C1C] focus:ring-2 focus:ring-[#B91C1C]/15'
+                  : 'border-[#D8D4CC] hover:border-[#B5B0A6] focus:border-[#0B0B0B] focus:ring-2 focus:ring-[#0B0B0B]/10'
+              }`}
+            />
+            <p
+              id="sms-consent-phone-hint"
+              className="mt-1.5 mb-0 text-[12px] leading-[1.45] text-[#66635D]"
+            >
+              Required only if you opt in to SMS updates
+            </p>
+          </div>
         </div>
 
-        {/* Optional SMS Consent Block (strictly unchecked by default) */}
+        {/* Sole Checkbox in Form: Optional SMS Consent Block (strictly unchecked by default) */}
         <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-4 sm:p-5">
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#0B0B0B]">
@@ -555,49 +563,19 @@ export function SmsConsentForm() {
             </label>
           </div>
 
-          <p
-            data-testid="sms-consent-optional-disclaimer"
-            className="mt-3.5 mb-0 border-t border-[#E5E2DC] pt-3 text-[13px] leading-[1.55] text-[#4A4742]"
-          >
-            {SMS_CONSENT_OPTIONAL_DISCLAIMER}
-          </p>
-        </div>
-
-        {/* Independent Required Terms & Privacy Checkbox (strictly unchecked by default) */}
-        <div
-          className={`rounded-xl border p-4 sm:p-5 transition-colors ${
-            isTermsInvalid
-              ? 'border-[#B91C1C] bg-[#FEF2F2]'
-              : 'border-[#E5E2DC] bg-white'
-          }`}
-        >
-          <div className="flex items-start gap-3">
-            <input
-              id="sms-consent-terms"
-              name="terms_accepted"
-              type="checkbox"
-              checked={termsAccepted}
-              required
-              aria-required="true"
-              aria-invalid={isTermsInvalid || undefined}
-              aria-describedby={isTermsInvalid ? 'sms-consent-error-banner' : undefined}
-              onChange={(event) => {
-                setTermsAccepted(event.target.checked)
-                clearInteractiveError()
-              }}
-              className="mt-1 h-[18px] w-[18px] shrink-0 cursor-pointer rounded border border-[#BDB8AE] accent-[#0B0B0B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
-            />
-            <label
-              htmlFor="sms-consent-terms"
-              className="cursor-pointer text-[14px] leading-[1.6] text-[#1F1F1F] select-none"
+          <div className="mt-3.5 border-t border-[#E5E2DC] pt-3 space-y-2 text-[13px] leading-[1.55] text-[#4A4742]">
+            <p
+              data-testid="sms-consent-carrier-disclosure"
+              className="m-0 font-medium text-[#1F1F1F]"
             >
-              <span data-testid="sms-consent-terms-copy">
-                {renderTermsCopyWithLinks(SMS_CONSENT_TERMS_COPY)}
-              </span>{' '}
-              <span aria-hidden="true" className="font-semibold text-[#B91C1C]">
-                *
-              </span>
-            </label>
+              {SMS_CONSENT_CARRIER_DISCLOSURE}
+            </p>
+            <p
+              data-testid="sms-consent-optional-disclaimer"
+              className="m-0"
+            >
+              {SMS_CONSENT_OPTIONAL_DISCLAIMER}
+            </p>
           </div>
         </div>
 
@@ -624,31 +602,40 @@ export function SmsConsentForm() {
           </div>
         ) : null}
 
-        <div className="pt-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <button
-            type="submit"
-            data-testid="sms-consent-submit"
-            disabled={isButtonDisabled}
-            aria-busy={isSubmitting || undefined}
-            className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-full bg-[#0B0B0B] px-7 py-3 text-[14px] font-medium text-white transition-colors hover:bg-[#262626] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B] disabled:cursor-not-allowed disabled:bg-[#8C8984] cursor-pointer"
-          >
-            {isSubmitting ? (
-              <>
-                <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-                <span>Saving preferences...</span>
-              </>
-            ) : cooldownSeconds > 0 ? (
-              <span className="tabular-nums">
-                Try again in {formatCountdown(cooldownSeconds)}
-              </span>
-            ) : (
-              <span>Save my preferences</span>
-            )}
-          </button>
+        <div className="pt-1 space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <button
+              type="submit"
+              data-testid="sms-consent-submit"
+              disabled={isButtonDisabled}
+              aria-busy={isSubmitting || undefined}
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-full bg-[#0B0B0B] px-7 py-3 text-[14px] font-medium text-white transition-colors hover:bg-[#262626] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B] disabled:cursor-not-allowed disabled:bg-[#8C8984] cursor-pointer"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                  <span>Saving preferences...</span>
+                </>
+              ) : cooldownSeconds > 0 ? (
+                <span className="tabular-nums">
+                  Try again in {formatCountdown(cooldownSeconds)}
+                </span>
+              ) : (
+                <span>Save my preferences</span>
+              )}
+            </button>
 
-          <p className="m-0 flex items-center gap-1.5 text-[12px] leading-[1.5] text-[#73706A]">
-            <ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-[#4A4742]" />
-            <span>Your mobile number is never sold or shared for marketing.</span>
+            <p className="m-0 flex items-center gap-1.5 text-[12px] leading-[1.5] text-[#73706A]">
+              <ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-[#4A4742]" />
+              <span>Your mobile number is never sold or shared for marketing.</span>
+            </p>
+          </div>
+
+          <p
+            data-testid="sms-consent-terms-copy"
+            className="m-0 text-[12px] leading-[1.6] text-[#66635D]"
+          >
+            {renderTermsCopyWithLinks(SMS_CONSENT_TERMS_COPY)}
           </p>
         </div>
       </form>
