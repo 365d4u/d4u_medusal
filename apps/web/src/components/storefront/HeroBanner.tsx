@@ -4,6 +4,10 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
 import type { HeroSlide } from '@/lib/storefront-api'
+import {
+  LazyAmbientVideo,
+  useViewportMediaPreferences,
+} from './LazyAmbientVideo'
 
 export interface HeroBannerProps {
   slides: HeroSlide[]
@@ -12,13 +16,15 @@ export interface HeroBannerProps {
 /**
  * 1:1 faithful replica of the original full-width hero carousel (`.carousel-container`).
  * Desktop aspect ratio: 1200:533 (`44.42%`); Mobile aspect ratio: 1:1 (`100%`).
- * Renders the full-bleed campaign artwork/video directly without invented side panels.
+ * Renders the full-bleed campaign artwork directly with SSR `<picture>` + `fetchPriority="high"`
+ * on slide 0, and mounts at most ONE breakpoint-matched `<video>` strictly for the active slide.
  */
 export function HeroBanner({ slides }: HeroBannerProps) {
   const [activeIndex, setActiveIndex] = useState(0)
   const [paused, setPaused] = useState(false)
   const [failedVideos, setFailedVideos] = useState<Record<string, boolean>>({})
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
+  const mediaPrefs = useViewportMediaPreferences()
 
   const slideCount = slides.length
 
@@ -79,8 +85,24 @@ export function HeroBanner({ slides }: HeroBannerProps) {
           const isActive = idx === activeIndex
           const desktopPoster = slide.desktopImage || PLACEHOLDER_JEWELRY_IMAGE
           const mobilePoster = slide.mobileImage || desktopPoster
-          const desktopVideoKey = `${slide.id}-pc`
-          const mobileVideoKey = `${slide.id}-mb`
+
+          const activeVideoUrl =
+            isActive && mediaPrefs.isDesktop !== null
+              ? mediaPrefs.isDesktop
+                ? slide.desktopVideo
+                : slide.mobileVideo
+              : null
+          const activeVideoKey =
+            mediaPrefs.isDesktop === true ? `${slide.id}-pc` : `${slide.id}-mb`
+          const activeVideoPoster =
+            mediaPrefs.isDesktop === true ? desktopPoster : mobilePoster
+          const shouldMountVideo = Boolean(
+            isActive &&
+              activeVideoUrl &&
+              !failedVideos[activeVideoKey] &&
+              !mediaPrefs.saveData &&
+              !mediaPrefs.prefersReducedMotion
+          )
 
           const mediaContent = (
             <div className="relative w-full h-full">
@@ -98,37 +120,21 @@ export function HeroBanner({ slides }: HeroBannerProps) {
                 />
               </picture>
 
-              {/* Desktop looping campaign video overlay (falls back seamlessly to poster if codec fails) */}
-              {slide.desktopVideo && !failedVideos[desktopVideoKey] ? (
-                <video
-                  src={slide.desktopVideo}
-                  poster={desktopPoster}
-                  preload="metadata"
-                  playsInline
-                  muted
-                  autoPlay
-                  loop
+              {/* Mount at most ONE breakpoint-matched video strictly for the active slide */}
+              {shouldMountVideo && activeVideoUrl ? (
+                <LazyAmbientVideo
+                  key={activeVideoKey}
+                  src={activeVideoUrl}
+                  poster={activeVideoPoster}
+                  active={isActive}
+                  preferences={mediaPrefs}
                   onError={() =>
-                    setFailedVideos((prev) => ({ ...prev, [desktopVideoKey]: true }))
+                    setFailedVideos((prev) => ({
+                      ...prev,
+                      [activeVideoKey]: true,
+                    }))
                   }
-                  className="hidden md:block absolute inset-0 w-full h-full object-cover"
-                />
-              ) : null}
-
-              {/* Mobile looping campaign video overlay */}
-              {slide.mobileVideo && !failedVideos[mobileVideoKey] ? (
-                <video
-                  src={slide.mobileVideo}
-                  poster={mobilePoster}
-                  preload="metadata"
-                  playsInline
-                  muted
-                  autoPlay
-                  loop
-                  onError={() =>
-                    setFailedVideos((prev) => ({ ...prev, [mobileVideoKey]: true }))
-                  }
-                  className="block md:hidden absolute inset-0 w-full h-full object-cover"
+                  className="absolute inset-0 w-full h-full object-cover block"
                 />
               ) : null}
             </div>

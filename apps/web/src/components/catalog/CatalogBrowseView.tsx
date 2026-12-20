@@ -6,6 +6,7 @@ import { WaterfallFloatingFilterClient } from './WaterfallFloatingFilterClient'
 import { CatalogToolbarClient } from './CatalogControlsClient'
 import {
   buildCatalogHref,
+  pruneFacetsForFilterDrawer,
   type CatalogBrowseResult,
   type CategoryNode,
   type ShopBrowseParams,
@@ -114,6 +115,8 @@ export function CatalogBrowseView({
       }),
     })
   }
+
+  const drawerFacets = pruneFacetsForFilterDrawer(facets, params.tag)
 
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">
@@ -276,7 +279,7 @@ export function CatalogBrowseView({
       <WaterfallFloatingFilterClient
         basePath={basePath}
         params={params}
-        facets={facets}
+        facets={drawerFacets}
         activeCategoryHandle={activeCategoryHandle}
       />
     </main>

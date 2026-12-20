@@ -108,7 +108,6 @@ export default async function StorefrontHomePage() {
           defaultMoreHref="/shop?feed=fresh"
           initialProducts={data.freshDrops}
           fallbackMicroTag="NEW ARRIVAL"
-          priorityImages
         />
 
         {/* 5. What's Hot (Unified Pure-White Editorial Showcase) */}

@@ -1,3 +1,4 @@
+import { cache } from 'react'
 import type { Metadata } from 'next'
 import { notFound, permanentRedirect } from 'next/navigation'
 import { CatalogBrowseView } from '@/components/catalog/CatalogBrowseView'
@@ -28,11 +29,19 @@ const CATEGORY_DESCRIPTIONS: Record<string, string> = {
     'Bespoke and signature signets, iced bands, and statement rings engineered for crisp fit and maximum brilliance.',
 }
 
+/**
+ * Request-scoped React.cache() singleton for the full category index (15s timeout).
+ * Strictly zero-arg so generateMetadata and ProductCategoryPage share one single
+ * fetchCategoryIndex() call and tree build per request, completely isolated from
+ * Root Layout's 1.5s fast-fallback nav tree fetch.
+ */
+const loadCachedCategoryIndex = cache(() => fetchCategoryIndex())
+
 export async function generateMetadata({
   params,
 }: CategoryPageProps): Promise<Metadata> {
   const { slug } = await params
-  const index = await fetchCategoryIndex()
+  const index = await loadCachedCategoryIndex()
   const resolution = resolveCategoryRoute(slug, index)
 
   if (resolution.kind !== 'match') {
@@ -57,7 +66,7 @@ export default async function ProductCategoryPage({
 }: CategoryPageProps) {
   const [{ slug }, rawSearchParams] = await Promise.all([params, searchParams])
 
-  const categoryIndex = await fetchCategoryIndex()
+  const categoryIndex = await loadCachedCategoryIndex()
   const resolution = resolveCategoryRoute(slug, categoryIndex)
 
   if (resolution.kind === 'redirect') {

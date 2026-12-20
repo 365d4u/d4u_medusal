@@ -51,11 +51,17 @@ export default async function ShopPage({ searchParams }: ShopPageProps) {
   const rawParams = await searchParams
   const params = parseShopSearchParams(rawParams)
 
-  const categoryIndex = await fetchCategoryIndex()
-  const [result, facets] = await Promise.all([
-    fetchCatalogBrowse(params, { categoryIndex }),
-    fetchShopFacets({ categoryIndex }),
-  ])
+  const categoryIndexPromise = fetchCategoryIndex()
+  const browsePromise = params.category
+    ? categoryIndexPromise.then((categoryIndex) =>
+        fetchCatalogBrowse(params, { categoryIndex })
+      )
+    : fetchCatalogBrowse(params)
+  const facetsPromise = fetchShopFacets({
+    categoryIndex: categoryIndexPromise,
+  })
+
+  const [result, facets] = await Promise.all([browsePromise, facetsPromise])
 
   let heading = 'Shop All Jewelry'
   let eyebrow = '365D4U CATALOG'

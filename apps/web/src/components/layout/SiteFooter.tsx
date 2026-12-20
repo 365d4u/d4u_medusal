@@ -4,6 +4,10 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { NewsletterForm } from '@/components/layout/NewsletterForm'
 import { getActiveFooterPaymentBadges } from '@/lib/payment-methods-registry'
+import {
+  isHighIntentPublicPrefetchHref,
+  resolveDirectPrimaryNavHref,
+} from '@/lib/site-header-layout'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface FooterColumnConfig {
@@ -46,8 +50,8 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
     defaultMobileOpen: true,
     links: [
       { label: 'Shop', href: '/shop' },
-      { label: 'Custom', href: '/full-custom' },
-      { label: 'Ready To Ship', href: '/ready-to-ship' },
+      { label: 'Custom', href: '/product-category/high-custom' },
+      { label: 'Ready To Ship', href: '/product-category/ready-to-ship' },
       { label: 'Woman', href: '/shop?tag=woman' },
       { label: 'My Custom Orders', href: '/account/custom-orders' },
     ],
@@ -121,17 +125,21 @@ export function SiteFooter() {
                   isOpen ? 'max-h-[600px] mt-[6px] lg:mt-[8px]' : 'max-h-0 lg:max-h-none lg:mt-[8px]'
                 }`}
               >
-                {col.links.map((item) => (
-                  <li key={item.label} className="my-[8px] font-medium">
-                    <Link
-                      href={item.href}
-                      prefetch={false}
-                      className="text-[14px] leading-[1.6] text-[#cbd5e1] no-underline hover:text-white hover:underline transition-colors"
-                    >
-                      {item.label}
-                    </Link>
-                  </li>
-                ))}
+                {col.links.map((item) => {
+                  const resolvedHref = resolveDirectPrimaryNavHref(item.href)
+                  const allowPrefetch = isHighIntentPublicPrefetchHref(resolvedHref)
+                  return (
+                    <li key={item.label} className="my-[8px] font-medium">
+                      <Link
+                        href={resolvedHref}
+                        prefetch={allowPrefetch ? undefined : false}
+                        className="text-[14px] leading-[1.6] text-[#cbd5e1] no-underline hover:text-white hover:underline transition-colors"
+                      >
+                        {item.label}
+                      </Link>
+                    </li>
+                  )
+                })}
               </ul>
             </section>
           )

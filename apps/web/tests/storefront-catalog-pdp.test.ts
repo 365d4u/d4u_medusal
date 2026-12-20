@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import nextConfig from '../next.config.ts'
 import { sanitizeAccountNextPath } from '../src/lib/account-api.ts'
@@ -8,9 +9,11 @@ import {
   fetchProductDetailByHandle,
   fetchProductDiscussion,
   fetchSharedWishlist,
+  fetchShopFacets,
   fetchStoreReviews,
   parseShopSearchParams,
   projectProductDetail,
+  pruneFacetsForFilterDrawer,
   resolveCategoryRoute,
   resolveLegacyCategoryShortcut,
   sanitizeLegacyHtmlToBlocks,
@@ -995,5 +998,162 @@ describe('Step 2B-2b: Real Wishlist BFF, Share Collection, Next Path Security & 
     assert.ok(onlineUrls.has('https://www.365d4u.com/product-category/high-custom'))
     assert.equal(onlineUrls.has('https://www.365d4u.com/product-category/semi-custom'), false)
     assert.ok(onlineUrls.has('https://www.365d4u.com/product/iced-cuban-chain'))
+  })
+})
+
+describe('Item 348 Stage 2: Category React.cache dedup, /shop concurrency, RSC facet pruning & static skeletons', () => {
+  it('starts homepage_settings and all_tags fetches concurrently before categoryIndex resolves', async () => {
+    const startedUrls: string[] = []
+    let resolveIndex!: (idx: ReturnType<typeof buildCategoryIndex>) => void
+    const deferredIndex = new Promise<ReturnType<typeof buildCategoryIndex>>((resolve) => {
+      resolveIndex = resolve
+    })
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      startedUrls.push(url)
+      if (url.includes('action=homepage_settings')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              hot_tags: [{ id: '1', name: 'Cuban', slug: 'cuban', count: 10 }],
+              collections: [{ id: 'c1', name: 'Signature', slug: 'signature' }],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      if (url.includes('action=all_tags')) {
+        return new Response(
+          JSON.stringify([{ id: '2', name: 'Woman', slug: 'woman', count: 8 }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    const facetsPromise = fetchShopFacets({
+      env: TEST_ENV,
+      fetchImpl: mockFetch,
+      categoryIndex: deferredIndex,
+    })
+
+    // Both settings & tags must have already started BEFORE categoryIndex settles
+    assert.equal(
+      startedUrls.some((u) => u.includes('action=homepage_settings')),
+      true,
+      'homepage_settings must start concurrently with categoryIndex'
+    )
+    assert.equal(
+      startedUrls.some((u) => u.includes('action=all_tags')),
+      true,
+      'all_tags must start concurrently with categoryIndex'
+    )
+
+    resolveIndex(
+      buildCategoryIndex(
+        [{ id: 'pcat_hc', name: 'Custom', handle: 'high-custom', parent_category_id: null, rank: 1 }],
+        []
+      )
+    )
+
+    const facets = await facetsPromise
+    assert.equal(facets.categories.length, 1)
+    assert.equal(facets.hotTags.length, 1)
+    assert.equal(facets.allTags.length, 1)
+  })
+
+  it('prunes filter drawer tags to 14 while preserving selected URL tag and trimming category tree to 2 levels', () => {
+    const makeTag = (i: number) => ({
+      id: `tag_${i}`,
+      name: `Tag ${i}`,
+      slug: `tag-${i}`,
+      href: `/shop?tag=tag-${i}`,
+      count: 100 - i,
+    })
+    const hotTags = Array.from({ length: 20 }, (_, i) => makeTag(i + 1))
+    const allTags = [
+      ...hotTags,
+      { id: 'tag_deep', name: 'Rare Opal', slug: 'rare-opal', href: '/shop?tag=rare-opal', count: 2 },
+    ]
+    const index = buildCategoryIndex(
+      [
+        { id: 'pcat_hc', name: 'Custom', handle: 'high-custom', parent_category_id: null, rank: 0 },
+        { id: 'pcat_pendant', name: 'Pendant', handle: 'pendant', parent_category_id: 'pcat_hc', rank: 0 },
+        { id: 'pcat_ml', name: 'Multiple Letters', handle: 'multiple-letters', parent_category_id: 'pcat_pendant', rank: 0 },
+      ],
+      []
+    )
+    const baseFacets = {
+      categories: index.roots,
+      hotTags,
+      allTags,
+      collections: [{ id: 'c1', name: 'Signature', slug: 'signature', href: '/shop?collection=signature' }],
+    }
+
+    // Without active tag: caps hotTags to 14, empties unused allTags, strips depth-2 grandchildren
+    const prunedDefault = pruneFacetsForFilterDrawer(baseFacets, undefined)
+    assert.equal(prunedDefault.hotTags.length, 14)
+    assert.equal(prunedDefault.allTags.length, 0)
+    assert.equal(prunedDefault.categories[0].children.length, 1)
+    assert.equal(prunedDefault.categories[0].children[0].children.length, 0)
+
+    // Active tag outside top 14 (from allTags): preserved inside the 14-item array
+    const prunedWithSelected = pruneFacetsForFilterDrawer(baseFacets, 'rare-opal')
+    assert.equal(prunedWithSelected.hotTags.length, 14)
+    assert.equal(prunedWithSelected.allTags.length, 0)
+    assert.ok(prunedWithSelected.hotTags.some((t) => t.slug === 'rare-opal'))
+
+    // Fallback when hotTags is empty: caps allTags to 14 and preserves active tag
+    const prunedFallback = pruneFacetsForFilterDrawer(
+      { ...baseFacets, hotTags: [] },
+      'rare-opal'
+    )
+    assert.equal(prunedFallback.hotTags.length, 0)
+    assert.equal(prunedFallback.allTags.length, 14)
+    assert.ok(prunedFallback.allTags.some((t) => t.slug === 'rare-opal'))
+  })
+
+  it('wires module-level React.cache on category page, concurrent /shop browse, CatalogBrowseView pruning, and static loading skeletons', () => {
+    const categoryPageSrc = readFileSync(
+      new URL('../src/app/product-category/[...slug]/page.tsx', import.meta.url),
+      'utf8'
+    )
+    assert.ok(categoryPageSrc.includes("import { cache } from 'react'"))
+    assert.ok(categoryPageSrc.includes('cache(() => fetchCategoryIndex())'))
+    assert.equal(categoryPageSrc.includes('await fetchCategoryIndex()'), false)
+    assert.equal(
+      (categoryPageSrc.match(/await loadCachedCategoryIndex\(\)/g) ?? []).length,
+      2,
+      'Both generateMetadata and ProductCategoryPage must share loadCachedCategoryIndex()'
+    )
+
+    const shopPageSrc = readFileSync(
+      new URL('../src/app/shop/page.tsx', import.meta.url),
+      'utf8'
+    )
+    assert.ok(shopPageSrc.includes('const categoryIndexPromise = fetchCategoryIndex()'))
+    assert.ok(shopPageSrc.includes('params.category'))
+    assert.ok(shopPageSrc.includes('fetchCatalogBrowse(params)'))
+    assert.ok(shopPageSrc.includes('categoryIndex: categoryIndexPromise'))
+
+    const browseViewSrc = readFileSync(
+      new URL('../src/components/catalog/CatalogBrowseView.tsx', import.meta.url),
+      'utf8'
+    )
+    assert.ok(browseViewSrc.includes('pruneFacetsForFilterDrawer(facets, params.tag)'))
+
+    for (const [rel, marker] of [
+      ['../src/app/shop/loading.tsx', 'data-shop-loading-skeleton="true"'],
+      ['../src/app/customer-says/loading.tsx', 'data-reviews-loading-skeleton="true"'],
+    ] as const) {
+      const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
+      assert.ok(src.includes(marker))
+      assert.ok(src.includes('motion-reduce:animate-none'))
+      assert.equal(src.includes('fetch('), false)
+      assert.equal(src.includes('next/headers'), false)
+      assert.equal(src.includes('catalog-api'), false)
+      assert.equal(/backdrop-blur|backdrop-filter/i.test(src.replace(/\/\*[\s\S]*?\*\//g, '')), false)
+    }
   })
 })

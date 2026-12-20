@@ -121,3 +121,38 @@ export function getMegaMenuColumnCountAtWidth(
 export function getMegaMenuSubtitle(menuKey: string): string | null {
   return MEGA_MENU_SUBTITLES[menuKey] ?? null
 }
+
+/**
+ * Maps exact parameterless top-level legacy nav shortcuts directly to their
+ * canonical category routes so clicking `Custom` or `Ready To Ship` never pays
+ * an extra dynamic redirect round-trip. Parameterized subcategory links
+ * (e.g. `/full-custom?type=...`, `/ready-to-ship?type=...`) stay untouched.
+ */
+export function resolveDirectPrimaryNavHref(href: string): string {
+  const trimmed = href.trim()
+  if (trimmed === '/full-custom' || trimmed === '/full-custom/') {
+    return '/product-category/high-custom'
+  }
+  if (trimmed === '/ready-to-ship' || trimmed === '/ready-to-ship/') {
+    return '/product-category/ready-to-ship'
+  }
+  return trimmed
+}
+
+const HIGH_INTENT_PUBLIC_PREFETCH_HREFS = new Set<string>([
+  '/product-category/high-custom',
+  '/product-category/ready-to-ship',
+  '/shop',
+  '/shop?tag=woman',
+  '/customer-says',
+])
+
+/**
+ * Returns true only for the small curated set of high-intent public top-level
+ * storefront entries allowed to use Next.js default (`auto`) prefetching.
+ * Product cards and long category lists stay strictly `prefetch={false}`.
+ */
+export function isHighIntentPublicPrefetchHref(href: string): boolean {
+  const normalized = resolveDirectPrimaryNavHref(href)
+  return HIGH_INTENT_PUBLIC_PREFETCH_HREFS.has(normalized)
+}

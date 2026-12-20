@@ -818,7 +818,9 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     await page.route('https://img.3654u.top/**', (route) => route.abort())
 
     for (const routePath of ['/shop', '/product-category/chains', '/search?q=cuban']) {
-      await page.goto(`${webOrigin}${routePath}`, { waitUntil: 'domcontentloaded' })
+      // Wait for full stream commit (`load`) so routes with `loading.tsx` Suspense boundaries
+      // finish swapping out Next.js's transient hidden `<div hidden id="S:...">` streaming chunk.
+      await page.goto(`${webOrigin}${routePath}`, { waitUntil: 'load' })
       await page.waitForSelector(`[data-waterfall-card="${CARD_COVER_AND_DETAIL.id}"]`)
 
       // Card with cover_video_url + legacy video_url: ONLY cover video, NO <img>, NO hover image, NO legacy detail video!

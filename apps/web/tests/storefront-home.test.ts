@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import nextConfig from '../next.config.ts'
 import {
@@ -14,7 +14,12 @@ import { handleCatalogShelfQuery } from '../src/lib/catalog-shelf-bff.ts'
 import { buildCategoryIndex } from '../src/lib/catalog-api.ts'
 import { handleNewsletterSubscribe } from '../src/lib/newsletter-bff.ts'
 import {
+  isHighIntentPublicPrefetchHref,
+  resolveDirectPrimaryNavHref,
+} from '../src/lib/site-header-layout.ts'
+import {
   buildCatalogShelfUpstreamPath,
+  DEFAULT_NAV_MENU,
   DEFAULT_TOP_ANNOUNCEMENT,
   fetchHomepageData,
   fetchHomeReviews,
@@ -25,6 +30,7 @@ import {
   projectHomeReviews,
   projectNavCategoryTree,
   projectProductCard,
+  sanitizeNavMenuItems,
 } from '../src/lib/storefront-api.ts'
 
 describe('Step 2B-1 media URL allowlist and internal href sanitizer', () => {
@@ -1075,5 +1081,232 @@ describe('Item 156: Zero hover white-flash on product cards & zero hover clippin
     assert.ok(marqueeSrc.includes('object-contain'))
     assert.ok(marqueeSrc.includes('transform-gpu'))
     assert.ok(marqueeSrc.includes('backface-hidden'))
+  })
+})
+
+describe('Item 348 Stage 2: Direct primary nav, click feedback, selective prefetch & lazy home media', () => {
+  it('maps parameterless Custom and Ready To Ship primary entries directly while keeping parameterized & legacy redirect compatibility', () => {
+    assert.equal(resolveDirectPrimaryNavHref('/full-custom'), '/product-category/high-custom')
+    assert.equal(resolveDirectPrimaryNavHref('/full-custom/'), '/product-category/high-custom')
+    assert.equal(resolveDirectPrimaryNavHref('/ready-to-ship'), '/product-category/ready-to-ship')
+    assert.equal(resolveDirectPrimaryNavHref('/ready-to-ship/'), '/product-category/ready-to-ship')
+    // Parameterized subcategory links stay untouched
+    assert.equal(
+      resolveDirectPrimaryNavHref('/full-custom?type=chain'),
+      '/full-custom?type=chain'
+    )
+    assert.equal(
+      resolveDirectPrimaryNavHref('/ready-to-ship?type=earrings&subtype=studs'),
+      '/ready-to-ship?type=earrings&subtype=studs'
+    )
+
+    // DEFAULT_NAV_MENU, sanitizeNavMenuItems, and projectNavCategoryTree emit canonical primary hrefs
+    assert.equal(DEFAULT_NAV_MENU[0].href, '/product-category/high-custom')
+    assert.equal(DEFAULT_NAV_MENU[1].href, '/product-category/ready-to-ship')
+    assert.equal(DEFAULT_NAV_MENU[2].href, '/shop?tag=woman')
+
+    const sanitized = sanitizeNavMenuItems([
+      { key: 'full-custom', name: 'Custom', href: '/full-custom', children: [] },
+      { key: 'ready-to-ship', name: 'Ready To Ship', href: '/ready-to-ship', children: [] },
+    ])
+    assert.equal(sanitized[0].href, '/product-category/high-custom')
+    assert.equal(sanitized[1].href, '/product-category/ready-to-ship')
+    assert.equal(sanitized[0].children[0].href, '/full-custom?type=pendant')
+
+    const projected = projectNavCategoryTree([
+      { name: 'Custom', slug: 'high-custom', children: [] },
+      { name: 'Ready To Ship', slug: 'ready-to-ship', children: [] },
+    ])
+    assert.equal(projected[0].href, '/product-category/high-custom')
+    assert.equal(projected[1].href, '/product-category/ready-to-ship')
+
+    // Legacy 308 redirect routes stay intact for external links
+    const fullCustomPageSrc = readFileSync(
+      new URL('../src/app/full-custom/page.tsx', import.meta.url),
+      'utf8'
+    )
+    const rtsPageSrc = readFileSync(
+      new URL('../src/app/ready-to-ship/page.tsx', import.meta.url),
+      'utf8'
+    )
+    assert.ok(fullCustomPageSrc.includes('permanentRedirect('))
+    assert.ok(rtsPageSrc.includes('permanentRedirect('))
+
+    // SiteFooter renders canonical primary URLs directly
+    const footerSrc = readFileSync(
+      new URL('../src/components/layout/SiteFooter.tsx', import.meta.url),
+      'utf8'
+    )
+    assert.ok(footerSrc.includes("href: '/product-category/high-custom'"))
+    assert.ok(footerSrc.includes("href: '/product-category/ready-to-ship'"))
+    assert.equal(footerSrc.includes("href: '/full-custom'"), false)
+    assert.equal(footerSrc.includes("href: '/ready-to-ship'"), false)
+  })
+
+  it('restricts default prefetch to curated high-intent public entries and wires header/banner click feedback with zero backdrop-blur', () => {
+    for (const allowed of [
+      '/product-category/high-custom',
+      '/product-category/ready-to-ship',
+      '/shop',
+      '/shop?tag=woman',
+      '/customer-says',
+    ]) {
+      assert.equal(isHighIntentPublicPrefetchHref(allowed), true)
+    }
+    for (const disallowed of [
+      '/product/cuban-chain',
+      '/full-custom?type=chain',
+      '/ready-to-ship?type=earrings',
+      '/account',
+      '/account/custom-orders',
+      '/privacy-policy',
+    ]) {
+      assert.equal(isHighIntentPublicPrefetchHref(disallowed), false)
+    }
+
+    const headerSrc = readFileSync(
+      new URL('../src/components/layout/SiteHeader.tsx', import.meta.url),
+      'utf8'
+    )
+    assert.ok(headerSrc.includes('useLinkStatus'))
+    assert.ok(headerSrc.includes('data-testid="header-nav-progress"'))
+    assert.ok(headerSrc.includes('resolveDirectPrimaryNavHref'))
+    assert.ok(headerSrc.includes('isHighIntentPublicPrefetchHref'))
+
+    const categoryShowcaseSrc = readFileSync(
+      new URL('../src/components/storefront/CategoryShowcase.tsx', import.meta.url),
+      'utf8'
+    )
+    const liveSaleSrc = readFileSync(
+      new URL('../src/components/storefront/LiveSaleSection.tsx', import.meta.url),
+      'utf8'
+    )
+    assert.ok(categoryShowcaseSrc.includes('<CardNavigationFeedback />'))
+    assert.ok(liveSaleSrc.includes('<CardNavigationFeedback />'))
+
+    // Never add a root app/loading.tsx or category loading.tsx that breaks direct 404/308 status codes
+    assert.equal(existsSync(new URL('../src/app/loading.tsx', import.meta.url)), false)
+    assert.equal(
+      existsSync(new URL('../src/app/product-category/[...slug]/loading.tsx', import.meta.url)),
+      false
+    )
+  })
+
+  it('lazy-mounts off-screen home videos, keeps Hero LCP high priority, and removes non-hero eager shelf image hints', () => {
+    const settings = projectHomepageSettings({
+      data: {
+        slides: [
+          {
+            pc_image_url: 'https://img.3654u.top/c365/2026/04/hero-pc.jpg',
+            mobile_image_url: 'https://img.3654u.top/c365/2026/04/hero-mb.jpg',
+            pc_video_url: 'https://img.3654u.top/c365/2026/04/hero-pc.mp4',
+          },
+        ],
+        categories: [
+          {
+            id: 1,
+            name: 'Chain',
+            slug: 'chain',
+            pc_image_url: 'https://img.3654u.top/c365/2026/04/cat-pc.jpg',
+            pc_video_url: 'https://img.3654u.top/c365/2026/04/cat-pc.mp4',
+          },
+        ],
+      },
+    })
+    // Desktop-only pc_video_url must NOT bleed into mobileVideo
+    assert.equal(settings.slides[0].desktopVideo, 'https://img.3654u.top/c365/2026/04/hero-pc.mp4')
+    assert.equal(settings.slides[0].mobileVideo, null)
+    assert.equal(settings.categoryBanners[0].desktopVideo, 'https://img.3654u.top/c365/2026/04/cat-pc.mp4')
+    assert.equal(settings.categoryBanners[0].mobileVideo, null)
+
+    const heroSrc = readFileSync(
+      new URL('../src/components/storefront/HeroBanner.tsx', import.meta.url),
+      'utf8'
+    )
+    const categorySrc = readFileSync(
+      new URL('../src/components/storefront/CategoryShowcase.tsx', import.meta.url),
+      'utf8'
+    )
+    const videoShowcaseSrc = readFileSync(
+      new URL('../src/components/storefront/VideoShowcaseSection.tsx', import.meta.url),
+      'utf8'
+    )
+    const liveSaleSrc = readFileSync(
+      new URL('../src/components/storefront/LiveSaleSection.tsx', import.meta.url),
+      'utf8'
+    )
+    const lazyVideoSrc = readFileSync(
+      new URL('../src/components/storefront/LazyAmbientVideo.tsx', import.meta.url),
+      'utf8'
+    )
+    const homePageSrc = readFileSync(
+      new URL('../src/app/page.tsx', import.meta.url),
+      'utf8'
+    )
+    const shelfSrc = readFileSync(
+      new URL('../src/components/storefront/ProductShelfCarousel.tsx', import.meta.url),
+      'utf8'
+    )
+    const whatsHotSrc = readFileSync(
+      new URL('../src/components/storefront/WhatsHotShowcase.tsx', import.meta.url),
+      'utf8'
+    )
+
+    const stripComments = (src: string) =>
+      src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '')
+
+    // Hero retains SSR <picture> + fetchPriority="high" on first slide and uses LazyAmbientVideo
+    assert.ok(heroSrc.includes("fetchPriority={idx === 0 ? 'high' : 'auto'}"))
+    assert.ok(heroSrc.includes("loading={idx === 0 ? 'eager' : 'lazy'}"))
+    assert.ok(heroSrc.includes('<LazyAmbientVideo'))
+    assert.equal(/<video\b/.test(stripComments(heroSrc)), false)
+
+    // CategoryShowcase, VideoShowcaseSection, LiveSaleSection delegate videos to LazyAmbientVideo (zero raw autoPlay <video>)
+    for (const [label, src] of [
+      ['CategoryShowcase.tsx', categorySrc],
+      ['VideoShowcaseSection.tsx', videoShowcaseSrc],
+      ['LiveSaleSection.tsx', liveSaleSrc],
+    ] as const) {
+      assert.ok(src.includes('<LazyAmbientVideo'), `${label} must use LazyAmbientVideo`)
+      assert.equal(
+        /<video\b/.test(stripComments(src)),
+        false,
+        `${label} must not mount raw eager <video> tags`
+      )
+    }
+    assert.equal(categorySrc.includes('loading="eager"'), false)
+    assert.ok(categorySrc.includes('loading="lazy"'))
+
+    // LazyAmbientVideo enforces IntersectionObserver (250px), preload="none", reduced-motion & saveData
+    assert.ok(lazyVideoSrc.includes('IntersectionObserver'))
+    assert.ok(lazyVideoSrc.includes("rootMargin = '250px 0px'"))
+    assert.ok(lazyVideoSrc.includes('preload="none"'))
+    assert.ok(lazyVideoSrc.includes('prefers-reduced-motion: reduce'))
+    assert.ok(lazyVideoSrc.includes('saveData'))
+
+    // Below-the-fold product shelves no longer force eager / high priority images
+    assert.equal(homePageSrc.includes('priorityImages'), false)
+    assert.equal(shelfSrc.includes('priorityImages || idx < 4'), false)
+    assert.equal(whatsHotSrc.includes('priority={idx < 4}'), false)
+
+    // Zero backdrop-blur / backdrop-filter across all Stage 2 modified/new files
+    for (const rel of [
+      '../src/components/layout/SiteHeader.tsx',
+      '../src/components/layout/SiteFooter.tsx',
+      '../src/components/storefront/EditorialSectionHeader.tsx',
+      '../src/components/storefront/LazyAmbientVideo.tsx',
+      '../src/components/storefront/HeroBanner.tsx',
+      '../src/components/storefront/CategoryShowcase.tsx',
+      '../src/components/storefront/VideoShowcaseSection.tsx',
+      '../src/components/storefront/LiveSaleSection.tsx',
+      '../src/app/shop/loading.tsx',
+      '../src/app/customer-says/loading.tsx',
+    ]) {
+      const code = readFileSync(new URL(rel, import.meta.url), 'utf8').replace(
+        /\/\*[\s\S]*?\*\//g,
+        ''
+      )
+      assert.equal(/backdrop-blur|backdrop-filter/i.test(code), false, `Found backdrop-blur in ${rel}`)
+    }
   })
 })

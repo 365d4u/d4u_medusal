@@ -6,6 +6,11 @@ import { toSafeCoverVideoUrl } from '@/lib/media-url'
 import type { CatalogProductCard, HomepageLiveAd } from '@/lib/storefront-api'
 import { SITE_UI_ASSETS } from '@/lib/site-assets'
 import { CardCoverVideo } from './CardCoverVideo'
+import { CardNavigationFeedback } from './CardNavigationFeedback'
+import {
+  LazyAmbientVideo,
+  useViewportMediaPreferences,
+} from './LazyAmbientVideo'
 import { SafeMediaImage } from './SafeMediaImage'
 
 export interface LiveSaleSectionProps {
@@ -33,6 +38,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(true)
   const [hoveredProductId, setHoveredProductId] = useState<string | null>(null)
+  const mediaPrefs = useViewportMediaPreferences()
 
   const hasCountdowns = products.some((p) => p.flashEndTs && p.flashEndTs > 0)
 
@@ -78,15 +84,17 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
               className="pointer-events-none absolute top-[8px] left-[15px] md:left-[24px] z-[3] w-[48px] md:w-[64px] h-auto object-contain"
             />
             {liveAd.href ? (
-              <Link href={liveAd.href} prefetch={false} className="block">
+              <Link
+                href={liveAd.href}
+                prefetch={false}
+                className="relative block overflow-hidden md:rounded-[16px]"
+              >
+                <CardNavigationFeedback />
                 {liveAd.videoUrl ? (
-                  <video
+                  <LazyAmbientVideo
                     src={liveAd.videoUrl}
-                    playsInline
-                    muted
-                    autoPlay
-                    loop
-                    preload="metadata"
+                    poster={liveAd.imageUrl || undefined}
+                    preferences={mediaPrefs}
                     className="w-full h-auto block md:rounded-[16px] bg-black"
                   />
                 ) : (
@@ -98,13 +106,10 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                 )}
               </Link>
             ) : liveAd.videoUrl ? (
-              <video
+              <LazyAmbientVideo
                 src={liveAd.videoUrl}
-                playsInline
-                muted
-                autoPlay
-                loop
-                preload="metadata"
+                poster={liveAd.imageUrl || undefined}
+                preferences={mediaPrefs}
                 className="w-full h-auto block md:rounded-[16px] bg-black"
               />
             ) : (
@@ -128,14 +133,17 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
               href="/shop?sale=live"
               prefetch={false}
               aria-label="Shop Live Sale products"
-              className="block no-underline"
+              className="relative block overflow-hidden rounded-[8px] md:rounded-[12px] no-underline"
             >
+              <CardNavigationFeedback />
               <picture className="block w-full">
                 <source media="(max-width: 767px)" srcSet={SITE_UI_ASSETS.live.posterMobile} />
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={SITE_UI_ASSETS.live.posterDesktop}
                   alt="Live Sale"
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-auto block rounded-[8px] md:rounded-[12px]"
                 />
               </picture>
@@ -151,8 +159,9 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                   <Link
                     href="/shop?sale=live"
                     prefetch={false}
-                    className="inline-flex items-center gap-[8px] rounded-[25px] border-2 border-[#333] bg-white px-[22px] py-[10px] text-[14px] font-medium text-[#333] no-underline hover:bg-[#333] hover:text-white transition-all whitespace-nowrap"
+                    className="relative overflow-hidden inline-flex items-center gap-[8px] rounded-[25px] border-2 border-[#333] bg-white px-[22px] py-[10px] text-[14px] font-medium text-[#333] no-underline hover:bg-[#333] hover:text-white transition-all whitespace-nowrap"
                   >
+                    <CardNavigationFeedback />
                     View More →
                   </Link>
                   <div className="hidden md:flex gap-[10px]">
@@ -220,8 +229,9 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                         onMouseLeave={() =>
                           setHoveredProductId((prev) => (prev === item.id ? null : prev))
                         }
-                        className="block rounded-[12px] border border-[#eee] bg-[#f2f2f2] p-[10px] md:p-[12px] shrink-0 w-[58vw] min-w-[190px] max-w-[230px] md:w-[calc(25%-12px)] md:min-w-[260px] md:max-w-none snap-start no-underline text-inherit"
+                        className="relative block rounded-[12px] border border-[#eee] bg-[#f2f2f2] p-[10px] md:p-[12px] shrink-0 w-[58vw] min-w-[190px] max-w-[230px] md:w-[calc(25%-12px)] md:min-w-[260px] md:max-w-none snap-start no-underline text-inherit"
                       >
+                        <CardNavigationFeedback />
                         <div className="w-full aspect-square rounded-[8px] bg-[#f7f7f7] overflow-hidden mb-[8px] md:mb-[10px]">
                           {coverVideoUrl ? (
                             <CardCoverVideo
@@ -233,13 +243,10 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                               className="w-full h-full object-cover block"
                             />
                           ) : item.video ? (
-                            <video
+                            <LazyAmbientVideo
                               src={item.video}
                               poster={item.image || undefined}
-                              autoPlay
-                              loop
-                              muted
-                              playsInline
+                              preferences={mediaPrefs}
                               className="w-full h-full object-cover block"
                             />
                           ) : (

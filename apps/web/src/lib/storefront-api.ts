@@ -242,13 +242,13 @@ export const DEFAULT_NAV_MENU: NavMenuItem[] = [
   {
     key: 'full-custom',
     name: 'Custom',
-    href: '/full-custom',
+    href: '/product-category/high-custom',
     children: CANONICAL_CUSTOM_NAV_CHILDREN,
   },
   {
     key: 'ready-to-ship',
     name: 'Ready To Ship',
-    href: '/ready-to-ship',
+    href: '/product-category/ready-to-ship',
     children: [],
   },
   {
@@ -510,13 +510,13 @@ export function sanitizeNavMenuItems(items?: NavMenuItem[]): NavMenuItem[] {
     {
       key: 'full-custom',
       name: 'Custom',
-      href: '/full-custom',
+      href: '/product-category/high-custom',
       children: sanitizeCustomChildrenList(customChildren),
     },
     {
       key: 'ready-to-ship',
       name: 'Ready To Ship',
-      href: '/ready-to-ship',
+      href: '/product-category/ready-to-ship',
       children: sanitizeReadyToShipChildrenList(readyToShipChildren),
     },
     womanItem ?? {
@@ -1182,13 +1182,13 @@ export function projectNavCategoryTree(raw: unknown): NavMenuItem[] {
     {
       key: 'full-custom',
       name: 'Custom',
-      href: '/full-custom',
+      href: '/product-category/high-custom',
       children: customChildren,
     },
     {
       key: 'ready-to-ship',
       name: 'Ready To Ship',
-      href: '/ready-to-ship',
+      href: '/product-category/ready-to-ship',
       children: readyToShipChildren,
     },
     {
@@ -1256,10 +1256,9 @@ export function projectHomepageSettings(raw: unknown): {
       toSafeImageUrl(rec.pc_image_url) ?? toSafeImageUrl(rec.image_url)
     const mobileImage =
       toSafeImageUrl(rec.mobile_image_url) ?? desktopImage
-    const desktopVideo =
-      toSafeVideoUrl(rec.pc_video_url) ?? toSafeVideoUrl(rec.video_url)
-    const mobileVideo =
-      toSafeVideoUrl(rec.mobile_video_url) ?? desktopVideo
+    const genericVideo = toSafeVideoUrl(rec.video_url)
+    const desktopVideo = toSafeVideoUrl(rec.pc_video_url) ?? genericVideo
+    const mobileVideo = toSafeVideoUrl(rec.mobile_video_url) ?? genericVideo
 
     if (!desktopImage && !mobileImage && !desktopVideo) return
 
@@ -1303,10 +1302,9 @@ export function projectHomepageSettings(raw: unknown): {
       toSafeImageUrl(rec.pc_image_url) ?? toSafeImageUrl(rec.image_url)
     const mobileImage =
       toSafeImageUrl(rec.mobile_image_url) ?? desktopImage
-    const desktopVideo =
-      toSafeVideoUrl(rec.pc_video_url) ?? toSafeVideoUrl(rec.video_url)
-    const mobileVideo =
-      toSafeVideoUrl(rec.mobile_video_url) ?? desktopVideo
+    const genericVideo = toSafeVideoUrl(rec.video_url)
+    const desktopVideo = toSafeVideoUrl(rec.pc_video_url) ?? genericVideo
+    const mobileVideo = toSafeVideoUrl(rec.mobile_video_url) ?? genericVideo
     const image = desktopImage ?? mobileImage
     const href = toSafeInternalHref(
       rec.link_url ?? rec.url,
