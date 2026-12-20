@@ -4,15 +4,22 @@ import {MedusaError,Modules} from '@medusajs/framework/utils'
 import {randomUUID,createHash} from 'node:crypto'
 import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
 import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
+import {mergeHomepageSettings,readHomepageSettings,validateHomepageUpdate} from '../../../../lib/homepage-settings'
 import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,validAdminMediaUrl,WEBSITE_CONTENT} from '../../../../lib/store-management'
 const actor=(req:any)=>req.auth_context.actor_id
+// Compare the stored document before applying any read-time defaults.
+const websiteVersion=(stored:unknown)=>createHash('sha256').update(JSON.stringify(stored||{})).digest('hex')
 export async function GET(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section
  res.setHeader('Cache-Control','private, no-store')
  if(section==='payments')return res.json({settings:await paymentSettings(),environment:process.env.BUSINESS_ENVIRONMENT})
  if(section==='payment-connections')return res.json({connections:redactConnections(await paymentConnections()),can_edit:await hasFinanceAccess(req),webhooks:{paypal:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/hooks/payment/paypal_paypal',ocean:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/webhooks/oceanpayment'},storefront_url:process.env.STOREFRONT_URL||''})
  if(section==='website'){
-  const records=await Promise.all(WEBSITE_CONTENT.map(async key=>{const value=await contentRecord(key)||{};return {key,value,version:createHash('sha256').update(JSON.stringify(value)).digest('hex')}}))
+  const records=await Promise.all(WEBSITE_CONTENT.map(async key=>{
+   const stored=await contentRecord(key)
+   const value=key==='homepage_settings'?readHomepageSettings(stored):stored||{}
+   return {key,value,version:websiteVersion(stored)}
+  }))
   return res.json({records})
  }
  if(['reviews','product-reviews'].includes(section)){
@@ -50,8 +57,11 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
  if(section==='website'){
   if(!WEBSITE_CONTENT.includes(body.key))throw bad('Unsupported website section.')
   const value=validateWebsiteContent(body.value)
-  // Revision is kept with the document for an atomic compare-and-save.
-  const result=await editContent(body.key,actor(req),old=>{if(body.revision!==createHash('sha256').update(JSON.stringify(old||{})).digest('hex'))throw bad('This section changed. Reload it first.');return value})
+  const homepage=body.key==='homepage_settings'?validateHomepageUpdate(value):null
+  const result=await editContent(body.key,actor(req),old=>{
+   if(body.revision!==websiteVersion(old))throw bad('This section changed. Reload it first.')
+   return homepage?mergeHomepageSettings(old,homepage):value
+  })
   return res.json({value:result})
  }
  if(['reviews','product-reviews'].includes(section)){
