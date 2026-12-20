@@ -67,6 +67,22 @@ test('fresh shares a newest-first order across the homepage and all shop batches
   assert.deepEqual(batches.map(batch=>batch.products.length),[24,24,2,0])
   assert.deepEqual(batches.flatMap(batch=>batch.products.map(p=>p.id)),expected)
 })
+test('Fresh Drops priority applies before pagination, then date and ID, without changing other sorts',()=>{
+  const all=Array.from({length:52},(_,i)=>product(String(i).padStart(2,'0'),10))
+  all[51].metadata={is_ready_to_ship:true,legacy:{fresh_drops_weight:1000}}
+  all[50].metadata={legacy:{sort:100}}
+  all[0].metadata={legacy:{fresh_drops_weight:30}}
+  for(const i of [1,2,3]) all[i].metadata={legacy:{fresh_drops_weight:10}}
+  all[1].created_at='2026-02-01'
+  const expected=['00','01','03','02',...all.slice(4,51).reverse().map(p=>p.id)]
+  const fresh=(offset:number,limit:number)=>page(all,{feed:'fresh',offset,limit}).products.map(p=>p.id)
+  assert.deepEqual(fresh(0,12),expected.slice(0,12))
+  assert.deepEqual([0,24,48].flatMap(offset=>fresh(offset,24)),expected)
+  assert.equal(page(all).products[0].id,'50')
+  assert.equal(page(all,{sort:'date'}).products[0].id,'01')
+  all[0].metadata.legacy.fresh_drops_weight=0
+  assert.equal(fresh(0,1)[0],'01')
+})
 test('flash/live require a priced, available, unexpired offer',()=>{
   const all=Array.from({length:4},(_,i)=>product(String(i).padStart(2,'0'),10))
   for(let i=0;i<4;i++) {
@@ -591,6 +607,7 @@ test('header filters, SKU search, fresh pagination and global header sorts hydra
   const {pg,reads,get}=await catalogFixture(t,45)
   await pg.exec(`UPDATE product SET metadata='{"legacy":{"id":123,"brand_ids":[7],"tag_slugs":["gift"],"sort":20,"total_sales":50}}' WHERE id='p3';
     UPDATE product SET created_at='2026-02-01' WHERE id IN ('p4','p5','p6','p7');
+    UPDATE product SET metadata='{"legacy":{"fresh_drops_weight":99}}' WHERE id='p1';
     UPDATE product SET metadata='{"is_ready_to_ship":true}' WHERE id='p7';
     UPDATE product SET metadata='{"legacy":{"category_slugs":["ready-to-ship"]}}' WHERE id='p6';
     INSERT INTO product_category VALUES('ready',null,true,false,null,'ready-to-ship');
@@ -605,7 +622,7 @@ test('header filters, SKU search, fresh pagination and global header sorts hydra
   const ids = Array.from({length:45},(_,i)=>'p'+(i+1)).sort((a,b)=>b.localeCompare(a))
   const menu = ['p3',...ids.filter(id=>id!=='p3')]
   const byDate = ['p7','p6','p5','p4',...ids.filter(id=>!['p7','p6','p5','p4'].includes(id))]
-  const freshIds = byDate.filter(id=>!['p7','p6','p5'].includes(id))
+  const freshIds = ['p1',...byDate.filter(id=>!['p7','p6','p5','p1'].includes(id))]
   const cases: [object, string[], number][] = [
     [{},menu.slice(0,24),45],
     [{offset:2,limit:4},menu.slice(2,6),45],

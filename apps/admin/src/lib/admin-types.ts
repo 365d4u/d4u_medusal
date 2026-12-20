@@ -948,6 +948,7 @@ export interface ProductAttributesRecord {
   semi_full_payment_only: boolean
   show_on_checkout: boolean
   sort: number
+  fresh_drops_weight: number
   video: string
   [key: string]: unknown
 }

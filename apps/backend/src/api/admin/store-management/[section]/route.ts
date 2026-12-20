@@ -96,6 +96,11 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
   patch.full_payment_only=fullPaymentOnly
   patch.semi_full_payment_only=fullPaymentOnly
   if(!Number.isFinite(Number(input.sort)))throw bad('Invalid sort order.');patch.sort=Number(input.sort)
+  // Older consoles omit this field. Keep any existing Fresh Drops priority on their saves.
+  if(input.fresh_drops_weight!==undefined){
+   if(!Number.isSafeInteger(input.fresh_drops_weight)||input.fresh_drops_weight<0)throw bad('Fresh Drops weight must be a non-negative integer.')
+   patch.fresh_drops_weight=input.fresh_drops_weight
+  }
   const video=String(input.video||'')
   patch.video=video
   await editContent('product-attribute-history:'+body.id,actor(req),async(history,client)=>{

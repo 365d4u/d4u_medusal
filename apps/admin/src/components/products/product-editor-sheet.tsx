@@ -2744,6 +2744,30 @@ export function ProductEditorSheet({
                               onChange={e => updateAttrField('sort', Number(e.target.value) || 0)}
                             />
                           </div>
+
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2">
+                            <Label htmlFor="attr-fresh-drops-weight" className="text-xs">
+                              {t('Fresh Drops 权重', 'Fresh Drops weight')}
+                            </Label>
+                            <Input
+                              id="attr-fresh-drops-weight"
+                              aria-describedby="fresh-drops-weight-hint"
+                              type="number"
+                              min={0}
+                              max={Number.MAX_SAFE_INTEGER}
+                              step={1}
+                              disabled={!canWriteAttrs || savingAttrs}
+                              className="h-8 w-24 text-xs tabular-nums bg-background"
+                              value={attrs.fresh_drops_weight}
+                              onChange={e => updateAttrField('fresh_drops_weight', Number(e.target.value))}
+                            />
+                          </div>
+                          <p id="fresh-drops-weight-hint" className="text-xs text-muted-foreground sm:col-span-2">
+                            {t(
+                              '仅影响首页 Fresh Drops 和「查看全部」。默认 0，整数越大越靠前，同权重按创建时间从新到旧排列。现货商品不参与。',
+                              'Applies only to Fresh Drops and View All. Higher numbers appear first, newest first on ties. Default 0. Ready-to-ship items are excluded.'
+                            )}
+                          </p>
                         </div>
 
                         {canWriteAttrs && (

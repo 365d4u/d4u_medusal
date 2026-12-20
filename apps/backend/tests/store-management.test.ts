@@ -245,6 +245,31 @@ test('Full payment only toggle preserves a concurrent quota deduction, records h
  }
 })
 
+test('Fresh Drops weight round-trips independently and survives saves from older consoles',async t=>{
+ const url='postgres://product-weight-fixture',id='prod_weight'
+ const prevDb=process.env.DATABASE_URL
+ process.env.DATABASE_URL=url
+ try{
+  const {service}=await productFixture(t,url,id,{legacy:{sort:7}})
+  const req={params:{section:'product-attributes'},auth_context:{actor_id:'admin_1'},scope:{resolve:()=>service}} as any
+  const res={setHeader(){},json:(value:any)=>value} as any
+  const save=(patch:object)=>saveManagement({...req,body:{id,attributes:{...productAttributes,sort:7,...patch}}},res)
+  const load=async()=>((await getManagement({...req,query:{id}},res)) as any).attributes
+  await save({fresh_drops_weight:90})
+  assert.equal((await load()).sort,7)
+  await save({sort:12})
+  assert.equal((await load()).fresh_drops_weight,90)
+  for(const value of [-1,0.5,'90',null,Number.MAX_SAFE_INTEGER+1]){
+   await assert.rejects(()=>save({fresh_drops_weight:value}),/Fresh Drops weight/)
+  }
+  await save({fresh_drops_weight:0})
+  assert.equal((await load()).fresh_drops_weight,0)
+ }finally{
+  if(prevDb===undefined)delete process.env.DATABASE_URL
+  else process.env.DATABASE_URL=prevDb
+ }
+})
+
 for(const metadata of [null,{legacy:[]},{legacy:''}]){
  test(`Product attributes round-trip through POST and GET with stored metadata ${JSON.stringify(metadata)}`,async t=>{
   const url='postgres://product-attributes-json-fixture',id='prod_attr'

@@ -35,9 +35,13 @@ export function catalogPresentation(product:any, now=Date.now()) {
     tags:(product.tags||[]).map((t:any)=>({...t,type:Number(t.type??t.display_type??0)})),
     seckill_enabled:enabled,seckill:sale?{...sale,active:enabled?1:0,now_ts:Math.floor(now/1000)}:undefined}
 }
+export function freshDropsWeight(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
 export function freshDrops(products:any[]) {
   return products.filter(p=>!p.is_ready_to_ship&&!(p.category_slugs||[]).includes('ready-to-ship'))
-    .sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||''))||b.id-a.id).slice(0,12)
+    .sort((a,b)=>freshDropsWeight(b.fresh_drops_weight)-freshDropsWeight(a.fresh_drops_weight) ||
+      String(b.created_at||'').localeCompare(String(a.created_at||''))||b.id-a.id).slice(0,12)
 }
 export function homepageReviews(reviews:any[],random=Math.random){
  const pool=reviews.filter(r=>String(r.review_date||'')>='2025-01-01'&&(r.media||[]).some((m:any)=>['image','video'].includes(m.type)&&m.url))

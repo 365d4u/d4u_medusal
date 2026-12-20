@@ -375,6 +375,7 @@ export function normalizeProductAttributes(
       ? Boolean(src.semi_full_payment_only)
       : Boolean(src.full_payment_only)
   const sortNum = Number(src.sort)
+  const freshWeight = src.fresh_drops_weight
   return {
     specifications: typeof src.specifications === 'string' ? src.specifications : '',
     short_description: typeof src.short_description === 'string' ? src.short_description : '',
@@ -388,6 +389,7 @@ export function normalizeProductAttributes(
     semi_full_payment_only: fullPaymentOnly,
     show_on_checkout: Boolean(src.show_on_checkout),
     sort: Number.isFinite(sortNum) ? sortNum : 0,
+    fresh_drops_weight: typeof freshWeight === 'number' && Number.isSafeInteger(freshWeight) && freshWeight >= 0 ? freshWeight : 0,
     video: typeof src.video === 'string' ? src.video : '',
   }
 }

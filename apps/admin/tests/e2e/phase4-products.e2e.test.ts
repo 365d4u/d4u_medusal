@@ -96,6 +96,7 @@ function applyMedusaProductFieldParser(
 
 function createPhase4MockMedusa() {
   const state = {
+    savedAttributes: new Map<string, Record<string, unknown>>(),
     failNextVariantsInventory503: false,
     failNextInventoryItemsGet503: false,
     failNextVariantInventoryLinkForItemId: null as string | null,
@@ -1409,6 +1410,11 @@ function createPhase4MockMedusa() {
         source: 'default_standard',
       })
     }
+    if (pathname === '/admin/store-management/product-attributes' && method === 'POST') {
+      const body = await readJsonBody(req)
+      state.savedAttributes.set(String(body.id), body.attributes as Record<string, unknown>)
+      return sendJson(200, { product: { id: body.id } })
+    }
     if (pathname === '/admin/store-management/product-attributes' && method === 'GET') {
       return sendJson(200, {
         attributes: {
@@ -1425,6 +1431,7 @@ function createPhase4MockMedusa() {
           show_on_checkout: false,
           sort: 0,
           video: '',
+          ...state.savedAttributes.get(url.searchParams.get('id') || ''),
         },
       })
     }
@@ -1522,6 +1529,29 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
       await preview.waitFor({ state: 'detached' })
       await thumbnail.click()
       await page.getByTestId('product-editor-sheet').waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByTestId('product-editor-sheet').waitFor({ state: 'detached' })
+    })
+
+    await t.test('Fresh Drops weight saves and reopens independently of the regular sort order', async () => {
+      const openAttributes = async () => {
+        await page.getByTestId('edit-product-btn-prod_tennis').click()
+        await page.getByTestId('product-sheet-tab-media').click()
+      }
+      await openAttributes()
+      const weight = page.locator('#attr-fresh-drops-weight')
+      assert.equal(await weight.inputValue(), '0')
+      await weight.fill('85')
+      await Promise.all([
+        page.waitForResponse(r => r.url().endsWith('/product-attributes') && r.request().method() === 'POST'),
+        page.getByTestId('save-product-attrs-btn').click(),
+      ])
+      assert.equal(state.savedAttributes.get('prod_tennis')?.fresh_drops_weight, 85)
+      assert.equal(state.savedAttributes.get('prod_tennis')?.sort, 0)
+      await page.keyboard.press('Escape')
+      await page.getByTestId('product-editor-sheet').waitFor({ state: 'detached' })
+      await openAttributes()
+      assert.equal(await weight.inputValue(), '85')
       await page.keyboard.press('Escape')
       await page.getByTestId('product-editor-sheet').waitFor({ state: 'detached' })
     })
