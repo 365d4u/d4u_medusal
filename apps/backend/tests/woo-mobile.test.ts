@@ -353,6 +353,20 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     await db.exec(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["invoices"],"create_invoices":true}' WHERE id='grant'`)
   })
 
+  await t.test('Shop readers with invoice creation can read notes but cannot refund or post notes',async () => {
+    await db.exec(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["orders","invoices"],"create_invoices":true}' WHERE id='grant';
+      INSERT INTO d4u_content_record(id,key,payload) VALUES
+        ('notes','woo-order-notes:10001','{"order_record_id":"legacy_fixture","notes":[{"id":36,"note":"Paid","date_created_gmt":"2026-03-01T17:01:02"}]}')`)
+    const path=orders+'/10001'
+    assert.equal((await get(path+'/notes/',mobile))[0].note,'Paid')
+    await request(path+'/notes',404,mobile,{note:'changed'})
+    await request(path+'/refunds',404,mobile,{amount:'10.00'})
+    await request(wc+'/refunds',404,mobile,{amount:'10.00'})
+    await request(path,404,mobile,{status:'refunded'},'PUT')
+    assert.equal((await get(path,mobile)).status,'paid')
+    await db.exec(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["invoices"],"create_invoices":true}' WHERE id='grant'`)
+  })
+
   await t.test('Draft aliases are owner-scoped, idempotent, editable and discardable',async () => {
     const key={...mobile,'idempotency-key':randomUUID()}
     const body={status:'auto-draft'}
@@ -406,6 +420,7 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     assert.equal((await request(orders+'/'+draft.id,200,mobile,{status:'pending'},'PUT')).data.id,123)
     assert.equal((await request(orders,201,key,input)).data.id,123)
     assert.equal((await get(orders+'/123',mobile)).id,123)
+    await request(orders+'/123',400,mobile,{status:'refunded'},'PUT')
     await request(orders+'/123',409,mobile,{customer_note:'changed'})
     await request(orders+'/'+draft.id,409,mobile,undefined,'DELETE')
     assert.equal(requests.length,2)
