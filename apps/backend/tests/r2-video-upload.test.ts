@@ -119,3 +119,26 @@ test('product videos use the same immutable publication and clean up their stagi
   assert.deepEqual(commands.mock.calls.map(c => c.arguments[0].constructor.name),
     ['HeadObjectCommand', 'GetObjectCommand', 'CopyObjectCommand', 'DeleteObjectCommand'])
 })
+
+test('product upload failures explain the next step without exposing the storage provider', async t => {
+  const oldEnv = process.env
+  process.env = {
+    BUSINESS_ENVIRONMENT: 'test', R2_ENDPOINT: 'https://' + '0'.repeat(32) + '.r2.cloudflarestorage.com',
+    R2_BUCKET: 'synthetic-bucket', R2_ACCESS_KEY_ID: 'synthetic',
+    R2_SECRET_ACCESS_KEY: 'synthetic', COOKIE_SECRET: 'synthetic-receipt-key',
+  }
+  t.after(() => { process.env = oldEnv })
+  const prepare = {action:'prepare', bytes:1000}
+  const {data:{receipt}} = await call(prepare,admin)
+  t.mock.method(S3Client.prototype,'send',async () => { throw {$metadata:{httpStatusCode:404}} })
+  const missing = await call({action:'complete',receipt},admin)
+  delete process.env.R2_BUCKET
+  const unavailable = await call(prepare,admin)
+  process.env.MEDUSA_MEDIA_PROVIDER = 'cos'
+  const disabled = await call(prepare,admin)
+  assert.deepEqual([missing.status,unavailable.status,disabled.status],[409,502,503])
+  for (const response of [missing,unavailable,disabled]) {
+    assert.doesNotMatch(response.data.message,/cloudflare|r2/i)
+    assert.match(response.data.message,/please (upload|try)/i)
+  }
+})

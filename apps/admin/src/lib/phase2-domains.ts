@@ -394,7 +394,140 @@ export function normalizeProductAttributes(
     show_on_checkout: Boolean(src.show_on_checkout),
     sort: Number.isFinite(sortNum) ? sortNum : 0,
     fresh_drops_weight: typeof freshWeight === 'number' && Number.isSafeInteger(freshWeight) && freshWeight >= 0 ? freshWeight : 0,
+    catalog_cover_video: typeof src.catalog_cover_video === 'string' ? src.catalog_cover_video : '',
     video: typeof src.video === 'string' ? src.video : '',
+  }
+}
+
+export interface ProductVideoBaseline {
+  catalog_cover_video: string
+  video: string
+}
+
+function normalizeUnreservedPercentEncoding(pathname: string): string {
+  return pathname.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => {
+    const code = Number.parseInt(hex, 16)
+    const isUnreserved =
+      (code >= 0x41 && code <= 0x5a) || // A-Z
+      (code >= 0x61 && code <= 0x7a) || // a-z
+      (code >= 0x30 && code <= 0x39) || // 0-9
+      code === 0x2d || // -
+      code === 0x2e || // .
+      code === 0x5f || // _
+      code === 0x7e // ~
+    return isUnreserved ? String.fromCharCode(code) : `%${hex.toUpperCase()}`
+  })
+}
+
+export function normalizeComparableVideoUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+    parsed.hash = ''
+    return `${parsed.origin}${normalizeUnreservedPercentEncoding(parsed.pathname)}${parsed.search}`
+  } catch {
+    return null
+  }
+}
+
+export function areProductVideoUrlsDuplicate(
+  coverVideo: string | null | undefined,
+  detailVideo: string | null | undefined
+): boolean {
+  const normCover = normalizeComparableVideoUrl(coverVideo)
+  const normDetail = normalizeComparableVideoUrl(detailVideo)
+  return Boolean(normCover && normDetail && normCover === normDetail)
+}
+
+/**
+ * Builds a partial-video save payload for `POST /api/admin/store-management/product-attributes`:
+ * - Always submits non-video extended attributes.
+ * - Includes `catalog_cover_video` + `expected_catalog_cover_video` ONLY if the cover slot changed
+ *   relative to its loaded baseline (never silently clears another session's newly saved cover).
+ * - Includes `video` + `expected_video` ONLY if the detail showcase slot changed relative to baseline.
+ */
+export function buildProductAttributesSavePayload(
+  current: ProductAttributesRecord,
+  baseline: ProductVideoBaseline
+): Record<string, unknown> {
+  const normalized = normalizeProductAttributes(current)
+  const payload: Record<string, unknown> = {
+    specifications: normalized.specifications,
+    short_description: normalized.short_description,
+    personal_summary: normalized.personal_summary,
+    checkout_summary: normalized.checkout_summary,
+    cd_no: normalized.cd_no,
+    is_semi: normalized.is_semi,
+    is_ready_to_ship: normalized.is_ready_to_ship,
+    semi_deposit: normalized.semi_deposit,
+    full_payment_only: normalized.full_payment_only,
+    semi_full_payment_only: normalized.semi_full_payment_only,
+    show_on_checkout: normalized.show_on_checkout,
+    sort: normalized.sort,
+    fresh_drops_weight: normalized.fresh_drops_weight,
+  }
+
+  const nextCover = normalized.catalog_cover_video.trim()
+  const baseCover = baseline.catalog_cover_video.trim()
+  if (nextCover !== baseCover) {
+    payload.catalog_cover_video = nextCover
+    payload.expected_catalog_cover_video = baseCover
+  }
+
+  const nextDetail =
+    normalized.video === baseline.video ? normalized.video : normalized.video.trim()
+  if (nextDetail !== baseline.video) {
+    payload.video = nextDetail
+    payload.expected_video = baseline.video
+  }
+
+  return payload
+}
+
+export function resolveSavedProductAttributesFromResponse(
+  submittedAttrs: ProductAttributesRecord,
+  previousBaseline: ProductVideoBaseline,
+  responseProduct: Pick<AdminProductSummary, 'metadata'> | undefined
+): { attrs: ProductAttributesRecord; baseline: ProductVideoBaseline } {
+  const normalized = normalizeProductAttributes(submittedAttrs)
+  const meta =
+    responseProduct?.metadata &&
+    typeof responseProduct.metadata === 'object' &&
+    !Array.isArray(responseProduct.metadata)
+      ? (responseProduct.metadata as Record<string, unknown>)
+      : null
+  const legacy =
+    meta?.legacy && typeof meta.legacy === 'object' && !Array.isArray(meta.legacy)
+      ? (meta.legacy as Record<string, unknown>)
+      : null
+
+  const coverVideo = meta
+    ? typeof meta.catalog_cover_video === 'string'
+      ? meta.catalog_cover_video
+      : ''
+    : normalized.catalog_cover_video.trim()
+
+  const detailVideo = legacy
+    ? typeof legacy.video === 'string'
+      ? legacy.video
+      : ''
+    : normalized.video === previousBaseline.video
+      ? previousBaseline.video
+      : normalized.video.trim()
+
+  return {
+    attrs: {
+      ...normalized,
+      catalog_cover_video: coverVideo,
+      video: detailVideo,
+    },
+    baseline: {
+      catalog_cover_video: coverVideo,
+      video: detailVideo,
+    },
   }
 }
 

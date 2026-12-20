@@ -193,7 +193,7 @@ test('R2 prevents writes and deletes outside the environment and keeps non-publi
   await assert.rejects(provider.upload({filename:'product.csv', mimeType:'text/csv', content:'data', access:'public'}), /image or video/)
   await assert.rejects(provider.getPresignedUploadUrl({
     filename: '../forbidden.png', mimeType: 'image/png', access: 'public',
-  }), /Invalid R2 upload filename/)
+  }), /Invalid upload filename/)
   await assert.rejects(provider.delete([{ fileKey: privateKey }, { fileKey: 'c365/medusa/other.png' }]), /outside/)
   await assert.rejects(provider.getAsBuffer({ fileKey: 'test_c365/other-project/file.png' }), /outside/)
   assert.equal(requests.length, 1)

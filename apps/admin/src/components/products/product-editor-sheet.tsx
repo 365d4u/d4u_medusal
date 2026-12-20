@@ -46,6 +46,8 @@ import {
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import {
+  areProductVideoUrlsDuplicate,
+  buildProductAttributesSavePayload,
   buildProductPricingFormState,
   buildVariantPriceUpdatePayload,
   formatVariantPriceSummary,
@@ -57,6 +59,7 @@ import {
   PRODUCT_ATTRIBUTE_TEXT_KEYS,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
+  resolveSavedProductAttributesFromResponse,
   updateProductPricingDeposit,
   updateProductPricingMode,
   updateProductPricingSelfServe,
@@ -64,6 +67,7 @@ import {
   validateR2PresignedPutUrl,
   validateVideoFileForR2,
   type ProductPricingFormState,
+  type ProductVideoBaseline,
 } from '@/lib/phase2-domains'
 import { extractSingleR2ContentType, validatePublishedAdminCdnUrl } from '@/lib/r2-upload-url'
 import {
@@ -127,7 +131,7 @@ const inFlightPricingSaves = new Map<
   string,
   Promise<{ product_id: string; spec: CustomProductPricingSpec }>
 >()
-const inFlightAttrSaves = new Map<string, Promise<ProductAttributesRecord>>()
+const inFlightAttrSaves = new Map<string, Promise<unknown>>()
 const inFlightMediaSaves = new Map<string, Promise<AdminProductSummary>>()
 // P1-6: Track in-flight variant price saves across sheet close/reopen by `${productId}:${variantId}`
 const inFlightVariantSaves = new Map<string, Promise<AdminProductSummary | undefined>>()
@@ -179,6 +183,8 @@ interface ProductEditorSheetProps {
   ) => void
   onPricingSaved: (productId: string, spec: CustomProductPricingSpec) => void
 }
+
+type VideoSlotKey = 'catalog_cover_video' | 'video'
 
 function putFileToPresignedUrl(
   url: string,
@@ -262,13 +268,23 @@ export function ProductEditorSheet({
 
   const reqSeqRef = React.useRef(0)
   const abortRef = React.useRef<AbortController | null>(null)
-  const uploadAbortRef = React.useRef<AbortController | null>(null)
+  const uploadAbortRefs = React.useRef<Record<VideoSlotKey, AbortController | null>>({
+    catalog_cover_video: null,
+    video: null,
+  })
+  const uploadingVideoSlotsRef = React.useRef<Record<VideoSlotKey, boolean>>({
+    catalog_cover_video: false,
+    video: false,
+  })
   const imageUploadAbortRef = React.useRef<AbortController | null>(null)
   const uploadingImageRef = React.useRef(false)
   const savingMediaRef = React.useRef(false)
-  const uploadingVideoRef = React.useRef(false)
   const savingAttrsRef = React.useRef(false)
   const mediaDraftVersionRef = React.useRef(0)
+  const attrsVideoBaselineRef = React.useRef<ProductVideoBaseline>({
+    catalog_cover_video: '',
+    video: '',
+  })
   const mountedRef = React.useRef(true)
 
   React.useEffect(() => {
@@ -323,7 +339,7 @@ export function ProductEditorSheet({
   const [variantPriceInputs, setVariantPriceInputs] = React.useState<Record<string, string>>({})
   const [savingVariantIds, setSavingVariantIds] = React.useState<Set<string>>(new Set())
 
-  // Section 3: Images (P0-2 preserve id+url), R2 Video & Extended Attributes (P0-3 hard lock)
+  // Section 3: Images (P0-2 preserve id+url), Product Videos & Extended Attributes (P0-3 hard lock)
   const [thumbnail, setThumbnail] = React.useState('')
   const [images, setImages] = React.useState<AdminProductImage[]>([])
   const [newImageUrl, setNewImageUrl] = React.useState('')
@@ -339,9 +355,28 @@ export function ProductEditorSheet({
   const [attrsDirty, setAttrsDirty] = React.useState(false)
   const [savingAttrs, setSavingAttrs] = React.useState(false)
 
-  const [videoUploadStatus, setVideoUploadStatus] = React.useState<string | null>(null)
-  const [videoUploadError, setVideoUploadError] = React.useState<string | null>(null)
-  const videoFileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const [videoUploadStatusBySlot, setVideoUploadStatusBySlot] = React.useState<
+    Record<VideoSlotKey, string | null>
+  >({
+    catalog_cover_video: null,
+    video: null,
+  })
+  const [videoUploadErrorBySlot, setVideoUploadErrorBySlot] = React.useState<
+    Record<VideoSlotKey, string | null>
+  >({
+    catalog_cover_video: null,
+    video: null,
+  })
+  const [videoConflictMessage, setVideoConflictMessage] = React.useState<string | null>(null)
+  const coverVideoFileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const detailVideoFileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const anyVideoUploading = Boolean(
+    videoUploadStatusBySlot.catalog_cover_video || videoUploadStatusBySlot.video
+  )
+  const isDuplicateVideoUrl = React.useMemo(
+    () => Boolean(attrs && areProductVideoUrlsDuplicate(attrs.catalog_cover_video, attrs.video)),
+    [attrs]
+  )
 
   const categoryTree = React.useMemo(() => projectCategoryTree(categories), [categories])
 
@@ -439,8 +474,14 @@ export function ProductEditorSheet({
     try {
       const res = await adminApi.getProductAttributes(targetId, signal)
       if (signal?.aborted || seq !== reqSeqRef.current) return
-      setAttrs(normalizeProductAttributes(res.attributes))
+      const normalized = normalizeProductAttributes(res.attributes)
+      attrsVideoBaselineRef.current = {
+        catalog_cover_video: normalized.catalog_cover_video,
+        video: normalized.video,
+      }
+      setAttrs(normalized)
       setAttrsDirty(false)
+      setVideoConflictMessage(null)
       setAttrsLoadState({ status: 'loaded', loadedProductId: targetId })
     } catch (err) {
       if (signal?.aborted || seq !== reqSeqRef.current) return
@@ -532,6 +573,9 @@ export function ProductEditorSheet({
 
   React.useEffect(() => {
     setActiveId(productId)
+    setVideoUploadStatusBySlot({ catalog_cover_video: null, video: null })
+    setVideoUploadErrorBySlot({ catalog_cover_video: null, video: null })
+    setVideoConflictMessage(null)
     if (!open) return
     if (productId) {
       void loadAll(productId)
@@ -566,15 +610,18 @@ export function ProductEditorSheet({
       setPricingDirty(false)
       setAttrsLoadState({ status: 'idle', loadedProductId: null })
       setAttrs(null)
+      attrsVideoBaselineRef.current = { catalog_cover_video: '', video: '' }
       setAttrsDirty(false)
       setDrawerTab('basic')
     }
     return () => {
       abortRef.current?.abort()
-      uploadAbortRef.current?.abort()
+      uploadAbortRefs.current.catalog_cover_video?.abort()
+      uploadAbortRefs.current.video?.abort()
       imageUploadAbortRef.current?.abort()
       uploadingImageRef.current = false
-      uploadingVideoRef.current = false
+      uploadingVideoSlotsRef.current.catalog_cover_video = false
+      uploadingVideoSlotsRef.current.video = false
     }
   }, [productId, open, loadAll])
 
@@ -1249,14 +1296,17 @@ export function ProductEditorSheet({
     }
   }
 
-  const handleUploadR2Video = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadProductVideo = async (
+    slot: VideoSlotKey,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.currentTarget.files?.[0]
     e.currentTarget.value = ''
     if (
       !file ||
       !canWriteAttrs ||
       !isAttrsLoaded ||
-      uploadingVideoRef.current ||
+      uploadingVideoSlotsRef.current[slot] ||
       savingAttrsRef.current ||
       (activeId && inFlightAttrSaves.has(activeId))
     ) {
@@ -1265,19 +1315,22 @@ export function ProductEditorSheet({
 
     const fileErr = validateVideoFileForR2(file, locale)
     if (fileErr) {
-      setVideoUploadError(fileErr)
+      setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: fileErr }))
       toast.error(fileErr)
       return
     }
 
-    uploadAbortRef.current?.abort()
+    uploadAbortRefs.current[slot]?.abort()
     const controller = new AbortController()
-    uploadAbortRef.current = controller
+    uploadAbortRefs.current[slot] = controller
     const seq = reqSeqRef.current
 
-    uploadingVideoRef.current = true
-    setVideoUploadError(null)
-    setVideoUploadStatus(t('正在准备视频上传…', 'Preparing video upload…'))
+    uploadingVideoSlotsRef.current[slot] = true
+    setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: null }))
+    setVideoUploadStatusBySlot(prev => ({
+      ...prev,
+      [slot]: t('正在准备视频上传…', 'Preparing video upload…'),
+    }))
 
     let stage: AdminMediaUploadStage = 'prepare'
     try {
@@ -1288,7 +1341,10 @@ export function ProductEditorSheet({
       }
 
       stage = 'upload'
-      setVideoUploadStatus(t('视频上传中，请勿关闭窗口…', 'Uploading video…'))
+      setVideoUploadStatusBySlot(prev => ({
+        ...prev,
+        [slot]: t('视频上传中，请勿关闭窗口…', 'Uploading video…'),
+      }))
       await putFileToPresignedUrl(
         prep.url,
         file,
@@ -1299,7 +1355,10 @@ export function ProductEditorSheet({
 
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
       stage = 'complete'
-      setVideoUploadStatus(t('正在完成视频处理…', 'Finalizing video…'))
+      setVideoUploadStatusBySlot(prev => ({
+        ...prev,
+        [slot]: t('正在完成视频处理…', 'Finalizing video…'),
+      }))
       const completed = await adminApi.completeR2VideoUpload(prep.receipt, controller.signal)
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
 
@@ -1311,11 +1370,13 @@ export function ProductEditorSheet({
         throw new AdminApiError(502, '', 'INVALID_UPLOAD_RESPONSE')
       }
 
-      setAttrs(prev => (prev ? { ...prev, video: verifiedVideoUrl } : prev))
+      setAttrs(prev => (prev ? { ...prev, [slot]: verifiedVideoUrl } : prev))
       setAttrsDirty(true)
-      setVideoUploadStatus(null)
+      setVideoUploadStatusBySlot(prev => ({ ...prev, [slot]: null }))
       toast.success(
-        t('视频已上传，请点击「保存扩展属性与视频」生效', 'Video uploaded — click Save Attributes & Video to persist')
+        slot === 'catalog_cover_video'
+          ? t('封面视频已上传，请点击「保存视频」生效', 'Cover video uploaded — click Save Videos to apply.')
+          : t('详情展示视频已上传，请点击「保存视频」生效', 'Detail video uploaded — click Save Videos to apply.')
       )
     } catch (err) {
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
@@ -1324,14 +1385,22 @@ export function ProductEditorSheet({
         stage,
         locale,
       })
-      setVideoUploadError(msg)
-      setVideoUploadStatus(null)
+      setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: msg }))
+      setVideoUploadStatusBySlot(prev => ({ ...prev, [slot]: null }))
       toast.error(msg)
     } finally {
-      if (uploadAbortRef.current === controller) {
-        uploadingVideoRef.current = false
+      if (uploadAbortRefs.current[slot] === controller) {
+        uploadingVideoSlotsRef.current[slot] = false
       }
     }
+  }
+
+  const updateVideoField = (slot: VideoSlotKey, value: string) => {
+    if (!isAttrsLoaded || !canWriteAttrs) return
+    setVideoUploadErrorBySlot(prev => (prev[slot] ? { ...prev, [slot]: null } : prev))
+    setVideoConflictMessage(null)
+    setAttrs(prev => (prev ? { ...prev, [slot]: value } : prev))
+    setAttrsDirty(true)
   }
 
   const updateAttrField = <K extends keyof ProductAttributesRecord>(
@@ -1350,28 +1419,41 @@ export function ProductEditorSheet({
     setAttrsDirty(true)
   }
 
-  const handleSaveAttributes = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const persistAttributes = async (source: 'videos' | 'attributes') => {
     // P0-3 HARD LOCK + P1-3 mutex: Never submit attributes unless GET succeeded and no video upload is active!
     if (!activeId || !isAttrsLoaded || !attrs) return
     if (
       !canWriteAttrs ||
       savingAttrs ||
       savingAttrsRef.current ||
-      Boolean(videoUploadStatus) ||
-      uploadingVideoRef.current ||
+      anyVideoUploading ||
+      uploadingVideoSlotsRef.current.catalog_cover_video ||
+      uploadingVideoSlotsRef.current.video ||
       inFlightAttrSaves.has(activeId)
     ) {
       return
     }
 
+    if (areProductVideoUrlsDuplicate(attrs.catalog_cover_video, attrs.video)) {
+      toast.error(
+        t(
+          '首页/目录封面视频不能与商品详情展示视频使用同一地址，请更换其中一个视频链接',
+          'Home & catalog cover video cannot use the same URL as the product detail showcase video.'
+        )
+      )
+      return
+    }
+
     const seq = reqSeqRef.current
     const targetId = activeId
-    const normalized = normalizeProductAttributes(attrs)
+    const previousBaseline = { ...attrsVideoBaselineRef.current }
+    const payload = buildProductAttributesSavePayload(attrs, previousBaseline)
 
     const savePromise = adminApi
-      .updateProductAttributes(targetId, normalized)
-      .then(() => normalized)
+      .updateProductAttributes(targetId, payload)
+      .then(res =>
+        resolveSavedProductAttributesFromResponse(attrs, previousBaseline, res.product)
+      )
       .finally(() => {
         if (inFlightAttrSaves.get(targetId) === savePromise) {
           inFlightAttrSaves.delete(targetId)
@@ -1381,16 +1463,37 @@ export function ProductEditorSheet({
     inFlightAttrSaves.set(targetId, savePromise)
     savingAttrsRef.current = true
     setSavingAttrs(true)
+    setVideoConflictMessage(null)
 
     try {
-      const saved = await savePromise
+      const resolved = await savePromise
       if (!mountedRef.current || seq !== reqSeqRef.current) return
-      setAttrs(saved)
+      attrsVideoBaselineRef.current = resolved.baseline
+      setAttrs(resolved.attrs)
       setAttrsDirty(false)
-      toast.success(t('扩展属性与商品视频已保存', 'Extended attributes & video saved'))
+      setVideoConflictMessage(null)
+      toast.success(
+        source === 'videos'
+          ? t('商品视频已保存', 'Product videos saved')
+          : t('扩展属性与商品视频已保存', 'Extended attributes & videos saved')
+      )
     } catch (err) {
-      if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : t('保存扩展属性失败', 'Failed to save attributes'))
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
+      if (err instanceof AdminApiError && err.status === 409) {
+        const conflictMsg = t(
+          '该商品的视频配置刚被其他页面更新，您的当前编辑已保留。请点击「刷新最新配置」确认最新内容后再重新保存。',
+          'This product’s video configuration was updated by another session. Your current draft has been kept — refresh to load the latest version before saving again.'
+        )
+        setVideoConflictMessage(conflictMsg)
+        toast.error(conflictMsg)
+      } else {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : source === 'videos'
+              ? t('保存商品视频失败', 'Failed to save videos')
+              : t('保存扩展属性失败', 'Failed to save attributes')
+        )
       }
     } finally {
       const stillInFlight = inFlightAttrSaves.has(targetId)
@@ -1399,6 +1502,11 @@ export function ProductEditorSheet({
         setSavingAttrs(stillInFlight)
       }
     }
+  }
+
+  const handleSaveAttributes = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await persistAttributes('attributes')
   }
 
   // P2-3: Clean human-readable bilingual labels without raw internal keys
@@ -2816,7 +2924,7 @@ export function ProductEditorSheet({
                   )}
                 </TabsContent>
 
-                {/* TAB 3: IMAGES (P0-2), R2 VIDEO & EXTENDED ATTRIBUTES (P0-3) */}
+                {/* TAB 3: IMAGES (P0-2), PRODUCT VIDEOS & EXTENDED ATTRIBUTES (P0-3) */}
                 <TabsContent value="media" className="mt-0 space-y-6">
                   {/* Product Images & Thumbnail */}
                   <div className="rounded-lg border border-border bg-card p-4 space-y-4">
@@ -2941,11 +3049,270 @@ export function ProductEditorSheet({
                     )}
                   </div>
 
-                  {/* R2 Video & Extended Attributes Form (P0-3 HARD LOCK) */}
-                  <div className="rounded-lg border border-border bg-card p-4 space-y-5">
+                  {/* Product Videos Card (Independent Dual Slots, P0-3 Write Lock) */}
+                  <div
+                    className="rounded-lg border border-border bg-card p-4 space-y-4"
+                    data-testid="product-videos-card"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          {t('商品视频', 'Product Videos')}
+                        </h3>
+                        {attrsDirty && isAttrsLoaded && (
+                          <Badge variant="warning">{t('有未保存修改', 'Unsaved')}</Badge>
+                        )}
+                      </div>
+                      {isAttrsLoaded &&
+                        attrs &&
+                        (canWriteAttrs ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={savingAttrs || anyVideoUploading || !isAttrsLoaded}
+                            onClick={() => void persistAttributes('videos')}
+                            data-testid="save-product-videos-btn"
+                          >
+                            {savingAttrs && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            {t('保存视频', 'Save Videos')}
+                          </Button>
+                        ) : (
+                          <Badge variant="muted" className="text-[11px]">
+                            <Lock className="h-3 w-3" />
+                            {t('仅限查看', 'Read-only')}
+                          </Badge>
+                        ))}
+                    </div>
+
+                    {attrsLoadState.status === 'loading' || attrsLoadState.status === 'idle' ? (
+                      <div className="space-y-3" data-testid="videos-loading">
+                        <Skeleton className="h-24 w-full" />
+                        <Skeleton className="h-24 w-full" />
+                      </div>
+                    ) : attrsLoadState.status === 'error' || !isAttrsLoaded || !attrs ? (
+                      <Alert variant="destructive" data-testid="videos-load-error">
+                        <AlertTriangle className="h-4 w-4" />
+                        <AlertTitle>
+                          {t('商品视频加载失败（已禁止写入以防覆盖）', 'Product Videos Load Failed (Write Locked)')}
+                        </AlertTitle>
+                        <AlertDescription className="mt-2 flex flex-col gap-3">
+                          <span>
+                            {attrsLoadState.errorMessage ||
+                              t('无法读取当前商品视频配置，请先重试加载成功后再修改。', 'Could not load current product videos. Retry before editing.')}
+                          </span>
+                          {activeId && (
+                            <div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void loadAttrsSection(activeId)}
+                                data-testid="videos-retry-btn"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                {t('重新加载视频配置', 'Retry Loading Videos')}
+                              </Button>
+                            </div>
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    ) : (
+                      <div className="space-y-4">
+                        {videoConflictMessage && (
+                          <Alert variant="warning" data-testid="videos-conflict-alert">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertTitle>
+                              {t('视频配置存在并发更新冲突', 'Concurrent Video Update Detected')}
+                            </AlertTitle>
+                            <AlertDescription className="mt-1.5 flex flex-col gap-2.5">
+                              <span>{videoConflictMessage}</span>
+                              {activeId && (
+                                <div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => void loadAttrsSection(activeId)}
+                                    data-testid="videos-conflict-refresh-btn"
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                    {t('刷新最新配置', 'Refresh Latest')}
+                                  </Button>
+                                </div>
+                              )}
+                            </AlertDescription>
+                          </Alert>
+                        )}
+                        {isDuplicateVideoUrl && (
+                          <Alert variant="destructive" data-testid="videos-same-url-error">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertDescription>
+                              {t(
+                                '首页/目录封面视频不能与商品详情展示视频使用同一地址，请更换其中一个视频链接。',
+                                'Home & catalog cover video cannot use the same URL as the product detail showcase video. Please use different video links.'
+                              )}
+                            </AlertDescription>
+                          </Alert>
+                        )}
+                        {(
+                          [
+                            {
+                              slot: 'catalog_cover_video' as const,
+                              prefix: 'cover-video',
+                              inputId: 'attr-cover-video-url',
+                              title: t('首页 / 目录封面视频', 'Home & Catalog Cover Video'),
+                              description: t(
+                                '上传后，首页、目录瀑布流、收藏与分享商品卡片将仅展示此视频；商品详情页不展示',
+                                'When set, product cards across home, catalog waterfall, wishlist, and shared collections show only this video. Not shown on product detail pages.'
+                              ),
+                              placeholder: 'https://img.365d4u.com/cover-video.mp4',
+                              fileInputRef: coverVideoFileInputRef,
+                            },
+                            {
+                              slot: 'video' as const,
+                              prefix: 'detail-video',
+                              inputId: 'attr-detail-video-url',
+                              title: t('商品详情展示视频', 'Product Detail Showcase Video'),
+                              description: t(
+                                '展示在商品详情页画廊；未上传封面视频时目录卡片沿用此视频',
+                                'Shown in the product detail gallery. Catalog cards also fall back to this video when no cover video is set.'
+                              ),
+                              placeholder: 'https://img.365d4u.com/showcase-video.mp4',
+                              fileInputRef: detailVideoFileInputRef,
+                            },
+                          ] as const
+                        ).map(cfg => {
+                          const slotUrl = attrs[cfg.slot]
+                          const slotStatus = videoUploadStatusBySlot[cfg.slot]
+                          const slotError = videoUploadErrorBySlot[cfg.slot]
+                          const hasVideo = Boolean(slotUrl.trim())
+                          return (
+                            <div
+                              key={cfg.slot}
+                              data-testid={`${cfg.prefix}-slot`}
+                              className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="space-y-1 min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <Film className="h-4 w-4 text-muted-foreground shrink-0" />
+                                    <Label htmlFor={cfg.inputId} className="text-sm font-medium text-foreground">
+                                      {cfg.title}
+                                    </Label>
+                                  </div>
+                                  <p
+                                    className="text-xs text-muted-foreground leading-relaxed"
+                                    data-testid={`${cfg.prefix}-desc`}
+                                  >
+                                    {cfg.description}
+                                  </p>
+                                </div>
+
+                                {canWriteAttrs && (
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <input
+                                      ref={cfg.fileInputRef}
+                                      type="file"
+                                      accept="video/mp4,video/quicktime,.mp4,.m4v,.mov"
+                                      disabled={Boolean(slotStatus) || savingAttrs}
+                                      className="sr-only"
+                                      onChange={e => void handleUploadProductVideo(cfg.slot, e)}
+                                      data-testid={`${cfg.prefix}-file-input`}
+                                    />
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={Boolean(slotStatus) || savingAttrs}
+                                      onClick={() => cfg.fileInputRef.current?.click()}
+                                      data-testid={`${cfg.prefix}-upload-btn`}
+                                    >
+                                      {slotStatus ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Upload className="h-3.5 w-3.5" />
+                                      )}
+                                      {hasVideo
+                                        ? t('替换视频', 'Replace Video')
+                                        : t('上传视频 (MP4)', 'Upload Video (MP4)')}
+                                    </Button>
+                                    {hasVideo && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={Boolean(slotStatus) || savingAttrs}
+                                        onClick={() => updateVideoField(cfg.slot, '')}
+                                        data-testid={`${cfg.prefix}-clear-btn`}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        {t('清除', 'Clear')}
+                                      </Button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              <Input
+                                id={cfg.inputId}
+                                data-testid={`${cfg.prefix}-url-input`}
+                                disabled={!canWriteAttrs || savingAttrs || Boolean(slotStatus)}
+                                className="font-mono text-xs bg-background"
+                                value={slotUrl}
+                                onChange={e => updateVideoField(cfg.slot, e.target.value)}
+                                placeholder={cfg.placeholder}
+                              />
+
+                              {slotStatus && (
+                                <p
+                                  className="text-xs text-foreground/85"
+                                  role="status"
+                                  data-testid={`${cfg.prefix}-status`}
+                                >
+                                  {slotStatus}
+                                </p>
+                              )}
+                              {slotError && (
+                                <p
+                                  className="text-xs text-red-600"
+                                  role="alert"
+                                  data-testid={`${cfg.prefix}-error`}
+                                >
+                                  {slotError}
+                                </p>
+                              )}
+
+                              {hasVideo && (
+                                <div
+                                  className="flex items-center gap-3 rounded-md border border-border bg-card p-2"
+                                  data-testid={`${cfg.prefix}-preview`}
+                                >
+                                  <video
+                                    src={slotUrl}
+                                    controls
+                                    preload="metadata"
+                                    className="h-20 w-36 rounded bg-zinc-900 object-cover shrink-0"
+                                  />
+                                  <span className="text-xs font-mono text-muted-foreground break-all">
+                                    {slotUrl}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Extended Attributes Form (P0-3 HARD LOCK) */}
+                  <div
+                    className="rounded-lg border border-border bg-card p-4 space-y-5"
+                    data-testid="product-attrs-card"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">
-                        {t('商品视频与扩展属性', 'Product Video & Extended Attributes')}
+                        {t('扩展属性', 'Extended Attributes')}
                       </h3>
                       {attrsDirty && isAttrsLoaded && (
                         <Badge variant="warning">{t('有未保存修改', 'Unsaved')}</Badge>
@@ -2986,94 +3353,6 @@ export function ProductEditorSheet({
                       </Alert>
                     ) : (
                       <form onSubmit={e => void handleSaveAttributes(e)} className="space-y-5">
-                        {/* R2 Video Uploader */}
-                        <div className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <Film className="h-4 w-4 text-muted-foreground" />
-                              <Label htmlFor="attr-video-url">
-                                {t('展示视频链接', 'Showcase Video URL')}
-                              </Label>
-                            </div>
-                            {canWriteAttrs && (
-                              <div className="flex items-center gap-2">
-                                <input
-                                  ref={videoFileInputRef}
-                                  type="file"
-                                  accept="video/mp4,video/quicktime,.mp4,.m4v,.mov"
-                                  disabled={Boolean(videoUploadStatus) || savingAttrs}
-                                  className="sr-only"
-                                  onChange={e => void handleUploadR2Video(e)}
-                                  data-testid="r2-video-file-input"
-                                />
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={Boolean(videoUploadStatus) || savingAttrs}
-                                  onClick={() => videoFileInputRef.current?.click()}
-                                  data-testid="r2-video-upload-btn"
-                                >
-                                  {videoUploadStatus ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : (
-                                    <Upload className="h-3.5 w-3.5" />
-                                  )}
-                                  {videoUploadStatus
-                                    ? t('视频上传中…', 'Uploading video…')
-                                    : t('上传视频 (MP4)', 'Upload Video (MP4)')}
-                                </Button>
-                                {attrs.video && (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => updateAttrField('video', '')}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                    {t('清除', 'Clear')}
-                                  </Button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <Input
-                            id="attr-video-url"
-                            data-testid="r2-video-url-input"
-                            disabled={!canWriteAttrs || savingAttrs}
-                            className="font-mono text-xs bg-background"
-                            value={attrs.video}
-                            onChange={e => updateAttrField('video', e.target.value)}
-                            placeholder="https://img.3654u.top/video-....mp4"
-                          />
-
-                          {videoUploadStatus && (
-                            <p className="text-xs text-foreground/85" role="status" data-testid="r2-video-status">
-                              {videoUploadStatus}
-                            </p>
-                          )}
-                          {videoUploadError && (
-                            <p className="text-xs text-red-600" role="alert">
-                              {videoUploadError}
-                            </p>
-                          )}
-
-                          {attrs.video && (
-                            <div className="flex items-center gap-3 rounded-md border border-border bg-card p-2">
-                              <video
-                                src={attrs.video}
-                                controls
-                                preload="metadata"
-                                className="h-20 w-36 rounded bg-zinc-900 object-cover shrink-0"
-                              />
-                              <span className="text-xs font-mono text-muted-foreground break-all">
-                                {attrs.video}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
                         {/* Text Attributes */}
                         <div className="grid grid-cols-1 gap-4">
                           {PRODUCT_ATTRIBUTE_TEXT_KEYS.map(key => (
@@ -3166,11 +3445,11 @@ export function ProductEditorSheet({
                           <div className="flex items-center justify-end border-t border-border pt-3">
                             <Button
                               type="submit"
-                              disabled={savingAttrs || Boolean(videoUploadStatus) || !isAttrsLoaded}
+                              disabled={savingAttrs || anyVideoUploading || !isAttrsLoaded}
                               data-testid="save-product-attrs-btn"
                             >
                               {savingAttrs && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                              {t('保存扩展属性与视频', 'Save Attributes & Video')}
+                              {t('保存扩展属性与视频', 'Save Attributes & Videos')}
                             </Button>
                           </div>
                         )}

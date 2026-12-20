@@ -15,8 +15,10 @@ import {
 } from '../../src/lib/format.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
 import {
+  areProductVideoUrlsDuplicate,
   buildModerationReviewPayload,
   buildPendingModerationQueue,
+  buildProductAttributesSavePayload,
   buildProductCommentThreads,
   buildProductPricingFormState,
   buildVariantPriceUpdatePayload,
@@ -29,12 +31,14 @@ import {
   isTrustedOfficialDiscussionAuthor,
   MAX_ESTIMATED_PRICE_NOTE_LENGTH,
   mergeProductMetadataSafely,
+  normalizeComparableVideoUrl,
   normalizeProductAttributes,
   OFFICIAL_CONCIERGE_NAME,
   productHintsCustomQuote,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
   resolveHighCustomCategoryIds,
+  resolveSavedProductAttributesFromResponse,
   updateProductPricingDeposit,
   updateProductPricingMode,
   updateProductPricingSelfServe,
@@ -548,11 +552,77 @@ test('Product metadata shallow merge preserves unrelated top-level and legacy ke
     specifications: '14K Gold',
     semi_full_payment_only: true,
     sort: '12',
+    catalog_cover_video: 'https://img.365d4u.com/cover.mp4',
     video: 'https://img.3654u.top/v.mp4',
   })
   assert.equal(attrs.full_payment_only, true)
   assert.equal(attrs.semi_full_payment_only, true)
   assert.equal(attrs.sort, 12)
+  assert.equal(attrs.catalog_cover_video, 'https://img.365d4u.com/cover.mp4')
+  assert.equal(attrs.video, 'https://img.3654u.top/v.mp4')
+
+  const attrsWithoutCover = normalizeProductAttributes({
+    catalog_cover_video: null,
+    video: 'https://img.3654u.top/detail.mp4',
+  })
+  assert.equal(attrsWithoutCover.catalog_cover_video, '')
+  assert.equal(attrsWithoutCover.video, 'https://img.3654u.top/detail.mp4')
+
+  // Partial save payload omits unchanged video slots and attaches expected baseline for dirty slots
+  const baseline = { catalog_cover_video: '', video: '' }
+  const onlyDetailChanged = buildProductAttributesSavePayload(
+    { ...attrsWithoutCover, catalog_cover_video: '', video: 'https://img.365d4u.com/detail-new.mp4' },
+    baseline
+  )
+  assert.equal(Object.hasOwn(onlyDetailChanged, 'catalog_cover_video'), false)
+  assert.equal(Object.hasOwn(onlyDetailChanged, 'expected_catalog_cover_video'), false)
+  assert.equal(onlyDetailChanged.video, 'https://img.365d4u.com/detail-new.mp4')
+  assert.equal(onlyDetailChanged.expected_video, '')
+
+  const onlyCoverChanged = buildProductAttributesSavePayload(
+    { ...attrsWithoutCover, catalog_cover_video: 'https://img.365d4u.com/cover-new.mp4', video: '' },
+    baseline
+  )
+  assert.equal(onlyCoverChanged.catalog_cover_video, 'https://img.365d4u.com/cover-new.mp4')
+  assert.equal(onlyCoverChanged.expected_catalog_cover_video, '')
+  assert.equal(Object.hasOwn(onlyCoverChanged, 'video'), false)
+  assert.equal(Object.hasOwn(onlyCoverChanged, 'expected_video'), false)
+
+  // Duplicate URL detection normalizes host case, fragment, and RFC 3986 unreserved percent-encoding while preserving path case & reserved %2F
+  assert.equal(normalizeComparableVideoUrl('https://IMG.365D4U.COM/clip.mp4#t=1'), 'https://img.365d4u.com/clip.mp4')
+  assert.equal(normalizeComparableVideoUrl('https://img.3654u.top/test_c365/medusa/%63atalog.mp4'), 'https://img.3654u.top/test_c365/medusa/catalog.mp4')
+  assert.equal(normalizeComparableVideoUrl('https://img.3654u.top/test_c365/medusa/%2f%e5%9b%be.mp4'), 'https://img.3654u.top/test_c365/medusa/%2F%E5%9B%BE.mp4')
+  assert.equal(
+    areProductVideoUrlsDuplicate('https://img.365d4u.com/clip.mp4', 'https://IMG.365D4U.COM/clip.mp4'),
+    true
+  )
+  assert.equal(
+    areProductVideoUrlsDuplicate('https://img.3654u.top/test_c365/medusa/catalog.mp4', 'https://img.3654u.top/test_c365/medusa/%63atalog.mp4'),
+    true
+  )
+  assert.equal(
+    areProductVideoUrlsDuplicate('https://img.3654u.top/test_c365/medusa/Catalog.mp4', 'https://img.3654u.top/test_c365/medusa/%63atalog.mp4'),
+    false
+  )
+  assert.equal(
+    areProductVideoUrlsDuplicate('https://img.365d4u.com/cover.mp4', 'https://img.365d4u.com/detail.mp4'),
+    false
+  )
+
+  // Response reconciliation syncs concurrent changes from server metadata
+  const reconciled = resolveSavedProductAttributesFromResponse(
+    { ...attrsWithoutCover, catalog_cover_video: '', video: 'https://img.365d4u.com/detail-new.mp4' },
+    baseline,
+    {
+      metadata: {
+        catalog_cover_video: 'https://img.365d4u.com/tab-a-cover.mp4',
+        legacy: { video: 'https://img.365d4u.com/detail-new.mp4' },
+      },
+    }
+  )
+  assert.equal(reconciled.attrs.catalog_cover_video, 'https://img.365d4u.com/tab-a-cover.mp4')
+  assert.equal(reconciled.baseline.catalog_cover_video, 'https://img.365d4u.com/tab-a-cover.mp4')
+  assert.equal(reconciled.attrs.video, 'https://img.365d4u.com/detail-new.mp4')
 })
 
 test('Category tree projection handles hierarchy, rank sorting, visibility badges, and cycle safety', () => {

@@ -13,11 +13,11 @@ export class UploadError extends Error {
 
 export function openStorage() {
   if ((process.env.MEDUSA_MEDIA_PROVIDER || 'r2') !== 'r2') {
-    throw new UploadError(503, 'R2 uploads are currently unavailable.', 'UPLOAD_UNAVAILABLE')
+    throw new UploadError(503, 'Media uploads are currently unavailable. Please try again later.', 'UPLOAD_UNAVAILABLE')
   }
   const { publicFiles: config } = r2FileOptions()
   if (!config.endpoint || !config.access_key_id || !config.secret_access_key || !config.prefix) {
-    throw new UploadError(503, 'R2 uploads are currently unavailable.', 'UPLOAD_UNAVAILABLE')
+    throw new UploadError(503, 'Media uploads are currently unavailable. Please try again later.', 'UPLOAD_UNAVAILABLE')
   }
   const client = new S3Client({
     endpoint: config.endpoint,

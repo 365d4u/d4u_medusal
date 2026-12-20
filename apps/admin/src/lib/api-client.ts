@@ -886,7 +886,7 @@ export const adminApi = {
   },
   updateProductAttributes(
     productId: string,
-    attributes: ProductAttributesRecord
+    attributes: ProductAttributesRecord | Record<string, unknown>
   ): Promise<{ product?: AdminProductSummary }> {
     return requestJson('/api/admin/store-management/product-attributes', {
       method: 'POST',

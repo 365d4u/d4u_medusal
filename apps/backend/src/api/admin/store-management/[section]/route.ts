@@ -5,10 +5,12 @@ import {randomUUID,createHash} from 'node:crypto'
 import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
 import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
 import {mergeHomepageSettings,readHomepageSettings,validateHomepageUpdate} from '../../../../lib/homepage-settings'
-import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,validAdminMediaUrl,WEBSITE_CONTENT} from '../../../../lib/store-management'
+import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
+import {adminProductVideo,assertDistinctProductVideos} from '../../../../lib/admin-product-video'
 const actor=(req:any)=>req.auth_context.actor_id
 // Compare the stored document before applying any read-time defaults.
 const websiteVersion=(stored:unknown)=>createHash('sha256').update(JSON.stringify(stored||{})).digest('hex')
+const baselineVideo=(value:unknown)=>typeof value==='string'?value.trim():''
 export async function GET(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section
  res.setHeader('Cache-Control','private, no-store')
@@ -38,7 +40,8 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
   const p=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(String(req.query.id),{select:['id','title','metadata']})
   const legacy:any=p.metadata?.legacy||{}
   const fullPaymentOnly=isSemiFullPaymentOnly(legacy)
-  return res.json({product:p,attributes:{...legacy,full_payment_only:fullPaymentOnly,semi_full_payment_only:fullPaymentOnly}})
+  return res.json({product:p,attributes:{...legacy,catalog_cover_video:p.metadata?.catalog_cover_video ?? null,
+   full_payment_only:fullPaymentOnly,semi_full_payment_only:fullPaymentOnly}})
  }
  return res.status(404).json({message:'Page not found'})
 }
@@ -111,20 +114,45 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
    if(!Number.isSafeInteger(input.fresh_drops_weight)||input.fresh_drops_weight<0)throw bad('Fresh Drops weight must be a non-negative integer.')
    patch.fresh_drops_weight=input.fresh_drops_weight
   }
-  const video=String(input.video||'')
-  patch.video=video
-  await editContent('product-attribute-history:'+body.id,actor(req),async(history,client)=>{
-   const {rows}=await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[body.id])
-   if(!rows.length)throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found.')
-   const retainsSavedVideo=video===rows[0].metadata?.legacy?.video&&/^https?:\/\//.test(video)
-   if(video&&!retainsSavedVideo&&!validAdminMediaUrl(video))throw bad('Upload videos to the store media library.')
-   await client.query(`UPDATE product SET metadata=jsonb_set(
-     CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END, '{legacy}',
-     CASE WHEN jsonb_typeof(metadata->'legacy') = 'object' THEN metadata->'legacy' ELSE '{}'::jsonb END || $2::jsonb),
-     updated_at=now() WHERE id=$1`,
-    [body.id,JSON.stringify(patch)])
-   return {revision:(history?.revision||0)+1,attributes:patch}
-  })
+  if(input.expected_catalog_cover_video!==undefined&&input.expected_catalog_cover_video!==null&&typeof input.expected_catalog_cover_video!=='string')throw bad('Invalid expected_catalog_cover_video')
+  if(input.expected_video!==undefined&&input.expected_video!==null&&typeof input.expected_video!=='string')throw bad('Invalid expected_video')
+  const cover=input.catalog_cover_video===undefined ? undefined : adminProductVideo(input.catalog_cover_video)
+  try{
+   await editContent('product-attribute-history:'+body.id,actor(req),async(history,client)=>{
+    const {rows}=await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[body.id])
+    if(!rows.length)throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found.')
+    // Editing a cover must not force a re-upload of an unchanged imported detail video.
+    const current=rows[0].metadata
+    if(input.expected_catalog_cover_video!==undefined&&baselineVideo(input.expected_catalog_cover_video)!==baselineVideo(current?.catalog_cover_video)){
+     throw new MedusaError(MedusaError.Types.CONFLICT,'Home & catalog cover video was updated by another session. Refresh to load the latest version before saving.','PRODUCT_VIDEO_CONFLICT')
+    }
+    if(input.expected_video!==undefined&&baselineVideo(input.expected_video)!==baselineVideo(current?.legacy?.video)){
+     throw new MedusaError(MedusaError.Types.CONFLICT,'Product detail showcase video was updated by another session. Refresh to load the latest version before saving.','PRODUCT_VIDEO_CONFLICT')
+    }
+    const nextPatch:Record<string,unknown>={...patch}
+    if(input.video!==undefined){
+     const retained=typeof input.video==='string'&&input.video===current?.legacy?.video&&/^https?:\/\//.test(input.video)
+     nextPatch.video=retained ? input.video : adminProductVideo(input.video) ?? ''
+    }
+    const effectiveCover=cover===undefined ? current?.catalog_cover_video ?? null : cover
+    const effectiveDetail=input.video===undefined ? (typeof current?.legacy?.video==='string' ? current.legacy.video : '') : nextPatch.video
+    assertDistinctProductVideos(effectiveCover,effectiveDetail)
+    // Omitted covers survive older clients and partial saves. Only an explicit clear removes the top-level key.
+    await client.query(`UPDATE product SET metadata=jsonb_set(
+      CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END, '{legacy}',
+      CASE WHEN jsonb_typeof(metadata->'legacy') = 'object' THEN metadata->'legacy' ELSE '{}'::jsonb END || $2::jsonb)
+      - $3::text[] || $4::jsonb,
+      updated_at=now() WHERE id=$1`,
+     [body.id,JSON.stringify(nextPatch),cover===null ? ['catalog_cover_video'] : [],JSON.stringify(cover ? {catalog_cover_video:cover} : {})])
+    return {revision:(history?.revision||0)+1,attributes:{...nextPatch,video:effectiveDetail,
+     catalog_cover_video:effectiveCover}}
+   })
+  }catch(error){
+   if(error instanceof MedusaError && error.type===MedusaError.Types.CONFLICT && typeof res.status==='function'){
+    return res.status(409).json({code:error.code||'PRODUCT_VIDEO_CONFLICT',message:error.message})
+   }
+   throw error
+  }
   const product=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(body.id,{relations:['options','options.values','tags']})
   return res.json({product})
  }
