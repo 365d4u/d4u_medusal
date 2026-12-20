@@ -1550,7 +1550,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     )
   })
 
-  it('keeps /pay/inv_... manual invoice checkout, return confirmation, and /payit/* 302 redirect intact with zero regressions', async () => {
+  it('keeps the /payit/ URL on manual invoices and confirms payment returns on /pay/inv_...', async () => {
     const req = request({
       host: HOST,
       port,
@@ -1563,13 +1563,16 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       },
     })
     req.end()
-    const [redirectRes] = await once(req, 'response')
-    redirectRes.resume()
-    assert.equal(redirectRes.statusCode, 302)
-    assert.equal(redirectRes.headers.location, INVOICE_PATH)
+    const [invoiceResponse] = await once(req, 'response')
+    invoiceResponse.resume()
+    assert.equal(invoiceResponse.statusCode, 200)
+    assert.equal(invoiceResponse.headers.location, undefined)
+    assert.match(invoiceResponse.headers['cache-control'], /no-store/)
 
-    await page.goto(INVOICE_PATH)
+    const alias = `/payit/200005/${LEGACY_INVOICE_KEY}`
+    await page.goto(alias)
     await page.getByTestId('invoice-pay-button').waitFor()
+    assert.equal(new URL(page.url()).pathname, alias)
     const unpaidText = await page.locator('main').innerText()
     assert.match(unpaidText, /Custom Engraving Adjustment/)
     assert.match(unpaidText, /\$120\.50/)
