@@ -100,17 +100,19 @@ function setup(t: TestContext, active: { id: string; name: string }[] = []) {
 }
 
 function response() {
-  return { code: 200, data: undefined as any, cookies: {} as Record<string,string>, setHeader() {},
+  return { code: 200, data: undefined as any, cookies: {} as Record<string,string>, headers: {} as Record<string,string>,
+    setHeader(key: string, value: string) { this.headers[key.toLowerCase()] = value },
     cookie(key: string, value: string) { this.cookies[key] = value }, clearCookie() {},
     status(n: number) { this.code = n; return this }, type() { return this },
     send(data: any) { this.data = data }, json(data: any) { this.data = data; return this },
     redirect(n: number, url: string) { this.code = n; this.data = url } }
 }
 
-async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one) {
+async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.3.0') {
   const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
     method: ['whoami','taxonomy','products/status'].includes(path) ? 'GET' : 'POST',
-    get: (name: string) => name === 'Authorization' && token ? 'Bearer ' + token : undefined }
+    get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
+      name === 'Authorization' && token ? 'Bearer ' + token : undefined }
   const res = response()
   let allowed = false
   await requireCliStaffAuth(req, res as any, () => catalogAccess(req, res as any, () => { allowed = true }))
@@ -118,6 +120,26 @@ async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, 
   assert.equal(req.auth_context, undefined)
   return res
 }
+
+test('catalog rejects old or missing versions before IAM and reports the configured release policy', async t => {
+  setup(t)
+  for (const version of [null, '0.1.0', '0.2.0', 'v0.3.0', '1.0.0-pre']) {
+    const res = await call('whoami', {}, {}, '', version)
+    assert.equal(res.code, 426)
+    assert.deepEqual(res.data, {
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.3.0', latest_version: '0.3.0',
+      message: '当前 d4u CLI 版本过低（需 >= 0.3.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
+    })
+  }
+  process.env.D4U_CLI_LATEST_VERSION = '0.10.0'
+  const allowed = await call('whoami')
+  assert.equal(allowed.code, 200)
+  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.3.0')
+  assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.10.0')
+  process.env.D4U_CLI_MIN_VERSION = '0.4.0'
+  assert.equal((await call('products/upsert')).code, 426)
+  assert.equal((await call('whoami', {}, {}, one, '0.10.0')).code, 200)
+})
 
 test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolation and logout', async t => {
   setup(t)
@@ -253,6 +275,7 @@ test('catalog principal stays isolated and other admin routes retain both staff 
   const staff = config.find(r => r.middlewares?.includes(authenticateStaffIam))!
   assert.deepEqual(staff.middlewares, [authenticateStaffIam, adminIntegrationAccess])
   assert.deepEqual(config.filter(r => r.middlewares?.includes(catalogAccess)).map(r => r.matcher), ['/admin/catalog-cli/*'])
+  assert.deepEqual(config.filter(r => r.middlewares?.includes(requireCliStaffAuth)).map(r => r.matcher), ['/admin/catalog-cli/*'])
   assert.deepEqual(config.find(r => r.matcher === '/admin/catalog-cli/*')?.middlewares, [requireCliStaffAuth, catalogAccess])
   assert.equal((staff.matcher as RegExp).test('/admin/catalog-cli/whoami'), false)
   for (const path of ['orders','customers','payment-bills','invoices','staff','staff-access','settings','products','catalog-cli-other']) {

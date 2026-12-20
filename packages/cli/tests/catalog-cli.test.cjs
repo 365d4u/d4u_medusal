@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync, execFileSync } = require('node:child_process')
+const { createHash } = require('node:crypto')
+const sharp = require('sharp')
 const http = require('node:http')
 const { once } = require('node:events')
 const { tmpdir } = require('node:os')
@@ -25,7 +27,8 @@ function workspace(t) {
     const shim = join(dir, 'tty.cjs')
     if (tty) fs.writeFileSync(shim, 'process.stdin.isTTY = process.stdout.isTTY = true')
     const child = spawn(process.execPath, [...(tty ? ['--require', shim] : []), bin, ...args, ...(human ? [] : ['--json'])], {
-      cwd: dir, env: { ...process.env, HOME: dir, USERPROFILE: dir, D4U_API_URL: '', D4U_TOKEN: '', ...env },
+      cwd: dir, env: { ...process.env, HOME: dir, USERPROFILE: dir, D4U_API_URL: '', D4U_TOKEN: '',
+        D4U_FFMPEG_PATH: '__MISSING__', ...env },
     })
     let out = '', err = ''
     child.stdout.on('data', data => out += data)
@@ -96,6 +99,7 @@ async function mock(t) {
     }
     if (req.method === 'PUT') {
       assert.ok(!req.headers.authorization)
+      assert.equal(req.headers['x-d4u-cli-version'], undefined)
       const item = uploads[Number(path.pathname.split('/').pop())]
       assert.equal(req.headers['content-type'], item.content_type)
       assert.equal(raw.length, item.content_length)
@@ -103,6 +107,8 @@ async function mock(t) {
       return send({})
     }
     const body = raw.length ? JSON.parse(raw) : undefined
+    assert.equal(req.headers['x-d4u-cli-version'], '0.3.0')
+    assert.equal(req.headers['user-agent'], 'd4u-cli/0.3.0')
     const action = path.pathname.replace('/admin/catalog-cli/', '').replace('/auth/staff/iam/cli/', '')
     calls.push({ action, body })
     if (action === 'start' || action === 'poll') {
@@ -116,6 +122,8 @@ async function mock(t) {
       return send({ status: 'approved', access_token: token, expires_at: new Date(Date.now()+3600000).toISOString(), user })
     }
     assert.equal(req.headers.authorization, 'Bearer ' + token)
+    if (state.minVersion) res.setHeader('X-D4U-CLI-Min-Version', state.minVersion)
+    if (state.upgrade?.action === action) return send(state.upgrade.body, state.upgrade.status)
     if (state.error) return send({ message: 'Access denied', permission: 'products' }, state.error)
     switch (action) {
       case 'logout': return send({ logged_out: true })
@@ -247,28 +255,27 @@ test('failed login, unsafe browser redirect, live permission denial and revoked 
   assert.equal(fs.existsSync(join(dir,'.d4u/credentials.json')), false)
 })
 
-test('upload uses optional WebP optimization when available and recomputes hashes after edits', async t => {
+test('upload forces 2048px WebP, isolates legacy cache keys and recomputes hashes after edits', async t => {
   const { put, run } = workspace(t)
-  const { env, uploads } = await mock(t)
-  let sharp
-  try { sharp = require('sharp') } catch {}
-  const bytes = sharp
-    ? await sharp({ create: { width: 3200, height: 1300, channels: 3, background: 'red' } }).png().toBuffer()
-    : Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+  const { env, uploads, base } = await mock(t)
+  const bytes = await sharp({ create: { width: 3200, height: 1300, channels: 3, background: 'red' } }).png().toBuffer()
+  const hash = createHash('sha256').update(bytes).digest('hex')
+  put('.d4u-upload-cache.json', { [base]: { [hash]: sample.images[0] } })
   put('image.png', bytes)
   put('product.json', { ...sample, images: ['image.png'] })
-  await run(['catalog','push','.'], { env })
-  if (sharp) {
-    assert.equal(uploads[0].content_type, 'image/webp')
-    assert.equal((await sharp(uploads[0].content).metadata()).width, 2048)
-    assert.ok(uploads[0].content.length < bytes.length)
-  } else assert.deepEqual(uploads[0].content, bytes)
+  const result = await run(['catalog','push','.'], { env })
+  assert.equal(uploads[0].content_type, 'image/webp')
+  assert.equal((await sharp(uploads[0].content).metadata()).width, 2048)
+  assert.ok(uploads[0].content.length < bytes.length)
+  assert.deepEqual(result.media, [{ handle: sample.handle, name: 'image.png', before_bytes: bytes.length,
+    after_bytes: uploads[0].content.length, content_type: 'image/webp', action: 'compressed', cached: false }])
+  assert.match(await run(['catalog','push','.'], { env, human: true }), /image.png: .* -> .*image\/webp, compressed, cached/)
   put('image.png', Buffer.concat([bytes, Buffer.alloc(8)]))
   await run(['catalog','push','.'], { env })
   assert.equal(uploads.length, 2)
 })
 
-test('bundled CLI runs without sharp and interactive confirmation defaults to no', async t => {
+test('standalone CLI blocks validation and upload without sharp, interactive confirmation defaults to no', async t => {
   const { dir, put, run } = workspace(t)
   const { uploads, calls, env } = await mock(t)
   const bin = join(dir, 'standalone.cjs')
@@ -276,10 +283,208 @@ test('bundled CLI runs without sharp and interactive confirmation defaults to no
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
   put('image.png', png)
   put('product.json', { ...sample, images: ['image.png'] })
-  await run(['catalog','push','.'], { env, bin })
-  assert.deepEqual(uploads[0].content, png)
+  for (const args of [['validate','.','--offline'], ['push','.','--dry-run'], ['push','.']]) {
+    const result = await run(['catalog',...args], { env, bin, code: 1 })
+    assert.deepEqual(result.media_tools, { sharp: false, ffmpeg: false })
+    assert.match(result.error, /sharp.*upgrade --force/)
+  }
+  assert.equal(uploads.length, 0)
+  await run(['catalog','push','.'], { env })
   const args = ['catalog','publish',sample.handle]
   assert.equal((await run(args, { env, bin, tty: 'n' })).cancelled, true)
   assert.ok(!calls.some(c => c.action === 'products/publish'))
   assert.equal((await run(args, { env, bin, tty: 'y' })).published.length, 1)
+})
+
+const validate = ['catalog','validate','.','--offline']
+const push = ['catalog','push','.']
+const MiB = 1024 ** 2
+
+test('large PNGs compress before the 10 MiB check, GIF and smaller originals keep their bytes, corrupt inputs fail', async t => {
+  const { put, run, read, dir } = workspace(t)
+  const { uploads, env, base } = await mock(t)
+  const large = await sharp({ create: { width: 2000, height: 1900, channels: 3, background: 'red' } })
+    .png({ compressionLevel: 0 }).toBuffer()
+  assert.ok(large.length > 10 * MiB)
+  const small = await sharp({ create: { width: 5, height: 5, channels: 3, background: 'red' } }).webp({ lossless: true }).toBuffer()
+  put('large.png', large)
+  put('small.webp', small)
+  put('motion.gif', gif)
+  put('product.json', { ...sample, images: ['large.png', 'small.webp', 'motion.gif'] })
+  const result = await run(push, { env })
+  const contents = name => uploads.find(u => u.filename === name).content
+  assert.equal((await sharp(contents('large.webp')).metadata()).width, 2000)
+  assert.ok(contents('large.webp').length < 10 * MiB)
+  assert.deepEqual(contents('small.webp'), small)
+  assert.deepEqual(contents('motion.gif'), gif)
+  assert.equal(result.media.length, 3)
+  const keys = Object.keys(read('.d4u-upload-cache.json')[base])
+  assert.equal(keys.filter(key => key.startsWith('image:v3:2048:q82:')).length, 2)
+  assert.ok(keys.some(key => key.startsWith('raw:')))
+  put('large.png', large.subarray(0, 10))
+  assert.match((await run(push, { env, code: 1 })).failed[0].message, /sharp.*large.png/)
+  assert.equal(uploads.length, 3)
+  fs.truncateSync(join(dir, 'large.png'), 50 * MiB + 1)
+  assert.match((await run(validate, { code: 1 })).error, /50 MiB/)
+})
+
+test('missing ffmpeg allows only MP4 up to the exact slot limits and explains passthrough or installation', async t => {
+  const { dir, put, run } = workspace(t)
+  const { uploads, env } = await mock(t)
+  for (const [slot, max] of [['catalog_cover_video', 8], ['video', 20]]) {
+    put('product.json', { ...sample, [slot]: 'clip.mov' })
+    put('clip.mov', Buffer.from('....ftypqt  '))
+    const missing = await run(validate, { code: 1 })
+    assert.deepEqual(missing.media_tools, { sharp: true, ffmpeg: false })
+    assert.match(missing.error, /brew install ffmpeg.*winget install Gyan.FFmpeg/)
+    put('product.json', { ...sample, [slot]: 'clip.mp4' })
+    put('clip.mp4', Buffer.from('....ftypisom'))
+    const resize = n => fs.truncateSync(join(dir, 'clip.mp4'), n)
+    resize(300 * MiB + 1)
+    assert.match((await run(validate, { code: 1 })).error, /300 MiB/)
+    resize(max * MiB + 1)
+    assert.match((await run(validate, { code: 1 })).error, new RegExp('ffmpeg.*' + max + ' MiB'))
+    assert.match((await run(push, { code: 1, env })).error, /ffmpeg required/)
+    resize(max * MiB)
+    assert.equal((await run(validate)).valid, true)
+    const [file] = (await run(push, { env })).media
+    assert.equal(file.before_bytes, max * MiB)
+    assert.equal(file.after_bytes, max * MiB)
+    assert.match(file.action, /passthrough, no ffmpeg/)
+    assert.match(await run(push, { env, human: true }), /MP4 passthrough, no ffmpeg/)
+  }
+  assert.equal(uploads.length, 2)
+})
+
+test('426, error codes and server minimum headers override the cache, including mid-batch failures', async t => {
+  const { dir, put, run } = workspace(t)
+  const { state, env, calls } = await mock(t)
+  const path = '.d4u/update-check.json'
+  fs.mkdirSync(join(dir, '.d4u'))
+  put('product.json', sample)
+  for (const [action, status, body] of [
+    ['whoami', 426, { min_version: '0.4.0', latest_version: '0.5.0' }],
+    ['products/upsert', 400, { code: 'CLI_UPGRADE_REQUIRED', min_version: '0.4.0', latest_version: '0.5.0' }],
+  ]) {
+    put(path, { checked_at: Date.now(), min_version: '0.3.0' })
+    state.upgrade = { action, status, body }
+    const result = await run(action === 'whoami' ? ['whoami'] : push, { env, code: 42 })
+    assert.equal(result.code, 'CLI_UPGRADE_REQUIRED')
+    assert.equal(result.current_version, '0.3.0')
+    assert.equal(result.min_version, '0.4.0')
+    assert.equal(result.latest_version, '0.5.0')
+    assert.equal(result.upgrade_command, 'd4u upgrade')
+    assert.ok(!fs.existsSync(join(dir, path)))
+  }
+  const images = ['a.gif','b.gif','c.gif','d.gif']
+  for (const name of images) put(name, Buffer.concat([gif, Buffer.from(name)]))
+  put('product.json', { ...sample, images })
+  state.upgrade = { action: 'media/prepare', status: 426, body: { min_version: '0.5.0' } }
+  assert.equal((await run([...push, '--concurrency', '2'], { env, code: 42 })).min_version, '0.5.0')
+  assert.ok(calls.filter(c => c.action === 'media/prepare').length <= 2)
+  state.minVersion = '0.6.0'
+  assert.equal((await run(['whoami'], { env, code: 42 })).min_version, '0.6.0')
+  put(path, { checked_at: Date.now(), min_version: '0.6.0' })
+  assert.equal((await run(['logout'], { env })).logged_out, true)
+  assert.equal(calls.at(-1).action, 'logout')
+})
+
+// A deterministic encoder exercises negative paths and no-growth decisions without a system codec.
+test('video profiles, raw/slot cache isolation, duplicate outputs, encoding failures and cleanup', async t => {
+  const { put, run, dir, read } = workspace(t)
+  const { uploads, calls, env, base } = await mock(t)
+  const temp = join(dir, 'temp dir')
+  fs.mkdirSync(temp)
+  const fake = join(dir, 'mock ffmpeg')
+  fs.writeFileSync(fake, [
+    '#!/usr/bin/env node',
+    'const args = process.argv.slice(2), fs = require("node:fs")',
+    'if (args[0] === "-version") process.exit(0)',
+    'if (process.env.FAIL) process.exit(1)',
+    'const out = args.at(-1)',
+    'fs.appendFileSync("args.log", JSON.stringify(args) + "\\n")',
+    'fs.writeFileSync(out, "....ftypisom" + "x".repeat(100))',
+    'if (process.env.OVERSIZE) fs.truncateSync(out, 50 * 1024 ** 2 + 1)',
+    'if (process.env.GROW) fs.truncateSync(out, 9 * 1024 ** 2)',
+  ].join('\n'), { mode: 0o755 })
+  const engine = { ...env, D4U_FFMPEG_PATH: fake, TMPDIR: temp, TEMP: temp, TMP: temp }
+  const original = Buffer.from('....ftypisom')
+  put('one.mp4', original)
+  put('product.json', { ...sample, catalog_cover_video: 'one.mp4' })
+  await run(push, { env })
+  assert.deepEqual((await run(validate, { env: engine })).media_tools, { sharp: true, ffmpeg: true })
+  assert.equal((await run(push, { env: engine })).media[0].action, 'kept smaller MP4')
+  assert.deepEqual(uploads.at(-1).content, original)
+  put('product.json', { ...sample, video: 'one.mp4' })
+  await run(push, { env: engine })
+  await run(push, { env: engine })
+  assert.equal(uploads.length, 3)
+  const keys = Object.keys(read('.d4u-upload-cache.json')[base])
+  for (const spec of ['raw:', 'video:v3:cover:720p', 'video:v3:detail:1080p'])
+    assert.ok(keys.some(k => k.startsWith(spec)))
+  const args = fs.readFileSync(join(dir, 'args.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  for (const [index, edge, crf, audio] of [[0, '720', '26', '96k'], [1, '1080', '24', '128k']]) {
+    const flags = args[index]
+    for (const [flag, value] of Object.entries({ '-crf': crf, '-b:a': audio, '-pix_fmt': 'yuv420p', '-preset': 'medium',
+      '-c:a': 'aac', '-c:v': 'libx264', '-movflags': '+faststart' }))
+      assert.equal(flags[flags.lastIndexOf(flag) + 1], value)
+    assert.ok(flags[flags.indexOf('-vf') + 1].includes(edge))
+  }
+  put('two.mov', original)
+  put('product.json', { ...sample, catalog_cover_video: 'two.mov', video: 'one.mp4' })
+  assert.match((await run(validate, { env: engine, code: 1 })).error, /identical/)
+  put('two.mov', Buffer.from('....ftypqt  '))
+  put('product.json', { ...sample, catalog_cover_video: 'two.mov' })
+  for (const [flag, pattern] of [['FAIL', /ffmpeg failed/], ['OVERSIZE', /50 MiB/]]) {
+    assert.match((await run(push, { env: { ...engine, [flag]: '1' }, code: 1 })).failed[0].message, pattern)
+    assert.deepEqual(fs.readdirSync(temp), [])
+    assert.equal(uploads.length, 3)
+  }
+  const result = await run(push, { env: engine })
+  assert.equal(result.media[0].action, 'transcoded 720p')
+  assert.equal(uploads.at(-1).filename, 'two.mp4')
+  assert.equal(uploads.at(-1).content_type, 'video/mp4')
+  put('three.mov', Buffer.from('....ftypisom!'))
+  put('product.json', { ...sample, catalog_cover_video: 'two.mov', video: 'three.mov' })
+  assert.match((await run(push, { env: engine, code: 1 })).failed[0].message, /identical/)
+  assert.equal(uploads.length, 4)
+  assert.equal(calls.at(-1).action, 'taxonomy')
+  assert.deepEqual(fs.readdirSync(temp), [])
+  put('product.json', { ...sample, catalog_cover_video: 'two.mov', video: 'one.mp4' })
+  assert.match((await run(push, { env: engine, code: 1 })).failed[0].message, /identical/)
+  put('product.json', { ...sample, catalog_cover_video: 'one.mp4' })
+  fs.truncateSync(join(dir,'one.mp4'), 8 * MiB + 1)
+  const [larger] = (await run(push, { env: { ...engine, GROW: '1' } })).media
+  assert.equal(larger.action, 'transcoded 720p')
+  assert.equal(larger.after_bytes, 9 * MiB)
+})
+
+if (['ffmpeg', 'ffprobe'].every(name => spawnSync(name, ['-version']).status === 0))
+test('real ffmpeg produces faststart H.264 in both orientations, with optional AAC, and detects remuxed inputs', async t => {
+  const { put, dir, run } = workspace(t)
+  const { uploads, env } = await mock(t)
+  env.D4U_FFMPEG_PATH = 'ffmpeg'
+  const encode = (...args) => execFileSync('ffmpeg', ['-nostdin','-v','error',...args], { cwd: dir })
+  encode('-f','lavfi','-i','color=red:s=1280x800:r=5','-t','0.4','-c:v','libx264','cover.mov')
+  encode('-f','lavfi','-i','color=blue:s=1200x1400:r=5','-f','lavfi','-i','sine=frequency=440',
+    '-t','0.4','-c:v','libx264','-c:a','aac','detail.mov')
+  put('product.json', { ...sample, catalog_cover_video: 'cover.mov', video: 'detail.mov' })
+  const report = await run(push, { env })
+  assert.deepEqual(report.media.map(m => m.action).sort(), ['transcoded 1080p','transcoded 720p'])
+  for (const file of uploads) {
+    const { content, filename } = file
+    const cover = filename === 'cover.mp4'
+    assert.ok(content.indexOf('moov') > 0 && content.indexOf('moov') < content.indexOf('mdat'))
+    const { streams: [video, audio] } = JSON.parse(execFileSync('ffprobe',
+      ['-v','error','-show_streams','-of','json','pipe:0'], { input: content }))
+    assert.equal(video.codec_name, 'h264')
+    assert.equal(video.pix_fmt, 'yuv420p')
+    assert.equal(Math.min(video.width, video.height), cover ? 720 : 1080)
+    assert.equal(video.width % 2 + video.height % 2, 0)
+    assert.equal(audio?.codec_name, cover ? undefined : 'aac')
+  }
+  encode('-i','cover.mov','-c','copy','same.mp4')
+  put('product.json', { ...sample, catalog_cover_video: 'cover.mov', video: 'same.mp4' })
+  assert.match((await run(push, { env, code: 1 })).failed[0].message, /identical/)
+  assert.equal(uploads.length, 2)
 })

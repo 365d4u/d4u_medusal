@@ -7,13 +7,14 @@ import {
   type CatalogCliPublishResult, type CatalogCliPublishPayload,
 } from '../../../../contracts/src/catalog-cli'
 import { api, asJson, output, readJson, saveJson, type Api } from '../../runtime'
-import { assets, resolveMedia } from './media'
+import { UpgradeRequired } from '../../version'
+import { assets, checkMediaTools, mediaTools, resolveMedia, type MediaReport } from './media'
 
 const batch = '.d4u-last-push.json'
 const next = 'd4u catalog publish --from ' + batch + ' --yes'
 const taxonomy = (client: Api) => client.request<CatalogCliTaxonomyResponse>('taxonomy')
 
-function scan(path: string, tax?: CatalogCliTaxonomyResponse) {
+function scan(path: string, tools: ReturnType<typeof mediaTools>, tax?: CatalogCliTaxonomyResponse) {
   const root = realpathSync(path)
   const dirs = existsSync(join(root, 'product.json')) ? [root] : readdirSync(root, { withFileTypes: true })
     .filter(e => e.isDirectory() && existsSync(join(root, e.name, 'product.json'))).map(e => join(root, e.name)).sort()
@@ -27,7 +28,9 @@ function scan(path: string, tax?: CatalogCliTaxonomyResponse) {
       if (tax) for (const handle of input.categories ?? []) {
         if (!tax.categories.some(c => c.handle === handle)) throw new Error('Unknown category: ' + handle)
       }
-      return { dir, input, files: assets(dir, input) }
+      const files = assets(dir, input, tools.ffmpeg)
+      checkMediaTools(tools, files)
+      return { dir, input, files }
     } catch (error) {
       throw new Error(dir + ': ' + (error as Error).message)
     }
@@ -46,22 +49,33 @@ function table(items: CatalogCliStatusItem[]) {
   console.table(rows)
 }
 
-async function push(client: Api, products: ReturnType<typeof scan>, concurrency: number) {
+function size(bytes: number) {
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1024 ** 2) return Math.round(bytes / 1024) + ' KiB'
+  return (bytes / 1024 ** 2).toFixed(1) + ' MiB'
+}
+
+async function push(client: Api, products: ReturnType<typeof scan>, concurrency: number, hasFfmpeg: boolean) {
   const pushed: CatalogCliUpsertResult[] = []
+  const media: MediaReport[] = []
   const failed: { handle: string; message: string }[] = []
   const save = () => saveJson(batch, { api_url: client.url, handles: pushed.map(p => p.handle), products: pushed })
   save()
   for (const { dir, input, files } of products) {
     try {
-      const payload = await resolveMedia(client, dir, input, files, concurrency)
+      const payload = await resolveMedia(client, dir, input, files, concurrency, hasFfmpeg, media)
       pushed.push(await client.request<CatalogCliUpsertResult>('products/upsert', payload))
     } catch (error) {
+      if (error instanceof UpgradeRequired) throw error
       failed.push({ handle: input.handle, message: (error as Error).message })
     }
     save()
   }
   if (failed.length) process.exitCode = 1
-  output({ products: pushed, failed, batch, next: pushed.length ? next : undefined }, () => {
+  output({ products: pushed, media, failed, batch, next: pushed.length ? next : undefined }, () => {
+    for (const file of media)
+      console.log(file.handle + ' / ' + file.name + ': ' + size(file.before_bytes) + ' -> ' + size(file.after_bytes) +
+        ' (' + file.content_type + ', ' + file.action + (file.cached ? ', cached' : '') + ')')
     table(pushed)
     if (failed.length) console.table(failed)
     if (pushed.length) console.log('After review and approval, run ' + next)
@@ -144,13 +158,28 @@ export async function catalog([command, ...args]: string[], flags: Flags) {
       const checkOnly = command === 'validate' || flags['dry-run']
       const client = flags.offline ? undefined : api(checkOnly)
       const tax = client?.configured ? await taxonomy(client) : undefined
-      const products = scan(args[0], tax)
+      const media_tools = mediaTools()
+      const showTools = () => console.log('media_tools: sharp=' + media_tools.sharp + ' ffmpeg=' + media_tools.ffmpeg)
+      let products
+      try {
+        products = scan(args[0], media_tools, tax)
+      } catch (error) {
+        process.exitCode = 1
+        const message = (error as Error).message
+        return output({ valid: false, media_tools, error: message }, () => {
+          showTools()
+          console.error(message)
+        })
+      }
       if (checkOnly) {
         const rows = products.map(({ input, files }) => ({ handle: input.handle, title: input.title,
           mode: input.mode, local_files: files.length, ...(command === 'push' && { status: input.status ?? 'draft on create, retain on update' }) }))
-        return output({ valid: true, taxonomy_checked: !!tax, dry_run: !!flags['dry-run'], products: rows }, () => console.table(rows))
+        return output({ valid: true, media_tools, taxonomy_checked: !!tax, dry_run: !!flags['dry-run'], products: rows }, () => {
+          showTools()
+          console.table(rows)
+        })
       }
-      return push(client!, products, concurrency)
+      return push(client!, products, concurrency, media_tools.ffmpeg)
     }
     case 'publish':
     case 'status': {

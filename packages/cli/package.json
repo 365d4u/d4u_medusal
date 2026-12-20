@@ -1,6 +1,6 @@
 {
   "name": "@365d4u/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "365D4U operations CLI",
   "bin": { "d4u": "./dist/bin.js" },
   "files": ["dist", "examples", "skills"],
@@ -16,5 +16,5 @@
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3"
   },
-  "optionalDependencies": { "sharp": "^0.34.5" }
+  "dependencies": { "sharp": "^0.34.5" }
 }

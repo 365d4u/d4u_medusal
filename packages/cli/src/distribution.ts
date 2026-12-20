@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
+import { isCatalogCliVersion } from '../../contracts/src/catalog-cli'
+import { cliHeaders } from './version'
 
 // This module is also bundled into both standalone installers.
 function distributionUrl(value: string) {
@@ -41,7 +43,7 @@ export function isNewer(remote: string, current: string) {
 }
 
 async function download(url: URL, timeout: number, limit: number) {
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(timeout) })
+  const response = await fetch(url, { headers: cliHeaders, redirect: 'error', signal: AbortSignal.timeout(timeout) })
   if (!response.ok || !response.body) {
     await response.body?.cancel()
     throw new Error('CLI download failed: HTTP ' + response.status)
@@ -61,8 +63,10 @@ async function download(url: URL, timeout: number, limit: number) {
   }
 }
 
-interface Manifest {
+export interface Manifest {
   version: string
+  min_version?: string
+  upgrade_message?: string
   tarball_url: string
   sha256: string
   min_node?: number
@@ -72,6 +76,10 @@ export async function readManifest(value: string, timeout = 15000): Promise<Mani
   const url = distributionUrl(value)
   const data = JSON.parse((await download(url, timeout, 64 * 1024)).toString('utf8'))
   parseVersion(data?.version)
+  if (data.min_version !== undefined && (!isCatalogCliVersion(data.min_version) || isNewer(data.min_version, data.version)))
+    throw new Error('Invalid min_version in CLI manifest')
+  if (data.upgrade_message !== undefined && typeof data.upgrade_message !== 'string')
+    throw new Error('Invalid upgrade_message in CLI manifest')
   if (typeof data.tarball_url !== 'string') throw new Error('Missing tarball_url in CLI manifest')
   const tarball = distributionUrl(data.tarball_url)
   if (url.protocol === 'https:' && tarball.protocol !== 'https:')

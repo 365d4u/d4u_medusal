@@ -11,6 +11,8 @@ const root = dirname(scripts)
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
+  'min-version': { type: 'string', default: '0.3.0' },
+  'upgrade-message': { type: 'string', default: 'v0.3.0 启用强制图片/视频压缩，请升级后继续使用。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -21,6 +23,10 @@ const base = url.href.replace(/\/+$/, '').replaceAll("'", '%27')
 const out = resolve(values['out-dir'])
 const releases = join(out, 'releases')
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+const min_version = values['min-version']
+if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(min_version) ||
+    min_version.localeCompare(version, 'en', { numeric: true }) > 0)
+  throw new Error('--min-version must be a stable SemVer no higher than ' + version)
 const tarball = 'releases/365d4u-cli-' + version + '.tgz'
 
 function npm(...args) {
@@ -66,7 +72,8 @@ try {
     writeFileSync(join(out, name), script, { mode: sh ? 0o755 : 0o644 })
   }
   const manifest = {
-    version, tarball, tarball_url: base + '/' + tarball, sha256,
+    version, min_version, upgrade_message: values['upgrade-message'],
+    tarball, tarball_url: base + '/' + tarball, sha256,
     min_node: 22, published_at: new Date().toISOString(),
   }
   writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')

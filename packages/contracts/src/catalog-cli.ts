@@ -29,6 +29,25 @@ export type CliLoginResult =
   | { status: 'approved'; access_token: string; expires_at: string; user: CliStaffUser }
 
 export const CATALOG_CLI_VIDEO_MAX_BYTES = 50 * 1024 * 1024
+export const CATALOG_CLI_DEFAULT_MIN_VERSION = '0.3.0'
+export const CATALOG_CLI_VERSION_HEADER = 'x-d4u-cli-version'
+
+// Only stable, unprefixed releases can satisfy the catalog API minimum.
+export function isCatalogCliVersion(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(value)
+}
+
+export function compareSemver(a: unknown, b: unknown): number {
+  if (!isCatalogCliVersion(a)) return isCatalogCliVersion(b) ? -1 : 0
+  if (!isCatalogCliVersion(b)) return 1
+  const left = a.split('.'), right = b.split('.')
+  for (let i = 0; i < 3; i++) {
+    const x = left[i], y = right[i]
+    if (x !== y) return x.length === y.length ? (x < y ? -1 : 1) : Math.sign(x.length - y.length)
+  }
+  return 0
+}
+
 export const CATALOG_CLI_CHANNEL = '365D4U Storefront'
 export interface CatalogCliVariant {
   sku: string

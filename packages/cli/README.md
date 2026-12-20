@@ -40,20 +40,21 @@ d4u upgrade
 d4u skill sync
 ```
 
-- `d4u --version`、`d4u -v` 和 `d4u version` 显示本地版本。`d4u upgrade --check` 只查询版本。`d4u upgrade` 校验并安装新版本，随后同步技能。`--force` 按清单版本重新安装，包括清单版本较低的情况。
+- `d4u --version`、`d4u -v` 和 `d4u version` 显示本地版本。`d4u upgrade --check --json` 查询并缓存升级策略，返回 `current_version`、`latest_version`、`min_version`、`update_available`、`force_upgrade` 和 `upgrade_message`。`d4u upgrade` 校验并安装新版本，随后同步技能。`--force` 按清单版本重新安装，包括清单版本较低的情况。
 - 默认读取当前 API 地址下的 `/cli/manifest.json`。`D4U_CLI_DIST_URL` 可指定分发目录，`d4u upgrade --url <manifest_url>` 可为本次升级指定完整清单地址。只使用可信的 HTTPS 来源，本机测试可用 HTTP。下载不携带登录凭证，也不跟随重定向。
-- 交互命令每 12 小时最多在后台检查一次更新，检查时间保存在 `~/.d4u/update-check.json`。提醒写入标准错误流。`--json`、版本查询、升级和离线校验不会触发后台检查。
+- **软提示**。已满足最低版本时可继续操作。交互命令每 12 小时最多在后台检查一次，发现新版会在标准错误流提示一行。检查结果保存在 `~/.d4u/update-check.json`。`--json`、版本查询、升级和离线校验不会触发后台检查。
+- **强制升级**。本次最低版本为 `0.3.0`。本地已知版本过低时，业务命令（含离线校验）退出码为 42，`--json` 返回 `CLI_UPGRADE_REQUIRED`。服务端也会实时检查版本，缺失或过低时返回 HTTP 426，CLI 会清除更新缓存并停止。仍可用 `upgrade`、版本查询、`config`、`logout` 和 `skill sync`。先运行 `d4u upgrade`，核对 `d4u --version` 后重试。老版本若没有升级命令，请重跑上方安装脚本。
 - `d4u skill sync` 将包内的 `d4u-*` 目录同步到 `~/.codex/skills/`，若 `~/.agents/skills/` 已存在也同步一份。只替换包内技能的同名目录，请将个人修改另存。`d4u skill sync --target <dir> --json` 只写入指定目录并列出技能路径。
-- 已有离线包可运行 `npm install -g ./365d4u-cli-0.2.0.tgz`，再运行 `d4u skill sync`。
+- 已有安装包可运行 `npm install -g ./365d4u-cli-0.3.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
 
 同步 [d4u-catalog](skills/d4u-catalog/SKILL.md) 后，可直接对 Codex 说「用 $d4u-catalog 把这个文件夹整理成草稿，发我预览，等我确认上架」。
 
 ## 构建分发目录
 
-在源码目录 `packages/cli` 运行 `npm ci`。本地开发可用 `npm run build && npm link`。运行以下命令构建静态文件，两个参数均可省略。
+在源码目录 `packages/cli` 运行 `npm ci`。本地开发可用 `npm run build && npm link`。用以下命令构建静态文件。软升级保留原最低版本，强制升级时同步提高清单与后端的最低版本。可用 `--upgrade-message` 说明升级原因。
 
 ```sh
-npm run build:dist -- --base-url https://madmin.365d4u.com/cli --out-dir ../../artifacts/cli-dist
+npm run build:dist -- --min-version 0.3.0 --base-url https://madmin.365d4u.com/cli --out-dir ../../artifacts/cli-dist
 ```
 
 默认输出位于仓库根目录下的 `artifacts/cli-dist/`。发布时先放置 `releases/365d4u-cli-<version>.tgz`、`install.sh`、`install.ps1`，最后更新 `manifest.json`。保留历史版本包，同版本内容变化时先提升版本号。
@@ -74,9 +75,28 @@ d4u catalog publish --from .d4u-last-push.json
 - 新建强制草稿。按 handle 更新时保留当前状态，**对已发布商品的修改会立即生效**。需要下架时在清单中显式写 `"status":"draft"`。按 SKU 更新或新增变体，保持原规格名称，不会删除未列出的变体。库存数量是默认仓的绝对值。
 - 确认时可直接指定 handle，如 `d4u catalog status ring-a ring-b`、`d4u catalog publish ring-a ring-b`。终端默认拒绝，非交互模式未确认会返回预览和退出码 2。人工确认后才执行 `d4u catalog publish --from .d4u-last-push.json --yes`。批次文件在运行命令的当前目录生成，只含本次成功的商品。部分失败返回非零退出码。
 - `categories` 和 `collection` 使用 handle，`tags` 使用标签值。标品 `price_usd` 是原价，`sale_price_usd` 是可选促销价，二者以美元为单位。商品级 `seckill.total` 表示本轮总额度，`end_ts` 为 Unix 秒。高定使用整数美分，定金 100 美元填 `10000`，可仅询价。
-- 使用相对路径，如 `"images":["front.jpg","side.webp"]`、`"catalog_cover_video":"cover.mp4"`、`"video":"detail.mp4"`。支持 JPEG、PNG、WebP、GIF（每张至多 10 MiB）和 MP4（至多 50 MiB）。可选 sharp 尝试最长边 2048、质量 82 的 WebP，仅在体积变小时采用。GIF 原样上传，sharp 不可用时仍会校验文件并直传。已有 HTTPS 地址跳过上传，视频须来自当前店铺媒体库且两个位置不能重复。
-- 上传通过 5 分钟签名直接 PUT 到 R2。商品目录内的 `.d4u-upload-cache.json` 按 API 地址与文件 SHA-256 复用 CDN URL。断点续传可重跑同一命令。清单预检和 `--dry-run` 都不会上传或修改商品。
+
+## 本地媒体处理
+
+使用相对路径，如 `"images":["front.jpg","side.webp"]`、`"catalog_cover_video":"cover.mov"`、`"video":"detail.mp4"`。已有 HTTPS 地址跳过上传，视频须来自当前店铺媒体库。封面与商详视频内容必须不同，改名或换容器不能代替不同的素材。
+
+`catalog validate` 和 `push --dry-run` 会输出 `media_tools` 中的 `sharp`、`ffmpeg` 可用状态，检查文件与工具要求，不上传或修改商品。实际压缩在推送时进行，保留本地源文件。
+
+- JPEG、PNG、WebP 原图最大 50 MiB。必装的 `sharp` 会按方向旋转，等比缩小至最长边 2048 px 以内，不放大，编码为质量 82 的 WebP。仅当原图最长边已不超过 2048 px、体积不超过 10 MiB 且不大于 WebP 时保留原图。最终上传上限为 10 MiB。缺少 `sharp` 或处理失败会报错，请用 `d4u upgrade --force` 修复安装或检查源文件。
+- GIF 最大 10 MiB，逐字节原样上传，保留动画。
+- 本地 MP4、MOV 原片最大 300 MiB。CLI 使用本机 `ffmpeg` 等比转为偶数宽高的 H.264 MP4（`libx264`、`yuv420p`、`medium`、`+faststart`），无音轨也可用。上传产物最大 50 MiB。
+
+| 清单字段 | 短边上限 | CRF | 音频 | MP4 直通上限 |
+| --- | ---: | ---: | --- | ---: |
+| `catalog_cover_video` 首页和目录封面 | 720 px | 26 | AAC 96k | 8 MiB |
+| `video` 商详展示 | 1080 px | 24 | AAC 128k | 20 MiB |
+
+有 `ffmpeg` 时会先转码，仅当原 MP4 在直通上限内且转码后变大才保留原片。转码失败会报错。缺少 `ffmpeg` 时，仅允许表中上限内的 MP4，明细会标注未转码。其他情况请先安装（macOS 运行 `brew install ffmpeg`，Windows 运行 `winget install Gyan.FFmpeg`），或自行压到对应上限内的 MP4。可用 `D4U_FFMPEG_PATH` 指定可执行文件。
+
+推送用 5 分钟签名直接 PUT 到 R2。商品目录内的 `.d4u-upload-cache.json` 按 API 地址、压缩规格和文件 SHA-256 复用 URL，失败后可重跑。终端显示如 `cover.mov: 34.5 MiB -> 2.1 MiB (video/mp4, transcoded 720p)`。`push --json` 的 `media` 逐项列出 `handle`、`name`、`before_bytes`、`after_bytes`、`content_type`、`action` 和 `cached`。请在推送清单中向同事汇报前后体积，并在缺少 `ffmpeg` 时提醒安装。
 
 ## 后端配置
+
+仅 `/admin/catalog-cli/*` 检查 `X-D4U-CLI-Version`。后端可用 `D4U_CLI_MIN_VERSION` 和 `D4U_CLI_LATEST_VERSION` 覆盖默认的 `0.3.0`。先确保新包、安装脚本及清单已可下载，再提高后端最低版本。IAM 登录登出和 `/cli/*` 分发路径不受门禁影响。
 
 复用运营台现有的 IAM、Redis、员工目录和会话。沿用原 `IAM_REDIRECT_URI`，无需新增环境变量、数据库迁移或 IAM 回调。生产环境通过 Redis 保存登录事务，浏览器回调完成后只有原终端可以在 2 分钟内领取一次。每次目录操作都读取本地会话与最新有效权限。上传仍使用现有 R2，商品使用默认仓位及唯一有效的 `365D4U Storefront` 销售渠道。

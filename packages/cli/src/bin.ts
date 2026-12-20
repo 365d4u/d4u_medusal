@@ -4,7 +4,8 @@ import { asJson, configure, logout, output, showConfig } from './runtime'
 import { login, whoami } from './commands/iam'
 import { catalog } from './commands/catalog'
 import { skillSync } from './commands/skill'
-import { notifyUpdate, scheduleUpdateCheck, upgrade, version } from './commands/upgrade'
+import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from './commands/upgrade'
+import { UpgradeRequired, version } from './version'
 
 const usage = [
   'd4u version | --version | -v',
@@ -52,6 +53,7 @@ async function main() {
     throw new Error('Unexpected arguments. Run d4u --help')
   if (command === 'version') return output({ version }, () => console.log(version))
   if (command === 'upgrade') return upgrade(values)
+  if (['catalog', 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
   if (!asJson && !values.offline && process.stderr.isTTY) scheduleUpdateCheck()
   if (command === 'skill') return skillSync(values.target)
   if (command === 'catalog') return catalog(args, values)
@@ -63,6 +65,12 @@ async function main() {
 }
 
 main().catch(error => {
+  if (error instanceof UpgradeRequired) {
+    process.exitCode = 42
+    if (asJson) console.log(JSON.stringify(error.details))
+    else console.error(error.message)
+    return
+  }
   process.exitCode = 1
   if (asJson) console.log(JSON.stringify({ error: error.message }))
   else console.error(error.message)

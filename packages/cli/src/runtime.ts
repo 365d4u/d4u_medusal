@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { checkApiVersion, cliHeaders, UpgradeRequired } from './version'
 
 export function readJson(file: string) {
   try {
@@ -71,14 +72,16 @@ class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
-async function request<T>(url: string, path: string, data?: unknown, token?: string, timeout = 120000): Promise<T> {
+async function request<T>(url: string, path: string, data?: unknown, token?: string, timeout = 120000, signal?: AbortSignal): Promise<T> {
+  const deadline = AbortSignal.timeout(timeout)
   const response = await fetch(url + path, {
     method: data === undefined ? 'GET' : 'POST',
-    headers: { ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
+    headers: { ...cliHeaders, ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
-    redirect: 'error', signal: AbortSignal.timeout(timeout),
+    redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   })
-  const payload = await response.json().catch(() => null) as { message?: string; permission?: string } | null
+  const payload = await response.json().catch(() => null)
+  if (path !== authPath + 'logout') checkApiVersion(response, payload)
   if (!response.ok || !payload) {
     let message = String(payload?.message || 'Invalid API response')
     if (response.status === 401) message = loginHint
@@ -119,9 +122,18 @@ export async function logout() {
 export function api(optional = false) {
   const { url, token } = credentials()
   if (!token && !optional) throw new Error(loginHint)
+  const batch = new AbortController()
   return {
-    url, configured: Boolean(token),
-    request: <T>(path: string, data?: unknown) => request<T>(url, '/admin/catalog-cli/' + path, data, token),
+    url, configured: Boolean(token), signal: batch.signal,
+    async request<T>(path: string, data?: unknown) {
+      batch.signal.throwIfAborted()
+      try {
+        return await request<T>(url, '/admin/catalog-cli/' + path, data, token, undefined, batch.signal)
+      } catch (error) {
+        if (error instanceof UpgradeRequired) batch.abort(error)
+        throw error
+      }
+    },
   }
 }
 export type Api = ReturnType<typeof api>

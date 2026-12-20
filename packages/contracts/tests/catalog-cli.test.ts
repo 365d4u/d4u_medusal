@@ -2,12 +2,24 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { validateCatalogCliProductManifest as validate, validateCatalogCliUpsertPayload as upsert,
+import { compareSemver, CATALOG_CLI_DEFAULT_MIN_VERSION, CATALOG_CLI_VERSION_HEADER,
+  validateCatalogCliProductManifest as validate, validateCatalogCliUpsertPayload as upsert,
   validateCatalogCliPublishPayload as publish } from '../src'
 
 const example = (dir: string) => JSON.parse(readFileSync(join(__dirname, '../../cli/examples', dir, 'product.json'), 'utf8'))
 const ring = example('standard-ring')
 const pendant = example('custom-pendant')
+
+test('catalog version floor accepts stable releases and compares components numerically', () => {
+  assert.equal(CATALOG_CLI_DEFAULT_MIN_VERSION, '0.3.0')
+  assert.equal(CATALOG_CLI_VERSION_HEADER, 'x-d4u-cli-version')
+  for (const value of [null, undefined, '', 'v0.3.0', '0.03.0', '0.3', '1.0.0-rc.1', '1.0.0+dev', ' 3.0.0', '0.2.99'])
+    assert.equal(compareSemver(value, CATALOG_CLI_DEFAULT_MIN_VERSION), -1)
+  assert.equal(compareSemver('0.3.0', '0.3.0'), 0)
+  assert.equal(compareSemver('0.10.0', '0.9.99'), 1)
+  assert.equal(compareSemver('1.2.9', '1.2.10'), -1)
+  assert.equal(compareSemver('2.0.0', '1.99.99'), 1)
+})
 
 test('standard and quote examples work, draft is the only writable status', () => {
   assert.deepEqual(upsert(ring), ring)

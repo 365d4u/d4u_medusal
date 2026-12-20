@@ -501,12 +501,15 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     sensitive.push(access_token)
     const bearer = { authorization:'Bearer '+access_token }
     const count = validations
-    await request(whoami,401,root)
-    assert.deepEqual((await request(whoami,200,'',undefined,bearer)).data.cli_domains,['catalog'])
+    const version = { 'x-d4u-cli-version':'0.3.0' }
+    assert.equal((await request(whoami,426,'',undefined,bearer)).data.code,'CLI_UPGRADE_REQUIRED')
+    await request(whoami,426,'',undefined,{ ...bearer,'x-d4u-cli-version':'0.2.0' })
+    await request(whoami,401,root,undefined,version)
+    assert.deepEqual((await request(whoami,200,'',undefined,{ ...bearer,...version })).data.cli_domains,['catalog'])
     await request('/admin/orders',401,'',undefined,bearer)
     await request(me,401,'',undefined,bearer)
     await request(cli+'/logout',200,'',{},bearer)
-    await request(whoami,401,'',undefined,bearer)
+    await request(whoami,401,'',undefined,{ ...bearer,...version })
     await request(me,200,root)
     assert.equal(validations,count)
   })

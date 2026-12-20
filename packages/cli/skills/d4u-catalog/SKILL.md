@@ -12,7 +12,7 @@ description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高�
 - macOS / Linux 运行 `curl -fsS https://madmin.365d4u.com/cli/install.sh | sh`。
 - Windows PowerShell 5.1 / 7 运行 `irm https://madmin.365d4u.com/cli/install.ps1 | iex`。
 
-`d4u upgrade --check` 只查询版本。需要更新时运行 `d4u upgrade`。安装和升级都会同步 Codex Skills。单独刷新可运行 `d4u skill sync`，仅替换包内 `d4u-*` 技能的同名目录。
+`d4u upgrade --check --json` 查询最低版本、最新版本和升级原因。本次最低版本为 `0.3.0`。仅有新版提示且 `force_upgrade` 为 false 时可继续。**遇到 `CLI_UPGRADE_REQUIRED`、退出码 42、HTTP 426 或 `force_upgrade` 为 true，立即停止商品操作，先提醒同事或执行 `d4u upgrade`，运行 `d4u --version` 确认达到最低版本后再继续。** 旧版没有升级命令时重跑安装脚本。安装和升级都会同步 Codex Skills。单独刷新可运行 `d4u skill sync`，仅替换包内 `d4u-*` 技能的同名目录。
 
 ## 登录与权限
 
@@ -22,15 +22,21 @@ description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高�
 
 ## 整理素材
 
-每个商品一个目录，保留原素材，用清晰的相对路径引用图片和 MP4。写 `product.json`，采用稳定的短横线英文 `handle`，按素材和同事给出的事实编写英文 `title`、`description`。缺少关键价格、库存、材质或规格时先核实，避免猜测。
+每个商品一个目录，保留原素材，用清晰的相对路径引用图片和 MP4、MOV。写 `product.json`，采用稳定的短横线英文 `handle`，按素材和同事给出的事实编写英文 `title`、`description`。缺少关键价格、库存、材质或规格时先核实，避免猜测。
 
 - `categories` 填分类 handle 数组，`tags` 填标签值数组，`collection` 填合集 handle。按展示顺序排列 `images`，首张默认作缩略图。`catalog_cover_video` 为首页与目录封面，`video` 为商详展示，两个视频内容必须不同。可用非负整数 `fresh_drops_weight` 调整排序。
 - 标品用 `"mode":"standard"`，如 `"options":[{"title":"Size","values":["6","7"]}]`。每个 `variants` 元素形如 `{"sku":"R-6","options":{"Size":"6"},"price_usd":299,"sale_price_usd":249,"stocked_quantity":5}`。原价与可选秒杀价按美元填写。可加商品级 `seckill`，包含总份数 `total`、截止 Unix 秒 `end_ts`、直播标记 `for_live`。
 - 高定用 `"mode":"custom_quote"`，按美分填写 `deposit_cents`、`estimated_total_min_cents`、`estimated_total_max_cents`，按需填写 `estimated_price_note`、`self_serve_deposit_enabled`。不要填标品变体或占位售价。
 
+## 媒体预检
+
+- 检查 `catalog validate --json` 的 `media_tools`。缺少必装的 `sharp` 时先用 `d4u upgrade --force` 修复。JPEG、PNG、WebP 原图最多 50 MiB，强制按方向旋转、等比缩至最长边不超过 2048 px，生成质量 82 的 WebP。仅当原图尺寸达标、体积不超过 10 MiB 且不大于 WebP 时保留原图。上传上限 10 MiB。GIF 不超过 10 MiB，原字节直通。压缩失败须修复后再推。
+- MP4、MOV 原片最多 300 MiB。本机 `ffmpeg` 自动转为 H.264 faststart MP4，产物最多 50 MiB。封面短边上限 720 px、CRF 26、AAC 96k，商详短边上限 1080 px、CRF 24、AAC 128k。无音轨可用。封面不超过 8 MiB、商详不超过 20 MiB 的 MP4 若转码变大则保留原片。
+- 若 `ffmpeg` 为 false，**提醒同事安装**。macOS 运行 `brew install ffmpeg`，Windows 运行 `winget install Gyan.FFmpeg`，可用 `D4U_FFMPEG_PATH` 指定程序。缺失时仅上述小 MP4 可明确标注未转码后直通。MOV 或超限视频须安装后复检，或先自行压成上限内 MP4。
+
 ## 草稿与确认
 
 1. 运行 `d4u catalog validate <目录> --json`。用 `d4u catalog status <handle...> --json` 核对同名商品。新商品应在 `missing`，撞名时先核实。已上架商品默认保留上架状态，修改会直接对外可见。要退回草稿需先说明影响，获得同事同意后在清单写 `"status":"draft"`。
-2. 运行 `d4u catalog push <目录> --json`。检查 `failed`，修正后可复用上传缓存重跑。当前目录的 `.d4u-last-push.json` 仅包含本次成功项，下次推送会覆盖。记录清单绝对路径和本批 handle。
+2. 运行 `d4u catalog push <目录> --json`。在给同事的推送清单中按商品和文件列出 `media` 的压缩前后体积（`before_bytes` → `after_bytes`，换算成 KiB 或 MiB）、格式和处理结果，标明直通与缓存命中。检查 `failed`，修正后可复用上传缓存重跑。当前目录的 `.d4u-last-push.json` 仅包含本次成功项，下次推送会覆盖。记录清单绝对路径和本批 handle。
 3. 运行 `d4u catalog status --from .d4u-last-push.json --json`。把环境、标题、handle、模式、美元起价或定金、图片数、视频数、状态和后台链接列成表给同事核对。明确列出任何失败项。**停在这里，等同事回复「确认上架」。** 非交互 `publish` 未加 `--yes` 返回预览和退出码 2，不能自动重试为确认。
 4. 收到明确确认后先核对批次与预览仍一致，再运行 `d4u catalog publish --from .d4u-last-push.json --yes --json`。若只确认部分商品，改用明确确认的 handle 列表。回传 `published` 中每件商品的官网链接和 `failed` 明细。若批次或价格等已变化，重新展示后再确认。
