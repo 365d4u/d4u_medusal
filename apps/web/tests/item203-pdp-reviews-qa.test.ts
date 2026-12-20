@@ -1408,7 +1408,8 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       const processStrip = p.locator('main [data-testid="pdp-custom-process-strip"]')
       await processStrip.waitFor({ state: 'visible' })
       const processText = (await processStrip.textContent()) ?? ''
-      assert.ok(processText.includes('HOW CUSTOM ORDERS WORK'))
+      assert.ok(processText.includes('4 Simple Steps to Your Custom Piece'))
+      assert.equal(processText.includes('HOW CUSTOM ORDERS WORK'), false)
       assert.ok(processText.includes('01') && processText.includes('2D Sketch'))
       assert.ok(processText.includes('02') && processText.includes('3D CAD'))
       assert.ok(processText.includes('03') && processText.includes('Crafting'))

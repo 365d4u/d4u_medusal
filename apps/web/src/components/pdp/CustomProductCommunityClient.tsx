@@ -116,25 +116,25 @@ const CUSTOM_PROCESS_STEPS = [
     number: '01',
     label: '2D Sketch',
     detail:
-      'Share your letters, logo, size, and metal preference to receive a tailored quote and clean 2D concept sketch.',
+      'Share your idea, size, and metal for a quote and 2D sketch.',
   },
   {
     number: '02',
     label: '3D CAD',
     detail:
-      'Review realistic 3D CAD renders and request revisions until proportions, bail, and stone setting are exact.',
+      'Review 3D CAD renders and request revisions until every detail is exact.',
   },
   {
     number: '03',
     label: 'Crafting',
     detail:
-      'Master jewelers cast, hand-set VVS stones, and polish your piece with direct bench photo & video previews.',
+      'Our jewelers cast, hand-set VVS stones, and share bench video previews.',
   },
   {
     number: '04',
     label: 'Insured Ship',
     detail:
-      'Once approved, your finished piece ships worldwide via insured express courier with live tracking.',
+      'Once approved, your piece ships worldwide via insured express courier.',
   },
 ] as const
 
@@ -1614,166 +1614,24 @@ export function CustomProductCommunityClient({
         </div>
       ) : null}
 
-      {/* PANEL 2: HOW TO START (Direct Deposit Start + Concierge Quote + 4-Step Custom Process + Warranty & Shipping) */}
+      {/* PANEL 2: HOW TO START (4-Step Process + Compact Action Bar + Warranty & Shipping Strip) */}
       {activeTab === 'how-to-start' ? (
         <div
           id="custom-panel-how-to-start"
           role="tabpanel"
           aria-labelledby="custom-pill-how-to-start"
           data-custom-pdp-panel="how-to-start"
-          className="mx-auto max-w-[820px] space-y-5"
+          className="mx-auto max-w-[820px] space-y-3.5"
         >
-          {showHowToStartDeposit && howToStartDepositLabel ? (
-            <section
-              aria-label="Ways to start your custom order"
-              data-testid="how-to-start-deposit-card"
-              className={`rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-5 sm:p-6 space-y-4 ${
-                howToStartQuoteOpen ? 'relative z-[39]' : ''
-              }`}
-            >
-              <div>
-                <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6B6862]">
-                  CHOOSE HOW TO BEGIN
-                </p>
-                <h2 className="m-0 mt-1 text-[18px] sm:text-[20px] font-bold tracking-[-0.015em] text-[#111111]">
-                  Start Online or Consult a Concierge First
-                </h2>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {/* Direct Design Deposit Card */}
-                <div className="rounded-xl border border-[#111111] bg-white p-4 sm:p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-1.5">
-                    <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[#6B6862]">
-                      FASTEST START
-                    </p>
-                    <h3 className="m-0 text-[15.5px] font-bold leading-[1.3] text-[#111111] tabular-nums">
-                      Start Directly with {howToStartDepositLabel} Design Deposit
-                    </h3>
-                    <p className="m-0 text-[13px] leading-[1.55] text-[#55524D]">
-                      100% credited toward your custom piece. Begins your
-                      dedicated concept sketch &amp; 3D CAD design right away.
-                    </p>
-                  </div>
-                  <div>
-                    <button
-                      type="button"
-                      disabled={Boolean(depositAction?.busy)}
-                      aria-busy={Boolean(depositAction?.busy)}
-                      data-testid="how-to-start-deposit-cta"
-                      onClick={(event) =>
-                        depositAction?.onStartDeposit(event.currentTarget)
-                      }
-                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full border-0 bg-[#111111] px-5 text-[13.5px] font-semibold text-white hover:bg-[#262626] disabled:opacity-65 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
-                    >
-                      {depositAction?.busy ? (
-                        <Loader2
-                          className="h-4 w-4 animate-spin shrink-0"
-                          strokeWidth={2}
-                        />
-                      ) : null}
-                      <span>Pay {howToStartDepositLabel} Deposit to Start</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Talk to a Concierge First Card */}
-                <div className="relative rounded-xl border border-[#E5E2DC] bg-white p-4 sm:p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-1.5">
-                    <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[#6B6862]">
-                      HAVE QUESTIONS FIRST?
-                    </p>
-                    <h3 className="m-0 text-[15.5px] font-bold leading-[1.3] text-[#111111]">
-                      Talk to a Concierge First
-                    </h3>
-                    <p className="m-0 text-[13px] leading-[1.55] text-[#55524D]">
-                      Share reference photos, ask about stone grades, gold
-                      karat, or sizing before placing a deposit.
-                    </p>
-                  </div>
-                  <div className="relative">
-                    <button
-                      ref={howToStartQuoteTriggerRef}
-                      type="button"
-                      aria-haspopup="dialog"
-                      aria-expanded={howToStartQuoteOpen}
-                      aria-controls={
-                        howToStartQuoteOpen
-                          ? howToStartQuotePanelId
-                          : undefined
-                      }
-                      data-testid="how-to-start-quote-cta"
-                      onClick={() => {
-                        if (howToStartQuoteOpen) {
-                          setHowToStartQuoteOpen(false)
-                          return
-                        }
-                        trackLead?.({
-                          leadType: 'custom_inquiry',
-                          channel: 'how_to_start_quote_cta',
-                          productId,
-                          pageType: 'pdp_custom',
-                        })
-                        syncHowToStartQuotePlacement()
-                        notifyContactMenuOpened('pdp_how_to_start_quote_cta')
-                        setHowToStartQuoteOpen(true)
-                      }}
-                      className="inline-flex h-11 w-full items-center justify-center rounded-full border border-[#111111] bg-white px-5 text-[13.5px] font-semibold text-[#111111] hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <span>Request a Custom Quote</span>
-                    </button>
-
-                    {howToStartQuoteOpen ? (
-                      <div
-                        data-testid="how-to-start-quote-popover-anchor"
-                        data-placement={howToStartQuotePlacement}
-                        className={`absolute left-0 sm:left-auto sm:right-0 z-[39] w-full sm:w-[320px] max-w-[calc(100vw-32px)] text-left ${
-                          howToStartQuotePlacement === 'top'
-                            ? 'bottom-full mb-2.5'
-                            : 'top-full mt-2.5'
-                        }`}
-                      >
-                        <ContactChannelMenuPanel
-                          id={howToStartQuotePanelId}
-                          panelRef={howToStartQuotePanelRef}
-                          bodyRef={howToStartQuoteBodyRef}
-                          pageType="pdp_custom"
-                          productId={productId}
-                          testIdPrefix="how-to-start-quote"
-                          placement={howToStartQuotePlacement}
-                          style={
-                            howToStartQuoteMaxHeightPx
-                              ? { maxHeight: `${howToStartQuoteMaxHeightPx}px` }
-                              : undefined
-                          }
-                          onChannelSelect={() => setHowToStartQuoteOpen(false)}
-                          onNavigateLinkClick={() =>
-                            setHowToStartQuoteOpen(false)
-                          }
-                          className="w-full"
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-            </section>
-          ) : null}
-
           <section
             aria-label="How custom orders work"
             data-testid="pdp-custom-process-strip"
-            className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-5 sm:p-6 space-y-5"
+            className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-4 sm:p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6B6862]">
-                  HOW CUSTOM ORDERS WORK
-                </p>
-                <h2 className="m-0 mt-1 text-[18px] sm:text-[20px] font-bold tracking-[-0.015em] text-[#111111]">
-                  From Your Idea to Hand-Set Fine Jewelry
-                </h2>
-              </div>
+              <h2 className="m-0 min-w-0 text-[16px] sm:text-[18px] font-bold tracking-[-0.015em] text-[#111111]">
+                4 Simple Steps to Your Custom Piece
+              </h2>
               <Link
                 href="/custom-jewelry-process"
                 prefetch={false}
@@ -1786,20 +1644,20 @@ export function CustomProductCommunityClient({
 
             <ol
               data-testid="pdp-custom-process-steps"
-              className="m-0 p-0 list-none grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"
+              className="m-0 p-0 list-none grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
             >
               {CUSTOM_PROCESS_STEPS.map((step) => (
                 <li
                   key={step.number}
-                  className="rounded-xl border border-[#E5E2DC] bg-white p-4 flex flex-col gap-1.5"
+                  className="rounded-xl border border-[#E5E2DC] bg-white p-3.5 sm:p-4 flex flex-col gap-1"
                 >
-                  <span className="text-[11.5px] font-semibold tracking-[0.06em] text-[#8A8680] tabular-nums">
+                  <span className="text-[11px] font-semibold tracking-[0.06em] text-[#8A8680] tabular-nums">
                     {step.number}
                   </span>
-                  <span className="text-[14.5px] font-bold text-[#111111]">
+                  <span className="text-[14px] font-bold text-[#111111]">
                     {step.label}
                   </span>
-                  <p className="m-0 text-[12.5px] leading-[1.55] text-[#55524D]">
+                  <p className="m-0 text-[12.5px] leading-[1.5] text-[#55524D]">
                     {step.detail}
                   </p>
                 </li>
@@ -1807,36 +1665,143 @@ export function CustomProductCommunityClient({
             </ol>
           </section>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="flex items-start gap-3 rounded-2xl border border-[#E5E2DC] bg-white p-4 sm:p-5">
-              <ShieldCheck
-                className="h-5 w-5 text-[#111111] shrink-0 mt-0.5"
-                strokeWidth={1.7}
-              />
-              <div>
-                <p className="m-0 text-[14px] font-bold text-[#111111]">
-                  1.5-Year Free Warranty
-                </p>
-                <p className="m-0 mt-1 text-[13px] leading-[1.55] text-[#55524D]">
-                  Complimentary stone tightening, prong inspection, and
-                  craftsmanship coverage for 18 months from delivery.
-                </p>
+          <section
+            aria-label="Start your custom order"
+            data-testid="how-to-start-action-bar"
+            className={`rounded-2xl border border-[#E5E2DC] bg-white px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3 ${
+              howToStartQuoteOpen ? 'relative z-[39]' : ''
+            }`}
+          >
+            {showHowToStartDeposit && howToStartDepositLabel ? (
+              <p className="m-0 min-w-0 text-[13.5px] leading-[1.5] text-[#55524D]">
+                <span className="font-semibold text-[#111111] tabular-nums">
+                  {howToStartDepositLabel} deposit
+                </span>
+                {' · '}
+                <span>100% credited toward your piece.</span>
+              </p>
+            ) : (
+              <p className="m-0 min-w-0 text-[13.5px] leading-[1.5] text-[#55524D]">
+                Ready to begin? Share your idea with a concierge.
+              </p>
+            )}
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+              {showHowToStartDeposit && howToStartDepositLabel ? (
+                <button
+                  type="button"
+                  disabled={Boolean(depositAction?.busy)}
+                  aria-busy={Boolean(depositAction?.busy)}
+                  data-testid="how-to-start-deposit-cta"
+                  onClick={(event) =>
+                    depositAction?.onStartDeposit(event.currentTarget)
+                  }
+                  className="inline-flex h-11 sm:h-10 w-full sm:w-auto items-center justify-center gap-1.5 rounded-full border-0 bg-[#111111] px-5 text-[13px] font-semibold text-white hover:bg-[#262626] disabled:opacity-65 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                >
+                  {depositAction?.busy ? (
+                    <Loader2
+                      className="h-4 w-4 animate-spin shrink-0"
+                      strokeWidth={2}
+                    />
+                  ) : null}
+                  <span>Pay {howToStartDepositLabel} Deposit</span>
+                </button>
+              ) : null}
+
+              <div className="relative w-full sm:w-auto">
+                <button
+                  ref={howToStartQuoteTriggerRef}
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-expanded={howToStartQuoteOpen}
+                  aria-controls={
+                    howToStartQuoteOpen ? howToStartQuotePanelId : undefined
+                  }
+                  data-testid="how-to-start-quote-cta"
+                  onClick={() => {
+                    if (howToStartQuoteOpen) {
+                      setHowToStartQuoteOpen(false)
+                      return
+                    }
+                    trackLead?.({
+                      leadType: 'custom_inquiry',
+                      channel: 'how_to_start_quote_cta',
+                      productId,
+                      pageType: 'pdp_custom',
+                    })
+                    syncHowToStartQuotePlacement()
+                    notifyContactMenuOpened('pdp_how_to_start_quote_cta')
+                    setHowToStartQuoteOpen(true)
+                  }}
+                  className="inline-flex h-11 sm:h-10 w-full sm:w-auto items-center justify-center rounded-full border border-[#111111] bg-white px-5 text-[13px] font-semibold text-[#111111] hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <span>Ask a Concierge</span>
+                </button>
+
+                {howToStartQuoteOpen ? (
+                  <div
+                    data-testid="how-to-start-quote-popover-anchor"
+                    data-placement={howToStartQuotePlacement}
+                    className={`absolute left-0 sm:left-auto sm:right-0 z-[39] w-full sm:w-[320px] max-w-[calc(100vw-32px)] text-left ${
+                      howToStartQuotePlacement === 'top'
+                        ? 'bottom-full mb-2.5'
+                        : 'top-full mt-2.5'
+                    }`}
+                  >
+                    <ContactChannelMenuPanel
+                      id={howToStartQuotePanelId}
+                      panelRef={howToStartQuotePanelRef}
+                      bodyRef={howToStartQuoteBodyRef}
+                      pageType="pdp_custom"
+                      productId={productId}
+                      testIdPrefix="how-to-start-quote"
+                      placement={howToStartQuotePlacement}
+                      style={
+                        howToStartQuoteMaxHeightPx
+                          ? { maxHeight: `${howToStartQuoteMaxHeightPx}px` }
+                          : undefined
+                      }
+                      onChannelSelect={() => setHowToStartQuoteOpen(false)}
+                      onNavigateLinkClick={() => setHowToStartQuoteOpen(false)}
+                      className="w-full"
+                    />
+                  </div>
+                ) : null}
               </div>
             </div>
-            <div className="flex items-start gap-3 rounded-2xl border border-[#E5E2DC] bg-white p-4 sm:p-5">
-              <Package
-                className="h-5 w-5 text-[#111111] shrink-0 mt-0.5"
-                strokeWidth={1.7}
+          </section>
+
+          <div
+            data-testid="how-to-start-guarantees-strip"
+            className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-x-5 sm:gap-y-1.5 rounded-xl border border-[#ECEAE4] bg-[#F7F6F3] px-4 py-2.5 text-[12px] leading-[1.45] text-[#55524D]"
+          >
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <ShieldCheck
+                className="h-4 w-4 text-[#111111] shrink-0 mt-0.5 sm:mt-0"
+                strokeWidth={1.75}
+                aria-hidden="true"
               />
-              <div>
-                <p className="m-0 text-[14px] font-bold text-[#111111]">
+              <span className="min-w-0">
+                <strong className="font-semibold text-[#111111]">
+                  1.5-Year Free Warranty
+                </strong>
+                {' · '}
+                <span>18-month craftsmanship &amp; stone coverage</span>
+              </span>
+            </div>
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <Package
+                className="h-4 w-4 text-[#111111] shrink-0 mt-0.5 sm:mt-0"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span className="min-w-0">
+                <strong className="font-semibold text-[#111111]">
                   Insured Global Shipping
-                </p>
-                <p className="m-0 mt-1 text-[13px] leading-[1.55] text-[#55524D]">
-                  Free insured US delivery and complimentary international
-                  express shipping on orders $300+.
-                </p>
-              </div>
+                </strong>
+                {' · '}
+                <span>Free insured US &amp; $300+ express</span>
+              </span>
             </div>
           </div>
 
