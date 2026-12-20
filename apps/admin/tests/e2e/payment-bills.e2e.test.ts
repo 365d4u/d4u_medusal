@@ -1399,7 +1399,24 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       // Dashboard hides custom/cards KPIs and shows real 22 bills / $3,059 breakdown
       assert.equal(await page.locator('[data-testid="kpi-custom-orders"]').count(), 0)
       assert.equal(await page.locator('[data-testid="kpi-payment-cards"]').count(), 0)
-      assert.equal(await page.locator('[data-testid="dashboard-shanghai-date"]').textContent(), '2026-12-20')
+      assert.equal(
+        await page.locator('[data-testid="dashboard-shanghai-date"]').textContent(),
+        '2026-12-20 · 北京时间 (UTC+8)'
+      )
+      const dashboardKpiText = await page.locator('[data-testid="kpi-today-paid"]').textContent()
+      assert.ok(dashboardKpiText?.includes('今日实付'), `Expected 今日实付 in ${dashboardKpiText}`)
+      assert.ok(!dashboardKpiText?.includes('上海今日实付'), `Unexpected 上海今日实付 in ${dashboardKpiText}`)
+      const dashboardTableHead = await page
+        .locator('[data-testid="dashboard-recent-bills-table"] thead')
+        .textContent()
+      assert.ok(
+        dashboardTableHead?.includes('实付时间 (UTC+8)'),
+        `Expected 实付时间 (UTC+8) in ${dashboardTableHead}`
+      )
+      assert.ok(
+        !dashboardTableHead?.includes('实付时间 (上海)'),
+        `Unexpected 实付时间 (上海) in ${dashboardTableHead}`
+      )
       assert.equal(await page.locator('[data-testid="dashboard-today-gross"]').textContent(), '$3,059')
       assert.ok((await page.locator('[data-testid="dashboard-today-count"]').textContent())?.includes('22'))
       const breakdown = await page.locator('[data-testid="dashboard-today-breakdown"]').textContent()
@@ -1449,7 +1466,25 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       await page.waitForURL(u => u.pathname === '/payment-bills')
       await page.waitForSelector('[data-testid="payment-bills-table"]')
 
-      // Verify Shanghai Today KPI: 22 bills / $3,059 (A 7/$750 + B 15/$2,309)
+      // Verify Today Paid KPI: 22 bills / $3,059 (A 7/$750 + B 15/$2,309) + Beijing Time (UTC+8) copy
+      assert.equal(
+        await page.locator('[data-testid="bills-shanghai-date"]').textContent(),
+        '2026-12-20 · 北京时间 (UTC+8)'
+      )
+      const billsKpiText = await page.locator('[data-testid="bills-kpi-today"]').textContent()
+      assert.ok(billsKpiText?.includes('今日实付'), `Expected 今日实付 in ${billsKpiText}`)
+      assert.ok(!billsKpiText?.includes('上海今日实付'), `Unexpected 上海今日实付 in ${billsKpiText}`)
+      const billsTableHead = await page
+        .locator('[data-testid="payment-bills-table"] thead')
+        .textContent()
+      assert.ok(
+        billsTableHead?.includes('实付时间 (UTC+8)'),
+        `Expected 实付时间 (UTC+8) in ${billsTableHead}`
+      )
+      assert.ok(
+        !billsTableHead?.includes('实付时间 (上海)'),
+        `Unexpected 实付时间 (上海) in ${billsTableHead}`
+      )
       assert.equal(await page.locator('[data-testid="bills-today-gross"]').textContent(), '$3,059')
       assert.ok((await page.locator('[data-testid="bills-today-count"]').textContent())?.includes('22'))
       const kpiBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()

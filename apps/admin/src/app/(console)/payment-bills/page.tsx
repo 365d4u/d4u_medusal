@@ -34,6 +34,7 @@ import {
   formatPaymentBillPdfError,
   formatPaymentBillsError,
   formatShanghaiDateTime,
+  formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
   getBillPaymentMethodLabel,
   isBillPdfExportable,
@@ -912,14 +913,18 @@ function PaymentBillsContent() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="border-[#E5E2DC] dark:border-border bg-card" data-testid="bills-kpi-today">
           <CardContent className="p-4 sm:p-5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground shrink-0">
                 <Calendar className="h-3.5 w-3.5" />
-                <span>{t('上海今日实付', 'Paid Today (Shanghai)')}</span>
+                <span>{t('今日实付', "Today's Paid")}</span>
               </div>
               {summary?.shanghai_date && (
-                <Badge variant="muted" className="text-[11px] tabular-nums" data-testid="bills-shanghai-date">
-                  {summary.shanghai_date}
+                <Badge
+                  variant="muted"
+                  className="text-[11px] font-normal tabular-nums"
+                  data-testid="bills-shanghai-date"
+                >
+                  {formatTodayPaidDateTzLabel(summary.shanghai_date, locale)}
                 </Badge>
               )}
             </div>
@@ -1117,7 +1122,7 @@ function PaymentBillsContent() {
           {/* Custom Date Inputs (P2-2: validate before querying) */}
           {datePreset === 'custom' && (
             <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="bills-custom-date-range">
-              <span className="text-muted-foreground">{t('实付日期 (上海)', 'Paid Date (Shanghai)')}:</span>
+              <span className="text-muted-foreground">{t('实付日期 (UTC+8)', 'Paid Date (UTC+8)')}:</span>
               <Input
                 type="date"
                 value={paidFrom}
@@ -1341,8 +1346,8 @@ function PaymentBillsContent() {
             </div>
             <div className="text-xs text-muted-foreground">
               {t(
-                '填写任意一端上海实付日期后将自动加载对应账单。',
-                'Enter at least one Shanghai paid date above to load matching bills.'
+                '填写任意一端实付日期（按北京时间 UTC+8 统计）后将自动加载对应账单。',
+                'Enter at least one paid date (Beijing Time, UTC+8) above to load matching bills.'
               )}
             </div>
             <Button
@@ -1388,7 +1393,7 @@ function PaymentBillsContent() {
                       />
                     </TableHead>
                     <TableHead className="px-2.5">{t('单号 / 标题', 'Bill / Title')}</TableHead>
-                    <TableHead className="px-2.5">{t('实付时间 (上海)', 'Paid Time (SH)')}</TableHead>
+                    <TableHead className="px-2.5">{t('实付时间 (UTC+8)', 'Paid At (UTC+8)')}</TableHead>
                     <TableHead className="px-2.5 text-right">{t('金额', 'Amount')}</TableHead>
                     <TableHead className="px-2.5">{t('渠道 / 流水', 'Channel / Tx')}</TableHead>
                     <TableHead className="px-2.5">{t('客户 / 邮箱', 'Customer / Email')}</TableHead>

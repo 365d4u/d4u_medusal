@@ -29,6 +29,7 @@ import {
   encodeBillQueryParam,
   formatPaymentBillsError,
   formatShanghaiDateTime,
+  formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
   getBillPaymentMethodLabel,
   resolveEffectiveVisibleSources,
@@ -308,14 +309,18 @@ function PaymentBillsFocusedDashboard() {
       >
         <Card className="border-[#E5E2DC] dark:border-border" data-testid="kpi-today-paid">
           <CardContent className="p-5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground shrink-0">
                 <Calendar className="h-3.5 w-3.5" />
-                <span>{t('今日实付', 'Paid Today')}</span>
+                <span>{t('今日实付', "Today's Paid")}</span>
               </span>
               {summary?.shanghai_date && (
-                <Badge variant="muted" className="text-[10px] tabular-nums" data-testid="dashboard-shanghai-date">
-                  {summary.shanghai_date}
+                <Badge
+                  variant="muted"
+                  className="text-[10px] font-normal tabular-nums"
+                  data-testid="dashboard-shanghai-date"
+                >
+                  {formatTodayPaidDateTzLabel(summary.shanghai_date, locale)}
                 </Badge>
               )}
             </div>
@@ -451,7 +456,7 @@ function PaymentBillsFocusedDashboard() {
               <TableHeader>
                 <TableRow className="border-b border-[#E5E2DC] dark:border-border">
                   <TableHead>{t('单号 / 标题', 'Bill / Title')}</TableHead>
-                  <TableHead>{t('实付时间 (上海)', 'Paid Time (SH)')}</TableHead>
+                  <TableHead>{t('实付时间 (UTC+8)', 'Paid At (UTC+8)')}</TableHead>
                   <TableHead className="text-right">{t('金额', 'Amount')}</TableHead>
                   <TableHead>{t('渠道 / 流水', 'Channel / Tx')}</TableHead>
                   <TableHead>{t('客户 / 邮箱', 'Customer / Email')}</TableHead>

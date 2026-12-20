@@ -46,6 +46,19 @@ export function formatShanghaiDateTime(
   }).format(new Date(ts))
 }
 
+/**
+ * Formats the Today's Paid KPI date + timezone badge label.
+ * Clarifies that the daily paid stats are aggregated in Beijing Time (UTC+8).
+ */
+export function formatTodayPaidDateTzLabel(
+  shanghaiDate: string,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  return locale === 'en'
+    ? `${shanghaiDate} · Beijing Time (UTC+8)`
+    : `${shanghaiDate} · 北京时间 (UTC+8)`
+}
+
 export function translateBillSource(
   source: PaymentBillSource | string,
   locale: AdminLocale = 'zh-CN'

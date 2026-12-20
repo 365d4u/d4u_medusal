@@ -17,6 +17,7 @@ import {
   formatPaymentBillPdfError,
   formatPaymentBillsError,
   formatShanghaiDateTime,
+  formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
   getBillPaymentMethodLabel,
   getSafeReferenceImageUrl,
@@ -175,6 +176,8 @@ test('Payment bills helpers format Shanghai times, preserve unknown risk reasons
   const shanghaiFormatted = formatShanghaiDateTime('2026-12-20T00:30:00.000Z', 'zh-CN')
   assert.ok(shanghaiFormatted.includes('2026/12/20') || shanghaiFormatted.includes('2026-12-20'))
   assert.ok(shanghaiFormatted.includes('08:30'), `Expected UTC+8 08:30, got ${shanghaiFormatted}`)
+  assert.equal(formatTodayPaidDateTzLabel('2026-12-20', 'zh-CN'), '2026-12-20 · 北京时间 (UTC+8)')
+  assert.equal(formatTodayPaidDateTzLabel('2026-12-20', 'en'), '2026-12-20 · Beijing Time (UTC+8)')
 
   assert.equal(translateBillSource('medusa_invoice', 'zh-CN'), '人工账单')
   assert.equal(translateBillSource('woo_legacy', 'zh-CN'), '历史账单')

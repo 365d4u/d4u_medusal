@@ -1275,7 +1275,7 @@ export function PaymentBillDetailSheet({
                             </span>
                           </div>
                           <div className="tabular-nums">
-                            <span className="text-muted-foreground">{t('收款时间', 'Paid At')}: </span>
+                            <span className="text-muted-foreground">{t('收款时间 (UTC+8)', 'Paid At (UTC+8)')}: </span>
                             <span className="font-medium text-foreground" data-testid="detail-paid-at">
                               {formatShanghaiDateTime(matchedDetail.paid_at, locale, { withSeconds: true })}
                             </span>
@@ -1568,7 +1568,7 @@ export function PaymentBillDetailSheet({
                     {/* Timestamps & Identifiers */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 pt-2 border-t border-[#E5E2DC] dark:border-border text-xs">
                       <div className="tabular-nums">
-                        <span className="text-muted-foreground">{t('实付时间 (上海)', 'Paid (Shanghai)')}: </span>
+                        <span className="text-muted-foreground">{t('实付时间 (UTC+8)', 'Paid At (UTC+8)')}: </span>
                         <span className="font-medium text-foreground" data-testid="detail-paid-at">
                           {formatShanghaiDateTime(matchedDetail.paid_at, locale, { withSeconds: true })}
                         </span>
