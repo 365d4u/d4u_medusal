@@ -9,9 +9,13 @@ export function fitSecureCardFrame(frame: HTMLIFrameElement) {
   let scale = 1
   let releaseProbe: (() => void) | undefined
   let timer: number | undefined
+  let scrollTimer: number | undefined
+  let positioned = false
   let animation = 0
 
   const reset = () => {
+    positioned = false
+    window.clearTimeout(scrollTimer)
     space.remove()
     if (root.style.overflowX === 'clip') root.style.overflowX = previousOverflow
     host.style.removeProperty('height')
@@ -36,8 +40,9 @@ export function fitSecureCardFrame(frame: HTMLIFrameElement) {
   // from the top. Align it when the buyer opens or focuses the card fields.
   const align = () => {
     if (scale === 1 || !host.isConnected) return
+    positioned = true
     const top = host.getBoundingClientRect().top
-    if (Math.abs(top) < 2) return
+    if (Math.abs(top - (window.visualViewport?.offsetTop ?? 0)) < 2) return
     const extra = Math.ceil(top + window.scrollY + root.clientHeight - root.scrollHeight)
     if (extra > 0) {
       space.style.flex = 'none'
@@ -45,6 +50,19 @@ export function fitSecureCardFrame(frame: HTMLIFrameElement) {
       document.body.appendChild(space)
     }
     host.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' })
+  }
+  // Preselected cards can start below the address form. Wait for the buyer
+  // to finish scrolling to the fields, then position them once, before a tap.
+  const prepareVisibleCard = () => {
+    if (scale === 1 || positioned) return
+    window.clearTimeout(scrollTimer)
+    scrollTimer = window.setTimeout(() => {
+      if (positioned || document.activeElement?.matches('input:not([type=radio]), select, textarea, [contenteditable]')) return
+      const rect = host.getBoundingClientRect()
+      const viewport = window.visualViewport
+      const top = rect.top - (viewport?.offsetTop ?? 0)
+      if (top >= 0 && rect.height > 0 && top + rect.height <= (viewport?.height ?? root.clientHeight)) align()
+    }, 110)
   }
   const focus = () => {
     cancelAnimationFrame(animation)
@@ -67,12 +85,11 @@ export function fitSecureCardFrame(frame: HTMLIFrameElement) {
       if (!Number.isInteger(w) || !Number.isInteger(h) || w < 100 || h < 50) return
       const ratio = probe.clientWidth / w
       if (Math.abs(probe.clientHeight / ratio - h) <= 1) {
-        const entering = scale === 1 && ratio > 1.01
         if (scale !== 1 && ratio <= 1.01) reset()
         scale = ratio > 1.01 ? ratio : 1
         fit()
-        const rect = host.getBoundingClientRect()
-        if (document.activeElement === frame || (entering && rect.top >= 0 && rect.bottom <= root.clientHeight)) align()
+        if (document.activeElement === frame) align()
+        else prepareVisibleCard()
       }
       releaseProbe?.()
     }
@@ -96,11 +113,16 @@ export function fitSecureCardFrame(frame: HTMLIFrameElement) {
   observer.observe(frame, { attributes: true, attributeFilter: ['height'] })
   window.addEventListener('resize', resize)
   window.addEventListener('blur', focus)
+  window.addEventListener('scroll', prepareVisibleCard, { passive: true })
+  window.visualViewport?.addEventListener('scroll', prepareVisibleCard, { passive: true })
   measure()
   return () => {
     observer.disconnect()
     window.removeEventListener('resize', resize)
     window.removeEventListener('blur', focus)
+    window.removeEventListener('scroll', prepareVisibleCard)
+    window.visualViewport?.removeEventListener('scroll', prepareVisibleCard)
+    window.clearTimeout(scrollTimer)
     window.clearTimeout(timer)
     cancelAnimationFrame(animation)
     releaseProbe?.()

@@ -409,11 +409,18 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.locator('iframe[title="Layout measurement"]').waitFor({ state: 'detached' })
     for (const [width, height] of [[375,667], [667,375], [320,568]]) {
       await page.setViewportSize({width,height})
-      await page.locator('iframe[title="Layout measurement"]').waitFor({ state: 'detached' })
-      await host.evaluate(el => el.scrollIntoView({block:'start', behavior:'instant'}))
-      await secure.focus()
-      await page.waitForFunction(() => Math.abs(document.getElementById('oceanpayment-element')!.getBoundingClientRect().top -
-        (window.visualViewport?.offsetTop ?? 0)) < 2)
+      // Start with the form in the middle of the screen. A real buyer has
+      // not focused the card frame before tapping the first field.
+      const firstView = width === 375
+      await host.evaluate((el, first) => el.scrollIntoView({
+        block: first ? 'center' : 'start', behavior: 'instant',
+      }), firstView)
+      if (!firstView) await secure.focus()
+      await page.waitForFunction(() => {
+        const container = document.getElementById('oceanpayment-element')!
+        return !container.style.clipPath ||
+          Math.abs(container.getBoundingClientRect().top - (window.visualViewport?.offsetTop ?? 0)) < 2
+      })
       const box = await host.boundingBox()
       assert.ok(box && box.width >= 240 && box.height >= 120 && box.height <= 135)
       const viewport = await fields.first().evaluate(el => [el.ownerDocument.documentElement.clientWidth,el.ownerDocument.documentElement.clientHeight])
