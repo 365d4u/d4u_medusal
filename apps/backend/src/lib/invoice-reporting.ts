@@ -12,18 +12,19 @@ export function invoiceReportDate(value:unknown,now=new Date()){
 // A completed invoice contributes its fixed amount once, on the first capture
 // that brings its accumulated captured amount up to that amount. Refunds are
 // shown separately in detail; this is a gross paid-invoice total.
-export const invoiceReportCTE=`WITH records AS (
+export const invoiceCaptureCTE=`WITH records AS (
  SELECT payload,created_at FROM d4u_content_record WHERE key LIKE 'invoice:%' AND deleted_at IS NULL
 ), capture_events AS (
- SELECT p.payment_collection_id,c.id,c.created_at AS paid_at,c.amount FROM capture c JOIN payment p ON p.id=c.payment_id
+ SELECT p.payment_collection_id,c.id,c.created_at AS paid_at,c.amount,p.id AS payment_id,'capture_settled_at' AS time_basis FROM capture c JOIN payment p ON p.id=c.payment_id
  WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL AND p.payment_collection_id IN (SELECT payload->>'payment_collection_id' FROM records)
  UNION ALL
- SELECT p.payment_collection_id,p.id,p.captured_at,p.amount FROM payment p
+ SELECT p.payment_collection_id,p.id,p.captured_at,p.amount,p.id,'payment_captured_at' FROM payment p
  WHERE p.deleted_at IS NULL AND p.captured_at IS NOT NULL AND p.payment_collection_id IN (SELECT payload->>'payment_collection_id' FROM records)
  AND NOT EXISTS(SELECT 1 FROM capture c WHERE c.payment_id=p.id AND c.deleted_at IS NULL)
 ), cumulative AS (
  SELECT *,sum(amount) OVER(PARTITION BY payment_collection_id ORDER BY paid_at,id ROWS UNBOUNDED PRECEDING) AS running_amount FROM capture_events
-), invoice_report AS (
+)`
+export const invoiceReportCTE=invoiceCaptureCTE+`, invoice_report AS (
  SELECT r.*,p.paid_at FROM records r LEFT JOIN LATERAL (
   SELECT min(c.paid_at) AS paid_at FROM cumulative c WHERE c.payment_collection_id=r.payload->>'payment_collection_id' AND c.running_amount >= (r.payload->>'amount')::numeric
  ) p ON true
@@ -70,6 +71,9 @@ export async function invoiceHistory(number:string,before?:unknown,compact=false
  ORDER BY a.occurred_at DESC,a.id DESC LIMIT 51`,[number,before||null,compact])
  return {events:rows.slice(0,50),next_cursor:rows.length>50?rows[49].id:null}
 }
+export function invoiceNotifications(orderId:string){
+ return db().query(`SELECT CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice email' WHEN payload->>'channel'='customer_email' THEN 'Customer payment confirmation' ELSE 'Payment notification' END AS type,payload->>'channel' AS channel,COALESCE(payload->>'recipient',payload->>'email') AS recipient,payload->>'state' AS state,payload->>'sent_at' AS sent_at,payload->>'attempts' AS attempts,payload->>'last_error' AS last_error FROM d4u_content_record WHERE (key LIKE 'paid-notification:%' OR key LIKE 'invoice-mail:%') AND payload->>'order_id'=$1 AND deleted_at IS NULL ORDER BY created_at DESC`,[orderId])
+}
 export async function invoiceStaffDetail(scope:any,number:string,compactHistory=false){
  const record=await invoiceRecord(number),order=await invoiceOrder(scope,record)
  const [sessions,payments,receipts,refunds,notifications,history,paid,captures]=await Promise.all([
@@ -77,7 +81,7 @@ export async function invoiceStaffDetail(scope:any,number:string,compactHistory=
   db().query('SELECT * FROM payment WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
   db().query(`SELECT r.payload FROM d4u_content_record r JOIN payment_session s ON r.key='ocean-receipt:'||s.id WHERE s.payment_collection_id=$1 AND r.deleted_at IS NULL`,[record.payment_collection_id]),
   db().query('SELECT r.id,r.amount,r.created_at,r.note,r.payment_id FROM refund r JOIN payment p ON p.id=r.payment_id WHERE p.payment_collection_id=$1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC',[record.payment_collection_id]),
-  db().query(`SELECT CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice email' WHEN payload->>'channel'='customer_email' THEN 'Customer payment confirmation' ELSE 'Payment notification' END AS type,payload->>'channel' AS channel,COALESCE(payload->>'recipient',payload->>'email') AS recipient,payload->>'state' AS state,payload->>'sent_at' AS sent_at,payload->>'attempts' AS attempts,payload->>'last_error' AS last_error FROM d4u_content_record WHERE (key LIKE 'paid-notification:%' OR key LIKE 'invoice-mail:%') AND payload->>'order_id'=$1 AND deleted_at IS NULL ORDER BY created_at DESC`,[record.order_id]),
+  invoiceNotifications(record.order_id),
   invoiceHistory(number,undefined,compactHistory),db().query(invoiceReportCTE+' SELECT paid_at FROM invoice_report WHERE payload->>\'display_id\'=$1',[number]),
   db().query('SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id WHERE p.payment_collection_id=$1 AND c.deleted_at IS NULL ORDER BY c.created_at',[record.payment_collection_id])
  ])

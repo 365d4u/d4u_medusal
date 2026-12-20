@@ -4,9 +4,28 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ADMIN_SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src')
+const CONTRACTS_SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../packages/contracts/src')
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === '@d4u/contracts') {
+      const candidate = path.join(CONTRACTS_SRC_DIR, 'index.ts')
+      if (existsSync(candidate)) {
+        return nextResolve(pathToFileURL(candidate).href, context)
+      }
+    }
+    if (specifier.startsWith('@d4u/contracts/')) {
+      const rel = specifier.slice('@d4u/contracts/'.length)
+      const candidates = [
+        path.join(CONTRACTS_SRC_DIR, `${rel}.ts`),
+        path.join(CONTRACTS_SRC_DIR, rel, 'index.ts'),
+      ]
+      for (const candidate of candidates) {
+        if (existsSync(candidate)) {
+          return nextResolve(pathToFileURL(candidate).href, context)
+        }
+      }
+    }
     if (specifier.startsWith('@/')) {
       const rel = specifier.slice(2)
       const candidates = [

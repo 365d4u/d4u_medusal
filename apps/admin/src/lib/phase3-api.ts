@@ -1267,7 +1267,7 @@ const STAFF_PAGE_LABELS: Record<string, { zh: string; en: string }> = {
   reviews: { zh: '店铺评价管理', en: 'Store Reviews' },
   'product-reviews': { zh: '商品问答与评论', en: 'Product Comments' },
   'store-settings': { zh: '店铺与支付配置', en: 'Store Settings' },
-  invoices: { zh: '历史发票归档', en: 'Invoices' },
+  invoices: { zh: '支付账单', en: 'Payment Bills' },
   'custom-orders': { zh: '定制订单与收款卡', en: 'Custom Orders' },
   orders: { zh: '全部订单与履约', en: 'Orders' },
   products: { zh: '商品与分类管理', en: 'Products' },

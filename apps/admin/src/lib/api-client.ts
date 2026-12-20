@@ -1,3 +1,10 @@
+import type {
+  PaymentBillDetail,
+  PaymentBillRef,
+  PaymentBillSource,
+  PaymentBillsListResponse,
+  PaymentBillsQuery,
+} from '@d4u/contracts'
 import { stripBasePath, withBasePath } from './base-path'
 import type {
   AdminCustomerSummary,
@@ -546,6 +553,85 @@ export const adminApi = {
       method: 'POST',
       body: {},
     })
+  },
+  updateManualInvoicePaymentPolicy(
+    number: string | number,
+    noOceanLimit: boolean
+  ): Promise<{ invoice: LegacyInvoiceRecord }> {
+    return requestJson(`/api/admin/invoices/${encodeURIComponent(String(number))}/payment-policy`, {
+      method: 'POST',
+      body: { no_ocean_limit: noOceanLimit },
+    })
+  },
+
+  // Unified Payment Bills (Read-Only Medusa + Legacy Woo Aggregation & PDF Export)
+  listPaymentBills(
+    query: PaymentBillsQuery = {},
+    signal?: AbortSignal
+  ): Promise<PaymentBillsListResponse> {
+    return requestJson<PaymentBillsListResponse>(
+      `/api/admin/payment-bills${qs({
+        q: query.q,
+        status: query.status,
+        risk: query.risk,
+        source: query.source,
+        origin: query.origin,
+        gateway: query.gateway,
+        date_preset: query.date_preset,
+        paid_from: query.paid_from,
+        paid_to: query.paid_to,
+        sort: query.sort,
+        limit: query.limit,
+        offset: query.offset,
+      })}`,
+      { signal }
+    )
+  },
+  getPaymentBillDetail(
+    source: PaymentBillSource,
+    ref: string,
+    options: { audit_before?: string; signal?: AbortSignal } = {}
+  ): Promise<PaymentBillDetail> {
+    return requestJson<PaymentBillDetail>(
+      `/api/admin/payment-bills/${encodeURIComponent(source)}/${encodeURIComponent(ref)}${qs({
+        audit_before: options.audit_before,
+      })}`,
+      { signal: options.signal }
+    )
+  },
+  async exportPaymentBillsPdf(items: PaymentBillRef[], signal?: AbortSignal): Promise<Blob> {
+    const requestUrl = withBasePath('/api/admin/payment-bills/pdf')
+    const res = await fetch(requestUrl, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/pdf',
+      },
+      body: JSON.stringify({
+        items: items.map(({ source, ref }) => ({ source, ref })),
+      }),
+    })
+    if (!res.ok) {
+      if (res.status === 401) {
+        unauthorizedHandler?.()
+      }
+      const text = await res.text().catch(() => '')
+      let parsed: Record<string, unknown> = {}
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as Record<string, unknown>
+        } catch {
+          parsed = { message: text }
+        }
+      }
+      const code = typeof parsed.code === 'string' ? parsed.code : undefined
+      const rawMsg = typeof parsed.message === 'string' ? parsed.message : undefined
+      throw new AdminApiError(res.status, formatErrorMessage(res.status, code, rawMsg), code, undefined, parsed)
+    }
+    return res.blob()
   },
   cancelPaymentCard(id: string): Promise<AdminPaymentCard> {
     return requestJson(`/api/admin/payment-cards/${encodeURIComponent(id)}/cancel`, {

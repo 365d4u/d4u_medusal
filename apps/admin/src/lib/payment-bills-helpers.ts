@@ -1,0 +1,643 @@
+import {
+  PAYMENT_BILL_PDF_LIMIT,
+  PAYMENT_BILL_SOURCES,
+  type PaymentBillAddress,
+  type PaymentBillAuditValue,
+  type PaymentBillDetail,
+  type PaymentBillOrigin,
+  type PaymentBillReceiptEvent,
+  type PaymentBillRef,
+  type PaymentBillSource,
+  type PaymentBillStatus,
+  type PaymentBillTimeBasis,
+} from '@d4u/contracts'
+import { formatMajorMoney, formatMoney } from './format'
+import type { AdminLocale } from './i18n'
+
+export type StatusPillTone = 'amber' | 'blue' | 'emerald' | 'zinc' | 'red'
+
+/**
+ * Formats an ISO 8601 timestamp strictly in Asia/Shanghai (UTC+8).
+ * Returns `fallback` when empty/invalid — NEVER substitutes `created_at` for `paid_at`.
+ */
+export function formatShanghaiDateTime(
+  iso: string | null | undefined,
+  locale: AdminLocale = 'zh-CN',
+  options?: { withSeconds?: boolean; fallback?: string }
+): string {
+  const fallback = options?.fallback ?? '—'
+  if (!iso) return fallback
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(iso.trim())
+    ? `${iso.trim().replace(' ', 'T')}Z`
+    : iso
+  const ts = Date.parse(normalized)
+  if (!Number.isFinite(ts)) return iso
+  return new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(options?.withSeconds ? { second: '2-digit' } : {}),
+    hour12: false,
+  }).format(new Date(ts))
+}
+
+export function translateBillSource(
+  source: PaymentBillSource | string,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  if (source === 'medusa_invoice') {
+    return locale === 'en' ? 'New Bills' : '新账单'
+  }
+  if (source === 'woo_legacy') {
+    return locale === 'en' ? 'Legacy Woo' : '老 Woo 实付'
+  }
+  return source
+}
+
+export function translateBillOrigin(
+  origin: PaymentBillOrigin | string,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const zh: Record<string, string> = {
+    manual: '手工',
+    crm: 'CRM',
+    woo_migrated: '老Woo迁移',
+    woo_legacy: '老Woo回执',
+    woo_mobile: 'Woo Mobile',
+  }
+  const en: Record<string, string> = {
+    manual: 'Manual',
+    crm: 'CRM',
+    woo_migrated: 'Woo Migrated',
+    woo_legacy: 'Woo Receipt',
+    woo_mobile: 'Woo Mobile',
+  }
+  return (locale === 'en' ? en[origin] : zh[origin]) ?? origin
+}
+
+export function translateBillStatus(
+  status: PaymentBillStatus | string,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const zh: Record<string, string> = {
+    paid: '已实付',
+    unpaid: '待支付',
+    partially_refunded: '部分退款',
+    refunded: '已全额退款',
+    failed: '支付失败',
+    on_hold: '付款审核中',
+    canceled: '已作废',
+    pending_review: '待核实',
+  }
+  const en: Record<string, string> = {
+    paid: 'Paid',
+    unpaid: 'Unpaid',
+    partially_refunded: 'Partially Refunded',
+    refunded: 'Refunded',
+    failed: 'Failed',
+    on_hold: 'On Hold',
+    canceled: 'Canceled',
+    pending_review: 'Pending Review',
+  }
+  return (locale === 'en' ? en[status] : zh[status]) ?? status
+}
+
+export function billStatusTone(status: PaymentBillStatus | string): StatusPillTone {
+  switch (status) {
+    case 'paid':
+      return 'emerald'
+    case 'partially_refunded':
+    case 'on_hold':
+      return 'blue'
+    case 'failed':
+      return 'red'
+    case 'refunded':
+    case 'canceled':
+      return 'zinc'
+    case 'unpaid':
+    case 'pending_review':
+    default:
+      return 'amber'
+  }
+}
+
+export function translateBillTimeBasis(
+  basis: PaymentBillTimeBasis | string,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const zh: Record<string, string> = {
+    capture_settled_at: '实收结清',
+    payment_captured_at: '支付入账',
+    receipt_received_at: 'Woo 回执',
+    legacy_payment_date: '历史支付日',
+    missing_review: '时间待复核',
+    unpaid: '尚未实付',
+  }
+  const en: Record<string, string> = {
+    capture_settled_at: 'Settled',
+    payment_captured_at: 'Captured',
+    receipt_received_at: 'Woo receipt',
+    legacy_payment_date: 'Legacy pay date',
+    missing_review: 'Time missing',
+    unpaid: 'Unpaid',
+  }
+  return (locale === 'en' ? en[basis] : zh[basis]) ?? basis
+}
+
+export function translateBillRiskReason(reason: string, locale: AdminLocale = 'zh-CN'): string {
+  const zh: Record<string, string> = {
+    INVOICE_MISMATCH: '账单金额或状态不一致 (INVOICE_MISMATCH)',
+    UNALLOCATED_EXTRA_CAPTURE: '存在未分配额外扣款 (UNALLOCATED_EXTRA_CAPTURE)',
+    UNRESOLVED_CAPTURE: '存在未核销扣款 (UNRESOLVED_CAPTURE)',
+    CONTACT_CONFLICT: '收件与付款联系人不一致 (CONTACT_CONFLICT)',
+    LEGACY_RECEIPT_REVIEW: '老 Woo 回执状态需复核 (LEGACY_RECEIPT_REVIEW)',
+    MISSING_PAID_AT: '缺少可信实付时间 (MISSING_PAID_AT)',
+    DUAL_PATH_CAPTURE: '新旧双路径均存在扣款 (DUAL_PATH_CAPTURE)',
+  }
+  const en: Record<string, string> = {
+    INVOICE_MISMATCH: 'Invoice mismatch (INVOICE_MISMATCH)',
+    UNALLOCATED_EXTRA_CAPTURE: 'Unallocated extra capture (UNALLOCATED_EXTRA_CAPTURE)',
+    UNRESOLVED_CAPTURE: 'Unresolved capture (UNRESOLVED_CAPTURE)',
+    CONTACT_CONFLICT: 'Contact conflict (CONTACT_CONFLICT)',
+    LEGACY_RECEIPT_REVIEW: 'Legacy receipt review (LEGACY_RECEIPT_REVIEW)',
+    MISSING_PAID_AT: 'Missing paid timestamp (MISSING_PAID_AT)',
+    DUAL_PATH_CAPTURE: 'Dual-path capture (DUAL_PATH_CAPTURE)',
+  }
+  // Contract requirement: preserve unknown risk reason raw string
+  return (locale === 'en' ? en[reason] : zh[reason]) ?? reason
+}
+
+export function translateBillGateway(
+  gateway: string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  if (!gateway) return '—'
+  const key = gateway.trim().toLowerCase()
+  if (key === 'pp_paypal_paypal' || key === 'ppcp-gateway' || key === 'paypal') {
+    return 'PayPal'
+  }
+  if (key === 'pp_oceanpayment_oceanpayment' || key === 'oceancreditcard' || key === 'oceanpayment') {
+    return locale === 'en' ? 'Oceanpayment Card' : 'Oceanpayment 银行卡'
+  }
+  if (key === 'pp_oceanpayment-applepay_oceanpayment' || key === 'oceanapplepay') {
+    return 'Apple Pay'
+  }
+  return gateway
+}
+
+export function translateReceiptEventState(
+  state: PaymentBillReceiptEvent['state'] | string,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const zh: Record<string, string> = {
+    captured: '已入账',
+    pending: '处理中',
+    declined: '已拒绝',
+    refunded: '已退款',
+  }
+  const en: Record<string, string> = {
+    captured: 'Captured',
+    pending: 'Pending',
+    declined: 'Declined',
+    refunded: 'Refunded',
+  }
+  return (locale === 'en' ? en[state] : zh[state]) ?? state
+}
+
+export function receiptEventTone(state: PaymentBillReceiptEvent['state'] | string): StatusPillTone {
+  switch (state) {
+    case 'captured':
+      return 'emerald'
+    case 'pending':
+      return 'amber'
+    case 'declined':
+      return 'red'
+    case 'refunded':
+    default:
+      return 'zinc'
+  }
+}
+
+export function truncateId(value: string | null | undefined, head = 8, tail = 6): string {
+  if (!value) return '—'
+  const trimmed = value.trim()
+  if (trimmed.length <= head + tail + 3) return trimmed
+  return `${trimmed.slice(0, head)}…${trimmed.slice(-tail)}`
+}
+
+export function encodeBillQueryParam(source: PaymentBillSource, ref: string): string {
+  return `${source}:${ref}`
+}
+
+export function parseBillQueryParam(raw: string | null | undefined): PaymentBillRef | null {
+  if (!raw || typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  const idx = trimmed.indexOf(':')
+  if (idx <= 0) return null
+  const source = trimmed.slice(0, idx)
+  const ref = trimmed.slice(idx + 1).trim()
+  if (!(PAYMENT_BILL_SOURCES as readonly string[]).includes(source) || !ref) {
+    return null
+  }
+  return { source: source as PaymentBillSource, ref }
+}
+
+/**
+ * Toggles a bill in a cross-page selection map (keyed by `bill_key`),
+ * strictly enforcing `PAYMENT_BILL_PDF_LIMIT` (20).
+ */
+export function toggleBillSelection(
+  current: ReadonlyMap<string, PaymentBillRef>,
+  billKey: string,
+  ref: PaymentBillRef,
+  maxLimit: number = PAYMENT_BILL_PDF_LIMIT
+): { next: Map<string, PaymentBillRef>; limitReached: boolean } {
+  const next = new Map(current)
+  if (next.has(billKey)) {
+    next.delete(billKey)
+    return { next, limitReached: false }
+  }
+  if (next.size >= maxLimit) {
+    return { next, limitReached: true }
+  }
+  next.set(billKey, { source: ref.source, ref: ref.ref })
+  return { next, limitReached: false }
+}
+
+export function hasAddressContent(addr: PaymentBillAddress | null | undefined): boolean {
+  if (!addr) return false
+  return Object.values(addr).some(v => typeof v === 'string' && v.trim().length > 0)
+}
+
+export function formatAddressLines(addr: PaymentBillAddress | null | undefined): string[] {
+  if (!addr) return []
+  const lines: string[] = []
+  const fullName = [addr.first_name, addr.last_name].filter(Boolean).join(' ').trim()
+  if (fullName) lines.push(fullName)
+  if (addr.company?.trim()) lines.push(addr.company.trim())
+  if (addr.address_1?.trim()) lines.push(addr.address_1.trim())
+  if (addr.address_2?.trim()) lines.push(addr.address_2.trim())
+  const cityLine = [addr.city, addr.province, addr.postal_code].filter(Boolean).join(', ').trim()
+  if (cityLine) lines.push(cityLine)
+  if (addr.country_code?.trim()) lines.push(addr.country_code.trim().toUpperCase())
+  if (addr.phone?.trim()) lines.push(addr.phone.trim())
+  if (addr.email?.trim()) lines.push(addr.email.trim())
+  return lines
+}
+
+// ============================================================================
+// Audit History Presentation (ported from legacy invoice-builder.js, bilingual)
+// Note: Audit snapshot `amount` / `unit_price` retain the invoice's major currency units.
+// ============================================================================
+
+const AUDIT_SOURCES_ZH: Record<string, string> = {
+  order: '订单',
+  order_address: '地址',
+  order_line_item: '商品明细',
+  order_item: '明细数量',
+  payment_session: '支付尝试',
+  payment: '支付记录',
+  capture: '收款入账',
+  refund: '退款记录',
+  payment_collection: '支付汇总',
+  ocean_receipt: 'Ocean 回执',
+  invoice_email: '账单邮件',
+  payment_notification: '支付通知',
+  d4u_content_record: '账单记录',
+  invoice_activity: '付款请求',
+  staff_activity: '员工操作',
+  order_change: '订单变更',
+}
+
+const AUDIT_SOURCES_EN: Record<string, string> = {
+  order: 'Order',
+  order_address: 'Address',
+  order_line_item: 'Item',
+  order_item: 'Item quantity',
+  payment_session: 'Payment attempt',
+  payment: 'Payment',
+  capture: 'Capture',
+  refund: 'Refund',
+  payment_collection: 'Payment totals',
+  ocean_receipt: 'Gateway response',
+  invoice_email: 'Invoice email',
+  payment_notification: 'Payment notification',
+  d4u_content_record: 'Invoice',
+  invoice_activity: 'Payment request',
+  staff_activity: 'Staff action',
+  order_change: 'Order change',
+}
+
+const AUDIT_FIELD_LABELS_ZH: Record<string, string> = {
+  provider_id: '支付方式',
+  payment_provider: '已选支付方式',
+  status: '状态',
+  order_status: '订单状态',
+  payment_status: '网关状态',
+  payment_status_internal: '支付状态',
+  state: '投递状态',
+  amount: '金额',
+  captured_amount: '已收金额',
+  refunded_amount: '已退金额',
+  authorized_amount: '已授权金额',
+  unit_price: '单价',
+  quantity: '数量',
+  currency_code: '币种',
+  email: '付款邮箱',
+  invoice_email: '收件邮箱',
+  note: '备注',
+  customer_note: '客户备注',
+  contact_version: '联系信息版本',
+  payment_version: '支付方式版本',
+  no_ocean_limit: 'Oceanpayment 限额豁免',
+  channel: '通道',
+  recipient: '收件人',
+  capture_id: '入账 ID',
+  ocean_payment_id: 'Ocean 交易号',
+  paypal_order_id: 'PayPal 订单号',
+  transaction_id: '流水号',
+  result: '结果',
+  error_reason: '原因',
+  error_code: '错误码',
+  payment_details: '网关详情',
+  payment_risk: '风控结果',
+  items: '商品明细',
+}
+
+const AUDIT_FIELD_LABELS_EN: Record<string, string> = {
+  provider_id: 'Payment method',
+  payment_provider: 'Selected method',
+  status: 'Status',
+  order_status: 'Order status',
+  payment_status: 'Gateway status',
+  payment_status_internal: 'Payment status',
+  state: 'Delivery state',
+  amount: 'Amount',
+  captured_amount: 'Captured amount',
+  refunded_amount: 'Refunded amount',
+  authorized_amount: 'Authorized amount',
+  unit_price: 'Unit price',
+  quantity: 'Quantity',
+  currency_code: 'Currency',
+  email: 'Payer email',
+  invoice_email: 'Invoice email',
+  note: 'Note',
+  customer_note: 'Customer note',
+  contact_version: 'Contact version',
+  payment_version: 'Payment version',
+  no_ocean_limit: 'Oceanpayment limit exemption',
+  channel: 'Channel',
+  recipient: 'Recipient',
+  capture_id: 'Capture ID',
+  ocean_payment_id: 'Oceanpayment ID',
+  paypal_order_id: 'PayPal order ID',
+  transaction_id: 'Transaction ID',
+  result: 'Result',
+  error_reason: 'Reason',
+  error_code: 'Error code',
+  payment_details: 'Gateway result',
+  payment_risk: 'Risk result',
+  items: 'Items',
+}
+
+export function translateAuditSource(source: string, locale: AdminLocale = 'zh-CN'): string {
+  return (locale === 'en' ? AUDIT_SOURCES_EN[source] : AUDIT_SOURCES_ZH[source]) ?? source
+}
+
+export function translateAuditFieldLabel(key: string, locale: AdminLocale = 'zh-CN'): string {
+  return (
+    (locale === 'en' ? AUDIT_FIELD_LABELS_EN[key] : AUDIT_FIELD_LABELS_ZH[key]) ??
+    key.replaceAll('_', ' ')
+  )
+}
+
+export function formatAuditEventTitle(
+  event: PaymentBillDetail['audit_history'][number],
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const isEn = locale === 'en'
+  const a = (event.after_value || {}) as Record<string, unknown>
+  const b = (event.before_value || {}) as Record<string, unknown>
+  const sourceLabel = translateAuditSource(event.source, locale)
+
+  if (event.operation === 'BASELINE') {
+    return isEn ? 'Detailed tracking enabled' : '开启详细审计记录'
+  }
+  if (event.source === 'capture' && (event.operation === 'INSERT' || event.operation === 'CAPTURED')) {
+    return isEn ? 'Payment captured' : '收款入账'
+  }
+  if (event.source === 'refund' && (event.operation === 'INSERT' || event.operation === 'REFUNDED')) {
+    return isEn ? 'Refund recorded' : '登记退款'
+  }
+  if (event.source === 'd4u_content_record') {
+    if (event.operation === 'INSERT' || event.operation === 'CREATED') {
+      return isEn ? 'Bill created' : '创建支付账单'
+    }
+    if (a.contact_version !== undefined && a.contact_version !== b.contact_version) {
+      return isEn ? 'Email / note updated' : '更新邮箱与备注'
+    }
+    if (a.no_ocean_limit !== undefined && a.no_ocean_limit !== b.no_ocean_limit) {
+      return a.no_ocean_limit
+        ? isEn
+          ? 'Oceanpayment limit exempted'
+          : '豁免 Oceanpayment 限额'
+        : isEn
+          ? 'Oceanpayment limit restored'
+          : '恢复 Oceanpayment 限额'
+    }
+    if (a.payment_version !== undefined && a.payment_version !== b.payment_version) {
+      return isEn ? 'Payment method changed' : '切换支付方式'
+    }
+  }
+  if (
+    event.source === 'payment_collection' &&
+    Number(a.captured_amount) >= Number(a.amount) &&
+    Number(a.amount) > 0 &&
+    Number(b.captured_amount || 0) < Number(a.amount)
+  ) {
+    return isEn ? 'Bill fully paid' : '账单全额结清'
+  }
+  if (event.source === 'staff_activity') {
+    const action = typeof a.action === 'string' ? a.action : 'update'
+    const mapZh: Record<string, string> = {
+      cancel: '作废账单',
+      complete: '标记完成',
+      capture: '员工确认入账',
+      refund: '员工发起退款',
+      update: '员工更新账单',
+    }
+    const mapEn: Record<string, string> = {
+      cancel: 'Order canceled',
+      complete: 'Order completed',
+      capture: 'Payment captured by staff',
+      refund: 'Refund processed by staff',
+      update: 'Order updated by staff',
+    }
+    return (isEn ? mapEn[action] : mapZh[action]) ?? `${sourceLabel} · ${action}`
+  }
+  return `${sourceLabel} · ${event.operation}`
+}
+
+export function formatAuditFieldValue(
+  key: string,
+  val: PaymentBillAuditValue[string] | undefined,
+  locale: AdminLocale = 'zh-CN',
+  currencyCode = 'usd'
+): string {
+  if (val === null || val === undefined || val === '') return '—'
+  if (key === 'provider_id' || key === 'payment_provider') {
+    return translateBillGateway(String(val), locale)
+  }
+  if (key === 'payment_status') {
+    const map: Record<string, string> =
+      locale === 'en'
+        ? { '1': 'Successful', '0': 'Failed', '-1': 'Pending' }
+        : { '1': '成功', '0': '失败', '-1': '处理中' }
+    return map[String(val)] ?? String(val)
+  }
+  if (key.endsWith('_at') && typeof val === 'string') {
+    return formatShanghaiDateTime(val, locale, { withSeconds: true })
+  }
+  if (
+    ['amount', 'order_amount', 'unit_price', 'captured_amount', 'refunded_amount', 'authorized_amount'].includes(
+      key
+    ) &&
+    (typeof val === 'number' || typeof val === 'string')
+  ) {
+    return formatMajorMoney(val, currencyCode)
+  }
+  if (typeof val === 'boolean') {
+    return val ? (locale === 'en' ? 'Yes' : '是') : locale === 'en' ? 'No' : '否'
+  }
+  if (Array.isArray(val)) {
+    return val
+      .map(item => `${item.title} ×${item.quantity} (${formatMajorMoney(item.unit_price, currencyCode)})`)
+      .join('; ')
+  }
+  return String(val)
+}
+
+export function extractAuditDiffEntries(
+  before: PaymentBillAuditValue | null,
+  after: PaymentBillAuditValue | null
+): Array<{
+  key: string
+  before: PaymentBillAuditValue[string] | undefined
+  after: PaymentBillAuditValue[string] | undefined
+}> {
+  const b = before || {}
+  const a = after || {}
+  const keys = Array.from(new Set([...Object.keys(b), ...Object.keys(a)]))
+  return keys
+    .filter(k => JSON.stringify(b[k]) !== JSON.stringify(a[k]))
+    .map(k => ({ key: k, before: b[k], after: a[k] }))
+}
+
+export function formatBillMoneyOrDash(
+  cents: number | null | undefined,
+  currencyCode = 'usd'
+): string {
+  if (cents === null || cents === undefined || !Number.isFinite(cents)) return '—'
+  return formatMoney(cents, currencyCode)
+}
+
+export function triggerPdfDownload(blob: Blob, filename = '365d4u-payment-bills.pdf'): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/**
+ * Resolves the payment bill sources authorized for a staff member's page grants,
+ * strictly aligned with backend `staff-access.ts`:
+ * - `super_admin` -> both `medusa_invoice` and `woo_legacy`
+ * - `invoices` page -> `medusa_invoice`
+ * - `orders` page -> `woo_legacy`
+ */
+export function getAuthorizedBillSources(perms: {
+  isSuperAdmin: boolean
+  canAccessManualInvoices: boolean
+  canAccessNativeOrders: boolean
+}): PaymentBillSource[] {
+  if (perms.isSuperAdmin) return ['medusa_invoice', 'woo_legacy']
+  const sources: PaymentBillSource[] = []
+  if (perms.canAccessManualInvoices) sources.push('medusa_invoice')
+  if (perms.canAccessNativeOrders) sources.push('woo_legacy')
+  return sources
+}
+
+/**
+ * Intersects client-authorized sources with backend `visible_sources` when loaded,
+ * preventing unauthorized sources from ever appearing as fake `0 · $0` subtotals or dropdown options.
+ */
+export function resolveEffectiveVisibleSources(
+  authorized: readonly PaymentBillSource[],
+  serverVisible: readonly PaymentBillSource[] | null | undefined
+): PaymentBillSource[] {
+  if (!serverVisible || serverVisible.length === 0) {
+    return [...authorized]
+  }
+  const authSet = new Set(authorized)
+  return serverVisible.filter(s => authSet.has(s))
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+export interface CustomDateRangeValidation {
+  ready: boolean
+  error: string | null
+  needsInput: boolean
+}
+
+/**
+ * Validates custom Shanghai paid date range before issuing `date_preset=custom` queries.
+ * Backend rejects `date_preset=custom` with neither `paid_from` nor `paid_to`, or with `paid_from > paid_to`.
+ */
+export function validateCustomDateRange(
+  paidFrom: string,
+  paidTo: string,
+  locale: AdminLocale = 'zh-CN'
+): CustomDateRangeValidation {
+  const from = paidFrom.trim()
+  const to = paidTo.trim()
+  if (!from && !to) {
+    return { ready: false, error: null, needsInput: true }
+  }
+  if ((from && !ISO_DATE_RE.test(from)) || (to && !ISO_DATE_RE.test(to))) {
+    return {
+      ready: false,
+      error: locale === 'en' ? 'Enter a valid YYYY-MM-DD date.' : '请输入有效的 YYYY-MM-DD 日期格式。',
+      needsInput: false,
+    }
+  }
+  if (from && to && from > to) {
+    return {
+      ready: false,
+      error:
+        locale === 'en'
+          ? 'Start date cannot be later than end date.'
+          : '开始日期不能晚于结束日期。',
+      needsInput: false,
+    }
+  }
+  return { ready: true, error: null, needsInput: false }
+}
+
+const STATUS_CONFLICT_CODES = new Set([
+  'INVOICE_ON_HOLD',
+  'INVOICE_PAID',
+  'INVOICE_REFUNDED',
+  'INVOICE_CANCELED',
+])
+
+export function isInvoiceStatusChangeConflict(code: string | undefined): boolean {
+  return typeof code === 'string' && STATUS_CONFLICT_CODES.has(code)
+}

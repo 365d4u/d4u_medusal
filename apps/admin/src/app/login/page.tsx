@@ -64,6 +64,7 @@ function LoginFormContent() {
 
   const returnTo = sanitizeReturnTo(searchParams.get('returnTo'), '/')
   const iamError = searchParams.get('iam_error')
+  const ssoError = searchParams.get('sso_error')
 
   const loadIamConfig = React.useCallback(async () => {
     const requestId = ++configRequestIdRef.current
@@ -136,6 +137,7 @@ function LoginFormContent() {
   }, [iamError, t])
 
   const showPendingAlert = pendingAccess || iamError === 'access_pending'
+  const showSsoErrorAlert = ssoError === '1'
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -281,6 +283,19 @@ function LoginFormContent() {
                 <AlertCircle className="h-4 w-4" />
                 <AlertTitle>{iamErrorCopy.title}</AlertTitle>
                 <AlertDescription>{iamErrorCopy.description}</AlertDescription>
+              </Alert>
+            )}
+
+            {showSsoErrorAlert && (
+              <Alert variant="destructive" data-testid="login-sso-error">
+                <AlertCircle className="h-4 w-4" />
+                <AlertTitle>{t('飞书登录受限', 'Feishu Sign-In Denied')}</AlertTitle>
+                <AlertDescription>
+                  {t(
+                    '飞书账号尚未开通运营台访问权限，请联系管理员',
+                    'Your Feishu account has not been granted access. Contact the administrator.'
+                  )}
+                </AlertDescription>
               </Alert>
             )}
 

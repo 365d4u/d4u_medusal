@@ -46,6 +46,8 @@ import {
   formatOrderSourceLabel,
   normalizeOrderCenterToUnified,
   PaymentPoolBar,
+  resolveOrderPaymentBadge,
+  resolveOrderRiskBadge,
   resolveUnifiedOrderBadge,
   StageMiniStepper,
   StatusDotPill,
@@ -60,7 +62,7 @@ const PAGE_SIZE = 20
 function AllOrdersContent() {
   const searchParams = useSearchParams()
   const { locale, t } = useAdminI18n()
-  const { permissions, setSidebarCounts } = useStaffSession()
+  const { permissions, paymentCardsWorkbenchEnabled, setSidebarCounts } = useStaffSession()
 
   const [tab, setTab] = React.useState<OrderTab>('all')
   const [searchInput, setSearchInput] = React.useState(searchParams.get('q') || '')
@@ -140,7 +142,7 @@ function AllOrdersContent() {
 
   const loadKpis = React.useCallback(async () => {
     const [customActiveRes, readyStdRes, openCardsRes] = await Promise.allSettled([
-      permissions.canAccessCustomOrders
+      paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
         ? adminApi.listCustomOrders({ status: 'active', limit: 1 })
         : Promise.resolve(null),
       adminApi.listOrderCenterOrders({
@@ -150,7 +152,7 @@ function AllOrdersContent() {
         fulfillment_status: 'unfulfilled',
         limit: 1,
       }),
-      permissions.canAccessCustomOrders
+      paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
         ? adminApi.listPaymentCards({ status: 'open', limit: 50 })
         : Promise.resolve(null),
     ])
@@ -193,7 +195,7 @@ function AllOrdersContent() {
       ...(activeCustom !== null ? { customOrders: activeCustom } : {}),
       ...(openCards !== null ? { openCards } : {}),
     }))
-  }, [permissions.canAccessCustomOrders, setSidebarCounts])
+  }, [paymentCardsWorkbenchEnabled, permissions.canAccessCustomOrders, setSidebarCounts])
 
   const loadPage = React.useCallback(async () => {
     const seq = ++reqSeqRef.current
@@ -236,7 +238,7 @@ function AllOrdersContent() {
           limit: PAGE_SIZE,
           offset,
         }),
-        permissions.canAccessCustomOrders
+        paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
           ? adminApi.listCustomOrders({ limit: 100 }).catch(() => null)
           : Promise.resolve(null),
       ])
@@ -280,7 +282,16 @@ function AllOrdersContent() {
     } finally {
       if (seq === reqSeqRef.current) setLoading(false)
     }
-  }, [tab, paymentFilter, fulfillmentFilter, submittedQ, offset, permissions.canAccessCustomOrders, setSidebarCounts])
+  }, [
+    tab,
+    paymentFilter,
+    fulfillmentFilter,
+    submittedQ,
+    offset,
+    paymentCardsWorkbenchEnabled,
+    permissions.canAccessCustomOrders,
+    setSidebarCounts,
+  ])
 
   React.useEffect(() => {
     void loadKpis()
@@ -364,7 +375,7 @@ function AllOrdersContent() {
           row.original.kind === 'custom' ? (
             <Badge variant="default">{t('定制单', 'Custom')}</Badge>
           ) : row.original.kind === 'invoice' ? (
-            <Badge variant="outline">{t('老账单', 'Invoice')}</Badge>
+            <Badge variant="outline">{t('支付账单', 'Bill')}</Badge>
           ) : (
             <Badge variant="secondary">{t('现货单', 'Standard')}</Badge>
           ),
@@ -421,11 +432,23 @@ function AllOrdersContent() {
         ),
       },
       {
-        id: 'status',
-        header: () => t('当前状态', 'Status'),
+        id: 'payment_status',
+        header: () => t('支付状态', 'Payment'),
         cell: ({ row }) => {
-          const badge = resolveUnifiedOrderBadge(row.original, t)
-          return <StatusDotPill tone={badge.tone} label={badge.label} />
+          const payBadge = resolveOrderPaymentBadge(row.original, t)
+          return <StatusDotPill tone={payBadge.tone} label={payBadge.label} />
+        },
+      },
+      {
+        id: 'risk_status',
+        header: () => t('风险状态', 'Risk'),
+        cell: ({ row }) => {
+          const riskBadge = resolveOrderRiskBadge(row.original, t)
+          return riskBadge.isReview ? (
+            <StatusDotPill tone="amber" label={riskBadge.label} />
+          ) : (
+            <span className="text-xs text-muted-foreground">{riskBadge.label}</span>
+          )
         },
       },
       {
@@ -493,23 +516,31 @@ function AllOrdersContent() {
         </div>
       </div>
 
-      {/* 4 KPI Summary Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card>
-          <CardContent className="p-5 space-y-1.5">
-            <div className="text-xs text-muted-foreground">
-              {t('进行中定制单', 'Active Custom')}
-            </div>
-            <div className="text-3xl font-bold tracking-tight tabular-nums">
-              {kpiCounts.activeCustom !== null ? kpiCounts.activeCustom : '—'}
-            </div>
-            {kpiCounts.activeCustom === null && (
+      {/* KPI Summary Cards */}
+      <div
+        className={
+          paymentCardsWorkbenchEnabled
+            ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4'
+            : 'grid grid-cols-1 gap-4 sm:grid-cols-2'
+        }
+      >
+        {paymentCardsWorkbenchEnabled && (
+          <Card>
+            <CardContent className="p-5 space-y-1.5">
               <div className="text-xs text-muted-foreground">
-                {t('统计暂不可用', 'Count unavailable')}
+                {t('进行中定制单', 'Active Custom')}
               </div>
-            )}
-          </CardContent>
-        </Card>
+              <div className="text-3xl font-bold tracking-tight tabular-nums">
+                {kpiCounts.activeCustom !== null ? kpiCounts.activeCustom : '—'}
+              </div>
+              {kpiCounts.activeCustom === null && (
+                <div className="text-xs text-muted-foreground">
+                  {t('统计暂不可用', 'Count unavailable')}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         <Card>
           <CardContent className="p-5 space-y-1.5">
@@ -522,32 +553,34 @@ function AllOrdersContent() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardContent className="p-5 space-y-1.5">
-            <div className="text-xs text-muted-foreground">
-              {t('待付收款卡片', 'Open Payment Cards')}
-            </div>
-            <div className="text-3xl font-bold tracking-tight tabular-nums">
-              {kpiCounts.openCards !== null ? kpiCounts.openCards : '—'}
-            </div>
-            <div className="text-xs text-muted-foreground tabular-nums" data-testid="orders-open-cards-pending">
-              {kpiCounts.openCardsBuckets !== null ? (
-                kpiCounts.openCardsBuckets.length > 0 ? (
-                  <>
-                    {t('分币种待收', 'Pending')}{' '}
-                    <span className="text-emerald-700 font-medium">
-                      {formatCurrencyBucketsSummary(kpiCounts.openCardsBuckets)}
-                    </span>
-                  </>
+        {paymentCardsWorkbenchEnabled && (
+          <Card>
+            <CardContent className="p-5 space-y-1.5">
+              <div className="text-xs text-muted-foreground">
+                {t('待付收款卡片', 'Open Payment Cards')}
+              </div>
+              <div className="text-3xl font-bold tracking-tight tabular-nums">
+                {kpiCounts.openCards !== null ? kpiCounts.openCards : '—'}
+              </div>
+              <div className="text-xs text-muted-foreground tabular-nums" data-testid="orders-open-cards-pending">
+                {kpiCounts.openCardsBuckets !== null ? (
+                  kpiCounts.openCardsBuckets.length > 0 ? (
+                    <>
+                      {t('分币种待收', 'Pending')}{' '}
+                      <span className="text-emerald-700 font-medium">
+                        {formatCurrencyBucketsSummary(kpiCounts.openCardsBuckets)}
+                      </span>
+                    </>
+                  ) : (
+                    t('当前无待付卡片', 'No open cards')
+                  )
                 ) : (
-                  t('当前无待付卡片', 'No open cards')
-                )
-              ) : (
-                t('超过 50 张，详见卡片页', '>50 open cards')
-              )}
-            </div>
-          </CardContent>
-        </Card>
+                  t('超过 50 张，详见卡片页', '>50 open cards')
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         <Card>
           <CardContent className="p-5 space-y-1.5">
@@ -623,9 +656,11 @@ function AllOrdersContent() {
               <TabsTrigger value="all" data-testid="tab-orders-all">
                 {t('全部订单', 'All')}
               </TabsTrigger>
-              <TabsTrigger value="custom" data-testid="tab-orders-custom">
-                {t('定制单', 'Custom')}
-              </TabsTrigger>
+              {paymentCardsWorkbenchEnabled && (
+                <TabsTrigger value="custom" data-testid="tab-orders-custom">
+                  {t('定制单', 'Custom')}
+                </TabsTrigger>
+              )}
               <TabsTrigger value="standard" data-testid="tab-orders-standard">
                 {t('现货单', 'Standard')}
               </TabsTrigger>
@@ -635,9 +670,11 @@ function AllOrdersContent() {
               <TabsTrigger value="standard_ready" data-testid="tab-orders-standard-ready">
                 {t('现货待发货', 'Standard Ready')}
               </TabsTrigger>
-              <TabsTrigger value="custom_ready" data-testid="tab-orders-custom-ready">
-                {t('定制待发货', 'Custom Ready')}
-              </TabsTrigger>
+              {paymentCardsWorkbenchEnabled && (
+                <TabsTrigger value="custom_ready" data-testid="tab-orders-custom-ready">
+                  {t('定制待发货', 'Custom Ready')}
+                </TabsTrigger>
+              )}
             </TabsList>
           </Tabs>
 
