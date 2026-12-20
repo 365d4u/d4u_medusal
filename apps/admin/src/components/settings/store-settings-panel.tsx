@@ -30,12 +30,15 @@ import {
   formatPhase3Error,
   looksLikeMaskedSecret,
   phase3Api,
+  readLivestreamSettings,
   reorderTopAds,
   translateWebsiteSectionKey,
   validateBlockedWords,
+  validateLivestreamSettings,
   validateStorePaymentSettings,
   validateTopAds,
   validateWebsiteRecord,
+  type LivestreamSettings,
   type PaymentConnectionsResponse,
   type RedactedPaymentConnections,
   type ReviewModerationSettings,
@@ -59,6 +62,7 @@ import {
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import {
   Table,
   TableBody,
@@ -81,6 +85,7 @@ interface WebsiteSectionEntry {
   remoteConflictRecord?: WebsiteContentRecord
   /** Unified per-section draft state (P1-9) */
   topAds: TopAdItem[]
+  livestream?: LivestreamSettings
   workingValue: Record<string, unknown>
   rawJsonDraft: string
   dirty: boolean
@@ -145,6 +150,7 @@ function buildSectionEntryFromRaw(raw: unknown, idx: number): WebsiteSectionEntr
     valid: true,
     savedRecord: structuredClone(rec),
     topAds: rec.key === 'homepage_settings' ? extractTopAdsFromHomepage(rec.value) : [],
+    livestream: rec.key === 'homepage_settings' ? readLivestreamSettings(rec.value) : undefined,
     workingValue: structuredClone(rec.value),
     rawJsonDraft: JSON.stringify(rec.value, null, 2),
     dirty: false,
@@ -433,6 +439,12 @@ export function StoreSettingsPanel() {
     setWebsiteActionError(null)
   }
 
+  function updateLivestream(patch: Partial<LivestreamSettings>) {
+    updateActiveWebsiteEntry(curr => curr.livestream
+      ? { ...curr, livestream: { ...curr.livestream, ...patch }, dirty: true }
+      : curr)
+  }
+
   const handleSaveWebsite = async () => {
     // P0-3 & P1-4 & P1-5: Hard guard in submit handler too!
     if (
@@ -453,7 +465,12 @@ export function StoreSettingsPanel() {
         setWebsiteActionError(check.error)
         return
       }
-      nextValue = applyTopAdsToHomepage(activeEntry.workingValue, activeEntry.topAds)
+      const liveError = activeEntry.livestream && validateLivestreamSettings(activeEntry.livestream, localeRef.current)
+      if (liveError) {
+        setWebsiteActionError(liveError)
+        return
+      }
+      nextValue = applyTopAdsToHomepage(activeEntry.workingValue, activeEntry.topAds, activeEntry.livestream)
     } else {
       try {
         const parsed = JSON.parse(activeEntry.rawJsonDraft)
@@ -494,6 +511,7 @@ export function StoreSettingsPanel() {
       savedRecord: structuredClone(targetRecord),
       remoteConflictRecord: undefined,
       topAds: targetRecord.key === 'homepage_settings' ? extractTopAdsFromHomepage(targetRecord.value) : [],
+      livestream: targetRecord.key === 'homepage_settings' ? readLivestreamSettings(targetRecord.value) : undefined,
       workingValue: structuredClone(targetRecord.value),
       rawJsonDraft: JSON.stringify(targetRecord.value, null, 2),
       dirty: false,
@@ -856,6 +874,65 @@ export function StoreSettingsPanel() {
                   </Alert>
                 )}
 
+                {activeEntry?.livestream && (
+                  <Card data-testid="livestream-editor">
+                    <CardHeader className="pb-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <CardTitle className="text-base">{t('直播入口', 'Livestream link')}</CardTitle>
+                        <div className="flex items-center gap-2">
+                          <Label htmlFor="livestream-enabled">{t('显示入口', 'Show link')}</Label>
+                          <Switch
+                            id="livestream-enabled"
+                            checked={activeEntry.livestream.enabled}
+                            disabled={!canWriteWebsite || websiteSaving}
+                            onCheckedChange={enabled => updateLivestream({ enabled })}
+                          />
+                        </div>
+                      </div>
+                      <CardDescription>
+                        {t('显示在官网左下角视频上方。关闭后保留地址和文案。', 'Appears above the floating video. Turning it off keeps your URL and label.')}
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="space-y-1">
+                          <Label htmlFor="livestream-label">{t('显示文案', 'Link text')}</Label>
+                          <Input
+                            id="livestream-label"
+                            maxLength={32}
+                            placeholder="Livestream"
+                            value={activeEntry.livestream.label}
+                            disabled={!canWriteWebsite || websiteSaving}
+                            onChange={e => updateLivestream({ label: e.target.value })}
+                          />
+                        </div>
+                        <div className="space-y-1 sm:col-span-2">
+                          <Label htmlFor="livestream-url">{t('直播地址', 'Livestream URL')}</Label>
+                          <Input
+                            id="livestream-url"
+                            type="url"
+                            maxLength={2048}
+                            placeholder="https://"
+                            value={activeEntry.livestream.url}
+                            disabled={!canWriteWebsite || websiteSaving}
+                            onChange={e => updateLivestream({ url: e.target.value })}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <span className="inline-flex max-w-full items-center gap-2 rounded-full bg-zinc-950 px-3 py-2 text-xs font-semibold text-white">
+                          <span className="size-2 shrink-0 rounded-full bg-red-500" />
+                          <span className="break-all">{activeEntry.livestream.label.trim() || 'Livestream'}</span>
+                        </span>
+                        <Button type="button" size="sm" disabled={!canWriteWebsite || websiteSaving || !activeEntry.dirty}
+                          onClick={() => void handleSaveWebsite()} data-testid="livestream-save-btn">
+                          <Save className="h-3.5 w-3.5" />
+                          {websiteSaving ? t('保存中...', 'Saving...') : t('保存官网配置', 'Save Settings')}
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
                 {activeEntry && !activeEntry.valid ? (
                   // P0-3: Corrupted / missing value record hard-blocks save & shows retry!
                   <Card data-testid="store-website-corrupted-card">

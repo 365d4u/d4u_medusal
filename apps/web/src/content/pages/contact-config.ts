@@ -76,8 +76,8 @@ export const SITE_CONTACT_CONFIG = {
     id: 'instagram',
     label: 'Instagram Direct',
     shortLabel: 'Instagram',
-    displayValue: '@custom365d',
-    href: 'https://instagram.com/custom365d',
+    displayValue: '@365d4u',
+    href: 'https://www.instagram.com/365d4u/',
     external: true,
     helper:
       'Share reference images and browse recent completed custom commissions.',

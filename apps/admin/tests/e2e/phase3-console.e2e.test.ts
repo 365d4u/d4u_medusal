@@ -997,12 +997,12 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
-  const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
+  const nextBin = path.join(ADMIN_ROOT, 'node_modules/next/dist/bin/next')
   let nextProc: ChildProcess | null = null
   const browser = await chromium.launch({ headless: true })
 
   try {
-    nextProc = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(adminPort)], {
+    nextProc = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(adminPort)], {
       cwd: ADMIN_ROOT,
       env: {
         ...process.env,
@@ -1304,6 +1304,8 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="store-website-readonly-alert"]')
       assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
+      assert.equal(await page.locator('#livestream-enabled').isDisabled(), true)
+      assert.equal(await page.getByTestId('livestream-save-btn').isDisabled(), true)
       await page.click('[data-testid="store-subtab-moderation"]')
       await page.waitForSelector('[data-testid="store-moderation-readonly-alert"]')
       assert.equal(await page.locator('[data-testid="moderation-reviews-save-btn"]').isDisabled(), true)
@@ -1319,6 +1321,15 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await page.click('[data-testid="store-website-corrupted-retry-btn"]')
       await page.waitForSelector('[data-testid="top-ads-editor-card"]')
       const getsBeforeLocale = state.websiteGetCount
+      assert.equal(await page.locator('#livestream-enabled').getAttribute('aria-checked'), 'false')
+      await page.click('#livestream-enabled')
+      await page.fill('#livestream-url', 'javascript:alert(1)')
+      await page.getByTestId('livestream-save-btn').click()
+      await page.getByTestId('store-website-error').waitFor()
+      assert.equal(state.capturedWebsitePosts.length, 0)
+      const live = { enabled: true, label: 'Watch live', url: 'https://live.example.test/watch?channel=studio' }
+      await page.fill('#livestream-url', live.url)
+      await page.fill('#livestream-label', live.label)
 
       // P1-9: Edit both top_ad and contact_email -> switch section & back -> switch locale -> drafts preserved & 0 refetches!
       assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'support@365d4u.com')
@@ -1340,6 +1351,9 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await page.click('[data-testid="top-ads-save-btn"]')
       await page.waitForTimeout(250)
       assert.equal(state.capturedWebsitePosts.length, 1)
+      const homepage = state.capturedWebsitePosts[0].value as { data: Record<string, unknown> }
+      assert.deepEqual(homepage.data.livestream, live)
+      assert.equal(await page.locator('#livestream-url').inputValue(), live.url)
       const savedAds = ((state.capturedWebsitePosts[0].value as Record<string, unknown>).data as Record<string, unknown>)
         .top_ads as Array<Record<string, unknown>>
       assert.equal(savedAds[0].id, 'banner_01', 'P1-8: unknown field id must be preserved')

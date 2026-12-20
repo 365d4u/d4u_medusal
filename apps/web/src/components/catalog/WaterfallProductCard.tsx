@@ -6,7 +6,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ReactNode,
   type SyntheticEvent,
 } from 'react'
 import Link from 'next/link'
@@ -43,14 +42,16 @@ export interface WaterfallProductCardProps {
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
-function QuoteLink({ title, children }: { title: string; children: ReactNode }) {
+function QuoteLink({ title, secondary = false }: { title: string; secondary?: boolean }) {
   return (
     <a
       href="/contact"
       aria-label={`Request a quote for ${title}`}
       aria-haspopup="dialog"
       data-floating-contact-external-trigger="true"
-      className="relative block w-fit max-w-full rounded-sm text-inherit underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-1"
+      data-card-price-primary={secondary ? undefined : 'true'}
+      data-card-price-secondary={secondary ? 'true' : undefined}
+      className="relative mt-1 flex h-6 w-fit max-w-full items-center gap-1 rounded-full border border-[#dfd4bf] bg-[#faf7f1] px-2 text-[11px] font-medium leading-none text-[#674d26] no-underline transition-colors hover:border-[#ad9369] hover:bg-[#f3ecdf] focus-visible:outline-2 focus-visible:outline-offset-1 sm:gap-1.5 sm:px-2.5 sm:text-[12px]"
       onClick={(event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         // Keep the native Contact link if the floating menu isn't ready yet.
@@ -63,43 +64,36 @@ function QuoteLink({ title, children }: { title: string; children: ReactNode }) 
         }
       }}
     >
-      {children}
+      <MessageCircle aria-hidden="true" className="size-3 shrink-0" />
+      Request a quote
     </a>
   )
 }
 
 function CustomCardPrice({ display, title }: { display: CustomProductPricingDisplay; title: string }) {
   const quotePrimary = display.kind === 'quote_only' || display.kind === 'deposit_only'
-  const quoteSecondary = !display.deposit_label
-  const primary = (
-    <span
-      data-card-price-primary="true"
-      className="block text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
-    >
-      {display.primary_label}
-      {quotePrimary && <MessageCircle aria-hidden="true" className="ml-1 inline-block size-3 align-[-1px]" />}
-    </span>
-  )
-  const secondary = (
-    <span
-      data-card-price-secondary="true"
-      className="block mt-[1px] sm:mt-[2px] text-[10px] sm:text-[11.5px] tracking-[-0.015em] sm:tracking-normal leading-[1.22] sm:leading-[1.28] font-normal text-[#595959]"
-    >
-      {display.card_secondary_label}
-    </span>
-  )
-
-  // One tab stop for adjacent quote labels. Amounts still lead to the product.
   return (
     <div className="min-w-0 w-full tabular-nums" data-custom-pricing-kind={display.kind}>
-      {!quotePrimary && primary}
-      {(quotePrimary || quoteSecondary) && (
-        <QuoteLink title={title}>
-          {quotePrimary && primary}
-          {quoteSecondary && secondary}
-        </QuoteLink>
+      {quotePrimary ? (
+        <QuoteLink title={title} />
+      ) : (
+        <span
+          data-card-price-primary="true"
+          className="block text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
+        >
+          {display.primary_label}
+        </span>
       )}
-      {!quoteSecondary && secondary}
+      {!quotePrimary && !display.deposit_label ? (
+        <QuoteLink title={title} secondary />
+      ) : (
+        <span
+          data-card-price-secondary="true"
+          className="block mt-[2px] text-[10px] sm:text-[11.5px] tracking-[-0.015em] sm:tracking-normal leading-[1.22] sm:leading-[1.28] font-normal text-[#595959]"
+        >
+          {display.kind === 'quote_only' ? 'Made to order' : display.card_secondary_label}
+        </span>
+      )}
     </div>
   )
 }
@@ -715,9 +709,7 @@ export function WaterfallProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#666666] tracking-[0.01em]">
-                  <QuoteLink title={product.title}>Custom Quote</QuoteLink>
-                </div>
+                <QuoteLink title={product.title} />
               ) : (
                 <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#737373] tracking-[0.01em]">
                   Unavailable
@@ -750,9 +742,7 @@ export function WaterfallProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <div className="text-[13px] leading-[1.35] font-medium text-[#666666] tracking-[0.01em]">
-                  <QuoteLink title={product.title}>Custom Quote</QuoteLink>
-                </div>
+                <QuoteLink title={product.title} />
               ) : (
                 <div className="text-[13px] leading-[1.35] font-medium text-[#737373] tracking-[0.01em]">
                   Unavailable

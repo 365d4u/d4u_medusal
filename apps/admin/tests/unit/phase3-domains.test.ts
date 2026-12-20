@@ -19,6 +19,7 @@ import {
   collectAttributionClickIds,
   evaluateTrackingReadiness,
   extractTopAdsFromHomepage,
+  readLivestreamSettings,
   filterByTimeWindow,
   formatLocaleNumber,
   formatSuccessRatePercent,
@@ -49,6 +50,7 @@ import {
   validateStaffUserIntegrity,
   validateStorePaymentSettings,
   validateTopAds,
+  validateLivestreamSettings,
   validateTrackingFilterInput,
   validateWebsiteRecord,
   type StaffIamIdentityRecord,
@@ -327,6 +329,24 @@ test('Phase 3 Staff IAM: integrity validation (P0-2), sorting, self-lockout, and
   for (const role of CUSTOM_ORDER_ROLES) {
     assert.notEqual(translateCustomOrderRole(role, 'zh-CN'), role)
   }
+})
+
+test('Store Settings: livestream starts hidden, preserves homepage fields and rejects invalid links', () => {
+  const defaults = readLivestreamSettings({})
+  assert.deepEqual(defaults, { enabled: false, label: 'Livestream', url: '' })
+  assert.equal(validateLivestreamSettings(defaults, 'en'), null)
+  const live = { enabled: true, label: 'Watch live', url: 'https://live.example.test/watch?id=1' }
+  assert.equal(validateLivestreamSettings(live, 'en'), null)
+  for (const url of ['', 'javascript:alert(1)', 'http://example.test/', 'https://user:pass@example.test/']) {
+    assert.ok(validateLivestreamSettings({ ...live, url }, 'en'))
+  }
+  assert.ok(validateLivestreamSettings({ ...live, label: ' ' }, 'zh-CN'))
+  const base = { data: { contact_email: 'info@example.test', livestream: { extra: 42 } } }
+  const saved = applyTopAdsToHomepage(base, [], live)
+  assert.deepEqual(readLivestreamSettings(saved), live)
+  const disabled = { ...live, enabled: false }
+  const updated = applyTopAdsToHomepage(saved, [], disabled)
+  assert.deepEqual(updated.data, { ...base.data, top_ads: [], livestream: { extra: 42, ...disabled } })
 })
 
 test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra field preservation, P2-1/P2-2 guards', () => {

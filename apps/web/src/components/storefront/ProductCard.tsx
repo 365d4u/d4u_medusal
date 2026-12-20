@@ -235,7 +235,9 @@ export function ProductCard({
             >
               <div
                 data-card-price-primary="true"
-                className="text-[13.5px] sm:text-[14px] leading-[1.35] font-semibold text-[#111111]"
+                className={customPricingDisplay.range_label
+                  ? 'text-[13.5px] sm:text-[14px] leading-[1.35] font-semibold text-[#111111]'
+                  : 'text-[12px] leading-[1.4] font-medium text-[#674d26]'}
               >
                 {customPricingDisplay.primary_label}
               </div>
@@ -243,7 +245,7 @@ export function ProductCard({
                 data-card-price-secondary="true"
                 className="mt-[2px] text-[11.5px] sm:text-[12px] leading-[1.35] font-normal text-[#595959]"
               >
-                {customPricingDisplay.card_secondary_label}
+                {customPricingDisplay.kind === 'quote_only' ? 'Made to order' : customPricingDisplay.card_secondary_label}
               </div>
             </div>
 
@@ -305,7 +307,7 @@ export function ProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <div className="text-[13.5px] leading-[1.4] font-medium text-[#666666] tracking-[0.01em]">
+                <div className="text-[12px] leading-[1.4] font-medium text-[#674d26]">
                   Custom Quote
                 </div>
               ) : (

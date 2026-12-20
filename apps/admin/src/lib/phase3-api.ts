@@ -1573,6 +1573,37 @@ export function isSafeStorefrontInternalHref(raw: string): boolean {
   }
 }
 
+export interface LivestreamSettings {
+  enabled: boolean
+  label: string
+  url: string
+}
+
+export function readLivestreamSettings(value: Record<string, unknown>): LivestreamSettings {
+  const data = isPlainObject(value.data) ? value.data : value
+  const link = isPlainObject(data.livestream) ? data.livestream : {}
+  return {
+    enabled: link.enabled === true,
+    label: typeof link.label === 'string' ? link.label : 'Livestream',
+    url: typeof link.url === 'string' ? link.url : '',
+  }
+}
+
+export function validateLivestreamSettings(link: LivestreamSettings, locale: AdminLocale): string | null {
+  const label = link.label.trim()
+  const url = link.url.trim()
+  if ((link.enabled && !label) || label.length > 32 || /[<>\x00-\x1f]/.test(label) || ACTIVE_SCRIPT_PATTERN.test(label)) {
+    return locale === 'en' ? 'Enter a livestream label of 1–32 characters.' : '直播入口文案请填写 1 至 32 个字符的纯文本。'
+  }
+  if (!link.enabled && !url) return null
+  try {
+    const parsed = new URL(url)
+    if (/^https:\/\/[^/\s]/i.test(url) && !/[\s\\\x00-\x1f]/.test(url) && url.length <= 2048 &&
+        !parsed.username && !parsed.password && !ACTIVE_SCRIPT_PATTERN.test(url)) return null
+  } catch { /* Show the same field error for missing and malformed URLs. */ }
+  return locale === 'en' ? 'Enter a valid HTTPS livestream URL.' : '请填写以 https:// 开头的有效直播地址。'
+}
+
 /**
  * Extracts `top_ads` items from `homepage_settings`, preserving all unknown extra fields
  * (e.g. `id`, `color`, `badge`) so edits and reordering never drop CMS attributes (P1-8).
@@ -1617,7 +1648,8 @@ export function extractTopAdsFromHomepage(value: Record<string, unknown> | null 
  */
 export function applyTopAdsToHomepage(
   value: Record<string, unknown> | null | undefined,
-  items: readonly TopAdItem[]
+  items: readonly TopAdItem[],
+  livestream?: LivestreamSettings
 ): Record<string, unknown> {
   const base = isPlainObject(value) ? { ...value } : {}
   const serialized = items.map(item => ({
@@ -1625,19 +1657,20 @@ export function applyTopAdsToHomepage(
     text: item.text.trim(),
     link_url: item.link_url.trim(),
   }))
-  if (isPlainObject(base.data)) {
-    return {
-      ...base,
-      data: {
-        ...base.data,
-        top_ads: serialized,
-      },
-    }
-  }
+  const data = isPlainObject(base.data) ? base.data : {}
   return {
     ...base,
     data: {
+      ...data,
       top_ads: serialized,
+      ...(livestream && {
+        livestream: {
+          ...(isPlainObject(data.livestream) ? data.livestream : {}),
+          enabled: livestream.enabled,
+          label: livestream.label.trim(),
+          url: livestream.url.trim(),
+        },
+      }),
     },
   }
 }

@@ -1257,14 +1257,15 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       const listingUrl = p.url()
       assert.equal(await trigger.getAttribute('href'), '/contact')
       assert.equal(await card.locator('a a, a button').count(), 0)
-      for (const line of ['primary', 'secondary']) {
-        await trigger.locator(`[data-card-price-${line}]`).click()
-        await panel.waitFor({ state: 'visible' })
-        assert.equal(p.url(), listingUrl)
-        await p.keyboard.press('Escape')
-        await panel.waitFor({ state: 'hidden' })
-        await p.waitForFunction(() => document.activeElement?.matches('[data-floating-contact-external-trigger]'))
-      }
+      assert.equal((await trigger.innerText()).trim(), 'Request a quote')
+      assert.equal((await card.innerText()).match(/quote/gi)?.length, 1)
+      assert.equal(await card.locator('[data-card-price-secondary]').innerText(), 'Made to order')
+      await trigger.click()
+      await panel.waitFor({ state: 'visible' })
+      assert.equal(p.url(), listingUrl)
+      await p.keyboard.press('Escape')
+      await panel.waitFor({ state: 'hidden' })
+      await p.waitForFunction(() => document.activeElement?.matches('[data-floating-contact-external-trigger]'))
       await trigger.press('Enter')
       await panel.waitFor({ state: 'visible' })
       await p.keyboard.press('Escape')
@@ -1277,8 +1278,8 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     const linkFor = (kind: string) => p.locator(`[data-waterfall-card="prod_item233_${kind}"] ${contactLink}`)
     assert.equal(await linkFor('standard').count(), 0)
     assert.equal(await linkFor('range_deposit').count(), 0)
-    assert.equal((await linkFor('deposit_only').innerText()).trim(), 'Custom Quote')
-    assert.equal((await linkFor('single_no_deposit').innerText()).trim(), 'Made to order · Request a quote')
+    assert.equal((await linkFor('deposit_only').innerText()).trim(), 'Request a quote')
+    assert.equal((await linkFor('single_no_deposit').innerText()).trim(), 'Request a quote')
 
     // Hit-test the real title and photo, including the stretched product link.
     for (const selector of ['h3', 'img']) {
@@ -1316,19 +1317,19 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       {
         id: 'prod_item233_single_no_deposit',
         primary: 'Est. $1,200',
-        secondary: 'Made to order · Request a quote',
+        secondary: 'Request a quote',
         kind: 'single',
       },
       {
         id: 'prod_item233_deposit_only',
-        primary: 'Custom Quote',
+        primary: 'Request a quote',
         secondary: 'Start with $100 deposit',
         kind: 'deposit_only',
       },
       {
         id: 'prod_item233_quote_only',
-        primary: 'Custom Quote',
-        secondary: 'Made to order · Request a quote',
+        primary: 'Request a quote',
+        secondary: 'Made to order',
         kind: 'quote_only',
       },
       {
@@ -1430,7 +1431,7 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     assert.ok(shareText.includes('Est. $950 – $1,500'))
     assert.ok(shareText.includes('$100 deposit to start'))
     assert.ok(shareText.includes('Start with $100 deposit'))
-    assert.ok(shareText.includes('Made to order · Request a quote'))
+    assert.equal(await p.locator('main [data-custom-pricing-kind="quote_only"] [data-card-price-secondary]').first().innerText(), 'Made to order')
     assert.ok(shareText.includes('$290.00'))
     await assertNoPriceTruncation('/share-collection 1440x900', 'main a [data-custom-pricing-kind]')
     await assertLayoutHygiene(p, '/share-collection 1440x900')

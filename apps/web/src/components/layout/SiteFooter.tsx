@@ -55,7 +55,7 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
 ]
 
 const SOCIAL_CHANNELS = [
-  { name: 'Instagram', href: 'https://www.instagram.com/custom365d/' },
+  { name: 'Instagram', href: SITE_CONTACT_CONFIG.instagram.href },
   { name: 'TikTok', href: 'https://www.tiktok.com/@custom365d' },
   {
     name: 'Facebook',

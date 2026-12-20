@@ -1075,6 +1075,29 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
   }
 
   for (const mobile of [false, true]) {
+    it((mobile ? 'mobile' : 'desktop') + ' positions the livestream above the video and refreshes its switch', async t => {
+      const { page } = await open65Page(t, { mobile, useFakeClock: true })
+      const url = 'https://live.example.test/watch?channel=studio'
+      let enabled = true
+      await page.route('**/shop/api/livestream', route => route.fulfill({
+        json: { link: enabled ? { label: 'Watch live', url } : null },
+      }))
+      await page.goto('/')
+      const link = page.getByRole('link', { name: 'Watch live', exact: true })
+      await link.waitFor()
+      assert.equal(await link.getAttribute('href'), url)
+      assert.equal(await link.getAttribute('target'), '_blank')
+      const button = await link.boundingBox()
+      const video = await page.getByRole('button', { name: 'Watch official update with sound' }).boundingBox()
+      assert.ok(button && video && button.y + button.height < video.y && Math.abs(button.x - video.x) < 2)
+      await page.getByLabel('Minimize official update').click()
+      assert.ok(await link.isVisible())
+      enabled = false
+      await page.clock.fastForward(45_100)
+      await link.waitFor({ state: 'hidden' })
+      assert.ok(await page.getByLabel('Restore official update').isVisible())
+    })
+
     it((mobile ? 'mobile' : 'desktop') + ' shows the official video left and orders right across storefront routes', async t => {
       const { page } = await open65Page(t, { mobile, useFakeClock: true })
       const card = page.getByTestId('daily-shipments-toast-card')

@@ -3,11 +3,56 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Play, VolumeX, X } from 'lucide-react'
+import type { LivestreamLink } from '@/lib/storefront-api'
 
 const baseUrl = 'https://img.3654u.top/c365/r2/15372874-a0d6-4826-bc2d-ff39c01660d6/2026/12/official-account-update'
 const previewUrl = baseUrl + '-mini.mp4'
 const fullUrl = baseUrl + '-web-e8d5857f.mp4'
 const storageKey = 'statement-video:minimized:' + previewUrl
+
+function LivestreamButton() {
+  const [link, setLink] = useState<LivestreamLink | null>(null)
+
+  useEffect(() => {
+    let pending: AbortController | undefined
+    async function refresh() {
+      if (document.hidden) return
+      pending?.abort()
+      pending = new AbortController()
+      const { signal } = pending
+      try {
+        const response = await fetch('/shop/api/livestream', {
+          credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal,
+        })
+        const data = response.ok ? await response.json() : null
+        if (!signal.aborted) setLink(data?.link ?? null)
+      } catch {
+        if (!signal.aborted) setLink(null)
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(refresh, 45_000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      pending?.abort()
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+
+  if (!link) return null
+  return (
+    <a
+      href={link.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="flex min-h-9 w-[90px] items-center justify-center gap-1.5 rounded-2xl bg-[#111] px-1.5 py-2 text-center leading-tight shadow-lg ring-1 ring-white/80 transition-colors hover:bg-[#333] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:w-[124px] md:px-2"
+    >
+      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-red-500 motion-safe:animate-pulse" />
+      <span className="[overflow-wrap:anywhere]">{link.label}</span>
+    </a>
+  )
+}
 
 export function StatementVideo() {
   const pathname = usePathname()
@@ -88,7 +133,8 @@ export function StatementVideo() {
   if (minimized === null) return null
 
   return (
-    <aside aria-label="Official update" className="pointer-events-auto shrink-0 text-[11px] md:text-[13px] font-semibold text-white">
+    <aside aria-label="Official update" className="pointer-events-auto flex shrink-0 flex-col items-center gap-1.5 text-[11px] md:text-[13px] font-semibold text-white">
+      <LivestreamButton />
       {minimized ? (
         <button
           type="button"

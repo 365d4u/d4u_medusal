@@ -234,7 +234,9 @@ export function EditorialShowcaseCard({
           >
             <span
               data-card-price-primary="true"
-              className="text-[13.5px] leading-[1.3] font-semibold text-[#111111] break-words"
+              className={priceDisplay.customPricingKind === 'quote_only' || priceDisplay.customPricingKind === 'deposit_only'
+                ? 'text-[12px] leading-[1.4] font-medium text-[#674d26]'
+                : 'text-[13.5px] leading-[1.3] font-semibold text-[#111111] break-words'}
             >
               {priceDisplay.primaryText}
             </span>
@@ -242,7 +244,7 @@ export function EditorialShowcaseCard({
               data-card-price-secondary="true"
               className="text-[11.5px] leading-[1.3] font-normal text-[#595959] break-words"
             >
-              {priceDisplay.secondaryText}
+              {priceDisplay.customPricingKind === 'quote_only' ? 'Made to order' : priceDisplay.secondaryText}
             </span>
           </div>
         ) : (
@@ -265,7 +267,7 @@ export function EditorialShowcaseCard({
                 ) : null}
               </>
             ) : (
-              <span className="font-normal text-[#525252]">
+              <span className={priceDisplay.kind === 'custom_quote' ? 'text-[12px] font-medium text-[#674d26]' : 'font-normal text-[#525252]'}>
                 {priceDisplay.primaryText}
               </span>
             )}

@@ -10,7 +10,7 @@ import {
   lookupLegacyCustomCategoryPath,
   resolveStaticCanonicalCustomSegments,
 } from './custom-taxonomy-map.ts'
-import { normalizeFavoritesCount } from './format.ts'
+import { normalizeFavoritesCount, toSafeHttpUrl } from './format.ts'
 import {
   decodeHtmlEntities,
   toSafeImageUrl,
@@ -26,6 +26,11 @@ export const DEFAULT_TOP_ANNOUNCEMENT =
 export interface TopAnnouncement {
   text: string
   href: string | null
+}
+
+export interface LivestreamLink {
+  label: string
+  url: string
 }
 
 export interface NavSubItem {
@@ -408,6 +413,10 @@ function sanitizeCustomChildrenList(rawChildren: NavSubItem[]): NavSubItem[] {
     }))
 }
 
+export function isHiddenReadyToShipGroup(slug: string, name: string): boolean {
+  return /^(ready-to-ship-113|group-product)$/i.test(slug.trim()) || /^group[\s_-]+product$/i.test(name.trim())
+}
+
 function sanitizeReadyToShipChildrenList(rawChildren: NavSubItem[]): NavSubItem[] {
   const out: NavSubItem[] = []
   const seenSlugs = new Set<string>()
@@ -415,6 +424,7 @@ function sanitizeReadyToShipChildrenList(rawChildren: NavSubItem[]): NavSubItem[
     const slug = (child.slug ?? '').trim().toLowerCase()
     const name = (child.name ?? '').trim()
     if (!slug || !name || seenSlugs.has(slug)) continue
+    if (isHiddenReadyToShipGroup(slug, name)) continue
     if (isDirtyNavEntry({ slug, name, href: child.href })) continue
     seenSlugs.add(slug)
 
@@ -1794,6 +1804,25 @@ export function extractProductsArray(raw: unknown): { items: unknown[]; total: n
     parsePositiveInt(payload?.count) ??
     items.length
   return { items, total }
+}
+
+export async function fetchLivestreamLink(
+  options: StorefrontFetchOptions = {}
+): Promise<LivestreamLink | null> {
+  const config = resolveStorefrontUpstreamConfig(options.env)
+  if (!config) return null
+  const root = asRecord(await fetchStoreJson(config, '/store/legacy?action=homepage_settings&is_mobile=0', {
+    fetchImpl: options.fetchImpl ?? fetch,
+    timeoutMs: options.timeoutMs ?? 2000,
+    noStore: true,
+  }))
+  const settings = asRecord((asRecord(root?.data) ?? root)?.livestream)
+  if (settings?.enabled !== true || typeof settings.label !== 'string') return null
+  const label = settings.label.trim()
+  const url = toSafeHttpUrl(settings.url)
+  if (!label || label.length > 32 || /[<>\x00-\x1f]/.test(label) ||
+      !url?.startsWith('https://') || url.length > 2048) return null
+  return { label, url }
 }
 
 /**

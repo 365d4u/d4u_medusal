@@ -11,12 +11,14 @@ import {
   toSafeVideoUrl,
 } from '../src/lib/media-url.ts'
 import { handleCatalogShelfQuery } from '../src/lib/catalog-shelf-bff.ts'
+import { buildCategoryIndex } from '../src/lib/catalog-api.ts'
 import { handleNewsletterSubscribe } from '../src/lib/newsletter-bff.ts'
 import {
   buildCatalogShelfUpstreamPath,
   DEFAULT_TOP_ANNOUNCEMENT,
   fetchHomepageData,
   fetchHomeReviews,
+  fetchLivestreamLink,
   hasMojibakeCorruption,
   projectCategorySpotlights,
   projectHomepageSettings,
@@ -504,6 +506,40 @@ describe('Step 2B-1 next.config.ts image allowlist and private storefront header
 })
 
 describe('Step 2B-1 v2 1:1 parity projections & catalog shelf BFF', () => {
+  it('exposes only an enabled livestream with a valid label and HTTPS destination', async () => {
+    const read = (livestream: unknown) => fetchLivestreamLink({
+      env: { MEDUSA_BACKEND_URL: 'http://127.0.0.1:9000', MEDUSA_PUBLISHABLE_KEY: 'pk_test' },
+      fetchImpl: async () => Response.json({ data: { livestream } }),
+    })
+    const link = { label: 'Live now', url: 'https://live.example.test/watch?id=1' }
+    const enabled = { ...link, enabled: true, extra: 'ignored' }
+    assert.deepEqual(await read(enabled), link)
+    for (const invalid of [null, link, { ...enabled, enabled: false }, { ...enabled, enabled: 'true' },
+      { ...enabled, label: ' ' }, { ...enabled, label: 'x'.repeat(33) }, { ...enabled, url: 'javascript:alert(1)' },
+      { ...enabled, url: 'https://user:pass@example.test/' }, { ...enabled, url: 'http://example.test' }]) {
+      assert.equal(await read(invalid), null)
+    }
+  })
+
+  it('hides Group Product only in Ready To Ship navigation and keeps category lookups', () => {
+    const tree = [
+      { name: 'Ready To Ship', slug: 'ready-to-ship', children: [
+        { name: 'Earrings', slug: 'earrings' },
+        { name: 'Group Product', slug: 'ready-to-ship-113' },
+        { name: 'Watch', slug: 'watch' },
+        { name: 'Glasses', slug: 'glasses' },
+      ] },
+      { name: 'Custom', slug: 'high-custom', children: [{ name: 'Group Product', slug: 'group-product' }] },
+    ]
+    const expected = ['Earrings', 'Watch', 'Glasses']
+    const nav = projectNavCategoryTree(tree)
+    assert.deepEqual(nav[1].children.map(child => child.name), expected)
+    const index = buildCategoryIndex([], tree)
+    assert.deepEqual(index.byPath.get('ready-to-ship')?.children.map(child => child.name), expected)
+    assert.equal(index.byPath.get('high-custom')?.children[0].name, 'Group Product')
+    assert.ok(index.byPath.has('ready-to-ship/ready-to-ship-113'))
+  })
+
   it('projects unified 3-item navigation hierarchy (Custom, Ready To Ship, Woman) and merges legacy semi-custom children', () => {
     const nav = projectNavCategoryTree([
       {

@@ -27,6 +27,7 @@ import {
   sanitizePublicDisplayName,
 } from './pdp-reviews-qa.ts'
 import {
+  isHiddenReadyToShipGroup,
   projectProductCard,
   resolveStorefrontUpstreamConfig,
   type CatalogProductCard,
@@ -812,7 +813,10 @@ export function buildCategoryIndex(
       pathSegments,
       href: `/product-category/${pathSegments.map(encodeURIComponent).join('/')}`,
       count: legacyCountBySlug.get(raw.handle) ?? null,
-      children,
+      // Hide the empty group in category menus, keeping direct lookups intact.
+      children: pathKey === 'ready-to-ship'
+        ? children.filter((child) => !isHiddenReadyToShipGroup(child.handle, child.name))
+        : children,
     }
 
     byId.set(node.id, node)
