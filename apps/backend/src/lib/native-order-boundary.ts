@@ -1,3 +1,4 @@
+import { recordShippingOverride, shippingGuard, UnpaidShippingBills, type ShippingOverride } from '../modules/customization/shipping-guard'
 import { randomUUID } from 'node:crypto'
 import type { RequestHandler, Response } from 'express'
 import type { AuthenticatedMedusaRequest } from '@medusajs/framework/http'
@@ -223,19 +224,31 @@ export const protectNativeOrders: RequestHandler=async(req,res,next)=>{
     }
   }
   try {
+    const shipping=req.method==='POST' && /^\/admin\/orders\/[^/]+\/fulfillments(?:\/[^/]+\/shipments)?$/i.test(path)
+    let override: ShippingOverride | undefined
     const claims=await accountDatabase(pool).run(work=>work.transaction(async db=>{
       const ids:string[]=[]
+      const request=randomUUID()
+      const actor=(req as AuthenticatedMedusaRequest).auth_context
+      // Strip only these two fields before Medusa's native body validation.
+      const body=req.body ?? {}
+      const fields={ force_ship_with_unpaid_shipping_bill:body.force_ship_with_unpaid_shipping_bill,
+        force_ship_reason:body.force_ship_reason }
+      if (shipping) {
+        delete body.force_ship_with_unpaid_shipping_bill
+        delete body.force_ship_reason
+      }
       await guardNativeOperation(db,path,req.body??{},async id=>{
         const lock=await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',['oc:'+id])
         if (!lock.rows[0].acquired) conflict('Order is busy')
+        if (shipping) override=await shippingGuard(db,'native_order',id,fields,actor?.actor_id,
+          path.toLowerCase().endsWith('/shipments')?'ship':'fulfill','ocn_'+request+':'+id)
         ids.push(id)
       })
       if (!ids.length || res.destroyed) return []
       // Hold a durable slot for each member of a native write or batch.
       // Only the claim transaction needs a pool connection, not the handler.
-      const actor=(req as AuthenticatedMedusaRequest).auth_context
       const staff=path.toLowerCase().startsWith('/admin/')
-      const request=randomUUID()
       const key=typeof req.body?.idempotency_key==='string'?req.body.idempotency_key:request
       const hash=sha256(JSON.stringify([req.method,path,req.body]))
       const {rows}=await db.query(`INSERT INTO d4u_order_action
@@ -252,6 +265,13 @@ export const protectNativeOrders: RequestHandler=async(req,res,next)=>{
       return
     }
     async function settle(state:string) {
+      if (override && state==='applied' && res.statusCode>=200 && res.statusCode<300) {
+        return accountDatabase(pool).run(work=>work.transaction(async db=>{
+          const {rows}=await db.query(`UPDATE d4u_order_action SET state='applied',updated_at=clock_timestamp()
+            WHERE id=ANY($1) AND state='running' AND action='native_write' RETURNING id`,[claims])
+          if (rows.length) await recordShippingOverride(db,override)
+        }))
+      }
       await pool.query(`UPDATE d4u_order_action SET state=$2,updated_at=clock_timestamp()
         WHERE id=ANY($1) AND state='running' AND action='native_write'`,[claims,state])
     }
@@ -270,7 +290,8 @@ export const protectNativeOrders: RequestHandler=async(req,res,next)=>{
     } as typeof res.end
     next()
   } catch (error) {
-    if (error instanceof CustomizationError || (error as Row)?.code==='23505')
+    if (error instanceof UnpaidShippingBills) res.status(409).json(error.response())
+    else if (error instanceof CustomizationError || (error as Row)?.code==='23505')
       res.status(409).json({code:'ORDER_ACTION_CONFLICT'})
     else res.status(503).json({code:'ORDER_SOURCE_UNAVAILABLE'})
   }

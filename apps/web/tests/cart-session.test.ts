@@ -3,13 +3,15 @@ import { readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import ts from 'typescript'
+import * as installments from '../src/lib/installments.ts'
+import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as api from '../src/lib/cart-api.ts'
 import * as store from '../src/lib/store-api.ts'
 import * as format from '../src/lib/format.ts'
 import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
 import type { CartContextValue } from '../src/components/cart/CartProvider'
 
-const address = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', country_code: 'US', phone: '123' }
+const address = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', province: 'NY', postal_code: '10022', country_code: 'US', phone: '123' }
 const bag = (id: string, selected = false) => projectStorefrontCart({
   id, email: 'buyer@example.test', currency_code: 'usd', total: 10, shipping_address: address,
   items: [{ id: 'line', variant_id: 'variant', title: 'Ring', quantity: 1, unit_price: 10, total: 10 }],
@@ -54,6 +56,8 @@ function component(t: TestContext, name: string, modules: Record<string, unknown
   }
   t.after(() => { for (const slot of slots) slot?.cleanup?.() })
   const imports: Record<string, unknown> = {
+    '@/content/pages/contact-config': contactConfig,
+    '@/lib/installments': installments,
     react: hooks, '@/lib/store-api': store, '@/lib/format': format, '@/lib/countries': { COUNTRY_OPTIONS: [] },
     '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null }, ...modules,
   }
@@ -247,7 +251,7 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
   const initial = saved ? local : bag('cart_local')
   const ctx = provider(t, async () => ({ cart: initial }))
   const calls: string[] = []
-  const options = [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd' }]
+  const options = [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd', is_free: true }]
   const router = { replace: (path: string) => calls.push(path) }
   const render = component(t, 'checkout/CheckoutPageClient', {
     '@/components/cart/CartProvider': { useCart: ctx },
@@ -259,9 +263,8 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
     },
     '@/lib/cart-api': {
       ...api, fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
-      fetchCheckoutShippingOptions: async () => ({ shipping_options: options }),
       bindCartToAccount: async () => ({ cart: initial }),
-      saveCheckoutAddress: async () => { calls.push('address'); return { cart: bag('cart_local'), shipping_options: options } },
+      saveCheckoutAddress: async () => { calls.push('address'); return { cart: initial, shipping_options: options } },
       selectCheckoutShippingOption: async (id: string) => { calls.push(id); return { cart: local, shipping_options: options } },
       prepareCheckoutPayment: async (input: any) => { calls.push('prepare-' + input.cart_revision) },
       createCheckoutPayment: async (input: any) => {
@@ -278,17 +281,26 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
   const pay = () => find(render(), n => n.props['data-testid'] === 'checkout-pay-button')
   const save = async (sync: boolean) => {
     if (sync) find(render(), n => n.props.type === 'checkbox' && !n.props.checked).props.onChange({ target: { checked: true } })
-    await find(render(), n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+    const submitter = pay().props
+    assert.equal(submitter.type, 'submit')
+    assert.equal(submitter.form, 'checkout-form')
+    await find(render(), n => n.props.id === submitter.form).props.onSubmit({
+      preventDefault() {}, nativeEvent: { submitter },
+    })
   }
   return { ctx, render, pay, save, calls }
 }
 
 for (const sync of [false, true]) {
-  test('address submission selects the only delivery method and enables payment (save to account ' + sync + ')', async t => {
+  test('checkout submission selects free shipping before preparing payment (save to account ' + sync + ')', async t => {
     const { save, calls, ctx, pay } = await checkout(t, {}, false)
-    assert.equal(pay().props.disabled, true)
+    assert.equal(pay().props.disabled, false)
+    assert.deepEqual(calls, [])
     await save(sync)
-    assert.deepEqual(calls, sync ? ['address', 'sync', 'ship'] : ['address', 'ship'])
+    assert.deepEqual(calls, [
+      'address', ...(sync ? ['sync'] : []), 'ship',
+      'prepare-' + local.cart_revision, 'pay-' + local.cart_revision, '/checkout/success',
+    ])
     assert.equal(ctx().cart?.shipping_methods[0].shipping_option_id, 'ship')
     assert.equal(pay().props.disabled, false)
     assert.equal(ctx().getSessionEpoch(), 0)
@@ -298,7 +310,7 @@ for (const sync of [false, true]) {
 for (const outcome of ['success', 'error', 'logout']) {
   test('first payment click after a transient bind failure handles ' + outcome, async t => {
     let binds = 0
-    const { pay, render, calls, ctx } = await checkout(t, {
+    const { save, render, calls, ctx } = await checkout(t, {
       bindCartToAccount: async () => {
         if (++binds === 1) throw new Error('temporarily unavailable')
         return { cart: member }
@@ -307,16 +319,16 @@ for (const outcome of ['success', 'error', 'logout']) {
       ...(outcome === 'logout' && { prepareCheckoutPayment: async () => store.notifySessionChanged('logout') }),
     })
     assert.equal(binds, 1)
-    pay().props.onClick()
+    await save(false)
     await tick()
     assert.equal(binds, 2)
     if (outcome === 'success') {
-      assert.deepEqual(calls, ['prepare-' + member.cart_revision, 'pay-' + member.cart_revision, '/checkout/success'])
+      assert.deepEqual(calls, ['address', 'prepare-' + member.cart_revision, 'pay-' + member.cart_revision, '/checkout/success'])
     } else if (outcome === 'error') {
-      assert.deepEqual(calls, ['prepare-' + member.cart_revision])
+      assert.deepEqual(calls, ['address', 'prepare-' + member.cart_revision])
       assert.ok(find(render(), n => n.children.some((child: unknown) => child === api.describeCheckoutError(new store.StoreApiError(409, 'PROVIDER_UNAVAILABLE', '')))))
     } else {
-      assert.deepEqual(calls, [])
+      assert.deepEqual(calls, ['address'])
       assert.equal(ctx().cart, null)
     }
   })

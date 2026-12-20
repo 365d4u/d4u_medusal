@@ -22,6 +22,11 @@ export async function validateCartBearer(req: MedusaRequest, res: MedusaResponse
 export function protectCartMetadata(req: MedusaRequest, res: MedusaResponse, next: (err?: unknown) => void) {
   const metadata = (req.body as { metadata?: Record<string,unknown> })?.metadata
   if (!metadata) return next()
+  if (Object.hasOwn(metadata,'checkout_note') && (typeof metadata.checkout_note!=='string' ||
+      metadata.checkout_note.length>500 || /[<>\u0000]/.test(metadata.checkout_note))) {
+    res.status(400).json({code:'INVALID_INPUT'})
+    return
+  }
   if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order)$|^(?:d4u_custom_|d4u_cart_merge_|invoice_)/i.test(k))) {
     res.status(400).json({code:'INVALID_INPUT'})
     return

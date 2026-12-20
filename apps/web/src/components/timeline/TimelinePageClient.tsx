@@ -10,9 +10,8 @@ import {
   TIMELINE_API_PATH,
   filterDailyShipments,
   findShipmentByHash,
-  formatShipmentRelativeTime,
-  formatShipmentShortDate,
-  groupShipmentsByDate,
+  formatShipmentMonth,
+  groupShipmentsByMonth,
   type DailyShipmentFilter,
   type DailyShipmentItem,
   type TimelineApiPayload,
@@ -20,7 +19,6 @@ import {
 
 export interface TimelinePageClientProps {
   initialItems: DailyShipmentItem[]
-  initialNowMs: number
   initialPage?: number
   initialLimit?: number
   initialTotal?: number
@@ -85,8 +83,7 @@ interface TimelineOrderCardProps {
   isLatest: boolean
   isHighlighted: boolean
   isPinnedAnchor?: boolean
-  nowMs: number
-  timeZone: string | undefined
+  pinnedMonth?: string
   onOpenLightbox: (
     item: DailyShipmentItem,
     mediaIndex: number,
@@ -99,26 +96,13 @@ function TimelineOrderCard({
   isLatest,
   isHighlighted,
   isPinnedAnchor = false,
-  nowMs,
-  timeZone,
+  pinnedMonth,
   onOpenLightbox,
 }: TimelineOrderCardProps) {
-  const relativeLabel = formatShipmentRelativeTime(item.timestampMs, {
-    nowMs,
-    timeZone,
-  })
-  const shortDate = formatShipmentShortDate(item.timestampMs, {
-    nowMs,
-    timeZone,
-  })
-  const timeSummary =
-    relativeLabel && shortDate && relativeLabel !== shortDate
-      ? `${relativeLabel} · ${shortDate}`
-      : relativeLabel || shortDate
-
   return (
     <article
       id={item.anchorId}
+      tabIndex={-1}
       data-testid="timeline-entry"
       data-order-id={item.id}
       data-anchor-id={item.anchorId}
@@ -162,12 +146,12 @@ function TimelineOrderCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {timeSummary ? (
+            {pinnedMonth ? (
               <span
                 data-testid="timeline-order-time"
                 className="text-[11.5px] text-[#737373] tabular-nums"
               >
-                {timeSummary}
+                {pinnedMonth}
               </span>
             ) : null}
 
@@ -253,7 +237,6 @@ function TimelineOrderCard({
 
 export function TimelinePageClient({
   initialItems,
-  initialNowMs,
   initialPage = 1,
   initialLimit = DEFAULT_TIMELINE_PAGE_SIZE,
   initialTotal = initialItems.length,
@@ -281,7 +264,6 @@ export function TimelinePageClient({
   const [isLoadingMore, setIsLoadingMore] = useState(false)
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
 
-  const [nowMs, setNowMs] = useState<number>(initialNowMs)
   const [useLocalTimeZone, setUseLocalTimeZone] = useState(false)
   const [highlightedAnchorId, setHighlightedAnchorId] = useState<string | null>(
     null
@@ -330,17 +312,7 @@ export function TimelinePageClient({
 
   // Switch to user's local timezone after hydration so SSR and client initial HTML match 100%
   useEffect(() => {
-    const syncTime = () => {
-      if (!document.hidden) setNowMs(Date.now())
-    }
-    syncTime()
     setUseLocalTimeZone(true)
-    const timer = window.setInterval(syncTime, 60_000)
-    document.addEventListener('visibilitychange', syncTime)
-    return () => {
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', syncTime)
-    }
   }, [])
 
   const timeZone = useLocalTimeZone ? undefined : 'UTC'
@@ -551,8 +523,8 @@ export function TimelinePageClient({
   }, [pinnedAnchorItem, items])
 
   const groups = useMemo(
-    () => groupShipmentsByDate(items, { nowMs, timeZone }),
-    [items, nowMs, timeZone]
+    () => groupShipmentsByMonth(items, timeZone),
+    [items, timeZone]
   )
 
   const focusHashTarget = useCallback(
@@ -644,8 +616,11 @@ export function TimelinePageClient({
     if (!pendingScrollAnchor) return
     const raf = requestAnimationFrame(() => {
       const selector = `[data-shipment-anchor="${CSS.escape(pendingScrollAnchor)}"]`
-      const targetEl = document.querySelector(selector)
+      const targetEl = document.querySelector<HTMLElement>(selector)
       if (targetEl) {
+        if (document.activeElement?.matches('[data-testid="daily-shipments-toast-link"]')) {
+          targetEl.focus({ preventScroll: true })
+        }
         targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
         setPendingScrollAnchor(null)
       }
@@ -741,19 +716,19 @@ export function TimelinePageClient({
             >
               All
             </button>
-            <button
-              type="button"
-              data-testid="timeline-filter-video"
-              aria-pressed={filter === 'video'}
-              onClick={() => handleFilterChange('video')}
-              className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors cursor-pointer ${
-                filter === 'video'
-                  ? 'border-[#111111] bg-[#111111] text-white'
-                  : 'border-[#E5E2DC] bg-white text-[#333333] hover:border-[#111111]'
-              }`}
-            >
-              With Video
-              {videoOrderCount > 0 ? (
+            {videoOrderCount > 0 ? (
+              <button
+                type="button"
+                data-testid="timeline-filter-video"
+                aria-pressed={filter === 'video'}
+                onClick={() => handleFilterChange('video')}
+                className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors cursor-pointer ${
+                  filter === 'video'
+                    ? 'border-[#111111] bg-[#111111] text-white'
+                    : 'border-[#E5E2DC] bg-white text-[#333333] hover:border-[#111111]'
+                }`}
+              >
+                With Video
                 <span
                   className={`ml-1.5 text-[11px] tabular-nums ${
                     filter === 'video' ? 'text-white/75' : 'text-[#737373]'
@@ -761,8 +736,8 @@ export function TimelinePageClient({
                 >
                   ({videoOrderCount})
                 </span>
-              ) : null}
-            </button>
+              </button>
+            ) : null}
 
             <div className="relative flex-1 sm:flex-none min-w-[160px] sm:w-[184px]">
               <Search
@@ -852,8 +827,7 @@ export function TimelinePageClient({
                 isLatest={false}
                 isHighlighted={highlightedAnchorId === visiblePinnedAnchor.anchorId}
                 isPinnedAnchor
-                nowMs={nowMs}
-                timeZone={timeZone}
+                pinnedMonth={formatShipmentMonth(visiblePinnedAnchor.timestampMs, timeZone)}
                 onOpenLightbox={openLightbox}
               />
             </div>
@@ -912,14 +886,14 @@ export function TimelinePageClient({
             </button>
           </section>
         ) : (
-          /* Natural Date Groups + Refined Vertical Timeline Axis */
+          /* Calendar Month Groups + Refined Vertical Timeline Axis */
           <>
             <div className="space-y-7" data-testid="timeline-groups">
               {groups.map((group) => (
-                <section key={group.dayKey} aria-label={group.label}>
+                <section key={group.monthKey} aria-label={group.label}>
                   <div className="mb-3.5 pl-[22px] sm:pl-[34px]">
                     <span
-                      data-testid="timeline-day-label"
+                      data-testid="timeline-month-label"
                       className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#525252]"
                     >
                       {group.label}
@@ -933,8 +907,6 @@ export function TimelinePageClient({
                         item={item}
                         isLatest={startPage === 1 && item.anchorId === firstItemAnchor}
                         isHighlighted={highlightedAnchorId === item.anchorId}
-                        nowMs={nowMs}
-                        timeZone={timeZone}
                         onOpenLightbox={openLightbox}
                       />
                     ))}

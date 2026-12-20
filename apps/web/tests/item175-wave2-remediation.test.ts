@@ -4,6 +4,8 @@ import path from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import ts from 'typescript'
+import * as installments from '../src/lib/installments.ts'
+import * as contactConfig from '../src/content/pages/contact-config.ts'
 import {
   describeAccountError,
   executePdpWishlistClick,
@@ -160,6 +162,8 @@ function mountComponent(
   else t.after(teardown)
   const imports: Record<string, unknown> = {
     react: hooks,
+    '@/content/pages/contact-config': contactConfig,
+    '@/lib/installments': installments,
     '@/lib/store-api': storeApi,
     '@/lib/format': format,
     '@/lib/countries': { COUNTRY_OPTIONS: [{ code: 'US', name: 'United States' }] },
@@ -498,9 +502,6 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
           methods: [{ id: 'pp_paypal_paypal', enabled: true }],
           ocean: { enabled: false, threshold: 1000 },
         }),
-        fetchCheckoutShippingOptions: async () => ({
-          shipping_options: [{ id: 'so_1', name: 'Insured Express', amount: '0.00', currency_code: 'usd' }],
-        }),
         bindCartToAccount: async () => ({ cart: activeCart }),
         saveCheckoutAddress: () => slowStaleAddrSave.promise,
       },
@@ -513,9 +514,9 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
     await tick()
     const treeA = renderCheckout()
     const emailInputA = findNode(treeA, (n) => n.props.id === 'checkout-email')
-    const line1InputA = findNode(treeA, (n) => n.props.id === 'shipping-address-1')
+    const line1InputA = findNode(treeA, (n) => n.props.kind === 'shipping')
     assert.equal(emailInputA?.props.value, 'alice@example.test')
-    assert.equal(line1InputA?.props.value, '725 Fifth Avenue')
+    assert.equal(line1InputA?.props.value.address_1, '725 Fifth Avenue')
     const fetchesBeforeSwitch = cartFetchCount
 
     // Start an in-flight address save for A
@@ -546,9 +547,9 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
     const treeB = renderCheckout()
 
     const emailInputB = findNode(treeB, (n) => n.props.id === 'checkout-email')
-    const line1InputB = findNode(treeB, (n) => n.props.id === 'shipping-address-1')
+    const line1InputB = findNode(treeB, (n) => n.props.kind === 'shipping')
     assert.equal(emailInputB?.props.value, '', 'A email draft must NEVER leak to B')
-    assert.equal(line1InputB?.props.value, '', 'A street address draft must NEVER leak to B')
+    assert.equal(line1InputB?.props.value.address_1, '', 'A street address draft must NEVER leak to B')
 
     // 4. Stale in-flight saveCheckoutAddress from A settles late -> MUST be rejected!
     slowStaleAddrSave.resolve({

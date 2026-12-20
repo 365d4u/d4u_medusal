@@ -102,7 +102,7 @@ function LoginFormContent() {
     switch (iamError) {
       case 'access_denied':
         return {
-          title: t('访问被拒绝 · Access Denied', 'Access Denied'),
+          title: t('访问被拒绝', 'Access Denied'),
           description: t(
             '365D IAM 登录被拒绝或当前账号无权访问后台，请确认飞书账号或联系超级管理员。',
             '365D IAM sign-in was denied or your account is not authorized for the console. Please verify your Feishu account or contact a superadmin.'
@@ -110,7 +110,7 @@ function LoginFormContent() {
         }
       case 'invalid_state':
         return {
-          title: t('登录校验已失效 · Invalid State', 'Invalid Login State'),
+          title: t('登录校验已失效', 'Invalid Login State'),
           description: t(
             '登录会话状态校验失败或已过期，请重新点击下方按钮发起 365D IAM 登录。',
             'The login state verification failed or expired. Please start 365D IAM sign-in again below.'
@@ -265,7 +265,7 @@ function LoginFormContent() {
               <Alert variant="warning" data-testid="login-access-pending">
                 <ShieldAlert className="h-4 w-4" />
                 <AlertTitle>
-                  {t('权限待开通 · Admin Access Pending', 'Admin Access Pending')}
+                  {t('权限待开通', 'Admin Access Pending')}
                 </AlertTitle>
                 <AlertDescription>
                   {t(
@@ -292,8 +292,8 @@ function LoginFormContent() {
                 </AlertTitle>
                 <AlertDescription>
                   {t(
-                    '后端已启用统一 365D IAM 认证并关闭密码登录（PASSWORD_LOGIN_DISABLED），请使用上方 365D IAM（飞书）入口登录。',
-                    'Email/password login is disabled while Staff IAM is active (PASSWORD_LOGIN_DISABLED). Use 365D IAM (Feishu) sign-in above.'
+                    '已启用飞书统一登录并关闭邮箱密码登录，请使用上方飞书入口登录。',
+                    'Email/password login is disabled while Staff IAM is active. Use 365D IAM (Feishu) sign-in above.'
                   )}
                 </AlertDescription>
               </Alert>
@@ -339,6 +339,15 @@ function LoginFormContent() {
               </div>
             ) : (
               <>
+                {iamConfig?.legacy_feishu_enabled && !iamConfig.enabled && (
+                  <Button asChild className="w-full h-11">
+                    <a href="/api/staff/feishu/start?target=admin" data-testid="login-feishu-admin">
+                      <FeishuIcon className="h-4 w-4 shrink-0" />
+                      <span>{t('使用飞书登录', 'Sign in with Feishu')}</span>
+                    </a>
+                  </Button>
+                )}
+
                 {showConsoleIamButton && (
                   <div data-testid="login-feishu-iam-section">
                     <Button

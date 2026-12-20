@@ -6,10 +6,12 @@ import {
   useId,
   useRef,
   useState,
+  type ReactNode,
   type MouseEvent as ReactMouseEvent,
 } from 'react'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronUp } from 'lucide-react'
+import { useCrispUiState } from '@/components/chat/CrispChatProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import {
   ChatBubbleDotsGlyph,
@@ -95,9 +97,7 @@ function getPositionClasses(
     // On mobile listing routes, lift strictly above the centered Filter & Sort pill (bottom 24px..70px)
     return 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6'
   }
-  // On mobile/narrow viewports (< 768px), lift above bottom-left DailyShipmentsToast (~66px + 12px bottom)
-  // so collapsed trigger (320px) and expanded panel (360px/390px) have zero coordinate overlap.
-  return 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6'
+  return 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
 }
 
 function getPanelMaxHeightClasses(
@@ -111,8 +111,7 @@ function getPanelMaxHeightClasses(
     // Reserves mobile bottom offset (82px) + trigger (48px) + gap (12px) + 12px top margin = 154px
     return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-110px)]'
   }
-  // Reserves mobile bottom offset (88px) + trigger (48px) + gap (12px) + 12px top margin = 160px
-  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-160px)] md:max-h-[calc(100dvh-110px)]'
+  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-84px)] md:max-h-[calc(100dvh-110px)]'
 }
 
 function isElementFocusableAndVisible(
@@ -152,10 +151,11 @@ function isElementFocusableAndVisible(
  * - Silently omitted on `/checkout`, `/pay`, `/pay/*`, `/payit/*`, `/account/*`, `/cart`,
  *   and static 404 fallback routes for silent prefixes.
  * - Smart mobile anti-overlap positioning on `/product/*` (above sticky bar), catalog
- *   listing routes (above centered `Filter & Sort` pill), and default routes (above DailyShipmentsToast).
+ *   listing routes (above centered `Filter & Sort` pill), and default routes (below the orders card).
  */
-export function FloatingContactWidget() {
+export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const pathname = usePathname()
+  const { unreadCount } = useCrispUiState()
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
@@ -190,6 +190,8 @@ export function FloatingContactWidget() {
       ? getFloatingContactLayoutMode(normalizedRouterPathname)
       : resolveFloatingContactLayoutMode(pathname, browserPathname)
 
+  const updatesRef = useRef<HTMLDivElement>(null)
+  const [updatesOverlap, setUpdatesOverlap] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -270,7 +272,7 @@ export function FloatingContactWidget() {
         bodyRef.current.scrollTop = 0
       }
       const firstChannel = panelRef.current?.querySelector<HTMLElement>(
-        '[data-testid="floating-contact-channel-sms"]'
+        '[data-testid="floating-contact-channel-live-chat"], [data-testid="floating-contact-channel-sms"]'
       )
       firstChannel?.focus({ preventScroll: true })
     })
@@ -280,7 +282,7 @@ export function FloatingContactWidget() {
   const handlePanelClickCapture = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null
-      if (!target?.closest('a')) return
+      if (!target?.closest('a, button')) return
       const pointerType =
         typeof (event.nativeEvent as PointerEvent).pointerType === 'string'
           ? (event.nativeEvent as PointerEvent).pointerType
@@ -344,6 +346,7 @@ export function FloatingContactWidget() {
   useEffect(() => {
     if (layoutMode !== 'pdp' || typeof window === 'undefined') {
       setPdpBottomOffsetPx(null)
+      setUpdatesOverlap(false)
       setPdpMobileZoneHidden(false)
       return
     }
@@ -430,6 +433,19 @@ export function FloatingContactWidget() {
         }
       }
 
+      // Keep the purchase controls clickable as they scroll behind the floating updates.
+      const protectedRects = [primaryCtaRow, priceNoteEl]
+        .map(el => el?.getBoundingClientRect())
+        .filter((rect): rect is DOMRect => !!rect && rect.width > 0 && rect.height > 0)
+      const overlap = !stickyVisible && Array.from(updatesRef.current?.children ?? []).some(el => {
+        const box = el.getBoundingClientRect()
+        return protectedRects.some(rect =>
+          rect.left < box.right && rect.right > box.left &&
+          rect.top < box.bottom && rect.bottom > box.top
+        )
+      })
+      setUpdatesOverlap(overlap)
+
       const overrideValue = nextBottom !== baseBottom ? nextBottom : null
       setPdpBottomOffsetPx((prev) =>
         prev === overrideValue ? prev : overrideValue
@@ -512,12 +528,15 @@ export function FloatingContactWidget() {
     }
   }, [layoutMode, pathname])
 
-  if (layoutMode === 'hidden') {
-    return null
-  }
+  if (!mounted) return null
 
-  const positionClasses = getPositionClasses(layoutMode)
-  const panelMaxHeightClasses = getPanelMaxHeightClasses(layoutMode)
+  const showContact = layoutMode !== 'hidden'
+  const positionClasses = showContact
+    ? getPositionClasses(layoutMode)
+    : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
+      ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+104px)] lg:bottom-6'
+      : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
+  const panelMaxHeightClasses = showContact ? getPanelMaxHeightClasses(layoutMode) : ''
   const hideForMobileProtectedZone =
     layoutMode === 'pdp' && pdpMobileZoneHidden && !open
   const dynamicBottomStyle =
@@ -533,7 +552,7 @@ export function FloatingContactWidget() {
         }
       : undefined
 
-  return (
+  const contact = showContact && (
     <aside
       ref={rootRef}
       aria-label="365D4U direct contact concierge"
@@ -579,12 +598,18 @@ export function FloatingContactWidget() {
             setOpen(true)
           }
         }}
-        aria-label={open ? 'Close contact concierge' : 'Contact us'}
+        aria-label={
+          open
+            ? 'Close contact concierge'
+            : unreadCount > 0
+              ? `Contact us (${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'})`
+              : 'Contact us'
+        }
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"
-        className="inline-flex h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer"
+        className="relative inline-flex h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer"
       >
         <MobileMedallionGlyph open={open} />
         <BrandBadgeGlyph />
@@ -599,7 +624,31 @@ export function FloatingContactWidget() {
           }`}
           strokeWidth={2.2}
         />
+        {unreadCount > 0 ? (
+          <span
+            data-testid="floating-contact-unread-dot"
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-white bg-[#111111] px-1 text-[10px] font-bold leading-none text-white tabular-nums"
+          >
+            {unreadCount > 9 ? '9+' : unreadCount}
+          </span>
+        ) : null}
       </button>
     </aside>
+  )
+
+  return (
+    <>
+      <div
+        ref={updatesRef}
+        style={dynamicBottomStyle}
+        className={`pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${positionClasses} ${
+          showContact ? '[--order-offset:60px]' : '[--order-offset:0px]'
+        } ${open || hideForMobileProtectedZone || updatesOverlap ? 'invisible' : ''}`}
+      >
+        {children}
+      </div>
+      {contact}
+    </>
   )
 }

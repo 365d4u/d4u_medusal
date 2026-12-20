@@ -28,7 +28,6 @@
   "exclude": [
     "node_modules",
     ".medusa/server",
-    "src/admin",
     "tests",
     ".cache"
   ]

@@ -372,8 +372,8 @@ export default function FinanceReconciliationPage() {
         setRefundKeyLocked(true)
         toast.info(
           t(
-            '已恢复该订单未终结退款的幂等键，可直接原键安全重试。',
-            'Restored pending idempotency key for safe retry.'
+            '已恢复该订单未完成的退款记录，可直接安全重试。',
+            'Restored unfinished refund request for safe retry.'
           )
         )
       } else {
@@ -507,10 +507,10 @@ export default function FinanceReconciliationPage() {
           setRefundKeyLocked(true)
           setRefundReceiptNotice({
             tone: 'warning',
-            title: t('存在未终结的同订单退款意图', 'Unsettled Refund Intent Exists for This Order'),
+            title: t('存在未完成的同订单退款请求', 'Unfinished Refund Request Exists for This Order'),
             message: t(
-              `检测到未终结幂等键 ${persisted.idempotencyKey}（流水 ${persisted.trancheId} · ${formatMoney(persisted.amountCents)}）。请先按原参数核对重试，或确认无误后点击「放弃并重置新键」。`,
-              `Found unsettled key ${persisted.idempotencyKey} (${persisted.trancheId} · ${formatMoney(persisted.amountCents)}). Retry with original params or explicitly discard.`
+              `检测到未完成的退款请求 ${persisted.idempotencyKey}（流水 ${persisted.trancheId} · ${formatMoney(persisted.amountCents)}）。请先按原参数核对重试，或确认无误后点击「放弃并重新发起」。`,
+              `Found unfinished refund request ${persisted.idempotencyKey} (${persisted.trancheId} · ${formatMoney(persisted.amountCents)}). Retry with original params or discard to start a new one.`
             ),
           })
           return
@@ -556,12 +556,12 @@ export default function FinanceReconciliationPage() {
           tone: 'warning',
           title: t(`退款处理中 (${receipt.refund_no})`, `Refund Pending (${receipt.refund_no})`),
           message: t(
-            '网关尚未返回终态，系统已锁定并保留当前幂等键。请勿新建退款单，稍后使用同一幂等键核对。',
-            'Gateway returned pending. The idempotency key is retained — retry with the same key.'
+            '支付渠道尚未返回最终结果，系统已启用防重保护。请勿新建退款单，稍后直接重试核对即可。',
+            'Payment provider has not returned a final status yet. Duplicate protection is active — do not create a new refund.'
           ),
         })
         toast.warning(
-          t(`退款 ${receipt.refund_no} 处于处理中状态，已保留幂等键`, `Refund ${receipt.refund_no} is pending`)
+          t(`退款 ${receipt.refund_no} 处理中，已启用防重保护`, `Refund ${receipt.refund_no} is pending`)
         )
         void loadRefunds()
       } else {
@@ -596,11 +596,11 @@ export default function FinanceReconciliationPage() {
           tone: 'warning',
           title:
             err instanceof AdminApiError && err.status === 409
-              ? t('幂等键或退款状态冲突，请核对后再操作', 'Refund / Idempotency Conflict — Verify Status')
-              : t('请求结果未知，已锁定原幂等键', 'Outcome Unknown — Idempotency Key Preserved'),
+              ? t('退款请求或订单状态冲突，请核对后再操作', 'Refund or Order Conflict — Verify Status')
+              : t('请求结果未知，已启用防重保护', 'Outcome Unknown — Retry Protected'),
           message: t(
-            `当前幂等键 ${refundIdemKey} 已锁定保留。刷新后直接重填同参数或点击重试均会复用原键；如确认无需重试请手动点击放弃。`,
-            `Key ${refundIdemKey} is preserved for safe retry. Re-submitting identical parameters reuses the same key.`
+            `防重编号 ${refundIdemKey} 已锁定保留。刷新后按原参数重试会自动去重；如确认无需重试请手动点击放弃。`,
+            `Request ref ${refundIdemKey} is preserved for safe retry. Re-submitting identical parameters will not duplicate the refund.`
           ),
         })
       }
@@ -658,7 +658,7 @@ export default function FinanceReconciliationPage() {
       toast.success(t(`已触发事件 ${ev.event_key} 重试投递`, `Replayed ${ev.event_key}`))
       const reloadRes = await loadOutbox()
       if (!reloadRes.ok) {
-        toast.warning(t('已触发重播，但刷新 Outbox 列表失败。', 'Replayed, but refresh failed.'))
+        toast.warning(t('已触发重播，但刷新事件列表失败。', 'Replayed, but refresh failed.'))
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('重试失败', 'Replay failed'))
@@ -678,13 +678,13 @@ export default function FinanceReconciliationPage() {
           <div className="flex items-center gap-2 text-amber-700">
             <ShieldAlert className="h-5 w-5" />
             <CardTitle className="text-base">
-              {t('无财务对账权限 · Finance Role Required', 'Finance Role Required')}
+              {t('无财务对账权限', 'Finance Access Required')}
             </CardTitle>
           </div>
           <CardDescription>
             {t(
               '当前账号角色无权访问收款对账、异常支付监控与退款操作。如需查看，请联系超级管理员授予「财务」或「管理员」角色。',
-              'Your current role does not grant access to payment reconciliation, refunds, or outbox management.'
+              'Your current role does not grant access to payment reconciliation, refunds, or event delivery.'
             )}
           </CardDescription>
         </CardHeader>
@@ -734,7 +734,7 @@ export default function FinanceReconciliationPage() {
           <AlertDescription className="flex items-center justify-between gap-2">
             <span>
               {t(
-                `工作台能力接口暂不可用（${contextError}），关闭退款与 Outbox 重播等管理员操作已安全隐藏。`,
+                `工作台能力接口暂不可用（${contextError}），关闭退款与事件重试等管理员操作已安全隐藏。`,
                 `Workbench context unavailable (${contextError}); admin-only close/replay actions remain locked.`
               )}
             </span>
@@ -767,8 +767,8 @@ export default function FinanceReconciliationPage() {
           </TabsTrigger>
           <TabsTrigger value="outbox" data-testid="tab-finance-outbox">
             {t(
-              `Outbox 事件监控 (${outboxCount !== null ? outboxCount : '—'})`,
-              `Outbox Events (${outboxCount !== null ? outboxCount : '—'})`
+              `事件推送队列 (${outboxCount !== null ? outboxCount : '—'})`,
+              `Event Delivery Queue (${outboxCount !== null ? outboxCount : '—'})`
             )}
           </TabsTrigger>
         </TabsList>
@@ -920,8 +920,8 @@ export default function FinanceReconciliationPage() {
                   <AlertTitle>{t('缺少定制订单页面权限', 'Custom Orders Page Access Required')}</AlertTitle>
                   <AlertDescription>
                     {t(
-                      '定制单退款流水需同时具备财务角色与「custom-orders」页面权限。',
-                      'Viewing or issuing custom order refunds requires both finance role and custom-orders page access.'
+                      '定制单退款流水需同时具备财务角色与「定制订单」页面权限。',
+                      'Viewing or issuing custom order refunds requires both the Finance role and Custom Orders page access.'
                     )}
                   </AlertDescription>
                 </Alert>
@@ -1063,7 +1063,7 @@ export default function FinanceReconciliationPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t('全部投递状态', 'All Statuses')}</SelectItem>
-                  <SelectItem value="dead_letter">{t('死信', 'Dead Letter')}</SelectItem>
+                  <SelectItem value="dead_letter">{t('推送异常', 'Delivery Error')}</SelectItem>
                   <SelectItem value="pending">{t('待投递', 'Pending')}</SelectItem>
                   <SelectItem value="delivered">{t('已送达', 'Delivered')}</SelectItem>
                   <SelectItem value="suppressed">{t('已抑制', 'Suppressed')}</SelectItem>
@@ -1081,8 +1081,8 @@ export default function FinanceReconciliationPage() {
                   <AlertTitle>{t('缺少定制订单页面权限', 'Custom Orders Page Access Required')}</AlertTitle>
                   <AlertDescription>
                     {t(
-                      '定制 Outbox 事件监控需同时具备财务角色与「custom-orders」页面权限。',
-                      'Viewing custom Outbox events requires both finance role and custom-orders page access.'
+                      '事件推送队列监控需同时具备财务角色与「定制订单」页面权限。',
+                      'Viewing the event delivery queue requires both the Finance role and Custom Orders page access.'
                     )}
                   </AlertDescription>
                 </Alert>
@@ -1095,7 +1095,7 @@ export default function FinanceReconciliationPage() {
               <div className="p-6" data-testid="finance-outbox-error">
                 <Alert variant="destructive">
                   <AlertTriangle className="h-4 w-4" />
-                  <AlertTitle>{t('加载 Outbox 失败', 'Failed to Load Outbox')}</AlertTitle>
+                  <AlertTitle>{t('加载推送队列失败', 'Failed to Load Event Queue')}</AlertTitle>
                   <AlertDescription className="flex items-center justify-between gap-2">
                     <span>{outboxError}</span>
                     <Button
@@ -1111,7 +1111,7 @@ export default function FinanceReconciliationPage() {
               </div>
             ) : outboxEvents.length === 0 ? (
               <div className="p-10 text-center text-xs text-muted-foreground">
-                {t('暂无 Outbox 事件记录。', 'No outbox events found.')}
+                {t('暂无事件推送记录。', 'No delivery events found.')}
               </div>
             ) : (
               <Table data-testid="finance-outbox-table">
@@ -1189,7 +1189,7 @@ export default function FinanceReconciliationPage() {
             <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
               <span className="tabular-nums">
                 {outboxCount !== null
-                  ? t(`共 ${outboxCount} 条 Outbox 事件`, `${outboxCount} outbox events`)
+                  ? t(`共 ${outboxCount} 条推送事件`, `${outboxCount} delivery events`)
                   : '—'}
               </span>
               <div className="flex gap-2">
@@ -1219,15 +1219,9 @@ export default function FinanceReconciliationPage() {
 
       {/* Issue Refund Dialog (P1-15) */}
       <Dialog open={refundDialogOpen} onOpenChange={setRefundDialogOpen}>
-        <DialogContent className="max-w-xl">
+        <DialogContent className="max-w-xl" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{t('发起定制单退款', 'Issue Custom Order Refund')}</DialogTitle>
-            <DialogDescription>
-              {t(
-                '绑定幂等键，异常或退款处理中刷新后自动复用。',
-                'Idempotent refund intent; auto-reused on retry or reload.'
-              )}
-            </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmitRefund} className="space-y-3.5">
             {refundReceiptNotice && (
@@ -1389,7 +1383,7 @@ export default function FinanceReconciliationPage() {
                   onClick={resetRefundDialogState}
                   data-testid="refund-reset-key-btn"
                 >
-                  {t('放弃并重置新键', 'Discard & New Key')}
+                  {t('放弃并重新发起', 'Discard & Start New')}
                 </Button>
               )}
             </div>
@@ -1402,7 +1396,7 @@ export default function FinanceReconciliationPage() {
                 {refundSubmitting
                   ? t('提交中...', 'Submitting...')
                   : refundKeyLocked
-                    ? t('复用原幂等键重试', 'Retry with Same Key')
+                    ? t('安全重试原退款', 'Retry Original Refund')
                     : t('确认发起退款', 'Submit Refund')}
               </Button>
             </DialogFooter>
@@ -1415,12 +1409,12 @@ export default function FinanceReconciliationPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {t('确认渠道未退款并关闭为失败（failed）', 'Confirm Not Refunded & Mark Failed')}
+              {t('确认渠道未退款并标记为失败', 'Confirm Not Refunded & Mark Failed')}
             </DialogTitle>
             <DialogDescription>
               {t(
-                `将挂起退款 ${closeTarget?.refund_no || ''} 标记为失败（MERCHANT_CONFIRMED_NOT_REFUNDED）并释放挂起额度。仅在确认渠道未退款时执行。`,
-                `Marks pending refund ${closeTarget?.refund_no || ''} as FAILED (MERCHANT_CONFIRMED_NOT_REFUNDED). Only confirm if the PSP did NOT refund.`
+                `将挂起退款 ${closeTarget?.refund_no || ''} 标记为失败并释放挂起额度。仅在确认渠道未实际退款时执行。`,
+                `Marks pending refund ${closeTarget?.refund_no || ''} as failed and releases the held amount. Only confirm if the payment provider did NOT refund.`
               )}
             </DialogDescription>
           </DialogHeader>

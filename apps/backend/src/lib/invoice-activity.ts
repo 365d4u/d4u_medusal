@@ -2,12 +2,14 @@ import {randomUUID} from 'node:crypto'
 import {database} from '../modules/payment-shared/security'
 
 // This records server actions, never raw requests, SDK payloads or payment tokens.
-const methods=['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment']
+import { plans } from '../modules/oceanpayment/installments'
+const methods=['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',...plans.map(p=>p.id)]
 const explanations:Record<string,string>={
  payment:'Payment submission received',method:'Payment method change requested',complete:'Payment confirmation requested'
 }
 const knownReasons=new Set([
  'This invoice has already been paid.','This invoice is canceled.',
+ 'This invoice has been refunded.','Payment is awaiting confirmation. Please do not pay again.',
  'This invoice was changed. Please contact the sender for an updated payment link.',
  'The payment method changed in another page. Refresh this page before paying.',
  'The payment method changed in another page. Refresh this page before switching.',

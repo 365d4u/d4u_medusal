@@ -11,6 +11,7 @@ import {
   Phone,
   ShieldCheck,
 } from 'lucide-react'
+import { ContactLiveChatCard } from '@/components/chat/ContactLiveChatCard'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
 import { CONTACT_CHANNELS, SITE_CONTACT_CONFIG } from '@/content/pages/brand'
@@ -85,6 +86,7 @@ export default function ContactPage() {
       {/* Multi-Channel Contact Grid */}
       <section aria-label="Contact Channels">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
+          <ContactLiveChatCard />
           {CONTACT_CHANNELS.map((channel) => (
             <TrackedLeadAnchor
               key={channel.id}

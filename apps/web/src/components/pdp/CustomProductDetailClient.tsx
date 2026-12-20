@@ -11,11 +11,14 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { ChevronLeft, ChevronRight, Heart } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Heart, Loader2 } from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
+import { CustomDepositActionProvider } from '@/components/pdp/CustomDepositActionContext'
 import { ProductGalleryLightbox } from '@/components/pdp/ProductGalleryLightbox'
 import { ProductStickyActionBar } from '@/components/pdp/ProductStickyActionBar'
+import { SelfServeDepositModal } from '@/components/pdp/SelfServeDepositModal'
 import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
@@ -49,7 +52,14 @@ import {
   type AnchoredContactPopoverPlacement,
   type FloatingContactGuardState,
 } from '@/lib/floating-contact-bus'
+import { isSelfServeDepositEligible } from '@/lib/custom-product-pricing'
 import { lookupLegacyCustomCategoryPath } from '@/lib/custom-taxonomy-map'
+import {
+  invalidateFeedbackSessionCache,
+  probeFeedbackSession,
+  readFeedbackSessionSnapshot,
+  subscribeSessionChangesWithCache,
+} from '@/lib/feedback-auth-session'
 import {
   formatFavoritesAriaLabel,
   formatFavoritesCount,
@@ -69,6 +79,7 @@ import {
   stepSlideIndex,
   type SwipeAxis,
 } from '@/lib/pdp-zoom-math'
+import { buildSelfServeDepositLoginHref } from '@/lib/self-serve-deposit'
 import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
 import {
   navigateRespectingPrivacyBoundary,
@@ -862,7 +873,95 @@ export function CustomProductDetailClient({
     }
   }
 
-  // Item 257 in-place anchored ContactChannelMenuPanel on `Get Price`
+  // Item 297 self-serve deposit checkout state (strictly gated on eligibility)
+  const selfServeEligible = isSelfServeDepositEligible(product)
+  const depositAmountLabel = customPricingDisplay?.deposit_amount_label ?? null
+  const showSelfServeDeposit =
+    selfServeEligible && Boolean(depositAmountLabel)
+
+  const [depositModalOpen, setDepositModalOpen] = useState(false)
+  const [depositAuthBusy, setDepositAuthBusy] = useState(false)
+  const [depositAuthError, setDepositAuthError] = useState<string | null>(null)
+  const heroDepositButtonRef = useRef<HTMLButtonElement | null>(null)
+  const depositTriggerRef = useRef<HTMLElement | null>(null)
+  const depositActionSeqRef = useRef(0)
+  const depositRedirectingRef = useRef(false)
+  const depositRedirectTimerRef = useRef<number | null>(null)
+
+  const clearDepositRedirectLock = useCallback(() => {
+    if (
+      depositRedirectTimerRef.current !== null &&
+      typeof window !== 'undefined'
+    ) {
+      window.clearTimeout(depositRedirectTimerRef.current)
+      depositRedirectTimerRef.current = null
+    }
+    depositRedirectingRef.current = false
+  }, [])
+
+  useEffect(() => {
+    const handlePageShow = () => {
+      clearDepositRedirectLock()
+      if (isMountedRef.current) {
+        setDepositAuthBusy(false)
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', handlePageShow)
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pageshow', handlePageShow)
+      }
+      clearDepositRedirectLock()
+    }
+  }, [clearDepositRedirectLock])
+
+  useEffect(() => {
+    depositActionSeqRef.current += 1
+    clearDepositRedirectLock()
+    setDepositModalOpen(false)
+    setDepositAuthBusy(false)
+    setDepositAuthError(null)
+  }, [product.id, clearDepositRedirectLock])
+
+  useEffect(() => {
+    return subscribeSessionChangesWithCache(() => {
+      depositActionSeqRef.current += 1
+      clearDepositRedirectLock()
+      if (!isMountedRef.current) return
+      setDepositAuthBusy(false)
+      setDepositAuthError(null)
+      setDepositModalOpen(false)
+    })
+  }, [clearDepositRedirectLock])
+
+  const redirectToDepositLogin = useCallback(
+    (reason: 'deposit' | 'expired') => {
+      if (depositRedirectingRef.current) return
+      depositRedirectingRef.current = true
+      if (typeof window !== 'undefined') {
+        if (depositRedirectTimerRef.current !== null) {
+          window.clearTimeout(depositRedirectTimerRef.current)
+        }
+        depositRedirectTimerRef.current = window.setTimeout(() => {
+          depositRedirectTimerRef.current = null
+          depositRedirectingRef.current = false
+        }, 4_000)
+      }
+      const loginHref = buildSelfServeDepositLoginHref(product.handle, reason)
+      try {
+        navigateRespectingPrivacyBoundary(loginHref, (href) =>
+          router.push(href)
+        )
+      } catch {
+        clearDepositRedirectLock()
+      }
+    },
+    [product.handle, router, clearDepositRedirectLock]
+  )
+
+  // Item 257 in-place anchored ContactChannelMenuPanel on `Get Price` / `Request a Custom Quote`
   const primaryCtaRef = useRef<HTMLDivElement | null>(null)
   const customQuotePanelId = useId()
   const [customQuoteMenuOpen, setCustomQuoteMenuOpen] = useState(false)
@@ -877,8 +976,9 @@ export function CustomProductDetailClient({
   const quoteOpenGuardRef = useRef<FloatingContactGuardState | null>(null)
 
   const syncCustomQuotePlacement = useCallback(() => {
-    if (typeof window === 'undefined' || !primaryCtaRef.current) return
-    const anchorRect = primaryCtaRef.current.getBoundingClientRect()
+    const anchorEl = customQuoteTriggerRef.current ?? primaryCtaRef.current
+    if (typeof window === 'undefined' || !anchorEl) return
+    const anchorRect = anchorEl.getBoundingClientRect()
     const headerEl = document.querySelector('header')
     const measuredHeaderBottom = headerEl
       ? headerEl.getBoundingClientRect().bottom
@@ -1068,10 +1168,101 @@ export function CustomProductDetailClient({
     }
   }, [product.id])
 
+  const handleStartDepositClick = useCallback(
+    (triggerEl?: HTMLElement | null) => {
+      if (
+        !showSelfServeDeposit ||
+        depositAuthBusy ||
+        depositRedirectingRef.current
+      ) {
+        return
+      }
+      closeCustomQuoteMenu(false)
+      setDepositAuthError(null)
+      depositTriggerRef.current = triggerEl ?? heroDepositButtonRef.current
+
+      const cached = readFeedbackSessionSnapshot()
+      if (cached.status === 'authenticated') {
+        setDepositModalOpen(true)
+        return
+      }
+      if (cached.status === 'unauthenticated') {
+        redirectToDepositLogin('deposit')
+        return
+      }
+
+      const seq = ++depositActionSeqRef.current
+      setDepositAuthBusy(true)
+      void probeFeedbackSession()
+        .then((result) => {
+          if (!isMountedRef.current || depositActionSeqRef.current !== seq) {
+            return
+          }
+          if (result.status === 'authenticated') {
+            setDepositModalOpen(true)
+          } else if (result.status === 'unauthenticated') {
+            redirectToDepositLogin('deposit')
+          } else if (result.status === 'error') {
+            setDepositAuthError(
+              'Unable to verify your sign-in status right now. Please try again, or sign in to continue.'
+            )
+          }
+        })
+        .finally(() => {
+          if (isMountedRef.current && depositActionSeqRef.current === seq) {
+            setDepositAuthBusy(false)
+          }
+        })
+    },
+    [
+      showSelfServeDeposit,
+      depositAuthBusy,
+      closeCustomQuoteMenu,
+      redirectToDepositLogin,
+    ]
+  )
+
+  const handleDepositUnauthenticated = useCallback(() => {
+    invalidateFeedbackSessionCache()
+    setDepositModalOpen(false)
+    redirectToDepositLogin('expired')
+  }, [redirectToDepositLogin])
+
+  const handleDepositFallbackQuote = useCallback(() => {
+    setDepositModalOpen(false)
+    requestAnimationFrame(() => {
+      const trigger = customQuoteTriggerRef.current
+      if (trigger) {
+        const rect = trigger.getBoundingClientRect()
+        if (rect.top < 0 || rect.bottom > window.innerHeight) {
+          trigger.scrollIntoView({ behavior: 'auto', block: 'center' })
+        }
+      }
+      syncCustomQuotePlacement()
+      notifyContactMenuOpened('pdp_custom_quote_cta')
+      setCustomQuoteMenuOpen(true)
+    })
+  }, [syncCustomQuotePlacement])
+
+  const depositContextValue = useMemo(
+    () => ({
+      eligible: showSelfServeDeposit,
+      depositAmountLabel,
+      busy: depositAuthBusy,
+      onStartDeposit: handleStartDepositClick,
+    }),
+    [
+      showSelfServeDeposit,
+      depositAmountLabel,
+      depositAuthBusy,
+      handleStartDepositClick,
+    ]
+  )
+
   const stickyBarVisible = shouldShowPdpStickyBar({
     primaryCtaScrolledPast,
     footerVisible,
-    lightboxOpen,
+    lightboxOpen: lightboxOpen || depositModalOpen,
     cartDrawerOpen,
   })
 
@@ -1495,143 +1686,218 @@ export function CustomProductDetailClient({
             <div
               ref={primaryCtaRef}
               data-pdp-primary-cta-row="true"
-              className="relative mt-3 sm:mt-4 flex items-center gap-2.5 w-full md:w-fit md:justify-end"
+              className={
+                showSelfServeDeposit
+                  ? 'mt-3 sm:mt-4 flex flex-col gap-2.5 w-full md:w-[310px]'
+                  : 'relative mt-3 sm:mt-4 flex items-center gap-2.5 w-full md:w-fit md:justify-end'
+              }
             >
-              <button
-                ref={customQuoteTriggerRef}
-                type="button"
-                aria-haspopup="dialog"
-                aria-expanded={customQuoteMenuOpen}
-                aria-controls={
-                  customQuoteMenuOpen ? customQuotePanelId : undefined
+              {showSelfServeDeposit && depositAmountLabel ? (
+                <button
+                  ref={heroDepositButtonRef}
+                  type="button"
+                  disabled={depositAuthBusy}
+                  aria-busy={depositAuthBusy}
+                  data-testid="pdp-self-serve-deposit-cta"
+                  onClick={(event) =>
+                    handleStartDepositClick(event.currentTarget)
+                  }
+                  className="inline-flex h-[44px] w-full items-center justify-center gap-2 rounded-full border-0 bg-[#111111] px-6 text-[14px] font-semibold text-white hover:bg-[#262626] disabled:opacity-65 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                >
+                  {depositAuthBusy ? (
+                    <Loader2
+                      className="h-4 w-4 animate-spin shrink-0"
+                      strokeWidth={2}
+                    />
+                  ) : null}
+                  <span>Pay {depositAmountLabel} Deposit to Start</span>
+                </button>
+              ) : null}
+
+              <div
+                className={
+                  showSelfServeDeposit
+                    ? 'relative flex items-center gap-2.5 w-full'
+                    : 'contents'
                 }
-                data-testid="pdp-custom-quote-cta"
-                onClick={(event) => {
-                  const pointerType =
-                    typeof (event.nativeEvent as PointerEvent).pointerType ===
-                    'string'
-                      ? (event.nativeEvent as PointerEvent).pointerType
-                      : ''
-                  if (customQuoteMenuOpen) {
-                    if (
-                      shouldSuppressAccidentalChannelClick(
-                        quoteOpenGuardRef.current,
-                        {
-                          now: performance.now(),
-                          detail: event.detail,
-                          clientX: event.clientX,
-                          clientY: event.clientY,
-                          pointerType,
-                        }
-                      )
-                    ) {
-                      event.preventDefault()
+              >
+                <button
+                  ref={customQuoteTriggerRef}
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-expanded={customQuoteMenuOpen}
+                  aria-controls={
+                    customQuoteMenuOpen ? customQuotePanelId : undefined
+                  }
+                  data-testid="pdp-custom-quote-cta"
+                  onClick={(event) => {
+                    const pointerType =
+                      typeof (event.nativeEvent as PointerEvent).pointerType ===
+                      'string'
+                        ? (event.nativeEvent as PointerEvent).pointerType
+                        : ''
+                    if (customQuoteMenuOpen) {
+                      if (
+                        shouldSuppressAccidentalChannelClick(
+                          quoteOpenGuardRef.current,
+                          {
+                            now: performance.now(),
+                            detail: event.detail,
+                            clientX: event.clientX,
+                            clientY: event.clientY,
+                            pointerType,
+                          }
+                        )
+                      ) {
+                        event.preventDefault()
+                        return
+                      }
+                      closeCustomQuoteMenu(true)
                       return
                     }
-                    closeCustomQuoteMenu(true)
-                    return
+                    const isPointerOpen =
+                      event.detail > 0 ||
+                      pointerType === 'mouse' ||
+                      pointerType === 'touch' ||
+                      pointerType === 'pen'
+                    quoteOpenGuardRef.current = isPointerOpen
+                      ? {
+                          openedAt: performance.now(),
+                          x: event.clientX,
+                          y: event.clientY,
+                        }
+                      : null
+                    trackLead?.({
+                      leadType: 'custom_inquiry',
+                      channel: 'custom_quote_cta',
+                      productId: product.id,
+                      pageType: 'pdp_custom',
+                    })
+                    syncCustomQuotePlacement()
+                    notifyContactMenuOpened('pdp_custom_quote_cta')
+                    setCustomQuoteMenuOpen(true)
+                  }}
+                  className={
+                    showSelfServeDeposit
+                      ? 'inline-flex h-[44px] flex-1 min-w-0 items-center justify-center rounded-full border border-[#111111] bg-white px-4 text-[13.5px] font-semibold text-[#111111] hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap'
+                      : 'inline-flex h-[44px] flex-1 md:flex-none md:w-[224px] min-w-0 items-center justify-center rounded-full border-0 bg-[#111111] px-6 sm:px-[34px] text-[14px] font-semibold text-white hover:bg-[#262626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap'
                   }
-                  const isPointerOpen =
-                    event.detail > 0 ||
-                    pointerType === 'mouse' ||
-                    pointerType === 'touch' ||
-                    pointerType === 'pen'
-                  quoteOpenGuardRef.current = isPointerOpen
-                    ? {
-                        openedAt: performance.now(),
-                        x: event.clientX,
-                        y: event.clientY,
-                      }
-                    : null
-                  trackLead?.({
-                    leadType: 'custom_inquiry',
-                    channel: 'custom_quote_cta',
-                    productId: product.id,
-                    pageType: 'pdp_custom',
-                  })
-                  syncCustomQuotePlacement()
-                  notifyContactMenuOpened('pdp_custom_quote_cta')
-                  setCustomQuoteMenuOpen(true)
-                }}
-                className="inline-flex h-[44px] flex-1 md:flex-none md:w-[224px] min-w-0 items-center justify-center rounded-full border-0 bg-[#111111] px-6 sm:px-[34px] text-[14px] font-semibold text-white hover:bg-[#262626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <span>Get Price</span>
-              </button>
-
-              {/* Real-Time Synced Wishlist Pill (Item 241) */}
-              <button
-                type="button"
-                data-testid="pdp-wishlist-button"
-                data-saved={savedInWishlist ? 'true' : 'false'}
-                onClick={() => void handleWishlistClick()}
-                disabled={wishlistBusy}
-                aria-label={
-                  hasFavorites
-                    ? `${savedInWishlist ? 'Remove from wishlist' : 'Save to wishlist'} (${formatFavoritesAriaLabel(safeFavoritesCount)})`
-                    : savedInWishlist
-                      ? 'Remove from wishlist'
-                      : 'Save to wishlist'
-                }
-                aria-pressed={savedInWishlist}
-                className={`inline-flex h-[44px] shrink-0 items-center justify-center rounded-full border bg-white text-[13.5px] font-semibold tabular-nums transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 ${
-                  hasFavorites ? 'px-4 gap-1.5' : 'w-[44px]'
-                } ${
-                  savedInWishlist
-                    ? 'border-[#111111] text-[#111111]'
-                    : 'border-[#DFDCD5] text-[#111111] hover:border-[#111111]'
-                }`}
-              >
-                <Heart
-                  aria-hidden="true"
-                  className={`h-[15px] w-[15px] shrink-0 ${
-                    savedInWishlist
-                      ? 'fill-[#C81E1E] text-[#C81E1E]'
-                      : 'text-[#111111]'
-                  }`}
-                  strokeWidth={1.8}
-                />
-                {hasFavorites ? (
-                  <span
-                    data-testid="pdp-favorites-count"
-                    className="leading-none whitespace-nowrap"
-                  >
-                    {formatFavoritesCount(safeFavoritesCount)}
+                >
+                  <span>
+                    {showSelfServeDeposit
+                      ? 'Request a Custom Quote'
+                      : 'Get Price'}
                   </span>
-                ) : null}
-              </button>
+                </button>
 
-              {/* In-Place Anchored Contact Channel Menu Panel (Item 257) */}
-              {customQuoteMenuOpen ? (
-                <div
-                  data-testid="pdp-custom-quote-popover-anchor"
-                  data-placement={customQuotePlacement}
-                  className={`absolute left-0 z-[39] w-full sm:w-[320px] max-w-[calc(100vw-32px)] text-left ${
-                    customQuotePlacement === 'top'
-                      ? 'bottom-full mb-2.5'
-                      : 'top-full mt-2.5'
+                {/* Real-Time Synced Wishlist Pill (Item 241) */}
+                <button
+                  type="button"
+                  data-testid="pdp-wishlist-button"
+                  data-saved={savedInWishlist ? 'true' : 'false'}
+                  onClick={() => void handleWishlistClick()}
+                  disabled={wishlistBusy}
+                  aria-label={
+                    hasFavorites
+                      ? `${savedInWishlist ? 'Remove from wishlist' : 'Save to wishlist'} (${formatFavoritesAriaLabel(safeFavoritesCount)})`
+                      : savedInWishlist
+                        ? 'Remove from wishlist'
+                        : 'Save to wishlist'
+                  }
+                  aria-pressed={savedInWishlist}
+                  className={`inline-flex h-[44px] shrink-0 items-center justify-center rounded-full border bg-white text-[13.5px] font-semibold tabular-nums transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 ${
+                    hasFavorites ? 'px-4 gap-1.5' : 'w-[44px]'
+                  } ${
+                    savedInWishlist
+                      ? 'border-[#111111] text-[#111111]'
+                      : 'border-[#DFDCD5] text-[#111111] hover:border-[#111111]'
                   }`}
                 >
-                  <ContactChannelMenuPanel
-                    id={customQuotePanelId}
-                    panelRef={customQuotePanelRef}
-                    bodyRef={customQuoteBodyRef}
-                    pageType="pdp_custom"
-                    productId={product.id}
-                    testIdPrefix="pdp-custom-quote"
-                    placement={customQuotePlacement}
-                    style={
-                      customQuoteMaxHeightPx
-                        ? { maxHeight: `${customQuoteMaxHeightPx}px` }
-                        : undefined
-                    }
-                    onClickCapture={handleQuotePanelClickCapture}
-                    onChannelSelect={() => closeCustomQuoteMenu(false)}
-                    onNavigateLinkClick={() => closeCustomQuoteMenu(false)}
-                    className="w-full"
+                  <Heart
+                    aria-hidden="true"
+                    className={`h-[15px] w-[15px] shrink-0 ${
+                      savedInWishlist
+                        ? 'fill-[#C81E1E] text-[#C81E1E]'
+                        : 'text-[#111111]'
+                    }`}
+                    strokeWidth={1.8}
                   />
-                </div>
-              ) : null}
+                  {hasFavorites ? (
+                    <span
+                      data-testid="pdp-favorites-count"
+                      className="leading-none whitespace-nowrap"
+                    >
+                      {formatFavoritesCount(safeFavoritesCount)}
+                    </span>
+                  ) : null}
+                </button>
+
+                {/* In-Place Anchored Contact Channel Menu Panel (Item 257) */}
+                {customQuoteMenuOpen ? (
+                  <div
+                    data-testid="pdp-custom-quote-popover-anchor"
+                    data-placement={customQuotePlacement}
+                    className={`absolute left-0 z-[39] w-full sm:w-[320px] max-w-[calc(100vw-32px)] text-left ${
+                      customQuotePlacement === 'top'
+                        ? 'bottom-full mb-2.5'
+                        : 'top-full mt-2.5'
+                    }`}
+                  >
+                    <ContactChannelMenuPanel
+                      id={customQuotePanelId}
+                      panelRef={customQuotePanelRef}
+                      bodyRef={customQuoteBodyRef}
+                      pageType="pdp_custom"
+                      productId={product.id}
+                      testIdPrefix="pdp-custom-quote"
+                      placement={customQuotePlacement}
+                      style={
+                        customQuoteMaxHeightPx
+                          ? { maxHeight: `${customQuoteMaxHeightPx}px` }
+                          : undefined
+                      }
+                      onClickCapture={handleQuotePanelClickCapture}
+                      onChannelSelect={() => closeCustomQuoteMenu(false)}
+                      onNavigateLinkClick={() => closeCustomQuoteMenu(false)}
+                      className="w-full"
+                    />
+                  </div>
+                ) : null}
+              </div>
             </div>
+
+            {depositAuthError ? (
+              <div
+                role="alert"
+                data-testid="pdp-self-serve-auth-error"
+                className="mt-2.5 w-full md:w-[310px] rounded-xl border border-[#111111] bg-[#F7F6F3] px-3.5 py-2.5 text-left space-y-2"
+              >
+                <p className="m-0 text-[12px] leading-[1.45] font-medium text-[#111111]">
+                  {depositAuthError}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleStartDepositClick(heroDepositButtonRef.current)
+                    }
+                    className="rounded-full bg-[#111111] px-3.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                  >
+                    Try Again
+                  </button>
+                  <Link
+                    href={buildSelfServeDepositLoginHref(
+                      product.handle,
+                      'deposit'
+                    )}
+                    prefetch={false}
+                    className="rounded-full border border-[#111111] bg-white px-3.5 py-1 text-[11.5px] font-semibold text-[#111111] no-underline hover:bg-[#F0F0F0] transition-colors"
+                  >
+                    Sign In
+                  </Link>
+                </div>
+              </div>
+            ) : null}
 
             {/* No-JS Native Fallback Link to /contact */}
             <noscript>
@@ -1655,8 +1921,26 @@ export function CustomProductDetailClient({
         </section>
 
         {/* Section 3: Streamed C1 5-Pill Tab Bar & Community Interaction Flow */}
-        {children}
+        <CustomDepositActionProvider value={depositContextValue}>
+          {children}
+        </CustomDepositActionProvider>
       </div>
+
+      {/* Item 297 Self-Serve Design Deposit Brief Modal */}
+      {showSelfServeDeposit && depositAmountLabel ? (
+        <SelfServeDepositModal
+          open={depositModalOpen}
+          onOpenChange={setDepositModalOpen}
+          productId={product.id}
+          productTitle={product.title}
+          thumbnailUrl={stickyThumbnailUrl}
+          depositAmountLabel={depositAmountLabel}
+          estimatedRangeLabel={customPricingDisplay?.range_label ?? null}
+          returnFocusRef={depositTriggerRef}
+          onUnauthenticated={handleDepositUnauthenticated}
+          onFallbackQuote={handleDepositFallbackQuote}
+        />
+      ) : null}
 
       {/* Fullscreen Zoom & Video Cinema Lightbox */}
       <ProductGalleryLightbox

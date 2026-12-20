@@ -1,3 +1,11 @@
+import { createShippingFeeBill } from '../src/workflows/customization/shipping-bills'
+import { getBill } from '../src/modules/customization/shipping-bills'
+import cookies from 'cookie-parser'
+import { register } from '../instrumentation'
+import { iamClient } from '../src/modules/staff-iam/client'
+import { iamConfig } from '../src/modules/staff-iam/config'
+import { login, randomToken } from '../src/modules/staff-iam/sessions'
+import { shippingPaymentCases } from './shipping-payment-cases'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { orderSender } from '../src/adapters/order-event-targets'
@@ -837,6 +845,7 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       }
     })
   }
+  await shippingPaymentCases(t,runtime,detail)
   await t.test('mounted Medusa admin routes authenticate live grants and fence native writes on a promoted order',async sub=>{
     const user=await scope.resolve(Modules.USER).createUsers({email:randomUUID()+'@example.test'})
     const old=process.env.STAFF_ACCESS_ENABLED
@@ -855,6 +864,8 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       if (req.headers['x-local-abort']) res.once('close',disconnected.release)
       next()
     })
+    router.use(cookies())
+    register()
     await loadApi({app:router,container:container as any,
       plugins:[{resolve:resolve('src'),name:'app',id:'app',version:'0.0.1',options:{}}]})
     const server=router.listen(0,'127.0.0.1')
@@ -869,6 +880,162 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       assert.equal(res.status,status,path+' '+JSON.stringify(data))
       return data
     }
+    await sub.test('shipping overrides survive real Medusa fulfillment and shipment validation only on success',async()=>{
+      const {id,fulfill}=await stockedPair()
+      const source=await orders.retrieveOrder(id)
+      const bills='/admin/shipping-fee-bills'
+      const input={source_order_type:'native_order',source_order_id:id,source_order_no:String(source.display_id),
+        customer_email:randomUUID()+'@example.test',requested_shipping_method:'Express',amount_cents:1800}
+      await request(bills,404,{...input,source_order_id:'order_missing'})
+      await request(bills,409,{...input,source_order_no:'other'})
+      const {bill}=await request(bills,201,input)
+      const audit=async()=>(await request(bills+'/'+bill.id,200)).bill.override_ship_audit_json
+      const path='/admin/orders/'+id+'/fulfillments'
+      const body={items:fulfill.items,location_id:fulfill.location_id,no_notification:true}
+      const force={force_ship_with_unpaid_shipping_bill:true,force_ship_reason:'  Release per supervisor  '}
+      const warning=await request(path,409,body)
+      assert.equal(warning.code,'UNPAID_SHIPPING_BILL_WARNING')
+      assert.equal(warning.unpaid_shipping_bills[0].id,bill.id)
+      await request(path,409,{...body,...force,force_ship_reason:' '})
+      await request(path,400,{...body,...force,no_notification:123})
+      assert.equal(await audit(),null)
+      const result=await request(path,200,{...body,...force})
+      const [pack]=await scope.resolve(Modules.FULFILLMENT).listFulfillments({location_id:fulfill.location_id})
+      assert.equal(result.order.id,id)
+      assert.deepEqual((await audit()).map(a=>[a.staff_id,a.reason,a.action]),[[user.id,'Release per supervisor','fulfill']])
+      const ship=path+'/'+pack.id+'/shipments'
+      assert.equal((await request(ship,409,{items:[]})).code,'UNPAID_SHIPPING_BILL_WARNING')
+      await request(ship,400,{items:[],labels:[{}],...force})
+      assert.equal((await audit()).length,1)
+      await request(ship,200,{items:[],no_notification:true,...force})
+      assert.deepEqual((await audit()).map(a=>a.action),['fulfill','ship'])
+      assert.equal((await detail(id)).amounts.total_minor,39900)
+    })
+    await sub.test('invoice void respects the order lock and fences native writes until cancellation finishes',async()=>{
+      const email=randomUUID()+'@example.test'
+      const invoice=await createInvoice(scope,{email,items:[{title:'Setting',unit_price:20,quantity:1}]},
+        user.id,randomUUID(),{suppressEmail:true})
+      const path='/admin/invoices/'+invoice.display_id+'/void'
+      const {payment_collection_id}=await invoiceRecord(String(invoice.display_id))
+      const states=async()=> (await db.query(`SELECT state FROM d4u_order_action
+        WHERE order_id=$1 AND action='native_write'`,[invoice.id])).rows
+      const other=await db.connect()
+      try {
+        await other.query('BEGIN')
+        await other.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['oc:'+invoice.id])
+        await request(path,409,{})
+        assert.deepEqual(await states(),[])
+      } finally {await other.query('ROLLBACK');other.release()}
+
+      const entered=latch(),resume=latch()
+      const original=orders.cancel
+      orders.cancel=(async(...args:any[])=>{
+        entered.release()
+        await resume.wait
+        return (original as Function).apply(orders,args)
+      }) as typeof original
+      try {
+        const pending=request(path,200,{})
+        await Promise.race([entered.wait,pending.then(()=>assert.fail('cancellation not entered'))])
+        assert.deepEqual(await states(),[{state:'running'}])
+        await request('/admin/payment-collections/'+payment_collection_id+'/mark-as-paid',409,{order_id:invoice.id})
+        await request('/admin/shipping-fee-bills',409,{source_order_type:'native_order',source_order_id:invoice.id,
+          source_order_no:String(invoice.display_id),customer_email:email,requested_shipping_method:'Express',amount_cents:500})
+        resume.release()
+        assert.equal((await pending).invoice.status,'canceled')
+        assert.equal((await request(path,409,{})).code,'INVOICE_CANCELED')
+        assert.deepEqual(await states(),[{state:'applied'}])
+      } finally {resume.release();orders.cancel=original}
+    })
+    await sub.test('invoice edits, resend and transactional void follow receipt and refund status',async context=>{
+      const previous={...process.env}
+      context.after(()=>{process.env=previous})
+      Object.assign(process.env,{INVOICE_EMAIL_ENABLED:'true',STOREFRONT_URL:'https://testmedusa.365d4u.com'})
+      const email=randomUUID()+'@example.test'
+      const invoice=await createInvoice(scope,{email,items:[{title:'Setting',unit_price:20,quantity:1}]},
+        user.id,randomUUID(),{suppressEmail:true})
+      const path='/admin/invoices/'+invoice.display_id
+      const record=await invoiceRecord(String(invoice.display_id))
+      const session=await payment.createPaymentSession(record.payment_collection_id,{amount:20,currency_code:'usd',
+        provider_id:'pp_system_default',data:{invoice_number:invoice.display_id}})
+      // Exercise a signed provider result while Medusa still sees a pending session.
+      await db.query("UPDATE payment_session SET provider_id='pp_paypal_paypal' WHERE id=$1",[session.id])
+      const key='paypal-receipt:'+session.id
+      await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
+        VALUES ($1,$2,$3,now(),now())`,[randomUUID(),key,{status:'pending',reason:'ECHECK'}])
+      const edit={email,note:'Updated',contact_version:0}
+      const blocked=async(base:string,status:string)=>{
+        const {invoice}=await request(base,200)
+        assert.equal(invoice.status,status)
+        if(status==='on_hold') assert.equal(invoice.payment_reason,'echeck')
+        for(const suffix of ['','/resend','/void','/payment-policy']){
+          const response=await request(base+suffix,409,suffix==='/payment-policy'?{no_ocean_limit:true}:edit)
+          assert.equal(response.code,'INVOICE_'+status.toUpperCase())
+          assert.match(response.message,/awaiting confirmation|refunded|paid|canceled/i)
+        }
+        assert.equal((await request(base,200)).invoice.contact_version,invoice.contact_version)
+        assert.deepEqual((await db.query("SELECT id FROM d4u_order_action WHERE order_id=$1 AND action='native_write'",
+          [invoice.id])).rows,[])
+      }
+      await blocked(path,'on_hold')
+      await db.query("UPDATE d4u_content_record SET payload=$2 WHERE key=$1",[key,{status:'failed'}])
+      assert.equal((await request(path,200,edit)).invoice.status,'failed')
+      const sent=await fetch(url+path+'/resend',{method:'POST',headers:{authorization:'Bearer '+bearer,
+        'idempotency-key':randomUUID(),'content-type':'application/json'},body:'{}'})
+      assert.equal(sent.status,202)
+      assert.equal((await sent.json() as Row).queued,true)
+      assert.equal((await request(path+'/void',200,{})).invoice.status,'canceled')
+      const paid=await paidOrder()
+      const paidPath='/admin/invoices/'+(await orders.retrieveOrder(paid.id)).display_id
+      await blocked(paidPath,'paid')
+      await refundPaymentWorkflow(scope).run({input:{payment_id:paid.auth.id,amount:paid.amount,idempotency_key:randomUUID()}})
+      await blocked(paidPath,'refunded')
+    })
+    await sub.test('manual invoices use an IAM SID, live grants and the real Medusa workflows',async context=>{
+      const previous={...process.env}
+      context.after(()=>{process.env=previous})
+      const subject=randomUUID()
+      Object.assign(process.env,{STAFF_IAM_ENABLED:'true',IAM_ISSUER:url+'/issuer',IAM_CLIENT_ID:randomUUID(),
+        IAM_RESOURCE:url+'/resource',IAM_INTERNAL_RESOURCE:url+'/internal',IAM_CLIENT_SECRET:randomToken(),
+        IAM_SCOPES:'openid profile',IAM_REDIRECT_URI:url+'/auth/staff/iam/callback',
+        STAFF_IAM_TOKEN_ENCRYPTION_KEY:randomToken(),STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS:JSON.stringify([subject]),
+        INVOICE_EMAIL_ENABLED:'true',STOREFRONT_URL:'https://testmedusa.365d4u.com'})
+      const config=iamConfig()
+      const identity={subject,sessionId:randomUUID(),clientId:config.clientId,expiresAt:new Date(Date.now()+3600000).toISOString(),
+        scopes:['openid'],user:{name:'Local staff',email:randomUUID()+'@example.test',image:null},upstreamIdentity:null}
+      context.mock.method(iamClient(config),'validate',async()=>identity)
+      const sid=await login(scope,config,identity,{access_token:randomToken(),expires_in:3600})
+      assert.ok(sid && sid!=='pending')
+      const staffId=(await db.query('SELECT user_id FROM d4u_staff_iam_binding WHERE subject=$1',[subject])).rows[0].user_id
+      const grant=async (write:boolean)=>db.query('UPDATE d4u_content_record SET payload=$2 WHERE key=$1',
+        ['staff:'+staffId,{enabled:true,super_admin:false,pages:['invoices'],create_invoices:write}])
+      const send=async(path:string,status:number,body?:Row,key:string=randomUUID())=>{
+        const res=await fetch(url+'/admin/invoices'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',
+          cookie:'d4u_staff_iam_sid='+sid,origin:url,'idempotency-key':key},body:body?JSON.stringify(body):undefined})
+        const text=await res.text()
+        assert.equal(res.status,status,path+' '+text)
+        return JSON.parse(text)
+      }
+      await grant(false)
+      await send('',403,{})
+      await grant(true)
+      const {invoice}=await send('',201,{email:randomUUID()+'@example.test',note:'First',items:[{title:'Setting',unit_price:20,quantity:1}]})
+      const path='/'+invoice.display_id
+      assert.equal(invoice.created_by,staffId)
+      assert.match(invoice.payment_path,/^\/pay\/inv_/)
+      assert.equal((await send('?search='+invoice.display_id,200)).invoices[0].id,invoice.id)
+      assert.equal((await send(path,200)).invoice.note,'First')
+      const email=randomUUID()+'@example.test'
+      assert.equal((await send(path,200,{email,note:'Updated',contact_version:0})).invoice.invoice_email,email)
+      const key=randomUUID()
+      for (let i=0;i<2;i++) assert.equal((await send(path+'/resend',202,{},key)).queued,true)
+      assert.equal((await db.query(`SELECT 1 FROM d4u_content_record WHERE key LIKE 'invoice-mail:%:resend:%'
+        AND payload->>'order_id'=$1 AND payload->>'channel'='customer'`,[invoice.id])).rows.length,1)
+      assert.equal((await send(path+'/void',200,{})).invoice.status,'canceled')
+      assert.equal((await send(path+'/resend',409,{})).code,'INVOICE_CANCELED')
+      await grant(false)
+      for (const action of ['','/resend','/void']) await send(path+action,403,{})
+    })
     await sub.test('a native write retains a durable slot until the handler finishes',async()=>{
       const p=await paidOrder(false)
       const entered=latch(),resume=latch()
@@ -1099,6 +1266,24 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     await act(id,{action:'set_address',address})
     return {id,first,order}
   }
+  await t.test('PG17 custom shipment keeps all order totals unchanged and audits the override once',async()=>{
+    const {id,order}=await produce()
+    await act(id,{action:'verify_address'})
+    const amounts=(await detail(id)).amounts
+    const {bill}=await createShippingFeeBill(runtime,{actor:admin,body:{customer_email:order.customer_email,
+      source_order_type:'custom_order',source_order_id:order.id,source_order_no:order.order_no,
+      original_shipping_method:'Standard',requested_shipping_method:'Express',amount_cents:1000}})
+    const ship={action:'ship',carrier:'Express',tracking_number:'TRACK'}
+    await assert.rejects(act(id,ship),{code:'UNPAID_SHIPPING_BILL_WARNING'})
+    const cmd={...ship,version:(await detail(id)).version,idempotency_key:randomUUID(),
+      force_ship_with_unpaid_shipping_bill:true,force_ship_reason:'  Authorized  '}
+    const sent=await apply(id,cmd)
+    assert.deepEqual(await apply(id,cmd),sent)
+    assert.deepEqual((await detail(id)).amounts,amounts)
+    const updated=await getBill(db,bill.id)
+    assert.equal(updated.status,'unpaid')
+    assert.deepEqual(updated.override_ship_audit_json?.map(a=>[a.staff_id,a.reason]),[[admin.id,'Authorized']])
+  })
   async function quote(id:string,product_minor:number,revision=1) {
     await act(id,{action:'propose_quote',product_minor,shipping_minor:5000,reason:'size'})
     await act(id,{action:'confirm_quote',revision,evidence:'approved'})

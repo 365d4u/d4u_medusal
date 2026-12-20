@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { CustomRefundAuthorization, CombinedCardConflictReason, CustomOrderLedgerStatus, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, CombinedPaymentCardItemDTO } from '../../shared/contracts'
+import type { CustomRefundAuthorization, CombinedCardConflictReason, CustomOrderLedgerStatus, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, StoredPaymentCardItem } from '../../shared/contracts'
 import type { MedusaCustomizationAcl, CaptureVerifier, CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
 
 export type Row = Record<string, any>
@@ -9,6 +9,7 @@ export interface CustomOrder extends Row {
   customer_id: string
   customer_email: string
   order_no: string
+  title: string
   sku: string
   medusa_order_id: string | null
   current_stage: FulfillmentStageNo
@@ -36,7 +37,7 @@ export interface PaymentCard extends Row {
   customer_email: string
   currency_code: string
   expires_at: string | Date | null
-  items_json: CombinedPaymentCardItemDTO[]
+  items_json: StoredPaymentCardItem[]
 }
 export interface Connection {
   query<T extends Row = Row>(sql: string, params?: any[]): Promise<{ rows: T[] }>
@@ -92,6 +93,12 @@ export function requireFinance(actor: Actor) {
 }
 export function owned(order: CustomOrder, actor: Actor) {
   if (actor.type === 'customer' && order.customer_id !== actor.id) notFound()
+}
+// The first customer payment for a storefront Draft must use its fixed card.
+export function requireDirectPaymentAccess(order: CustomOrder, actor: Actor) {
+  owned(order, actor)
+  if (actor.type === 'customer' && order.status === 'draft' && order.source === 'storefront_self_serve')
+    conflict('Use the deposit payment card for this draft')
 }
 export function assertMutable(order: CustomOrder) {
   if (order.status === 'shipped' || order.status === 'completed' || order.status === 'cancelled') conflict('Order is closed')
@@ -164,7 +171,10 @@ export async function getCard(db: Connection, value: string, byToken = false, lo
   return { ...card, total_amount_cents: Number(card.total_amount_cents) }
 }
 
-type Table = 'order' | 'payment_card' | 'payment_tranche' | 'quote_revision' | 'artifact' | 'stage_override' | 'payment_intent' | 'refund'
+type Table = 'shipping_fee_bill' | 'order' | 'payment_card' | 'payment_tranche' | 'quote_revision' | 'artifact' | 'stage_override' | 'payment_intent' | 'refund'
+function tableName(table: Table) {
+  return table === 'shipping_fee_bill' ? 'd4u_shipping_fee_bill' : 'd4u_custom_' + table
+}
 // Column names come exclusively from call-site literals. JSON serialization is explicit for both PG drivers.
 function values(fields: Row) {
   return Object.entries(fields).map(([key, value]) =>
@@ -172,15 +182,15 @@ function values(fields: Row) {
 }
 export async function insert<T extends Row = Row>(db: Connection, table: Table, fields: Row) {
   const keys = Object.keys(fields)
-  return (await db.query<T>(`INSERT INTO d4u_custom_${table} (${keys.join(', ')})
+  return (await db.query<T>(`INSERT INTO ${tableName(table)} (${keys.join(', ')})
     VALUES (${keys.map((_, i) => '$' + (i + 1)).join(', ')}) RETURNING *`, values(fields))).rows[0]
 }
 export async function update<T extends Row = Row>(db: Connection, table: Table, id: string, fields: Row) {
   const keys = Object.keys(fields)
-  const version = table === 'order' || table === 'payment_card' || table === 'payment_intent' ? ', version = version + 1' : ''
+  const version = table === 'shipping_fee_bill' || table === 'order' || table === 'payment_card' || table === 'payment_intent' ? ', version = version + 1' : ''
   const enteringProduction = table==='order' && fields.current_stage>=3 &&
     !(await db.query('SELECT stage_started AND current_stage>=3 AS started FROM d4u_custom_order WHERE id=$1 FOR UPDATE',[id])).rows[0]?.started
-  const result = (await db.query<T>(`UPDATE d4u_custom_${table} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
+  const result = (await db.query<T>(`UPDATE ${tableName(table)} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
     updated_at = now()${version} WHERE id = $1 RETURNING *`, [id, ...values(fields)])).rows[0]
   if (table==='order' && result?.medusa_order_id) (db as Transaction).observeOrder?.(result.medusa_order_id)
   if (enteringProduction && result?.medusa_order_id && result.stage_started && result.current_stage>=3 &&

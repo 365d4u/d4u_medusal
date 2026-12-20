@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         code: 'BACKEND_UNAVAILABLE',
-        message: '无法连接 Medusa 后端服务 / Unable to reach Medusa backend.',
+        message: '无法连接后端服务 / Unable to reach backend.',
       },
       { status: 503 }
     )

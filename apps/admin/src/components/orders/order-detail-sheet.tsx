@@ -53,7 +53,9 @@ import {
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { NativeOrderActions } from './native-order-actions'
+import { LinkedShippingBillsCard } from './linked-shipping-bills-card'
 import { PaymentPoolBar, StatusDotPill, type UnifiedOrderRow } from './order-visuals'
+import { normalizeNativeSourceOrderNo } from '@/lib/shipping-bills-helpers'
 
 export function OrderDetailSheet({
   order,
@@ -416,6 +418,21 @@ export function OrderDetailSheet({
     setReloadNonce(n => n + 1)
   }, [])
 
+  const handleRetryStandardReloadInPlace = React.useCallback(() => {
+    if (!orderId || effectiveKind !== 'standard') {
+      handleRequestReload()
+      return
+    }
+    void runAuthoritativeStandardReload(orderId, coord.mutationEpoch, sheetSessionId)
+  }, [
+    orderId,
+    effectiveKind,
+    coord.mutationEpoch,
+    sheetSessionId,
+    runAuthoritativeStandardReload,
+    handleRequestReload,
+  ])
+
   const unpricedLabel = t('待核对', 'Unpriced')
   const resolvedCustomIdForLink =
     customDetail?.order.id ||
@@ -452,7 +469,7 @@ export function OrderDetailSheet({
                   nativeOrder?.email ||
                   nativeOrder?.customer?.email ||
                   order.customerEmail ||
-                  t('客户邮箱未投影', 'Email not projected')
+                  t('未留邮箱', 'No email on file')
                 } · ${formatDateTime(order.createdAt, locale)}`
               : ''}
           </SheetDescription>
@@ -535,6 +552,16 @@ export function OrderDetailSheet({
                   </div>
                 </div>
               </div>
+
+              {/* Linked Shipping Fee Bills (Custom Order) */}
+              <LinkedShippingBillsCard
+                sourceOrderType="custom_order"
+                sourceOrderId={customDetail.order.id}
+                sourceOrderNo={customDetail.order.order_no}
+                customerEmail={customDetail.order.customer_email}
+                customerId={customDetail.order.customer_id}
+                refreshKey={reloadNonce}
+              />
 
               {/* Authoritative 4-Stage Watermark Gate */}
               <div className="space-y-2">
@@ -782,7 +809,7 @@ export function OrderDetailSheet({
                   <div className="space-y-2" data-testid="native-order-items">
                     <h4 className="flex items-center gap-1.5 text-xs font-semibold">
                       <Package className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>{t('商品明细（Medusa 原生订单）', 'Line Items (Medusa Order)')}</span>
+                      <span>{t('商品明细', 'Line Items')}</span>
                     </h4>
                     <div className="rounded-lg border border-border divide-y divide-border text-xs">
                       {nativeOrder.items?.length ? (
@@ -817,7 +844,7 @@ export function OrderDetailSheet({
                         ))
                       ) : (
                         <div className="px-3.5 py-3 text-muted-foreground">
-                          {t('原生订单未包含商品行', 'No line items on native order')}
+                          {t('该订单暂无商品明细', 'No line items on this order')}
                         </div>
                       )}
                     </div>
@@ -869,6 +896,24 @@ export function OrderDetailSheet({
                     </div>
                   </div>
 
+                  {/* Linked Shipping Fee Bills (Native Standard Order) */}
+                  <LinkedShippingBillsCard
+                    sourceOrderType="native_order"
+                    sourceOrderId={nativeOrder.id}
+                    sourceOrderNo={normalizeNativeSourceOrderNo(
+                      nativeOrder.display_id,
+                      orderCenterDetail.order_no || order?.orderNo
+                    )}
+                    customerEmail={
+                      nativeOrder.email ||
+                      nativeOrder.customer?.email ||
+                      order?.customerEmail ||
+                      ''
+                    }
+                    customerId={nativeOrder.customer?.id || null}
+                    refreshKey={coord.mutationEpoch + reloadNonce}
+                  />
+
                   {Boolean(effectiveRefreshLockErrorObj) && (
                     <div
                       className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 flex items-center justify-between gap-2"
@@ -909,6 +954,7 @@ export function OrderDetailSheet({
                         sheetSessionId={sheetSessionId}
                         writeLocked={isWriteLocked}
                         onRequestReload={handleRequestReload}
+                        onRetryReloadInPlace={handleRetryStandardReloadInPlace}
                       />
                     )}
                 </>
@@ -917,8 +963,8 @@ export function OrderDetailSheet({
                   <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>
                     {t(
-                      '当前账号未开通 Medusa 原生订单（orders）权限，无法读取客户联系方式、商品明细与收货地址。',
-                      'Your account lacks native Medusa orders permission to view customer address and line items.'
+                      '当前账号未开通「订单」查看权限，无法读取客户联系方式、商品明细与收货地址。',
+                      'Your account lacks Orders permission to view customer contact details, line items, and shipping address.'
                     )}
                   </span>
                 </div>
@@ -932,8 +978,8 @@ export function OrderDetailSheet({
                     <span>
                       {nativeError ||
                         t(
-                          '未能加载原生订单详情，请稍后重试。',
-                          'Unable to load native order details right now.'
+                          '未能加载订单详情，请稍后重试。',
+                          'Unable to load order details right now.'
                         )}
                     </span>
                   </div>

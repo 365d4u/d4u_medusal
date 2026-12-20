@@ -1,5 +1,7 @@
 # WooCommerce 订单接口兼容层
 
+**2026-12-20 更新**　www 已切换到 Medusa。旧账单、支付回调与 CRM 接入以[正式部署记录](production-deployment.md)为准。建单路径保留，只有指定 CRM 工作节点可以调用。请求体包含 `name`、`amount`、`crm_id`、`note` 和 `request_id`。请求头 `Idempotency-Key` 必须与 `request_id` 一致，使用 CRM 的 `payment-request:<id>` 格式。美元金额保留两位小数。成功返回 `success`、`order_id`、`payment_url` 和 `source=CRM`。公开写入及 Respond 写入未启用。以下为早期协议记录。
+
 2026-09-26 实现，并按用户要求部署到测试站和 Medusa 生产站。依据 [调用方盘点](wordpress-order-api-migration-audit.md)，覆盖已发现客户端的订单读取和 Respond/CRM 建单协议。**Medusa 新订单编号保持原样；WordPress 旧编号继续查询历史归档。** 原 WordPress 域名和外部调用方配置未切换。
 
 ## 官方 Woo 手机 App 手工建单（仅测试站）

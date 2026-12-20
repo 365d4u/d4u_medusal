@@ -14,8 +14,8 @@ const amqpPayloadFields: Record<CustomOutboxEvent['event_type'], string[]> = {
   'custom_order.shipped': ['order_id','order_no','shipping_carrier','tracking_number','tracking_url','shipped_at'],
   'custom_order.completed': ['order_id','order_no','completed_at'],
   'custom_payment_intent.unallocated_needs_refund': ['intent_no','amount_cents','currency_code'],
-  'custom_payment_intent.refund_recorded': ['refund_id','amount_cents','refunded_cents','currency_code'],
-  'custom_payment_card.settled': ['total_charged_cents','currency_code'],
+  'custom_payment_intent.refund_recorded': ['refund_id','shipping_fee_bill_id','amount_cents','refunded_cents','currency_code'],
+  'custom_payment_card.settled': ['total_charged_cents','currency_code','shipping_fee_cents'],
 }
 
 export function amqpEvent(event: CustomOutboxEvent) {

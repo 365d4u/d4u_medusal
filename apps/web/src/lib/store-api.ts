@@ -1,3 +1,4 @@
+import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { toSafeHttpUrl } from './format.ts'
 
 export { toSafeHttpUrl }
@@ -50,8 +51,14 @@ export interface CombinedPaymentConflictItem {
 export type PaymentCardTargetType =
   | 'custom_draft'
   | 'custom_order'
+  | 'shipping_fee_bill'
   | 'standard_draft'
   | 'standard_order'
+
+export type ShippingFeeBillSourceOrderType =
+  | 'native_order'
+  | 'custom_order'
+  | 'legacy_order'
 
 /**
  * Strictly matches backend `billingKeys` in apps/backend/src/workflows/customization/intents.ts.
@@ -250,28 +257,131 @@ export function resolveTimelineStageState(
   }
 }
 
-export interface PublicPaymentCardItem {
+export interface PublicCustomOrderCardItem {
+  item_type?: 'custom_order'
   target_type?: PaymentCardTargetType
   custom_order_no: string
   custom_order_id: string
+  shipping_fee_bill_id?: never
   amount_cents: number
   suggested_amount_cents: number
   allow_customer_deselect: boolean
+  allow_amount_edit?: false
   item_kind?: 'new_draft_deposit' | 'active_order_installment' | 'active_order_balance'
   label?: string
 }
 
+export interface ShippingFeeBillCardMetadata {
+  item_type: 'shipping_fee_bill'
+  shipping_fee_bill_id: string
+  bill_no: string
+  source_order_type: ShippingFeeBillSourceOrderType
+  source_order_id: string | null
+  source_order_no: string
+  original_shipping_method: string | null
+  requested_shipping_method: string
+  custom_order_id?: never
+  custom_order_no?: never
+}
+
+export interface PublicShippingFeeBillCardItem extends ShippingFeeBillCardMetadata {
+  target_type: 'shipping_fee_bill'
+  item_kind: 'shipping_fee_bill'
+  amount_cents: number
+  suggested_amount_cents: number
+  allow_customer_deselect: boolean
+  allow_amount_edit?: false
+  label?: string
+}
+
+export type PublicPaymentCardItem =
+  | PublicCustomOrderCardItem
+  | PublicShippingFeeBillCardItem
+
+export function isShippingFeeBillItem<T extends { item_type?: string }>(
+  item: T
+): item is Extract<T, { item_type: 'shipping_fee_bill' }> {
+  return item.item_type === 'shipping_fee_bill'
+}
+
+export function paymentTargetId(
+  item:
+    | Pick<PublicCustomOrderCardItem, 'item_type' | 'custom_order_id'>
+    | Pick<PublicShippingFeeBillCardItem, 'item_type' | 'shipping_fee_bill_id'>
+): string {
+  return item.item_type === 'shipping_fee_bill'
+    ? item.shipping_fee_bill_id
+    : item.custom_order_id
+}
+
+export function isShippingUpgrade(item: {
+  original_shipping_method?: string | null
+  requested_shipping_method?: string | null
+}): boolean {
+  const original = item.original_shipping_method?.trim() ?? ''
+  const requested = item.requested_shipping_method?.trim() ?? ''
+  return Boolean(
+    original && requested && original.toLowerCase() !== requested.toLowerCase()
+  )
+}
+
+export function formatShippingFeeBillBadge(item: {
+  original_shipping_method?: string | null
+  requested_shipping_method?: string | null
+}): 'Logistics Upgrade' | 'Shipping Fee' {
+  return isShippingUpgrade(item) ? 'Logistics Upgrade' : 'Shipping Fee'
+}
+
+export function formatShippingMethodTransition(item: {
+  original_shipping_method?: string | null
+  requested_shipping_method?: string | null
+}): string {
+  const original = item.original_shipping_method?.trim() ?? ''
+  const requested = item.requested_shipping_method?.trim() ?? ''
+  if (original && requested) {
+    return `${original} → ${requested}`
+  }
+  return requested || original
+}
+
+export function resolvePaymentCardItemReference(
+  item:
+    | Pick<PublicCustomOrderCardItem, 'item_type' | 'custom_order_no'>
+    | Pick<PublicShippingFeeBillCardItem, 'item_type' | 'bill_no'>
+): string {
+  return item.item_type === 'shipping_fee_bill'
+    ? item.bill_no
+    : item.custom_order_no
+}
+
 export function resolvePaymentCardItemTitle(
-  item: Pick<PublicPaymentCardItem, 'label' | 'custom_order_no'>
+  item:
+    | Pick<PublicCustomOrderCardItem, 'item_type' | 'label' | 'custom_order_no'>
+    | Pick<
+        PublicShippingFeeBillCardItem,
+        | 'item_type'
+        | 'label'
+        | 'bill_no'
+        | 'original_shipping_method'
+        | 'requested_shipping_method'
+      >
 ): string {
   const trimmedLabel = typeof item.label === 'string' ? item.label.trim() : ''
-  return trimmedLabel || item.custom_order_no
+  if (trimmedLabel) return trimmedLabel
+  if (item.item_type === 'shipping_fee_bill') {
+    const badge = formatShippingFeeBillBadge(item)
+    const method = item.requested_shipping_method?.trim()
+    return method ? `${badge} · ${method}` : item.bill_no
+  }
+  return item.custom_order_no
 }
 
 export function formatPaymentCardItemKind(
   kind?: PublicPaymentCardItem['item_kind'] | string
 ): string {
   switch (kind) {
+    case 'shipping_fee_bill':
+      return 'Shipping Fee'
     case 'new_draft_deposit':
       return 'Draft Deposit'
     case 'active_order_installment':
@@ -283,17 +393,29 @@ export function formatPaymentCardItemKind(
   }
 }
 
-export interface PublicSettledItem {
-  custom_order_id: string
-  custom_order_no: string
-  allocated_amount_cents: number
-}
+export type PublicSettledItem =
+  | {
+      item_type?: 'custom_order'
+      custom_order_id: string
+      custom_order_no: string
+      allocated_amount_cents: number
+    }
+  | (ShippingFeeBillCardMetadata & {
+      allocated_amount_cents: number
+    })
 
-export interface PaymentCardReceiptItem {
-  order_no: string
-  title: string
-  amount_cents: number
-}
+export type PaymentCardReceiptItem =
+  | {
+      item_type?: 'custom_order'
+      order_no: string
+      title: string
+      amount_cents: number
+    }
+  | (ShippingFeeBillCardMetadata & {
+      order_no: string
+      title: string
+      amount_cents: number
+    })
 
 export interface PaymentCardReceipt {
   amount_cents: number
@@ -354,7 +476,23 @@ export interface PaymentIntentResponse {
   payment_provider: CustomProvider
   expires_at: string
   return_ref?: string
+  failure_code?: string | null
+  failure_reason?: string | null
   session?: PaymentIntentSession
+}
+
+export function isCapturedNeedsReviewIntent(
+  intent: Pick<PaymentIntentResponse, 'status' | 'failure_code'>
+): boolean {
+  if (intent.status === 'unallocated_needs_refund') return true
+  if (
+    intent.status === 'captured_pending_allocation' &&
+    (intent.failure_code === 'UNALLOCATED_NEEDS_REFUND' ||
+      intent.failure_code === 'SHIPPING_BILL_NOT_PAYABLE')
+  ) {
+    return true
+  }
+  return false
 }
 
 export interface SingleOrderCaptureReceipt {
@@ -384,7 +522,15 @@ export interface StatelessPaymentReturnRequest {
 
 export type StatelessPaymentReturnResult =
   | { status: 'settled'; receipt: PaymentCardReceipt }
-  | { status: 'pending' | 'cancelled' | 'failed' }
+  | {
+      status: 'unallocated_needs_refund'
+      failure_code?: string | null
+      message?: string
+    }
+  | {
+      status: 'pending' | 'cancelled' | 'failed'
+      failure_code?: string | null
+    }
 
 export type CaptureIntentResponse =
   | SingleOrderCaptureReceipt
@@ -491,6 +637,8 @@ const LEGACY_CUSTOMER_EMAIL_KEY = 'd4u_custom_customer_email'
 const PAYMENT_CTX_INTENT_PREFIX = 'd4u_pi_ctx:'
 const PAYMENT_CTX_REF_PREFIX = 'd4u_pi_ref:'
 const IDEMPOTENCY_PREFIX = 'd4u_idem:'
+const CAPTURED_REVIEW_LOCK_PREFIX = 'd4u_captured_review:'
+const SHIPPING_CONFLICT_LOCK_PREFIX = 'd4u_shipping_conflict:'
 const STORAGE_PROBE_KEY = '__d4u_storage_probe__'
 
 const ALLOWED_OCEAN_HOSTS = new Set([
@@ -637,6 +785,14 @@ export function resolveOceanCheckoutUrl(sandbox = false): string {
   return sandbox
     ? 'https://test-secure.oceanpayment.com/gateway/service/pay'
     : 'https://secure.oceanpayment.com/gateway/service/pay'
+}
+
+export function submitHostedApplePay(fields: Record<string, string>, sandbox: unknown): void {
+  if (typeof sandbox !== 'boolean' || fields.methods !== 'ApplePay' ||
+      !fields.signValue || !fields.order_number || !fields.backUrl) {
+    throw new Error('Invalid Oceanpayment Apple Pay session')
+  }
+  submitOceanCheckoutForm(fields, { mode: 'hosted', actionUrl: resolveOceanCheckoutUrl(sandbox) })
 }
 
 export function isAllowedOceanEndpoint(rawUrl: string): boolean {
@@ -1254,6 +1410,160 @@ export function clearPaymentAttempt(
   }
 }
 
+export interface CapturedReviewLock {
+  message: string
+  reference: string
+  intent_id?: string
+  created_at: string
+}
+
+export function saveCapturedReviewLock(
+  cardToken: string,
+  lock: CapturedReviewLock,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return
+  try {
+    storage.setItem(
+      CAPTURED_REVIEW_LOCK_PREFIX + cleanToken,
+      JSON.stringify(lock)
+    )
+  } catch {
+    // Ignore restricted WebView / private storage failures; component state lock still applies.
+  }
+}
+
+export function readCapturedReviewLock(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): CapturedReviewLock | null {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return null
+  try {
+    const raw = storage.getItem(CAPTURED_REVIEW_LOCK_PREFIX + cleanToken)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<CapturedReviewLock>
+    if (
+      !parsed ||
+      typeof parsed.message !== 'string' ||
+      !parsed.message.trim()
+    ) {
+      return null
+    }
+    return {
+      message: parsed.message,
+      reference: typeof parsed.reference === 'string' ? parsed.reference : '',
+      ...(typeof parsed.intent_id === 'string' && parsed.intent_id.trim()
+        ? { intent_id: parsed.intent_id.trim() }
+        : {}),
+      created_at:
+        typeof parsed.created_at === 'string'
+          ? parsed.created_at
+          : new Date().toISOString(),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function clearCapturedReviewLock(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage(),
+  match?: { intentId?: string }
+): void {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return
+  try {
+    if (match?.intentId) {
+      const existing = readCapturedReviewLock(cleanToken, storage)
+      if (existing?.intent_id && existing.intent_id !== match.intentId) {
+        return
+      }
+    }
+    storage.removeItem(CAPTURED_REVIEW_LOCK_PREFIX + cleanToken)
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
+export interface ShippingConflictLock {
+  conflictedShippingIds: string[]
+  created_at: string
+}
+
+export function saveShippingConflictLock(
+  cardToken: string,
+  lock: ShippingConflictLock,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return
+  const cleanIds = Array.from(
+    new Set(
+      lock.conflictedShippingIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter(Boolean)
+    )
+  ).sort()
+  if (cleanIds.length === 0) return
+  try {
+    storage.setItem(
+      SHIPPING_CONFLICT_LOCK_PREFIX + cleanToken,
+      JSON.stringify({
+        conflictedShippingIds: cleanIds,
+        created_at: lock.created_at || new Date().toISOString(),
+      })
+    )
+  } catch {
+    // Ignore restricted WebView / private storage failures; component state lock still applies.
+  }
+}
+
+export function readShippingConflictLock(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): ShippingConflictLock | null {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return null
+  try {
+    const raw = storage.getItem(SHIPPING_CONFLICT_LOCK_PREFIX + cleanToken)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<ShippingConflictLock>
+    if (!parsed || !Array.isArray(parsed.conflictedShippingIds)) return null
+    const cleanIds = Array.from(
+      new Set(
+        parsed.conflictedShippingIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter(Boolean)
+      )
+    ).sort()
+    if (cleanIds.length === 0) return null
+    return {
+      conflictedShippingIds: cleanIds,
+      created_at:
+        typeof parsed.created_at === 'string'
+          ? parsed.created_at
+          : new Date().toISOString(),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function clearShippingConflictLock(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  const cleanToken = cardToken.trim()
+  if (!cleanToken || !storage) return
+  try {
+    storage.removeItem(SHIPPING_CONFLICT_LOCK_PREFIX + cleanToken)
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
 export interface MemoryPaymentAttempt {
   fingerprint: string
   idempotencyKey: string
@@ -1380,30 +1690,32 @@ export function describeStoreError(
         return 'Sign in with the order owner account to confirm this single-order payment.'
       case 'NOT_FOUND':
         return isCapture
-          ? 'This payment confirmation link is invalid or has expired. Please check your payment link or contact support@custom365d.com.'
+          ? `This payment confirmation link is invalid or has expired. Please check your payment link or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
           : 'This payment link could not be found or is no longer active.'
       case 'INVALID_PAYMENT_REFERENCE':
-        return 'This payment return reference does not match the active PayPal checkout session. Please return to your payment link or contact support@custom365d.com.'
+        return `This payment return reference does not match the active PayPal checkout session. Please return to your payment link or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
       case 'STORAGE_UNAVAILABLE':
         return 'Please allow browser storage in this tab and try again so we can verify your payment.'
       case 'OCEAN_LIMIT_EXCEEDED':
         return 'This payment amount exceeds the single-transaction limit for Credit Card and Apple Pay. Please select PayPal or contact your jewelry advisor.'
       case 'COMBINED_PAYMENT_CONFLICT':
         return 'One or more pieces on this payment card have updated balances or statuses. Review the details below before retrying.'
+      case 'SHIPPING_BILL_NOT_PAYABLE':
+        return 'This shipping fee bill is no longer payable — it may have already been settled or updated.'
       case 'PAYMENT_PENDING':
         return 'Your payment is still being confirmed by the payment provider. Please wait a moment and click Retry Verification below.'
       case 'SESSION_NOT_READY':
         return 'Your payment confirmation is still finalizing with the provider. Please try again in a few seconds.'
       case 'UNALLOCATED_NEEDS_REFUND':
-        return 'Your funds have been safely recorded, and our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment.'
+        return `Your payment was captured — please do not submit another payment. Our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment. Please contact ${SITE_CONTACT_CONFIG.email.displayValue} with your payment reference.`
       case 'CAPTURE_REFUNDED':
-        return 'This duplicate or unallocated payment has already been refunded to your original payment method.'
+        return 'This duplicate payment has already been refunded to your original payment method.'
       case 'PROVIDER_DISABLED':
         return 'This payment method is currently unavailable. Please choose another payment option.'
       case 'PAYMENT_CONFIG_UNAVAILABLE':
       case 'GATEWAY_UNAVAILABLE':
         return isCapture
-          ? 'We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—use Retry Verification below or contact support@custom365d.com to verify.'
+          ? `We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—use Retry Verification below or contact ${SITE_CONTACT_CONFIG.email.displayValue} to verify.`
           : 'We could not connect to the payment provider right now. Please wait a moment and try again.'
       case 'SESSION_FAILED':
         return 'We could not initialize a checkout session with the payment provider right now. Please try again in a moment.'
@@ -1422,14 +1734,14 @@ export function describeStoreError(
         return 'Please check your review selection and note (up to 1,000 characters), then try again.'
       default:
         if (isCapture) {
-          return 'We could not immediately verify settlement status with the payment provider. Please do not submit a second payment—retry verification below or contact support@custom365d.com.'
+          return `We could not immediately verify settlement status with the payment provider. Please do not submit a second payment—retry verification below or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
         }
         return 'We could not complete your request right now. Please try again.'
     }
   }
 
   if (isCapture) {
-    return 'A connection issue interrupted payment verification, so we could not confirm the final status immediately. Please do not submit a second payment—click Retry Verification below or contact support@custom365d.com.'
+    return `A connection issue interrupted payment verification, so we could not confirm the final status immediately. Please do not submit a second payment—click Retry Verification below or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
   }
   return 'A network error occurred. Please check your connection and try again.'
 }
@@ -1729,7 +2041,9 @@ export type StatelessReturnCheckOutcome =
   | { kind: 'settled'; receipt: PaymentCardReceipt; cleanupLocal: true }
   | { kind: 'pending'; message: string; cleanupLocal: false }
   | { kind: 'cancelled'; message: string; cleanupLocal: boolean }
-  | { kind: 'failed'; message: string; cleanupLocal: true }
+  | { kind: 'failed'; message: string; cleanupLocal: false }
+  | { kind: 'refunded'; message: string; cleanupLocal: true }
+  | { kind: 'unallocated'; message: string; cleanupLocal: false }
   | { kind: 'auth_required'; error: StoreApiError }
   | { kind: 'error'; message: string; canRetry: boolean }
 
@@ -1761,11 +2075,27 @@ export async function runStatelessReturnCheck(
       return { kind: 'settled', receipt: result.receipt, cleanupLocal: true }
     }
 
+    if (
+      result.status === 'unallocated_needs_refund' ||
+      (result.status === 'failed' &&
+        (result.failure_code === 'UNALLOCATED_NEEDS_REFUND' ||
+          result.failure_code === 'SHIPPING_BILL_NOT_PAYABLE'))
+    ) {
+      return {
+        kind: 'unallocated',
+        message: describeStoreError(
+          new StoreApiError(409, 'UNALLOCATED_NEEDS_REFUND', 'Unallocated'),
+          { phase: 'capture' }
+        ),
+        cleanupLocal: false,
+      }
+    }
+
     if (readOnly) {
       return {
         kind: 'cancelled',
         message: CANCELLED_CARD_RETURN_MESSAGE,
-        cleanupLocal: result.status === 'cancelled' || result.status === 'failed',
+        cleanupLocal: result.status === 'cancelled',
       }
     }
 
@@ -1790,8 +2120,8 @@ export async function runStatelessReturnCheck(
     return {
       kind: 'failed',
       message:
-        'This payment could not be settled. If you believe funds were debited, please contact support@custom365d.com before paying again.',
-      cleanupLocal: true,
+        `This payment could not be settled. Please do not submit another payment before checking with ${SITE_CONTACT_CONFIG.email.displayValue} — if funds were captured, our team will assist with refund review.`,
+      cleanupLocal: false,
     }
   } catch (err) {
     if (
@@ -1800,6 +2130,28 @@ export async function runStatelessReturnCheck(
       err.code === 'AUTH_REQUIRED'
     ) {
       return { kind: 'auth_required', error: err }
+    }
+
+    if (
+      err instanceof StoreApiError &&
+      err.code === 'CAPTURE_REFUNDED'
+    ) {
+      return {
+        kind: 'refunded',
+        message: describeStoreError(err, { phase: 'capture' }),
+        cleanupLocal: true,
+      }
+    }
+
+    if (
+      err instanceof StoreApiError &&
+      err.code === 'UNALLOCATED_NEEDS_REFUND'
+    ) {
+      return {
+        kind: 'unallocated',
+        message: describeStoreError(err, { phase: 'capture' }),
+        cleanupLocal: false,
+      }
     }
 
     if (readOnly) {

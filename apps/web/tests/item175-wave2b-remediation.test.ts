@@ -4,6 +4,8 @@ import path from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import ts from 'typescript'
+import * as installments from '../src/lib/installments.ts'
+import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as accountApi from '../src/lib/account-api.ts'
 import { createAccountSessionController } from '../src/lib/account-session-guard.ts'
 import {
@@ -190,6 +192,8 @@ function mountHarness(
 
   const imports: Record<string, unknown> = {
     react: hooks,
+    '@/content/pages/contact-config': contactConfig,
+    '@/lib/installments': installments,
     '@/lib/store-api': storeApi,
     '@/lib/format': format,
     '@/lib/countries': { COUNTRY_OPTIONS: [{ code: 'US', name: 'United States' }] },
@@ -311,6 +315,7 @@ function setupBrowserWindow(t: TestContext, pathname = '/account/addresses') {
   const cleanups: Array<() => void> = []
   t.after(() => {
     for (const fn of cleanups.reverse()) fn()
+    accountApi.resetAccountAuthEpochForTests()
     if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
     else Reflect.deleteProperty(globalThis, 'window')
     if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc)
@@ -628,8 +633,8 @@ describe('Item 175 Wave 2b · P1-2: Stale profile PATCH before React commit cann
   })
 })
 
-describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves restored member cart cookie and auto-loads delivery methods', () => {
-  it('never sends an early old-cart GET during peer handleCartBind, preserves d4u_web_cart_v1=cart_member, and auto-loads shipping options', async (t) => {
+describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves restored member cart cookie and displays live free shipping', () => {
+  it('never sends an early old-cart GET during peer handleCartBind, preserves d4u_web_cart_v1=cart_member, and defers delivery writes to submit', async (t) => {
     const env = setupBrowserWindow(t, '/checkout')
     resetBffRefreshStateForTests()
 
@@ -837,7 +842,7 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
     await tick()
     const treeA = checkout.render()
     assert.equal(findNode(treeA, (n) => n.props.id === 'checkout-email')?.props.value, 'alice@example.test')
-    assert.equal(shippingFetchCount, 1)
+    assert.equal(shippingFetchCount, 0)
     const getsAfterMount = bffCartGetLog.length
 
     // 2. Peer login tab signs in B: cart_old is now expired (404 CART_NOT_FOUND),
@@ -899,21 +904,14 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
       'Subsequent real handleCartGet MUST still return cart_member (not null!)'
     )
 
-    // 5. Verify P2-3: Checkout auto-loaded delivery methods for cart_member instead of showing No Delivery Methods Available!
-    assert.equal(findNode(treeB, (n) => n.props.id === 'checkout-email')?.props.value, 'bob@example.test')
-    assert.equal(shippingFetchCount, 2, 'Must automatically fetch shipping options once B cart arrives')
-    assert.equal(
-      collectText(treeB).includes('No Delivery Methods Available'),
-      false,
-      'Must NOT show No Delivery Methods Available after B cart syncs'
-    )
-    assert.ok(
-      findNode(treeB, (n) => n.props['data-testid'] === 'shipping-option-so_b'),
-      'Must render B shipping option so_b'
-    )
+    // The production form displays Free shipping and asks for options on submit.
+    assert.equal(findNode(treeB, n => n.props.id === 'checkout-email')?.props.value, 'bob@example.test')
+    assert.equal(shippingFetchCount, 0)
+    assert.ok(findNode(treeB, n => n.props['aria-label'] === 'Free shipping' && n.props.checked))
+    assert.equal(findNode(treeB, n => n.props.kind === 'shipping').props.value.address_1, addrB.address_1)
   })
 
-  it('resets resettingBag and selectedProvider on session switch and ignores stale Start Fresh Bag & stale shipping responses (P2-3)', async (t) => {
+  it('resets resettingBag and selectedProvider on session switch and ignores stale Start Fresh Bag and restores the new address (P2-3)', async (t) => {
     const env = setupBrowserWindow(t, '/checkout')
     const addrA = {
       first_name: 'Alice',
@@ -955,9 +953,8 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
     })
 
     let currentCart: typeof cartA | null = cartA
-    const slowShipA = deferred<{ shipping_options: any[] }>()
     const slowClearA = deferred<void>()
-    let shipCalls = 0
+    let accountLoads = 0
     const pushedPaths: string[] = []
 
     const cartProvider = mountHarness(
@@ -993,7 +990,7 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
         '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
         './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
         '@/lib/account-api': {
-          fetchAccountAddresses: async () => ({ addresses: [] }),
+          fetchAccountAddresses: async () => ({ addresses: ++accountLoads === 1 ? [] : [addrB] }),
         },
         '@/lib/cart-api': {
           ...cartApi,
@@ -1005,15 +1002,6 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
             ],
             ocean: { enabled: true, threshold: 1000 },
           }),
-          fetchCheckoutShippingOptions: async () => {
-            shipCalls += 1
-            if (shipCalls === 1) return slowShipA.promise
-            return {
-              shipping_options: [
-                { id: 'so_b_only', name: 'B Express', amount: '0.00', currency_code: 'usd', is_free: true },
-              ],
-            }
-          },
           bindCartToAccount: async () => {
             if (currentCart?.id === 'cart_a') {
               throw new storeApi.StoreApiError(409, 'CART_OWNERSHIP_CONFLICT', 'conflict')
@@ -1025,7 +1013,7 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
       env.registerCleanup
     )
 
-    // 1. Mount A (conflict banner shows Start Fresh Bag, shipping A is slow)
+    // 1. Mount A (conflict banner shows Start Fresh Bag)
     checkout.render()
     await tick()
     checkout.render()
@@ -1035,7 +1023,7 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
     assert.ok(startFreshBtn, 'Ownership conflict Start Fresh Bag button should render for A')
     const resetPromise = startFreshBtn.props.onClick()
 
-    // 2. Switch to B while A's clearCart() and shipping GET are in flight
+    // 2. Switch to B while A's clearCart() is in flight
     currentCart = cartB
     env.dispatchStorage(storeApi.SESSION_SYNC_STORAGE_KEY, {
       senderId: 'tab-2',
@@ -1049,23 +1037,18 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
     checkout.render()
     await tick()
 
-    // 3. Stale A clearCart() and stale A shipping response settle -> BOTH MUST be ignored!
+    // A late clear must leave the new account and its delivery information intact.
     slowClearA.resolve()
-    slowShipA.resolve({
-      shipping_options: [{ id: 'so_stale_a', name: 'Stale A', amount: '9.99', currency_code: 'usd' }],
-    })
     await resetPromise
     await tick()
     const treeB = checkout.render()
 
     assert.deepEqual(pushedPaths, [], 'Stale A Start Fresh Bag must NOT redirect B to /shop')
     assert.equal(getCartCtx().cart?.id, 'cart_b', 'Stale A clearCart must NOT clear B cart')
-    assert.ok(findNode(treeB, (n) => n.props['data-testid'] === 'shipping-option-so_b_only'))
-    assert.equal(
-      findNode(treeB, (n) => n.props['data-testid'] === 'shipping-option-so_stale_a'),
-      undefined,
-      'Stale A shipping options must NEVER overwrite B shipping options'
-    )
+    assert.equal(findNode(treeB, n => n.props.kind === 'shipping').props.value.address_1, addrB.address_1)
+    assert.ok(findNode(treeB, n => n.props['aria-label'] === 'Free shipping' && n.props.checked))
+    assert.equal(findNode(treeB, n => n.props['data-testid'] === 'checkout-start-fresh-bag'), undefined)
+    assert.equal(findNode(treeB, n => n.props['data-testid'] === 'checkout-pay-button').props.loading, false)
   })
 })
 
@@ -2252,7 +2235,7 @@ describe('Item 175 Wave 2d · An OTP receipt cannot release a session-writing su
   }
 })
 
-describe('Item 175 Wave 2c · New P1-2: CheckoutPageClient shippingLoading sequence ownership across address edits and single-option select', () => {
+describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submission', () => {
   const baseAddr = {
     first_name: 'Alice',
     last_name: 'Atelier',
@@ -2294,14 +2277,13 @@ describe('Item 175 Wave 2c · New P1-2: CheckoutPageClient shippingLoading seque
       metadata: { cart_revision: revision },
     })
 
-  describe('Item 175 Wave 2d · Delivery selection and 409 refresh ownership', () => {
+  describe('Item 175 Wave 2d · Session ownership, submission locks and delivery retry', () => {
     const options = (...ids: string[]) => ids.map(id => ({
       id, name: id, amount: '0.00', currency_code: 'usd', is_free: true,
     }))
     const unavailable = new storeApi.StoreApiError(409, 'SHIPPING_OPTION_UNAVAILABLE', 'Unavailable')
 
     async function mountDelivery(t: TestContext, api: {
-      fetchCheckoutShippingOptions: typeof cartApi.fetchCheckoutShippingOptions
       selectCheckoutShippingOption: typeof cartApi.selectCheckoutShippingOption
       bindCartToAccount?: () => Promise<{ cart: cartApi.StorefrontCartView }>
       saveCheckoutAddress?: typeof cartApi.saveCheckoutAddress
@@ -2315,10 +2297,12 @@ describe('Item 175 Wave 2c · New P1-2: CheckoutPageClient shippingLoading seque
         './CartDrawer': { CartDrawer: 'CartDrawer' },
       }, env.registerCleanup)
       const context = (): CartContextValue => provider.render().props.value
+      const prepared: string[] = []
+      const paid: string[] = []
       const { createAccountAddress, ...overrides } = api
       const { render } = mountHarness(t, 'checkout/CheckoutPageClient.tsx', {
         '@/components/cart/CartProvider': { useCart: context },
-        'next/navigation': { useRouter: () => ({}), useSearchParams: () => new URLSearchParams() },
+        'next/navigation': { useRouter: () => ({ replace() {} }), useSearchParams: () => new URLSearchParams() },
         'next/link': 'Link',
         'lucide-react': new Proxy({}, { get: () => 'Icon' }),
         '@/components/layout/PageContainer': { PageContainer: 'PageContainer' },
@@ -2337,6 +2321,13 @@ describe('Item 175 Wave 2c · New P1-2: CheckoutPageClient shippingLoading seque
             ocean: { enabled: false, threshold: 1000 },
           }),
           bindCartToAccount: async () => ({ cart: context().cart }),
+          prepareCheckoutPayment: async ({ cart_revision }: { cart_revision: string }) => {
+            prepared.push(cart_revision)
+          },
+          createCheckoutPayment: async ({ cart_revision }: { cart_revision: string }) => {
+            paid.push(cart_revision)
+            return { state: 'completed', order: { id: 'ord' } }
+          },
           ...overrides,
         },
       }, env.registerCleanup)
@@ -2345,477 +2336,260 @@ describe('Item 175 Wave 2c · New P1-2: CheckoutPageClient shippingLoading seque
       render()
       await tick()
       const byTestId = (id: string) => findNode(render(), n => n.props['data-testid'] === id)
-      const option = (id: string) => byTestId('shipping-option-' + id)
-      const payDisabled = () => byTestId('checkout-pay-button').props.disabled
-      const saveAddress = (addr = updatedAddr) => {
-        byTestId('shipping-address-1').props.onChange({ target: { value: addr.address_1 } })
-        return findNode(render(), n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+      const submit = (persist = false): Promise<void> => {
+        const tree = render()
+        if (persist) {
+          const label = findNode(tree, n => n.type === 'label' && collectText(n).includes('Save this shipping address'))
+          findNode(label, n => n.type === 'input').props.onChange({ target: { checked: true } })
+        }
+        const submitter = byTestId('checkout-pay-button').props
+        return findNode(render(), n => n.props.id === submitter.form).props.onSubmit({
+          preventDefault() {}, nativeEvent: { submitter },
+        })
       }
-      return { render, context, env, option, payDisabled, saveAddress }
+      const busy = () => byTestId('checkout-pay-button').props.loading
+      const edit = () => {
+        const input = findNode(render(), n => n.props.kind === 'shipping').props
+        input.onChange({ ...input.value, address_1: updatedAddr.address_1 })
+      }
+      const switchAccount = async (cart: cartApi.StorefrontCartView, beforeRestore?: () => void) => {
+        env.dispatchStorage(storeApi.SESSION_SYNC_STORAGE_KEY, { senderId: 'peer', eventId: 'new-account' })
+        render()
+        assert.equal(context().cart, null)
+        if (beforeRestore) {
+          beforeRestore()
+          await tick()
+          assert.equal(context().cart, null)
+        }
+        context().setCartDirect(cart)
+        await tick()
+        render()
+        await tick()
+        assert.equal(findNode(render(), n => n.props.id === 'checkout-email').props.value, cart.email)
+      }
+      return { render, context, submit, busy, edit, switchAccount, prepared, paid }
     }
 
-    for (const change of ['bind', 'address', 'account', 'same address'] as const) {
-      for (const order of ['old first', 'old last'] as const) {
-        for (const stale of [options(), options('so_stale')]) {
-          it(`keeps new options after ${change} (${order}, ${stale.length} stale options)`, async (t) => {
-            const saving = change === 'address' || change === 'same address'
-            const addr = change === 'same address' ? baseAddr : updatedAddr
-            const cart = makeCheckoutCart(addr, null, 'rev_2')
-            if (!saving) cart.id = 'cart_member'
-            if (change === 'account') cart.email = 'bob@example.test'
-            const bound = deferred<{ cart: typeof cart }>()
-            const refresh = deferred<void>()
-            const fresh = deferred<void>()
-            const newOptions = options('so_new', 'so_alt')
-            const selected = { ...cart, shipping_methods: makeCheckoutCart(addr, 'so_new').shipping_methods }
-            let gets = 0
-            const posts: string[] = []
-            const { context, render, env, option, payDisabled, saveAddress } = await mountDelivery(t, {
-              ...(change === 'bind' && { bindCartToAccount: () => bound.promise }),
-              fetchCheckoutShippingOptions: async () => {
-                if (++gets === 1) return { shipping_options: options('so_old') }
-                if (gets === 2) {
-                  await refresh.promise
-                  return { shipping_options: stale }
-                }
-                await fresh.promise
-                return { shipping_options: newOptions }
+    const delivery = (id: string, selected = false) => ({
+      cart: makeCheckoutCart(updatedAddr, selected ? id : null),
+      shipping_options: options(id),
+    })
+    const member = {
+      ...makeCheckoutCart(updatedAddr, 'member'),
+      id: 'cart_member',
+      email: 'bob@example.test',
+    }
+
+    // The live form resolves options when the customer submits. Exercise the
+    // identity boundary at each awaited step, including a delayed mount bind.
+    for (const stage of ['bind', 'address', 'account', 'selection'] as const) {
+      for (const timing of ['before member cart', 'after member cart'] as const) {
+        for (const failure of [false, true]) {
+          it(`discards the previous customer's ${stage} ${failure ? '401' : 'result'} ${timing}`, async t => {
+            const old = deferred<void>()
+            const reached: string[] = []
+            const suspend = async (step: string) => {
+              reached.push(step)
+              if (stage !== step) return
+              await old.promise
+              if (failure) throw new storeApi.StoreApiError(401, 'SESSION_REVOKED', 'Expired')
+            }
+            const checkout = await mountDelivery(t, {
+              bindCartToAccount: async () => {
+                if (reached.length) return { cart: member }
+                await suspend('bind')
+                return { cart: makeCheckoutCart(baseAddr) }
               },
               saveCheckoutAddress: async () => {
-                await fresh.promise
-                return { cart, shipping_options: newOptions }
+                await suspend('address')
+                return delivery('old')
+              },
+              createAccountAddress: async () => {
+                await suspend('account')
+                return { address: updatedAddr }
               },
               selectCheckoutShippingOption: async id => {
-                posts.push(id)
-                if (id === 'so_old') throw unavailable
-                return { cart: selected, shipping_options: newOptions }
+                await suspend('selection')
+                return delivery(id, true)
               },
             })
-            option('so_old').props.onClick()
+            const pending = stage === 'bind' ? undefined : checkout.submit(true)
             await tick()
-            assert.equal(gets, 2, '409 should start the refresh on the original cart')
-            let saved: Promise<void> | undefined
-            if (saving) {
-              saved = saveAddress(addr)
-            } else if (change === 'bind') {
-              bound.resolve({ cart })
-            } else {
-              env.dispatchStorage(storeApi.SESSION_SYNC_STORAGE_KEY, { senderId: 'peer', eventId: 'new-account' })
-              render()
-              context().setCartDirect(cart)
-            }
+            assert.equal(reached.at(-1), stage)
+            const steps = [...reached]
+            const restore = checkout.switchAccount(member, timing === 'before member cart' ? () => old.resolve() : undefined)
+            await restore
+            if (timing === 'after member cart') old.resolve()
+            await pending
             await tick()
-            render()
-            await tick()
-            assert.equal(gets, saving ? 2 : 3)
-            if (order === 'old first') {
-              refresh.resolve()
-              await tick()
-              if (!saving) {
-                const tree = render()
-                assert.equal(findNode(tree, n => n.props['data-testid'] === 'checkout-shipping-options'), undefined)
-                assert.equal(findNode(tree, n => n.props.title === 'No Delivery Methods Available'), undefined)
-              }
-            }
-            fresh.resolve()
-            await saved
-            await tick()
-            render()
-            if (order === 'old last') {
-              refresh.resolve()
-              await tick()
-            }
-            assert.equal(context().getSessionEpoch(), change === 'account' ? 1 : 0)
-            assert.equal(context().cart?.id, cart.id)
-            assert.equal(option('so_stale'), undefined)
-            assert.equal(option('so_old'), undefined)
-            assert.ok(option('so_alt'))
-            assert.equal(option('so_new')?.props.disabled, false)
-            assert.equal(payDisabled(), true)
-            option('so_new').props.onClick()
-            await tick()
-            assert.deepEqual(posts, ['so_old', 'so_new'])
-            assert.equal(option('so_new').props['aria-checked'], true)
-            assert.equal(payDisabled(), false)
-            assert.equal(gets, saving ? 2 : 3)
+            const tree = checkout.render()
+            assert.deepEqual(reached, steps, 'stale work must stop at the interrupted step')
+            assert.equal(checkout.context().getSessionEpoch(), 1)
+            assert.equal(checkout.context().cart?.id, member.id)
+            assert.equal(findNode(tree, n => n.props.kind === 'shipping').props.value.address_1, updatedAddr.address_1)
+            assert.equal(findNode(tree, n => n.props.id === 'checkout-email').props.value, member.email)
+            assert.equal(checkout.busy(), false)
+            assert.deepEqual(checkout.prepared, [])
+            assert.deepEqual(checkout.paid, [])
           })
         }
       }
     }
 
-    it('accepts a 409 refresh for the current cart and releases selection for retry', async (t) => {
-      let gets = 0
-      const { option, payDisabled } = await mountDelivery(t, {
-        fetchCheckoutShippingOptions: async () => ({ shipping_options: options(++gets === 1 ? 'old' : 'new') }),
+    it('reloads delivery choices on resubmission after a 409 and uses only the fresh free option', async t => {
+      const selected: string[] = []
+      const checkout = await mountDelivery(t, {
+        saveCheckoutAddress: async () => delivery(selected.length ? 'fresh' : 'old'),
         selectCheckoutShippingOption: async id => {
+          selected.push(id)
           if (id === 'old') throw unavailable
-          return { cart: makeCheckoutCart(baseAddr, id), shipping_options: options(id) }
+          return delivery(id, true)
         },
       })
-      option('old').props.onClick()
-      await tick()
-      assert.equal(option('old'), undefined)
-      assert.equal(option('new').props.disabled, false)
-      option('new').props.onClick()
-      await tick()
-      assert.equal(payDisabled(), false)
-      assert.equal(gets, 2)
+      await checkout.submit()
+      assert.equal(checkout.busy(), false)
+      assert.ok(findNode(checkout.render(), n => n.props.title === 'Delivery Option'))
+      assert.deepEqual(checkout.prepared, [])
+      await checkout.submit()
+      assert.deepEqual(selected, ['old', 'fresh'])
+      assert.equal(checkout.context().cart?.shipping_methods[0].shipping_option_id, 'fresh')
+      assert.deepEqual(checkout.paid, [checkout.context().cart?.cart_revision])
     })
 
-    for (const delayed of ['409 POST', '401 refresh'] as const) {
-      it(`ignores a late ${delayed} while a new address selection is in flight`, async (t) => {
+    for (const status of [409, 401]) {
+      it(`ignores a late ${status} during the new customer's shipping selection`, async t => {
         const old = deferred<void>()
-        const selected = deferred<void>()
-        const fresh = options('so_new', 'so_alt')
-        let gets = 0
-        const { option, saveAddress, payDisabled, context } = await mountDelivery(t, {
-          fetchCheckoutShippingOptions: async () => {
-            if (++gets === 1) return { shipping_options: options('so_old') }
-            await old.promise
-            throw new storeApi.StoreApiError(401, 'SESSION_REVOKED', 'Expired')
+        const fresh = deferred<void>()
+        let saves = 0
+        const selected: string[] = []
+        const checkout = await mountDelivery(t, {
+          saveCheckoutAddress: async () => {
+            if (++saves === 1) return delivery('old')
+            return { cart: { ...member, shipping_methods: [] }, shipping_options: options('member') }
           },
-          saveCheckoutAddress: async () => ({ cart: makeCheckoutCart(updatedAddr), shipping_options: fresh }),
           selectCheckoutShippingOption: async id => {
-            if (id === 'so_old') {
-              if (delayed === '409 POST') await old.promise
-              throw unavailable
+            selected.push(id)
+            if (id === 'old') {
+              await old.promise
+              throw status === 409 ? unavailable : new storeApi.StoreApiError(401, 'SESSION_REVOKED', 'Expired')
             }
-            await selected.promise
-            return { cart: makeCheckoutCart(updatedAddr, id), shipping_options: fresh }
+            await fresh.promise
+            return { cart: member, shipping_options: options(id) }
           },
         })
-        option('so_old').props.onClick()
+        const pendingA = checkout.submit()
         await tick()
-        await saveAddress()
-        assert.equal(option('so_new').props.disabled, false)
-        option('so_new').props.onClick()
+        await checkout.switchAccount(member)
+        const pendingB = checkout.submit()
+        await tick()
+        assert.deepEqual(selected, ['old', 'member'])
         old.resolve()
-        await tick()
-        assert.equal(gets, delayed === '409 POST' ? 1 : 2)
-        assert.equal(context().getSessionEpoch(), 0)
-        assert.equal(option('so_new').props.disabled, true)
-        assert.equal(payDisabled(), true)
-        selected.resolve()
-        await tick()
-        assert.equal(option('so_new').props['aria-checked'], true)
-        assert.equal(payDisabled(), false)
+        await pendingA
+        assert.equal(checkout.busy(), true)
+        assert.deepEqual(checkout.prepared, [])
+        fresh.resolve()
+        await pendingB
+        assert.equal(checkout.busy(), false)
+        assert.equal(checkout.context().cart?.id, member.id)
+        assert.deepEqual(checkout.paid, [member.cart_revision])
       })
     }
 
     for (const failFirst of [false, true]) {
-      it(`reserves the only option during account sync (${failFirst ? '503 then retry' : 'success'})`, async (t) => {
+      it(`serializes free shipping after account sync (${failFirst ? '503 and retry' : 'success'})`, async t => {
         const sync = deferred<void>()
-        const firstPost = deferred<void>()
-        const initial = deferred<void>()
-        const single = options('so_only')
-        const posts: string[] = []
-        let syncCalls = 0
-        const { render, option, payDisabled, saveAddress } = await mountDelivery(t, {
-          fetchCheckoutShippingOptions: async () => {
-            await initial.promise
-            return { shipping_options: options('so_stale') }
-          },
-          saveCheckoutAddress: async () => ({ cart: makeCheckoutCart(updatedAddr), shipping_options: single }),
+        const firstSelection = deferred<void>()
+        const selected: string[] = []
+        let syncs = 0
+        const checkout = await mountDelivery(t, {
+          saveCheckoutAddress: async () => delivery('only'),
           createAccountAddress: async () => {
-            syncCalls++
+            syncs++
             await sync.promise
             return { address: updatedAddr }
           },
           selectCheckoutShippingOption: async id => {
-            posts.push(id)
-            if (posts.length === 1) {
-              await firstPost.promise
+            selected.push(id)
+            if (selected.length === 1) {
+              await firstSelection.promise
               if (failFirst) throw new storeApi.StoreApiError(503, 'UPSTREAM_UNAVAILABLE', 'Temporary')
             }
-            return { cart: makeCheckoutCart(updatedAddr, id), shipping_options: single }
+            return delivery(id, true)
           },
         })
-        const label = findNode(render(), n => n.type === 'label' && collectText(n).includes('Save this shipping address'))
-        findNode(label, n => n.type === 'input').props.onChange({ target: { checked: true } })
-        const pending = saveAddress()
+        checkout.edit()
+        const pending = checkout.submit(true)
         await tick()
-        assert.equal(syncCalls, 1)
-        const only = option('so_only')
-        only.props.onClick()
+        assert.equal(syncs, 1)
+        assert.equal(checkout.busy(), true)
+        await checkout.submit()
+        assert.deepEqual(selected, [])
         sync.resolve()
         await tick()
-        assert.deepEqual(posts, ['so_only'])
-        assert.equal(only.props.disabled, true)
-        assert.equal(payDisabled(), true)
-        initial.resolve()
-        firstPost.resolve()
+        assert.deepEqual(selected, ['only'])
+        assert.equal(checkout.busy(), true)
+        assert.deepEqual(checkout.prepared, [])
+        firstSelection.resolve()
         await pending
-        await tick()
-        assert.equal(option('so_stale'), undefined)
+        assert.equal(checkout.busy(), false)
         if (failFirst) {
-          assert.equal(payDisabled(), true)
-          assert.equal(option('so_only').props.disabled, false)
-          option('so_only').props.onClick()
-          await tick()
+          assert.deepEqual(checkout.prepared, [])
+          assert.ok(findNode(checkout.render(), n => n.props.title === 'Delivery Option'))
+          await checkout.submit()
         }
-        assert.equal(posts.length, failFirst ? 2 : 1)
-        assert.equal(option('so_only').props['aria-checked'], true)
-        assert.equal(payDisabled(), false)
+        assert.equal(syncs, 1)
+        assert.equal(selected.length, failFirst ? 2 : 1)
+        assert.deepEqual(checkout.paid, [checkout.context().cart?.cart_revision])
+      })
+    }
+
+    for (const selected of [true, false]) {
+      it(`submits an edited address and uses free delivery among multiple options (already selected ${selected})`, async t => {
+        const writes: string[] = []
+        const checkout = await mountDelivery(t, {
+          saveCheckoutAddress: async payload => {
+            writes.push(payload.shipping_address.address_1)
+            return {
+              cart: makeCheckoutCart(updatedAddr, selected ? 'free' : null),
+              shipping_options: [
+                { ...options('express')[0], amount: '25.00', is_free: false },
+                ...options('free'),
+              ],
+            }
+          },
+          selectCheckoutShippingOption: async id => {
+            writes.push(id)
+            return delivery(id, true)
+          },
+        })
+        checkout.edit()
+        await tick()
+        assert.deepEqual(writes, [])
+        await checkout.submit()
+        assert.deepEqual(writes, selected ? [updatedAddr.address_1] : [updatedAddr.address_1, 'free'])
+        assert.deepEqual(checkout.prepared, [checkout.context().cart?.cart_revision])
+        assert.deepEqual(checkout.paid, checkout.prepared)
+      })
+    }
+
+    for (const change of ['shipping charge', 'changed total']) {
+      it(`holds payment on a ${change} and releases the form for retry`, async t => {
+        const checkout = await mountDelivery(t, {
+          saveCheckoutAddress: async () => delivery('only'),
+          selectCheckoutShippingOption: async id => {
+            const result = delivery(id, true)
+            if (change === 'shipping charge') result.cart.shipping_total = '5.00'
+            else result.cart.total = '215.00'
+            return result
+          },
+        })
+        await checkout.submit()
+        assert.deepEqual(checkout.prepared, [])
+        assert.deepEqual(checkout.paid, [])
+        assert.equal(checkout.busy(), false)
+        assert.match(collectText(checkout.render()), change === 'shipping charge'
+          ? /Free shipping is unavailable/ : /Your total has changed/)
       })
     }
   })
-
-  for (const lateOutcome of ['resolve', 'reject'] as const) {
-    it(`never gets stuck loading when saving a new address (2 shipping options) while initial auto-GET settles late (${lateOutcome})`, async (t) => {
-      const env = setupBrowserWindow(t, '/checkout')
-      const initialCart = makeCheckoutCart(baseAddr, null, 'rev_1')
-      const savedCart = makeCheckoutCart(updatedAddr, null, 'rev_2')
-      const selectedCart = makeCheckoutCart(updatedAddr, 'so_exp', 'rev_3')
-      const twoOptions = [
-        { id: 'so_std', name: 'Insured Standard', amount: '0.00', currency_code: 'usd', is_free: true },
-        { id: 'so_exp', name: 'Insured Express', amount: '25.00', currency_code: 'usd', is_free: false },
-      ]
-
-      const slowInitialGet = deferred<{ shipping_options: typeof twoOptions }>()
-      let shippingGetCalls = 0
-      let saveCalls = 0
-      let selectCalls = 0
-
-      const cartProvider = mountHarness(
-        t,
-        'cart/CartProvider.tsx',
-        {
-          'next/navigation': { usePathname: () => '/checkout' },
-          '@/lib/cart-api': { ...cartApi, fetchCart: async () => ({ cart: initialCart }) },
-          './CartDrawer': { CartDrawer: 'CartDrawer' },
-        },
-        env.registerCleanup
-      )
-      const getCartCtx = (): CartContextValue => cartProvider.render().props.value
-      getCartCtx()
-
-      const checkout = mountHarness(
-        t,
-        'checkout/CheckoutPageClient.tsx',
-        {
-          '@/components/cart/CartProvider': { useCart: getCartCtx },
-          'next/navigation': {
-            useRouter: () => ({ replace: () => {}, push: () => {} }),
-            useSearchParams: () => new URLSearchParams(),
-          },
-          'next/link': 'Link',
-          'lucide-react': new Proxy({}, { get: () => 'Icon' }),
-          '@/components/layout/PageContainer': { PageContainer: 'PageContainer' },
-          '@/components/storefront/SafeMediaImage': { SafeMediaImage: 'SafeMediaImage' },
-          '@/components/ui/Alert': { Alert: 'Alert' },
-          '@/components/ui/Badge': { Badge: 'Badge' },
-          '@/components/ui/Button': { Button: 'Button', ButtonLink: 'ButtonLink' },
-          '@/components/ui/Card': { Card: 'Card' },
-          '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
-          './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
-          '@/lib/account-api': {
-            fetchAccountAddresses: async () => ({ addresses: [] }),
-          },
-          '@/lib/cart-api': {
-            ...cartApi,
-            fetchCheckoutPaymentMethods: async () => ({
-              methods: [{ id: 'pp_paypal_paypal', enabled: true }],
-              ocean: { enabled: false, threshold: 1000 },
-            }),
-            fetchCheckoutShippingOptions: async () => {
-              shippingGetCalls += 1
-              return slowInitialGet.promise
-            },
-            bindCartToAccount: async () => ({ cart: getCartCtx().cart }),
-            saveCheckoutAddress: async () => {
-              saveCalls += 1
-              return { cart: savedCart, shipping_options: twoOptions }
-            },
-            selectCheckoutShippingOption: async (optionId: string) => {
-              selectCalls += 1
-              assert.equal(optionId, 'so_exp')
-              return { cart: selectedCart, shipping_options: twoOptions }
-            },
-          },
-        },
-        env.registerCleanup
-      )
-
-      // 1. Initial mount starts slow auto shipping GET -> delivery section is loading
-      checkout.render()
-      await tick()
-      checkout.render()
-      await tick()
-      let tree = checkout.render()
-      assert.equal(shippingGetCalls, 1)
-      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-shipping-options'), undefined)
-
-      // 2. While initial GET is still pending, user edits street and saves new address (2 options)
-      findNode(tree, (n) => n.props.id === 'shipping-address-1').props.onChange({
-        target: { value: '999 Madison Ave' },
-      })
-      tree = checkout.render()
-      await findNode(tree, (n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
-      await tick()
-      tree = checkout.render()
-
-      assert.ok(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_std'))
-      assert.ok(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_exp'))
-
-      // 3. Old initial GET now settles late (resolve stale options OR reject timeout)
-      if (lateOutcome === 'resolve') {
-        slowInitialGet.resolve({
-          shipping_options: [
-            { id: 'so_stale_old', name: 'Stale Old', amount: '99.00', currency_code: 'usd', is_free: false },
-          ],
-        })
-      } else {
-        slowInitialGet.reject(new Error('Request timed out'))
-      }
-      await tick()
-      tree = checkout.render()
-
-      // 4. Re-save same address once more (exact Wave 2b repro step) -> options must stay visible!
-      await findNode(tree, (n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
-      await tick()
-      tree = checkout.render()
-
-      const stdBtn = findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_std')
-      const expBtn = findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_exp')
-      assert.ok(stdBtn, 'Standard option must be visible after late old GET')
-      assert.ok(expBtn, 'Express option must be visible after late old GET')
-      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_stale_old'), undefined)
-      assert.equal(expBtn.props.disabled, false)
-      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, true)
-
-      // 5. Select Express -> pay button enables, single initial GET, session epoch stays 0
-      await expBtn.props.onClick()
-      await tick()
-      tree = checkout.render()
-
-      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_exp').props['aria-checked'], true)
-      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, false)
-      assert.equal(shippingGetCalls, 1)
-      assert.equal(saveCalls, 2)
-      assert.equal(selectCalls, 1)
-      assert.equal(getCartCtx().getSessionEpoch(), 0)
-    })
-  }
-
-  for (const autoSelectMode of ['succeeds', 'fails_then_manual_retry'] as const) {
-    it(`handles single-option auto-select during pending initial GET (${autoSelectMode})`, async (t) => {
-      const env = setupBrowserWindow(t, '/checkout')
-      const initialCart = makeCheckoutCart(baseAddr, null, 'rev_1')
-      const savedCart = makeCheckoutCart(updatedAddr, null, 'rev_2')
-      const selectedCart = makeCheckoutCart(updatedAddr, 'so_only', 'rev_3')
-      const singleOption = [
-        { id: 'so_only', name: 'Insured Courier', amount: '0.00', currency_code: 'usd', is_free: true },
-      ]
-
-      const slowInitialGet = deferred<{ shipping_options: typeof singleOption }>()
-      let selectAttempts = 0
-
-      const cartProvider = mountHarness(
-        t,
-        'cart/CartProvider.tsx',
-        {
-          'next/navigation': { usePathname: () => '/checkout' },
-          '@/lib/cart-api': { ...cartApi, fetchCart: async () => ({ cart: initialCart }) },
-          './CartDrawer': { CartDrawer: 'CartDrawer' },
-        },
-        env.registerCleanup
-      )
-      const getCartCtx = (): CartContextValue => cartProvider.render().props.value
-      getCartCtx()
-
-      const checkout = mountHarness(
-        t,
-        'checkout/CheckoutPageClient.tsx',
-        {
-          '@/components/cart/CartProvider': { useCart: getCartCtx },
-          'next/navigation': {
-            useRouter: () => ({ replace: () => {}, push: () => {} }),
-            useSearchParams: () => new URLSearchParams(),
-          },
-          'next/link': 'Link',
-          'lucide-react': new Proxy({}, { get: () => 'Icon' }),
-          '@/components/layout/PageContainer': { PageContainer: 'PageContainer' },
-          '@/components/storefront/SafeMediaImage': { SafeMediaImage: 'SafeMediaImage' },
-          '@/components/ui/Alert': { Alert: 'Alert' },
-          '@/components/ui/Badge': { Badge: 'Badge' },
-          '@/components/ui/Button': { Button: 'Button', ButtonLink: 'ButtonLink' },
-          '@/components/ui/Card': { Card: 'Card' },
-          '@/components/ui/Input': { Input: 'Input', Select: 'Select' },
-          './OceanEmbeddedPanel': { OceanEmbeddedPanel: 'OceanEmbeddedPanel' },
-          '@/lib/account-api': {
-            fetchAccountAddresses: async () => ({ addresses: [] }),
-          },
-          '@/lib/cart-api': {
-            ...cartApi,
-            fetchCheckoutPaymentMethods: async () => ({
-              methods: [{ id: 'pp_paypal_paypal', enabled: true }],
-              ocean: { enabled: false, threshold: 1000 },
-            }),
-            fetchCheckoutShippingOptions: async () => slowInitialGet.promise,
-            bindCartToAccount: async () => ({ cart: getCartCtx().cart }),
-            saveCheckoutAddress: async () => ({
-              cart: savedCart,
-              shipping_options: singleOption,
-            }),
-            selectCheckoutShippingOption: async () => {
-              selectAttempts += 1
-              if (autoSelectMode === 'fails_then_manual_retry' && selectAttempts === 1) {
-                throw new storeApi.StoreApiError(503, 'UPSTREAM_UNAVAILABLE', 'Temporary error')
-              }
-              return { cart: selectedCart, shipping_options: singleOption }
-            },
-          },
-        },
-        env.registerCleanup
-      )
-
-      // 1. Initial mount starts slow auto shipping GET
-      checkout.render()
-      await tick()
-      checkout.render()
-      await tick()
-      let tree = checkout.render()
-
-      // 2. Edit street & save new address returning 1 option
-      findNode(tree, (n) => n.props.id === 'shipping-address-1').props.onChange({
-        target: { value: '999 Madison Ave' },
-      })
-      tree = checkout.render()
-      await findNode(tree, (n) => n.type === 'form').props.onSubmit({ preventDefault() {} })
-      await tick()
-
-      // 3. Old initial GET settles late
-      slowInitialGet.resolve({
-        shipping_options: [
-          { id: 'so_stale_old', name: 'Stale Old', amount: '99.00', currency_code: 'usd', is_free: false },
-        ],
-      })
-      await tick()
-      tree = checkout.render()
-
-      const onlyBtn = findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_only')
-      assert.ok(onlyBtn, 'Single delivery option MUST be visible (not stuck in loading skeleton)')
-      assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_stale_old'), undefined)
-
-      if (autoSelectMode === 'succeeds') {
-        assert.equal(onlyBtn.props['aria-checked'], true)
-        assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, false)
-        assert.equal(selectAttempts, 1)
-      } else {
-        // Failed auto-select MUST still show the clickable option for manual retry!
-        assert.equal(onlyBtn.props['aria-checked'], false)
-        assert.equal(onlyBtn.props.disabled, false)
-        assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, true)
-
-        // Manual retry succeeds and enables payment
-        await onlyBtn.props.onClick()
-        await tick()
-        tree = checkout.render()
-        assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'shipping-option-so_only').props['aria-checked'], true)
-        assert.equal(findNode(tree, (n) => n.props['data-testid'] === 'checkout-pay-button').props.disabled, false)
-        assert.equal(selectAttempts, 2)
-      }
-      assert.equal(getCartCtx().getSessionEpoch(), 0)
-    })
-  }
 })

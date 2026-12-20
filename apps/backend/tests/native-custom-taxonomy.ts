@@ -123,7 +123,7 @@ export async function nativeCustomTaxonomy(container:MedusaContainer,db:Pool,cha
   assert.deepEqual(await prices(manual.id),[{currency_code:'usd',amount:250}])
   const spec = await customization.getProductSpecByProductId(custom.id)
   assert.deepEqual([spec?.pricing_mode,spec?.self_serve_deposit_enabled,spec?.deposit_cents,spec?.estimated_total_min_cents,
-    spec?.estimated_total_max_cents],['custom_quote',false,5000,62555,89500])
+    spec?.estimated_total_max_cents],['custom_quote',true,5000,62555,89500])
   assert.equal((await customization.getProductSpecByProductId(onlyDeposit.id))?.deposit_cents,10000)
   assert.equal((await customization.getProductSpecByProductId(noPrice.id))?.deposit_cents,null)
   assert.equal(await customization.getProductSpecByProductId(stock.id),null)

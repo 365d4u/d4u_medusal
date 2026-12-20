@@ -76,7 +76,7 @@ export function deriveWhatsHotMicroTag(
   >,
   activeTab: Pick<WhatsHotTabItem, 'key' | 'label'> | null,
   fallbackLabel?: string | null
-): WhatsHotMicroTag {
+): WhatsHotMicroTag | null {
   const isSaleActive = Boolean(product.isFlashSale || product.sale?.active)
   const discount =
     typeof product.discountPercent === 'number' &&
@@ -106,7 +106,7 @@ export function deriveWhatsHotMicroTag(
   }
 
   if (product.requiresQuote) {
-    return { label: 'BESPOKE', tone: 'muted' }
+    return null
   }
 
   const tabSlug = activeTab?.key.trim().toLowerCase() ?? ''

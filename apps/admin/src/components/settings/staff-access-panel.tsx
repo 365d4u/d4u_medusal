@@ -314,8 +314,8 @@ export function StaffAccessPanel() {
     if (!iamCheck.valid) {
       toast.error(
         t(
-          '该 365D IAM 记录权限字段不完整，已禁止编辑以防覆盖数据，请刷新重试。',
-          'This IAM identity payload has incomplete grant fields; editing is blocked to prevent overwrite.'
+          '该员工记录权限数据不完整，已禁止编辑以防覆盖数据，请刷新重试。',
+          'This staff identity payload has incomplete permission fields; editing is blocked to prevent overwrite.'
         )
       )
       return
@@ -325,8 +325,8 @@ export function StaffAccessPanel() {
       if (!boundUser || !validateStaffUserIntegrity(boundUser).valid) {
         toast.error(
           t(
-            '关联账号的权限结构不完整或缺失 grant 字段，已禁止编辑以防覆盖。',
-            'Linked user account has an incomplete or missing grant field; editing is blocked.'
+            '关联账号的权限数据不完整，已禁止编辑以防覆盖。',
+            'Linked user account has incomplete permission data; editing is blocked.'
           )
         )
         return
@@ -638,8 +638,8 @@ export function StaffAccessPanel() {
           setListState('loaded')
           setSubmitError(
             t(
-              '冲突拦截：该 365D IAM 身份已被其他管理员绑定或变更，已中止本次开通并刷新最新状态，请关闭抽屉重新核对。',
-              'Conflict blocked: this 365D IAM identity was already bound or changed by another admin. List refreshed; please reopen and verify.'
+              '冲突拦截：该员工账号已被其他管理员绑定或变更，已中止本次开通并刷新最新状态，请关闭抽屉重新核对。',
+              'Conflict blocked: this staff identity was already bound or changed by another admin. List refreshed; please reopen and verify.'
             )
           )
           return
@@ -713,7 +713,7 @@ export function StaffAccessPanel() {
       if (refreshed.ok) {
         toast.success(
           savedMode === 'iam_create'
-            ? t('已为该 365D IAM 员工开通运营台账号与权限', 'Provisioned staff account and permissions')
+            ? t('已为该员工开通运营台账号与权限', 'Provisioned staff account and permissions')
             : t('员工权限配置已保存生效', 'Staff permissions saved')
         )
       } else {
@@ -731,8 +731,8 @@ export function StaffAccessPanel() {
         const detail = err.message && err.message !== `HTTP 409` ? ` (${err.message})` : ''
         setSubmitError(
           localeRef.current === 'en'
-            ? `Conflict (409): this 365D IAM identity or staff account was modified concurrently on the server${detail}. Your save was rejected and the list has been refreshed; close and reopen to verify.`
-            : `并发冲突拦截（409）：该 365D IAM 身份或账号权限刚刚在服务端被其他管理员修改或绑定${detail}，本次写入已被拒绝。列表已刷新，请关闭抽屉重新核对。`
+            ? `Conflict (409): this staff identity or account was modified concurrently on the server${detail}. Your save was rejected and the list has been refreshed; close and reopen to verify.`
+            : `并发冲突拦截（409）：该员工身份或账号权限刚刚在服务端被其他管理员修改或绑定${detail}，本次写入已被拒绝。列表已刷新，请关闭抽屉重新核对。`
         )
         void loadList()
       } else {
@@ -748,7 +748,7 @@ export function StaffAccessPanel() {
     try {
       await navigator.clipboard?.writeText(subject)
       setCopiedSubject(subject)
-      toast.success(t('已复制 IAM Subject', 'Copied IAM Subject'))
+      toast.success(t('已复制账号标识', 'Copied account ID'))
       setTimeout(() => setCopiedSubject(prev => (prev === subject ? null : prev)), 1500)
     } catch {
       // Ignore clipboard failures
@@ -820,12 +820,12 @@ export function StaffAccessPanel() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {t('员工与 365D IAM 权限管理', 'Staff & 365D IAM Permissions')}
+            {t('员工与权限管理', 'Staff & Permissions')}
           </h1>
           {isLoaded && (
             <Badge variant={data.iam_enabled ? 'success' : 'muted'}>
               <KeyRound className="h-3 w-3" />
-              {data.iam_enabled ? t('365D IAM 已启用', '365D IAM Active') : t('传统模式', 'Legacy Mode')}
+              {data.iam_enabled ? t('统一认证已启用', 'SSO Active') : t('传统模式', 'Legacy Mode')}
             </Badge>
           )}
           {isLoaded && pendingIamCount > 0 && (
@@ -928,8 +928,8 @@ export function StaffAccessPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <AlertDescription className="font-medium text-amber-950">
               {t(
-                `${formatLocaleNumber(pendingIamCount, locale)} 位 365D IAM 员工待开通授权`,
-                `${formatLocaleNumber(pendingIamCount, locale)} 365D IAM staff awaiting access`
+                `${formatLocaleNumber(pendingIamCount, locale)} 位员工待开通授权`,
+                `${formatLocaleNumber(pendingIamCount, locale)} staff awaiting access`
               )}
             </AlertDescription>
             {statusFilter !== 'pending' && (
@@ -954,7 +954,7 @@ export function StaffAccessPanel() {
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Card data-testid="staff-kpi-total-iam">
           <CardHeader className="pb-2">
-            <CardDescription>{t('365D IAM 身份总数', '365D IAM Identities')}</CardDescription>
+            <CardDescription>{t('员工身份总数', 'Staff Identities')}</CardDescription>
             <CardTitle className="text-2xl font-semibold tabular-nums">
               {isInitialLoading ? (
                 <Skeleton className="h-7 w-14" />
@@ -1086,7 +1086,7 @@ export function StaffAccessPanel() {
             <Input
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder={t('搜索姓名、邮箱或 IAM Subject...', 'Search name, email, or IAM subject...')}
+              placeholder={t('搜索姓名、邮箱或账号标识...', 'Search name, email, or account ID...')}
               className="pl-8"
               data-testid="staff-search-input"
             />
@@ -1099,7 +1099,7 @@ export function StaffAccessPanel() {
         <TabsList>
           <TabsTrigger value="iam" data-testid="staff-tab-iam">
             <KeyRound className="mr-1.5 h-3.5 w-3.5" />
-            {t('365D IAM 员工身份', '365D IAM Identities')}{' '}
+            {t('员工身份', 'Staff Identities')}{' '}
             ({isLoaded ? formatLocaleNumber(filteredIam.length, locale) : '—'})
           </TabsTrigger>
           <TabsTrigger value="users" data-testid="staff-tab-users">
@@ -1133,7 +1133,7 @@ export function StaffAccessPanel() {
               </CardContent>
             ) : filteredIam.length === 0 ? (
               <CardContent className="py-12 text-center text-sm text-muted-foreground">
-                {t('当前筛选条件下暂无 365D IAM 员工记录。', 'No 365D IAM identities match the current filter.')}
+                {t('当前筛选条件下暂无员工记录。', 'No staff identities match the current filter.')}
               </CardContent>
             ) : (
               <Table data-testid="staff-iam-table">
@@ -1141,7 +1141,7 @@ export function StaffAccessPanel() {
                   <TableRow>
                     <TableHead>{t('开通状态', 'Access State')}</TableHead>
                     <TableHead>{t('员工姓名与邮箱', 'Staff Member')}</TableHead>
-                    <TableHead>{t('365D IAM Subject / 上游身份', 'IAM Subject / Upstream')}</TableHead>
+                    <TableHead>{t('统一账号', 'Account')}</TableHead>
                     <TableHead>{t('绑定账号与权限摘要', 'Bound Account & Grants')}</TableHead>
                     <TableHead>{t('最近登录', 'Last Sign-in')}</TableHead>
                     <TableHead className="text-right">{t('操作', 'Action')}</TableHead>
@@ -1218,7 +1218,7 @@ export function StaffAccessPanel() {
                                   e.stopPropagation()
                                   void handleCopySubject(identity.subject)
                                 }}
-                                aria-label={t('复制 Subject', 'Copy Subject')}
+                                aria-label={t('复制账号标识', 'Copy account ID')}
                                 className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
                               >
                                 {copiedSubject === identity.subject ? (
@@ -1240,7 +1240,7 @@ export function StaffAccessPanel() {
                           {isPending ? (
                             <div className="space-y-1">
                               <span className="text-xs text-amber-800">
-                                {t('尚未分配运营台账号（Admin Access Pending）', 'No bound admin account yet')}
+                                {t('尚未分配运营台账号', 'No bound admin account yet')}
                               </span>
                               {!rowIntact && <div>{renderGrantBadges(effectiveGrant, false)}</div>}
                             </div>
@@ -1398,7 +1398,7 @@ export function StaffAccessPanel() {
             <div className="flex flex-wrap items-center gap-2">
               <SheetTitle>
                 {form?.mode === 'iam_create'
-                  ? t('开通 365D IAM 员工权限', 'Provision 365D IAM Staff')
+                  ? t('开通员工权限', 'Provision Staff Access')
                   : t('编辑员工权限矩阵', 'Edit Staff Permissions')}
               </SheetTitle>
               {selectedIam && !selectedIam.user_id && (

@@ -1,4 +1,15 @@
 import { equal, sha256 } from "../payment-shared/security"
+import { XMLParser, XMLValidator } from 'fast-xml-parser'
+
+export function oceanXml(xml:string) {
+  if (!xml || Buffer.byteLength(xml)>65536 || /<!DOCTYPE|<!ENTITY|\0/i.test(xml) || XMLValidator.validate(xml)!==true)
+    throw new Error('Invalid Oceanpayment XML')
+  const parsed = new XMLParser({parseTagValue:false,trimValues:false,ignoreDeclaration:true}).parse(xml)
+  const fields = Object.values(parsed)[0]
+  if (Object.keys(parsed).length!==1 || !fields || typeof fields!=='object' || Array.isArray(fields) ||
+      Object.values(fields).some(v=>typeof v!=='string')) throw new Error('Invalid Oceanpayment field')
+  return fields as Record<string,string>
+}
 
 export const REQUEST_FIELDS = ["account", "terminal", "order_number", "order_currency", "order_amount", "billing_firstName", "billing_lastName", "billing_email"]
 export const RESPONSE_FIELDS = ["account", "terminal", "order_number", "order_currency", "order_amount", "order_notes", "card_number", "payment_id", "payment_authType", "payment_status", "payment_details", "payment_risk"]

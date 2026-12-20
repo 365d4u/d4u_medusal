@@ -9,7 +9,7 @@ export const STAFF_PAGES = [
   {id:'reviews',label:'Store reviews',paths:['/reviews'],api:['store-management/reviews']},
   {id:'product-reviews',label:'Product comments',paths:['/product-reviews'],api:['store-management/product-reviews']},
   {id:'store-settings',label:'Store settings',paths:['/settings/store-settings','/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
-  {id:'invoices',label:'Invoices',paths:['/order-center'],api:['invoices']},
+  {id:'invoices',label:'Invoices',paths:['/order-center','/invoices'],api:['invoices']},
   {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards']},
   {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
   {id:'products',label:'Products',paths:['/products','/collections','/categories','/product-options'],api:['products','product-variants','collections','product-categories','product-options','product-tags','product-types','store-management/product-attributes','r2-video-upload']},
@@ -107,6 +107,12 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     return grant.pages.some(page=>['orders','custom-orders','invoices'].includes(page))
   if (method==='POST' && /^\/admin\/order-center\/orders\/[^/]+\/actions$/.test(clean))
     return grant.pages.includes('custom-orders')
+  if (/^\/admin\/shipping-fee-bills(?:\/|$)/.test(clean)) {
+    if (method==='POST' && /^\/admin\/shipping-fee-bills\/[^/]+\/refund$/.test(clean)) return financeGrant(grant)
+    const orders=grant.pages.some(p=>p==='orders'||p==='custom-orders')
+    if (method==='GET') return (orders || financeGrant(grant)) && /^\/admin\/shipping-fee-bills(?:\/[^/]+)?$/.test(clean)
+    return orders && method==='POST' && /^\/admin\/shipping-fee-bills(?:\/[^/]+\/cancel)?$/.test(clean)
+  }
   if (method==='GET' && clean==='/admin/payment-reconciliation/anomalies') return financeGrant(grant)
   if (method==='POST' && /^\/admin\/store-management\/(?:payment-connections|payment-policy|payments)$/.test(clean))
     return financeGrant(grant)
@@ -124,7 +130,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
       /^\/admin\/custom-orders\/[^/]+\/(ship|complete|quote-revisions|artifacts|payments|refunds|advance-stage|cancel)$/.test(clean)))return true
   }
   if(method==='POST'&&clean==='/admin/invoices')return grant.pages.includes('invoices')&&grant.create_invoices===true
-  if(method==='POST'&&/^\/admin\/invoices\/\d+$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true
+  if(method==='POST'&&/^\/admin\/invoices\/\d+(?:\/(?:resend|void))?$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+\/payment-policy$/.test(clean))return grant.pages.includes('invoices')&&grant.manage_payment_limit===true
   if(method==='POST'&&(clean==='/admin/store-management/product-attributes'||clean==='/admin/r2-video-upload'))return grant.pages.includes('products')
   return false

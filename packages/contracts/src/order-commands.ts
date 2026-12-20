@@ -1,3 +1,4 @@
+import type { ShippingBillOverrideInput } from './shipping-fee-bill'
 import { ContractValidationError } from './errors'
 
 export type OrderPrincipal = { type: 'customer' | 'staff'; id: string }
@@ -17,8 +18,8 @@ export type OrderCommand = { version: string; idempotency_key: string } & (
   | { action: 'cancel'; reason: string }
   | { action: 'set_address'; address: DeliveryAddress }
   | { action: 'verify_address' }
-  | { action: 'fulfill'; package_id: string; location_id: string; items: { id: string; quantity: number }[] }
-  | { action: 'ship'; carrier: string; tracking_number: string; fulfillment_id?: string }
+  | ({ action: 'fulfill'; package_id: string; location_id: string; items: { id: string; quantity: number }[] } & ShippingBillOverrideInput)
+  | ({ action: 'ship'; carrier: string; tracking_number: string; fulfillment_id?: string } & ShippingBillOverrideInput)
   | { action: 'complete'; fulfillment_id?: string }
 )
 export interface OrderCommandReceipt {
@@ -57,7 +58,8 @@ const inputs: Record<OrderCommand['action'], [string[],string[]?]> = {
   pay:[['amount_minor','currency_code','payment_provider'],['return_path','billing_address']],
   record_payment:[['amount_minor','currency_code','reference','reason']],
   refund:[['amount_minor','currency_code','allocation_id','reason'],['offline_reference']],
-  fulfill:[['package_id','location_id','items']],ship:[['carrier','tracking_number'],['fulfillment_id']],
+  fulfill:[['package_id','location_id','items'],['force_ship_with_unpaid_shipping_bill','force_ship_reason']],
+  ship:[['carrier','tracking_number'],['fulfillment_id','force_ship_with_unpaid_shipping_bill','force_ship_reason']],
   complete:[[],['fulfillment_id']],
 }
 export function parseOrderCommand(input: unknown): OrderCommand {
@@ -83,6 +85,10 @@ export function parseOrderCommand(input: unknown): OrderCommand {
         positive(item.quantity)
       }
       if (ids.size!==value.length) invalid()
+    } else if (key==='force_ship_with_unpaid_shipping_bill') {
+      if (typeof value!=='boolean') invalid()
+    } else if (key==='force_ship_reason') {
+      if (typeof value!=='string') invalid()
     } else if (key==='shipping_minor') positive(value,0)
     else if (['amount_minor','product_minor','revision'].includes(key)) positive(value)
     else string(value)

@@ -1,3 +1,4 @@
+import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
   describeStoreError,
   notifyCartSynced,
@@ -43,6 +44,7 @@ export type {
 }
 
 export interface CheckoutAddressPayload {
+  order_note?: string
   email: string
   shipping_address: {
     first_name: string
@@ -140,7 +142,7 @@ export function describeCheckoutError(error: unknown): string {
         return 'We could not find an active checkout session on this browser.'
       case 'ORDER_RECONCILIATION_REQUIRED':
       case 'SALE_HOLD_RECONCILIATION_REQUIRED':
-        return 'Your payment was received and our team is finalizing your order. Please contact support@custom365d.com if you need immediate assistance.'
+        return `Your payment was received and our team is finalizing your order. Please contact ${SITE_CONTACT_CONFIG.email.displayValue} if you need immediate assistance.`
       case 'FORBIDDEN_ORIGIN':
         return 'We could not verify this request. Please reload the page and try again.'
       case 'INVALID_INPUT':
@@ -402,6 +404,7 @@ export async function saveCheckoutAddress(
 }> {
   const body: Record<string, unknown> = {
     email: payload.email.trim(),
+    ...(payload.order_note !== undefined && { order_note: payload.order_note }),
     shipping_address: payload.shipping_address,
     same_as_shipping: payload.same_as_shipping,
     ...(payload.same_as_shipping === false && payload.billing_address

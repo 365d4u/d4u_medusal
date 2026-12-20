@@ -8,6 +8,7 @@ import type {
   ArtifactKind,
   ArtifactReviewDecision,
   CombinedPaymentConflict,
+  CreateShippingFeeBillInput,
   CustomOrderDbStatus,
   CustomOrderDetailResponse,
   CustomOrderRecord,
@@ -18,6 +19,9 @@ import type {
   FulfillmentStageNo,
   LegacyInvoiceRecord,
   LegacyWpOrderRaw,
+  ManualInvoiceDetailResponse,
+  ManualInvoiceItem,
+  ManualInvoiceListResponse,
   NativeMedusaOrderRecord,
   OrderCenterDetail,
   OrderCenterListResponse,
@@ -32,6 +36,10 @@ import type {
   ReviewListResponse,
   ReviewModerationSettings,
   ReviewSection,
+  ShippingFeeBillDTO,
+  ShippingFeeBillRefundDTO,
+  ShippingFeeBillSourceOrderType,
+  ShippingFeeBillStatus,
   StaffIamPublicConfig,
   StaffLogoutResponse,
   StaffSession,
@@ -53,6 +61,8 @@ const CODE_MESSAGES: Record<string, string> = {
   FINAL_PAYMENT_REQUIRED_BEFORE_SHIP: '发货前必须全额结清尾款 / Final payment required before shipment.',
   REFUND_EVIDENCE_REQUIRED: '非网关直连支付必须提供线下退款凭据 / Offline refund reference required.',
   COMBINED_PAYMENT_CONFLICT: '合并收款卡片包含不可收款或金额冲突项 / Combined payment card conflict.',
+  UNPAID_SHIPPING_BILL_WARNING: '该订单存在未支付的物流账单 / Unpaid shipping fee bill exists for this order.',
+  SHIPPING_BILL_NOT_PAYABLE: '物流账单当前不可支付 / Shipping fee bill is not payable.',
   OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额 / Oceanpayment limit reached.',
   CONFLICT: '数据版本已更新，请刷新后重试 / Record version conflict, please refresh.',
   UPSTREAM_UNAVAILABLE: '后端服务暂不可达，请稍后重试 / Backend service unavailable.',
@@ -62,18 +72,21 @@ export class AdminApiError extends Error {
   readonly status: number
   readonly code?: string
   readonly conflicts?: CombinedPaymentConflict[]
+  readonly data?: Record<string, unknown>
 
   constructor(
     status: number,
     message: string,
     code?: string,
-    conflicts?: CombinedPaymentConflict[]
+    conflicts?: CombinedPaymentConflict[],
+    data?: Record<string, unknown>
   ) {
     super(message)
     this.name = 'AdminApiError'
     this.status = status
     this.code = code
     this.conflicts = conflicts
+    this.data = data
   }
 }
 
@@ -171,7 +184,8 @@ async function requestJson<T>(
       res.status,
       formatErrorMessage(res.status, code, rawMsg, conflicts),
       code,
-      conflicts
+      conflicts,
+      parsed
     )
   }
   return parsed as T
@@ -319,6 +333,8 @@ export const adminApi = {
       tracking_number: string
       tracking_url?: string | null
       shipping_note?: string
+      force_ship_with_unpaid_shipping_bill?: boolean
+      force_ship_reason?: string
     }
   ): Promise<{ order: CustomOrderRecord }> {
     return requestJson(`/api/admin/custom-orders/${encodeURIComponent(id)}/ship`, {
@@ -386,21 +402,150 @@ export const adminApi = {
     return requestJson(`/api/admin/payment-cards${qs(params)}`, { signal })
   },
   createPaymentCard(body: {
-    customer_email: string
+    customer_email?: string
     customer_id?: string
     currency_code?: string
     expires_at?: string
     request_ocean_limit_exemption?: boolean
-    items: Array<{
-      target_type?: 'custom_draft' | 'custom_order'
-      custom_order_id: string
-      suggested_amount_cents: number
-      item_kind: PaymentCardItemKind
-      allow_customer_deselect: boolean
-      label?: string
-    }>
+    items: Array<
+      | {
+          item_type?: 'custom_order'
+          target_type?: 'custom_draft' | 'custom_order'
+          custom_order_id: string
+          suggested_amount_cents: number
+          item_kind: Exclude<PaymentCardItemKind, 'shipping_fee_bill'>
+          allow_customer_deselect: boolean
+          label?: string
+        }
+      | {
+          item_type?: 'shipping_fee_bill'
+          shipping_fee_bill_id: string
+          allow_customer_deselect?: boolean
+          label?: string
+        }
+    >
   }): Promise<AdminPaymentCard> {
     return requestJson('/api/admin/payment-cards', { method: 'POST', body })
+  },
+
+  // Shipping Fee Bills
+  listShippingFeeBills(
+    params: {
+      q?: string
+      status?: ShippingFeeBillStatus
+      source_order_type?: ShippingFeeBillSourceOrderType
+      source_order_id?: string
+      source_order_no?: string
+      customer_email?: string
+      limit?: number
+      offset?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<{ bills: ShippingFeeBillDTO[]; count: number; limit: number; offset: number }> {
+    return requestJson(`/api/admin/shipping-fee-bills${qs(params)}`, { signal })
+  },
+  getShippingFeeBill(id: string, signal?: AbortSignal): Promise<{ bill: ShippingFeeBillDTO }> {
+    return requestJson(`/api/admin/shipping-fee-bills/${encodeURIComponent(id)}`, { signal })
+  },
+  createShippingFeeBill(
+    body: CreateShippingFeeBillInput
+  ): Promise<{ bill: ShippingFeeBillDTO }> {
+    return requestJson('/api/admin/shipping-fee-bills', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+  cancelShippingFeeBill(
+    id: string,
+    body: { reason: string }
+  ): Promise<{ bill: ShippingFeeBillDTO }> {
+    return requestJson(`/api/admin/shipping-fee-bills/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body,
+    })
+  },
+  refundShippingFeeBill(
+    id: string,
+    body: {
+      amount_cents: number
+      reason: string
+      idempotency_key: string
+      provider_refund_id?: string
+    }
+  ): Promise<{ bill: ShippingFeeBillDTO; refund: ShippingFeeBillRefundDTO }> {
+    return requestJson(`/api/admin/shipping-fee-bills/${encodeURIComponent(id)}/refund`, {
+      method: 'POST',
+      body,
+    })
+  },
+
+  // Manual Invoices
+  listManualInvoices(
+    params: {
+      search?: string
+      limit?: number
+      offset?: number
+      date?: string
+      paid_only?: boolean
+    } = {},
+    signal?: AbortSignal
+  ): Promise<ManualInvoiceListResponse> {
+    return requestJson(
+      `/api/admin/invoices${qs({
+        search: params.search,
+        limit: params.limit,
+        offset: params.offset,
+        date: params.date,
+        paid_only: params.paid_only ? 'true' : undefined,
+      })}`,
+      { signal }
+    )
+  },
+  createManualInvoice(
+    body: {
+      items: ManualInvoiceItem[]
+      email?: string
+      note?: string
+      currency_code?: 'usd'
+    },
+    idempotencyKey: string
+  ): Promise<{ invoice: LegacyInvoiceRecord }> {
+    return requestJson('/api/admin/invoices', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+      headers: { 'Idempotency-Key': idempotencyKey },
+    })
+  },
+  getManualInvoiceDetail(
+    number: string | number,
+    signal?: AbortSignal
+  ): Promise<ManualInvoiceDetailResponse> {
+    return requestJson(`/api/admin/invoices/${encodeURIComponent(String(number))}`, { signal })
+  },
+  updateManualInvoiceContact(
+    number: string | number,
+    body: { email: string; note: string; contact_version: number }
+  ): Promise<{ invoice: LegacyInvoiceRecord }> {
+    return requestJson(`/api/admin/invoices/${encodeURIComponent(String(number))}`, {
+      method: 'POST',
+      body,
+    })
+  },
+  resendManualInvoiceEmail(
+    number: string | number,
+    idempotencyKey: string
+  ): Promise<{ invoice: LegacyInvoiceRecord; queued: boolean }> {
+    return requestJson(`/api/admin/invoices/${encodeURIComponent(String(number))}/resend`, {
+      method: 'POST',
+      body: {},
+      headers: { 'Idempotency-Key': idempotencyKey },
+    })
+  },
+  voidManualInvoice(number: string | number): Promise<{ invoice: LegacyInvoiceRecord }> {
+    return requestJson(`/api/admin/invoices/${encodeURIComponent(String(number))}/void`, {
+      method: 'POST',
+      body: {},
+    })
   },
   cancelPaymentCard(id: string): Promise<AdminPaymentCard> {
     return requestJson(`/api/admin/payment-cards/${encodeURIComponent(id)}/cancel`, {
@@ -552,7 +697,7 @@ export const adminApi = {
   },
   updateProductPricingSpec(
     productId: string,
-    body: StoreCustomProductPricing
+    body: StoreCustomProductPricing & { self_serve_deposit_enabled: boolean }
   ): Promise<{
     product_id: string
     spec: StoreCustomProductPricing & { product_id?: string; updated_at?: string | null }

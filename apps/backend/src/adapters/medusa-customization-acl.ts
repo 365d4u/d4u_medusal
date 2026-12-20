@@ -17,6 +17,7 @@ export interface CustomerInput { customer_id?: string; customer_email?: string }
 export interface MedusaCustomizationAcl {
   resolvePhysicalAnchorSku(input: AnchorInput): Promise<PhysicalJewelryAnchor>
   resolveOrEnsureCustomer(input: CustomerInput): Promise<{ id: string; email: string }>
+  shippingSource?(id: string): Promise<{ order_no: string; customer_id?: string | null; email?: string | null } | undefined>
   cancelMedusaOrder(id: string): Promise<void>
 }
 export interface CaptureVerifier {
@@ -82,6 +83,11 @@ function medusaAcl(scope: MedusaContainer, orders: IOrderModuleService, pool: Po
   const products = scope.resolve<IProductModuleService>(Modules.PRODUCT)
   const customers = scope.resolve<ICustomerModuleService>(Modules.CUSTOMER)
   return {
+    async shippingSource(id) {
+      const [order] = await orders.listOrders({ id }, { select: ['id','display_id','customer_id','email','metadata'], take: 1 })
+      if (!order || order.metadata?.custom_order_id) return
+      return { order_no: String(order.display_id), customer_id: order.customer_id, email: order.email }
+    },
     async resolvePhysicalAnchorSku(input) {
       for (const [field, value] of Object.entries(input)) if (value !== undefined) assertNonEmptyString(value, field)
       const sku = input.sku ?? (!input.variant_id && !input.product_id ? GENERIC : undefined)

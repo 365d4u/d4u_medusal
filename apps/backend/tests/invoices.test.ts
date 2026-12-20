@@ -5,7 +5,7 @@ import { Modules } from "@medusajs/framework/utils"
 import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
 import { beginInvoicePayment, validateInvoice, cleanInvoiceAddress, invoiceShortKey, invoicePayPath, validInvoiceKey,
   invoicePaymentChoice, assertInvoiceChoice, currentInvoiceSession, validateInvoiceProvider, OCEAN_INVOICE_PROVIDERS,
-  invoiceUnifiedToken, invoiceCompatKey, invoiceView } from '../src/lib/invoices'
+  invoiceUnifiedToken, invoiceCompatKey, invoiceView, invoiceOrderSnapshot, invoiceStatus } from '../src/lib/invoices'
 import { database, paymentReturnUrl } from "../src/modules/payment-shared/security"
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 test('Invoice amount is calculated from validated line items, ignoring supplied totals',()=>{
@@ -194,4 +194,39 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
     await pg.close()
     await pool.end()
   }
+})
+
+test('Invoice snapshots read both providers through the active transaction and tolerate a minimal schema', async t => {
+  const db = new PGlite()
+  t.after(() => db.close())
+  const record = {order_id:'bill',display_id:17,amount:20,currency_code:'usd',token:'a'.repeat(64),payment_collection_id:'pc'}
+  const sessions = [
+    {id:'card',provider_id:'pp_oceanpayment_oceanpayment',status:'pending',created_at:'2026-12-02'},
+    {id:'paypal',provider_id:'pp_paypal_paypal',status:'pending',created_at:'2026-12-01'},
+  ]
+  const scope = {resolve:()=>({graph:async()=>({data:[{
+    id:'bill',status:'pending',items:[],payment_collections:[{id:'pc',payment_sessions:sessions}],
+  }]})})}
+  await db.exec(`
+    CREATE TABLE "order"(id text,metadata jsonb,deleted_at timestamptz);
+    INSERT INTO "order" VALUES ('bill','{}',NULL);
+    CREATE TABLE d4u_custom_order(medusa_order_id text);
+    CREATE TABLE d4u_order_action(order_id text,business_env text,state text,action text,result jsonb);
+  `)
+  await db.transaction(async tx => {
+    const snapshot = () => invoiceOrderSnapshot(scope,record,tx)
+    assert.deepEqual((await snapshot()).invoice_receipts,{})
+    await tx.exec(`
+      CREATE TABLE d4u_content_record(key text,payload jsonb,deleted_at timestamptz);
+      INSERT INTO d4u_content_record VALUES ('ocean-receipt:card','{"payment_status":"0"}',NULL),
+        ('paypal-receipt:paypal','{"status":"pending","reason":"ECHECK"}',NULL);
+    `)
+    const held = await snapshot()
+    assert.equal(invoiceStatus(record,held),'on_hold')
+    assert.equal(invoiceView(record,held).payment_reason,'echeck')
+    await tx.query("UPDATE d4u_content_record SET deleted_at=now() WHERE key='paypal-receipt:paypal'")
+    const failed = await snapshot()
+    assert.equal(invoiceStatus(record,failed),'failed')
+    assert.equal(invoiceView(record,failed).status,invoiceStatus(record,failed))
+  })
 })

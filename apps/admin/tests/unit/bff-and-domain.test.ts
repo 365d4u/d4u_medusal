@@ -661,7 +661,7 @@ test('Bilingual status translators cover all business enums without raw English 
   assert.equal(translateOrderStatus('cancelled', 'zh-CN'), '已取消')
   assert.equal(translateRefundStatus('pending', 'zh-CN'), '处理中')
   assert.equal(translateOutboxStatus('suppressed', 'zh-CN'), '已抑制')
-  assert.equal(translateOutboxStatus('dead_letter', 'zh-CN'), '死信')
+  assert.equal(translateOutboxStatus('dead_letter', 'zh-CN'), '推送异常')
   assert.equal(translateAnomalyStatus('unallocated_extra_capture', 'zh-CN'), '重复捕获未分配')
   assert.equal(translateAnomalyStatus('manual_resolution_required', 'zh-CN'), '需人工核销处置')
   assert.equal(translateAnomalyStatus('pending', 'zh-CN'), '待恢复处理')
@@ -673,6 +673,7 @@ test('Bilingual status translators cover all business enums without raw English 
   // English locale
   assert.equal(translateFulfillmentStatus('unfulfilled', 'en'), 'Unfulfilled')
   assert.equal(translateOutboxStatus('suppressed', 'en'), 'Suppressed')
+  assert.equal(translateOutboxStatus('dead_letter', 'en'), 'Delivery Error')
   assert.equal(translateLegacyStatus('completed', 'en'), 'Completed')
   assert.equal(translateArtifactKind('cad_3d_render', 'en'), '3D CAD Render')
   assert.equal(translatePaymentTrancheStatus('captured', 'en'), 'Captured')

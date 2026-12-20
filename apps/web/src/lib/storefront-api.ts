@@ -54,6 +54,8 @@ export interface HeroSlide {
   desktopVideo: string | null
   mobileVideo: string | null
   href: string
+  alt?: string
+  showDuringLiveSale?: boolean
   eyebrow: string
   title: string
   subtitle: string
@@ -76,6 +78,11 @@ export interface HomepageVideoItem {
   title: string
   videoUrl: string
   posterUrl: string | null
+}
+
+export interface HomepageStatementVideo {
+  previewUrl: string
+  videoUrl: string
 }
 
 export interface HomepageLiveAd {
@@ -176,6 +183,7 @@ export interface HomepageData {
   categories: CategorySpotlight[]
   categoryBanners: HomepageCategoryBanner[]
   videos: HomepageVideoItem[]
+  statementVideo: HomepageStatementVideo | null
   liveAd: HomepageLiveAd | null
   liveSaleProducts: CatalogProductCard[]
   freshDrops: CatalogProductCard[]
@@ -1196,6 +1204,14 @@ const DEFAULT_HERO_COPY = [
   },
 ] as const
 
+// The migrated homepage still references these three older clips. Match the asset
+// rather than its position so subsequent CMS edits and reordering remain effective.
+const MIGRATED_SHOWCASE_VIDEOS = new Map([
+  ['/c365/2025/10/h265/thm/CD25MAY457%E8%A7%86%E9%A2%91.mp4', '/videos/showcase/ct26novl019744.mp4'],
+  ['/c365/2025/10/h265/thm/PD-C0373%E8%A7%86%E9%A2%91.mp4', '/videos/showcase/ct26oct5256.mp4'],
+  ['/c365/2025/09/h265/thm/PD-C0286%E8%A7%86%E9%A2%91.mp4', '/videos/showcase/20261218-170705.mp4'],
+])
+
 export function projectHomepageSettings(raw: unknown): {
   announcement: TopAnnouncement
   announcements: TopAnnouncement[]
@@ -1203,6 +1219,7 @@ export function projectHomepageSettings(raw: unknown): {
   cmsCategories: Array<{ name: string; handle: string; href: string; image: string | null }>
   categoryBanners: HomepageCategoryBanner[]
   videos: HomepageVideoItem[]
+  statementVideo: HomepageStatementVideo | null
   liveAd: HomepageLiveAd | null
   collections: CuratedCollectionLink[]
   hotTags: CuratedTagLink[]
@@ -1233,6 +1250,7 @@ export function projectHomepageSettings(raw: unknown): {
     if (!desktopImage && !mobileImage && !desktopVideo) return
 
     const copy = DEFAULT_HERO_COPY[index % DEFAULT_HERO_COPY.length]
+    const alt = asNonEmptyString(rec.alt, 180)
     slides.push({
       id: `slide-${index + 1}`,
       desktopImage,
@@ -1240,6 +1258,8 @@ export function projectHomepageSettings(raw: unknown): {
       desktopVideo,
       mobileVideo,
       href: toSafeInternalHref(rec.link_url, '/shop'),
+      ...(alt ? { alt } : {}),
+      ...(rec.show_during_live_sale === true ? { showDuringLiveSale: true } : {}),
       eyebrow: asNonEmptyString(rec.eyebrow, 80) ?? copy.eyebrow,
       title: asNonEmptyString(rec.title, 140) ?? copy.title,
       subtitle: asNonEmptyString(rec.subtitle, 260) ?? copy.subtitle,
@@ -1300,15 +1320,22 @@ export function projectHomepageSettings(raw: unknown): {
     if (!rec) return
     const videoUrl = toSafeVideoUrl(rec.video_url)
     if (!videoUrl) return
-    const posterUrl = toSafeImageUrl(rec.poster_url)
+    const clip = MIGRATED_SHOWCASE_VIDEOS.get(new URL(videoUrl).pathname)
     const title = asNonEmptyString(rec.title, 120) ?? `365D4U Showcase ${index + 1}`
     videos.push({
       id: `video-${index + 1}`,
       title,
-      videoUrl,
-      posterUrl,
+      videoUrl: clip ?? videoUrl,
+      posterUrl: clip ? null : toSafeImageUrl(rec.poster_url),
     })
   })
+
+  const statement = asRecord(payload.statement_video)
+  const statementPreviewUrl = toSafeVideoUrl(statement?.preview_url)
+  const statementVideoUrl = toSafeVideoUrl(statement?.video_url)
+  const statementVideo = statementPreviewUrl && statementVideoUrl
+    ? { previewUrl: statementPreviewUrl, videoUrl: statementVideoUrl }
+    : null
 
   let liveAd: HomepageLiveAd | null = null
   const liveAdRec = asRecord(payload.live_ad)
@@ -1369,6 +1396,7 @@ export function projectHomepageSettings(raw: unknown): {
     cmsCategories,
     categoryBanners,
     videos,
+    statementVideo,
     liveAd,
     collections,
     hotTags,
@@ -1835,6 +1863,7 @@ export async function fetchHomepageData(
       announcement: { text: DEFAULT_TOP_ANNOUNCEMENT, href: null },
       announcements: [],
       slides: [],
+      statementVideo: null,
       categories: [],
       categoryBanners: [],
       videos: [],
@@ -1947,6 +1976,7 @@ export async function fetchHomepageData(
     categories,
     categoryBanners: settings.categoryBanners,
     videos: settings.videos,
+    statementVideo: settings.statementVideo,
     liveAd: settings.liveAd,
     liveSaleProducts,
     freshDrops,

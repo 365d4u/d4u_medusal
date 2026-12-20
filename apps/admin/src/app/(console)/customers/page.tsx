@@ -98,8 +98,8 @@ export default function CustomersPage() {
           <AlertTitle>{t('无权访问客户档案模块', 'Customers Access Required')}</AlertTitle>
           <AlertDescription>
             {t(
-              '当前员工账号未分配「customers」页面权限，请联系超级管理员开通。',
-              'Your staff account does not have the "customers" page grant.'
+              '当前员工账号未分配「客户」页面权限，请联系超级管理员开通。',
+              'Your staff account does not have Customers page access.'
             )}
           </AlertDescription>
         </Alert>
@@ -126,7 +126,7 @@ export default function CustomersPage() {
       {/* Header */}
       <div className="flex items-center gap-2">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
-          {t('客户 360° 档案', 'Customer 360° Directory')}
+          {t('客户', 'Customers')}
         </h1>
         {!loadError && (
           <Badge variant="muted" className="tabular-nums">

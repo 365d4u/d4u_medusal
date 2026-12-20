@@ -571,7 +571,7 @@ export default function ReviewsModerationPage() {
           <AlertDescription>
             {t(
               '当前员工账号未分配评价或商品问答页面权限，请联系超级管理员开通。',
-              'Your staff account does not have "reviews" or "product-reviews" page grants.'
+              'Your staff account does not have Reviews or Product Q&A page access.'
             )}
           </AlertDescription>
         </Alert>

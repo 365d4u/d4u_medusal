@@ -15,6 +15,8 @@ export interface SmsConsentLinkConfig {
   readonly tcpaNotice: string
 }
 
+const SUPPORT_EMAIL = 'support@365d4u.com'
+
 /**
  * Authoritative single static source of truth for all 365D4U storefront
  * customer contact channels (iMessage/SMS, WhatsApp, Phone, Email, Instagram,
@@ -25,9 +27,9 @@ export const SITE_CONTACT_CONFIG = {
     id: 'sms',
     label: 'iMessage / SMS',
     shortLabel: 'iMessage / SMS',
-    displayValue: '+1 (213) 929-9329',
-    e164: '+12139299329',
-    href: 'sms:+12139299329',
+    displayValue: '+1 (929) 872-7151',
+    e164: '+19298727151',
+    href: 'sms:+19298727151',
     external: false,
     helper:
       'Text our concierge via iMessage or SMS for custom quotes, sizing guidance, and order updates.',
@@ -64,8 +66,8 @@ export const SITE_CONTACT_CONFIG = {
     id: 'email',
     label: 'Email Support',
     shortLabel: 'Email',
-    displayValue: 'support@custom365d.com',
-    href: 'mailto:support@custom365d.com',
+    displayValue: SUPPORT_EMAIL,
+    href: `mailto:${SUPPORT_EMAIL}`,
     external: false,
     helper:
       'Best for order inquiries, invoices, design files, and warranty requests.',

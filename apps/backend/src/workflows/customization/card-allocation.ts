@@ -1,6 +1,7 @@
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import type { PaymentIntent } from '../../adapters/custom-payment-gateway'
-import { assertExecuteCombinedPaymentCardRequest, ContractErrorCode, ContractValidationError, type CombinedPaymentConflictItem } from '../../shared/contracts'
+import { billsById, changeBill, rawCents, requirePayable, shippingMetadata } from '../../modules/customization/shipping-bills'
+import { paymentTargetId, assertExecuteCombinedPaymentCardRequest, ContractErrorCode, ContractValidationError, type CombinedPaymentConflictItem } from '../../shared/contracts'
 import { planCombinedPaymentAllocations, type LiveCustomOrderSnapshot } from '../../shared/customization-core'
 import { CardConflict, ordersById, update, type Actor, type Connection, type CustomOrder, type CustomizationRuntime, type PaymentCard, type Row, type Transaction } from '../../modules/customization/store'
 import { enqueueReceipt, paymentEvent } from '../../modules/customization/outbox'
@@ -22,13 +23,13 @@ type CardRequest = ReturnType<typeof assertExecuteCombinedPaymentCardRequest>
 
 export function cardRequest(card: PaymentCard, fields: Row) {
   return assertExecuteCombinedPaymentCardRequest({ ...fields, card_id: card.id,
-    selected_order_ids: fields.selected_order_ids === undefined ? card.items_json.map(i => i.custom_order_id) : fields.selected_order_ids,
+    selected_order_ids: fields.selected_order_ids === undefined ? card.items_json.map(paymentTargetId) : fields.selected_order_ids,
     payment_mode: fields.payment_mode === undefined ? 'partial' : fields.payment_mode })
 }
 
 export async function prepareCard(rt: CustomizationRuntime, db: Connection, card: PaymentCard, req: CardRequest,
   policy: Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined, lock: boolean, at?: string, boundIntent?: PaymentIntent) {
-  const ids = card.items_json.map(i => i.custom_order_id)
+  const ids = card.items_json.map(paymentTargetId)
   // Never start a debit on an old edited checkout. A verified historical capture
   // must still post its exact saved allocations, including during recovery.
   const legacyAmounts = boundIntent?.amount_overrides_json
@@ -36,21 +37,42 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
     throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }], 'Start a new fixed-amount checkout')
   const expiredAfterCapture = card.status === 'expired' && at && card.expires_at && Date.parse(at) < new Date(card.expires_at).getTime()
   if (card.status !== 'open' && !expiredAfterCapture) throw new CardConflict([{ reason: card.status === 'expired' ? 'CARD_EXPIRED' : 'CARD_NOT_PAYABLE' }])
-  const orders = await ordersById(db, ids, lock)
+  const custom = card.items_json.filter(item => item.item_type !== 'shipping_fee_bill')
+  const shipping = card.items_json.filter(item => item.item_type === 'shipping_fee_bill')
+  const orders = await ordersById(db, custom.map(paymentTargetId), lock)
+  const shippingIds = new Set(shipping.map(paymentTargetId))
+  const bills = new Map((await billsById(db,[...shippingIds],lock)).map(b => [b.id,b]))
   const selected = new Set(req.selected_order_ids)
+  const selectedBills = shipping.filter(i => selected.has(i.shipping_fee_bill_id)).map(item => {
+    const b = requirePayable(bills.get(item.shipping_fee_bill_id),card.customer_email,card.currency_code,card.customer_id)
+    if (b.amount_cents !== item.suggested_amount_cents || !b.customer_id || legacyAmounts?.[b.id] !== undefined)
+      throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }])
+    return b
+  })
+  const selectedOrders = req.selected_order_ids.filter(id => !shippingIds.has(id))
+  const targets = new Set(ids)
+  if (targets.size !== ids.length || req.selected_order_ids.some(id => !targets.has(id)) ||
+      card.items_json.some(i => !selected.has(paymentTargetId(i)) && i.allow_customer_deselect === false))
+    throw new ContractValidationError('COMBINED_CARD_ITEM_INVALID','Invalid payment selection')
   const live = await snapshots(rt, db, orders.filter(o => selected.has(o.id)), card.customer_id)
   const expiresAt = card.expires_at ? new Date(card.expires_at).toISOString() : undefined
-  let plan: ReturnType<typeof planCombinedPaymentAllocations>
+  let allocations: ReturnType<typeof planCombinedPaymentAllocations>['allocations'] = []
+  if (!selectedOrders.length && expiresAt && new Date(expiresAt).getTime() <= (at ? Date.parse(at) : Date.now()))
+    throw new CardConflict([{ reason: 'CARD_EXPIRED' }])
   try {
-    plan = planCombinedPaymentAllocations({ card_id: card.id, customer_email: card.customer_email, currency_code: card.currency_code,
-      status: 'open', items: card.items_json, expires_at: expiresAt }, req.selected_order_ids, live,
+    if (selectedOrders.length) allocations = planCombinedPaymentAllocations({ card_id: card.id, customer_email: card.customer_email, currency_code: card.currency_code,
+      status: 'open', items: custom, expires_at: expiresAt }, selectedOrders, live,
       { batch_idempotency_key: req.idempotency_key, amount_overrides_cents: at ? legacyAmounts : undefined,
-        now_iso: at, bound_intent: !!boundIntent })
+        now_iso: at, bound_intent: !!boundIntent }).allocations
   } catch (error) {
     if (!(error instanceof ContractValidationError) || error.code !== ContractErrorCode.COMBINED_PAYMENT_CONFLICT) throw error
     const conflicts = error.details!.conflicts as CombinedPaymentConflictItem[]
     throw new CardConflict(conflicts.map(({ custom_order_id, reason }) => ids.includes(custom_order_id) ? { custom_order_id, reason } : { reason }))
   }
+  const total = selectedBills.reduce((sum,b) => sum + b.amount_cents,
+    allocations.reduce((sum,a) => sum + a.allocated_amount_cents,0))
+  if (!Number.isSafeInteger(total)) throw new CardConflict([{ reason: 'CARD_NOT_PAYABLE' }])
+  const plan = { allocations, selectedBills, total_charged_cents: total, deselected_order_ids: ids.filter(id => !selected.has(id)) }
   const overLimit = oceanOverLimit(plan.total_charged_cents, card.currency_code, policy)
   const exempt = !!card.ocean_exempt_by_staff_id && plan.total_charged_cents <= card.total_amount_cents
   enforceOcean(req.payment_provider, overLimit, exempt)
@@ -69,10 +91,17 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
     receipts.push(await postTranche(tx, o, actor.type === 'card' ? { type: 'card', id: card.id } : actor, p, method, reference,
       { cardId: card.id, cardNo: card.card_no, intentId }))
   }
+  for (const b of plan.selectedBills) {
+    await changeBill(tx,b.id,{ status: 'paid', paid_total_cents: b.amount_cents, raw_paid_total_cents: rawCents(b.amount_cents),
+      paid_payment_card_id: card.id, provider: req.payment_provider, provider_payment_id: reference, paid_at: paidAt })
+  }
   const executedAt = new Date().toISOString()
   const settlement = { settled_total_cents: plan.total_charged_cents,
-    settled_items: plan.allocations.map(({ custom_order_id, custom_order_no, allocated_amount_cents }) =>
-      ({ custom_order_id, custom_order_no, allocated_amount_cents })),
+    settled_items: [
+      ...plan.allocations.map(({ custom_order_id, custom_order_no, allocated_amount_cents }) =>
+        ({ custom_order_id, custom_order_no, allocated_amount_cents })),
+      ...plan.selectedBills.map(b => ({ ...shippingMetadata(b), allocated_amount_cents: b.amount_cents })),
+    ],
     deselected_order_ids: plan.deselected_order_ids, executed_at: executedAt, settled_ocean_over_limit: overLimit }
   const paid = { ...card, status: 'paid' as const, paid_at: paidAt, provider: req.payment_provider,
     receipt_json: { card: settlement, receipts, payment_method: method } }
@@ -80,13 +109,15 @@ export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor,
   await update(tx, 'payment_card', card.id, { status: 'paid', idempotency_key: key, provider: req.payment_provider,
     provider_payment_id: reference, paid_at: paidAt, receipt_json: { ...receipt, payment_method: method, request_fingerprint: fingerprint, ...(intentId ? { payment_intent_id: intentId } : {}) } })
   const event = paymentEvent('custom_payment_card', card.id, 'custom_payment_card.settled',
-    'card-settled:' + card.id, { total_charged_cents: plan.total_charged_cents, currency_code: card.currency_code })
+    'card-settled:' + card.id, { total_charged_cents: plan.total_charged_cents, currency_code: card.currency_code,
+      ...(plan.selectedBills.length && { shipping_fee_cents: plan.selectedBills.reduce((n,b) => n + b.amount_cents,0) }) })
   await tx.eventSink.append(tx, [event])
-  const labels = new Map(card.items_json.map(item => [item.custom_order_id, item.label]))
-  await enqueueReceipt(tx, event, { recipient: byId.get(plan.allocations[0].custom_order_id)!.customer_email, paid_at: paidAt, currency_code: card.currency_code,
-    items: receipts.map((receipt, i) => {
+  const labels = new Map(card.items_json.map(item => [paymentTargetId(item), item.label]))
+  await enqueueReceipt(tx, event, { recipient: card.customer_email, paid_at: paidAt, currency_code: card.currency_code,
+    items: [...receipts.map((receipt, i) => {
       const label = labels.get(receipt.order.id)
       return receiptItem(receipt, plan.allocations[i].allocated_amount_cents, label === receipt.order.order_no ? undefined : label)
-    }) })
+    }), ...plan.selectedBills.map(b => ({ item_type: 'shipping_fee_bill' as const, order_id: b.id, order_no: b.bill_no,
+      label: labels.get(b.id)!, source_order_no: b.source_order_no, amount_cents: b.amount_cents }))] })
   return receipt
 }

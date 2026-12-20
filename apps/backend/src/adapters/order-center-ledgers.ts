@@ -209,9 +209,9 @@ batch_cards AS (
     OR (c.status='paid' AND c.customer_id IN (SELECT customer_id FROM scoped WHERE custom_id IS NOT NULL))
 ),
 batch_members AS (
-  SELECT id,item->>'custom_order_id' AS custom_id,'offer' AS kind FROM batch_cards
+  SELECT id,coalesce(item->>'custom_order_id',item->>'shipping_fee_bill_id') AS custom_id,'offer' AS kind FROM batch_cards
     CROSS JOIN LATERAL jsonb_array_elements(items) item
-  UNION ALL SELECT id,item->>'custom_order_id','settled' FROM batch_cards
+  UNION ALL SELECT id,coalesce(item->>'custom_order_id',item->>'shipping_fee_bill_id'),'settled' FROM batch_cards
     CROSS JOIN LATERAL jsonb_array_elements(settled) item
   UNION ALL SELECT id,item#>>'{}','omitted' FROM batch_cards
     CROSS JOIN LATERAL jsonb_array_elements(omitted) item
@@ -219,6 +219,8 @@ batch_members AS (
     CROSS JOIN LATERAL jsonb_array_elements(receipts) item
   UNION ALL SELECT c.id,t.custom_order_id,'posted' FROM batch_cards c
     JOIN d4u_custom_payment_tranche t ON t.payment_card_id=c.id AND t.deleted_at IS NULL
+  UNION ALL SELECT c.id,b.id,'posted' FROM batch_cards c
+    JOIN d4u_shipping_fee_bill b ON b.paid_payment_card_id=c.id AND b.deleted_at IS NULL
 ),
 batch_pairs AS (
   SELECT id,custom_id,count(*) FILTER (WHERE kind='offer') AS offered,
@@ -227,10 +229,19 @@ batch_pairs AS (
   FROM batch_members GROUP BY id,custom_id
 ),
 batch_checks AS (
-  SELECT p.id,sum(t.amount_cents) AS charged,
-    bool_or(p.custom_id IS NULL OR p.offered<>1 OR p.selected+p.omitted<>1 OR p.selected<>p.receipts
+  SELECT p.id,sum(coalesce(t.amount_cents,b.paid_total_cents)) AS charged,
+    bool_or(p.custom_id IS NULL OR p.offered<>1 OR p.selected+p.omitted<>1 OR p.selected<>p.receipts+CASE WHEN b.id IS NULL THEN 0 ELSE 1 END
       OR p.selected<>p.posted OR (p.omitted=1 AND NOT c.omitted @> jsonb_build_array(p.custom_id))
-      OR (p.posted>0 AND (
+      OR (b.id IS NOT NULL AND (
+        b.status NOT IN ('paid','refunded') OR b.customer_id IS DISTINCT FROM c.customer_id
+        OR b.currency_code<>c.currency_code OR b.provider_payment_id IS DISTINCT FROM c.provider_payment_id
+        OR b.provider IS DISTINCT FROM c.provider
+        OR NOT c.items @> jsonb_build_array(jsonb_build_object('item_type','shipping_fee_bill',
+          'shipping_fee_bill_id',b.id,'bill_no',b.bill_no,'suggested_amount_cents',b.amount_cents))
+        OR NOT c.settled @> jsonb_build_array(jsonb_build_object('item_type','shipping_fee_bill',
+          'shipping_fee_bill_id',b.id,'bill_no',b.bill_no,'allocated_amount_cents',b.paid_total_cents))
+      ))
+      OR (p.posted>0 AND b.id IS NULL AND (
         t.status<>'captured' OR t.currency_code<>c.currency_code OR t.provider_payment_id IS DISTINCT FROM c.provider_payment_id
         OR t.provider IS DISTINCT FROM c.provider OR o.customer_id IS DISTINCT FROM c.customer_id
         OR o.currency_code IS DISTINCT FROM c.currency_code OR o.medusa_order_id IS NULL
@@ -244,6 +255,7 @@ batch_checks AS (
       ))) AS invalid
   FROM batch_pairs p JOIN batch_cards c USING(id)
   LEFT JOIN d4u_custom_payment_tranche t ON t.payment_card_id=p.id AND t.custom_order_id=p.custom_id AND t.deleted_at IS NULL
+  LEFT JOIN d4u_shipping_fee_bill b ON b.paid_payment_card_id=p.id AND b.id=p.custom_id AND b.deleted_at IS NULL
   LEFT JOIN d4u_custom_order o ON o.id=p.custom_id AND o.deleted_at IS NULL
   GROUP BY p.id
 ),

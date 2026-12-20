@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import { availablePlans, installmentProvider } from '../modules/oceanpayment/installments'
 import {MedusaError} from '@medusajs/framework/utils'
 import {database} from '../modules/payment-shared/security'
 import {publicMediaLocation} from './media-storage'
@@ -29,7 +30,9 @@ export async function paymentSettings(url?:string){
 export async function checkoutPaymentSettings(url?:string){
  const [settings,connections]=await Promise.all([paymentSettings(url),paymentConnections(url)])
  const available=connectionAvailability(connections)
- return {...settings,methods:settings.methods.map((method:any)=>({...method,enabled:method.enabled&&available[method.id]===true})),ocean_sandbox:connections.ocean.environment!=='production',applepay_enabled:connections.applepay.enabled}
+ const methods=settings.methods.map((method:any)=>({...method,enabled:method.enabled&&available[method.id]===true}))
+ return {...settings,methods:[...methods,...availablePlans(connections.ocean)],ocean_sandbox:connections.ocean.environment!=='production',
+   applepay_enabled:connections.applepay.enabled,applepay_hosted:process.env.OCEAN_APPLEPAY_MODE==='hosted'}
 }
 export function validatePaymentSettings(input:any){
  if(!Array.isArray(input.methods)||input.methods.length!==3||new Set(input.methods.map((m:any)=>m.id)).size!==3)throw bad('Include each payment method once.')
@@ -40,7 +43,7 @@ export function validatePaymentSettings(input:any){
  return {methods,ocean:{enabled:input.ocean.enabled,threshold,currency:'usd'}}
 }
 export async function assertMethodEnabled(provider:string,url?:string){
- const settings=await paymentSettings(url)
+ const settings=installmentProvider(provider)?await checkoutPaymentSettings(url):await paymentSettings(url)
  if(!settings.methods.some((m:any)=>m.id===provider&&m.enabled))throw bad('This payment method is no longer available. Please choose another method.')
  return settings
 }

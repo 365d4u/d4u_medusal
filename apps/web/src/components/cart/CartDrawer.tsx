@@ -8,6 +8,7 @@ import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { formatMajorDecimalCurrency } from '@/lib/format'
 import { FreeShippingProgress } from './FreeShippingProgress'
 import { useCart } from './CartProvider'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export function CartDrawer() {
   const {
@@ -250,7 +251,7 @@ export function CartDrawer() {
                 24/7 Support · 1.5 Years Free Warranty
               </p>
               <p className="mt-0.5">
-                Questions? Email support@custom365d.com
+                Questions? Email {SITE_CONTACT_CONFIG.email.displayValue}
               </p>
             </div>
           </div>

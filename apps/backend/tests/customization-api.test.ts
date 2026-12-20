@@ -37,9 +37,9 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual', STOREFRONT_URL: origin })
   delete process.env.CUSTOM_STOREFRONT_URL
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key]; Object.assign(process.env, original) })
-  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance' }
+  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance', 'finance-only': 'finance' }
   const grant = (id: string) => ({ enabled: true, super_admin: id === 'admin', create_invoices: false, manage_payment_limit: id === 'limit-manager',
-    pages: id === 'viewer' ? ['orders'] : ['custom-orders'], custom_order_role: orderRoles[id] ?? 'staff' })
+    pages: id === 'viewer' ? ['orders'] : id === 'finance-only' ? [] : ['custom-orders'], custom_order_role: orderRoles[id] ?? 'staff' })
   await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY, deleted_at timestamptz);
     CREATE TABLE customer(id text PRIMARY KEY,has_account boolean,deleted_at timestamptz);
     CREATE TABLE cart(id text PRIMARY KEY,customer_id text,sales_channel_id text,deleted_at timestamptz,metadata jsonb);
@@ -53,7 +53,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     INSERT INTO cart_payment_collection VALUES('test-cart','collection',null),('unscoped-cart','unscoped-collection',null);
     CREATE TABLE d4u_content_record(id text PRIMARY KEY, key text, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
     CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;`)
-  for (const id of ['admin', 'employee', 'manager', 'finance', 'order-admin', 'limit-manager', 'viewer']) {
+  for (const id of ['admin', 'employee', 'manager', 'finance', 'finance-only', 'order-admin', 'limit-manager', 'viewer']) {
     await pg.query('INSERT INTO "user"(id) VALUES ($1)', [id])
     await pg.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)', [id, 'staff:' + id, JSON.stringify(grant(id))])
   }
@@ -800,7 +800,25 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     assert.equal((await request(byId, 200, 'employee')).progress.can_ship, false)
     const last = reviewPath(await artifact(4))
     await pg.query("UPDATE fixture_native_order SET verified=true WHERE id=$1",['order_'+order.id])
-    const shipped = (await request(byNumber + '/ship', 200, 'employee', shipment)).order
+    const bills='/admin/shipping-fee-bills'
+    const input={source_order_type:'custom_order',source_order_id:order.id,source_order_no:order.order_no,
+      customer_email:'A@example.test',requested_shipping_method:'Express',amount_cents:1250}
+    await request(bills,404,'employee',{...input,source_order_id:'missing'})
+    const {bill}=await request(bills,201,'employee',input)
+    const {bill:secondBill}=await request(bills,201,'employee',input)
+    const warning=await request(byNumber+'/ship',409,'employee',shipment)
+    assert.equal(warning.code,'UNPAID_SHIPPING_BILL_WARNING')
+    assert.deepEqual(warning.unpaid_shipping_bills.map(b=>b.id),[bill.id,secondBill.id].sort())
+    const override={...shipment,force_ship_with_unpaid_shipping_bill:true,force_ship_reason:'  Customer promise  '}
+    for (const reason of ['', '  ', 'X'.repeat(501)]) await request(byId+'/ship',409,'employee',{...override,force_ship_reason:reason})
+    await request(byId+'/ship',409,'employee',{...override,expected_version:1})
+    assert.equal((await request(bills+'/'+bill.id,200,'employee')).bill.override_ship_audit_json,null)
+    const shipped = (await request(byNumber + '/ship', 200, 'employee', override)).order
+    for (const id of [bill.id,secondBill.id]) {
+      const updated=(await request(bills+'/'+id,200,'employee')).bill
+      assert.equal(updated.status,'unpaid')
+      assert.deepEqual(updated.override_ship_audit_json.map(a=>[a.staff_id,a.action,a.reason]),[['employee','ship','Customer promise']])
+    }
     assert.equal(shipped.shipped_by, 'employee')
     assert.equal(shipped.status, 'shipped')
     assert.equal(shipped.shipping_carrier, 'Courier')
@@ -839,6 +857,71 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       await request(outbox + '/' + id + '/replay', 403, 'finance', {})
       assert.equal((await request(outbox + '/' + id + '/replay', 200, 'admin', {})).status, 'pending')
     }
+  })
+
+  await t.test('standalone shipping checkout, billing filters, refund roles and stale card selection',async()=>{
+    const path='/admin/shipping-fee-bills', issue='/admin/payment-cards'
+    const input={source_order_type:'legacy_order',source_order_no:' WC-930 ',customer_email:'Legacy@Example.test',
+      original_shipping_method:'Free',requested_shipping_method:' Insured ',amount_cents:1750,note:'private-staff-note',
+      shipping_address_json:{street:'private-address'}}
+    await request(path,401)
+    const {bill}=await request(path,201,'viewer',input)
+    assert.equal(bill.customer_email,'legacy@example.test')
+    assert.equal(bill.created_by_staff_id,'viewer')
+    assert.equal(bill.source_order_id,null)
+    const page=await request(path+'?q=wc-93&status=unpaid&source_order_type=legacy_order&source_order_no=WC-930&customer_email=LEGACY%40example.test&limit=1&offset=0',200,'employee')
+    assert.deepEqual(page,{bills:[bill],count:1,limit:1,offset:0})
+    await request(path+'?limit=101',400,'employee')
+    const item={item_type:'shipping_fee_bill',shipping_fee_bill_id:bill.id}
+    await request(issue,404,'employee',{items:[{shipping_fee_bill_id:'missing'}]})
+    await request(issue,409,'employee',{items:[item],customer_email:'other@example.test'})
+    for (const bad of [{items:[item,item]},{items:[{...item,custom_order_id:'x'}]},{items:[item],currency_code:'eur'},
+      {items:[{...item,amount_cents:1}]},{items:[{...item,amount_cents:1750,suggested_amount_cents:123}]}])
+      await request(issue,400,'employee',bad)
+    const {bill:other}=await request(path,201,'employee',input)
+    const card=await request(issue,201,'employee',{items:[item]})
+    const mixed=await request(issue,201,'employee',{items:[item,{shipping_fee_bill_id:other.id}]})
+    const store='/store/payment-cards/'+card.access_token
+    const preview=await request(store,200)
+    assert.equal(preview.items[0].source_order_no,'WC-930')
+    assert.equal(preview.items[0].bill_no,bill.bill_no)
+    assert.equal(preview.items[0].requested_shipping_method,'Insured')
+    assert.equal(preview.items[0].amount_cents,1750)
+    assert.doesNotMatch(JSON.stringify(preview),/private-|legacy@|customer_id|staff_id/)
+    const start={payment_provider:'paypal_ppcp',idempotency_key:'pay-shipping'}
+    const session=await request(store+'/payment-intents',201,undefined,start)
+    const capture=await request(store+'/payment-intents/'+session.id+'/capture',200,undefined,{})
+    assert.equal(capture.receipt.items[0].bill_no,bill.bill_no)
+    assert.deepEqual((await request(store,200)).receipt,capture.receipt)
+    const next='/store/payment-cards/'+mixed.access_token+'/payment-intents'
+    assert.equal((await request(next,409,undefined,start)).code,'SHIPPING_BILL_NOT_PAYABLE')
+    const optional=await request(next,201,undefined,{...start,selected_order_ids:[other.id]})
+    assert.equal(optional.amount_cents,1750)
+    const cancelled=await request(path+'/'+other.id+'/cancel',200,'employee',{reason:'Duplicate'})
+    assert.equal(cancelled.bill.status,'cancelled')
+    assert.equal((await request(next,409,undefined,{...start,selected_order_ids:[other.id]})).code,'SHIPPING_BILL_NOT_PAYABLE')
+    // PayPal captured before the return, but its selected bill was cancelled.
+    psp.paypalNotice(optional.session.order_id)
+    const confirmLate=()=>request('/store/payment-cards/returns/confirm',200,undefined,{return_ref:optional.return_ref})
+    assert.deepEqual(await confirmLate(),{status:'unallocated_needs_refund'})
+    assert.deepEqual(await confirmLate(),{status:'unallocated_needs_refund'})
+    await request(path+'/'+bill.id+'/cancel',409,'employee',{reason:'Paid'})
+    const refund={amount_cents:500,idempotency_key:'partial',reason:'Discount'}
+    const refundPath=path+'/'+bill.id+'/refund'
+    await request(refundPath,403,'employee',refund)
+    const paid=(await request(path+'/'+bill.id,200,'finance-only')).bill
+    assert.equal(paid.status,'paid')
+    assert.deepEqual((await request(path+'?q='+bill.bill_no,200,'finance-only')).bills,[paid])
+    await request(path,403,'finance-only',input)
+    await request(path+'/'+bill.id+'/cancel',403,'finance-only',{reason:'Test'})
+    await request(issue,403,'finance-only',{items:[item]})
+    const refunded=await request(refundPath,200,'finance-only',refund)
+    assert.equal(refunded.bill.refunded_total_cents,500)
+    assert.equal(refunded.bill.status,'paid')
+    assert.deepEqual(await request(refundPath,200,'finance',refund),refunded)
+    await request(refundPath,409,'finance',{...refund,amount_cents:1251,idempotency_key:'excess'})
+    assert.equal((await request(refundPath,200,'finance',{...refund,amount_cents:1250,idempotency_key:'rest'})).bill.status,'refunded')
+    await request(path+'/'+bill.id+'/cancel',409,'employee',{reason:'Refunded'})
   })
 
   await t.test('CRM Inbox scope, atomic identity binding, channel privacy and stateless PSP returns', async () => {

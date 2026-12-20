@@ -23,6 +23,9 @@ import {
   classifyCategoryVisibility,
   formatCustomProductPricingDisplay,
   formatNativeOrderMajorAmount,
+  hasPositiveDepositMajor,
+  isSelfServeDepositEligible,
+  isStoredSpecSelfServeEnabled,
   isTrustedOfficialDiscussionAuthor,
   MAX_ESTIMATED_PRICE_NOTE_LENGTH,
   mergeProductMetadataSafely,
@@ -32,6 +35,9 @@ import {
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
   resolveHighCustomCategoryIds,
+  updateProductPricingDeposit,
+  updateProductPricingMode,
+  updateProductPricingSelfServe,
   validateProductPricingForm,
   validateR2PresignedPutUrl,
   validateVideoFileForR2,
@@ -255,7 +261,197 @@ test('Custom product pricing validation enforces exact cents, bounds, range, not
   assert.equal(form.currency_code, 'usd')
   assert.equal(form.deposit_major, '150')
   assert.equal(form.self_serve_deposit_enabled, true)
+})
 
+test('Item 297: Self-serve deposit defaults on for newly configured deposits, preserves explicit opt-out, and forces false when ineligible', () => {
+  // 1. Standard product -> custom_quote -> entering a positive deposit defaults self_serve_deposit_enabled to true
+  const standardForm = buildProductPricingFormState({
+    pricing_mode: 'standard',
+    currency_code: 'usd',
+    deposit_cents: null,
+    estimated_total_min_cents: null,
+    estimated_total_max_cents: null,
+    estimated_price_note: null,
+    self_serve_deposit_enabled: false,
+  })
+  assert.equal(standardForm.self_serve_deposit_enabled, false)
+  assert.equal(isSelfServeDepositEligible(standardForm), false)
+
+  const quoteNoDeposit = updateProductPricingMode(standardForm, 'custom_quote')
+  assert.equal(quoteNoDeposit.pricing_mode, 'custom_quote')
+  assert.equal(quoteNoDeposit.self_serve_deposit_enabled, false)
+  assert.equal(isSelfServeDepositEligible(quoteNoDeposit), false)
+
+  const quoteWithDeposit = updateProductPricingDeposit(quoteNoDeposit, '125')
+  assert.equal(isSelfServeDepositEligible(quoteWithDeposit), true)
+  assert.equal(quoteWithDeposit.self_serve_deposit_enabled, true)
+  const validNewDeposit = validateProductPricingForm(quoteWithDeposit, 'en')
+  assert.equal(validNewDeposit.valid, true)
+  assert.equal(validNewDeposit.payload?.deposit_cents, 12500)
+  assert.equal(validNewDeposit.payload?.self_serve_deposit_enabled, true)
+
+  // 2. Custom quote product previously without deposit (e.g. legacy heuristic) defaults to true once deposit is entered
+  const quoteOnlySpecForm = buildProductPricingFormState({
+    pricing_mode: 'custom_quote',
+    currency_code: 'usd',
+    deposit_cents: null,
+    estimated_total_min_cents: 96000,
+    estimated_total_max_cents: 150000,
+    estimated_price_note: null,
+    self_serve_deposit_enabled: false,
+  })
+  assert.equal(quoteOnlySpecForm.self_serve_deposit_enabled, false)
+  const quoteOnlyEnteredDeposit = updateProductPricingDeposit(quoteOnlySpecForm, '200')
+  assert.equal(quoteOnlyEnteredDeposit.self_serve_deposit_enabled, true)
+  assert.equal(
+    validateProductPricingForm(quoteOnlyEnteredDeposit, 'zh-CN').payload?.self_serve_deposit_enabled,
+    true
+  )
+
+  // 3. Stored custom_quote spec with positive deposit & missing self_serve_deposit_enabled defaults to true
+  const omittedFlagSpec = {
+    pricing_mode: 'custom_quote' as const,
+    currency_code: 'usd',
+    deposit_cents: 15000,
+    estimated_total_min_cents: 96000,
+    estimated_total_max_cents: 150000,
+    estimated_price_note: null,
+  }
+  assert.equal(isStoredSpecSelfServeEnabled(omittedFlagSpec), true)
+  assert.equal(buildProductPricingFormState(omittedFlagSpec).self_serve_deposit_enabled, true)
+
+  // 4. Existing stored spec with explicit self_serve_deposit_enabled: false preserves false across load, deposit edits, and save
+  const optedOutSpec = {
+    pricing_mode: 'custom_quote' as const,
+    currency_code: 'usd',
+    deposit_cents: 12500,
+    estimated_total_min_cents: 96000,
+    estimated_total_max_cents: 150000,
+    estimated_price_note: null,
+    self_serve_deposit_enabled: false,
+  }
+  assert.equal(isStoredSpecSelfServeEnabled(optedOutSpec), false)
+  const optedOutForm = buildProductPricingFormState(optedOutSpec)
+  assert.equal(optedOutForm.self_serve_deposit_enabled, false)
+  assert.equal(isSelfServeDepositEligible(optedOutForm), true)
+
+  const optedOutValidation = validateProductPricingForm(optedOutForm, 'en')
+  assert.equal(optedOutValidation.valid, true)
+  assert.equal(optedOutValidation.payload?.self_serve_deposit_enabled, false)
+  assert.equal(Object.hasOwn(optedOutValidation.payload!, 'self_serve_deposit_enabled'), true)
+
+  // Retyping deposit (clear -> new positive amount) on an opted-out spec MUST NOT silently re-enable self-serve
+  const retypedOptedOut = updateProductPricingDeposit(
+    updateProductPricingDeposit(optedOutForm, ''),
+    '250'
+  )
+  assert.equal(retypedOptedOut.self_serve_deposit_enabled, false)
+  assert.equal(validateProductPricingForm(retypedOptedOut, 'en').payload?.self_serve_deposit_enabled, false)
+
+  // Explicit toggle on clears opt-out; toggling off re-applies opt-out
+  const reEnabled = updateProductPricingSelfServe(retypedOptedOut, true)
+  assert.equal(reEnabled.self_serve_deposit_enabled, true)
+  const reDisabled = updateProductPricingSelfServe(reEnabled, false)
+  assert.equal(reDisabled.self_serve_deposit_enabled, false)
+  assert.equal(validateProductPricingForm(reDisabled, 'en').payload?.self_serve_deposit_enabled, false)
+
+  // 5. Clearing deposit or entering nonpositive deposit forces self_serve_deposit_enabled: false
+  assert.equal(hasPositiveDepositMajor(''), false)
+  assert.equal(hasPositiveDepositMajor('0'), false)
+  assert.equal(hasPositiveDepositMajor('-10'), false)
+  assert.equal(hasPositiveDepositMajor('12,34'), false)
+  assert.equal(hasPositiveDepositMajor('125.50'), true)
+
+  const clearedDeposit = updateProductPricingDeposit(quoteWithDeposit, '')
+  assert.equal(isSelfServeDepositEligible(clearedDeposit), false)
+  assert.equal(clearedDeposit.self_serve_deposit_enabled, false)
+  const clearedValidation = validateProductPricingForm(clearedDeposit, 'en')
+  assert.equal(clearedValidation.valid, true)
+  assert.equal(clearedValidation.payload?.deposit_cents, null)
+  assert.equal(clearedValidation.payload?.self_serve_deposit_enabled, false)
+
+  // Even if form somehow carries stale self_serve_deposit_enabled: true with empty deposit, payload MUST serialize false
+  const staleTrueNoDeposit = validateProductPricingForm(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '',
+      estimated_min_major: '1000',
+      estimated_max_major: '1500',
+      estimated_price_note: '',
+      self_serve_deposit_enabled: true,
+    },
+    'en'
+  )
+  assert.equal(staleTrueNoDeposit.valid, true)
+  assert.equal(staleTrueNoDeposit.payload?.self_serve_deposit_enabled, false)
+
+  // Well-formed nonpositive deposit values (0, 0.00, -1, -10.50, -$5, $-5) normalize cleanly to null / false
+  for (const rawNonPositive of ['0', '0.00', '$0', '-0', '-1', '-10.50', '-$5', '$-5']) {
+    const nonPosForm = updateProductPricingDeposit(quoteWithDeposit, rawNonPositive)
+    assert.equal(
+      isSelfServeDepositEligible(nonPosForm),
+      false,
+      `Expected ${rawNonPositive} to be ineligible`
+    )
+    assert.equal(nonPosForm.self_serve_deposit_enabled, false)
+    const res = validateProductPricingForm(nonPosForm, 'en')
+    assert.equal(res.valid, true, `Expected ${rawNonPositive} to normalize cleanly`)
+    assert.equal(res.payload?.deposit_cents, null)
+    assert.equal(res.payload?.self_serve_deposit_enabled, false)
+    assert.equal(Object.hasOwn(res.payload!, 'self_serve_deposit_enabled'), true)
+  }
+
+  // Malformed deposit strings, >2 decimal places, and bad commas MUST still fail validation
+  for (const rawInvalid of ['abc', '-abc', '1.234', '-1.234', '12,34', '-12,34', '--1', '-', '-$ $1']) {
+    const invalidForm = updateProductPricingDeposit(quoteWithDeposit, rawInvalid)
+    assert.equal(isSelfServeDepositEligible(invalidForm), false)
+    const res = validateProductPricingForm(invalidForm, 'en')
+    assert.equal(res.valid, false, `Expected malformed deposit ${rawInvalid} to be rejected`)
+    assert.ok(res.errors.deposit)
+  }
+
+  // Estimated min/max validation MUST remain strict (0 and negative values rejected)
+  const nonPosRange = validateProductPricingForm(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '0',
+      estimated_min_major: '0',
+      estimated_max_major: '-1',
+      estimated_price_note: '',
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(nonPosRange.valid, false)
+  assert.equal(nonPosRange.errors.deposit, undefined)
+  assert.ok(nonPosRange.errors.estimated_min)
+  assert.ok(nonPosRange.errors.estimated_max)
+
+  // 6. Switching to standard mode forces self_serve_deposit_enabled: false on form & serialized payload
+  const switchedStandard = updateProductPricingMode(quoteWithDeposit, 'standard')
+  assert.equal(switchedStandard.self_serve_deposit_enabled, false)
+  assert.equal(isSelfServeDepositEligible(switchedStandard), false)
+  const standardValidation = validateProductPricingForm(switchedStandard, 'en')
+  assert.equal(standardValidation.valid, true)
+  assert.equal(standardValidation.payload?.pricing_mode, 'standard')
+  assert.equal(standardValidation.payload?.deposit_cents, null)
+  assert.equal(standardValidation.payload?.self_serve_deposit_enabled, false)
+
+  // Switching back to custom_quote with pre-filled positive deposit (and no opt-out) re-enables self-serve
+  const switchedBackCustom = updateProductPricingMode(switchedStandard, 'custom_quote')
+  assert.equal(switchedBackCustom.self_serve_deposit_enabled, true)
+
+  // Switching to standard from an opted-out quote and back to custom_quote preserves opt-out
+  const optedOutSwitchedBack = updateProductPricingMode(
+    updateProductPricingMode(optedOutForm, 'standard'),
+    'custom_quote'
+  )
+  assert.equal(optedOutSwitchedBack.self_serve_deposit_enabled, false)
+})
+
+test('Custom quote heuristic hints and high-custom category tree descendants', () => {
   assert.equal(productHintsCustomQuote({ metadata: { requires_quote: true } }), true)
   assert.equal(productHintsCustomQuote({ metadata: {} }), false)
 

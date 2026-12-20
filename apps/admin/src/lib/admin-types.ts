@@ -92,6 +92,99 @@ export type PaymentCardItemKind =
   | 'new_draft_deposit'
   | 'active_order_installment'
   | 'active_order_balance'
+  | 'shipping_fee_bill'
+
+export type ShippingFeeBillSourceOrderType = 'native_order' | 'custom_order' | 'legacy_order'
+export type ShippingFeeBillStatus = 'unpaid' | 'paid' | 'cancelled' | 'refunded'
+
+export interface ShippingBillOverrideAudit {
+  action: 'ship' | 'fulfill'
+  action_id: string
+  staff_id: string
+  reason: string
+  at: string
+}
+
+export interface CreateShippingFeeBillInput {
+  source_order_type: ShippingFeeBillSourceOrderType
+  source_order_id?: string | null
+  source_order_no: string
+  customer_email: string
+  customer_id?: string | null
+  currency_code?: 'usd'
+  original_shipping_method?: string | null
+  requested_shipping_method: string
+  amount_cents: number
+  shipping_address_json?: Record<string, unknown> | null
+  note?: string | null
+}
+
+export interface ShippingFeeBillDTO {
+  id: string
+  bill_no: string
+  status: ShippingFeeBillStatus
+  source_order_type: ShippingFeeBillSourceOrderType
+  source_order_id: string | null
+  source_order_no: string
+  customer_email: string
+  customer_id: string | null
+  currency_code: 'usd' | string
+  original_shipping_method: string | null
+  requested_shipping_method: string
+  amount_cents: number
+  shipping_address_json: Record<string, unknown> | null
+  note: string | null
+  paid_total_cents: number
+  refunded_total_cents: number
+  paid_payment_card_id: string | null
+  provider: string | null
+  provider_payment_id: string | null
+  paid_at: string | null
+  cancelled_at: string | null
+  cancelled_by_staff_id: string | null
+  cancel_reason: string | null
+  override_ship_audit_json: ShippingBillOverrideAudit[] | null
+  created_by_staff_id: string
+  version: number
+  created_at: string
+  updated_at: string
+  deleted_at: string | null
+}
+
+export interface UnpaidShippingBillSummary {
+  id: string
+  bill_no: string
+  status: 'unpaid' | ShippingFeeBillStatus
+  amount_cents: number
+  currency_code: string
+  source_order_type: ShippingFeeBillSourceOrderType
+  source_order_id: string | null
+  source_order_no: string
+  original_shipping_method: string | null
+  requested_shipping_method: string
+}
+
+export interface UnpaidShippingBillWarning {
+  code: 'UNPAID_SHIPPING_BILL_WARNING'
+  message: string
+  unpaid_shipping_bills: UnpaidShippingBillSummary[]
+}
+
+export interface ShippingFeeBillRefundDTO {
+  id: string
+  refund_no: string
+  shipping_fee_bill_id: string | null
+  custom_order_id: string | null
+  tranche_id: string | null
+  payment_intent_id: string | null
+  amount_cents: number
+  currency_code: string
+  provider: string
+  provider_refund_id: string | null
+  status: RefundStatus
+  failure_reason: string | null
+  completed_at: string | null
+}
 export type OutboxDeliveryChannel = 'webhook' | 'amqp' | 'customer_email'
 export type OutboxStatus = 'pending' | 'processing' | 'delivered' | 'dead_letter' | 'suppressed'
 export type RefundStatus = 'pending' | 'succeeded' | 'failed'
@@ -315,15 +408,37 @@ export interface CustomOrderDetailResponse {
 }
 
 export interface AdminPaymentCardItem {
+  item_type?: 'custom_order' | 'shipping_fee_bill'
   target_type?: string
-  custom_order_id: string
-  custom_order_no: string
+  custom_order_id?: string
+  custom_order_no?: string
+  shipping_fee_bill_id?: string
+  bill_no?: string
+  source_order_type?: ShippingFeeBillSourceOrderType
+  source_order_id?: string | null
+  source_order_no?: string
+  original_shipping_method?: string | null
+  requested_shipping_method?: string
   item_kind?: PaymentCardItemKind
   label?: string
   amount_cents: number
   suggested_amount_cents: number
   allow_amount_edit: false
   allow_customer_deselect: boolean
+}
+
+export interface AdminPaymentCardSettledItem {
+  item_type?: 'custom_order' | 'shipping_fee_bill'
+  custom_order_id?: string
+  custom_order_no?: string
+  shipping_fee_bill_id?: string
+  bill_no?: string
+  source_order_type?: ShippingFeeBillSourceOrderType
+  source_order_id?: string | null
+  source_order_no?: string
+  original_shipping_method?: string | null
+  requested_shipping_method?: string
+  allocated_amount_cents: number
 }
 
 export interface AdminPaymentCard {
@@ -336,6 +451,8 @@ export interface AdminPaymentCard {
   currency_code: string
   total_amount_cents: number
   settled_total_cents: number | null
+  settled_items?: AdminPaymentCardSettledItem[] | null
+  deselected_order_ids?: string[] | null
   ocean_over_limit: boolean
   ocean_exempt?: boolean
   allow_item_deselect: boolean
@@ -566,6 +683,13 @@ export interface LegacyWpOrderRaw {
   line_items?: LegacyWpItemRaw[]
 }
 
+export interface ManualInvoiceItem {
+  title: string
+  quantity: number
+  unit_price: number
+  thumbnail?: string
+}
+
 export interface LegacyInvoiceRecord {
   id: string
   display_id: number | string
@@ -573,15 +697,105 @@ export interface LegacyInvoiceRecord {
   paid_at?: string | null
   amount: number
   currency_code: string
-  status: 'paid' | 'unpaid' | 'canceled' | string
+  status: 'paid' | 'unpaid' | 'failed' | 'on_hold' | 'refunded' | 'canceled' | 'cancelled'
+  payment_reason?: 'echeck'
   email: string
   invoice_email?: string
   note?: string
   customer_note?: string
+  contact_version?: number
   payment_path?: string
   payment_url?: string
   created_by?: string
-  items?: Array<{ title: string; quantity: number; unit_price: number; thumbnail?: string }>
+  creator_name?: string
+  no_ocean_limit?: boolean
+  order_status?: string
+  shipping_address?: Record<string, string | null | undefined> | null
+  billing_address?: Record<string, string | null | undefined> | null
+  items?: ManualInvoiceItem[]
+}
+
+export interface ManualInvoiceSummary {
+  date: string
+  time_zone: string
+  currency_code: string
+  paid_count: number
+  total: number
+}
+
+export interface ManualInvoiceListResponse {
+  invoices: LegacyInvoiceRecord[]
+  count: number
+  limit: number
+  offset: number
+  summary?: ManualInvoiceSummary
+}
+
+export interface ManualInvoicePaymentRecord {
+  id: string
+  provider_id?: string | null
+  amount?: number | string | null
+  currency_code?: string | null
+  status?: string | null
+  created_at?: string | null
+  authorized_at?: string | null
+  captured_at?: string | null
+  canceled_at?: string | null
+  payment_session_id?: string | null
+  transaction_id?: string | null
+  provider_order_id?: string | null
+  refund_id?: string | null
+  captures?: Array<{ id: string; amount: number; created_at: string }>
+  receipt?: {
+    payment_id?: string | null
+    order_number?: string | null
+    payment_status?: string | null
+    details?: string | number | null
+    card_last_four?: string | null
+  } | null
+}
+
+export interface ManualInvoiceRefundRecord {
+  id: string
+  amount: number
+  created_at: string
+  note?: string | null
+  payment_id?: string | null
+}
+
+export interface ManualInvoiceNotificationRecord {
+  type?: string | null
+  channel?: string | null
+  recipient?: string | null
+  state?: string | null
+  sent_at?: string | null
+  attempts?: string | number | null
+  last_error?: string | null
+}
+
+export interface ManualInvoiceHistoryEvent {
+  id?: string | number
+  operation?: string
+  actor?: string | null
+  actor_name?: string | null
+  occurred_at?: string | null
+  summary?: string | null
+  [key: string]: unknown
+}
+
+export interface ManualInvoiceDetailResponse {
+  invoice: LegacyInvoiceRecord
+  payments: ManualInvoicePaymentRecord[]
+  attempts: ManualInvoicePaymentRecord[]
+  captured_amount: number
+  refunded_amount: number
+  refunds: ManualInvoiceRefundRecord[]
+  notifications: ManualInvoiceNotificationRecord[]
+  history?: {
+    events: ManualInvoiceHistoryEvent[]
+    next_cursor: string | number | null
+  }
+  time_zone?: string
 }
 
 export interface AdminCustomerAddress {

@@ -1,4 +1,5 @@
-import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { UnpaidShippingBills } from '../modules/customization/shipping-guard'
+import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { crmPrincipal } from './crm-integration-auth'
 import { currentStaffGrant, allowsStaffRequest, type StaffGrant } from './staff-access'
 import { oceanPolicy } from './payment-policy'
@@ -41,12 +42,17 @@ export function endpoint(access: Access, execute: Execute, status = 200, accepte
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new CustomizationError(400, 'INVALID_BODY', 'Expected a JSON object')
       if (access !== 'staff' && req.method === 'POST' && Object.keys(body).some(key => !acceptedFields.has(key)))
         throw new CustomizationError(400, req.params.artifactId ? 'INVALID_ARTIFACT_FIELD' : 'INVALID_PAYMENT_FIELD', 'Unsupported request field')
-      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.product_id ?? req.params.intentId ?? req.params.token ?? req.params.id, artifactId: req.params.artifactId, body, ip: req.ip, cardToken: req.params.token })
+      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.product_id ?? req.params.intentId ?? req.params.token ?? req.params.id, artifactId: req.params.artifactId, body, ip: req.ip, cardToken: req.params.token,
+        idempotencyKey: req.headers?.['idempotency-key'],
+        salesChannelIds: (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids ?? [] })
       return res.status(status).json(result)
     } catch (e) {
+      if (e instanceof UnpaidShippingBills) return res.status(409).json(e.response())
       if (e instanceof ContractValidationError) {
         return res.status(e.httpStatus).json(access === 'staff' ? e.toJSON() : { code: e.code, message: e.message })
       }
+      if (e instanceof CustomizationError && e.code === 'SHIPPING_BILL_NOT_PAYABLE')
+        return res.status(409).json({ code: e.code, message: e.message })
       if (e instanceof CardConflict) return res.status(409).json({ code: e.code, message: e.message, conflicts: e.conflicts })
       if (access === 'card' && !req.params.intentId && ((e instanceof CustomizationError && e.httpStatus === 409) || (e as { code?: string }).code === '23505')) {
         return res.status(409).json({ code: 'COMBINED_PAYMENT_CONFLICT', message: 'Payment conflicts with an existing record',

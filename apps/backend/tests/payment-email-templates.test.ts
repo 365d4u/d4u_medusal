@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import nodemailer from 'nodemailer'
 import { customEmailSender, receiptMail } from '../src/adapters/custom-outbox-email'
@@ -43,6 +45,15 @@ function messages() {
   ]
 }
 
+test('Backend sources do not reintroduce the former support address', () => {
+  const src = join(__dirname, '../src')
+  for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+    if (/\.(?:[cm]?[jt]sx?|json|html|txt|md)$/i.test(file)) {
+      assert.doesNotMatch(readFileSync(join(src, file), 'utf8'), /support@custom365d\.com/i, file)
+    }
+  }
+})
+
 test('All four mail types share the official image, padded preview, accessible colors and brand footer', t => {
   setEnv(t, 'EMAIL_BRAND_LOGO_LIGHT_URL')
   const logo = 'https://img.3654u.top/c365/brand/logo-365d4u-light.png'
@@ -58,9 +69,10 @@ test('All four mail types share the official image, padded preview, accessible c
     ]) assert.ok(html.includes(part), part)
     assert.match(html, /<body[^>]*>\s*<div[^>]*display:none[^>]*>[^<]+(?:\u200C\u00A0){90}<\/div>/)
     assert.doesNotMatch(html, /cid:|#1990c6|#7f54b3|border="1"|<script|instagram/i)
+    assert.match(html, /href="mailto:support@365d4u\.com"/)
     for (const footer of ['365D4U | Custom365D · Masterpiece Innovation Design Co., Limited.',
-      '365d4u.com & custom365d.com are the same brand · Need help? support@custom365d.com']) {
-      assert.ok(html.replace(/<[^>]*>/g, '').includes(footer.replace('&', '&amp;')))
+      'Need help? support@365d4u.com']) {
+      assert.ok(html.replace(/<[^>]*>/g, '').includes(footer))
       assert.ok(text.includes(footer))
     }
   }
@@ -87,7 +99,8 @@ test('Editable invoice defaults pass validation and optional notes have no orpha
     for (const part of ['Order #200001', 'Complete your payment', 'Total Due', '$450.00 USD', 'Signet ring × 2',
       'Complete Payment Securely', `href="${invoice.payment_url}"`, 'Visit our store', `href="${origin}"`])
       assert.ok(html.includes(part), part)
-    assert.doesNotMatch(html, /\{\{|Shipping|Taxes|\$0\.00|SUPPORT@CUSTOM365D\.COM|advisor’s note/)
+    assert.match(html, /href="mailto:support@365d4u\.com"/)
+    assert.doesNotMatch(html, /\{\{|Shipping|Taxes|\$0\.00|SUPPORT@365D4U\.COM|advisor’s note/)
   }
   assert.doesNotMatch(mail.text, /advisor’s note/)
   assert.ok(renderInvoiceEmail(invoice, origin).text.includes(invoice.customer_note))

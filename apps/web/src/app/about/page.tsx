@@ -5,6 +5,7 @@ import { EditorialSection } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { ABOUT_PILLARS, CRAFTSMANSHIP_SETTING_SHOWCASE } from '@/content/pages/brand'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import { VERIFIED_EDITORIAL_MEDIA } from '@/content/pages/editorial-routes'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 import { toSafeImageUrl } from '@/lib/media-url'
@@ -110,11 +111,13 @@ export default function AboutPage() {
               </p>
               <p className="m-0">
                 365D4U / Custom365D provides custom jewelry design, production updates,
-                order support, and after-sales support for customers in North America and
-                worldwide. <strong className="text-[#0B0B0B]">365d4u.com</strong> is our
-                official custom jewelry website, and{' '}
-                <strong className="text-[#0B0B0B]">custom365d.com</strong> is used for
-                customer support and social media communication.
+                and after-sales support for customers in North America and worldwide.{' '}
+                <strong className="text-[#0B0B0B]">365d4u.com</strong> is our official
+                website. For help with an order, email{' '}
+                <a href={SITE_CONTACT_CONFIG.email.href} className="underline">
+                  {SITE_CONTACT_CONFIG.email.displayValue}
+                </a>
+                .
               </p>
             </div>
           </div>

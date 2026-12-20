@@ -14,6 +14,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'order-management',
   'legacy-orders',
   'invoices',
+  'shipping-fee-bills',
   'payment-reconciliation',
   'customers',
   'products',
@@ -107,7 +108,6 @@ export function validateAdminProxySegments(
     }
   }
 
-  // Explicitly block legacy invoice creation via BFF (Phase 1 read-only archive policy)
   return {
     ok: true,
     adminPath: `/admin/${normalized.map(s => encodeURIComponent(s)).join('/')}`,

@@ -830,14 +830,14 @@ export function StoreSettingsPanel() {
                       <div>
                         <AlertTitle>
                           {t(
-                            '检测到该分区的服务端版本已变更（已保留您的本地未保存草稿）',
-                            'Remote section version changed (your unsaved local draft was preserved)'
+                            '该分区配置已被他人更新（已保留您的本地未保存草稿）',
+                            'This section was updated elsewhere (your unsaved local draft was preserved)'
                           )}
                         </AlertTitle>
                         <AlertDescription>
                           {t(
-                            '您编辑期间远端已产生新版本。直接保存将被服务端乐观锁拦截；可先复制本地改动，再点击「采用服务端最新配置」同步。',
-                            'Another update occurred on the server while you had unsaved edits. Saving against the old revision will be rejected; copy your edits and adopt the latest server version.'
+                            '您编辑期间配置已被他人更新。直接保存会被拦截，请先同步最新配置；如需保留本地改动，可先复制后再同步。',
+                            'This section was updated while you were editing. Saving now will be blocked; copy your local edits and sync the latest settings first.'
                           )}
                         </AlertDescription>
                       </div>
@@ -850,7 +850,7 @@ export function StoreSettingsPanel() {
                         data-testid="website-conflict-accept-remote-btn"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
-                        {t('采用服务端最新配置', 'Adopt Latest Server Version')}
+                        {t('同步最新配置', 'Sync Latest Settings')}
                       </Button>
                     </div>
                   </Alert>
@@ -889,7 +889,7 @@ export function StoreSettingsPanel() {
                         <div>
                           <CardTitle className="flex items-center gap-2 text-base">
                             <Megaphone className="h-4 w-4" />
-                            {t('顶栏公告条配置（top_ads）', 'Top Announcement Bar (top_ads)')}
+                            {t('顶栏公告条配置', 'Top Announcement Bar')}
                           </CardTitle>
                           <CardDescription>
                             {t(

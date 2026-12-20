@@ -108,7 +108,7 @@ export async function POST(request: Request) {
     })
   } catch {
     return NextResponse.json(
-      { code: 'UPSTREAM_UNAVAILABLE', message: 'Medusa 上传服务暂不可达 / Upload backend unreachable.' },
+      { code: 'UPSTREAM_UNAVAILABLE', message: '上传服务暂不可达 / Upload backend unreachable.' },
       { status: 503, headers: { 'Cache-Control': 'private, no-store' } }
     )
   }

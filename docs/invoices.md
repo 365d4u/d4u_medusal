@@ -10,19 +10,38 @@
 
 后台侧栏“账单 / Invoices”可创建和查询账单。创建页为英文界面，只需填写名称和金额，名称默认 Custom Piece，默认一条明细、数量为 1；金额为 USD 最终应收金额，包含需要收取的税费和运费。客户在付款页填写邮箱、收货和账单地址。既有多明细账单仍可正常查看和支付。
 
-创建后会立即生成原生 Medusa 待付款订单和短付款链接，格式为 `/payit/订单号/mo_xxxxxxx`。短码为 mo_ 前缀加 7 位小写字母/数字，总共 10 个字符，后缀不含连字符或下划线；已创建账单自动使用同样格式，旧的 `checkout/order-pay` 链接验证后跳转到短链接，支付返回参数仍保留。短码从原有随机密钥稳定派生，无需重建订单。付款页面与公开账单接口设有访问频率限制。账单列表提供“查看付款页”“复制链接”；原生 Orders 详情也有“账单付款页面”卡片。付款确认后，同一订单更新为已收款，不会另建一张订单。支付确认后跳到独立的 Order received 页面，显示收款日期、支付方式、明细和账单地址。再次打开原付款链接时保留原地址并显示已付款提示和联系入口。
+创建后会立即生成原生 Medusa 待付款订单。账单列表、原生 Orders 详情、邮件和支付渠道回跳统一使用 `/pay/inv_<base36(display_id)>.<24 字符 base64url 摘要>`。新旧账单均从原有随机密钥派生链接，无需重建订单或迁移数据。付款确认后，同一订单更新为已收款，禁止重复支付。
+
+### 统一收款入口（Item 186）
+
+使用共享契约 `isUnifiedInvoiceToken` 区分人工账单和支付卡片。句点只出现在账单令牌中。编号部分是可逆的路由提示，后端按 `invoice:<十进制编号>` 查询后还会校验完整令牌。令牌持有人可查看并支付账单，请按私密链接处理。
+
+前端请求均带 `x-publishable-api-key`，无需客户身份。下表路径相对于 `/store/invoices/by-token/:token`，响应禁止缓存和传出来源页。
+
+| 方法与后缀 | 请求 | HTTP 200 响应 |
+| --- | --- | --- |
+| `GET` | 无 | `{ invoice }`，含 `payment_path`、`payment_choice` 和可用支付方式 |
+| `POST /method` | `provider_id` 和当前 `payment_version` | `{ invoice }`，下次请求使用返回的 `payment_choice.version` |
+| `POST /payment` | 同上，另传 `email`、`shipping_address`、`ip_address`，若 `same_address=false` 还需 `billing_address` | `{ session: { id, provider_id, data } }` |
+| `POST /complete` | `{}` | `{ invoice }`，仅 `status=paid` 表示收款已确认 |
+
+对于 `/payit/:number/:key` 和 `/checkout/order-pay/:number/?key=...`，用 `x-invoice-key` 携带原密钥请求 `GET /store/invoices/:number`。成功后向返回的同站 `invoice.payment_path` 发送 302，保留 `payment_return=1`，清除旧密钥。响应设置 `Cache-Control: private, no-store` 与 `Referrer-Policy: no-referrer`。旧编号接口继续接受 `mo_`、`wc_order_`、64 位 hex 和统一令牌。无效链接返回 404。
+
+### 支付状态和实时更新
+
+- `unpaid`（待支付）和 `failed`（支付失败）允许付款、切换支付方式。员工可修改联系方式、重发邮件或作废账单，作废前仍须确认没有未处理的支付尝试。
+- `on_hold`（付款审核中）表示渠道尚在确认，或已确认但尚未入账。仅在 `payment_reason=echeck` 时提示 PayPal 电子支票待清算。请勿重复付款。渠道明确拒付后可重试。
+- `paid`（已支付）包含部分退款的已付账单。全额退款显示 `refunded`（已退款），作废显示 `canceled`（已作废）。这三种状态和审核中的账单均禁止再次付款、编辑、重发和作废。
+- 支付渠道的 `return_path` 和 `back_path` 均为统一链接加 `?payment_return=1`，`cancel_path` 为原链接。回跳参数不代表收款成功，应以服务端状态为准。
+- 使用 SSE 的付款页通过 `GET /store/invoices/:number/events` 订阅状态，请求携带 `x-publishable-api-key` 和 `x-invoice-key`（可用统一令牌）。首次连接及重连均读取当前状态。事件名为 `payment-status`，数据包含 `status` 和可选的 `payment_reason`。仅 `unpaid` 和 `on_hold` 保持连接。代理需支持流式响应，服务端设置 `X-Accel-Buffering: no`，每 15 秒发送心跳并复查状态。收到数据库通知时也会立即复查，无需在 Medusa 原生表上安装触发器。
 
 新建原生订单与账单共用递增序列，起点为 **200000**。旧原生订单和导入的 WordPress 历史订单号保持不变；数据库事务失败等情况可能导致正常的序列空号。`apps/backend/src/scripts/set-order-number-start.ts` 只提高序列、不回退现有号码。
-
-银行或渠道确认支付失败后，原付款页会显示错误并允许重试或切换付款方式。PayPal 待清算显示 On hold，只有渠道返回 eCheck 时显示电子支票说明。待清算账单禁止重复付款，页面通过 SSE 接收清算结果，成功后进入 Order received，被拒后恢复付款入口。已在 Medusa 记录的全额退款会关闭原付款链接并显示 Refunded。部分退款后订单仍显示为已付款。
 
 ## 页面与飞书嵌入
 
 客户付款页复用用户提供的 WordPress order-pay 页结构、样式、页头、保障图片、商品表格和地址区域。旧 WordPress nonce、订单密钥、支付脚本及 iframe 已清除，收款由本项目 Medusa 支付会话接管。信用卡数据进入 Oceanpayment 托管 iframe，不进入本项目后端。
 
-付款页通过同域 SSE 接收账单状态，首次连接和重连时读取数据库状态。Oceanpayment 回执通过验签并入账后，PostgreSQL 通知后端向该账单的浏览器推送 `paid`，页面自动跳到 `/thank-you`。PayPal 返回时仍提交一次已批准付款的完成请求，随后同样通过 SSE 接收状态。部署时对该环境的数据库执行 `scripts/sql/invoice-payment-events.sql`，安装入账提交后的通知触发器。代理需保留流式响应，应用设置 `X-Accel-Buffering: no` 并每 15 秒发送心跳。
-
-独立创建页面支持移动端，可在浏览器或飞书网页容器打开；允许飞书/Lark 域内的 iframe 嵌入。飞书应用主页 `/app/invoices` 跳转到独立账单页面并启动飞书登录；应用可见范围内的同企业员工自动拥有创建和查看账单权限，完整后台管理权限只授予配置的管理员身份。前台顾客登录与员工登录隔离。原生后台内打开账单则复用后台登录状态。详见 `feishu-sso.md`。Apple Pay 测试域名白名单由用户于 2026-09-23 确认已完成，随后启用入口。
+独立创建页面支持移动端，可在浏览器或飞书网页容器打开；允许飞书/Lark 域内的 iframe 嵌入。飞书应用主页 `/app/invoices` 跳转到独立账单页面并启动飞书登录；开启 `FEISHU_ADMIN_ONLY=true` 后仅允许已配置的管理员通过飞书登录，其他情况下按员工授权控制账单访问。前台顾客登录与员工登录隔离。原生后台内打开账单则复用后台登录状态。详见 `feishu-sso.md`。Apple Pay 测试域名白名单由用户于 2026-09-23 确认已完成，随后启用入口。
 
 ## 账单统计、详情与 Email / Note（2026-09-24）
 

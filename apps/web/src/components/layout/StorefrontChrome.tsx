@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { usePathname } from 'next/navigation'
 import { SiteFooter } from '@/components/layout/SiteFooter'
 import { SiteHeader } from '@/components/layout/SiteHeader'
+import { StatementVideo } from '@/components/storefront/StatementVideo'
 import { DailyShipmentsToast } from '@/components/storefront/DailyShipmentsToast'
 import { FloatingContactWidget } from '@/components/storefront/FloatingContactWidget'
 import { isStandaloneAuthPath } from '@/lib/login-showcase'
@@ -32,30 +33,34 @@ export function StorefrontChrome({
   const pathname = usePathname()
   const maskSensitiveRoute = isSensitivePrivacyRoute(pathname)
 
-  if (isStandaloneAuthPath(pathname)) {
-    return (
-      <main id="main-content" className="min-h-dvh flex-1 flex flex-col" data-clarity-mask="true">
-        {children}
-      </main>
-    )
-  }
+  const standalone = isStandaloneAuthPath(pathname)
 
   return (
     <>
-      <SiteHeader
-        announcement={announcement}
-        announcements={announcements}
-        navItems={navItems}
-      />
-      <div
-        className="flex-1 flex flex-col"
-        {...(maskSensitiveRoute ? { 'data-clarity-mask': 'true' } : {})}
-      >
-        {children}
-      </div>
-      <DailyShipmentsToast />
-      <FloatingContactWidget />
-      <SiteFooter />
+      {standalone ? (
+        <main id="main-content" className="min-h-dvh flex-1 flex flex-col" data-clarity-mask="true">
+          {children}
+        </main>
+      ) : (
+        <>
+          <SiteHeader
+            announcement={announcement}
+            announcements={announcements}
+            navItems={navItems}
+          />
+          <div
+            className="flex-1 flex flex-col"
+            {...(maskSensitiveRoute ? { 'data-clarity-mask': 'true' } : {})}
+          >
+            {children}
+          </div>
+        </>
+      )}
+      <FloatingContactWidget>
+        <StatementVideo />
+        <DailyShipmentsToast />
+      </FloatingContactWidget>
+      {!standalone && <SiteFooter />}
     </>
   )
 }

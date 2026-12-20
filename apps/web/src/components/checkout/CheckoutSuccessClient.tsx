@@ -12,6 +12,7 @@ import {
   type OrderReceiptCookiePayload,
 } from '@/lib/cart-api'
 import { formatDateTime, formatMajorDecimalCurrency } from '@/lib/format'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export function CheckoutSuccessClient() {
   const { clearCartLocal } = useCart()
@@ -150,10 +151,10 @@ export function CheckoutSuccessClient() {
             Every 365D4U piece is covered by our 1.5-year complimentary warranty
             and shipped with full insurance. Questions? Email{' '}
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#111111] underline"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>
             .
           </p>

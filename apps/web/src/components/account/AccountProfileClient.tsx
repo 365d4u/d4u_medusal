@@ -19,6 +19,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 function describeAllDevicesSignOutFailure(res: {
   status?: number
@@ -344,7 +345,7 @@ function ProfileSecurityContent({ ctx }: { ctx: AccountShellContext }) {
         }
         if (err.code === 'IDENTITY_CONFLICT') {
           setPasswordError(
-            'We found a conflict with multiple account records for this email. Please contact support@custom365d.com for assistance.'
+            `We found a conflict with multiple account records for this email. Please contact ${SITE_CONTACT_CONFIG.email.displayValue} for assistance.`
           )
           return
         }

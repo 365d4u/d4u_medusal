@@ -129,7 +129,7 @@ export async function unchangedNativePrices(db: Connection, productId: string, i
 function migrationMatch(spec: CustomProductPricingSpec | null, deposit: number | null) {
   return spec?.updated_by === actor && spec.pricing_mode === 'custom_quote' && spec.currency_code === 'usd' &&
     spec.deposit_cents === deposit && spec.estimated_total_min_cents === null && spec.estimated_total_max_cents === null &&
-    spec.estimated_price_note === null && !spec.self_serve_deposit_enabled
+    spec.estimated_price_note === null && spec.self_serve_deposit_enabled === (deposit !== null)
 }
 
 type Run = {

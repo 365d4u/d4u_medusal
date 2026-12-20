@@ -7,7 +7,10 @@ type SpecRow = Omit<CustomProductPricingSpec, 'updated_at'> & { updated_at: Date
 export type ProductSpecInput = Pick<CustomProductPricingSpec, 'product_id' | 'pricing_mode' | 'updated_by'> & Partial<StoreCustomProductPricing>
 
 function dto(row: SpecRow): CustomProductPricingSpec {
-  return { ...row, updated_at: new Date(row.updated_at).toISOString() }
+  // Historical imports may use nonpositive amounts for an absent deposit.
+  const deposit = row.deposit_cents !== null && row.deposit_cents > 0 ? row.deposit_cents : null
+  return { ...row, deposit_cents: deposit, updated_at: new Date(row.updated_at).toISOString(),
+    self_serve_deposit_enabled: row.pricing_mode === 'custom_quote' && deposit !== null && row.self_serve_deposit_enabled }
 }
 
 export async function listProductSpecsByProductIds(db: Connection, productIds: string[]) {
@@ -19,8 +22,10 @@ export async function listProductSpecsByProductIds(db: Connection, productIds: s
   return specs
 }
 
-export async function getProductSpecByProductId(db: Connection, productId: string) {
-  return (await listProductSpecsByProductIds(db, [productId])).get(productId) ?? null
+export async function getProductSpecByProductId(db: Connection, productId: string, lockForCheckout = false) {
+  const {rows} = await db.query<SpecRow>(`SELECT ${columns}, updated_at FROM d4u_custom_product_spec
+    WHERE product_id = $1 AND deleted_at IS NULL ${lockForCheckout ? 'FOR SHARE' : ''}`, [productId])
+  return rows[0] ? dto(rows[0]) : null
 }
 
 export async function upsertProductSpec(db: Connection, input: ProductSpecInput): Promise<CustomProductPricingSpec>

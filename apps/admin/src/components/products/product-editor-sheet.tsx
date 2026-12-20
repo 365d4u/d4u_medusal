@@ -44,12 +44,16 @@ import {
   buildVariantPriceUpdatePayload,
   formatVariantPriceSummary,
   generateSlugHandle,
+  isSelfServeDepositEligible,
   MAX_ESTIMATED_PRICE_NOTE_LENGTH,
   normalizeProductAttributes,
   PRODUCT_ATTRIBUTE_FLAG_KEYS,
   PRODUCT_ATTRIBUTE_TEXT_KEYS,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
+  updateProductPricingDeposit,
+  updateProductPricingMode,
+  updateProductPricingSelfServe,
   validateProductPricingForm,
   validateR2PresignedPutUrl,
   validateVideoFileForR2,
@@ -394,7 +398,7 @@ export function ProductEditorSheet({
       if (signal?.aborted || seq !== reqSeqRef.current) return
       setPricingSource(s.source)
       setPricingUpdatedAt(s.spec?.updated_at ?? null)
-      setPricingForm(buildProductPricingFormState(s.resolved_pricing))
+      setPricingForm(buildProductPricingFormState(s.spec ?? s.resolved_pricing))
       setPricingDirty(false)
       setPricingLoadState({ status: 'loaded', loadedProductId: targetId })
     } catch (err) {
@@ -574,6 +578,12 @@ export function ProductEditorSheet({
     () => (pricingForm ? validateProductPricingForm(pricingForm, locale) : null),
     [pricingForm, locale]
   )
+  const selfServeEligible = React.useMemo(
+    () => (pricingForm ? isSelfServeDepositEligible(pricingForm) : false),
+    [pricingForm]
+  )
+  const selfServeChecked = selfServeEligible && Boolean(pricingForm?.self_serve_deposit_enabled)
+  const selfServeDisabled = savingPricing || !canWritePricing || !selfServeEligible
 
   const isProductIntegrityValid = React.useMemo(() => {
     if (!activeId) return true
@@ -854,7 +864,7 @@ export function ProductEditorSheet({
   const handlePricingModeChange = (mode: CustomProductPricingMode) => {
     if (!isPricingLoaded || !pricingForm || !canWritePricing || savingPricing) return
     if (pricingForm.pricing_mode === mode) return
-    setPricingForm(prev => (prev ? { ...prev, pricing_mode: mode } : prev))
+    setPricingForm(prev => (prev ? updateProductPricingMode(prev, mode) : prev))
     setPricingDirty(true)
     setPricingSaveError(null)
   }
@@ -2034,8 +2044,9 @@ export function ProductEditorSheet({
                                 placeholder="100"
                                 value={pricingForm.deposit_major}
                                 onChange={e => {
+                                  const nextValue = e.target.value
                                   setPricingForm(prev =>
-                                    prev ? { ...prev, deposit_major: e.target.value } : prev
+                                    prev ? updateProductPricingDeposit(prev, nextValue) : prev
                                   )
                                   setPricingDirty(true)
                                   setPricingSaveError(null)
@@ -2156,35 +2167,65 @@ export function ProductEditorSheet({
                             )}
                           </div>
 
-                          {/* P1-9: Honest self_serve_deposit_enabled copy matching real backend/storefront */}
-                          <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/50 px-4 py-3">
-                            <div className="space-y-0.5">
+                          <div
+                            data-testid="pricing-self-serve-card"
+                            className={
+                              selfServeChecked
+                                ? 'flex items-center justify-between gap-4 rounded-lg border border-border bg-card px-4 py-3 transition-colors'
+                                : 'flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/40 px-4 py-3 transition-colors'
+                            }
+                          >
+                            <div className="min-w-0 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
-                                <ShieldCheck className="h-4 w-4 text-muted-foreground" />
-                                <Label htmlFor="pricing-self-serve" className="cursor-pointer">
-                                  {t('自助定金预留配置', 'Self-Serve Deposit Flag (Reserved)')}
+                                <ShieldCheck
+                                  className={
+                                    selfServeChecked
+                                      ? 'h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400'
+                                      : 'h-4 w-4 shrink-0 text-muted-foreground'
+                                  }
+                                />
+                                <Label
+                                  htmlFor="pricing-self-serve"
+                                  className={
+                                    selfServeDisabled
+                                      ? 'cursor-not-allowed text-muted-foreground'
+                                      : 'cursor-pointer text-foreground'
+                                  }
+                                >
+                                  {t('允许客户自助支付启动定金', 'Allow self-serve deposit checkout')}
                                 </Label>
-                                <Badge variant="muted" className="text-[10px] px-1.5 py-0">
-                                  {t('仅后端预留', 'Backend Reserved')}
-                                </Badge>
-                              </div>
-                              <p className="text-xs text-muted-foreground">
-                                {t(
-                                  '仅后端预留，暂不开放前台自助结账。',
-                                  'Backend reserved; does not enable storefront self-serve checkout yet.'
+                                {selfServeEligible && (
+                                  <Badge
+                                    variant={selfServeChecked ? 'success' : 'muted'}
+                                    className="text-[11px] px-2 py-0"
+                                    data-testid="pricing-self-serve-status"
+                                  >
+                                    {selfServeChecked
+                                      ? t('已开启', 'Enabled')
+                                      : t('已关闭', 'Disabled')}
+                                  </Badge>
                                 )}
-                              </p>
+                              </div>
+                              {!selfServeEligible && (
+                                <p
+                                  className="text-xs text-muted-foreground"
+                                  data-testid="pricing-self-serve-hint"
+                                >
+                                  {t('需先设置启动定金', 'Requires a deposit amount')}
+                                </p>
+                              )}
                             </div>
                             <Switch
                               id="pricing-self-serve"
                               data-testid="pricing-self-serve-switch"
-                              checked={pricingForm.self_serve_deposit_enabled}
-                              disabled={savingPricing || !canWritePricing}
+                              checked={selfServeChecked}
+                              disabled={selfServeDisabled}
                               onCheckedChange={checked => {
                                 setPricingForm(prev =>
-                                  prev ? { ...prev, self_serve_deposit_enabled: checked } : prev
+                                  prev ? updateProductPricingSelfServe(prev, checked) : prev
                                 )
                                 setPricingDirty(true)
+                                setPricingSaveError(null)
                               }}
                             />
                           </div>

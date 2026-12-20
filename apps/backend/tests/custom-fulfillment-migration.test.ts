@@ -1,3 +1,5 @@
+import { Migration20261220090000 } from '../src/modules/customization/migrations/Migration20261220090000'
+import { Migration20261217093605 } from '../src/modules/customization/migrations/Migration20261217093605'
 import assert from 'node:assert/strict'
 import { Migration20261209000000 } from '../src/modules/customization/migrations/Migration20261209000000'
 import { Migration20261209000001 } from '../src/modules/customization/migrations/Migration20261209000001'
@@ -96,6 +98,19 @@ async function verifyMigrations(db: Connection) {
   assert.equal((await db.query('SELECT settlement_sequence FROM d4u_order_settlement')).rows[0].settlement_sequence,2)
   await apply(Migration20261215081443,'up')
   await apply(Migration20261215081443,'up')
+  await apply(Migration20261217093605,'up')
+  await apply(Migration20261217093605,'up')
+  await db.query(`INSERT INTO d4u_custom_product_spec
+    (id, product_id, pricing_mode, deposit_cents, self_serve_deposit_enabled, deleted_at) VALUES
+    ('a','a','custom_quote',5000,false,null), ('b','b','standard',5000,true,null),
+    ('c','c','custom_quote',null,true,null), ('d','d','custom_quote',0,true,null),
+    ('e','e','custom_quote',-1,false,null), ('f','f','custom_quote',5000,false,now())`)
+  const specs = async () => (await db.query('SELECT * FROM d4u_custom_product_spec ORDER BY id')).rows
+  await apply(Migration20261220090000, 'up')
+  const migrated = await specs()
+  assert.deepEqual(migrated.map(s => s.self_serve_deposit_enabled), [true,false,false,false,false,false])
+  await apply(Migration20261220090000, 'up')
+  assert.deepEqual(await specs(), migrated)
   await verifyCheckoutCatalog(db)
 }
 

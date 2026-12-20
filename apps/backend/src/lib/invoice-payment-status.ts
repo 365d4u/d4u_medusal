@@ -35,6 +35,13 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
 
   const receipts = order.invoice_receipts ?? {}
   const sessions = collections.flatMap(collection => collection.payment_sessions ?? [])
+  // An installment authorization may settle asynchronously. A second
+  // payment must not be offered while that decision is outstanding.
+  if (sessions.some(session => {
+    if (session.data?.mode!=='installment') return false
+    const receipt = receipts[invoiceAttemptKey(session)]
+    return receipt && oceanFinality('notification',receipt)!=='declined'
+  })) return {status:'on_hold'}
   const held = sessions.map(session => receipts[invoiceAttemptKey(session)])
     .find(receipt => receipt?.status === 'pending' || receipt?.status === 'completed')
   if (held) return { status: 'on_hold', ...(held.reason === 'ECHECK' ? { payment_reason: 'echeck' } : {}) }

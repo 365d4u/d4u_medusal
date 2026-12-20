@@ -10,7 +10,7 @@ import { validInvoiceEmail } from '../../lib/invoice-note'
 import { redactPaymentUrlSecrets } from '../../lib/payment-url-redaction'
 import type { CustomDeliveryChannel, CustomOutboxEvent, CustomPaymentEvent } from '../../shared/contracts'
 import { allPaymentRows } from './index-scopes'
-import { conflict, forbidden, newId, notFound, staff, staffCapabilities, type Actor, type Connection, type CustomizationRuntime } from './store'
+import { CustomizationError, conflict, forbidden, newId, notFound, staff, staffCapabilities, type Actor, type Connection, type CustomizationRuntime } from './store'
 
 export function paymentEvent(aggregate_type: CustomPaymentEvent['aggregate_type'], aggregate_id: string,
   event_type: CustomPaymentEvent['event_type'], key: string, payload: CustomPaymentEvent['payload']): CustomPaymentEvent {
@@ -157,7 +157,8 @@ async function dispatchChannel(rt: CustomizationRuntime, channel: CustomDelivery
 
 // Check every selected unit against the captured tranche, native anchor and
 // current owner. A combined receipt is indivisible, never redirect part of it.
-async function verifyReceipt(db:Connection,event:Delivery) {
+async function verifyReceipt(rt:CustomizationRuntime,event:Delivery) {
+  const db=rt.reader
   const email=event.payload_json
   if (!Array.isArray(email?.items) || !email.items.length || !validInvoiceEmail(email.recipient??''))
     return 'INVALID_OUTBOX_PAYLOAD'
@@ -170,13 +171,37 @@ async function verifyReceipt(db:Connection,event:Delivery) {
     JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL
     WHERE t.deleted_at IS NULL AND t.status='captured'
       AND CASE WHEN $1='captured' THEN t.id=$2 AND t.payment_card_id IS NULL ELSE t.payment_card_id=$2 END`,[kind,id])
+  if (kind==='card-settled') {
+    const bills=await db.query(`SELECT id,bill_no AS order_no,source_order_no,customer_id,customer_email,status,
+      amount_cents,refunded_total_cents,currency_code,true AS shipping FROM d4u_shipping_fee_bill
+      WHERE paid_payment_card_id=$1 AND deleted_at IS NULL`,[id])
+    rows.push(...bills.rows)
+  }
   if (rows.length!==email.items.length || new Set(rows.map(r=>r.customer_id)).size!==1) return 'SUPPRESS_OWNER_CONFLICT'
+  let shippingOwner: string | undefined
   for (const r of rows) {
     const item=email.items.find((i:ReceiptEmail['items'][number])=>i?.order_id===r.id)
     if (item?.order_no!==r.order_no || item.amount_cents!==Number(r.amount_cents) ||
         r.currency_code!==email.currency_code) return 'INVALID_OUTBOX_PAYLOAD'
-    if ([r.current_email,r.customer_email,r.native_email].some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))
+    if (r.customer_email?.trim().toLowerCase()!==email.recipient.toLowerCase()) return 'SUPPRESS_RECIPIENT_CHANGED'
+    if (r.shipping) {
+      if (!r.customer_id) return 'SUPPRESS_OWNER_CONFLICT'
+      if (!shippingOwner) {
+        try { shippingOwner=(await rt.acl.resolveOrEnsureCustomer({customer_id:r.customer_id})).email }
+        catch (e) {
+          if (e instanceof CustomizationError && e.httpStatus===422) return 'SUPPRESS_OWNER_CONFLICT'
+          throw e
+        }
+      }
+      if (shippingOwner.trim().toLowerCase()!==email.recipient.toLowerCase()) return 'SUPPRESS_RECIPIENT_CHANGED'
+      if (item.item_type!=='shipping_fee_bill' || item.source_order_no!==r.source_order_no) return 'INVALID_OUTBOX_PAYLOAD'
+      if (r.status!=='paid') return 'SUPPRESS_FULL_REFUND'
+      if (Number(r.refunded_total_cents)>0) return 'SUPPRESS_LEDGER_REVIEW'
+      continue
+    }
+    if ([r.current_email,r.native_email].some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))
       return 'SUPPRESS_RECIPIENT_CHANGED'
+    if (item.item_type==='shipping_fee_bill') return 'INVALID_OUTBOX_PAYLOAD'
     const row=await authoritativeOrder(db,r.medusa_order_id,internalAccess)
     if (row.order_status==='cancelled' || ['cancelled','canceled'].includes(row.native_status)) return 'SUPPRESS_ORDER_CANCELLED'
     if (row.refund_status==='full') return 'SUPPRESS_FULL_REFUND'
@@ -210,7 +235,7 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
     customer_email: () => {
       const send = customEmailSender(env, options.createTransport)
       return send && (async event => {
-        const reason=await verifyReceipt(rt.reader,event)
+        const reason=await verifyReceipt(rt,event)
         if (reason) return reason
         await send(event.id, JSON.parse(outboundBody(await receiptForDelivery(rt.reader, event))))
         return null

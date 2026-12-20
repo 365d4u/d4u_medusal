@@ -19,6 +19,10 @@ export const OFFICIAL_CONCIERGE_NAME = '365D4U Concierge'
 export const MAX_R2_VIDEO_BYTES = 50 * 1024 * 1024 // 50 MiB matching apps/backend/src/lib/r2-video-upload.ts
 export const MIN_R2_VIDEO_BYTES = 12
 
+export type ProductPricingSavePayload = StoreCustomProductPricing & {
+  self_serve_deposit_enabled: boolean
+}
+
 export interface ProductPricingFormState {
   pricing_mode: CustomProductPricingMode
   currency_code: string
@@ -27,6 +31,7 @@ export interface ProductPricingFormState {
   estimated_max_major: string
   estimated_price_note: string
   self_serve_deposit_enabled: boolean
+  self_serve_deposit_opted_out?: boolean
 }
 
 export type ProductPricingFieldErrorKey =
@@ -39,7 +44,7 @@ export type ProductPricingFieldErrorKey =
 
 export interface ProductPricingValidationResult {
   valid: boolean
-  payload: StoreCustomProductPricing | null
+  payload: ProductPricingSavePayload | null
   display: CustomProductPricingDisplay | null
   noteLength: number
   errors: Partial<Record<ProductPricingFieldErrorKey, string>>
@@ -55,18 +60,112 @@ export function formatCentsForPricingInput(cents: number | null | undefined): st
   return `${whole}.${frac}`
 }
 
+export function hasPositiveDepositMajor(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  return parseMajorToCents(trimmed, { allowZero: false, maxCents: MAX_ORDER_CENTS }) !== null
+}
+
+export function isSelfServeDepositEligible(form: ProductPricingFormState): boolean {
+  return form.pricing_mode === 'custom_quote' && hasPositiveDepositMajor(form.deposit_major)
+}
+
+export function isStoredSpecSelfServeEnabled(
+  pricing: StoreCustomProductPricing | null | undefined
+): boolean {
+  if (!pricing || pricing.pricing_mode !== 'custom_quote') return false
+  const depositCents = pricing.deposit_cents
+  if (depositCents === null || depositCents === undefined || !Number.isFinite(depositCents)) {
+    return false
+  }
+  if (Math.trunc(depositCents) <= 0) return false
+  return pricing.self_serve_deposit_enabled ?? true
+}
+
 export function buildProductPricingFormState(
   pricing: StoreCustomProductPricing | null | undefined
 ): ProductPricingFormState {
   const currency = (pricing?.currency_code || 'usd').trim().toLowerCase() || 'usd'
+  const pricingMode: CustomProductPricingMode =
+    pricing?.pricing_mode === 'custom_quote' ? 'custom_quote' : 'standard'
+  const depositMajor = formatCentsForPricingInput(pricing?.deposit_cents)
+  const hasDeposit = pricingMode === 'custom_quote' && depositMajor !== ''
+  const explicitOptOut = hasDeposit && pricing?.self_serve_deposit_enabled === false
   return {
-    pricing_mode: pricing?.pricing_mode === 'custom_quote' ? 'custom_quote' : 'standard',
+    pricing_mode: pricingMode,
     currency_code: currency,
-    deposit_major: formatCentsForPricingInput(pricing?.deposit_cents),
+    deposit_major: depositMajor,
     estimated_min_major: formatCentsForPricingInput(pricing?.estimated_total_min_cents),
     estimated_max_major: formatCentsForPricingInput(pricing?.estimated_total_max_cents),
     estimated_price_note: pricing?.estimated_price_note ?? '',
-    self_serve_deposit_enabled: Boolean(pricing?.self_serve_deposit_enabled),
+    self_serve_deposit_enabled: hasDeposit ? !explicitOptOut : false,
+    self_serve_deposit_opted_out: explicitOptOut,
+  }
+}
+
+export function updateProductPricingMode(
+  form: ProductPricingFormState,
+  pricingMode: CustomProductPricingMode
+): ProductPricingFormState {
+  if (form.pricing_mode === pricingMode) return form
+  const wasEligible = isSelfServeDepositEligible(form)
+  const optedOut =
+    form.self_serve_deposit_opted_out ?? (wasEligible && !form.self_serve_deposit_enabled)
+  if (pricingMode === 'standard') {
+    return {
+      ...form,
+      pricing_mode: 'standard',
+      self_serve_deposit_enabled: false,
+      self_serve_deposit_opted_out: optedOut,
+    }
+  }
+  const nextEligible = hasPositiveDepositMajor(form.deposit_major)
+  return {
+    ...form,
+    pricing_mode: 'custom_quote',
+    self_serve_deposit_enabled: nextEligible ? !optedOut : false,
+    self_serve_deposit_opted_out: optedOut,
+  }
+}
+
+export function updateProductPricingDeposit(
+  form: ProductPricingFormState,
+  depositMajor: string
+): ProductPricingFormState {
+  const wasEligible = isSelfServeDepositEligible(form)
+  const optedOut =
+    form.self_serve_deposit_opted_out ?? (wasEligible && !form.self_serve_deposit_enabled)
+  const nextEligible = form.pricing_mode === 'custom_quote' && hasPositiveDepositMajor(depositMajor)
+  if (!nextEligible) {
+    return {
+      ...form,
+      deposit_major: depositMajor,
+      self_serve_deposit_enabled: false,
+      self_serve_deposit_opted_out: optedOut,
+    }
+  }
+  return {
+    ...form,
+    deposit_major: depositMajor,
+    self_serve_deposit_enabled: !optedOut,
+    self_serve_deposit_opted_out: optedOut,
+  }
+}
+
+export function updateProductPricingSelfServe(
+  form: ProductPricingFormState,
+  enabled: boolean
+): ProductPricingFormState {
+  if (!isSelfServeDepositEligible(form)) {
+    return {
+      ...form,
+      self_serve_deposit_enabled: false,
+    }
+  }
+  return {
+    ...form,
+    self_serve_deposit_enabled: enabled,
+    self_serve_deposit_opted_out: !enabled,
   }
 }
 
@@ -110,6 +209,26 @@ function parseOptionalPositiveMajor(raw: string): { valid: boolean; cents: numbe
   return { valid: true, cents: parsed }
 }
 
+function parseOptionalDepositMajor(raw: string): { valid: boolean; cents: number | null } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { valid: true, cents: null }
+  const nonNegative = parseMajorToCents(trimmed, { allowZero: true, maxCents: MAX_ORDER_CENTS })
+  if (nonNegative !== null) {
+    return { valid: true, cents: nonNegative > 0 ? nonNegative : null }
+  }
+  const negMatch = /^(?:-\s*\$?\s*|\$\s*-\s*)(\S.*)$/.exec(trimmed)
+  if (negMatch && !negMatch[1].startsWith('$')) {
+    const magnitude = parseMajorToCents(negMatch[1], {
+      allowZero: true,
+      maxCents: MAX_ORDER_CENTS,
+    })
+    if (magnitude !== null) {
+      return { valid: true, cents: null }
+    }
+  }
+  return { valid: false, cents: null }
+}
+
 export function validateProductPricingForm(
   form: ProductPricingFormState,
   locale: 'zh-CN' | 'en' = 'zh-CN'
@@ -140,11 +259,11 @@ export function validateProductPricingForm(
   const errors: Partial<Record<ProductPricingFieldErrorKey, string>> = {}
   const maxFormatted = formatMoney(MAX_ORDER_CENTS, currencyCode)
 
-  const depositParsed = parseOptionalPositiveMajor(form.deposit_major)
+  const depositParsed = parseOptionalDepositMajor(form.deposit_major)
   if (!depositParsed.valid) {
     errors.deposit = isEn
-      ? `Deposit must be a positive amount (up to ${maxFormatted}, max 2 decimals).`
-      : `启动定金须为大于 0 的合法金额（上限 ${maxFormatted}，最多两位小数）。`
+      ? `Enter a valid deposit amount (up to ${maxFormatted}, max 2 decimals; 0 or empty clears deposit).`
+      : `请输入合法的启动定金金额（上限 ${maxFormatted}，最多两位小数；填 0 或留空则不设启动定金）。`
   }
 
   const minParsed = parseOptionalPositiveMajor(form.estimated_min_major)
@@ -211,14 +330,15 @@ export function validateProductPricingForm(
 
   const minFinal = minParsed.cents ?? maxParsed.cents
   const maxFinal = maxParsed.cents ?? minParsed.cents
-  const payload: StoreCustomProductPricing = {
+  const payload: ProductPricingSavePayload = {
     pricing_mode: 'custom_quote',
     currency_code: currencyCode,
     deposit_cents: depositParsed.cents,
     estimated_total_min_cents: minFinal,
     estimated_total_max_cents: maxFinal,
     estimated_price_note: trimmedNote || null,
-    self_serve_deposit_enabled: Boolean(form.self_serve_deposit_enabled),
+    self_serve_deposit_enabled:
+      depositParsed.cents !== null && Boolean(form.self_serve_deposit_enabled),
   }
 
   return {

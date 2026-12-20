@@ -1245,6 +1245,54 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     assert.deepEqual(consoleErrors, [], `${label}: unexpected console errors`)
   }
 
+  it('opens the floating contact menu from waterfall quote labels without navigating the card', async () => {
+    const p = page!
+    const panel = p.getByTestId('floating-contact-panel')
+    const card = p.locator('[data-waterfall-card="prod_item233_quote_only"]')
+    const trigger = card.getByRole('link', { name: /Request a quote for Atelier/ })
+    for (const [path, width] of [['/shop', 1440], ['/product-category/high-custom', 390], ['/search?q=custom', 390]] as const) {
+      await p.setViewportSize({ width, height: 900 })
+      await p.goto(path, { waitUntil: 'networkidle' })
+      await trigger.waitFor({ state: 'visible' })
+      const listingUrl = p.url()
+      assert.equal(await trigger.getAttribute('href'), '/contact')
+      assert.equal(await card.locator('a a, a button').count(), 0)
+      for (const line of ['primary', 'secondary']) {
+        await trigger.locator(`[data-card-price-${line}]`).click()
+        await panel.waitFor({ state: 'visible' })
+        assert.equal(p.url(), listingUrl)
+        await p.keyboard.press('Escape')
+        await panel.waitFor({ state: 'hidden' })
+        await p.waitForFunction(() => document.activeElement?.matches('[data-floating-contact-external-trigger]'))
+      }
+      await trigger.press('Enter')
+      await panel.waitFor({ state: 'visible' })
+      await p.keyboard.press('Escape')
+      await panel.waitFor({ state: 'hidden' })
+      assert.equal(p.url(), listingUrl)
+      await assertLayoutHygiene(p, path)
+    }
+
+    const contactLink = 'a[href="/contact"]'
+    const linkFor = (kind: string) => p.locator(`[data-waterfall-card="prod_item233_${kind}"] ${contactLink}`)
+    assert.equal(await linkFor('standard').count(), 0)
+    assert.equal(await linkFor('range_deposit').count(), 0)
+    assert.equal((await linkFor('deposit_only').innerText()).trim(), 'Custom Quote')
+    assert.equal((await linkFor('single_no_deposit').innerText()).trim(), 'Made to order · Request a quote')
+
+    // Hit-test the real title and photo, including the stretched product link.
+    for (const selector of ['h3', 'img']) {
+      const element = card.locator(selector).first()
+      await element.scrollIntoViewIfNeeded()
+      const href = await element.evaluate((el) => {
+        const rect = el.getBoundingClientRect()
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          ?.closest('a')?.getAttribute('href')
+      })
+      assert.equal(href, '/product/atelier-one-of-one-crown-chain')
+    }
+  })
+
   it('renders stratified custom pricing across /shop waterfall cards, / homepage editorial cards, and /share-collection grid cards with zero overflow on 1440px and 390px', async () => {
     const p = page!
     const expectedCards: Array<{
@@ -1428,7 +1476,7 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
   it('renders all 5 custom PDP combinations + standard PDP, sticky action bar, XSS-safe note, and safe JSON-LD across 1440px and 390px', async () => {
     const p = page!
 
-    // 1. Range + Deposit + Note + self_serve_deposit_enabled:true (Stage 1 still blocks self-serve checkout)
+    // 1. Range + Deposit + Note + self_serve_deposit_enabled:true (Item 297 enables Pay Deposit primary CTA alongside in-place Request a Custom Quote)
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     const pdpPrice = p.locator('[data-testid="pdp-price"]').first()
     await pdpPrice.waitFor({ state: 'visible' })
@@ -1445,14 +1493,19 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       (await p.locator('[data-testid="pdp-custom-price-note"]').first().textContent())?.trim(),
       PRICING_RANGE_DEPOSIT.estimated_price_note
     )
-    // Stage 1 CTA invariant: Get Price opens anchored ContactChannelMenuPanel in place (Item 257), NEVER opens FloatingContactWidget, ZERO Add to Bag
+    // Eligible custom piece renders Pay $100 Deposit to Start primary CTA + secondary Request a Custom Quote opening anchored ContactChannelMenuPanel in place (NEVER opens FloatingContactWidget, ZERO Add to Bag)
     await p.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
     await p.waitForFunction(
       () => document.querySelectorAll('div[hidden][id^="S:"]').length === 0
     )
+    const depositCta = p
+      .locator('main button[data-testid="pdp-self-serve-deposit-cta"]:visible')
+      .filter({ hasText: 'Pay $100 Deposit to Start' })
+    await depositCta.waitFor({ state: 'visible' })
+    assert.equal(await depositCta.count(), 1)
     const quoteCta = p
       .locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
-      .filter({ hasText: 'Get Price' })
+      .filter({ hasText: 'Request a Custom Quote' })
     await quoteCta.waitFor({ state: 'visible' })
     assert.equal(await quoteCta.count(), 1)
     assert.equal(await quoteCta.getAttribute('aria-haspopup'), 'dialog')

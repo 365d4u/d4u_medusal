@@ -4,6 +4,7 @@ import { EditorialSection } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { PRIVACY_COOKIES, PRIVACY_TOC } from '@/content/pages/legal'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export const metadata: Metadata = buildEditorialMetadata({
   path: '/privacy-policy',
@@ -72,10 +73,10 @@ export default function PrivacyPolicyPage() {
           to contact you, for the continued collection, use, or disclosure of your
           information, at any time, by contacting us at{' '}
           <a
-            href="mailto:support@custom365d.com"
+            href={SITE_CONTACT_CONFIG.email.href}
             className="font-medium text-[#0B0B0B] underline underline-offset-4"
           >
-            support@custom365d.com
+            {SITE_CONTACT_CONFIG.email.displayValue}
           </a>
           .
         </p>
@@ -297,10 +298,10 @@ export default function PrivacyPolicyPage() {
           we have about you, register a complaint, or simply want more information, contact
           our Privacy Compliance Officer at{' '}
           <a
-            href="mailto:support@custom365d.com"
+            href={SITE_CONTACT_CONFIG.email.href}
             className="font-medium text-[#0B0B0B] underline underline-offset-4"
           >
-            support@custom365d.com
+            {SITE_CONTACT_CONFIG.email.displayValue}
           </a>
           .
         </p>

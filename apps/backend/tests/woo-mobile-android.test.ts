@@ -1,3 +1,4 @@
+import { mobileScope, runMobileRoute } from './woo-mobile-fixture'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
@@ -18,8 +19,7 @@ test('Android PUT is registered on the actual Medusa order detail route and requ
   const previous = process.env.WOO_MOBILE_ENABLED
   process.env.WOO_MOBILE_ENABLED = 'true'
   try {
-    const response = {code: 200, setHeader() {}, status(value: number) { this.code = value; return this }, json() {}}
-    await orderDetailRoute.PUT({method: 'PUT', headers: {}, params: {id: '200001'}, body: post}, response)
+    const response = await runMobileRoute(orderDetailRoute.PUT,{method:'PUT',headers:{},params:{id:'200001'},body:post})
     assert.equal(response.code, 401)
   } finally {
     if (previous === undefined) delete process.env.WOO_MOBILE_ENABLED
@@ -31,7 +31,7 @@ test('Android draft POST, fee update, Create PUT and retry issue one invoice und
   const db = new PGlite()
   try {
     await db.exec('CREATE TABLE d4u_content_record(id text PRIMARY KEY, key text UNIQUE, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz)')
-    const scope = {resolve: () => ({execute: (_key: string, run: () => unknown) => run()})}
+    const scope = mobileScope()
     const realNumber = 200123
     let issued = 0
     const service = new WooMobileOrders(scope, db, async (_scope, invoice, staff, _key, options) => {

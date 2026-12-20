@@ -2,6 +2,7 @@ import type { LegacyWpAddressRaw, LegacyWpOrderRaw } from './admin-types'
 
 export interface NormalizedLegacyWpItem {
   id: string
+  isFee?: boolean
   name: string
   quantity: number
   total: string | number | null
@@ -46,14 +47,16 @@ function pickAddress(
 function normalizeLineItems(raw: LegacyWpOrderRaw): NormalizedLegacyWpItem[] {
   if (Array.isArray(raw.items) && raw.items.length > 0) {
     const lineItems = raw.items.filter(
-      item => !item.type || item.type.toLowerCase() === 'line_item'
+      item => !item.type || ['line_item', 'fee'].includes(item.type.toLowerCase())
     )
     return lineItems.map((item, idx) => {
       const qtyRaw = item.metadata?._qty ?? item.quantity ?? 1
       const qtyNum = Number(qtyRaw)
-      const totalRaw = item.metadata?._line_total ?? item.total ?? null
+      const isFee = item.type?.toLowerCase() === 'fee'
+      const totalRaw = item.metadata?._line_total ?? item.total ?? (isFee ? item.metadata?._fee_amount : null)
       return {
         id: String(item.id ?? idx),
+        ...(isFee ? { isFee: true } : {}),
         name: item.name || item.title || '—',
         quantity: Number.isFinite(qtyNum) && qtyNum > 0 ? Math.trunc(qtyNum) : 1,
         total: totalRaw !== undefined ? totalRaw : null,

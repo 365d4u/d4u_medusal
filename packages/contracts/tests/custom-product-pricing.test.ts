@@ -34,7 +34,7 @@ test('single estimates have equal bounds and deposits cannot exceed the lower bo
   const max = { estimated_total_max_cents: 5000 }
   for (const bounds of [min, max, { ...min, ...max }]) {
     assert.deepEqual(normalize({ ...quote, ...bounds, deposit_cents: 5000 }),
-      { ...empty, ...quote, ...min, ...max, deposit_cents: 5000 })
+      { ...empty, ...quote, ...min, ...max, deposit_cents: 5000, self_serve_deposit_enabled: true })
     assert.throws(() => normalize({ ...quote, ...bounds, deposit_cents: 5001 }), ContractValidationError)
   }
   assert.throws(() => normalize({ ...quote, ...min, estimated_total_max_cents: 4999 }), ContractValidationError)

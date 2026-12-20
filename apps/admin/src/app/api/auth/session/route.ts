@@ -49,7 +49,7 @@ export async function GET(request: Request) {
     })
   } catch {
     return NextResponse.json(
-      { code: 'BACKEND_UNAVAILABLE', message: 'Medusa backend unreachable.' },
+      { code: 'BACKEND_UNAVAILABLE', message: 'Backend unreachable.' },
       { status: 503, headers: { 'Cache-Control': 'private, no-store' } }
     )
   }

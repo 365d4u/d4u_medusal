@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { statSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import nextConfig from '../next.config.ts'
 import {
@@ -260,6 +261,24 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
     assert.equal(noDiscount.image, null)
     assert.equal(noDiscount.compareAtPrice, null)
     assert.equal(noDiscount.discountPercent, null)
+  })
+
+  it('preserves the live-sale hero, accessible label and complete statement video pair', () => {
+    const previewUrl = 'https://img.3654u.top/c365/preview.mp4'
+    const videoUrl = 'https://img.3654u.top/c365/statement.mp4'
+    const settings = projectHomepageSettings({
+      slides: [
+        { pc_image_url: 'https://img.3654u.top/c365/live.jpg', alt: 'Live collection', show_during_live_sale: true },
+        { pc_image_url: 'https://img.3654u.top/c365/regular.jpg' },
+      ],
+      statement_video: { preview_url: previewUrl, video_url: videoUrl },
+    })
+    assert.deepEqual(settings.statementVideo, { previewUrl, videoUrl })
+    assert.deepEqual(settings.slides.filter(s => s.showDuringLiveSale).map(s => s.alt), ['Live collection'])
+    assert.equal(projectHomepageSettings({
+      statement_video: { preview_url: previewUrl, video_url: 'https://untrusted.invalid/video.mp4' },
+    }).statementVideo, null)
+    assert.equal(projectHomepageSettings({ statement_video: { video_url: videoUrl } }).statementVideo, null)
   })
 
   it('projects homepage settings, merges categories cleanly, and strips private fields from reviews', () => {
@@ -584,6 +603,34 @@ describe('Step 2B-1 v2 1:1 parity projections & catalog shelf BFF', () => {
       settings.videos[0].videoUrl,
       'https://img.3654u.top/c365/2025/10/demo.mp4'
     )
+  })
+
+  it('replaces only the stale homepage showcase clips and honors later CMS choices', () => {
+    const entries = [
+      'https://img.3654u.top/c365/2025/10/h265/thm/CD25MAY457%E8%A7%86%E9%A2%91.mp4',
+      'https://img.3654u.top/c365/2025/10/h265/thm/PD-C0373%E8%A7%86%E9%A2%91.mp4',
+      'https://img.3654u.top/c365/2025/09/h265/thm/PD-C0286%E8%A7%86%E9%A2%91.mp4',
+    ].map(video_url => ({ video_url, poster_url: 'https://img.3654u.top/old.jpg' }))
+
+    const { videos } = projectHomepageSettings({ data: { videos: entries } })
+    assert.deepEqual(videos.map(v => v.videoUrl), [
+      '/videos/showcase/ct26novl019744.mp4',
+      '/videos/showcase/ct26oct5256.mp4',
+      '/videos/showcase/20261218-170705.mp4',
+    ])
+    for (const video of videos) {
+      assert.equal(video.posterUrl, null)
+      assert.ok(statSync(new URL('../public' + video.videoUrl, import.meta.url)).size > 0)
+    }
+
+    const replacement = {
+      video_url: 'https://img.3654u.top/c365/replacement.mp4',
+      poster_url: 'https://img.3654u.top/c365/replacement.jpg',
+    }
+    const updated = projectHomepageSettings({ videos: [entries[2], replacement] })
+    assert.equal(updated.videos[0].videoUrl, videos[2].videoUrl)
+    assert.equal(updated.videos[1].videoUrl, replacement.video_url)
+    assert.equal(updated.videos[1].posterUrl, replacement.poster_url)
   })
 
   it('validates /shop/api/catalog-shelf params and returns strictly projected DTOs', async () => {

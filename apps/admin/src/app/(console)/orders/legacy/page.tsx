@@ -84,7 +84,13 @@ function LegacyArchiveContent() {
   }, [activeTab, canWp, canInv])
 
   // WP Legacy Orders
-  const [wpQuery, setWpQuery] = React.useState('')
+  const wpId = searchParams.get('id') ?? ''
+  const initialWpId = /^[0-9]{1,16}$/.test(wpId) ? wpId : ''
+  const [wpQuery, setWpQuery] = React.useState(initialWpId)
+  React.useEffect(() => {
+    setWpQuery(initialWpId)
+    setWpOffset(0)
+  }, [initialWpId])
   const [wpOffset, setWpOffset] = React.useState(0)
   const [wpOrders, setWpOrders] = React.useState<NormalizedLegacyWpOrder[]>([])
   const [wpCount, setWpCount] = React.useState<number | null>(null)
@@ -163,8 +169,8 @@ function LegacyArchiveContent() {
           </div>
           <CardDescription>
             {t(
-              '需要 orders 或 invoices 页面权限才可查阅历史归档。',
-              'Requires orders or invoices page permission to view archived records.'
+              '需要「订单」或「账单」页面权限才可查阅历史归档。',
+              'Requires Orders or Invoices page access to view archived records.'
             )}
           </CardDescription>
         </CardHeader>
@@ -189,16 +195,16 @@ function LegacyArchiveContent() {
           {canWp && (
             <TabsTrigger value="wp" data-testid="tab-legacy-wp">
               {t(
-                `老 WP 历史单 (${wpCount !== null ? wpCount : '—'})`,
-                `Legacy WP Orders (${wpCount !== null ? wpCount : '—'})`
+                `WooCommerce 账单 (${wpCount !== null ? wpCount : '—'})`,
+                `WooCommerce Orders (${wpCount !== null ? wpCount : '—'})`
               )}
             </TabsTrigger>
           )}
           {canInv && (
             <TabsTrigger value="invoices" data-testid="tab-legacy-invoices">
               {t(
-                `老 Invoice 账单 (${invCount !== null ? invCount : '—'})`,
-                `Legacy Invoices (${invCount !== null ? invCount : '—'})`
+                `Medusa 账单 (${invCount !== null ? invCount : '—'})`,
+                `Medusa Invoices (${invCount !== null ? invCount : '—'})`
               )}
             </TabsTrigger>
           )}
@@ -217,7 +223,7 @@ function LegacyArchiveContent() {
                       setWpOffset(0)
                       setWpQuery(e.target.value)
                     }}
-                    placeholder={t('按老 WP 订单号精确查询...', 'Filter by WP Order ID...')}
+                    placeholder={t('输入 WooCommerce 账单号...', 'Enter WooCommerce order number...')}
                     className="pl-8 h-9 text-xs"
                   />
                 </div>
@@ -243,7 +249,7 @@ function LegacyArchiveContent() {
                 </div>
               ) : wpOrders.length === 0 ? (
                 <div className="p-10 text-center text-xs text-muted-foreground">
-                  {t('未查询到匹配的老 WP 历史单。', 'No legacy WP orders found.')}
+                  {t('未查询到匹配的WooCommerce 账单。', 'No legacy WP orders found.')}
                 </div>
               ) : (
                 <Table data-testid="legacy-wp-table">
@@ -274,7 +280,7 @@ function LegacyArchiveContent() {
                         </TableCell>
                         <TableCell className="text-xs max-w-[240px] truncate">
                           {o.lineItems.length > 0
-                            ? o.lineItems.map(i => `${i.name} × ${i.quantity}`).join(', ')
+                            ? o.lineItems.map(i => i.isFee ? i.name : `${i.name} × ${i.quantity}`).join(', ')
                             : '—'}
                         </TableCell>
                         <TableCell className="font-semibold tabular-nums">
@@ -527,13 +533,13 @@ function LegacyArchiveContent() {
                 )}
 
                 <div className="space-y-1.5">
-                  <div className="font-semibold">{t('商品明细', 'Line Items')}</div>
+                  <div className="font-semibold">{t('商品及费用明细', 'Items and Fees')}</div>
                   <div className="rounded-lg border border-border divide-y divide-border">
                     {selectedWp.lineItems.length > 0 ? (
                       selectedWp.lineItems.map(item => (
                         <div key={item.id} className="flex justify-between px-3 py-2 gap-2">
                           <span>
-                            {item.name} × {item.quantity}
+                            {item.isFee ? t('费用 · ', 'Fee · ') + item.name : `${item.name} × ${item.quantity}`}
                           </span>
                           <span className="tabular-nums font-medium shrink-0">
                             {formatMajorMoney(item.total, selectedWp.currency)}

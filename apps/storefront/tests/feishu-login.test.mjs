@@ -97,3 +97,74 @@ test('Browser OAuth callback enforces state, uses a signed server exchange and k
   const done=await fetch(base+'/api/staff/feishu/callback?state='+flow.state+'&code=single-use-fixture',{redirect:'manual',headers:{cookie}});assert.equal(done.status,303);assert.equal(done.headers.get('location'),'/invoices/new/');assert.equal(exchanges,1);assert.ok(done.headers.get('set-cookie').includes('HttpOnly'));assert.ok(done.headers.get('set-cookie').includes('Max-Age=0'));assert.equal(done.headers.get('location').includes('token'),false)
  }finally{await new Promise(r=>server.close(r));for(const key of Object.keys(process.env))if(!(key in previous))delete process.env[key];Object.assign(process.env,previous)}
 })
+
+test('Admin SSO uses the callback host, one-use 45s ticket and /app-only console session', async t => {
+  const previous = process.env
+  const consoleOrigin = 'https://console.example.test'
+  const callbackOrigin = 'https://callback.example.test'
+  process.env = {
+    ...previous, STOREFRONT_URL: consoleOrigin, FEISHU_CALLBACK_ORIGIN: callbackOrigin,
+    FEISHU_CONSOLE_ORIGIN: consoleOrigin, FEISHU_CONSOLE_BASE_PATH: '/app',
+    FEISHU_ENABLED: 'true', FEISHU_APP_ID: 'fixture', FEISHU_BRIDGE_SECRET: 'test-only',
+    FEISHU_ADMIN_ONLY: 'true', COOKIE_SECURE: 'true',
+  }
+  t.after(() => { process.env = previous })
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const routes = new Map()
+  const cookies = new Map()
+  const exchanges = []
+  mountFeishuLogin({ get: (path, handler) => routes.set(path, handler) }, {
+    cookie: (_req, key) => cookies.get(key),
+    setCookie: (_res, key, value) => cookies.set(key, value),
+    medusa: async (path, options) => {
+      if (path === '/auth/user/feishu') {
+        exchanges.push(JSON.parse(options.body.assertion))
+        return { token: 'fixture-session' }
+      }
+      if (path === '/admin/users/me') return { user: { id: 'staff' } }
+      assert.equal(path, '/admin/staff-access/me')
+      return { grant: { enabled: true, super_admin: true } }
+    },
+  })
+  async function visit(path, origin, query) {
+    const res = {
+      set(headers) { this.headers = headers; return this },
+      redirect(status, location) { this.status = status; this.location = location },
+      sendStatus(status) { this.status = status },
+      clearCookie() {},
+      cookie(key, value, attrs) { this.session = { key, value, attrs } },
+    }
+    await routes.get('/api/staff/feishu/' + path)({ headers: { host: new URL(origin).host }, query }, res)
+    return res
+  }
+  async function authorize() {
+    const start = await visit('start', consoleOrigin, { target: 'admin' })
+    const url = new URL(start.location)
+    const flow = JSON.parse(cookies.get('__Host-d4u_feishu_flow'))
+    assert.equal(url.searchParams.get('redirect_uri'), callbackOrigin + '/api/staff/feishu/callback')
+    assert.equal(url.searchParams.get('state'), flow.state)
+    const returned = await visit('callback', callbackOrigin, { state: flow.state, code: 'fixture-authorization' })
+    assert.equal(returned.status, 303)
+    assert.equal(returned.headers['Referrer-Policy'], 'no-referrer')
+    const finish = new URL(returned.location)
+    assert.equal(finish.origin + finish.pathname, consoleOrigin + '/api/staff/feishu/finish')
+    assert.deepEqual([...finish.searchParams.keys()], ['ticket'])
+    return { ticket: finish.searchParams.get('ticket') }
+  }
+  const ticket = await authorize()
+  assert.equal((await visit('finish', callbackOrigin, ticket)).status, 404)
+  now += 44999
+  const done = await visit('finish', consoleOrigin, ticket)
+  assert.equal(done.location, '/app/orders')
+  assert.equal(done.session.key, 'd4u_admin_token')
+  assert.equal(done.session.attrs.path, '/app')
+  assert.ok(done.session.attrs.httpOnly && done.session.attrs.secure)
+  assert.equal(exchanges[0].redirect_uri, callbackOrigin + '/api/staff/feishu/callback')
+  const failure = consoleOrigin + '/app/login?sso_error=1'
+  assert.equal((await visit('finish', consoleOrigin, ticket)).location, failure)
+  const late = await authorize()
+  now += 45000
+  assert.equal((await visit('finish', consoleOrigin, late)).location, failure)
+  assert.equal(exchanges.length, 1)
+})

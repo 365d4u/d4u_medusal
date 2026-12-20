@@ -34,7 +34,7 @@ const scenarios = [
 ] as const
 
 const brand = '365D4U | Custom365D · Masterpiece Innovation Design Co., Limited.'
-const help = '365d4u.com & custom365d.com are the same brand · Need help? support@custom365d.com'
+const help = 'Need help? support@365d4u.com'
 const expiry = 'Expires in 10 minutes · Single-use code'
 const defaultLogoUrl = 'https://img.3654u.top/c365/brand/logo-365d4u-light.png'
 
@@ -65,8 +65,8 @@ for (const scenario of scenarios) {
     assert.ok(html.includes(expiry))
     const withoutTags = html.replace(/<[^>]*>/g, '')
     assert.ok(withoutTags.includes(brand))
-    assert.ok(withoutTags.includes(help.replace('&', '&amp;')))
-    assert.match(html, /href="mailto:support@custom365d\.com"/)
+    assert.ok(withoutTags.includes(help))
+    assert.match(html, /href="mailto:support@365d4u\.com"/)
   })
 }
 

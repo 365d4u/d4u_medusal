@@ -8,6 +8,7 @@ import {
   type LoginBackLink,
 } from '@/lib/login-showcase'
 import { toSafeImageUrl } from '@/lib/media-url'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const ATELIER_PRIVILEGES = [
   {
@@ -188,10 +189,10 @@ export function LoginAtelierShell({
           <span className="whitespace-nowrap">© 2026 365D4U · Custom365D</span>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="text-[#595959] hover:text-[#111111] hover:underline underline-offset-2 transition-colors no-underline"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>
             <span className="text-[#D4D4D4]" aria-hidden="true">
               ·

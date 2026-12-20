@@ -23,7 +23,10 @@ export const GET = endpoint('staff', async ({reader}, {id:product_id}) => {
 
 export const PUT = endpoint('staff', async ({reader}, {id:product_id,body,actor}) => {
   if (!product_id || !(await productQuoteContexts(reader,[product_id])).has(product_id)) notFound()
-  const pricing = normalizeCustomProductPricingInput(body)
+  // Admin may clear a deposit with a nonpositive integer. Persist an absent
+  // amount so the public pricing contract stays positive-cents-or-null.
+  const pricing = normalizeCustomProductPricingInput(Number.isSafeInteger(body.deposit_cents) && body.deposit_cents <= 0
+    ? { ...body, deposit_cents: null } : body)
   const spec = await upsertProductSpec(reader, {...pricing, product_id, updated_by:staff(actor).id})
   return {product_id, spec, display:display(spec)}
 })

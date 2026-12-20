@@ -1,4 +1,5 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+import type { ShippingFeeBillDTO } from './shipping-fee-bill'
 import type { PhysicalJewelryAnchor } from './compliance'
 import {
   PAYMENT_MODES,
@@ -28,8 +29,8 @@ import {
 } from './money'
 
 /**
- * Structured Combined Payment Card Contract (Plan B: 1 item = 1 independent custom order;
- * payments across drafts & active orders may be freely combined in one card).
+ * The custom order planner handles drafts and active orders. IssuePaymentCardInput
+ * and PaymentCardItem add separately payable shipping bills to the same card.
  */
 
 export const COMBINED_CARD_STATUSES = [
@@ -95,6 +96,8 @@ export interface CreateCombinedPaymentCardRequest extends CrmAuditInput {
 }
 
 export interface CombinedPaymentCardItemDTO {
+  item_type?: 'custom_order'
+  shipping_fee_bill_id?: never
   target_type: PaymentCardTargetType
   card_item_id: string
   custom_order_id: string
@@ -109,9 +112,109 @@ export interface CombinedPaymentCardItemDTO {
   physical_anchor: PhysicalJewelryAnchor
 }
 
-export type PublicPaymentCardItemDTO = Pick<CombinedPaymentCardItemDTO,
-  'target_type' | 'custom_order_id' | 'custom_order_no' | 'label' | 'item_kind' | 'suggested_amount_cents' |
-  'allow_customer_deselect'> & { amount_cents: Cents; allow_amount_edit: false }
+export type ShippingCardMetadata = Pick<ShippingFeeBillDTO, 'bill_no' | 'source_order_type' | 'source_order_id' |
+  'source_order_no' | 'original_shipping_method' | 'requested_shipping_method'> & {
+    item_type: 'shipping_fee_bill'
+    shipping_fee_bill_id: string
+    custom_order_id?: never
+    custom_order_no?: never
+  }
+export type ShippingCardItem = ShippingCardMetadata & {
+  card_item_id: string
+  label: string
+  item_kind: 'shipping_fee_bill'
+  target_type: 'shipping_fee_bill'
+  suggested_amount_cents: number
+  allow_customer_deselect: boolean
+  allow_amount_edit: false
+}
+export type StoredPaymentCardItem = CombinedPaymentCardItemDTO | ShippingCardItem
+export type PaymentCardItem = (Pick<CombinedPaymentCardItemDTO,
+  'item_type' | 'shipping_fee_bill_id' | 'target_type' | 'custom_order_id' | 'custom_order_no' | 'label' | 'item_kind' |
+  'suggested_amount_cents' | 'allow_customer_deselect'> | Omit<ShippingCardItem,'card_item_id'>) &
+  { amount_cents: Cents; allow_amount_edit: false }
+export type PublicPaymentCardItemDTO = PaymentCardItem
+
+export type IssueCardItem = {
+  label?: string
+  allow_customer_deselect?: boolean
+  allow_amount_edit?: false
+  amount_cents?: number
+  suggested_amount_cents?: number
+} & ((Partial<CreateCombinedPaymentCardItemInput> & { item_type?: 'custom_order'; custom_order_id: string; shipping_fee_bill_id?: never })
+  | { item_type?: 'shipping_fee_bill'; shipping_fee_bill_id: string; custom_order_id?: never })
+export interface IssuePaymentCardInput extends Omit<CreateCombinedPaymentCardRequest,'items'|'created_by_staff_id'|'customer_email'> {
+  customer_email?: string
+  request_ocean_limit_exemption?: boolean
+  items: IssueCardItem[]
+}
+
+export function paymentTargetId(item: StoredPaymentCardItem | PaymentCardItem) {
+  return item.item_type === 'shipping_fee_bill' ? item.shipping_fee_bill_id : item.custom_order_id
+}
+
+function invalidItem(message: string): never {
+  throw new ContractValidationError('COMBINED_CARD_ITEM_INVALID', message)
+}
+export function assertIssuePaymentCardInput(input: unknown): IssuePaymentCardInput {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) invalidItem('Invalid card')
+  const raw = input as Record<string,unknown>
+  if (!Array.isArray(raw.items) || !raw.items.length)
+    throw new ContractValidationError('COMBINED_CARD_EMPTY','Select at least one item')
+  if (raw.customer_email !== undefined && !isSimpleEmail(raw.customer_email)) invalidItem('Invalid customer_email')
+  if (raw.customer_id !== undefined && !isNonEmptyString(raw.customer_id)) invalidItem('Invalid customer_id')
+  if (raw.expires_at !== undefined && !isValidCardExpiry(raw.expires_at)) invalidItem('Invalid ISO 8601 expires_at')
+  optionalBoolean(raw.request_ocean_limit_exemption,'request_ocean_limit_exemption','COMBINED_CARD_ITEM_INVALID')
+  const seen = new Set<string>()
+  const items = raw.items.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) invalidItem('Invalid card item')
+    const shipping = item.shipping_fee_bill_id !== undefined
+    const type = shipping ? 'shipping_fee_bill' : 'custom_order'
+    if (shipping === (item.custom_order_id !== undefined) || (item.item_type !== undefined && item.item_type !== type))
+      invalidItem('Specify exactly one matching payment target')
+    const field = shipping ? 'shipping_fee_bill_id' : 'custom_order_id'
+    const id = assertNonEmptyString(item[field],field,'COMBINED_CARD_ITEM_INVALID')
+    if (seen.has(id)) invalidItem('Duplicate payment target')
+    seen.add(id)
+    if (item.label != null && typeof item.label !== 'string') invalidItem('Invalid label')
+    if (item.allow_amount_edit !== undefined && item.allow_amount_edit !== false) invalidItem('Customer amount editing is disabled')
+    optionalBoolean(item.allow_customer_deselect,'allow_customer_deselect','COMBINED_CARD_ITEM_INVALID')
+    if (shipping) {
+      if ((item.target_type !== undefined && item.target_type !== type) || (item.item_kind !== undefined && item.item_kind !== type))
+        invalidItem('Invalid shipping bill type')
+      for (const key of ['amount_cents','suggested_amount_cents'])
+        if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key] <= 0)) invalidItem('Invalid bill amount')
+    } else {
+      assertPositiveCents(item.suggested_amount_cents ?? item.amount_cents,'suggested_amount_cents')
+      if (item.item_kind !== undefined && !COMBINED_CARD_ITEM_KINDS.includes(item.item_kind)) invalidItem('Invalid item_kind')
+      if (item.target_type !== undefined && (item.item_kind !== undefined ? item.target_type !== cardTargetType(item.item_kind)
+        : !['custom_order','custom_draft'].includes(item.target_type))) invalidItem('Unsupported or inconsistent target_type')
+    }
+    return { ...item, [field]: id, item_type: type }
+  })
+  const currency = assertCurrencyCode(raw.currency_code)
+  if (items.some(i => i.item_type === 'shipping_fee_bill') && currency !== 'usd') invalidItem('Shipping bills require USD')
+  return { ...raw, items, ...(isNonEmptyString(raw.customer_id) && { customer_id: raw.customer_id.trim() }),
+    ...(typeof raw.expires_at === 'string' && raw.expires_at.length === 10 && { expires_at: raw.expires_at + 'T00:00:00.000Z' }),
+    ...(raw.currency_code !== undefined && { currency_code: currency }),
+    ...(isSimpleEmail(raw.customer_email) && { customer_email: raw.customer_email.trim().toLowerCase() }) }
+}
+
+export function assertPaymentCardItem(value: unknown): PaymentCardItem {
+  const item = assertIssuePaymentCardInput({ items: [value] }).items[0]
+  const raw = value as Record<string, unknown>
+  if (!isNonEmptyString(item.label) || typeof item.allow_customer_deselect !== 'boolean' || item.allow_amount_edit !== false ||
+      !Number.isSafeInteger(item.amount_cents) || item.amount_cents !== item.suggested_amount_cents) invalidItem('Invalid card display item')
+  if (item.item_type === 'shipping_fee_bill') {
+    if (raw.item_kind !== 'shipping_fee_bill' || raw.target_type !== 'shipping_fee_bill' ||
+        !isNonEmptyString(raw.bill_no) || !isNonEmptyString(raw.source_order_no) || !isNonEmptyString(raw.requested_shipping_method) ||
+        (raw.original_shipping_method !== null && !isNonEmptyString(raw.original_shipping_method)) ||
+        (raw.source_order_type !== 'legacy_order' && raw.source_order_type !== 'custom_order' && raw.source_order_type !== 'native_order') ||
+        (!(raw.source_order_type === 'legacy_order' && raw.source_order_id === null) && !isNonEmptyString(raw.source_order_id))) invalidItem('Invalid bill metadata')
+  } else if (!('item_kind' in item) || !item.item_kind || item.target_type !== cardTargetType(item.item_kind) || !isNonEmptyString(item.custom_order_no))
+    invalidItem('Invalid order metadata')
+  return { ...raw, item_type: item.item_type } as PaymentCardItem
+}
 
 export interface PaymentCardReceipt {
   amount_cents: Cents
@@ -119,7 +222,7 @@ export interface PaymentCardReceipt {
   payment_method: string
   masked_customer_email: string
   paid_at: string
-  items: { order_no: string; title: string; amount_cents: Cents }[]
+  items: (({ item_type?: 'custom_order' } | ShippingCardMetadata) & { order_no: string; title: string; amount_cents: Cents })[]
 }
 
 export interface PublicPaymentCard {
@@ -136,14 +239,16 @@ export interface PublicPaymentCard {
   items: PublicPaymentCardItemDTO[]
   receipt: PaymentCardReceipt | null
   settled_total_cents?: Cents
-  settled_items?: { custom_order_id: string; custom_order_no: string; allocated_amount_cents: Cents }[]
+  settled_items?: (({ custom_order_id: string; custom_order_no: string } | ShippingCardMetadata) & { allocated_amount_cents: Cents })[]
   deselected_order_ids?: string[]
   executed_at?: string
   settled_ocean_over_limit?: boolean | null
 }
 
 export interface PaymentReturnRequest { return_ref: string; provider_token?: string; payer_id?: string }
-export type PaymentReturnResult = { status: 'settled'; receipt: PaymentCardReceipt } | { status: 'pending' | 'cancelled' | 'failed' }
+export type PaymentReturnResult =
+  | { status: 'settled'; receipt: PaymentCardReceipt }
+  | { status: 'pending' | 'cancelled' | 'failed' | 'unallocated_needs_refund' }
 
 export interface CombinedPaymentCardDTO {
   card_id: string
@@ -164,7 +269,7 @@ export interface CombinedPaymentCardDTO {
 
 export interface ExecuteCombinedPaymentCardRequest {
   card_id: string
-  /** Subset of custom_order_ids the customer chose to pay in this swipe. */
+  /** Subset of custom_order_id and shipping_fee_bill_id values the customer chose to pay in this swipe. */
   selected_order_ids: string[]
   payment_mode: PaymentMode
   payment_provider: PaymentProviderCode
@@ -365,7 +470,7 @@ export function assertExecuteCombinedPaymentCardRequest(
   if (!Array.isArray(raw.selected_order_ids) || raw.selected_order_ids.length === 0) {
     throw new ContractValidationError(
       ContractErrorCode.COMBINED_CARD_EMPTY,
-      'selected_order_ids must contain at least one custom_order_id'
+      'selected_order_ids must contain at least one item ID'
     )
   }
 
