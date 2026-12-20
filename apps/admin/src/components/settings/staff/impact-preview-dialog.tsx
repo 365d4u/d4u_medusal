@@ -105,7 +105,7 @@ export function ImpactPreviewDialog({
                     className="h-7 border-amber-400 bg-[#FFFFFF] text-xs text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-950 dark:text-amber-200"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    {t('刷新最新数据并保留草稿', 'Reload Latest Data (Keep Draft)')}
+                    {t('刷新并合并最新数据', 'Reload & Merge Latest Data')}
                   </Button>
                 </div>
               </div>

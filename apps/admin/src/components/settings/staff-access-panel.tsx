@@ -48,8 +48,12 @@ export function StaffAccessPanel() {
   const [loadState, setLoadState] = React.useState<LoadState>('loading')
   const [loadError, setLoadError] = React.useState<unknown>(null)
   const [refreshing, setRefreshing] = React.useState(false)
+  const [postSaveRefreshWarning, setPostSaveRefreshWarning] = React.useState<string | null>(null)
 
   const [activeView, setActiveView] = React.useState<'roles' | 'employees'>('roles')
+  const [roleDirty, setRoleDirty] = React.useState(false)
+  const [employeeDirty, setEmployeeDirty] = React.useState(false)
+  const editingRoleIdRef = React.useRef<string | null>(null)
 
   // Sync state
   const [syncing, setSyncing] = React.useState(false)
@@ -60,12 +64,13 @@ export function StaffAccessPanel() {
     message: string
   } | null>(null)
 
-  // Preview & optimistic locking conflict state
+  // Preview, submit & revoke synchronous locks
   const [previewing, setPreviewing] = React.useState(false)
   const previewingRef = React.useRef(false)
   const [submitting, setSubmitting] = React.useState(false)
   const submittingRef = React.useRef(false)
   const [revoking, setRevoking] = React.useState(false)
+  const revokingRef = React.useRef(false)
 
   const [pendingMutation, setPendingMutation] = React.useState<PendingMutation | null>(null)
   const [previewResult, setPreviewResult] = React.useState<StaffPreview | null>(null)
@@ -77,42 +82,54 @@ export function StaffAccessPanel() {
   const [employeeConflictBanner, setEmployeeConflictBanner] = React.useState<string | null>(null)
 
   const [saveSuccessNonce, setSaveSuccessNonce] = React.useState(0)
+  const [refreshMergeNonce, setRefreshMergeNonce] = React.useState(0)
   const [lastSavedRoleId, setLastSavedRoleId] = React.useState<string | null>(null)
 
   const loadSeqRef = React.useRef(0)
 
-  const loadWorkspace = React.useCallback(async (options: { silent?: boolean } = {}) => {
-    const seq = ++loadSeqRef.current
-    if (options.silent) {
-      setRefreshing(true)
-    } else {
-      setLoadState('loading')
-      setLoadError(null)
-    }
-    try {
-      const data = await loadStaffWorkspaceSnapshot()
-      if (seq !== loadSeqRef.current) return null
-      setSnapshot(data)
-      setLoadState('loaded')
-      setLoadError(null)
-      setRoleConflictBanner(null)
-      setEmployeeConflictBanner(null)
-      return data
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return null
-      if (!options.silent) {
-        setLoadError(err)
-        setLoadState('error')
+  const loadWorkspace = React.useCallback(
+    async (options: {
+      silent?: boolean
+      triggerMerge?: boolean
+      suppressErrorToast?: boolean
+    } = {}) => {
+      const seq = ++loadSeqRef.current
+      if (options.silent) {
+        setRefreshing(true)
       } else {
-        toast.error(formatStaffAccessError(err, localeRef.current))
+        setLoadState('loading')
+        setLoadError(null)
       }
-      return null
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setRefreshing(false)
+      try {
+        const data = await loadStaffWorkspaceSnapshot()
+        if (seq !== loadSeqRef.current) return null
+        setSnapshot(data)
+        setLoadState('loaded')
+        setLoadError(null)
+        setRoleConflictBanner(null)
+        setEmployeeConflictBanner(null)
+        setPostSaveRefreshWarning(null)
+        if (options.triggerMerge) {
+          setRefreshMergeNonce(n => n + 1)
+        }
+        return data
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return null
+        if (!options.silent) {
+          setLoadError(err)
+          setLoadState('error')
+        } else if (!options.suppressErrorToast) {
+          toast.error(formatStaffAccessError(err, localeRef.current))
+        }
+        return null
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setRefreshing(false)
+        }
       }
-    }
-  }, [])
+    },
+    []
+  )
 
   React.useEffect(() => {
     void loadWorkspace()
@@ -154,12 +171,35 @@ export function StaffAccessPanel() {
         const parsed = Date.parse(result.sync.manualSyncAfter)
         if (Number.isFinite(parsed)) setCooldownUntilMs(parsed)
       }
-      await loadWorkspace({ silent: true })
-      const msg = result.changed
-        ? t('组织架构同步完成，目录与成员信息已更新。', 'Organization directory synced with updates.')
-        : t('组织架构同步完成，当前目录已是最新状态。', 'Organization directory synced; already up to date.')
-      setSyncNotice({ type: 'info', message: msg })
-      toast.success(msg)
+      setSnapshot(prev =>
+        prev
+          ? {
+              ...prev,
+              revision: result.revision,
+              directory: { ...prev.directory, revision: result.revision, sync: result.sync },
+            }
+          : prev
+      )
+      const refreshed = await loadWorkspace({
+        silent: true,
+        triggerMerge: true,
+        suppressErrorToast: true,
+      })
+      if (refreshed) {
+        const msg = result.changed
+          ? t('组织架构同步完成，目录与成员信息已更新。', 'Organization directory synced with updates.')
+          : t('组织架构同步完成，当前目录已是最新状态。', 'Organization directory synced; already up to date.')
+        setSyncNotice({ type: 'info', message: msg })
+        toast.success(msg)
+      } else {
+        const warnMsg = t(
+          '组织架构同步已完成，但最新列表刷新失败，请点击「刷新列表」重试。',
+          'Directory sync completed, but refreshing the workspace failed. Click Refresh to reload.'
+        )
+        setPostSaveRefreshWarning(warnMsg)
+        setSyncNotice({ type: 'warning', message: warnMsg })
+        toast.warning(warnMsg)
+      }
     } catch (err) {
       const message = formatStaffAccessError(err, localeRef.current)
       if (isDirectorySyncRateLimitError(err)) {
@@ -307,33 +347,100 @@ export function StaffAccessPanel() {
     const { change } = pendingMutation
     try {
       let savedRoleId: string | null = null
+
       if (change.action === 'createRole') {
         const res = await staffAccessApi.createRole(change.revision, change.role)
         savedRoleId = res.role.id
+        // P2-1 ③: Immediately commit confirmed server result into local snapshot before background refresh!
+        setSnapshot(prev =>
+          prev
+            ? {
+                ...prev,
+                revision: res.revision,
+                roles: [...prev.roles, res.role],
+              }
+            : prev
+        )
       } else if (change.action === 'updateRole') {
         const res = await staffAccessApi.updateRole(change.roleId, change.revision, change.role)
         savedRoleId = res.role.id
+        setSnapshot(prev =>
+          prev
+            ? {
+                ...prev,
+                revision: res.revision,
+                roles: prev.roles.map(r => (r.id === res.role.id ? res.role : r)),
+              }
+            : prev
+        )
       } else if (change.action === 'deleteRole') {
-        await staffAccessApi.deleteRole(change.roleId, change.revision)
+        const res = await staffAccessApi.deleteRole(change.roleId, change.revision)
         savedRoleId = null
+        setSnapshot(prev =>
+          prev
+            ? {
+                ...prev,
+                revision: res.revision,
+                roles: prev.roles.filter(r => r.id !== change.roleId),
+              }
+            : prev
+        )
       } else {
-        await staffAccessApi.updateEmployee(change.revision, change.openId, change.employee)
+        const res = await staffAccessApi.updateEmployee(
+          change.revision,
+          change.openId,
+          change.employee
+        )
+        setSnapshot(prev =>
+          prev
+            ? {
+                ...prev,
+                revision: res.revision,
+                employees: prev.employees.map(e =>
+                  e.openId === res.employee.openId ? res.employee : e
+                ),
+                roles: prev.roles.map(r => {
+                  const withoutPerson = r.subjects.filter(
+                    s => !(s.type === 'person' && s.id === res.employee.openId)
+                  )
+                  if (res.employee.roleIds.includes(r.id)) {
+                    withoutPerson.push({ type: 'person', id: res.employee.openId })
+                  }
+                  return { ...r, subjects: withoutPerson }
+                }),
+              }
+            : prev
+        )
       }
 
       setPreviewDialogOpen(false)
       setPendingMutation(null)
       setPreviewResult(null)
       setLastSavedRoleId(savedRoleId)
-      await loadWorkspace({ silent: true })
       setSaveSuccessNonce(n => n + 1)
 
-      toast.success(
-        change.action === 'deleteRole'
-          ? t('角色已删除，员工权限已同步更新', 'Role deleted and staff permissions updated')
-          : change.action === 'updateEmployee'
-            ? t('员工权限配置已保存生效', 'Employee access saved')
-            : t('角色权限与授权对象已保存生效', 'Role permissions and subjects saved')
-      )
+      // Attempt full refresh; if it fails, keep the saved state and warn clearly (never revert to stale data or claim full refresh!)
+      const refreshed = await loadWorkspace({
+        silent: true,
+        suppressErrorToast: true,
+      })
+
+      if (refreshed) {
+        toast.success(
+          change.action === 'deleteRole'
+            ? t('角色已删除，员工权限已同步更新', 'Role deleted and staff permissions updated')
+            : change.action === 'updateEmployee'
+              ? t('员工权限配置已保存生效', 'Employee access saved')
+              : t('角色权限与授权对象已保存生效', 'Role permissions and subjects saved')
+        )
+      } else {
+        const warnMsg = t(
+          '保存已生效，但最新列表刷新失败，请点击「刷新列表」同步完整数据。',
+          'Saved successfully, but refreshing the full list failed. Click Refresh to sync latest state.'
+        )
+        setPostSaveRefreshWarning(warnMsg)
+        toast.warning(warnMsg)
+      }
     } catch (err) {
       const msg = formatStaffAccessError(err, localeRef.current)
       if (isStaffConflictError(err)) {
@@ -353,20 +460,42 @@ export function StaffAccessPanel() {
     }
   }
 
-  const handleReloadAfterConflict = async () => {
-    setPreviewDialogOpen(false)
-    setPendingMutation(null)
-    setPreviewResult(null)
-    setPreviewConflictMsg(null)
-    setPreviewErrorMsg(null)
-    const fresh = await loadWorkspace({ silent: true })
-    if (fresh) {
-      toast.info(
-        t(
-          '已刷新最新目录与权限数据，您的草稿已保留，请核对后重新点击「预览影响并保存」。',
-          'Latest data reloaded with your draft preserved. Please review and preview again before saving.'
+  const handleReloadAndMerge = async (source: 'conflict_dialog' | 'banner' | 'toolbar') => {
+    const prevEditingRoleId = editingRoleIdRef.current
+    if (source === 'conflict_dialog') {
+      setPreviewDialogOpen(false)
+      setPendingMutation(null)
+      setPreviewResult(null)
+      setPreviewConflictMsg(null)
+      setPreviewErrorMsg(null)
+    }
+    const fresh = await loadWorkspace({
+      silent: true,
+      triggerMerge: true,
+    })
+    if (!fresh) return
+
+    if (source === 'conflict_dialog' || source === 'banner') {
+      // P2-1 ①: Check if the role being edited was deleted on the server!
+      if (
+        activeView === 'roles' &&
+        prevEditingRoleId &&
+        !fresh.roles.some(r => r.id === prevEditingRoleId)
+      ) {
+        toast.warning(
+          t(
+            '正在编辑的角色已被其他管理员删除，已退出原编辑状态。',
+            'The role you were editing was deleted by another administrator.'
+          )
         )
-      )
+      } else {
+        toast.info(
+          t(
+            '已刷新最新数据并按字段增量合并您的草稿，请核对后重新预览保存。',
+            'Latest data reloaded and merged with your draft. Please review and preview again before saving.'
+          )
+        )
+      }
     }
   }
 
@@ -383,23 +512,39 @@ export function StaffAccessPanel() {
     []
   )
 
+  // P3: Synchronous useRef lock prevents duplicate revoke POSTs on rapid/same-tick clicks
   const handleRevokeEmployee = async (employee: StaffEmployee): Promise<boolean> => {
-    if (!snapshot || revoking) return false
+    if (!snapshot || revokingRef.current) return false
+    revokingRef.current = true
     setRevoking(true)
     try {
       const res = await staffAccessApi.revokeEmployeeSessions(snapshot.revision, employee.openId)
-      await loadWorkspace({ silent: true })
-      toast.success(
-        res.revoked > 0
-          ? t(
-              `已强制退出「${employee.name}」的 ${res.revoked} 个活跃会话`,
-              `Signed out ${res.revoked} active session(s) for ${employee.name}`
-            )
-          : t(
-              `「${employee.name}」当前无活跃登录会话，状态已刷新`,
-              `${employee.name} had no active sessions; status refreshed`
-            )
-      )
+      setSnapshot(prev => (prev ? { ...prev, revision: res.revision } : prev))
+      const refreshed = await loadWorkspace({
+        silent: true,
+        triggerMerge: true,
+        suppressErrorToast: true,
+      })
+      if (refreshed) {
+        toast.success(
+          res.revoked > 0
+            ? t(
+                `已强制退出「${employee.name}」的 ${res.revoked} 个活跃会话`,
+                `Signed out ${res.revoked} active session(s) for ${employee.name}`
+              )
+            : t(
+                `「${employee.name}」当前无活跃登录会话，状态已刷新`,
+                `${employee.name} had no active sessions; status refreshed`
+              )
+        )
+      } else {
+        const warnMsg = t(
+          '强制退出已生效，但最新列表刷新失败，请点击「刷新列表」重试。',
+          'Sessions revoked, but refreshing the list failed. Click Refresh to reload.'
+        )
+        setPostSaveRefreshWarning(warnMsg)
+        toast.warning(warnMsg)
+      }
       return true
     } catch (err) {
       const msg = formatStaffAccessError(err, localeRef.current)
@@ -411,6 +556,7 @@ export function StaffAccessPanel() {
       }
       return false
     } finally {
+      revokingRef.current = false
       setRevoking(false)
     }
   }
@@ -483,11 +629,36 @@ export function StaffAccessPanel() {
         cooldownUntilMs={cooldownUntilMs}
         syncNotice={syncNotice}
         onManualSync={() => void handleManualSync()}
-        onRefreshView={() => void loadWorkspace({ silent: true })}
+        onRefreshView={() => void handleReloadAndMerge('toolbar')}
         refreshingView={refreshing}
       />
 
-      {/* Two Main View Tabs: Role Management + Employee Permissions */}
+      {/* P2-1 ③: Distinct Post-Save Refresh Failure Banner */}
+      {postSaveRefreshWarning && (
+        <div
+          className="flex flex-col gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+          data-testid="staff-post-save-refresh-warning"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <span>{postSaveRefreshWarning}</span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={refreshing}
+            onClick={() => void handleReloadAndMerge('toolbar')}
+            data-testid="staff-post-save-retry-btn"
+            className="h-7 shrink-0 border-amber-400 bg-[#FFFFFF] text-xs text-amber-950 hover:bg-amber-100"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {t('立即刷新', 'Refresh Now')}
+          </Button>
+        </div>
+      )}
+
+      {/* Two Main View Tabs: keep both mounted (forceMount) so switching tabs NEVER drops unsaved drafts (P2-1 ②) */}
       <Tabs
         value={activeView}
         onValueChange={val => setActiveView(val as 'roles' | 'employees')}
@@ -503,6 +674,13 @@ export function StaffAccessPanel() {
             <span className="rounded-full bg-[#E5E2DC] px-1.5 py-0 text-[10px] font-semibold text-[#0B0B0B] tabular-nums dark:bg-zinc-800 dark:text-zinc-200">
               {snapshot.roles.length}
             </span>
+            {roleDirty && (
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-amber-600"
+                title={t('有未保存的角色草稿', 'Unsaved role draft')}
+                data-testid="staff-tab-roles-dirty-dot"
+              />
+            )}
           </TabsTrigger>
           <TabsTrigger
             value="employees"
@@ -514,10 +692,21 @@ export function StaffAccessPanel() {
             <span className="rounded-full bg-[#E5E2DC] px-1.5 py-0 text-[10px] font-semibold text-[#0B0B0B] tabular-nums dark:bg-zinc-800 dark:text-zinc-200">
               {snapshot.employees.length}
             </span>
+            {employeeDirty && (
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-amber-600"
+                title={t('有未保存的员工授权草稿', 'Unsaved employee draft')}
+                data-testid="staff-tab-employees-dirty-dot"
+              />
+            )}
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="roles" className="mt-4">
+        <TabsContent
+          value="roles"
+          forceMount
+          className="mt-4 data-[state=inactive]:hidden"
+        >
           <RoleManagementTab
             roles={snapshot.roles}
             permissionCodes={snapshot.permissionCodes}
@@ -528,15 +717,24 @@ export function StaffAccessPanel() {
             departmentAccessEnabled={snapshot.directory.sync.departmentAccessEnabled}
             previewing={previewing}
             conflictBanner={roleConflictBanner}
-            onReloadWorkspace={() => void loadWorkspace({ silent: true })}
+            onReloadWorkspace={() => void handleReloadAndMerge('banner')}
             onRequestSaveRole={handleRequestSaveRole}
             onRequestDeleteRole={handleRequestDeleteRole}
+            onDirtyChange={setRoleDirty}
+            onEditingRoleIdChange={id => {
+              editingRoleIdRef.current = id
+            }}
             lastSavedRoleId={lastSavedRoleId}
             saveSuccessNonce={saveSuccessNonce}
+            refreshMergeNonce={refreshMergeNonce}
           />
         </TabsContent>
 
-        <TabsContent value="employees" className="mt-4">
+        <TabsContent
+          value="employees"
+          forceMount
+          className="mt-4 data-[state=inactive]:hidden"
+        >
           <EmployeePermissionsTab
             departments={snapshot.directory.departments}
             departmentMap={departmentMap}
@@ -549,11 +747,13 @@ export function StaffAccessPanel() {
             previewing={previewing}
             revoking={revoking}
             conflictBanner={employeeConflictBanner}
-            onReloadWorkspace={() => void loadWorkspace({ silent: true })}
+            onReloadWorkspace={() => void handleReloadAndMerge('banner')}
             onLoadEmployeeDetail={handleLoadEmployeeDetail}
             onRequestSaveEmployee={handleRequestSaveEmployee}
             onRevokeEmployee={handleRevokeEmployee}
+            onDirtyChange={setEmployeeDirty}
             saveSuccessNonce={saveSuccessNonce}
+            refreshMergeNonce={refreshMergeNonce}
           />
         </TabsContent>
       </Tabs>
@@ -575,7 +775,7 @@ export function StaffAccessPanel() {
           setPreviewErrorMsg(null)
         }}
         onConfirm={() => void handleConfirmMutation()}
-        onReloadAfterConflict={() => void handleReloadAfterConflict()}
+        onReloadAfterConflict={() => void handleReloadAndMerge('conflict_dialog')}
       />
     </div>
   )

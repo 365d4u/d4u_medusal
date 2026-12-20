@@ -259,9 +259,32 @@ function createWave1StaffMockMedusa() {
   const hooks = {
     bumpRevisionBeforeNextWrite: false,
     nextSyncReturns429: false,
+    failNextDirectoryWith500Raw: null as string | null,
+    failNextDirectoryWith503: false,
+    delayEmployeeDetailOpenId: null as string | null,
+    delayedDetailRelease: null as (() => void) | null,
+    delayedDetailEnteredPromise: null as Promise<void> | null,
+    delayedDetailEnteredResolve: null as (() => void) | null,
+    delayRevokeMs: 0,
+    concurrentHookBeforeNextWrite: null as (() => void) | null,
     capturedRequests: [] as Array<{ method: string; pathname: string; body: Record<string, unknown> }>,
     revokedCalls: [] as Array<{ openId: string; revision: string }>,
     syncCount: 0,
+    mutateRoleConcurrent: (roleId: string, patch: Partial<StaffRole>) => {
+      roles = roles.map(r => (r.id === roleId ? { ...r, ...patch } : r))
+      revNum++
+    },
+    deleteRoleConcurrent: (roleId: string) => {
+      roles = roles.filter(r => r.id !== roleId)
+      revNum++
+    },
+    mutateEmployeeDirectConcurrent: (openId: string, permissions: StaffPermission[]) => {
+      const target = people.find(p => p.openId === openId)
+      if (target) {
+        target.directGrant = { ...target.directGrant, permissions: [...permissions] }
+      }
+      revNum++
+    },
   }
 
   function computeEffective(
@@ -502,6 +525,15 @@ function createWave1StaffMockMedusa() {
 
     // ---- Wave 1 Staff Directory & RBAC Endpoints ----
     if (pathname === '/admin/staff-access/directory' && method === 'GET') {
+      if (hooks.failNextDirectoryWith500Raw) {
+        const raw = hooks.failNextDirectoryWith500Raw
+        hooks.failNextDirectoryWith500Raw = null
+        return sendJson(500, { code: 'INTERNAL_ERROR', message: raw })
+      }
+      if (hooks.failNextDirectoryWith503) {
+        hooks.failNextDirectoryWith503 = false
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Temporary outage' })
+      }
       return sendJson(200, {
         revision: currentRevision(),
         sync: { ...syncState },
@@ -565,6 +597,14 @@ function createWave1StaffMockMedusa() {
       hooks.capturedRequests.push({ method, pathname, body })
       const target = people.find(p => p.openId === body.openId)
       if (!target) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
+      if (hooks.delayEmployeeDetailOpenId && hooks.delayEmployeeDetailOpenId === target.openId) {
+        hooks.delayEmployeeDetailOpenId = null
+        hooks.delayedDetailEnteredResolve?.()
+        await new Promise<void>(resolve => {
+          hooks.delayedDetailRelease = resolve
+        })
+        hooks.delayedDetailRelease = null
+      }
       return sendJson(200, {
         revision: currentRevision(),
         employee: projectEmployee(target, roles),
@@ -574,6 +614,11 @@ function createWave1StaffMockMedusa() {
     if (pathname === '/admin/staff-access/employees/revoke' && method === 'POST') {
       const body = await readJsonBody(req)
       hooks.capturedRequests.push({ method, pathname, body })
+      if (hooks.delayRevokeMs > 0) {
+        const wait = hooks.delayRevokeMs
+        hooks.delayRevokeMs = 0
+        await new Promise(r => setTimeout(r, wait))
+      }
       if (body.revision !== currentRevision()) {
         return sendJson(409, {
           code: 'STAFF_ACCESS_CONFLICT',
@@ -635,6 +680,11 @@ function createWave1StaffMockMedusa() {
       hooks.capturedRequests.push({ method, pathname, body })
       assert.equal('action' in body, false, 'PUT /roles/:id must strip action')
       assert.equal('roleId' in body, false, 'PUT /roles/:id must strip roleId')
+      if (hooks.concurrentHookBeforeNextWrite) {
+        const fn = hooks.concurrentHookBeforeNextWrite
+        hooks.concurrentHookBeforeNextWrite = null
+        fn()
+      }
       if (hooks.bumpRevisionBeforeNextWrite) {
         hooks.bumpRevisionBeforeNextWrite = false
         revNum++
@@ -683,6 +733,11 @@ function createWave1StaffMockMedusa() {
       const body = await readJsonBody(req)
       hooks.capturedRequests.push({ method, pathname, body })
       assert.equal('action' in body, false, 'PUT /employees must strip action')
+      if (hooks.concurrentHookBeforeNextWrite) {
+        const fn = hooks.concurrentHookBeforeNextWrite
+        hooks.concurrentHookBeforeNextWrite = null
+        fn()
+      }
       if (body.revision !== currentRevision()) {
         return sendJson(409, {
           code: 'STAFF_ACCESS_CONFLICT',
@@ -755,8 +810,8 @@ test(`Item 317 Wave 2 Staff Directory RBAC E2E (${BASE_PATH || 'root'})`, { time
     page.on('console', msg => {
       if (msg.type() === 'error') {
         const text = msg.text()
-        // Ignore Chromium's default network log for our intentional 409 conflict & 429 cooldown fault injections
-        if (/status of (409|429)\b/.test(text)) return
+        // Ignore Chromium's default network log for our intentional 409/429/500/503 fault injections
+        if (/status of (409|429|500|503)\b/.test(text)) return
         consoleErrors.push(text)
       }
     })
@@ -991,6 +1046,279 @@ test(`Item 317 Wave 2 Staff Directory RBAC E2E (${BASE_PATH || 'root'})`, { time
         true,
         'Sync button must enter cooldown after successful manual sync'
       )
+    })
+
+    await t.test('4. P1-1: Delayed out-of-order employee detail never bleeds into another employee or wipes in-flight edits', async () => {
+      await page.click('[data-testid="staff-main-tab-employees"]')
+      await page.waitForSelector('[data-testid="employee-table"]')
+
+      // Delay 林安's detail response
+      hooks.delayedDetailEnteredPromise = new Promise<void>(resolve => {
+        hooks.delayedDetailEnteredResolve = resolve
+      })
+      hooks.delayEmployeeDetailOpenId = 'ou_ops_lin'
+
+      await page.locator('[data-employee-name="林安"]').click()
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]')
+      await hooks.delayedDetailEnteredPromise
+
+      // Close 林安 drawer and open 谢锋 BEFORE 林安's response resolves
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]', { state: 'detached' })
+      await page.locator('[data-employee-name="谢锋"]').click()
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]')
+
+      // Now release 林安's stale delayed response!
+      hooks.delayedDetailRelease?.()
+      await page.waitForTimeout(150)
+
+      // Sheet must STILL be 谢锋, save button must remain DISABLED (no bleed from 林安!)
+      const sheetTitle = await page.locator('[data-testid="employee-detail-sheet"] h2').innerText()
+      assert.ok(sheetTitle.includes('谢锋'), `Expected 谢锋 in sheet title, got ${sheetTitle}`)
+      assert.equal(
+        await page.locator('[data-testid="employee-save-preview-btn"]').isDisabled(),
+        true,
+        'P1-1: stale 林安 response must never dirty 谢锋 draft'
+      )
+      assert.equal(
+        await page.locator('[data-testid="employee-role-checkbox-role_custom_adv"]').getAttribute('data-state'),
+        'unchecked',
+        'P1-1: 谢锋 must not receive 林安 custom advisor role'
+      )
+
+      // Also verify same-employee in-flight edit is NOT wiped when delayed detail resolves!
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]', { state: 'detached' })
+      hooks.delayedDetailEnteredPromise = new Promise<void>(resolve => {
+        hooks.delayedDetailEnteredResolve = resolve
+      })
+      hooks.delayEmployeeDetailOpenId = 'ou_ops_lin'
+
+      await page.locator('[data-employee-name="林安"]').click()
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]')
+      await hooks.delayedDetailEnteredPromise
+
+      // Toggle a role WHILE 林安 detail is still loading
+      await page.click('[data-testid="employee-role-checkbox-role_finance"]')
+      assert.equal(
+        await page.locator('[data-testid="employee-role-checkbox-role_finance"]').getAttribute('data-state'),
+        'checked'
+      )
+
+      // Release 林安's detail response -> in-flight toggle MUST remain checked!
+      hooks.delayedDetailRelease?.()
+      await page.waitForSelector('[data-testid="employee-detail-loading"]', { state: 'detached' })
+      assert.equal(
+        await page.locator('[data-testid="employee-role-checkbox-role_finance"]').getAttribute('data-state'),
+        'checked',
+        'P1-1: in-flight checkbox toggle on same employee must not be wiped by detail response'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]', { state: 'detached' })
+    })
+
+    await t.test('5. P1-2: 409 refresh performs 3-way field merge for roles & employees and flags overlapping conflicts', async () => {
+      // 5a. Role non-overlapping merge: local adds `inventory`, concurrent admin updates `description`
+      await page.click('[data-testid="staff-main-tab-roles"]')
+      await page.click('[data-testid="role-item-role_ops_base"]')
+      await page.click('[data-testid="role-subtab-permissions"]')
+      await page.click('[data-testid="role-perm-checkbox-inventory"]')
+
+      hooks.concurrentHookBeforeNextWrite = () => {
+        hooks.mutateRoleConcurrent('role_ops_base', {
+          description: '由其他管理员并发更新的运营说明',
+        })
+      }
+
+      await page.click('[data-testid="role-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="preview-conflict-alert"]')
+
+      // Reload & merge!
+      await page.click('[data-testid="preview-conflict-reload-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+      await page.waitForSelector('[data-testid="role-merge-notice"]')
+
+      // Verify remote description was merged AND local `inventory` remained checked!
+      assert.equal(
+        await page.locator('[data-testid="role-desc-input"]').inputValue(),
+        '由其他管理员并发更新的运营说明',
+        'P1-2: concurrent remote role description must be preserved after 409 merge'
+      )
+      assert.equal(
+        await page.locator('[data-testid="role-perm-checkbox-inventory"]').getAttribute('data-state'),
+        'checked',
+        'P1-2: local inventory permission addition must remain checked after 409 merge'
+      )
+
+      // Re-preview & confirm -> PUT payload must contain BOTH remote description AND local inventory
+      await page.click('[data-testid="role-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+      const lastRolePut = [...hooks.capturedRequests]
+        .reverse()
+        .find(r => r.method === 'PUT' && r.pathname === '/admin/staff-access/roles/role_ops_base')
+      assert.ok(lastRolePut)
+      const savedRoleBody = lastRolePut.body.role as { description: string; permissions: string[] }
+      assert.equal(savedRoleBody.description, '由其他管理员并发更新的运营说明')
+      assert.ok(savedRoleBody.permissions.includes('inventory'))
+
+      // 5b. Role overlapping conflict on description -> must prompt operator to resolve before previewing!
+      await page.fill('[data-testid="role-desc-input"]', '本地修改冲突说明')
+      hooks.concurrentHookBeforeNextWrite = () => {
+        hooks.mutateRoleConcurrent('role_ops_base', {
+          description: '远端同时修改冲突说明',
+        })
+      }
+      await page.click('[data-testid="role-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="preview-conflict-alert"]')
+      await page.click('[data-testid="preview-conflict-reload-btn"]')
+      await page.waitForSelector('[data-testid="role-merge-conflicts"]')
+      assert.equal(
+        await page.locator('[data-testid="role-save-preview-btn"]').isDisabled(),
+        true,
+        'P1-2: save must stay blocked while overlapping field conflict is unresolved'
+      )
+      await page.click('[data-testid="role-conflict-use-remote-description"]')
+      await page.waitForSelector('[data-testid="role-merge-conflicts"]', { state: 'detached' })
+      assert.equal(
+        await page.locator('[data-testid="role-desc-input"]').inputValue(),
+        '远端同时修改冲突说明'
+      )
+
+      // 5c. Employee 409 non-overlapping merge: remote adds direct `orders`, local adds direct `reviews`
+      await page.click('[data-testid="staff-main-tab-employees"]')
+      await page.locator('[data-employee-name="林安"]').click()
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]')
+      await page.click('[data-testid="employee-tab-direct"]')
+      await page.click('[data-testid="employee-direct-perm-checkbox-reviews"]')
+
+      hooks.concurrentHookBeforeNextWrite = () => {
+        hooks.mutateEmployeeDirectConcurrent('ou_ops_lin', ['tracking', 'email-log', 'orders'])
+      }
+
+      await page.click('[data-testid="employee-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="preview-conflict-alert"]')
+
+      await page.click('[data-testid="preview-conflict-reload-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+      await page.waitForSelector('[data-testid="employee-merge-notice"]')
+
+      // Both remote `orders` and local `reviews` MUST be checked!
+      assert.equal(
+        await page.locator('[data-testid="employee-direct-perm-checkbox-orders"]').getAttribute('data-state'),
+        'checked',
+        'P1-2: remote direct `orders` grant must merge into employee draft'
+      )
+      assert.equal(
+        await page.locator('[data-testid="employee-direct-perm-checkbox-reviews"]').getAttribute('data-state'),
+        'checked',
+        'P1-2: local direct `reviews` grant must stay checked after merge'
+      )
+
+      await page.click('[data-testid="employee-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+
+      const lastEmpPut = [...hooks.capturedRequests]
+        .reverse()
+        .find(r => r.method === 'PUT' && r.pathname === '/admin/staff-access/employees')
+      assert.ok(lastEmpPut)
+      const empDirect = (lastEmpPut.body.employee as { directGrant: { permissions: string[] } })
+        .directGrant.permissions
+      assert.ok(empDirect.includes('orders'), 'PUT /employees must preserve concurrent remote `orders`')
+      assert.ok(empDirect.includes('reviews'), 'PUT /employees must include local `reviews`')
+
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]', { state: 'detached' })
+    })
+
+    await t.test('6. P2-1 & P3: Tab switch preserves draft, deleted role exits cleanly, post-save refresh failure keeps saved value, revoke double-click lock', async () => {
+      // P2-1 ②: Switch main tabs without losing unsaved role draft
+      await page.click('[data-testid="staff-main-tab-roles"]')
+      await page.click('[data-testid="role-item-role_custom_adv"]')
+      await page.fill('[data-testid="role-desc-input"]', '跨标签保留的定制顾问草稿')
+      await page.click('[data-testid="staff-main-tab-employees"]')
+      await page.waitForSelector('[data-testid="staff-tab-roles-dirty-dot"]')
+      await page.click('[data-testid="staff-main-tab-roles"]')
+      assert.equal(
+        await page.locator('[data-testid="role-desc-input"]').inputValue(),
+        '跨标签保留的定制顾问草稿',
+        'P2-1 ②: unsaved role draft must survive switching main tabs'
+      )
+
+      // P2-1 ①: Role deleted by another admin -> 409 reload exits old edit mode and shows explicit deleted notice
+      hooks.concurrentHookBeforeNextWrite = () => {
+        hooks.deleteRoleConcurrent('role_custom_adv')
+      }
+      await page.click('[data-testid="role-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="preview-conflict-alert"]')
+      await page.click('[data-testid="preview-conflict-reload-btn"]')
+      await page.waitForSelector('[data-testid="role-deleted-notice"]')
+      const deletedNoticeText = await page.locator('[data-testid="role-deleted-notice"]').innerText()
+      assert.ok(deletedNoticeText.includes('已被其他管理员删除'), `Unexpected deleted notice: ${deletedNoticeText}`)
+
+      // P2-1 ③: Save succeeds (200) but post-save refresh fails (503) -> keeps newly saved value + shows refresh warning banner
+      await page.click('[data-testid="role-item-role_finance"]')
+      await page.fill('[data-testid="role-desc-input"]', '保存成功但刷新失败应保留此说明')
+      await page.click('[data-testid="role-save-preview-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]')
+      hooks.failNextDirectoryWith503 = true
+      await page.click('[data-testid="preview-confirm-btn"]')
+      await page.waitForSelector('[data-testid="impact-preview-dialog"]', { state: 'detached' })
+      await page.waitForSelector('[data-testid="staff-post-save-refresh-warning"]')
+      assert.equal(
+        await page.locator('[data-testid="role-desc-input"]').inputValue(),
+        '保存成功但刷新失败应保留此说明',
+        'P2-1 ③: editor must keep newly saved value when post-save refresh fails'
+      )
+      await page.click('[data-testid="staff-post-save-retry-btn"]')
+      await page.waitForSelector('[data-testid="staff-post-save-refresh-warning"]', { state: 'detached' })
+
+      // P3: Synchronous ref lock on Force Sign Out -> two same-tick .click() calls issue at most 1 POST
+      await page.click('[data-testid="staff-main-tab-employees"]')
+      await page.locator('[data-employee-name="林安"]').click()
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]')
+      await page.click('[data-testid="employee-revoke-sessions-btn"]')
+      await page.waitForSelector('[data-testid="employee-revoke-dialog"]')
+
+      const revokeCountBefore = hooks.revokedCalls.length
+      hooks.delayRevokeMs = 200
+      await page.evaluate(() => {
+        const btn = document.querySelector('[data-testid="employee-revoke-confirm-btn"]') as HTMLButtonElement | null
+        btn?.click()
+        btn?.click()
+      })
+      await page.waitForSelector('[data-testid="employee-revoke-dialog"]', { state: 'detached' })
+      assert.equal(
+        hooks.revokedCalls.length - revokeCountBefore,
+        1,
+        'P3: same-tick double click on force sign out must emit at most 1 revoke POST'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="employee-detail-sheet"]', { state: 'detached' })
+    })
+
+    await t.test('7. P2-2: Upstream 500 raw Medusa/openId error message is completely sanitized in UI', async () => {
+      hooks.failNextDirectoryWith500Raw = 'Medusa user table error, openId=ou_demo_test'
+      await page.goto(`${baseUrl}/settings/staff`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="staff-load-error"]')
+      const errorCardText = await page.locator('[data-testid="staff-load-error"]').innerText()
+      assert.ok(errorCardText.includes('服务端处理异常'), `Expected generic 500 message, got: ${errorCardText}`)
+      assert.doesNotMatch(errorCardText, /Medusa|user table|openId|ou_demo_test/i)
+
+      // Retry recovers cleanly
+      await page.click('[data-testid="staff-error-retry-btn"]')
+      await page.waitForSelector('[data-testid="directory-sync-bar"]')
     })
 
     assert.deepEqual(leakedRootApiRequests, [], `Leaked root /api requests: ${JSON.stringify(leakedRootApiRequests)}`)

@@ -196,9 +196,17 @@ export interface StaffWorkspaceSnapshot {
 // Specialized Error Handling (409 Conflict, 429 Cooldown, 503 Unavailable)
 // ============================================================================
 
+export type StaffValidationReason =
+  | 'DUPLICATE_ROLE_NAME'
+  | 'SELF_DEMOTION'
+  | 'INACTIVE_EMPLOYEE'
+  | 'INVALID_SUBJECT'
+  | 'UNKNOWN_ROLE'
+
 export class StaffAccessApiError extends AdminApiError {
   readonly retryAfterSeconds: number | null
   readonly serverRevision: string | null
+  readonly validationReason: StaffValidationReason | null
 
   constructor(
     status: number,
@@ -207,14 +215,25 @@ export class StaffAccessApiError extends AdminApiError {
       code?: string
       retryAfterSeconds?: number | null
       serverRevision?: string | null
-      data?: Record<string, unknown>
+      validationReason?: StaffValidationReason | null
     } = {}
   ) {
-    super(status, message, options.code, undefined, options.data)
+    super(status, message, options.code)
     this.name = 'StaffAccessApiError'
     this.retryAfterSeconds = options.retryAfterSeconds ?? null
     this.serverRevision = options.serverRevision ?? null
+    this.validationReason = options.validationReason ?? null
   }
+}
+
+function classifyValidationReason(status: number, rawMessage: string): StaffValidationReason | null {
+  if (status !== 400) return null
+  if (/Role name already in use/i.test(rawMessage)) return 'DUPLICATE_ROLE_NAME'
+  if (/Another administrator must remove/i.test(rawMessage)) return 'SELF_DEMOTION'
+  if (/Only active employees can receive access/i.test(rawMessage)) return 'INACTIVE_EMPLOYEE'
+  if (/Unknown or inactive assignment/i.test(rawMessage)) return 'INVALID_SUBJECT'
+  if (/Unknown role/i.test(rawMessage)) return 'UNKNOWN_ROLE'
+  return null
 }
 
 export function isStaffConflictError(err: unknown): err is StaffAccessApiError {
@@ -299,10 +318,8 @@ async function staffRequest<T>(
 
   if (!res.ok) {
     const code = typeof parsed.code === 'string' ? parsed.code : undefined
-    const rawMessage =
-      typeof parsed.message === 'string' && parsed.message.trim()
-        ? parsed.message.trim()
-        : `Request failed (${res.status})`
+    const rawMessage = typeof parsed.message === 'string' ? parsed.message.trim() : ''
+    const validationReason = classifyValidationReason(res.status, rawMessage)
     const retryAfterSeconds = parseRetryAfterSeconds(
       parsed.retryAfter,
       res.headers.get('retry-after')
@@ -313,11 +330,12 @@ async function staffRequest<T>(
       staffAccessUnauthorizedHandler?.()
     }
 
-    throw new StaffAccessApiError(res.status, rawMessage, {
+    // Never leak raw upstream error messages (e.g. stack traces, table names, openId) into UI or error text.
+    throw new StaffAccessApiError(res.status, `HTTP ${res.status}`, {
       code,
       retryAfterSeconds,
       serverRevision,
-      data: parsed,
+      validationReason,
     })
   }
 
@@ -1021,13 +1039,289 @@ export function computeCooldownRemainingSeconds(
   return Math.ceil((untilMs - nowMs) / 1000)
 }
 
+// ============================================================================
+// Baseline-Aware 3-Way Merge Helpers (P1-2: Never Overwrite Concurrent Edits)
+// ============================================================================
+
+export interface MergeFieldConflict {
+  field: 'name' | 'description' | 'isSuperAdmin'
+  label: string
+  localDisplay: string
+  remoteDisplay: string
+  remoteValue: string | boolean
+}
+
+export interface RoleMergeResult {
+  merged: StaffRoleInput
+  newBaseline: StaffRoleInput
+  conflicts: MergeFieldConflict[]
+  remoteChanges: string[]
+}
+
+export interface EmployeeMergeResult {
+  merged: StaffEmployeeInput
+  newBaseline: StaffEmployeeInput
+  conflicts: MergeFieldConflict[]
+  remoteChanges: string[]
+}
+
+function cloneRoleInput(role: StaffRoleInput): StaffRoleInput {
+  return {
+    name: role.name,
+    description: role.description,
+    permissions: [...new Set(role.permissions)],
+    subjects: dedupeRoleSubjects(role.subjects),
+  }
+}
+
+function cloneEmployeeInput(emp: StaffEmployeeInput): StaffEmployeeInput {
+  return {
+    roleIds: [...new Set(emp.roleIds)],
+    directGrant: {
+      isSuperAdmin: emp.directGrant.isSuperAdmin === true,
+      permissions: [...new Set(emp.directGrant.permissions)],
+    },
+  }
+}
+
+export function mergeRoleDraftOnRefresh(params: {
+  baseline: StaffRoleInput
+  draft: StaffRoleInput
+  remote: StaffRoleInput
+  locale?: AdminLocale
+}): RoleMergeResult {
+  const isEn = params.locale === 'en'
+  const { baseline, draft, remote } = params
+  const conflicts: MergeFieldConflict[] = []
+  const remoteChanges: string[] = []
+
+  // 1. Name 3-way merge
+  const localNameChanged = draft.name.trim() !== baseline.name.trim()
+  const remoteNameChanged = remote.name.trim() !== baseline.name.trim()
+  let mergedName = remote.name
+  if (!localNameChanged) {
+    mergedName = remote.name
+    if (remoteNameChanged) {
+      remoteChanges.push(
+        isEn ? `Role name updated to "${remote.name}"` : `角色名称已同步为「${remote.name}」`
+      )
+    }
+  } else if (!remoteNameChanged) {
+    mergedName = draft.name
+  } else if (draft.name.trim() === remote.name.trim()) {
+    mergedName = remote.name
+  } else {
+    mergedName = draft.name
+    conflicts.push({
+      field: 'name',
+      label: isEn ? 'Role Name' : '角色名称',
+      localDisplay: draft.name.trim() || (isEn ? '(empty)' : '（空）'),
+      remoteDisplay: remote.name.trim() || (isEn ? '(empty)' : '（空）'),
+      remoteValue: remote.name,
+    })
+  }
+
+  // 2. Description 3-way merge
+  const localDescChanged = draft.description.trim() !== baseline.description.trim()
+  const remoteDescChanged = remote.description.trim() !== baseline.description.trim()
+  let mergedDescription = remote.description
+  if (!localDescChanged) {
+    mergedDescription = remote.description
+    if (remoteDescChanged) {
+      remoteChanges.push(
+        isEn ? 'Role description updated from server' : '角色职责说明已保留他人最新修改'
+      )
+    }
+  } else if (!remoteDescChanged) {
+    mergedDescription = draft.description
+  } else if (draft.description.trim() === remote.description.trim()) {
+    mergedDescription = remote.description
+  } else {
+    mergedDescription = draft.description
+    conflicts.push({
+      field: 'description',
+      label: isEn ? 'Description' : '角色职责说明',
+      localDisplay: draft.description.trim() || (isEn ? '(empty)' : '（空）'),
+      remoteDisplay: remote.description.trim() || (isEn ? '(empty)' : '（空）'),
+      remoteValue: remote.description,
+    })
+  }
+
+  // 3. Permissions set 3-way merge
+  const basePerms = new Set(baseline.permissions)
+  const draftPerms = new Set(draft.permissions)
+  const remotePerms = new Set(remote.permissions)
+  const mergedPerms = new Set(remotePerms)
+
+  for (const p of draftPerms) {
+    if (!basePerms.has(p)) mergedPerms.add(p)
+  }
+  for (const p of basePerms) {
+    if (!draftPerms.has(p)) mergedPerms.delete(p)
+  }
+
+  const remotePermAdded = [...remotePerms].filter(p => !basePerms.has(p))
+  const remotePermRemoved = [...basePerms].filter(p => !remotePerms.has(p))
+  if (remotePermAdded.length > 0 || remotePermRemoved.length > 0) {
+    remoteChanges.push(
+      isEn
+        ? `Merged ${remotePermAdded.length} added / ${remotePermRemoved.length} removed role permissions from server`
+        : `已合并远端角色权限变更（+${remotePermAdded.length} / -${remotePermRemoved.length}）`
+    )
+  }
+
+  // 4. Subjects set 3-way merge
+  const keyOf = (s: StaffRoleSubject) => `${s.type}:${s.id}`
+  const baseSubjMap = new Map(dedupeRoleSubjects(baseline.subjects).map(s => [keyOf(s), s]))
+  const draftSubjMap = new Map(dedupeRoleSubjects(draft.subjects).map(s => [keyOf(s), s]))
+  const remoteSubjMap = new Map(dedupeRoleSubjects(remote.subjects).map(s => [keyOf(s), s]))
+  const mergedSubjMap = new Map(remoteSubjMap)
+
+  for (const [k, s] of draftSubjMap) {
+    if (!baseSubjMap.has(k)) mergedSubjMap.set(k, s)
+  }
+  for (const k of baseSubjMap.keys()) {
+    if (!draftSubjMap.has(k)) mergedSubjMap.delete(k)
+  }
+
+  const remoteSubjChanged =
+    [...remoteSubjMap.keys()].some(k => !baseSubjMap.has(k)) ||
+    [...baseSubjMap.keys()].some(k => !remoteSubjMap.has(k))
+  if (remoteSubjChanged) {
+    remoteChanges.push(
+      isEn
+        ? 'Merged concurrent subject assignment changes from server'
+        : '已合并远端授权对象变更'
+    )
+  }
+
+  return {
+    merged: {
+      name: mergedName,
+      description: mergedDescription,
+      permissions: [...mergedPerms],
+      subjects: [...mergedSubjMap.values()],
+    },
+    newBaseline: cloneRoleInput(remote),
+    conflicts,
+    remoteChanges,
+  }
+}
+
+export function mergeEmployeeDraftOnRefresh(params: {
+  baseline: StaffEmployeeInput
+  draft: StaffEmployeeInput
+  remote: StaffEmployeeInput
+  locale?: AdminLocale
+}): EmployeeMergeResult {
+  const isEn = params.locale === 'en'
+  const { baseline, draft, remote } = params
+  const conflicts: MergeFieldConflict[] = []
+  const remoteChanges: string[] = []
+
+  // 1. Personal roleIds set 3-way merge
+  const baseRoles = new Set(baseline.roleIds)
+  const draftRoles = new Set(draft.roleIds)
+  const remoteRoles = new Set(remote.roleIds)
+  const mergedRoles = new Set(remoteRoles)
+  for (const r of draftRoles) {
+    if (!baseRoles.has(r)) mergedRoles.add(r)
+  }
+  for (const r of baseRoles) {
+    if (!draftRoles.has(r)) mergedRoles.delete(r)
+  }
+  const remoteRoleAdded = [...remoteRoles].filter(r => !baseRoles.has(r))
+  const remoteRoleRemoved = [...baseRoles].filter(r => !remoteRoles.has(r))
+  if (remoteRoleAdded.length > 0 || remoteRoleRemoved.length > 0) {
+    remoteChanges.push(
+      isEn
+        ? `Merged personal role updates (+${remoteRoleAdded.length} / -${remoteRoleRemoved.length})`
+        : `已合并远端个人角色变更（+${remoteRoleAdded.length} / -${remoteRoleRemoved.length}）`
+    )
+  }
+
+  // 2. Direct grant permissions set 3-way merge
+  const baseDirect = new Set(baseline.directGrant.permissions)
+  const draftDirect = new Set(draft.directGrant.permissions)
+  const remoteDirect = new Set(remote.directGrant.permissions)
+  const mergedDirect = new Set(remoteDirect)
+  for (const p of draftDirect) {
+    if (!baseDirect.has(p)) mergedDirect.add(p)
+  }
+  for (const p of baseDirect) {
+    if (!draftDirect.has(p)) mergedDirect.delete(p)
+  }
+  const remoteDirectAdded = [...remoteDirect].filter(p => !baseDirect.has(p))
+  const remoteDirectRemoved = [...baseDirect].filter(p => !remoteDirect.has(p))
+  if (remoteDirectAdded.length > 0 || remoteDirectRemoved.length > 0) {
+    remoteChanges.push(
+      isEn
+        ? `Merged direct grant updates (+${remoteDirectAdded.length} / -${remoteDirectRemoved.length})`
+        : `已合并远端个人直授变更（+${remoteDirectAdded.length} / -${remoteDirectRemoved.length}）`
+    )
+  }
+
+  // 3. SuperAdmin boolean 3-way merge
+  const localSuperChanged = draft.directGrant.isSuperAdmin !== baseline.directGrant.isSuperAdmin
+  const remoteSuperChanged = remote.directGrant.isSuperAdmin !== baseline.directGrant.isSuperAdmin
+  let mergedSuper = remote.directGrant.isSuperAdmin
+  if (!localSuperChanged) {
+    mergedSuper = remote.directGrant.isSuperAdmin
+    if (remoteSuperChanged) {
+      remoteChanges.push(
+        isEn
+          ? `Super administrator status updated to ${remote.directGrant.isSuperAdmin ? 'Enabled' : 'Disabled'}`
+          : `超级管理员状态已同步为「${remote.directGrant.isSuperAdmin ? '已开启' : '未开启'}」`
+      )
+    }
+  } else if (!remoteSuperChanged) {
+    mergedSuper = draft.directGrant.isSuperAdmin
+  } else if (draft.directGrant.isSuperAdmin === remote.directGrant.isSuperAdmin) {
+    mergedSuper = remote.directGrant.isSuperAdmin
+  } else {
+    mergedSuper = draft.directGrant.isSuperAdmin
+    conflicts.push({
+      field: 'isSuperAdmin',
+      label: isEn ? 'Super Administrator' : '超级管理员开关',
+      localDisplay: draft.directGrant.isSuperAdmin
+        ? isEn
+          ? 'Enabled'
+          : '开启'
+        : isEn
+          ? 'Disabled'
+          : '关闭',
+      remoteDisplay: remote.directGrant.isSuperAdmin
+        ? isEn
+          ? 'Enabled'
+          : '开启'
+        : isEn
+          ? 'Disabled'
+          : '关闭',
+      remoteValue: remote.directGrant.isSuperAdmin,
+    })
+  }
+
+  return {
+    merged: {
+      roleIds: [...mergedRoles],
+      directGrant: {
+        isSuperAdmin: mergedSuper,
+        permissions: [...mergedDirect],
+      },
+    },
+    newBaseline: cloneEmployeeInput(remote),
+    conflicts,
+    remoteChanges,
+  }
+}
+
 export function formatStaffAccessError(err: unknown, locale: AdminLocale = 'zh-CN'): string {
   const isEn = locale === 'en'
   if (err instanceof StaffAccessApiError) {
     if (err.status === 409 || err.code === 'STAFF_ACCESS_CONFLICT') {
       return isEn
-        ? 'Permissions or directory changed on the server. Your draft is preserved — refresh latest data and preview again.'
-        : '权限配置或组织目录已在服务端更新，您的草稿已保留。请先刷新最新数据，核对后再重新预览并保存。'
+        ? 'Permissions or directory changed on the server. Refresh latest data to merge your draft and preview again.'
+        : '权限配置或组织目录已在服务端更新，请先刷新最新数据合并草稿，核对后再重新预览并保存。'
     }
     if (err.status === 429 || err.code === 'DIRECTORY_COOLDOWN') {
       const wait = err.retryAfterSeconds
@@ -1039,7 +1333,7 @@ export function formatStaffAccessError(err: unknown, locale: AdminLocale = 'zh-C
           ? `组织架构同步处于冷却期，请 ${wait} 秒后再试。`
           : '组织架构同步处于冷却期，请稍后再试。'
     }
-    if (err.status === 503 || err.code === 'DIRECTORY_UNAVAILABLE') {
+    if (err.code === 'DIRECTORY_UNAVAILABLE') {
       const wait = err.retryAfterSeconds
       return isEn
         ? wait
@@ -1048,6 +1342,16 @@ export function formatStaffAccessError(err: unknown, locale: AdminLocale = 'zh-C
         : wait
           ? `组织架构同步服务暂不可用，请 ${wait} 秒后再试。`
           : '组织架构同步服务暂不可用，请稍后再试。'
+    }
+    if (err.status === 503) {
+      const wait = err.retryAfterSeconds
+      return isEn
+        ? wait
+          ? `Service is temporarily unavailable. Please retry in ${wait}s.`
+          : 'Service is temporarily unavailable. Please retry shortly.'
+        : wait
+          ? `服务暂不可用，请 ${wait} 秒后再试。`
+          : '服务暂不可用，请稍后重试。'
     }
     if (err.status === 401) {
       return isEn ? 'Session expired. Please sign in again.' : '登录会话已失效，请重新登录。'
@@ -1063,34 +1367,61 @@ export function formatStaffAccessError(err: unknown, locale: AdminLocale = 'zh-C
         : '目标记录不存在或当前环境未启用组织目录权限。'
     }
     if (err.status === 400) {
-      if (/Role name already in use/i.test(err.message)) {
-        return isEn ? 'Role name is already in use.' : '角色名称已存在，请使用其他名称。'
+      switch (err.validationReason) {
+        case 'DUPLICATE_ROLE_NAME':
+          return isEn ? 'Role name is already in use.' : '角色名称已存在，请使用其他名称。'
+        case 'SELF_DEMOTION':
+          return isEn
+            ? 'Another super administrator must remove your administrator access.'
+            : '不可撤销自己的超级管理员身份，请由其他超级管理员操作。'
+        case 'INACTIVE_EMPLOYEE':
+          return isEn
+            ? 'Only active employees can be granted access.'
+            : '仅在职员工可被授予权限，非在职人员只可清空授权。'
+        case 'INVALID_SUBJECT':
+          return isEn
+            ? 'Selection includes an unknown department or inactive employee. Refresh the directory and retry.'
+            : '所选授权对象包含已移除部门或非在职员工，请刷新组织目录后重试。'
+        case 'UNKNOWN_ROLE':
+          return isEn
+            ? 'One or more selected roles no longer exist. Please refresh and retry.'
+            : '所选角色已不存在，请刷新最新数据后重试。'
+        default:
+          return isEn ? 'Invalid input. Please verify your selection.' : '提交的参数无效，请检查后重试。'
       }
-      if (/Another administrator must remove/i.test(err.message)) {
-        return isEn
-          ? 'Another super administrator must remove your administrator access.'
-          : '不可撤销自己的超级管理员身份，请由其他超级管理员操作。'
-      }
-      if (/Only active employees can receive access/i.test(err.message)) {
-        return isEn
-          ? 'Only active employees can be granted access.'
-          : '仅在职员工可被授予权限，非在职人员只可清空授权。'
-      }
-      if (/Unknown or inactive assignment/i.test(err.message)) {
-        return isEn
-          ? 'Selection includes an unknown department or inactive employee. Refresh the directory and retry.'
-          : '所选授权对象包含已移除部门或非在职员工，请刷新组织目录后重试。'
-      }
-      return isEn ? 'Invalid input. Please verify your selection.' : '提交的参数无效，请检查后重试。'
+    }
+    if (err.status >= 500) {
+      return isEn
+        ? 'Server error while processing the request. Please retry later.'
+        : '服务端处理异常，请稍后重试。'
+    }
+    return isEn
+      ? 'Request could not be completed. Please retry later.'
+      : '请求未能完成，请稍后重试。'
+  }
+  if (err instanceof AdminApiError) {
+    if (err.status === 401) {
+      return isEn ? 'Session expired. Please sign in again.' : '登录会话已失效，请重新登录。'
+    }
+    if (err.status === 403) {
+      return isEn
+        ? 'Only super administrators can perform this operation.'
+        : '仅超级管理员可执行此操作。'
+    }
+    if (err.status === 503) {
+      return isEn
+        ? 'Service is temporarily unavailable. Please retry shortly.'
+        : '服务暂不可用，请稍后重试。'
+    }
+    if (err.status >= 500) {
+      return isEn
+        ? 'Server error while processing the request. Please retry later.'
+        : '服务端处理异常，请稍后重试。'
     }
   }
-  if (err instanceof AdminApiError && err.message) {
-    return err.message
-  }
-  if (err instanceof Error && err.message) {
-    return err.message
-  }
-  return isEn ? 'Network request failed.' : '网络请求失败，请检查服务连接后重试。'
+  return isEn
+    ? 'Network request failed. Please check your connection and try again.'
+    : '网络请求失败，请检查服务连接后重试。'
 }
 
 export function getInitials(name: string): string {

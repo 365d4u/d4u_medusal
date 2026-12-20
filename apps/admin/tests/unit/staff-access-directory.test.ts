@@ -25,6 +25,8 @@ import {
   groupPermissionCodes,
   isEmployeeDraftDirty,
   isRoleDraftDirty,
+  mergeEmployeeDraftOnRefresh,
+  mergeRoleDraftOnRefresh,
   StaffAccessApiError,
   validateEmployeeDraft,
   validateRoleDraft,
@@ -414,13 +416,122 @@ test('Dirty detection, cooldown calculation, initials, and 409/429 error formatt
     code: 'STAFF_ACCESS_CONFLICT',
     serverRevision: 'rev_new',
   })
-  assert.match(formatStaffAccessError(conflictErr, 'zh-CN'), /草稿已保留/)
+  assert.match(formatStaffAccessError(conflictErr, 'zh-CN'), /刷新最新数据合并草稿/)
 
   const cooldownErr = new StaffAccessApiError(429, 'Cooldown', {
     code: 'DIRECTORY_COOLDOWN',
     retryAfterSeconds: 42,
   })
   assert.match(formatStaffAccessError(cooldownErr, 'zh-CN'), /42 秒/)
+})
+
+test('P1-2: 3-way baseline merge preserves concurrent remote edits and flags overlapping field conflicts', () => {
+  // Role non-overlapping merge: remote edits description, local adds inventory permission
+  const roleBase = {
+    name: '运营专员',
+    description: '旧说明',
+    permissions: ['orders', 'products'] as const,
+    subjects: [{ type: 'department' as const, id: 'dept_ops' }],
+  }
+  const roleDraft = {
+    name: '运营专员',
+    description: '旧说明',
+    permissions: ['orders', 'products', 'inventory'] as const,
+    subjects: [{ type: 'department' as const, id: 'dept_ops' }],
+  }
+  const roleRemote = {
+    name: '运营专员',
+    description: '另一位管理员更新后的说明',
+    permissions: ['orders', 'products', 'customers'] as const,
+    subjects: [
+      { type: 'department' as const, id: 'dept_ops' },
+      { type: 'person' as const, id: 'ou_bob' },
+    ],
+  }
+
+  const roleMerged = mergeRoleDraftOnRefresh({
+    baseline: { ...roleBase, permissions: [...roleBase.permissions], subjects: [...roleBase.subjects] },
+    draft: { ...roleDraft, permissions: [...roleDraft.permissions], subjects: [...roleDraft.subjects] },
+    remote: { ...roleRemote, permissions: [...roleRemote.permissions], subjects: [...roleRemote.subjects] },
+    locale: 'zh-CN',
+  })
+  assert.equal(roleMerged.conflicts.length, 0)
+  assert.equal(roleMerged.merged.description, '另一位管理员更新后的说明')
+  assert.deepEqual([...roleMerged.merged.permissions].sort(), ['customers', 'inventory', 'orders', 'products'])
+  assert.equal(roleMerged.merged.subjects.length, 2)
+  assert.equal(roleMerged.newBaseline.description, '另一位管理员更新后的说明')
+
+  // Role overlapping conflict: both local and remote edit description differently
+  const roleConflict = mergeRoleDraftOnRefresh({
+    baseline: { ...roleBase, permissions: [...roleBase.permissions], subjects: [...roleBase.subjects] },
+    draft: {
+      ...roleDraft,
+      description: '本地修改的说明',
+      permissions: [...roleDraft.permissions],
+      subjects: [...roleDraft.subjects],
+    },
+    remote: { ...roleRemote, permissions: [...roleRemote.permissions], subjects: [...roleRemote.subjects] },
+    locale: 'zh-CN',
+  })
+  assert.equal(roleConflict.conflicts.length, 1)
+  assert.equal(roleConflict.conflicts[0].field, 'description')
+  assert.equal(roleConflict.conflicts[0].localDisplay, '本地修改的说明')
+  assert.equal(roleConflict.conflicts[0].remoteDisplay, '另一位管理员更新后的说明')
+
+  // Employee non-overlapping merge: remote adds direct `orders`, local adds direct `email-log`
+  const empBase = {
+    roleIds: ['role_custom_adv'],
+    directGrant: { isSuperAdmin: false, permissions: ['tracking'] as const },
+  }
+  const empDraft = {
+    roleIds: ['role_custom_adv'],
+    directGrant: { isSuperAdmin: false, permissions: ['tracking', 'email-log'] as const },
+  }
+  const empRemote = {
+    roleIds: ['role_custom_adv', 'role_finance'],
+    directGrant: { isSuperAdmin: false, permissions: ['tracking', 'orders'] as const },
+  }
+  const empMerged = mergeEmployeeDraftOnRefresh({
+    baseline: { roleIds: [...empBase.roleIds], directGrant: { ...empBase.directGrant, permissions: [...empBase.directGrant.permissions] } },
+    draft: { roleIds: [...empDraft.roleIds], directGrant: { ...empDraft.directGrant, permissions: [...empDraft.directGrant.permissions] } },
+    remote: { roleIds: [...empRemote.roleIds], directGrant: { ...empRemote.directGrant, permissions: [...empRemote.directGrant.permissions] } },
+    locale: 'zh-CN',
+  })
+  assert.equal(empMerged.conflicts.length, 0)
+  assert.deepEqual([...empMerged.merged.roleIds].sort(), ['role_custom_adv', 'role_finance'])
+  assert.deepEqual([...empMerged.merged.directGrant.permissions].sort(), ['email-log', 'orders', 'tracking'])
+  assert.deepEqual([...empMerged.newBaseline.directGrant.permissions].sort(), ['orders', 'tracking'])
+
+  // Employee overlapping conflict: superadmin changed in opposite directions
+  const empConflict = mergeEmployeeDraftOnRefresh({
+    baseline: { roleIds: [], directGrant: { isSuperAdmin: false, permissions: [] } },
+    draft: { roleIds: [], directGrant: { isSuperAdmin: true, permissions: [] } },
+    remote: { roleIds: [], directGrant: { isSuperAdmin: true, permissions: [] } },
+    locale: 'zh-CN',
+  })
+  // Same target value converges with 0 conflicts
+  assert.equal(empConflict.conflicts.length, 0)
+  assert.equal(empConflict.merged.directGrant.isSuperAdmin, true)
+})
+
+test('P2-2: formatStaffAccessError never leaks raw 500/upstream Medusa or openId error strings', () => {
+  const err500 = new StaffAccessApiError(500, 'Medusa user table error, openId=ou_demo_test')
+  const msg500Zh = formatStaffAccessError(err500, 'zh-CN')
+  const msg500En = formatStaffAccessError(err500, 'en')
+  assert.doesNotMatch(msg500Zh, /Medusa|user|openId|ou_demo_test/i)
+  assert.doesNotMatch(msg500En, /Medusa|user|openId|ou_demo_test/i)
+
+  const unknownErr = new Error('Medusa user table error, openId=ou_demo_test')
+  const msgUnknown = formatStaffAccessError(unknownErr, 'zh-CN')
+  assert.doesNotMatch(msgUnknown, /Medusa|user|openId|ou_demo_test/i)
+
+  const err400Dup = new StaffAccessApiError(400, 'HTTP 400', {
+    validationReason: 'DUPLICATE_ROLE_NAME',
+  })
+  assert.match(formatStaffAccessError(err400Dup, 'zh-CN'), /角色名称已存在/)
+
+  const err400Raw = new StaffAccessApiError(400, 'Medusa internal openId=ou_secret')
+  assert.doesNotMatch(formatStaffAccessError(err400Raw, 'zh-CN'), /Medusa|openId/i)
 })
 
 test('Static UI guard: staff workbench files have zero backdrop-blur/filter and zero leaked legacy user-table/email creation copy', () => {
