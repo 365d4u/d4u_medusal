@@ -28,6 +28,12 @@ export function iamIssues(env: NodeJS.ProcessEnv, production: boolean) {
   const basePath = env.STAFF_CONSOLE_BASE_PATH
   if (basePath && (basePath.length > 64 || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(basePath)))
     issues.add('STAFF_CONSOLE_BASE_PATH')
+  if (env.STAFF_LEGACY_SSO_SECRET && (env.STAFF_LEGACY_SSO_SECRET.trim().length < 32 ||
+      env.BUSINESS_ENVIRONMENT !== 'test' || env.STAFF_IAM_ENABLED !== 'true' ||
+      env.FEISHU_ENABLED !== 'true' || !env.FEISHU_TENANT_KEY?.trim() ||
+      !env.STAFF_CONSOLE_ORIGIN?.startsWith('https://') ||
+      env.IAM_REDIRECT_URI !== env.STAFF_CONSOLE_ORIGIN+'/auth/staff/iam/callback'))
+    issues.add('STAFF_LEGACY_SSO_SECRET')
   if (env.STAFF_CONSOLE_ORIGIN) {
     const bff = env.STAFF_CONSOLE_BFF_SECRET?.trim() || ''
     const otherSecrets = [env.JWT_SECRET,env.COOKIE_SECRET,env.STAFF_IAM_TOKEN_ENCRYPTION_KEY]
@@ -83,6 +89,7 @@ export function iamConfig(env = process.env) {
   return {
     issuer, origin, redirect, appOrigin: new URL(redirect).origin, key,
     consoleOrigin, consoleBasePath, consoleBaseUrl, consoleLoginUrl, consoleBffSecret,
+    legacySsoSecret: env.STAFF_LEGACY_SSO_SECRET?.trim() || undefined,
     consoleLogoutRedirect: env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI || consoleLoginUrl,
     cookieMaxAgeMs: Number(env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS ?? 2592000) * 1000,
     resource: env.IAM_RESOURCE!, internalResource: env.IAM_INTERNAL_RESOURCE!,
