@@ -1587,6 +1587,7 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await page.click('[data-testid="crisp-enabled-switch"]') // false -> true
       await page.click('[data-testid="crisp-toggle-save-btn"]')
       await page.waitForSelector('[data-testid="website-remote-conflict-alert"]')
+      await page.waitForSelector('[data-testid="crisp-homepage-conflict-notice"]')
       assert.equal(
         await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
         'local-overlap@365d4u.com',
@@ -1597,10 +1598,69 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
         true,
         'P1-A overlap: Save Settings must be blocked until conflict is resolved'
       )
+      // R2 P1 Path 2: While homepage conflict is unresolved after Crisp POST/GET race,
+      // Crisp switch & Save Toggle MUST stay disabled so a second toggle CANNOT clear conflict or overwrite remote!
+      assert.equal(
+        await page.locator('[data-testid="crisp-enabled-switch"]').isDisabled(),
+        true,
+        'R2 P1 Path 2: Crisp switch must be disabled while homepage conflict is unresolved'
+      )
+      assert.equal(
+        await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(),
+        true,
+        'R2 P1 Path 2: Crisp Save Toggle must be disabled while homepage conflict is unresolved'
+      )
+      assert.equal(
+        ((websiteStore.homepage_settings.data as Record<string, unknown>) || {}).contact_email,
+        'remote-overlap@365d4u.com'
+      )
       await page.click('[data-testid="website-conflict-accept-remote-btn"]')
       assert.equal(
         await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
         'remote-overlap@365d4u.com'
+      )
+      assert.equal(
+        await page.locator('[data-testid="crisp-homepage-conflict-notice"]').count(),
+        0,
+        'R2 P1: conflict notice clears once user resolves homepage conflict'
+      )
+      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').isDisabled(), false)
+
+      // R2 P1 Path 1: Local + remote edit contact_email, save waterfall_ads -> homepage conflict appears;
+      // Crisp switch & Save Toggle MUST be disabled (cannot clear conflict or enable overwrite of remote email)!
+      await page.fill('[data-testid="hp-field-contact_email"]', 'local-wf-conflict@365d4u.com')
+      websiteStore.homepage_settings = {
+        ...websiteStore.homepage_settings,
+        data: {
+          ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
+          contact_email: 'remote-wf-conflict@365d4u.com',
+        },
+      }
+      await page.click('[data-testid="website-section-btn-waterfall_ads"]')
+      await page.locator('[data-testid="store-section-website"] textarea').fill('{"items":["wf_r2_p1"]}')
+      await page.locator('[data-testid="store-section-website"] button:has-text("Save Section"), [data-testid="store-section-website"] button:has-text("保存配置")').click()
+      await page.waitForSelector('[data-testid="crisp-homepage-conflict-notice"]')
+      await page.click('[data-testid="website-section-btn-homepage_settings"]')
+      await page.waitForSelector('[data-testid="website-remote-conflict-alert"]')
+      assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
+      assert.equal(
+        await page.locator('[data-testid="crisp-enabled-switch"]').isDisabled(),
+        true,
+        'R2 P1 Path 1: Crisp switch must be disabled when waterfall_ads save reveals homepage conflict'
+      )
+      assert.equal(
+        await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(),
+        true,
+        'R2 P1 Path 1: Crisp Save Toggle must be disabled when waterfall_ads save reveals homepage conflict'
+      )
+      assert.equal(
+        ((websiteStore.homepage_settings.data as Record<string, unknown>) || {}).contact_email,
+        'remote-wf-conflict@365d4u.com'
+      )
+      await page.click('[data-testid="website-conflict-accept-remote-btn"]')
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'remote-wf-conflict@365d4u.com'
       )
 
       // P1-B (503 on follow-up GET after Crisp POST 200):
@@ -1647,6 +1707,57 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
         (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
         /已关闭|Disabled/
       )
+
+      // R2 P2: Follow-up GET after Crisp POST 200 returns HTTP 200 with missing homepage_settings.value ->
+      // MUST enter the draft-preserving sync-failure flow (NO corrupted card replacing editor, drafts preserved across Resync)!
+      await page.fill('[data-testid="top-ad-text-0"]', 'Draft Across 200 Corrupt')
+      await page.fill('[data-testid="hp-field-contact_email"]', 'draft200corrupt@365d4u.com')
+      state.omitHomepageValueInNextGet = true
+      await page.click('[data-testid="crisp-enabled-switch"]') // false -> true
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForSelector('[data-testid="crisp-toggle-sync-error"]')
+      assert.equal(
+        await page.locator('[data-testid="store-website-corrupted-card"]').count(),
+        0,
+        'R2 P2: 200 missing value on post-POST resync must NOT replace editor with corrupted card'
+      )
+      assert.equal(
+        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
+        'Draft Across 200 Corrupt',
+        'R2 P2: unsaved top_ads draft must stay intact on 200 missing-value resync'
+      )
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'draft200corrupt@365d4u.com',
+        'R2 P2: unsaved contact_email draft must stay intact on 200 missing-value resync'
+      )
+      assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
+      assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
+      await page.click('[data-testid="crisp-toggle-resync-btn"]')
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="crisp-toggle-sync-error"]') === null
+      )
+      assert.equal(
+        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
+        'Draft Across 200 Corrupt',
+        'R2 P2: unsaved top_ads draft must survive Resync recovery'
+      )
+      assert.equal(
+        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
+        'draft200corrupt@365d4u.com',
+        'R2 P2: unsaved contact_email draft must survive Resync recovery'
+      )
+      assert.match(
+        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
+        /已开启|Enabled/
+      )
+      // Toggle back OFF cleanly so subsequent P2-1 assertions start from crisp_enabled=false
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForFunction(() => {
+        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
+        return /已关闭|Disabled/.test(badge)
+      })
 
       // P2-1 (Decoupled Crisp switch draft vs non-Crisp saves):
       // 1) Toggle Crisp ON (unsaved!), then click Save Settings on homepage_settings ->

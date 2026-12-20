@@ -299,6 +299,17 @@ export function StoreSettingsPanel() {
           keys.push(entry.key)
         })
         const freshHomepage = freshMap['homepage_settings']
+        // P2: During post-Crisp-POST sync or conflict reload, treat a 200 response with a
+        // missing/malformed `homepage_settings` value as a draft-preserving sync failure rather
+        // than replacing the editor with the corrupted card (which would wipe unsaved drafts).
+        if (reconcileOpts && (!freshHomepage || !freshHomepage.valid || !freshHomepage.savedRecord)) {
+          return {
+            ok: false,
+            error: new Error(
+              freshHomepage?.invalidReason || 'Incomplete homepage_settings payload during sync.'
+            ),
+          }
+        }
         const nextCrispSaved =
           freshHomepage?.valid && freshHomepage.savedRecord
             ? extractCrispEnabledFromHomepage(freshHomepage.savedRecord.value)
@@ -349,9 +360,11 @@ export function StoreSettingsPanel() {
               }
 
               if (existing?.valid && existing.savedRecord && (existing.dirty || existing.remoteConflictRecord)) {
+                // P1: Always compare against the original base snapshot (`existing.savedRecord.value`)
+                // so prior remote non-Crisp edits can never be masked by an intermediate POST response.
                 const reconciled = reconcileHomepageNonCrispFields({
                   baseValue: existing.savedRecord.value,
-                  referenceValue: reconcileOpts.postSavedValue ?? existing.savedRecord.value,
+                  referenceValue: existing.savedRecord.value,
                   workingValue: existing.workingValue,
                   workingTopAds: existing.topAds,
                   remoteValue: fresh.savedRecord.value,
@@ -582,13 +595,14 @@ export function StoreSettingsPanel() {
 
   const activeEntry = websiteEntries[selectedWebsiteKey] || null
   const homepageEntry = websiteEntries['homepage_settings'] || null
-  // Latest authoritative remote snapshot for the Crisp toggle (includes remoteConflictRecord when
-  // non-Crisp fields are in conflict so Crisp status badge & minimal toggle revision stay accurate).
-  const crispAuthoritativeRecord =
+  const homepageHasConflict = Boolean(homepageEntry?.valid && homepageEntry.remoteConflictRecord)
+  // Display status badge reflects latest known remote Crisp state, while mutations strictly require
+  // an unconflicted `homepageEntry.savedRecord` (never submitting `remoteConflictRecord.version`).
+  const crispDisplayRecord =
     homepageEntry?.valid ? (homepageEntry.remoteConflictRecord ?? homepageEntry.savedRecord ?? null) : null
-  const homepageCrispReady = websiteStatus === 'loaded' && Boolean(crispAuthoritativeRecord)
-  const crispSavedEnabled = crispAuthoritativeRecord
-    ? extractCrispEnabledFromHomepage(crispAuthoritativeRecord.value)
+  const homepageCrispReady = websiteStatus === 'loaded' && Boolean(crispDisplayRecord)
+  const crispSavedEnabled = crispDisplayRecord
+    ? extractCrispEnabledFromHomepage(crispDisplayRecord.value)
     : false
   const crispDisplayedEnabled = crispDraftOverride ?? crispSavedEnabled
   const crispDirty =
@@ -596,6 +610,7 @@ export function StoreSettingsPanel() {
   const canWriteCrisp =
     canWriteWebsite &&
     homepageCrispReady &&
+    !homepageHasConflict &&
     !crispSaving &&
     !crispSyncing &&
     !crispSyncPending &&
@@ -636,10 +651,14 @@ export function StoreSettingsPanel() {
   }
 
   const handleSaveCrispToggle = async () => {
+    // P1: Hard-block Crisp toggle submission whenever homepage_settings has an unresolved conflict
+    // or pending sync, and only ever submit against the clean base `homepageEntry.savedRecord`.
     if (
       !canWriteWebsite ||
       websiteStatus !== 'loaded' ||
-      !crispAuthoritativeRecord ||
+      !homepageEntry?.valid ||
+      !homepageEntry.savedRecord ||
+      Boolean(homepageEntry.remoteConflictRecord) ||
       !crispDirty ||
       crispSaving ||
       crispSyncing ||
@@ -649,24 +668,25 @@ export function StoreSettingsPanel() {
     ) {
       return
     }
+    const baseRecord = homepageEntry.savedRecord
     const targetEnabled = crispDisplayedEnabled
     setCrispActionError(null)
     setCrispConflict(false)
     setCrispSaving(true)
     try {
       const payloadValue = buildCrispToggleSavePayload(
-        crispAuthoritativeRecord.value,
+        baseRecord.value,
         targetEnabled
       )
       const postRes = await phase3Api.saveWebsiteContent({
         key: 'homepage_settings',
-        revision: crispAuthoritativeRecord.version,
+        revision: baseRecord.version,
         value: payloadValue,
       })
       const postValue =
         postRes && typeof postRes.value === 'object' && postRes.value !== null
           ? postRes.value
-          : applyCrispEnabledToHomepage(crispAuthoritativeRecord.value, targetEnabled)
+          : applyCrispEnabledToHomepage(baseRecord.value, targetEnabled)
       crispPendingPostRef.current = {
         submittedEnabled: targetEnabled,
         postValue,
@@ -1132,6 +1152,18 @@ export function StoreSettingsPanel() {
                         </Button>
                       </div>
                     </div>
+
+                    {homepageHasConflict && (
+                      <Alert variant="warning" data-testid="crisp-homepage-conflict-notice">
+                        <AlertTriangle className="h-4 w-4" />
+                        <AlertDescription>
+                          {t(
+                            '首页配置存在未解决的并发冲突，请先同步最新配置后再修改 Crisp 开关。',
+                            'Resolve the homepage settings conflict before updating the Crisp toggle.'
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    )}
 
                     {crispSyncPending && (
                       <Alert variant="warning" data-testid="crisp-toggle-sync-error">
