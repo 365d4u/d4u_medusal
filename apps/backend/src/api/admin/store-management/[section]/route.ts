@@ -94,8 +94,10 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
    const reviews=[...(old?.reviews||[])]
    for(const r of validated){const i=reviews.findIndex(x=>String(x.id)===r.id);if(i<0)reviews.unshift(r);else reviews[i]={...reviews[i],...r}}
    if(section==='product-reviews')validateCommentThreads(reviews)
-   // Approving a customer submission must preserve its verified private identity.
-   for(let i=0;i<validated.length;i++)if(emails[i]!==undefined)await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=now() WHERE d4u_content_record.payload->>'customer_id' IS NULL`,['review_private_'+randomUUID(),'review-private:'+section+':'+validated[i].id,JSON.stringify({review_id:validated[i].id,email:emails[i]})])
+   // Moderation must not overwrite a submitted identity, including guests with a null customer_id.
+   for(let i=0;i<validated.length;i++)if(emails[i]!==undefined)await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=now()
+     WHERE d4u_content_record.payload->>'customer_id' IS NULL
+       AND d4u_content_record.payload->>'submission_mode' IS DISTINCT FROM 'guest'`,['review_private_'+randomUUID(),'review-private:'+section+':'+validated[i].id,JSON.stringify({review_id:validated[i].id,email:emails[i]})])
    return {...old,reviews,revision:Number(old?.revision||0)+1,total:reviews.length}
   })
   return res.json({success:true,revision:result.revision})
