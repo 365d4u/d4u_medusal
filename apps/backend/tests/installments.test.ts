@@ -7,6 +7,8 @@ import { invoicePaymentState } from '../src/lib/invoice-payment-status'
 import { verifyNotification, RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { oceanFinality } from '../src/modules/payment-shared/ocean-finality'
 import { paidPayload } from '../src/lib/paid-notifications'
+import { assertOceanSessionAllowed, legacyInstallments } from '../src/lib/payment-policy'
+import { beginInvoicePayment, changeInvoicePaymentMethod, invoiceView } from '../src/lib/invoices'
 
 const credentials = {account:'001',terminal:'002',code:'fixture'}
 const address = {first_name:'Test',last_name:'Buyer',address_1:'1 Test',city:'NY',phone:'2125550100',country_code:'us',province:'NY',postal_code:'10022'}
@@ -14,6 +16,36 @@ const input = {id:'payses_fixture',address,email:'test@example.invalid',ip:'192.
   storefront:'https://shop.example.test',backUrl:'https://shop.example.test/pay/inv_fixture',noticeUrl:'https://shop.example.test/webhooks/oceanpayment'}
 const cart = installmentItems({items:[{id:'line1',title:'Chain, Gold',quantity:3,total:'20.01',tax_total:1.01}],shipping_total:1},true)
 const invoice = installmentItems({items:[{id:'inv',title:'Custom ring',quantity:1,unit_price:21.01}]})
+test('only old Woo installment sessions can exceed the card threshold without a staff exemption',async t=>{
+  const url='postgres://example.invalid/woo-limit'
+  const bill={created_by:'api:woo-bill',display_id:195385,currency_code:'usd',amount:1000,token:'a'.repeat(64)}
+  const session={display_id:bill.display_id,provider_id:'',metadata:{invoice_created_by:bill.created_by,woo_bill_number:'195385'}}
+  const policy={enabled:true,threshold:1000,currency:'usd'}
+  const view=invoiceView(bill,{items:[],payment_collections:[],payment_settings:{ocean:policy},status:'pending'})
+  assert.equal(view.ocean_allowed,false)
+  assert.equal(view.payment_config.legacy_installments,true)
+  assert.equal(legacyInstallments({...bill,created_by:'api:woocommerce-compat'}),false)
+  assert.equal(legacyInstallments({...bill,currency_code:'cad'}),false)
+  assert.equal(legacyInstallments({...bill,display_id:200001}),false)
+  t.mock.method(database(url),'query',async(sql:string)=>({
+    rows:sql.includes('s.provider_id FROM payment_session')?[session]:[{payload:{ocean:policy}}],
+  }))
+  const check=()=>assertOceanSessionAllowed(url,'payses_fixture',1000,'usd')
+  for(const plan of plans){
+    session.provider_id=plan.id
+    await check()
+    session.metadata.invoice_created_by='staff'
+    await assert.rejects(check)
+    session.metadata.invoice_created_by=bill.created_by
+    session.metadata.woo_bill_number='195386'
+    await assert.rejects(check)
+    session.metadata.woo_bill_number='195385'
+  }
+  for(const id of ['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment']){
+    session.provider_id=id
+    await assert.rejects(check)
+  }
+})
 const response = (overrides={}) => {
   const fields = {account:'001',terminal:'002',order_number:input.id,order_currency:'USD',order_amount:input.amount,
     order_notes:'',payment_id:'010242',pay_url:'https://secure.oceanpayment.com/go?x=1&y=2',pay_results:'1',pay_details:'0000:Success',...overrides}
@@ -35,6 +67,73 @@ test('live terminals require opt-in, complete credentials and production mode',(
 })
 for (const plan of plans) {
   const {method}=plan
+  test(method+' migrated invoice switches and submits above the card limit with its original total',async t=>{
+    const env:Record<string,string>={
+      DATABASE_URL:'postgres://example.invalid/legacy-'+method.toLowerCase(),
+      BUSINESS_ENVIRONMENT:'test',OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:'production',APPLEPAY_ENABLED:'true',
+      OCEAN_LIMIT_ENABLED:'true',OCEAN_ORDER_LIMIT:'1000',
+      ['OCEAN_'+method.toUpperCase()+'_ENABLED']:'true',
+      [plan.prefix+'_ACCOUNT']:credentials.account,[plan.prefix+'_TERMINAL']:credentials.terminal,
+      [plan.prefix+'_SECURE_CODE']:credentials.code,
+    }
+    for(const [k,v] of Object.entries(env)){
+      const old=process.env[k]
+      t.after(()=>{if(old===undefined)delete process.env[k];else process.env[k]=old})
+      process.env[k]=v
+    }
+    let saved:any={display_id:195385,created_by:'api:woo-bill',amount:1200,currency_code:'usd',
+      order_id:'order_legacy',payment_collection_id:'pc_legacy',token:'a'.repeat(64)}
+    const order={id:saved.order_id,display_id:saved.display_id,status:'pending',total:1200,
+      metadata:{invoice_created_by:saved.created_by,woo_bill_number:'195385'},
+      items:[{id:'fee',title:'Custom fee',quantity:1,unit_price:1200}],
+      payment_collections:[{id:saved.payment_collection_id,payments:[],payment_sessions:[]}]}
+    let contacts=0,requests=0
+    t.mock.method(database(env.DATABASE_URL),'query',async(sql:string,args:any[])=>{
+      if(sql.startsWith('SELECT payload FROM d4u_content_record')&&args[0]==='invoice:195385')return {rows:[{payload:saved}]}
+      if(sql.startsWith('UPDATE d4u_content_record'))saved=JSON.parse(args[1])
+      if(sql.includes('d4u_order_action a'))return {rows:[order]}
+      if(sql.includes('s.provider_id FROM payment_session'))return {rows:[{...order,provider_id:saved.payment_provider}]}
+      if(sql.includes('SELECT 1 FROM payment_session s')){
+        assert.deepEqual(args,[input.id,plan.id,'invoice:195385','1'])
+        return {rows:[{exists:1}]}
+      }
+      if(sql.includes('INSERT INTO d4u_payment_contact')){contacts++;return {rows:[{session_id:input.id}]}}
+      return {rows:[]}
+    })
+    const Provider=method==='Klarna'?OceanKlarnaProvider:OceanAfterpayProvider
+    const provider=new Provider({},{
+      account:'unused',terminal:'unused',secure_code:'unused',session_secret:'test-only',
+      database_url:env.DATABASE_URL,storefront_url:input.storefront,backend_url:input.storefront,
+      environment:'production',runtime_config:true,
+    })
+    t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+      requests++
+      assert.equal(url,'https://secure.oceanpayment.com/gateway/service/sendTrade')
+      const fields=init.body as URLSearchParams
+      assert.equal(fields.get('methods'),method)
+      assert.equal(fields.get('order_amount'),'1200.00')
+      assert.equal(fields.get('noticeUrl'),input.noticeUrl)
+      assert.equal(JSON.parse(fields.get('itemList')!)[0].total_amount,'1200.00')
+      return new Response(response({order_amount:'1200.00'}))
+    })
+    const scope={resolve:()=>({
+      execute:async(_k:string,fn:()=>unknown)=>fn(),graph:async()=>({data:[order]}),listPaymentSessions:async()=>[],
+      createPaymentSession:async(_c:string,args:any)=>({
+        ...(await provider.initiatePayment({...args,data:{...args.data,session_id:input.id}})),provider_id:args.provider_id,
+      }),
+    })}
+    for(const id of ['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment']){
+      await assert.rejects(changeInvoicePaymentMethod(scope,saved,{provider_id:id,payment_version:0}),/unavailable/)
+    }
+    const {invoice:view}=await changeInvoicePaymentMethod(scope,saved,{provider_id:plan.id,payment_version:0})
+    assert.equal(view.payment_choice.version,1)
+    const {session}=await beginInvoicePayment(scope,saved,{provider_id:plan.id,payment_version:1,
+      shipping_address:address,email:input.email},input.ip)
+    assert.equal(session.data.method,method)
+    assert.equal(session.data.kind,'ocean_redirect')
+    assert.equal(contacts,1)
+    assert.equal(requests,1)
+  })
   test(method+' provider starts only a managed invoice and leaves it pending until confirmation',async t=>{
     const dbUrl='postgres://example.invalid/test'
     const env:Record<string,string>={

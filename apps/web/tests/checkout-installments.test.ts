@@ -27,6 +27,12 @@ test('US invoices expose both plans under the Ocean limit and hosted Apple Pay i
   assert.deepEqual(choices('CA'),['pp_paypal_paypal','pp_oceanpayment-applepay_oceanpayment'])
   invoice.ocean_allowed=false
   assert.deepEqual(choices('US'),['pp_paypal_paypal'])
+  invoice.payment_config!.legacy_installments=true
+  invoice.payment_methods!.push({id:'pp_oceanpayment_oceanpayment',label:'Card',enabled:true})
+  assert.deepEqual(choices('US'),['pp_paypal_paypal',...installmentIds])
+  assert.deepEqual(choices('CA'),['pp_paypal_paypal'])
+  invoice.payment_methods!.pop()
+  invoice.payment_config!.legacy_installments=false
   invoice.ocean_allowed=true
   invoice.payment_config!.applepay_hosted=false
   invoice.currency_code='cad'

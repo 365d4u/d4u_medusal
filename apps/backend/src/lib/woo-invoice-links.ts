@@ -58,7 +58,7 @@ export async function resolveWooInvoice(scope:any,number:string|undefined,key:st
     const amount=Number(bill.total_amount)
     const order={status:'pending',payment_collections:[],metadata:{no_ocean_limit:bill.no_ocean_limit===true},
       payment_settings:await checkoutPaymentSettings(),items:[{title:legacyTitle(bill),quantity:1,unit_price:amount}]}
-    const view=invoiceView({...link,order_id:'woo_'+id,amount,currency_code:'usd',
+    const view=invoiceView({...link,order_id:'woo_'+id,amount,currency_code:'usd',created_by:'api:woo-bill',
       customer_note:bill.customer_note||'',created_at:String(bill.date_created_gmt).replace(' ','T')+'Z'},order)
     view.status=status
     if(status!=='unpaid')view.payment_methods=[]

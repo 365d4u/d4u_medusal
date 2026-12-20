@@ -1423,7 +1423,9 @@ export function InvoiceCheckoutClient({
                     title="Single-Transaction Card Limit Reached"
                   >
                     Credit Card and Apple Pay are unavailable for this order
-                    total. Please complete checkout securely with PayPal.
+                    total. {availableMethods.some(m => m.available && installmentMethod(m.id))
+                      ? 'Choose PayPal or an installment option below. Installments are subject to approval.'
+                      : 'Please complete checkout securely with PayPal.'}
                   </Alert>
                 ) : null}
 

@@ -7,12 +7,12 @@
 切换于 03:11:11 UTC 完成。WooCommerce 快照截至 03:07:06 UTC，切换前后再次检查了原库最后更新时间和数量。共迁移 72,830 张有效订单及 3 条退款，覆盖 943 件商品。原 Medusa 独有商品和 23 条旧归档保留。源站自动草稿及结账草稿未作为可收款账单导入。
 
 - 原付款链接的密钥按单号校验摘要。只访问账单不会新增订单。顾客开始操作付款时才在 Medusa 以原编号创建支付记录。新订单仍从 200000 段分配。旧记录的金额使用 WooCommerce 的含调整总额。
-- 原钱海和 PayPal 回调路径由新后端接收。新账单使用独立 PayPal、钱海信用卡、钱海托管 Apple Pay、Klarna 和 Cash App Afterpay。PayPal 内的 Apple Pay 保持关闭。钱海达到 1,000 美元默认受限，沿用已有逐单豁免。
+- 原钱海和 PayPal 回调路径由新后端接收。新账单使用独立 PayPal、钱海信用卡、钱海托管 Apple Pay、Klarna 和 Cash App Afterpay。PayPal 内的 Apple Pay 保持关闭。钱海达到 1,000 美元默认受限，沿用已有逐单豁免。已迁移的旧 WooCommerce 账单单独对 Klarna 和 Afterpay 放开该金额限制，由渠道审批。信用卡、Apple Pay、新账单与购物车保留原限额。
 - 分期仅向美国账单地址的美元订单开放。正式环境使用 `WOO_KLARNA_*` 和 `WOO_AFTERPAY_*` 的独立终端。通过 `OCEAN_KLARNA_ENABLED` 和 `OCEAN_AFTERPAY_ENABLED` 分别开关新交易。停用时保留原凭据以校验在途回调。授权待确认的交易不得计作已收款。
 - 购物车一次提交联系信息、地址和支付方式。后端确认免运费及总额后才能发起支付。若没有可用的免费配送方式，表单停止提交。顶部 PayPal 按钮使用同一套表单校验。
 - CRM 使用原建单地址。代理必须覆盖 `X-Forwarded-For` 并且仅允许回环代理向后端传递配置的 CRM Worker 地址。保留请求幂等键，关闭该来源的账单二次邮件。结算通知使用 Medusa 的付款事件。
 - 旧版 PHP 收银台已脱离 www 的收款流程。旧媒体还允许通过 Nginx 静态读取。清退旧文件前应先迁走被历史商品引用的资源并重新验收。切换后新订单的权威数据在 Medusa，禁止直接恢复旧库覆盖新收款。
-- 生产路由、建表、快照、回滚及核对结果保存在服务器受限目录 `/data/d4u_medusal/shared/backups/20261220-720cad5-ad924df`。最新路由快照在 `admin-host/*.next` 和 `woo-domain/woo.conf`。最初的 `*.go.conf` 已被后续变更取代。回滚应用前先核对切换后创建的账单、回调及支付状态，确保这些账单仍有入口。
+- 生产路由、建表、快照、回滚及核对结果保存在服务器受限目录 `/data/d4u_medusal/shared/backups/20261220-720cad5-ad924df`。最新路由快照在 `woo-mobile/www.next`、`admin-host/{medusa,madmin}.next` 和 `woo-domain/woo.conf`。最初的 `*.go.conf` 已被后续变更取代。回滚应用前先核对切换后创建的账单、回调及支付状态，确保这些账单仍有入口。
 - 联调覆盖了隔离库 CRM 建单、重复请求、旧单转入支付、钱海签名与回调重放、线上账单页面和生产支付策略。没有用正式资金付款，也没有真机授权 Apple Pay。
 
 ### 后台登录和旧域名
@@ -21,6 +21,7 @@
 - `apps/storefront` 设置 `FEISHU_CONSOLE_ORIGIN=https://madmin.365d4u.com`。它与后端均保留 `FEISHU_CALLBACK_ORIGIN=https://medusa.365d4u.com`。登录发起和完成均在 madmin。注册回调与后台登录由同一个 8100 进程处理，临时凭据仅驻留内存 45 秒。若扩容，需先让两个域名共用支持单次消费的存储。正式管理员需要通过原有权限检查。
 - 付款事件发往 `https://www.365d4u.com/v1/order-paid`。www 的 HTTPS 服务包含 `/etc/nginx/snippets/d365-order-paid-relay.conf`。旧域名继续接收 PayPal 原生回调 `/hooks/payment/paypal_paypal` 和飞书回调。迁移这两处外部登记并复测前，保留 medusa 的 DNS 和 HTTPS 证书。
 - WooCommerce 的 `home` 和 `siteurl` 指向 `https://woo.365d4u.com`。保留 `wp-content/mu-plugins/woo-archive.php`，顾客付款转到 www，旧站不再接收顾客新订单。
+- [Woo 手机 App](woocommerce-compatibility.md) 使用 www。正式后端设置 `WOO_MOBILE_ENABLED=true`，保留员工权限检查。在 www 的 HTTPS 服务中，先于 PHP 拒绝规则加载 [Woo Mobile 配置](../deploy/domains/www-woo-mobile.inc)，线上文件为 `/etc/nginx/snippets/d365-www-woo-mobile.conf`。订单路径继续沿用原有 `^~ /wp-json/wc/v3/orders` 代理，保留访问日志关闭和错误日志脱敏配置。不要把 Woo App 的登录或 XML-RPC 请求转交给 PHP。
 
 两个 HTTPS 服务共用以下 Nginx HTTP 级映射。
 
