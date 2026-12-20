@@ -25,16 +25,22 @@ import {
   formatShippingMethodTransition,
   getOrCreateCardPaymentAttempt,
   hashBillingAddress,
+  isAllowedOceanRedirectUrl,
   isAllowedPaypalEndpoint,
   isCapturedNeedsReviewIntent,
   isInternalCustomOrderNo,
+  isOceanInstallmentProvider,
   isOceanProvider,
+  isPaymentCardOceanAllowed,
   isShippingFeeBillItem,
   isShippingUpgrade,
   paymentTargetId,
   readCapturedReviewLock,
   readCardPaymentHandoff,
   readShippingConflictLock,
+  resolveFallbackCardProvider,
+  resolveOceanCheckoutUrl,
+  resolvePaymentCardChannels,
   runStatelessReturnCheck,
   resolvePaymentCardItemReference,
   resolvePaymentCardItemTitle,
@@ -65,7 +71,10 @@ import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { ComplianceAssurance } from './ComplianceAssurance'
-import { PaymentMethodSelector } from './PaymentMethodSelector'
+import {
+  detectApplePaySupport,
+  PaymentMethodSelector,
+} from './PaymentMethodSelector'
 import { trackPaymentCardViewed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
@@ -109,6 +118,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const [billing, setBilling] = useState<BillingAddressInput>(DEFAULT_BILLING)
   const [billingErrors, setBillingErrors] = useState<BillingValidationErrors>({})
   const [serverOceanBlocked, setServerOceanBlocked] = useState(false)
+  const [applePaySupported, setApplePaySupported] = useState(false)
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -174,6 +184,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   useEffect(() => {
     mountedRef.current = true
+    setApplePaySupported(detectApplePaySupport())
     return () => {
       mountedRef.current = false
     }
@@ -191,9 +202,29 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       }
       setServerOceanBlocked(false)
       setBillingErrors({})
-      if (loaded.ocean_over_limit && !loaded.ocean_exempt) {
-        setProvider((prev) => (isOceanProvider(prev) ? 'paypal_ppcp' : prev))
-      }
+      const policyOceanBlocked = !isPaymentCardOceanAllowed({
+        amountCents: loaded.total_amount_cents,
+        currencyCode: loaded.currency_code,
+        oceanExempt: loaded.ocean_exempt,
+        policy: loaded.payment_policy,
+      })
+      const initialChannels = resolvePaymentCardChannels({
+        policy: loaded.payment_policy,
+        currencyCode: loaded.currency_code,
+        billingCountry: 'US',
+        oceanBlocked: policyOceanBlocked,
+        applePaySupported: detectApplePaySupport(),
+      })
+      const initialFallback = resolveFallbackCardProvider(initialChannels)
+      setProvider((prev) => {
+        if (
+          (loaded.ocean_over_limit && !loaded.ocean_exempt && isOceanProvider(prev)) ||
+          !initialChannels.some((c) => c.id === prev && !c.blocked)
+        ) {
+          return initialFallback ?? 'paypal_ppcp'
+        }
+        return prev
+      })
     },
     []
   )
@@ -437,11 +468,52 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
   }, [card, selectedIds])
 
+  const policyOceanBlocked = useMemo(() => {
+    if (!card) return false
+    return !isPaymentCardOceanAllowed({
+      amountCents: computedSelection.totalCents,
+      currencyCode: card.currency_code,
+      oceanExempt: card.ocean_exempt,
+      policy: card.payment_policy,
+    })
+  }, [card, computedSelection.totalCents])
+
+  const effectiveOceanBlocked = serverOceanBlocked || policyOceanBlocked
+
+  const availableChannels = useMemo(
+    () =>
+      resolvePaymentCardChannels({
+        policy: card?.payment_policy,
+        currencyCode: card?.currency_code ?? 'usd',
+        billingCountry: billing.country_code,
+        oceanBlocked: effectiveOceanBlocked,
+        applePaySupported,
+      }),
+    [
+      card?.payment_policy,
+      card?.currency_code,
+      billing.country_code,
+      effectiveOceanBlocked,
+      applePaySupported,
+    ]
+  )
+
+  const hasSelectableProvider = useMemo(
+    () => availableChannels.some((channel) => !channel.blocked),
+    [availableChannels]
+  )
+
   const oceanAdvisory = useMemo(() => {
-    if (!card || serverOceanBlocked) return null
+    if (!card || effectiveOceanBlocked) return null
     if (!card.ocean_over_limit || card.ocean_exempt) return null
     return 'This payment card was prepared above the typical single-transaction limit for Credit Card and Apple Pay. PayPal is recommended; if you deselect an optional item, card eligibility is verified live at checkout.'
-  }, [card, serverOceanBlocked])
+  }, [card, effectiveOceanBlocked])
+
+  const handleSelectProvider = useCallback((next: CustomProvider) => {
+    setProvider(next)
+    setSubmitError(null)
+    setBillingErrors({})
+  }, [])
 
   const itemById = useMemo(() => {
     const map = new Map<string, PublicPaymentCardItem>()
@@ -541,15 +613,32 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       )
       return
     }
+    if (!hasSelectableProvider) {
+      setSubmitError(
+        'No online payment methods are currently available for this selection. Please adjust your selection or contact your jewelry advisor.'
+      )
+      return
+    }
+    if (
+      !availableChannels.some(
+        (channel) => channel.id === currentProvider && !channel.blocked
+      )
+    ) {
+      setSubmitError(
+        'This payment method is currently unavailable. Please choose another payment option.'
+      )
+      return
+    }
     if (isOceanProvider(currentProvider)) {
-      if (serverOceanBlocked) {
+      if (effectiveOceanBlocked) {
         setSubmitError(
-          'Credit Card and Apple Pay are unavailable for this total. Please select PayPal or adjust your selection.'
+          'Card, Apple Pay, and installment options are unavailable for this total. Please select PayPal or adjust your selection.'
         )
         return
       }
       const fieldErrors = validateBillingAddressFields(currentBilling, {
         requireEmail: true,
+        requireCityAndPostal: true,
       })
       if (Object.keys(fieldErrors).length > 0) {
         setBillingErrors(fieldErrors)
@@ -597,7 +686,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     try {
       const intent = await createCardPaymentIntent(currentToken, {
         payment_provider: currentProvider,
-        payment_mode: 'partial',
+        payment_mode: isOceanInstallmentProvider(currentProvider)
+          ? 'installment'
+          : 'partial',
         currency_code: currentCard.currency_code,
         selected_order_ids: sortedSelected,
         idempotency_key: idempotencyKey,
@@ -693,18 +784,37 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             throw error
           }
         }
+        const session = intent.session
+        if (session?.kind === 'ocean_redirect') {
+          const approvalUrl = session.approval_url
+          if (!isAllowedOceanRedirectUrl(approvalUrl)) {
+            throw new Error(
+              'Blocked unverified Oceanpayment redirect URL from payment session.'
+            )
+          }
+          openProviderCheckout(() => window.location.assign(approvalUrl))
+          return
+        }
         if (isOceanProvider(intent.payment_provider)) {
-          const session = intent.session
-          if (session?.mode === 'hosted' && session.action_url && session.fields) {
-            const { fields, action_url: actionUrl } = session
-            openProviderCheckout(() => submitOceanCheckoutForm(fields, {
-              mode: 'hosted',
-              actionUrl,
-            }))
-            return
+          if (session?.mode === 'hosted' && session.fields) {
+            const actionUrl =
+              session.action_url ||
+              (typeof session.sandbox === 'boolean'
+                ? resolveOceanCheckoutUrl(session.sandbox)
+                : '')
+            if (actionUrl) {
+              const { fields } = session
+              openProviderCheckout(() =>
+                submitOceanCheckoutForm(fields, {
+                  mode: 'hosted',
+                  actionUrl,
+                })
+              )
+              return
+            }
           }
         } else {
-          const approvalUrl = intent.session?.approval_url
+          const approvalUrl = session?.approval_url
           if (approvalUrl) {
             if (!isAllowedPaypalEndpoint(approvalUrl)) {
               throw new Error(
@@ -1455,12 +1565,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 ) : null}
                 <PaymentMethodSelector
                   selectedProvider={provider}
-                  onSelectProvider={(next) => {
-                    setProvider(next)
-                    setSubmitError(null)
-                    setBillingErrors({})
-                  }}
-                  oceanBlocked={serverOceanBlocked}
+                  onSelectProvider={handleSelectProvider}
+                  paymentPolicy={card.payment_policy}
+                  currencyCode={card.currency_code}
+                  oceanBlocked={effectiveOceanBlocked}
                   oceanAdvisory={oceanAdvisory}
                   billingAddress={billing}
                   onChangeBillingAddress={(next) => {
@@ -1471,6 +1579,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   }}
                   billingErrors={billingErrors}
                   requireBillingEmail
+                  requireCityAndPostal
                   disabled={submitting || Boolean(pendingReturnMessage)}
                 />
               </Card>
@@ -1585,7 +1694,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     Boolean(pendingReturnMessage) ||
                     selectedIds.length === 0 ||
                     computedSelection.totalCents <= 0 ||
-                    isShippingConflictBlockingCurrentSelection
+                    isShippingConflictBlockingCurrentSelection ||
+                    !hasSelectableProvider
                   }
                   onClick={handleSubmitPayment}
                   data-testid="card-pay-button"
@@ -1633,7 +1743,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   Boolean(pendingReturnMessage) ||
                   selectedIds.length === 0 ||
                   computedSelection.totalCents <= 0 ||
-                  isShippingConflictBlockingCurrentSelection
+                  isShippingConflictBlockingCurrentSelection ||
+                  !hasSelectableProvider
                 }
                 onClick={handleSubmitPayment}
                 className="shrink-0 min-w-[170px]"

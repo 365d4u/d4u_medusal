@@ -3,11 +3,30 @@ import { toSafeHttpUrl } from './format.ts'
 
 export { toSafeHttpUrl }
 
-export type CustomProvider =
+export type PaymentCardChannel =
   | 'paypal_ppcp'
-  | 'paypal_pay_in_4'
   | 'ocean_card'
   | 'ocean_applepay'
+  | 'klarna'
+  | 'afterpay'
+
+export type CustomProvider =
+  | PaymentCardChannel
+  | 'paypal_pay_in_4'
+
+export interface PaymentCardPolicy {
+  methods: Record<PaymentCardChannel, { enabled: boolean }>
+  applepay_hosted: boolean
+  ocean_sandbox: boolean
+  ocean: { enabled: boolean; threshold: number; currency: string }
+  installment_currencies: string[]
+  installment_countries: string[]
+}
+
+export interface ResolvedCardChannel {
+  id: PaymentCardChannel
+  blocked: boolean
+}
 
 export type PaymentMode = 'full' | 'partial' | 'installment'
 
@@ -440,6 +459,7 @@ export interface PaymentCardReceipt {
 }
 
 export interface PublicPaymentCard {
+  payment_policy?: PaymentCardPolicy
   card_no: string
   status: PaymentCardEffectiveStatus
   effective_status: PaymentCardEffectiveStatus
@@ -460,14 +480,15 @@ export interface PublicPaymentCard {
 }
 
 export interface PaymentIntentSession {
-  mode?: 'hosted' | string
+  kind?: 'ocean_redirect' | string
+  mode?: 'hosted' | 'installment' | string
   action_url?: string
   order_id?: string
   approval_url?: string
   funding_source?: 'paypal' | 'paylater'
   fields?: Record<string, string>
   sandbox?: boolean
-  method?: 'Credit Card' | 'ApplePay'
+  method?: 'Credit Card' | 'ApplePay' | 'Klarna' | 'Afterpay' | string
 }
 
 export type PaymentIntentStatus =
@@ -585,6 +606,10 @@ export function formatPaymentMethodLabel(method?: string | null): string {
     case 'applepay':
     case 'apple pay':
       return 'Apple Pay'
+    case 'klarna':
+      return 'Klarna'
+    case 'afterpay':
+      return 'Afterpay'
     case 'bank_wire':
       return 'Bank Wire'
     case 'manual_recorded':
@@ -791,8 +816,130 @@ function getPublishableApiKey(): string {
   return process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY?.trim() || ''
 }
 
+export function isOceanInstallmentProvider(provider: CustomProvider): boolean {
+  return provider === 'klarna' || provider === 'afterpay'
+}
+
 export function isOceanProvider(provider: CustomProvider): boolean {
-  return provider === 'ocean_card' || provider === 'ocean_applepay'
+  return (
+    provider === 'ocean_card' ||
+    provider === 'ocean_applepay' ||
+    isOceanInstallmentProvider(provider)
+  )
+}
+
+export function isPaymentCardOceanAllowed(params: {
+  amountCents: number
+  currencyCode: string
+  oceanExempt?: boolean
+  policy?: PaymentCardPolicy | null
+}): boolean {
+  const ocean = params.policy?.ocean
+  if (!ocean || !ocean.enabled || params.oceanExempt) return true
+  const thresholdCents = Math.round(ocean.threshold * 100)
+  return (
+    params.currencyCode.toLowerCase() === ocean.currency.toLowerCase() &&
+    params.amountCents < thresholdCents
+  )
+}
+
+export function resolvePaymentCardChannels(params: {
+  policy?: PaymentCardPolicy | null
+  currencyCode?: string
+  billingCountry?: string
+  oceanBlocked?: boolean
+  applePaySupported?: boolean
+}): ResolvedCardChannel[] {
+  const {
+    policy,
+    currencyCode = 'usd',
+    billingCountry = 'US',
+    oceanBlocked = false,
+    applePaySupported = false,
+  } = params
+
+  const normalizedCurrency = currencyCode.trim().toUpperCase()
+  const normalizedCountry = (billingCountry.trim() || 'US').toUpperCase()
+  const applePayHosted = policy ? policy.applepay_hosted : true
+
+  const methodEnabled = (channel: PaymentCardChannel): boolean => {
+    if (!policy) {
+      return (
+        channel === 'paypal_ppcp' ||
+        channel === 'ocean_card' ||
+        channel === 'ocean_applepay'
+      )
+    }
+    return policy.methods?.[channel]?.enabled === true
+  }
+
+  const installmentEligible = (channel: 'klarna' | 'afterpay'): boolean => {
+    if (!policy) return false
+    if (!methodEnabled(channel)) return false
+    if (policy.ocean_sandbox) return false
+    if (oceanBlocked) return false
+    const currencies = (policy.installment_currencies ?? []).map((c) =>
+      c.trim().toUpperCase()
+    )
+    const countries = (policy.installment_countries ?? []).map((c) =>
+      c.trim().toUpperCase()
+    )
+    return (
+      currencies.includes(normalizedCurrency) &&
+      countries.includes(normalizedCountry)
+    )
+  }
+
+  const channels: ResolvedCardChannel[] = []
+
+  if (methodEnabled('paypal_ppcp')) {
+    channels.push({ id: 'paypal_ppcp', blocked: false })
+  }
+  if (methodEnabled('ocean_card')) {
+    channels.push({ id: 'ocean_card', blocked: oceanBlocked })
+  }
+  if (
+    methodEnabled('ocean_applepay') &&
+    (applePayHosted || applePaySupported)
+  ) {
+    channels.push({ id: 'ocean_applepay', blocked: oceanBlocked })
+  }
+  if (installmentEligible('klarna')) {
+    channels.push({ id: 'klarna', blocked: false })
+  }
+  if (installmentEligible('afterpay')) {
+    channels.push({ id: 'afterpay', blocked: false })
+  }
+
+  return channels
+}
+
+export function resolveFallbackCardProvider(
+  channels: ResolvedCardChannel[]
+): PaymentCardChannel | null {
+  const selectable = channels.filter((c) => !c.blocked)
+  if (selectable.length === 0) return null
+  return (
+    selectable.find((c) => c.id === 'paypal_ppcp')?.id ?? selectable[0].id
+  )
+}
+
+export function isAllowedOceanRedirectUrl(rawUrl: unknown): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.origin === 'https://secure.oceanpayment.com' &&
+      parsed.port === '' &&
+      !parsed.username &&
+      !parsed.password
+    )
+  } catch {
+    return false
+  }
 }
 
 export function resolveOceanCheckoutUrl(sandbox = false): string {
@@ -1007,9 +1154,9 @@ export type BillingValidationErrors = Partial<
  */
 export function validateBillingAddressFields(
   input: Partial<BillingAddressInput>,
-  options: { requireEmail?: boolean } = {}
+  options: { requireEmail?: boolean; requireCityAndPostal?: boolean } = {}
 ): BillingValidationErrors {
-  const { requireEmail = false } = options
+  const { requireEmail = false, requireCityAndPostal = false } = options
   const clean = sanitizeBillingAddress(input, { includeEmail: true })
   const errors: BillingValidationErrors = {}
 
@@ -1073,11 +1220,15 @@ export function validateBillingAddressFields(
     errors.province = 'State / Province must be 100 characters or fewer.'
   }
 
-  if (clean.city && codePointLength(clean.city) > 500) {
+  if (requireCityAndPostal && !(clean.city ?? '').trim()) {
+    errors.city = 'Enter your billing city.'
+  } else if (clean.city && codePointLength(clean.city) > 500) {
     errors.city = 'City must be 500 characters or fewer.'
   }
 
-  if (clean.postal_code && codePointLength(clean.postal_code) > 50) {
+  if (requireCityAndPostal && !(clean.postal_code ?? '').trim()) {
+    errors.postal_code = 'Enter your ZIP / postal code.'
+  } else if (clean.postal_code && codePointLength(clean.postal_code) > 50) {
     errors.postal_code = 'ZIP / Postal code must be 50 characters or fewer.'
   }
 

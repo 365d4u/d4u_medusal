@@ -1673,4 +1673,241 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     )
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
   })
+
+  it('Item 347 Wave 2: renders all 5 channels with hosted Apple Pay enabled on desktop Chromium, supports Klarna/Afterpay ocean_redirect validation, and handles country/policy fallbacks', async () => {
+    const token = 'tok_item347_wave2_channels_01'
+    const depositItem: PublicCustomOrderCardItem = {
+      item_type: 'custom_order',
+      target_type: 'custom_draft',
+      item_kind: 'new_draft_deposit',
+      custom_order_id: 'co_item347_wave2_01',
+      custom_order_no: 'CO_550e8400-e29b-41d4-a716-446655440099',
+      label: 'Custom Emerald Cut Ring',
+      amount_cents: 45000,
+      suggested_amount_cents: 45000,
+      allow_customer_deselect: false,
+      allow_amount_edit: false,
+    }
+    const fiveChannelPolicy = {
+      methods: {
+        paypal_ppcp: { enabled: true },
+        ocean_card: { enabled: true },
+        ocean_applepay: { enabled: true },
+        klarna: { enabled: true },
+        afterpay: { enabled: true },
+      },
+      applepay_hosted: true,
+      ocean_sandbox: false,
+      ocean: { enabled: true, threshold: 1000, currency: 'usd' },
+      installment_currencies: ['USD'],
+      installment_countries: ['US'],
+    }
+    state.cards.set(token, {
+      card_no: '550e8400-e29b-41d4-a716-446655440098',
+      status: 'open',
+      effective_status: 'open',
+      masked_customer_email: 'w***@example.com',
+      currency_code: 'usd',
+      total_amount_cents: 45000,
+      suggested_total_cents: 45000,
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      ocean_over_limit: false,
+      ocean_exempt: false,
+      payment_policy: fiveChannelPolicy,
+      items: [depositItem],
+      receipt: null,
+    })
+
+    await page.goto(`/pay/${token}`)
+    await page.getByRole('heading', { name: 'Custom Deposit', level: 1 }).waitFor()
+
+    // 1. All 5 channels render in canonical order on desktop Chromium (no native ApplePaySession)
+    const methodIds = await page
+      .locator('[data-testid^="card-payment-method-"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))
+    assert.deepEqual(methodIds, [
+      'card-payment-method-paypal_ppcp',
+      'card-payment-method-ocean_card',
+      'card-payment-method-ocean_applepay',
+      'card-payment-method-klarna',
+      'card-payment-method-afterpay',
+    ])
+
+    // 2. Hosted Apple Pay is enabled on desktop Chromium without Safari-only lock copy
+    const applePayBtn = page.getByTestId('card-payment-method-ocean_applepay')
+    assert.equal(await applePayBtn.isDisabled(), false)
+    assert.doesNotMatch(await applePayBtn.innerText(), /Safari \/ Apple Device Only/i)
+    await applePayBtn.click()
+    await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
+
+    // Fill required billing details (including city & postal code)
+    await page.fill('#billing-first-name', 'Evelyn')
+    await page.fill('#billing-last-name', 'Sterling')
+    await page.fill('#billing-email', 'evelyn@example.com')
+    await page.fill('#billing-phone', '+12125550194')
+    await page.fill('#billing-address-1', '725 Fifth Avenue')
+    await page.fill('#billing-city', 'New York')
+    await page.fill('#billing-province', 'NY')
+    await page.fill('#billing-postal-code', '10022')
+
+    // Intercept hosted Apple Pay form POST to https://secure.oceanpayment.com/gateway/service/pay
+    let hostedFormBody = ''
+    await page.route('https://secure.oceanpayment.com/gateway/service/pay', async (route) => {
+      hostedFormBody = route.request().postData() ?? ''
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>Hosted Apple Pay OK</h1>' })
+    })
+    state.intentReplies.set(token, {
+      status: 201,
+      body: {
+        id: 'pi_applepay_hosted_1',
+        intent_no: 'd4u_ci_applepay_1',
+        return_ref: 'rt_item347applepay00000000000000000000000001',
+        status: 'pending_gateway',
+        amount_cents: 45000,
+        currency_code: 'usd',
+        payment_provider: 'ocean_applepay',
+        expires_at: '2099-12-31T00:00:00.000Z',
+        session: {
+          mode: 'hosted',
+          method: 'ApplePay',
+          sandbox: false,
+          action_url: 'https://secure.oceanpayment.com/gateway/service/pay',
+          fields: {
+            account: 'acc_test',
+            terminal: 'term_test',
+            methods: 'ApplePay',
+            order_number: 'ord_apple_1',
+            signValue: 'sig_apple_1',
+            backUrl: `${origin}/pay/callback?target=card`,
+          },
+        },
+      },
+    })
+
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForURL('https://secure.oceanpayment.com/gateway/service/pay')
+    assert.match(hostedFormBody, /methods=ApplePay/)
+    assert.equal(state.intentCalls[0].body.payment_provider, 'ocean_applepay')
+
+    // 3. Reload cleanly for Klarna & Afterpay ocean_redirect + country fallback checks
+    const klarnaToken = 'tok_item347_wave2_klarna_02'
+    state.cards.set(klarnaToken, {
+      ...state.cards.get(token)!,
+      card_no: '550e8400-e29b-41d4-a716-446655440097',
+    })
+    await page.goto(`/pay/${klarnaToken}`)
+    await page.getByTestId('card-payment-method-klarna').click()
+
+    // Missing required billing details (city/postal/email) blocks submit cleanly
+    await page.getByTestId('card-pay-button').click()
+    assert.equal(state.intentCalls.length, 1)
+
+    await page.fill('#billing-first-name', 'Evelyn')
+    await page.fill('#billing-last-name', 'Sterling')
+    await page.fill('#billing-email', 'evelyn@example.com')
+    await page.fill('#billing-phone', '+12125550194')
+    await page.fill('#billing-address-1', '725 Fifth Avenue')
+    await page.fill('#billing-city', 'New York')
+    await page.fill('#billing-province', 'NY')
+    await page.fill('#billing-postal-code', '10022')
+
+    // Switching country to CA hides Klarna & Afterpay, falls back to PayPal, and preserves entered billing fields
+    await page.selectOption('#billing-country', 'CA')
+    assert.equal(await page.getByTestId('card-payment-method-klarna').count(), 0)
+    assert.equal(await page.getByTestId('card-payment-method-afterpay').count(), 0)
+    await page.getByTestId('card-payment-method-ocean_card').click()
+    assert.equal(await page.inputValue('#billing-first-name'), 'Evelyn')
+    assert.equal(await page.inputValue('#billing-city'), 'New York')
+    assert.equal(await page.inputValue('#billing-country'), 'CA')
+
+    // Switch back to US -> Klarna & Afterpay reappear
+    await page.selectOption('#billing-country', 'US')
+    await page.getByTestId('card-payment-method-klarna').waitFor()
+    await page.getByTestId('card-payment-method-afterpay').waitFor()
+    await page.getByTestId('card-payment-method-klarna').click()
+
+    // Reject spoofed ocean_redirect URL without navigating away
+    state.intentReplies.set(klarnaToken, {
+      status: 201,
+      body: {
+        id: 'pi_klarna_bad_1',
+        intent_no: 'd4u_ci_klarna_bad_1',
+        return_ref: 'rt_item347klarnabad0000000000000000000000001',
+        status: 'pending_gateway',
+        amount_cents: 45000,
+        currency_code: 'usd',
+        payment_provider: 'klarna',
+        expires_at: '2099-12-31T00:00:00.000Z',
+        session: {
+          kind: 'ocean_redirect',
+          mode: 'installment',
+          method: 'Klarna',
+          sandbox: false,
+          approval_url: 'https://evil.example/phish',
+        },
+      },
+    })
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForTimeout(300)
+    assert.ok(page.url().includes(`/pay/${klarnaToken}`))
+
+    // Valid Afterpay ocean_redirect navigates to https://secure.oceanpayment.com/...
+    const afterpayUrl = 'https://secure.oceanpayment.com/gateway/afterpay?token=ok347'
+    await page.route(afterpayUrl, async (route) => {
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>Afterpay Redirect OK</h1>' })
+    })
+    await page.getByTestId('card-payment-method-afterpay').click()
+    state.intentReplies.set(klarnaToken, {
+      status: 201,
+      body: {
+        id: 'pi_afterpay_ok_1',
+        intent_no: 'd4u_ci_afterpay_ok_1',
+        return_ref: 'rt_item347afterpay0000000000000000000000001',
+        status: 'pending_gateway',
+        amount_cents: 45000,
+        currency_code: 'usd',
+        payment_provider: 'afterpay',
+        expires_at: '2099-12-31T00:00:00.000Z',
+        session: {
+          kind: 'ocean_redirect',
+          mode: 'installment',
+          method: 'Afterpay',
+          sandbox: false,
+          approval_url: afterpayUrl,
+        },
+      },
+    })
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForURL(afterpayUrl)
+    const afterpayCall = state.intentCalls.at(-1)!
+    assert.equal(afterpayCall.body.payment_provider, 'afterpay')
+    assert.equal(afterpayCall.body.payment_mode, 'installment')
+
+    // 4. Policy with paypal_ppcp & klarna disabled and applepay_hosted=false hides them and auto-selects ocean_card
+    const disabledToken = 'tok_item347_wave2_disabled_03'
+    state.cards.set(disabledToken, {
+      ...state.cards.get(token)!,
+      card_no: '550e8400-e29b-41d4-a716-446655440096',
+      payment_policy: {
+        ...fiveChannelPolicy,
+        applepay_hosted: false,
+        methods: {
+          paypal_ppcp: { enabled: false },
+          ocean_card: { enabled: true },
+          ocean_applepay: { enabled: true },
+          klarna: { enabled: false },
+          afterpay: { enabled: true },
+        },
+      },
+    })
+    await page.goto(`/pay/${disabledToken}`)
+    await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
+    const filteredIds = await page
+      .locator('[data-testid^="card-payment-method-"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))
+    assert.deepEqual(filteredIds, [
+      'card-payment-method-ocean_card',
+      'card-payment-method-afterpay',
+    ])
+  })
 })
