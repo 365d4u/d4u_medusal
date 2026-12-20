@@ -20,7 +20,11 @@ test('order notes follow staff order access while draft aliases stay private', a
     }
   })
   await db.exec(`CREATE TABLE "user"(id text PRIMARY KEY, email text, first_name text, last_name text, deleted_at timestamptz);
-    CREATE TABLE "order"(id text PRIMARY KEY, display_id integer, metadata jsonb, deleted_at timestamptz, is_draft_order boolean default false);
+    CREATE TABLE "order"(id text PRIMARY KEY, display_id integer, metadata jsonb, deleted_at timestamptz, is_draft_order boolean default false, created_at timestamptz);
+    CREATE TABLE order_payment_collection(order_id text, payment_collection_id text, deleted_at timestamptz);
+    CREATE TABLE payment_collection(id text, amount numeric, currency_code text, deleted_at timestamptz);
+    CREATE TABLE payment(id text, payment_collection_id text, provider_id text, captured_at timestamptz, deleted_at timestamptz);
+    CREATE TABLE payment_session(id text, payment_collection_id text, provider_id text, data jsonb, deleted_at timestamptz);
     CREATE TABLE d4u_custom_order(medusa_order_id text, deleted_at timestamptz);
     CREATE TABLE d4u_content_record(id text PRIMARY KEY, key text UNIQUE, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
     INSERT INTO "user"(id,email) VALUES ('staff-a','staff-a@example.invalid');

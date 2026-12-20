@@ -7,6 +7,7 @@ import { createInvoice } from '../../lib/invoices'
 import { localDate, orderBase, positiveId, wooError, wpDate } from '../../lib/woocommerce-contract'
 import { WooRepository } from '../../lib/woocommerce-repository'
 import { MobileAmount, parseMobileAmount } from './order-input'
+import { readOrderNotes } from './order-notes'
 
 // These client-visible draft identifiers fit a Swift Int64 and an exact JS integer,
 // and do not consume or overlap Medusa's PostgreSQL serial order numbers.
@@ -126,25 +127,14 @@ export class WooMobileOrders {
 
   async notes(actor: string, number: string, owner: string | undefined) {
     if (!positiveId(number)) throw notFound()
-    if (Number(number) < draftBase) {
-      const {rows} = await this.pool.query(`SELECT 'medusa' AS source FROM "order" o WHERE ${ordinaryOrderSql} AND o.display_id::text=$1
-        AND deleted_at IS NULL AND NOT is_draft_order
-        AND ($2::text IS NULL OR COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by')=$2)
-        UNION ALL SELECT 'wordpress' FROM d4u_content_record WHERE $2::text IS NULL AND key='order:'||$1
-        AND deleted_at IS NULL AND COALESCE(payload->>'type','shop_order')='shop_order'`, [number,owner ?? null])
-      if (!rows.length) throw notFound()
-      if (rows.length > 1) throw wooError('woocommerce_order_id_conflict','Duplicate order number.',409)
-      // Imported order headers and Medusa invoices do not contain Woo comment records.
-      return []
-    }
+    if (Number(number) < draftBase) return readOrderNotes(this.pool, number, owner)
     const row = await this.lookup(actor, number)
     if (!row || row.payload.phase === 'issuing') throw notFound()
-    // An issued draft alias resolves to a real invoice. A removed native order
-    // must stay inaccessible even if the original draft record still exists.
-    if (row.payload.phase === 'issued' &&
-        !await this.lookup(actor, String(row.payload.number))) throw notFound()
-    // customer_note is the buyer's message on the order, independent of Woo order-note entries.
-    return []
+    if (row.payload.phase === 'draft') return []
+    const issued = String(row.payload.number)
+    if (!positiveId(issued) || Number(issued) >= draftBase) throw notFound()
+    // An alias remains private even for staff who can otherwise view the shop.
+    return readOrderNotes(this.pool, issued, actor, number)
   }
 
   async discard(actor: string, number: string) {

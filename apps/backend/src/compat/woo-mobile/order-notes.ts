@@ -1,0 +1,108 @@
+import { ordinaryOrderSql } from '../../lib/custom-native-order'
+import { localDate, wooError, wpDate } from '../../lib/woocommerce-contract'
+import { installmentProvider } from '../../modules/oceanpayment/installments'
+import { sha256 } from '../../modules/payment-shared/security'
+
+type Note = {
+  id: number
+  author: string
+  date_created: string
+  date_created_gmt: string
+  note: string
+  customer_note: boolean
+}
+
+// Woo caches by site and note ID. Keep the original comment IDs and use a
+// separate, stable JS-safe range for events without a WordPress comment.
+function eventId(orderId: string, key: string) {
+  return 2 ** 48 + parseInt(sha256(JSON.stringify([orderId, key])).slice(0, 12), 16)
+}
+
+// Bind imported comments to the archived row, not just its display number.
+// A promoted archive is history for exactly one native order, never a second order.
+const sourceSql = `
+  WITH archive AS (
+    SELECT r.id,r.payload->>'medusa_invoice_id' AS promoted,n.payload->'notes' AS notes
+    FROM d4u_content_record r
+    LEFT JOIN d4u_content_record n ON n.key='woo-order-notes:'||$1 AND n.deleted_at IS NULL
+      AND n.payload->>'order_record_id'=r.id
+    WHERE r.key='order:'||$1 AND r.deleted_at IS NULL AND r.payload->>'id'=$1
+      AND COALESCE(r.payload->>'type','shop_order')='shop_order'
+  )
+  SELECT o.id,a.notes,o.created_at,o.metadata->>'checkout_note' AS checkout_note,
+    i.payload->>'note' AS invoice_note, i.payload->>'customer_note' AS customer_note,
+    COALESCE(i.payload->>'contact_updated_at',i.payload->>'created_at') AS invoice_date
+  FROM "order" o
+  LEFT JOIN archive a ON a.promoted=o.id
+  LEFT JOIN d4u_content_record i ON i.key='invoice:'||$1 AND i.deleted_at IS NULL AND i.payload->>'order_id'=o.id
+  WHERE o.display_id::text=$1 AND o.deleted_at IS NULL AND NOT o.is_draft_order AND ${ordinaryOrderSql}
+    AND ($2::text IS NULL OR COALESCE(o.metadata->>'woo_mobile_staff_id',o.metadata->>'invoice_created_by')=$2)
+    AND ($3::text IS NULL OR (o.metadata->>'woo_mobile_draft_id'=$3 AND o.metadata->>'woo_mobile_staff_id'=$2))
+  UNION ALL
+  SELECT NULL,notes,NULL,NULL,NULL,NULL,NULL FROM archive WHERE promoted IS NULL AND $2::text IS NULL`
+
+// A verified gateway receipt is a notification, not by itself a Medusa capture.
+// Only select the fields needed to render an event. Never send gateway payloads.
+const paymentSql = `
+  WITH collections AS (
+    SELECT c.id,c.amount,c.currency_code FROM order_payment_collection l
+    JOIN payment_collection c ON c.id=l.payment_collection_id AND c.deleted_at IS NULL
+    WHERE l.order_id=$1 AND l.deleted_at IS NULL
+  )
+  SELECT p.id,p.provider_id,p.captured_at AS at,'captured' AS event
+  FROM collections c JOIN payment p ON p.payment_collection_id=c.id
+  WHERE p.deleted_at IS NULL AND p.captured_at IS NOT NULL
+  UNION ALL
+  SELECT s.id,s.provider_id,r.updated_at,r.payload->>'payment_status'
+  FROM collections c JOIN payment_session s ON s.payment_collection_id=c.id
+  JOIN d4u_content_record r ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL
+  WHERE s.deleted_at IS NULL AND r.payload->>'order_number'=s.id
+    AND s.data->'binding'->>'session_id'=s.id
+    AND r.payload->>'payment_id'=NULLIF(s.data->'binding'->>'trade_id','')
+    AND lower(r.payload->>'methods')=lower(s.data->'binding'->>'method')
+    AND r.payload->>'notice_type'='transaction' AND r.payload->>'response_type'='1'
+    AND upper(r.payload->>'order_currency')=upper(c.currency_code)
+    AND CASE WHEN r.payload->>'order_amount' ~ '^[0-9]{1,12}([.][0-9]{1,4})?$'
+      THEN (r.payload->>'order_amount')::numeric=c.amount ELSE false END`
+
+export async function readOrderNotes(pool: any, number: string, owner?: string, alias?: string) {
+  const {rows} = await pool.query(sourceSql, [number, owner ?? null, alias ?? null])
+  if (!rows.length) throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid order ID.',404)
+  if (rows.length > 1) throw wooError('woocommerce_order_id_conflict','Duplicate order number.',409)
+  const order = rows[0]
+  const notes: Note[] = []
+  const zone = process.env.WOO_COMPAT_TIMEZONE || 'UTC'
+  function add(id: number, at: unknown, message: unknown, author = 'WooCommerce', visible = false) {
+    const utc = wpDate(at)
+    const local = localDate(at, zone)
+    if (!Number.isSafeInteger(id) || id <= 0 || !utc || !local || typeof message !== 'string' || !message.trim()) return
+    const note = message.trim().replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    notes.push({id, author, date_created: local, date_created_gmt: utc, note, customer_note: visible})
+  }
+  if (Array.isArray(order.notes)) {
+    for (const item of order.notes) {
+      if (item) add(item.id, item.date_created_gmt, item.note, 'WooCommerce', item.customer_note === true)
+    }
+  }
+  if (order.id) {
+    const seen = new Set<string>()
+    for (const [field, label] of [['invoice_note','账单备注'], ['customer_note','顾客留言'], ['checkout_note','顾客留言']]) {
+      const message = order[field]?.trim()
+      if (!message || seen.has(message)) continue
+      seen.add(message)
+      const at = field === 'checkout_note' ? order.created_at : order.invoice_date || order.created_at
+      add(eventId(order.id, field), at, message, label)
+    }
+    const payments = await pool.query(paymentSql, [order.id])
+    for (const row of payments.rows) {
+      const plan = installmentProvider(row.provider_id)
+      const id = eventId(order.id, 'payment:' + row.id)
+      if (row.event === 'captured') {
+        add(id, row.at, 'Medusa 已登记收款。')
+      } else if (plan && (row.event === '1' || row.event === '0')) {
+        add(id, row.at, `已收到 ${plan.label} 的支付${row.event === '1' ? '成功' : '失败'}通知。`)
+      }
+    }
+  }
+  return notes.sort((a,b) => b.date_created_gmt.localeCompare(a.date_created_gmt) || b.id - a.id)
+}
