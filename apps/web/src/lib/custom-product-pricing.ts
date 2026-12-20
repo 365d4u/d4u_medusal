@@ -47,7 +47,14 @@ export function parseStoreCustomProductPricing(
     return null
   }
   try {
-    const normalized = normalizeCustomProductPricingInput(raw)
+    const rawRec = raw as Record<string, unknown>
+    // Fail closed on read when an unmigrated payload omits `self_serve_deposit_enabled`:
+    // storefront UI must only enable self-serve checkout when Store explicitly sends `true`.
+    const normalizedInput =
+      rawRec.self_serve_deposit_enabled === undefined
+        ? { ...rawRec, self_serve_deposit_enabled: false }
+        : raw
+    const normalized = normalizeCustomProductPricingInput(normalizedInput)
     if (normalized.pricing_mode !== 'custom_quote') {
       return null
     }
@@ -55,6 +62,37 @@ export function parseStoreCustomProductPricing(
   } catch {
     return null
   }
+}
+
+export interface SelfServeDepositEligibilityInput {
+  isCustomQuote?: boolean
+  requiresQuote?: boolean
+  customPricing?: StoreCustomProductPricing | null
+}
+
+/**
+ * Single eligibility gate for Custom PDP self-serve deposit checkout:
+ * enabled ONLY when the product is a custom-quote piece (`isCustomQuote` or `requiresQuote`),
+ * `customPricing.pricing_mode === 'custom_quote'`, `deposit_cents` is a positive integer,
+ * and `customPricing.self_serve_deposit_enabled === true`.
+ */
+export function isSelfServeDepositEligible(
+  product: SelfServeDepositEligibilityInput | null | undefined
+): boolean {
+  if (!product) return false
+  const isQuote =
+    product.isCustomQuote === true || product.requiresQuote === true
+  if (!isQuote) return false
+  const cp = product.customPricing
+  if (!cp || cp.pricing_mode !== 'custom_quote') return false
+  if (
+    typeof cp.deposit_cents !== 'number' ||
+    !Number.isInteger(cp.deposit_cents) ||
+    cp.deposit_cents <= 0
+  ) {
+    return false
+  }
+  return cp.self_serve_deposit_enabled === true
 }
 
 /**

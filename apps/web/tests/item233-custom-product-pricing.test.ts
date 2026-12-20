@@ -1428,7 +1428,7 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
   it('renders all 5 custom PDP combinations + standard PDP, sticky action bar, XSS-safe note, and safe JSON-LD across 1440px and 390px', async () => {
     const p = page!
 
-    // 1. Range + Deposit + Note + self_serve_deposit_enabled:true (Stage 1 still blocks self-serve checkout)
+    // 1. Range + Deposit + Note + self_serve_deposit_enabled:true (Item 297 enables Pay Deposit primary CTA alongside in-place Request a Custom Quote)
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     const pdpPrice = p.locator('[data-testid="pdp-price"]').first()
     await pdpPrice.waitFor({ state: 'visible' })
@@ -1445,14 +1445,19 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
       (await p.locator('[data-testid="pdp-custom-price-note"]').first().textContent())?.trim(),
       PRICING_RANGE_DEPOSIT.estimated_price_note
     )
-    // Stage 1 CTA invariant: Get Price opens anchored ContactChannelMenuPanel in place (Item 257), NEVER opens FloatingContactWidget, ZERO Add to Bag
+    // Eligible custom piece renders Pay $100 Deposit to Start primary CTA + secondary Request a Custom Quote opening anchored ContactChannelMenuPanel in place (NEVER opens FloatingContactWidget, ZERO Add to Bag)
     await p.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
     await p.waitForFunction(
       () => document.querySelectorAll('div[hidden][id^="S:"]').length === 0
     )
+    const depositCta = p
+      .locator('main button[data-testid="pdp-self-serve-deposit-cta"]:visible')
+      .filter({ hasText: 'Pay $100 Deposit to Start' })
+    await depositCta.waitFor({ state: 'visible' })
+    assert.equal(await depositCta.count(), 1)
     const quoteCta = p
       .locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
-      .filter({ hasText: 'Get Price' })
+      .filter({ hasText: 'Request a Custom Quote' })
     await quoteCta.waitFor({ state: 'visible' })
     assert.equal(await quoteCta.count(), 1)
     assert.equal(await quoteCta.getAttribute('aria-haspopup'), 'dialog')

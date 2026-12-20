@@ -27,6 +27,11 @@ export function resolveLoginNotice(
         message: 'You’ve been signed out.',
         variant: 'info',
       }
+    case 'deposit':
+      return {
+        message: 'Sign in to start your custom design deposit.',
+        variant: 'info',
+      }
     case 'expired':
       return {
         message: 'Your session has expired. Please sign in again to continue.',

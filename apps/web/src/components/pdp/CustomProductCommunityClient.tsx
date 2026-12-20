@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
+import { useCustomDepositAction } from '@/components/pdp/CustomDepositActionContext'
 import {
   AskQuestionModal,
   ObsidianStars,
@@ -31,6 +33,7 @@ import {
   type SolidMediaLightboxState,
 } from '@/components/pdp/ProductReviewsQaModals'
 import type { StoreReviewsPreviewPayload } from '@/components/pdp/ProductDiscussionClient'
+import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
 import type {
@@ -42,6 +45,11 @@ import type {
   PublicStoreReview,
   StructuredContentBlock,
 } from '@/lib/catalog-api'
+import {
+  isSelfServeDepositEligible,
+  resolveCustomProductPricingDisplay,
+  type StoreCustomProductPricing,
+} from '@/lib/custom-product-pricing'
 import { resolveReviewDisplayTitle } from '@/lib/customer-says'
 import {
   invalidateFeedbackSessionCache,
@@ -49,6 +57,10 @@ import {
   readFeedbackSessionSnapshot,
   subscribeSessionChangesWithCache,
 } from '@/lib/feedback-auth-session'
+import {
+  notifyContactMenuOpened,
+  subscribeContactMenuOpened,
+} from '@/lib/floating-contact-bus'
 import {
   buildFeedbackLoginHref,
   computeStoreReviewSummary,
@@ -64,13 +76,15 @@ import {
   type SessionPrefillResult,
 } from '@/lib/pdp-reviews-qa'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
-import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
+import { navigateRespectingPrivacyBoundary, trackLead } from '@/lib/tracking'
 
 export type CustomPdpCommunityTab = 'comments' | 'how-to-start' | 'faq' | 'reviews'
 
 export interface CustomProductCommunityClientProps {
   productId: string
   productHandle: string
+  isCustomQuote?: boolean
+  customPricing?: StoreCustomProductPricing | null
   specificationBlocks?: StructuredContentBlock[]
   initialPage: ProductDiscussionPage
   loadError?: boolean
@@ -296,6 +310,8 @@ function MediaThumbButton({
 export function CustomProductCommunityClient({
   productId,
   productHandle,
+  isCustomQuote = true,
+  customPricing = null,
   specificationBlocks = [],
   initialPage,
   loadError = false,
@@ -305,9 +321,69 @@ export function CustomProductCommunityClient({
   policies,
 }: CustomProductCommunityClientProps) {
   const router = useRouter()
+  const depositAction = useCustomDepositAction()
+
+  const propDepositEligible = isSelfServeDepositEligible({
+    isCustomQuote,
+    customPricing,
+  })
+  const propDepositAmountLabel = useMemo(
+    () =>
+      propDepositEligible
+        ? (resolveCustomProductPricingDisplay(customPricing)
+            ?.deposit_amount_label ?? null)
+        : null,
+    [propDepositEligible, customPricing]
+  )
+  const howToStartDepositLabel =
+    depositAction?.depositAmountLabel ?? propDepositAmountLabel
+  const showHowToStartDeposit = Boolean(
+    (depositAction ? depositAction.eligible : propDepositEligible) &&
+      howToStartDepositLabel
+  )
+
+  const howToStartQuotePanelId = useId()
+  const [howToStartQuoteOpen, setHowToStartQuoteOpen] = useState(false)
+  const howToStartQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const howToStartQuotePanelRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    return subscribeContactMenuOpened('pdp_how_to_start_quote_cta', () => {
+      setHowToStartQuoteOpen(false)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!howToStartQuoteOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      setHowToStartQuoteOpen(false)
+      howToStartQuoteTriggerRef.current?.focus({ preventScroll: true })
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (howToStartQuotePanelRef.current?.contains(target)) return
+      if (howToStartQuoteTriggerRef.current?.contains(target)) return
+      setHowToStartQuoteOpen(false)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('pointerdown', handlePointerDown)
+    }
+  }, [howToStartQuoteOpen])
 
   // Default active pill is Comments (C1+C3 approved design)
   const [activeTab, setActiveTab] = useState<CustomPdpCommunityTab>('comments')
+
+  useEffect(() => {
+    if (activeTab !== 'how-to-start') {
+      setHowToStartQuoteOpen(false)
+    }
+  }, [activeTab, productId])
   const [mediaFilter, setMediaFilter] = useState<PdpReviewMediaFilter>('all')
 
   // Single mutually exclusive modal state
@@ -1442,7 +1518,7 @@ export function CustomProductCommunityClient({
         </div>
       ) : null}
 
-      {/* PANEL 2: HOW TO START (4-Step Custom Process + Warranty & Shipping + Full Guide) */}
+      {/* PANEL 2: HOW TO START (Direct Deposit Start + Concierge Quote + 4-Step Custom Process + Warranty & Shipping) */}
       {activeTab === 'how-to-start' ? (
         <div
           id="custom-panel-how-to-start"
@@ -1451,6 +1527,129 @@ export function CustomProductCommunityClient({
           data-custom-pdp-panel="how-to-start"
           className="mx-auto max-w-[820px] space-y-5"
         >
+          {showHowToStartDeposit && howToStartDepositLabel ? (
+            <section
+              aria-label="Ways to start your custom order"
+              data-testid="how-to-start-deposit-card"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-5 sm:p-6 space-y-4"
+            >
+              <div>
+                <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6B6862]">
+                  CHOOSE HOW TO BEGIN
+                </p>
+                <h2 className="m-0 mt-1 text-[18px] sm:text-[20px] font-bold tracking-[-0.015em] text-[#111111]">
+                  Start Online or Consult a Concierge First
+                </h2>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {/* Direct Design Deposit Card */}
+                <div className="rounded-xl border border-[#111111] bg-white p-4 sm:p-5 flex flex-col justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[#6B6862]">
+                      FASTEST START
+                    </p>
+                    <h3 className="m-0 text-[15.5px] font-bold leading-[1.3] text-[#111111] tabular-nums">
+                      Start Directly with {howToStartDepositLabel} Design Deposit
+                    </h3>
+                    <p className="m-0 text-[13px] leading-[1.55] text-[#55524D]">
+                      100% credited toward your custom piece. Begins your
+                      dedicated concept sketch &amp; 3D CAD design right away.
+                    </p>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      disabled={Boolean(depositAction?.busy)}
+                      aria-busy={Boolean(depositAction?.busy)}
+                      data-testid="how-to-start-deposit-cta"
+                      onClick={(event) =>
+                        depositAction?.onStartDeposit(event.currentTarget)
+                      }
+                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full border-0 bg-[#111111] px-5 text-[13.5px] font-semibold text-white hover:bg-[#262626] disabled:opacity-65 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      {depositAction?.busy ? (
+                        <Loader2
+                          className="h-4 w-4 animate-spin shrink-0"
+                          strokeWidth={2}
+                        />
+                      ) : null}
+                      <span>Pay {howToStartDepositLabel} Deposit to Start</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Talk to a Concierge First Card */}
+                <div className="relative rounded-xl border border-[#E5E2DC] bg-white p-4 sm:p-5 flex flex-col justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[#6B6862]">
+                      HAVE QUESTIONS FIRST?
+                    </p>
+                    <h3 className="m-0 text-[15.5px] font-bold leading-[1.3] text-[#111111]">
+                      Talk to a Concierge First
+                    </h3>
+                    <p className="m-0 text-[13px] leading-[1.55] text-[#55524D]">
+                      Share reference photos, ask about stone grades, gold
+                      karat, or sizing before placing a deposit.
+                    </p>
+                  </div>
+                  <div className="relative">
+                    <button
+                      ref={howToStartQuoteTriggerRef}
+                      type="button"
+                      aria-haspopup="dialog"
+                      aria-expanded={howToStartQuoteOpen}
+                      aria-controls={
+                        howToStartQuoteOpen
+                          ? howToStartQuotePanelId
+                          : undefined
+                      }
+                      data-testid="how-to-start-quote-cta"
+                      onClick={() => {
+                        if (howToStartQuoteOpen) {
+                          setHowToStartQuoteOpen(false)
+                          return
+                        }
+                        trackLead?.({
+                          leadType: 'custom_inquiry',
+                          channel: 'how_to_start_quote_cta',
+                          productId,
+                          pageType: 'pdp_custom',
+                        })
+                        notifyContactMenuOpened('pdp_how_to_start_quote_cta')
+                        setHowToStartQuoteOpen(true)
+                      }}
+                      className="inline-flex h-11 w-full items-center justify-center rounded-full border border-[#111111] bg-white px-5 text-[13.5px] font-semibold text-[#111111] hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <span>Request a Custom Quote</span>
+                    </button>
+
+                    {howToStartQuoteOpen ? (
+                      <div
+                        data-testid="how-to-start-quote-popover-anchor"
+                        className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2.5 z-[39] w-full sm:w-[320px] max-w-[calc(100vw-32px)] text-left"
+                      >
+                        <ContactChannelMenuPanel
+                          id={howToStartQuotePanelId}
+                          panelRef={howToStartQuotePanelRef}
+                          pageType="pdp_custom"
+                          productId={productId}
+                          testIdPrefix="how-to-start-quote"
+                          placement="bottom"
+                          onChannelSelect={() => setHowToStartQuoteOpen(false)}
+                          onNavigateLinkClick={() =>
+                            setHowToStartQuoteOpen(false)
+                          }
+                          className="w-full"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : null}
+
           <section
             aria-label="How custom orders work"
             data-testid="pdp-custom-process-strip"
