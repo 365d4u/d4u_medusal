@@ -13,7 +13,7 @@ export default class FeishuAuth extends AbstractAuthModuleProvider {
       const actor=String((input as any).actor_type)
       const adminOnly=process.env.FEISHU_ADMIN_ONLY==='true'
       if(adminOnly&&actor!=='user')throw new Error('Feishu login is available only for the administrator account')
-      const request=verifyFeishuBridge(input.body?.assertion,input.body?.signature,process.env.FEISHU_BRIDGE_SECRET||'',actor,process.env.STOREFRONT_URL!)
+      const request=verifyFeishuBridge(input.body?.assertion,input.body?.signature,process.env.FEISHU_BRIDGE_SECRET||'',actor,process.env.FEISHU_CALLBACK_ORIGIN||process.env.STOREFRONT_URL!)
       // Feishu's authen/v1/authorize documentation currently pairs PKCE with
       // authen/v2/oauth/token. Keep the original verifier and browser state;
       // never retry a consumed code or fall back to an exchange without PKCE.

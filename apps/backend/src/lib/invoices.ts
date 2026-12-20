@@ -115,8 +115,11 @@ export function invoiceView(record:any,order:any,admin=false){
   if(admin)Object.assign(view,{payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+view.payment_path,note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
   return view
 }
-export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{metadata?:Record<string,any>,suppressEmail?:boolean}={}){
+export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{metadata?:Record<string,any>,suppressEmail?:boolean,legacy?:InvoiceLink}={}){
   const validated=validateInvoice(input)
+  const legacy=options.legacy
+  if(legacy && (actor!=='api:woo-bill'||!/^1\d{5}$/.test(String(legacy.display_id))||!/^([a-f0-9]{64})$/.test(legacy.token)))
+    throw invalid('Invalid migrated invoice.')
   if(!/^[a-f0-9-]{36}$/.test(requestId))throw invalid("A valid request ID is required.")
   const requestKey=sha256(actor+":"+requestId),fingerprint=sha256(JSON.stringify(options.metadata?{...validated,source_metadata:options.metadata}:validated))
   return scope.resolve(Modules.LOCKING).execute("invoice-create:"+requestKey,async()=>{
@@ -124,12 +127,15 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
     if(existing&&existing.metadata.invoice_fingerprint!==fingerprint)throw invalid("This request ID was already used for a different invoice.")
     const config=(await db().query("SELECT payload FROM d4u_content_record WHERE key='store' AND deleted_at IS NULL")).rows[0].payload
     let orderId=existing?.id
-    if(!orderId){const {result}=await createOrderWorkflow(scope).run({input:{region_id:config.region_id,sales_channel_id:config.sales_channel_id,currency_code:"usd",status:"pending",...(validated.email?{email:validated.email}:{}),items:validated.items,metadata:{...options.metadata,is_invoice:true,invoice_request_key:requestKey,invoice_fingerprint:fingerprint,invoice_created_by:actor}}});orderId=result.id}
+    if(!orderId){const {result}=await createOrderWorkflow(scope).run({input:{...(legacy?{display_id:Number(legacy.display_id)}:{}),region_id:config.region_id,sales_channel_id:config.sales_channel_id,currency_code:"usd",status:"pending",...(validated.email?{email:validated.email}:{}),items:validated.items,metadata:{...options.metadata,is_invoice:true,invoice_request_key:requestKey,invoice_fingerprint:fingerprint,invoice_created_by:actor}}});orderId=result.id}
     await requireOrdinary(db(),[orderId])
     const order=await invoiceOrder(scope,{order_id:orderId})
+    if(legacy && (String(order.display_id)!==String(legacy.display_id)||decimal(order.total)!==decimal(validated.amount)))
+      throw invalid('Migrated invoice total or number mismatch.')
     let collection=order.payment_collections?.[0]
     if(!collection){const {result}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:orderId,amount:validated.amount}});collection=result[0]}
     const record={order_id:orderId,owner_id:order.customer_id??null,display_id:order.display_id,token:randomBytes(32).toString("hex"),payment_collection_id:collection.id,amount:validated.amount,currency_code:"usd",created_by:actor,note:validated.note,customer_note:validated.note,email:validated.email,invoice_email_recipient:validated.email,invoice_email_enabled:!options.suppressEmail&&process.env.INVOICE_EMAIL_ENABLED==='true',items:validated.items.map(({title,quantity,unit_price}:any)=>({title,quantity,unit_price})),created_at:new Date().toISOString()}
+    if(legacy)record.token=legacy.token
     await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,["invoice_"+randomUUID(),"invoice:"+order.display_id,JSON.stringify(record)])
     const saved=await invoiceRecord(String(order.display_id)),view=invoiceView(saved,await invoiceOrder(scope,record),true)
     // Creation succeeds even if the outbox is temporarily unavailable; the

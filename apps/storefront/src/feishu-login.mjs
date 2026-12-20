@@ -10,7 +10,7 @@ export function validateFeishuFlow(flow,state,now=Date.now()){
 export function mountFeishuLogin(app,{cookie,setCookie,medusa,backend}){
  const enabled=()=>process.env.FEISHU_ENABLED==='true'&&!!process.env.FEISHU_APP_ID&&!!process.env.FEISHU_BRIDGE_SECRET&&/^https:\/\//.test(process.env.STOREFRONT_URL||'')
  const adminOnly=()=>process.env.FEISHU_ADMIN_ONLY==='true'
- const origin=()=>process.env.STOREFRONT_URL
+ const origin=()=>process.env.FEISHU_CALLBACK_ORIGIN||process.env.STOREFRONT_URL
  app.get('/api/staff/feishu/config',(_req,res)=>res.set('Cache-Control','no-store').json({enabled:enabled(),adminOnly:adminOnly()}))
  app.get('/api/staff/feishu/start',(req,res)=>{
   if(!enabled())return res.status(503).send('Feishu sign-in is not configured yet.')
@@ -39,6 +39,18 @@ export function mountFeishuLogin(app,{cookie,setCookie,medusa,backend}){
    const {token}=login
    if(!token||login.mfa_required||login.verification_required)throw new Error('Feishu sign-in requires additional verification')
    if(flow.actor==='user'){
+    // Bridge the existing production admin-only OAuth flow into the same-origin console.
+    if(adminOnly() && process.env.FEISHU_CONSOLE_BASE_PATH==='/app' && process.env.COOKIE_SECURE==='true'){
+     stage='permissions'
+     const {user}=await medusa('/admin/users/me',{token})
+     const {grant}=await medusa('/admin/staff-access/me',{token})
+     if(!user?.id||grant?.enabled!==true||grant.super_admin!==true)throw new Error('Administrator account is unavailable')
+     const attrs={path:'/app',secure:true,httpOnly:true,sameSite:'lax'}
+     res.clearCookie('d4u_console_iam_sid',attrs)
+     res.clearCookie('d4u_console_iam_tx',attrs)
+     res.cookie('d4u_admin_token',token,{...attrs,maxAge:8*3600*1000})
+     return res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'}).redirect(303,'/app/orders')
+    }
     stage='session'
     // The internal hop is HTTP, but the browser authenticated over our configured
     // HTTPS origin. Medusa's secure session cookie requires this proxy context.

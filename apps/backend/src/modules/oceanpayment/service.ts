@@ -5,7 +5,7 @@ import {assertCatalogSession} from '../../lib/catalog-checkout'
 import { AbstractPaymentProvider, BigNumber, PaymentSessionStatus } from "@medusajs/framework/utils"
 import type { InitiatePaymentInput, InitiatePaymentOutput, AuthorizePaymentInput, AuthorizePaymentOutput, CapturePaymentInput, CapturePaymentOutput, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput, CancelPaymentInput, CancelPaymentOutput, DeletePaymentInput, DeletePaymentOutput, UpdatePaymentInput, UpdatePaymentOutput, GetPaymentStatusInput, GetPaymentStatusOutput, ProviderWebhookPayload, WebhookActionResult } from "@medusajs/framework/types"
 import { XMLParser } from "fast-xml-parser"
-import { oceanSessionFields } from './session'
+import { oceanHostedSessionFields, oceanSessionFields } from './session'
 import { database, decimal, equal, seal, verifySession, paymentReturnUrl, bindStorefrontProfile, saveStorefrontAction } from "../payment-shared/security"
 import { verifyNotification } from "./protocol"
 import { assertOceanSessionAllowed } from "../../lib/payment-policy"
@@ -28,15 +28,18 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     await assertCatalogSession(this.options.database_url,id,!!profile,true)
     await assertOceanSessionAllowed(this.options.database_url, id, input.amount, input.currency_code)
     const customer = input.context?.customer, address: any = input.data?.billing_address || customer?.billing_address || {}
-    const fields = oceanSessionFields(this.credentials(options), { id, address, method: this.method, amount: decimal(input.amount),
+    // The WooCommerce Ocean Apple Pay terminal uses the hosted protocol, which signs backUrl.
+    const hosted = this.method === 'ApplePay' && process.env.OCEAN_APPLEPAY_MODE === 'hosted'
+    const buildFields = hosted ? oceanHostedSessionFields : oceanSessionFields
+    const fields = buildFields(this.credentials(options), { id, address, method: this.method, amount: decimal(input.amount),
       currency_code: input.currency_code, email: input.data?.email || customer?.email, ip: input.data?.ip_address,
       storefront: this.options.storefront_url, backUrl: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"),
       noticeUrl: this.options.backend_url + "/webhooks/oceanpayment", publicKey: options.public_key })
     const binding = { session_id: id, ...(profile && {attempt_ref:profile.ref}), amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,{
-      kind:'ocean_embedded',method:this.method === 'ApplePay' ? 'ApplePay' : 'Credit Card',sandbox:options.environment !== 'production',fields,
+      kind:hosted ? 'ocean_hosted' : 'ocean_embedded',method:this.method === 'ApplePay' ? 'ApplePay' : 'Credit Card',sandbox:options.environment !== 'production',fields,
     },binding)
-    return { id, status: PaymentSessionStatus.PENDING, data: { fields, binding, seal: seal(binding, this.options.session_secret), sandbox: options.environment !== "production", method: this.method } }
+    return { id, status: PaymentSessionStatus.PENDING, data: { fields, binding, seal: seal(binding, this.options.session_secret), sandbox: options.environment !== "production", method: this.method, ...(hosted && { mode: 'hosted' }) } }
   }
   protected binding(data: Record<string, unknown> = {}) {
     const binding = data.binding as Record<string, string>

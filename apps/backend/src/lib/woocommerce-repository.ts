@@ -40,6 +40,7 @@ export const wooOrdersCTE=`WITH native AS (
  NULLIF(COALESCE(payload->'woo_rest'->>'date_paid_gmt',payload->>'payment_date'),'')::timestamp AT TIME ZONE 'UTC',
  replace(COALESCE(payload->'woo_rest'->>'status',payload->>'status','pending'),'wc-',''),payload
  FROM d4u_content_record WHERE key LIKE 'order:%' AND deleted_at IS NULL AND COALESCE(payload->>'type','shop_order')='shop_order'
+ AND payload->>'medusa_invoice_id' IS NULL
 )`
 
 export class WooRepository {
@@ -50,7 +51,7 @@ export class WooRepository {
     // A number check does not require payment totals, timestamps or order snapshots.
     const result=await client.query(`SELECT number FROM (
       SELECT display_id::text AS number,COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by') AS owner FROM "order" o WHERE NOT o.is_draft_order AND o.deleted_at IS NULL AND ${ordinaryOrderSql}
-      UNION ALL SELECT payload->>'id',NULL FROM d4u_content_record WHERE key LIKE 'order:%' AND deleted_at IS NULL AND COALESCE(payload->>'type','shop_order')='shop_order'
+      UNION ALL SELECT payload->>'id',NULL FROM d4u_content_record WHERE key LIKE 'order:%' AND deleted_at IS NULL AND COALESCE(payload->>'type','shop_order')='shop_order' AND payload->>'medusa_invoice_id' IS NULL
       ) numbers ${ids?'WHERE number=ANY($1::text[])':''} GROUP BY number HAVING count(*)>1${visible} LIMIT 1`,params)
     if(result.rows.length)throw wooError('woocommerce_order_id_conflict','An order number exists in both order sources. Resolve the mapping before serving this number.',409)
   }

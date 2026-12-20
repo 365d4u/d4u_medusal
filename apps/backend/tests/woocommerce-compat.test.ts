@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateWoo,createInput,listOptions,statusIds,legacyOrder,nativeOrder,orderSource } from '../src/lib/woocommerce-contract'
 import { wooHandler,wooDependencies } from '../src/lib/woocommerce-http'
+import { crmWebsiteInvoice } from '../src/lib/woocommerce-crm-invoice'
 import { GET as wooOrders } from '../src/api/wp-json/wc/v3/orders/route'
 import { GET as wooOrder } from '../src/api/wp-json/wc/v3/orders/[id]/route'
 import { GET as wooStatus } from '../src/api/wp-json/cus365d/v1/get_order_status/route'
@@ -49,7 +50,7 @@ test('Woo authentication preserves Basic and query credentials and fails closed'
   assert.throws(()=>authenticateWoo({},credentials,{}),{status:503})
   assert.doesNotThrow(()=>authenticateWoo({},credentials,{WOO_COMPAT_API_KEYS:JSON.stringify([{...credentials}])}))
 })
-test('Woo parameters match observed callers, timezone boundaries and PHP integer amounts',()=>{
+test('Woo parameters preserve timezone boundaries and decimal invoice amounts',()=>{
   assert.deepEqual(statusIds(['00123','-1','missing','123','4abc',0]),['123','4'])
   assert.deepEqual(statusIds('-1,0'),[])
   assert.throws(()=>statusIds([]),{code:'invalid_order_ids'})
@@ -59,11 +60,14 @@ test('Woo parameters match observed callers, timezone boundaries and PHP integer
   assert.equal(q.page,2)
   for(const query of [{page:'-1'},{per_page:101},{order:'desc; SELECT 1'},{after:'tomorrow'},{status:'captured'}])assert.throws(()=>listOptions(query))
   assert.throws(()=>listOptions({after:'2026-03-08T02:30:00'},'America/Los_Angeles'))
-  assert.equal(createInput({name:'<b>Custom Piece</b>',amount:'12.9',respond_id:'42'}).amount,12)
-  const crm=createInput({name:'Fee',amount:'1e2',crm_id:'42'}).metadata
+  assert.equal(createInput({name:'<b>Custom Piece</b>',amount:'12.9',respond_id:'42'}).amount,12.9)
+  const crm=createInput({name:'Fee',amount:'12.99',crm_id:'42'}).metadata
   assert.ok('_crm' in crm);assert.equal(crm._crm,'42')
   assert.throws(()=>createInput({name:'Fee',amount:1,respond_id:'1',crm_id:'2'}),{code:'invalid_source_id'})
-  assert.throws(()=>createInput({name:'Fee',amount:0.99,respond_id:'1'}),{code:'invalid_amount'})
+  assert.equal(createInput({name:'Fee',amount:0.99,crm_id:'1'}).amount,0.99)
+  for (const amount of ['1e2', '1.0001', '0.00', '10USD']) {
+    assert.throws(()=>createInput({name:'Fee',amount,crm_id:'1'}),{code:'invalid_amount'})
+  }
 })
 test('Source flags, token aliases and existing Medusa links remain consistent',()=>{
   const r={token:'a'.repeat(64)},key=invoiceCompatKey(r.token)
@@ -90,6 +94,35 @@ test('Serialization preserves native IDs and excludes internal metadata and gate
   assert.equal(legacyOrder(old).payment_url,'')
   assert.deepEqual(legacyOrder({id:123,woo_rest:snapshot(123)}),snapshot(123))
 })
+test('CRM invoices require the trusted worker, bind the request, preserve cents and suppress duplicate email',async()=>{
+  const calls:any[]=[]
+  const handler=crmWebsiteInvoice({
+    createInvoice:async (...args:any[])=>{calls.push(args);return {display_id:200001}},
+    invoiceRecord:async()=>({token:'a'.repeat(64)}),
+    repository:()=>({summaries:async()=>[]}),
+  } as any,{...env,WOO_CRM_WORKER_IPS:'192.0.2.3'})
+  const key='payment-request:123'
+  const req={socket:{remoteAddress:'127.0.0.1'},headers:{'x-forwarded-for':'192.0.2.3','idempotency-key':key},
+    body:{name:'Deposit',amount:'12.39',crm_id:'9007199254740993',request_id:key,note:'Due now',metadata:{no_ocean_limit:true}}}
+  const run=async(override:any={})=>{const r=response();await handler({...req,...override} as any,r as any);return r}
+  assert.equal((await run({socket:{remoteAddress:'192.0.2.4'}})).code,410)
+  assert.equal((await run({headers:{...req.headers,'x-forwarded-for':'192.0.2.3, 192.0.2.8'}})).code,410)
+  assert.equal((await run({body:{...req.body,request_id:'other'}})).code,400)
+  assert.equal((await run({body:{...req.body,respond_id:'1'}})).code,400)
+  assert.equal(calls.length,0)
+  const r=await run()
+  assert.equal(r.code,200)
+  assert.equal(r.body.source,'CRM')
+  assert.equal(r.body.order_id,200001)
+  assert.equal(r.body.payment_url,env.STOREFRONT_URL+'/payit/200001/'+invoiceCompatKey('a'.repeat(64)))
+  await run()
+  assert.equal(calls[0][3],calls[1][3])
+  assert.equal(calls[0][1].items[0].unit_price,12.39)
+  assert.equal(calls[0][4].suppressEmail,true)
+  assert.equal(calls[0][4].metadata._crm,'9007199254740993')
+  assert.equal(calls[0][4].metadata.no_ocean_limit,undefined)
+})
+
 test('HTTP contracts: authenticated reads, anonymous batch, retired writes and no extra sends',async()=>{
   let received:any,reads=0
   const repository:any={list:async()=>{reads++;return {orders:[snapshot(12)],total:1,pages:1,partial:true}},detail:async()=>({order:snapshot(12),partial:false}),summaries:async()=>[],status:async()=>({'12':{status:'processing',source_type:'Respond',exists:true}})}

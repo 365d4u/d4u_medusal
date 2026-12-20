@@ -67,7 +67,7 @@ export type CheckoutState =
 export type CheckoutAction =
   | { kind: 'paypal_redirect'; approval_url: string }
   | {
-      kind: 'ocean_embedded'
+      kind: 'ocean_embedded' | 'ocean_hosted'
       method: 'Credit Card' | 'ApplePay'
       sandbox: boolean
       fields: Record<string, string>
@@ -448,7 +448,8 @@ function parseCheckoutAction(value: unknown): CheckoutAction {
   }
   const r = assertRecordKeys(value, ['kind', 'method', 'sandbox', 'fields'])
   if (
-    kind !== 'ocean_embedded' ||
+    (kind !== 'ocean_embedded' && kind !== 'ocean_hosted') ||
+    (kind === 'ocean_hosted' && r.method !== 'ApplePay') ||
     (r.method !== 'Credit Card' && r.method !== 'ApplePay') ||
     typeof r.sandbox !== 'boolean'
   ) {
@@ -462,7 +463,7 @@ function parseCheckoutAction(value: unknown): CheckoutAction {
     fields[k] = parseResponseText(v, 'fields')
   }
   return {
-    kind: 'ocean_embedded',
+    kind,
     method: r.method,
     sandbox: r.sandbox,
     fields,

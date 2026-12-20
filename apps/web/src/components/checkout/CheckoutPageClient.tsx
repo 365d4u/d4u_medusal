@@ -59,6 +59,7 @@ import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
 import { syncAttributionToBackend, trackBeginCheckout } from '@/lib/tracking'
 import {
   notifyCartSynced,
+  submitHostedApplePay,
   StoreApiError,
   subscribeSessionChanges,
 } from '@/lib/store-api'
@@ -1002,6 +1003,14 @@ export function CheckoutPageClient() {
             return
           }
           window.location.assign(attempt.action.approval_url)
+          return
+        }
+        if (attempt.action.kind === 'ocean_hosted') {
+          if (selectedProvider !== 'pp_oceanpayment-applepay_oceanpayment' ||
+              attempt.provider_id !== selectedProvider || attempt.action.method !== 'ApplePay') {
+            throw new Error('Unexpected Apple Pay provider')
+          }
+          submitHostedApplePay(attempt.action.fields, attempt.action.sandbox)
           return
         }
         setActiveAttempt(attempt)

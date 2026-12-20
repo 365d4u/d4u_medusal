@@ -110,7 +110,7 @@ export interface StorefrontCheckoutAttemptInput {
 export type CheckoutState = 'initiating' | 'awaiting_provider' | 'verifying' | 'completed' |
   'captured_order_pending' | 'declined' | 'cancelled' | 'expired'
 export type CheckoutAction = { kind: 'paypal_redirect'; approval_url: string } |
-  { kind: 'ocean_embedded'; method: 'Credit Card' | 'ApplePay'; sandbox: boolean; fields: Record<string, string> }
+  { kind: 'ocean_embedded' | 'ocean_hosted'; method: 'Credit Card' | 'ApplePay'; sandbox: boolean; fields: Record<string, string> }
 export interface StorefrontCheckoutAttemptView {
   safe_to_retry: boolean
   attempt_ref: string
@@ -348,7 +348,9 @@ function parseAction(value: unknown): CheckoutAction {
     return {kind,approval_url}
   }
   const r = record(value,['kind','method','sandbox','fields'])
-  if (kind !== 'ocean_embedded' || (r.method !== 'Credit Card' && r.method !== 'ApplePay')) invalid('action')
+  if ((kind !== 'ocean_embedded' && kind !== 'ocean_hosted') ||
+      (kind === 'ocean_hosted' && r.method !== 'ApplePay') ||
+      (r.method !== 'Credit Card' && r.method !== 'ApplePay')) invalid('action')
   if (!r.fields || typeof r.fields !== 'object' || Array.isArray(r.fields)) invalid('fields')
   return {kind,method:r.method,sandbox:bool(r.sandbox,'sandbox'),
     fields:Object.fromEntries(Object.entries(r.fields).map(([k,v])=>[k,responseText(v,'fields')]))}

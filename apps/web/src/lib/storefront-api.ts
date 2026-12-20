@@ -54,6 +54,8 @@ export interface HeroSlide {
   desktopVideo: string | null
   mobileVideo: string | null
   href: string
+  alt?: string
+  showDuringLiveSale?: boolean
   eyebrow: string
   title: string
   subtitle: string
@@ -76,6 +78,11 @@ export interface HomepageVideoItem {
   title: string
   videoUrl: string
   posterUrl: string | null
+}
+
+export interface HomepageStatementVideo {
+  previewUrl: string
+  videoUrl: string
 }
 
 export interface HomepageLiveAd {
@@ -176,6 +183,7 @@ export interface HomepageData {
   categories: CategorySpotlight[]
   categoryBanners: HomepageCategoryBanner[]
   videos: HomepageVideoItem[]
+  statementVideo: HomepageStatementVideo | null
   liveAd: HomepageLiveAd | null
   liveSaleProducts: CatalogProductCard[]
   freshDrops: CatalogProductCard[]
@@ -1203,6 +1211,7 @@ export function projectHomepageSettings(raw: unknown): {
   cmsCategories: Array<{ name: string; handle: string; href: string; image: string | null }>
   categoryBanners: HomepageCategoryBanner[]
   videos: HomepageVideoItem[]
+  statementVideo: HomepageStatementVideo | null
   liveAd: HomepageLiveAd | null
   collections: CuratedCollectionLink[]
   hotTags: CuratedTagLink[]
@@ -1233,6 +1242,7 @@ export function projectHomepageSettings(raw: unknown): {
     if (!desktopImage && !mobileImage && !desktopVideo) return
 
     const copy = DEFAULT_HERO_COPY[index % DEFAULT_HERO_COPY.length]
+    const alt = asNonEmptyString(rec.alt, 180)
     slides.push({
       id: `slide-${index + 1}`,
       desktopImage,
@@ -1240,6 +1250,8 @@ export function projectHomepageSettings(raw: unknown): {
       desktopVideo,
       mobileVideo,
       href: toSafeInternalHref(rec.link_url, '/shop'),
+      ...(alt ? { alt } : {}),
+      ...(rec.show_during_live_sale === true ? { showDuringLiveSale: true } : {}),
       eyebrow: asNonEmptyString(rec.eyebrow, 80) ?? copy.eyebrow,
       title: asNonEmptyString(rec.title, 140) ?? copy.title,
       subtitle: asNonEmptyString(rec.subtitle, 260) ?? copy.subtitle,
@@ -1310,6 +1322,13 @@ export function projectHomepageSettings(raw: unknown): {
     })
   })
 
+  const statement = asRecord(payload.statement_video)
+  const statementPreviewUrl = toSafeVideoUrl(statement?.preview_url)
+  const statementVideoUrl = toSafeVideoUrl(statement?.video_url)
+  const statementVideo = statementPreviewUrl && statementVideoUrl
+    ? { previewUrl: statementPreviewUrl, videoUrl: statementVideoUrl }
+    : null
+
   let liveAd: HomepageLiveAd | null = null
   const liveAdRec = asRecord(payload.live_ad)
   if (liveAdRec) {
@@ -1369,6 +1388,7 @@ export function projectHomepageSettings(raw: unknown): {
     cmsCategories,
     categoryBanners,
     videos,
+    statementVideo,
     liveAd,
     collections,
     hotTags,
@@ -1835,6 +1855,7 @@ export async function fetchHomepageData(
       announcement: { text: DEFAULT_TOP_ANNOUNCEMENT, href: null },
       announcements: [],
       slides: [],
+      statementVideo: null,
       categories: [],
       categoryBanners: [],
       videos: [],
@@ -1947,6 +1968,7 @@ export async function fetchHomepageData(
     categories,
     categoryBanners: settings.categoryBanners,
     videos: settings.videos,
+    statementVideo: settings.statementVideo,
     liveAd: settings.liveAd,
     liveSaleProducts,
     freshDrops,

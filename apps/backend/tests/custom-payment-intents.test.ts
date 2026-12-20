@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { clerk, finance, admin, fixture } from './customization-fixture'
 import { verifyInterruptedRecovery, verifyConcurrentCapture } from './custom-recovery-cases'
 import { billing, protocolFixture } from './custom-gateway-fixture'
-import { oceanSessionFields } from '../src/modules/oceanpayment/session'
+import { oceanHostedSessionFields, oceanSessionFields } from '../src/modules/oceanpayment/session'
 import { createPaymentIntent, capturePaymentIntent, confirmCustomWebhook, getIntent, recoverCapturedIntents } from '../src/workflows/customization/intents'
 import { refundOrder, refundUnallocatedIntent, recoverPendingRefunds, closePendingRefund } from '../src/workflows/customization/refunds'
 import { recordCustomPayment } from '../src/workflows/customization/payments'
@@ -269,6 +269,22 @@ test('Ocean hosted card and Apple Pay use pinned encrypted terminal settings, si
   assert.equal((await refund()).status,'succeeded')
   assert.equal((await getOrder(pg,a.id)).refunded_total_cents,100)
   assert.equal(psp.operations.filter(p=>p.endsWith('applyRefund')).length,1)
+})
+
+test('Ocean Apple Pay hosted forms use the WooCommerce redirect protocol for both return paths', () => {
+  const credentials = { account: '100000', terminal: '10000002', code: 'hosted-fixture' }
+  const storefront = 'https://store.example.test'
+  for (const path of ['/pay/inv_fixture?payment_return=1', '/checkout/callback?target=storefront&ref=chk_fixture']) {
+    const backUrl = storefront + path
+    const fields = oceanHostedSessionFields(credentials, { id: 'payses_fixture', method: 'ApplePay',
+      currency_code: 'usd', amount: '12.30', email: billing.email, ip: '192.0.2.1',
+      address: billing, storefront, backUrl, noticeUrl: storefront + '/webhooks/oceanpayment' })
+    assert.equal(fields.methods, 'ApplePay')
+    assert.equal(fields.backUrl, backUrl)
+    assert.equal(fields.signValue, createHash('sha256').update(
+      '10000010000002' + backUrl + 'payses_fixtureUSD12.30AdaTestpayer@example.testhosted-fixture').digest('hex'))
+    assert.equal('key' in fields, false)
+  }
 })
 
 test('Embedded invoice form keeps its card key and signature across payit return URLs', () => {

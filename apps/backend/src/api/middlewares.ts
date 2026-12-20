@@ -146,6 +146,7 @@ export default defineMiddlewares({ routes: [
     }
   }] },
   { matcher: "/webhooks/oceanpayment", bodyParser: false, middlewares: [express.raw({ type: "*/*", limit: "128kb" })] },
+  { matcher: "/webhooks/woo-legacy/*", bodyParser: false, middlewares: [express.raw({ type: "*/*", limit: "256kb" })] },
   { matcher: "/store/customers/me/legacy-orders", middlewares: [authenticate("customer",["session","bearer"])] },
   { matcher: "/store/customers/me/wishlist", middlewares: [authenticate("customer",["session","bearer"])] },
 ] })

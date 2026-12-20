@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { Lock } from 'lucide-react'
 import { ComplianceAssurance } from '@/components/ComplianceAssurance'
 import { OceanEmbeddedPanel } from '@/components/checkout/OceanEmbeddedPanel'
+import { submitHostedApplePay } from '@/lib/store-api'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
@@ -436,6 +437,12 @@ export function InvoiceCheckoutClient({
         const fields = session.data?.fields
         if (!fields || typeof fields !== 'object') {
           setSubmitError('Unable to initialize secure card checkout right now. Please try again.')
+          return
+        }
+        if (session.data.mode === 'hosted') {
+          if (selectedProvider !== 'pp_oceanpayment-applepay_oceanpayment' ||
+              session.data.method !== 'ApplePay') throw new Error('Unexpected Apple Pay provider')
+          submitHostedApplePay(fields, session.data.sandbox)
           return
         }
         setActiveOceanSession({

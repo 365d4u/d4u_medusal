@@ -51,10 +51,11 @@ export function statusIds(value:any){
 }
 export function createInput(input:any){
   const name=text(input?.name).replace(/\s+/g,' '),note=text(input?.note)
-  const raw=scalar(input?.amount),parsed=Number.parseFloat(raw),amount=Number.isFinite(parsed)?Math.trunc(parsed):0
+  const raw=scalar(input?.amount).trim()
+  const amount=/^[0-9]+(?:\.[0-9]{1,2})?$/.test(raw)?Number(raw):0
   const respond_id=text(input?.respond_id),crm_id=text(input?.crm_id)
   if(!name||name==='0')throw wooError('invalid_name','name is required')
-  if(amount<=0)throw wooError('invalid_amount','amount must be greater than 0')
+  if(!Number.isFinite(amount)||amount<=0)throw wooError('invalid_amount','Use a positive amount with at most two decimal places.')
   if(Boolean(respond_id)===Boolean(crm_id))throw wooError('invalid_source_id','Exactly one of respond_id or crm_id is required')
   if(name.length>200||note.length>2000||respond_id.length>200||crm_id.length>200||amount>1000000)throw wooError('rest_invalid_param','Input exceeds the supported invoice limits.')
   const source=respond_id?'Respond':'CRM'

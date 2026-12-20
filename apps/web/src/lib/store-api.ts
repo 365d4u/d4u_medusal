@@ -786,6 +786,14 @@ export function resolveOceanCheckoutUrl(sandbox = false): string {
     : 'https://secure.oceanpayment.com/gateway/service/pay'
 }
 
+export function submitHostedApplePay(fields: Record<string, string>, sandbox: unknown): void {
+  if (typeof sandbox !== 'boolean' || fields.methods !== 'ApplePay' ||
+      !fields.signValue || !fields.order_number || !fields.backUrl) {
+    throw new Error('Invalid Oceanpayment Apple Pay session')
+  }
+  submitOceanCheckoutForm(fields, { mode: 'hosted', actionUrl: resolveOceanCheckoutUrl(sandbox) })
+}
+
 export function isAllowedOceanEndpoint(rawUrl: string): boolean {
   const safe = toSafeHttpUrl(rawUrl)
   if (!safe) return false
