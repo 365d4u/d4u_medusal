@@ -61,11 +61,12 @@ export function normalizeCustomProductPricingInput(input: unknown): StoreCustomP
   const trimmed = note?.trim() || null
   if (trimmed && Array.from(trimmed).length > MAX_ESTIMATED_PRICE_NOTE_LENGTH)
     invalid(`estimated_price_note must be at most ${MAX_ESTIMATED_PRICE_NOTE_LENGTH} characters`)
-  const { self_serve_deposit_enabled = false } = data
+  const { self_serve_deposit_enabled = deposit !== null } = data
   if (typeof self_serve_deposit_enabled !== 'boolean') invalid('self_serve_deposit_enabled must be a boolean')
   return {
     pricing_mode, currency_code, deposit_cents: deposit, estimated_total_min_cents: lower,
-    estimated_total_max_cents: max ?? min, estimated_price_note: trimmed, self_serve_deposit_enabled,
+    estimated_total_max_cents: max ?? min, estimated_price_note: trimmed,
+    self_serve_deposit_enabled: deposit !== null && self_serve_deposit_enabled,
   }
 }
 

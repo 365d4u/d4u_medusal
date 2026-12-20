@@ -5,7 +5,7 @@ import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import { ContractErrorCode, assertNonEmptyString, type PaymentProviderCode } from '../../shared/contracts'
 import { evaluateOrderProgress } from '../../shared/customization-core'
 import { claimCapture, enforceOcean, isOcean, oceanOverLimit, paymentInput, postTranche, requestFingerprint } from './payment-allocation'
-import { assertMutable, conflict, CustomizationError, getOrder, owned, requireFinance, resolveCustomOrderId,
+import { assertMutable, conflict, CustomizationError, getOrder, requireDirectPaymentAccess, requireFinance, resolveCustomOrderId,
   type Actor, type Connection, type CustomizationRuntime, type Row } from '../../modules/customization/store'
 import { progressInput } from '../../modules/customization/queries'
 import type { Command } from './orders'
@@ -73,7 +73,7 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
   // Observe the version before queuing for a write lock. Racing partial payments cannot both post.
   const orderId = actor.type === 'staff' ? await resolveCustomOrderId(rt.reader, id!) : id!
   const snapshot = await getOrder(rt.reader, orderId)
-  owned(snapshot, actor)
+  requireDirectPaymentAccess(snapshot, actor)
   const p = paymentInput(snapshot, { ...body, payment_provider: requestedProvider(body, actor) })
   const details = paymentDetails(actor, p.payment_provider, body)
   const priorPayment = (db: Connection) => db.query('SELECT * FROM d4u_custom_payment_tranche WHERE custom_order_id=$1 AND idempotency_key=$2', [snapshot.id, p.idempotency_key])
@@ -95,7 +95,7 @@ export async function recordCustomPayment(rt: CustomizationRuntime, { id, actor,
   }
   return rt.transaction(async tx => {
     const o = await getOrder(tx, snapshot.id, true)
-    owned(o, actor)
+    requireDirectPaymentAccess(o, actor)
     const prior = (await priorPayment(tx)).rows[0]
     if (prior) {
       if (prior.payment_card_id) conflict('Idempotency key already used')

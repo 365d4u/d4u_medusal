@@ -10,7 +10,10 @@ import { domainStatus, progress, progressInput } from '../../modules/customizati
 import { recordArtifactDecision } from './fulfillment'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
 
-export interface Command { actor: Actor; id?: string; artifactId?: string; body: Row; ip?: string; cardToken?: string }
+export interface Command {
+  actor: Actor; id?: string; artifactId?: string; body: Row; ip?: string; cardToken?: string
+  idempotencyKey?: string | string[]; salesChannelIds?: string[]
+}
 function skuInput(b: Row) {
   if (b.physical_anchor !== undefined) assertPhysicalJewelryAnchor(b.physical_anchor)
   return { sku: b.sku ?? b.physical_anchor?.physical_sku, variant_id: b.variant_id ?? b.physical_anchor?.physical_variant_id,
@@ -41,17 +44,27 @@ export async function createCustomDraft(rt: CustomizationRuntime, { actor, body 
       currency_code: body.currency_code, estimated_product_total_cents: body.estimated_product_total_cents ?? body.product_total_cents ?? single,
       shipping_fee_cents: body.shipping_fee_cents, physical_anchor: anchor, threshold_policy: policy,
       specs: body.specs ?? body.spec_json, note: body.note, custom_stage_thresholds_cents: body.custom_stage_thresholds_cents })
-    computeStageThresholds(draft.estimated_product_total_cents, draft.shipping_fee_cents, draft.threshold_policy, draft.custom_stage_thresholds_cents)
-    const order = await insert<CustomOrder>(tx, 'order', { ...audit, id: newId('co'), order_no: newId('CO'), title: draft.title, customer_id: customer.id,
-      customer_email: draft.customer_email, ...anchorColumns(draft.physical_anchor), currency_code: draft.currency_code,
-      product_total_cents: draft.estimated_product_total_cents, shipping_fee_cents: draft.shipping_fee_cents,
-      threshold_policy_code: template.code, threshold_policy_snapshot_json: draft.threshold_policy,
-      custom_stage_thresholds_json: draft.custom_stage_thresholds_cents ?? null, bundle_group_no: body.bundle_group_no ?? null,
-      spec_json: { ...draft.specs, note: draft.note }, staff_id: employee.id })
-    tx.afterCommit?.(db=>customSource(db,order,body.attribution))
+    const order = await insertCustomDraft(tx, draft, { audit, creator: employee.id,
+      bundleGroup: body.bundle_group_no, attribution: body.attribution })
     return pricing ? {...order, custom_pricing:pricing, intended_deposit_cents:pricing.deposit_cents} : order
   })
 }
+
+export async function insertCustomDraft(tx: Transaction, draft: ReturnType<typeof assertCreateCustomOrderDraftRequest>,
+  options: { audit: ReturnType<typeof crmAudit>; creator: string
+    bundleGroup?: string; attribution?: unknown; reference?: Row }) {
+  computeStageThresholds(draft.estimated_product_total_cents, draft.shipping_fee_cents, draft.threshold_policy, draft.custom_stage_thresholds_cents)
+  const order = await insert<CustomOrder>(tx, 'order', { ...options.audit, id: newId('co'), order_no: newId('CO'),
+    title: draft.title, customer_id: draft.customer_id, customer_email: draft.customer_email,
+    ...anchorColumns(draft.physical_anchor), currency_code: draft.currency_code,
+    product_total_cents: draft.estimated_product_total_cents, shipping_fee_cents: draft.shipping_fee_cents,
+    threshold_policy_code: draft.threshold_policy.policy_id, threshold_policy_snapshot_json: draft.threshold_policy,
+    custom_stage_thresholds_json: draft.custom_stage_thresholds_cents ?? null, bundle_group_no: options.bundleGroup ?? null,
+    spec_json: { ...draft.specs, note: draft.note, ...options.reference }, staff_id: options.creator })
+  tx.afterCommit?.(db=>customSource(db,order,options.attribution))
+  return order
+}
+
 export async function updateCustomOrderSpec(rt: CustomizationRuntime, { id, actor, body }: Command) {
   const employee = staff(actor)
   const replacement = body.physical_anchor || body.sku || body.product_id || body.variant_id
