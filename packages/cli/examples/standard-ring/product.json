@@ -1,0 +1,63 @@
+{
+  "mode": "standard",
+  "handle": "aurora-gold-ring",
+  "title": "Aurora Gold Ring",
+  "description": "A softly curved band in yellow or white gold.",
+  "categories": [
+    "rings"
+  ],
+  "tags": [
+    "Gold"
+  ],
+  "collection": "aurora",
+  "images": [
+    "https://img.365d4u.com/examples/ring-front.webp",
+    "https://img.365d4u.com/examples/ring-side.webp"
+  ],
+  "fresh_drops_weight": 12,
+  "catalog_cover_video": "https://img.365d4u.com/examples/ring-cover.mp4",
+  "video": "https://img.365d4u.com/examples/ring-detail.mp4",
+  "options": [
+    {
+      "title": "Metal",
+      "values": [
+        "Yellow gold",
+        "White gold"
+      ]
+    },
+    {
+      "title": "Size",
+      "values": [
+        "6",
+        "7"
+      ]
+    }
+  ],
+  "variants": [
+    {
+      "sku": "AUR-YG-6",
+      "options": {
+        "Metal": "Yellow gold",
+        "Size": "6"
+      },
+      "price_usd": 299,
+      "sale_price_usd": 249,
+      "stocked_quantity": 10
+    },
+    {
+      "sku": "AUR-WG-7",
+      "options": {
+        "Metal": "White gold",
+        "Size": "7"
+      },
+      "price_usd": 319,
+      "sale_price_usd": 269,
+      "stocked_quantity": 6
+    }
+  ],
+  "seckill": {
+    "total": 8,
+    "end_ts": 1893456000,
+    "for_live": false
+  }
+}

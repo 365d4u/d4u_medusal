@@ -128,16 +128,19 @@ export async function handleR2MediaUpload(req: AuthenticatedMedusaRequest, res: 
     actor_id = req.auth_context.actor_id
   }
 
-  const owner = { scope, actor_id }
+  return directImageUpload(req.body, res, { scope, actor_id }, action)
+}
+
+export async function directImageUpload(body: unknown, res: MedusaResponse, owner: Owner, action: 'prepare' | 'complete') {
   let storage: Storage | undefined
   try {
     if (action === 'prepare') {
-      const request = validateDirectImageUploadPrepare(req.body)
+      const request = validateDirectImageUploadPrepare(body)
       if (!request) throw new UploadError(400, 'Please select a supported image up to 10 MiB.', 'INVALID_MEDIA_FILE')
       storage = openStorage()
       return res.json(await prepare(storage, owner, request))
     }
-    const ticket = readTicket(req.body, owner)
+    const ticket = readTicket(body, owner)
     storage = openStorage()
     return res.json(await complete(storage, ticket))
   } catch (error) {

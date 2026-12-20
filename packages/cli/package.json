@@ -1,0 +1,19 @@
+{
+  "name": "@365d4u/cli",
+  "version": "0.1.0",
+  "description": "365D4U operations CLI",
+  "bin": { "d4u": "./dist/bin.js" },
+  "files": ["dist", "examples", "skills"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "esbuild src/bin.ts --bundle --platform=node --target=node22 --external:sharp --outfile=dist/bin.js",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test tests/*.test.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  },
+  "optionalDependencies": { "sharp": "^0.34.5" }
+}

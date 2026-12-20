@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { validateCatalogCliProductManifest as validate, validateCatalogCliUpsertPayload as upsert,
+  validateCatalogCliPublishPayload as publish } from '../src'
+
+const example = (dir: string) => JSON.parse(readFileSync(join(__dirname, '../../cli/examples', dir, 'product.json'), 'utf8'))
+const ring = example('standard-ring')
+const pendant = example('custom-pendant')
+
+test('standard and quote examples work, draft is the only writable status', () => {
+  assert.deepEqual(upsert(ring), ring)
+  assert.deepEqual(validate(pendant), pendant)
+  assert.equal(upsert({ ...pendant, status: 'draft' }).status, 'draft')
+  assert.throws(() => upsert({ ...ring, status: 'published' }), /publish/)
+  assert.throws(() => validate({ ...ring, sales_channels: [] }), /sales_channels/)
+  assert.throws(() => validate({ ...ring, metadata: {} }), /metadata/)
+  assert.throws(() => validate({ ...ring, handle: 'ring_bad' }), /handle/)
+  assert.throws(() => validate({ ...ring, fresh_drops_weight: -1 }), /fresh_drops/)
+})
+
+test('checks USD, stock, option combinations and SKU uniqueness', () => {
+  const [a,b] = ring.variants
+  for (const change of [{ price_usd: -1 }, { sale_price_usd: 400 }, { price_usd: 29.999 },
+    { stocked_quantity: -2 }, { sku: b.sku }, { options: b.options }, { options: { Size: '8' } }])
+    assert.throws(() => validate({ ...ring, variants: [{ ...a, ...change }, b] }))
+  assert.throws(() => validate({ ...ring, variants: [] }))
+})
+
+test('custom pricing uses integer cents, range and deposit rules and no retail variant', () => {
+  for (const change of [{ variants: ring.variants }, { deposit_cents: 0.01 }, { deposit_cents: null },
+    { deposit_cents: 90000 }, { estimated_total_max_cents: 50000 }])
+    assert.throws(() => validate({ ...pendant, ...change }))
+  assert.equal(upsert({ title: 'Quote only', mode: 'custom_quote', handle: 'quote-only' }).mode, 'custom_quote')
+})
+
+test('local paths allowed only in manifest, normalized media URLs must differ', () => {
+  const local = { ...ring, images: ['ring.jpg'], video: 'media/ring.mp4' }
+  assert.doesNotThrow(() => validate(local))
+  assert.throws(() => upsert(local))
+  for (const video of ['../outside.mp4','http://host/a.mp4','https://fake.test/a.mp4',
+    ring.catalog_cover_video.replace('ring-cover', '%72ing-cover')])
+    assert.throws(() => validate({ ...ring, video }))
+  assert.throws(() => upsert({ ...ring, images: ['javascript:void(0)'] }))
+})
+
+test('publication requires explicit confirmation and concrete targets', () => {
+  for (const payload of [{}, { confirm: true }, { confirm: 'true', handles: ['ring'] }, { confirm: true, handles: ['*'] }])
+    assert.throws(() => publish(payload))
+  assert.deepEqual(publish({ confirm: true, product_ids: ['prod_one'] }).product_ids, ['prod_one'])
+})

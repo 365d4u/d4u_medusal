@@ -1,38 +1,11 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { storefrontHttpsUrl, storefrontProductVideoUrl } from '../shared/contracts'
+import { normalizeComparableVideoUrl, storefrontProductVideoUrl } from '../shared/contracts'
 import { bad, managementDb, validAdminMediaUrl } from './store-management'
 
 export const SAME_PRODUCT_VIDEO_ERROR =
   'Home & catalog cover video and product detail showcase video cannot use the same video URL.'
 
-/**
- * Decodes RFC 3986 unreserved percent-encoded octets (ALPHA / DIGIT / "-" / "." / "_" / "~")
- * while preserving path case and keeping reserved/non-ASCII octets percent-encoded in uppercase hex.
- */
-export function normalizeUnreservedPercentEncoding(pathname: string): string {
-  return pathname.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => {
-    const code = Number.parseInt(hex, 16)
-    const isUnreserved =
-      (code >= 0x41 && code <= 0x5a) || // A-Z
-      (code >= 0x61 && code <= 0x7a) || // a-z
-      (code >= 0x30 && code <= 0x39) || // 0-9
-      code === 0x2d || // -
-      code === 0x2e || // .
-      code === 0x5f || // _
-      code === 0x7e // ~
-    return isUnreserved ? String.fromCharCode(code) : `%${hex.toUpperCase()}`
-  })
-}
-
-export function normalizeComparableVideoUrl(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed) return null
-  const url = storefrontHttpsUrl(trimmed)
-  if (!url) return null
-  url.hash = ''
-  return `${url.origin}${normalizeUnreservedPercentEncoding(url.pathname)}${url.search}`
-}
+export { normalizeComparableVideoUrl, normalizeUnreservedPercentEncoding } from '../shared/contracts'
 
 export function assertDistinctProductVideos(cover: unknown, detail: unknown) {
   const normCover = normalizeComparableVideoUrl(cover)

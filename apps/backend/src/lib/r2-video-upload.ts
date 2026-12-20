@@ -43,10 +43,10 @@ function stagingKey(storage: Storage, filename: string) {
   return storage.prefix + 'pending-video/' + filename
 }
 
-async function prepare(storage: Storage, bytes: number, owner: UploadOwner) {
+async function prepare(storage: Storage, bytes: number, owner: UploadOwner, lifetime: number) {
   const filename = [owner.kind === 'review' ? 'review' : 'video', randomUUID(), generateEntityId()].join('-') + '.mp4'
-  const body = Buffer.from(JSON.stringify({ filename, bytes, expires: Date.now() + uploadLifetime * 1000 })).toString('base64url')
-  const url = await presignPut(storage, stagingKey(storage, filename), contentType, bytes, uploadLifetime)
+  const body = Buffer.from(JSON.stringify({ filename, bytes, expires: Date.now() + lifetime * 1000 })).toString('base64url')
+  const url = await presignPut(storage, stagingKey(storage, filename), contentType, bytes, lifetime)
   return {
     url,
     headers: { 'content-type': contentType },
@@ -89,14 +89,19 @@ async function complete(storage: Storage, receipt: Receipt) {
   return result
 }
 
-export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res: MedusaResponse) {
+export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res: MedusaResponse, format: 'native' | 'catalog' = 'native') {
   res.setHeader('Cache-Control', 'no-store')
   const data = body as { action?: unknown; bytes?: unknown; receipt?: unknown } | null
   let storage: Storage | undefined
   try {
     if (data?.action === 'prepare' && validBytes(data.bytes, owner)) {
       storage = openStorage()
-      return res.json(await prepare(storage, data.bytes, owner))
+      const lifetime = format === 'catalog' ? 300 : uploadLifetime
+      const signed = await prepare(storage, data.bytes, owner, lifetime)
+      return res.json(format === 'catalog' ? {
+        upload_url: signed.url, method: 'PUT', headers: signed.headers,
+        upload_ticket: signed.receipt, expires_in_seconds: lifetime,
+      } : signed)
     }
     if (data?.action === 'complete') {
       const receipt = readReceipt(data.receipt, owner)
