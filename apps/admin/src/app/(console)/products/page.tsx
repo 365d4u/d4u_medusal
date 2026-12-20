@@ -59,6 +59,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
+  filterSelectableSalesChannels,
   PHASE4_PRODUCT_LIST_FIELDS,
   phase4CatalogApi,
   resolveDefaultCreateSalesChannelIds,
@@ -184,15 +185,7 @@ export default function ProductsAndCategoriesPage() {
         defaultSalesChannelId
       )
       if (seq !== channelSeqRef.current) return
-      const fetchedChannels = channelsRes.sales_channels || []
-      if (
-        defaultSalesChannelId &&
-        !fetchedChannels.some(sc => sc.id === defaultSalesChannelId)
-      ) {
-        throw new Error(
-          `Default sales channel (${defaultSalesChannelId}) was not found in sales channels.`
-        )
-      }
+      const fetchedChannels = filterSelectableSalesChannels(channelsRes.sales_channels || [])
       setStores(fetchedStores)
       setSalesChannels(fetchedChannels)
       setSalesChannelsStatus('loaded')
