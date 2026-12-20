@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
 import express from 'express'
+import { Client } from 'pg'
 import { PGlite } from '@electric-sql/pglite'
 import { asValue } from '@medusajs/framework/awilix'
 import { configManager } from '@medusajs/framework/config'
@@ -44,7 +45,7 @@ test('Medusa invoice routes resolve both link formats without consulting custome
   const config = configManager.loadConfig({ projectConfig: { projectConfig: { http: { jwtSecret:'fixture', cookieSecret:'fixture',
     adminCors:'http://localhost',storeCors:'http://localhost',authCors:'http://localhost' } } }, baseDir:process.cwd() })
   let captured = 0, identityReads = 0
-  const sessions: any[] = [], updates: any[] = []
+  const sessions: any[] = [], updates: any[] = [], attempts: any[] = []
   const scope = createMedusaContainer()
   scope.register('configModule',asValue(config))
   scope.register('logger',asValue({ debug() {},info() {},warn() {},error() {} }))
@@ -53,7 +54,7 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     assert.equal(entity,'order')
     assert.deepEqual(filters,{id:record.order_id})
     return { data:[{ id:record.order_id, display_id:record.display_id, status:'pending', total:record.amount, currency_code:'usd',
-      items:[{title:'Deposit',quantity:1,unit_price:125}], payment_collections:[{id:'pc_a',captured_amount:captured}] }] }
+      items:[{title:'Deposit',quantity:1,unit_price:125}], payment_collections:[{id:'pc_a',captured_amount:captured,payment_sessions:attempts}] }] }
   } }))
   scope.register(Modules.LOCKING,asValue({ execute: (_key,run) => run() }))
   scope.register(Modules.ORDER,asValue({ updateOrders: (id,fields) => updates.push({id,...fields}) }))
@@ -151,6 +152,36 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     assert.equal(sessions.length,2)
     const {rows} = await db.query('SELECT DISTINCT invoice_number,actor FROM d4u_invoice_audit')
     assert.deepEqual(rows,[{invoice_number:old,actor:'payment_link'}])
+  })
+  await t.test('SSE rechecks a held eCheck at the heartbeat without database triggers', async context => {
+    captured = 0
+    attempts.push({id:'payses_2',provider_id:'pp_paypal_paypal',status:'pending',data:{invoice_payment_version:2}})
+    const receipt = 'paypal-receipt:payses_2'
+    await db.query('INSERT INTO d4u_content_record(key,payload) VALUES ($1,$2)', [receipt,{status:'pending',reason:'ECHECK'}])
+    context.mock.method(Client.prototype, 'connect', async () => {})
+    context.mock.method(Client.prototype, 'query', async () => ({}))
+    context.mock.timers.enable({apis:['setInterval']})
+    const stream = await fetch(base + old + '/events', {
+      headers:{...key(token),'x-publishable-api-key':'pk_test'}, signal:AbortSignal.timeout(5000),
+    })
+    assert.equal(stream.status,200)
+    assert.match(stream.headers.get('content-type')!, /^text\/event-stream/)
+    const reader = stream.body!.getReader()
+    const decoder = new TextDecoder()
+    async function readUntil(marker: string) {
+      let text = ''
+      while (!text.includes(marker)) {
+        const { value,done } = await reader.read()
+        assert.equal(done,false)
+        text += decoder.decode(value)
+      }
+      return text
+    }
+    assert.match(await readUntil('"echeck"'), /event: payment-status\ndata: {"status":"on_hold","payment_reason":"echeck"}/)
+    await db.query('UPDATE d4u_content_record SET payload=$2 WHERE key=$1', [receipt,{status:'failed'}])
+    context.mock.timers.tick(15000)
+    assert.match(await readUntil('"failed"'), /event: payment-status\ndata: {"status":"failed"}/)
+    assert.equal((await reader.read()).done,true)
   })
   assert.equal(identityReads,0)
 })

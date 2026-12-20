@@ -697,7 +697,8 @@ export interface LegacyInvoiceRecord {
   paid_at?: string | null
   amount: number
   currency_code: string
-  status: 'paid' | 'unpaid' | 'canceled' | string
+  status: 'paid' | 'unpaid' | 'failed' | 'on_hold' | 'refunded' | 'canceled' | 'cancelled'
+  payment_reason?: 'echeck'
   email: string
   invoice_email?: string
   note?: string

@@ -23,6 +23,7 @@ import type {
 } from '@/lib/admin-types'
 import { formatDateTime, formatMajorMoney, formatMoney, parseMajorToCents } from '@/lib/format'
 import {
+  canChangeManualInvoice,
   generateLowercaseUuid,
   getTodayBeijingDate,
   isInvoiceVersionConflictError,
@@ -85,7 +86,12 @@ function getInvoiceLink(inv: LegacyInvoiceRecord): string | null {
   return null
 }
 
-function invoiceStatusTone(status: string): 'emerald' | 'amber' | 'zinc' {
+type TerminalStatus = 'canceled' | 'cancelled' | 'paid' | 'refunded'
+
+function invoiceStatusTone(status: string): 'emerald' | 'amber' | 'zinc' | 'red' | 'blue' {
+  if (status === 'failed') return 'red'
+  if (status === 'on_hold') return 'blue'
+  if (status === 'refunded') return 'zinc'
   if (status === 'paid') return 'emerald'
   if (status === 'canceled' || status === 'cancelled') return 'zinc'
   return 'amber'
@@ -140,7 +146,7 @@ export function ManualInvoicesTab() {
   interface InvoiceWriteCoord {
     inFlightKind: InvoiceWriteKind | null
     writeEpoch: number
-    terminalStatus?: 'canceled' | 'paid'
+    terminalStatus?: TerminalStatus
   }
   const mountedRef = React.useRef(true)
   const invoiceWriteCoordRef = React.useRef<Map<string, InvoiceWriteCoord>>(new Map())
@@ -154,7 +160,7 @@ export function ManualInvoicesTab() {
     (displayId: string, kind: InvoiceWriteKind): number | null => {
       const cur = invoiceWriteCoordRef.current.get(displayId) ?? { inFlightKind: null, writeEpoch: 0 }
       if (cur.inFlightKind !== null) return null
-      if (cur.terminalStatus === 'canceled' || cur.terminalStatus === 'paid') return null
+      if (cur.terminalStatus) return null
       const nextEpoch = cur.writeEpoch + 1
       invoiceWriteCoordRef.current.set(displayId, {
         inFlightKind: kind,
@@ -168,7 +174,7 @@ export function ManualInvoicesTab() {
   )
 
   const markInvoiceTerminal = React.useCallback(
-    (displayId: string, status: 'canceled' | 'paid') => {
+    (displayId: string, status: TerminalStatus) => {
       const cur = invoiceWriteCoordRef.current.get(displayId) ?? { inFlightKind: null, writeEpoch: 0 }
       invoiceWriteCoordRef.current.set(displayId, {
         ...cur,
@@ -180,7 +186,7 @@ export function ManualInvoicesTab() {
   )
 
   const finishInvoiceWrite = React.useCallback(
-    (displayId: string, expectedEpoch: number, terminalStatus?: 'canceled' | 'paid') => {
+    (displayId: string, expectedEpoch: number, terminalStatus?: TerminalStatus) => {
       const cur = invoiceWriteCoordRef.current.get(displayId)
       if (!cur || cur.writeEpoch !== expectedEpoch) return
       invoiceWriteCoordRef.current.set(displayId, {
@@ -296,12 +302,14 @@ export function ManualInvoicesTab() {
           return { ok: false, error: mismatchMsg }
         }
         const coord = getInvoiceCoord(invoiceNumber)
-        if (res.invoice.status === 'canceled' || res.invoice.status === 'paid') {
-          markInvoiceTerminal(invoiceNumber, res.invoice.status)
+        const status = res.invoice.status
+        // A pending payment may still fail. Only remember states that permanently close the link.
+        if (status === 'refunded' || status === 'paid' || status === 'canceled' || status === 'cancelled') {
+          markInvoiceTerminal(invoiceNumber, status)
         }
         const normalizedRes =
-          coord.terminalStatus === 'canceled' && res.invoice.status === 'unpaid'
-            ? { ...res, invoice: { ...res.invoice, status: 'canceled' as const } }
+          coord.terminalStatus && canChangeManualInvoice(status)
+            ? { ...res, invoice: { ...res.invoice, status: coord.terminalStatus } }
             : res
         setDetail(normalizedRes)
         setEditEmail(normalizedRes.invoice.invoice_email ?? '')
@@ -441,7 +449,7 @@ export function ManualInvoicesTab() {
 
   const handleSaveContact = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!detail || !selectedNumber || contactLockedByConflict) return
+    if (!detail || !selectedNumber || contactLockedByConflict || !canChangeManualInvoice(detail.invoice.status)) return
     const targetNumber = selectedNumber
     if (String(detail.invoice.display_id) !== targetNumber) return
     const writeEpoch = beginInvoiceWrite(targetNumber, 'save_contact')
@@ -462,11 +470,7 @@ export function ManualInvoicesTab() {
       if (!mountedRef.current) return
       const curCoord = getInvoiceCoord(targetNumber)
       // R3 P2: Never allow a stale writeEpoch or non-terminal save response to overwrite a canceled/paid invoice!
-      if (
-        curCoord.writeEpoch !== writeEpoch ||
-        curCoord.terminalStatus === 'canceled' ||
-        curCoord.terminalStatus === 'paid'
-      ) {
+      if (curCoord.writeEpoch !== writeEpoch || curCoord.terminalStatus) {
         return
       }
       if (activeDisplayIdRef.current !== targetNumber) return
@@ -474,7 +478,7 @@ export function ManualInvoicesTab() {
       resendIdempRef.current = null
       setDetail(prev => {
         if (!prev || String(prev.invoice.display_id) !== targetNumber) return prev
-        if (prev.invoice.status === 'canceled' || prev.invoice.status === 'paid') return prev
+        if (!canChangeManualInvoice(prev.invoice.status)) return prev
         return { ...prev, invoice: { ...prev.invoice, ...invoice } }
       })
       setEditEmail(invoice.invoice_email ?? '')
@@ -552,7 +556,7 @@ export function ManualInvoicesTab() {
   }
 
   const handleResendEmail = async () => {
-    if (!detail || !selectedNumber || contactLockedByConflict) return
+    if (!detail || !selectedNumber || contactLockedByConflict || !canChangeManualInvoice(detail.invoice.status)) return
     const targetNumber = selectedNumber
     if (String(detail.invoice.display_id) !== targetNumber) return
     const recipient = (detail.invoice.invoice_email || '').trim()
@@ -600,9 +604,9 @@ export function ManualInvoicesTab() {
     const coord = getInvoiceCoord(displayId)
     if (
       displayId !== selectedNumber ||
-      detail.invoice.status !== 'unpaid' ||
+      !canChangeManualInvoice(detail.invoice.status) ||
       coord.inFlightKind !== null ||
-      coord.terminalStatus === 'canceled'
+      coord.terminalStatus
     ) {
       return
     }
@@ -622,6 +626,7 @@ export function ManualInvoicesTab() {
     if (
       !isActiveDetailSession(openSessionSeq, displayId) ||
       !detail ||
+      !canChangeManualInvoice(detail.invoice.status) ||
       String(detail.invoice.display_id) !== displayId
     ) {
       setVoidSnapshot(null)
@@ -696,8 +701,7 @@ export function ManualInvoicesTab() {
   const voiding = activeWriteCoord?.inFlightKind === 'void'
   const detailLink = detailInvoice ? getInvoiceLink(detailInvoice) : null
   const canEditDetail =
-    Boolean(detailInvoice) &&
-    detailInvoice?.status === 'unpaid' &&
+    detailInvoice && canChangeManualInvoice(detailInvoice.status) && !activeWriteCoord?.terminalStatus &&
     permissions.canCreateManualInvoices
 
   return (
@@ -864,7 +868,7 @@ export function ManualInvoicesTab() {
                       <TableCell>
                         <StatusDotPill
                           tone={invoiceStatusTone(inv.status)}
-                          label={translateManualInvoiceStatus(inv.status, locale)}
+                          label={translateManualInvoiceStatus(inv.status, locale, inv.payment_reason)}
                         />
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
@@ -1140,7 +1144,7 @@ export function ManualInvoicesTab() {
               {detailInvoice && (
                 <StatusDotPill
                   tone={invoiceStatusTone(detailInvoice.status)}
-                  label={translateManualInvoiceStatus(detailInvoice.status, locale)}
+                  label={translateManualInvoiceStatus(detailInvoice.status, locale, detailInvoice.payment_reason)}
                 />
               )}
               {detailInvoice?.no_ocean_limit && (

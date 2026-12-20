@@ -33,7 +33,7 @@
 - `on_hold`（付款审核中）表示渠道尚在确认，或已确认但尚未入账。仅在 `payment_reason=echeck` 时提示 PayPal 电子支票待清算。请勿重复付款。渠道明确拒付后可重试。
 - `paid`（已支付）包含部分退款的已付账单。全额退款显示 `refunded`（已退款），作废显示 `canceled`（已作废）。这三种状态和审核中的账单均禁止再次付款、编辑、重发和作废。
 - 支付渠道的 `return_path` 和 `back_path` 均为统一链接加 `?payment_return=1`，`cancel_path` 为原链接。回跳参数不代表收款成功，应以服务端状态为准。
-- 使用 SSE 的付款页通过 `GET /store/invoices/:number/events` 订阅状态，请求携带 `x-publishable-api-key` 和 `x-invoice-key`（可用统一令牌）。首次连接及重连均读取当前状态。事件名为 `payment-status`，数据包含 `status` 和可选的 `payment_reason`。仅 `unpaid` 和 `on_hold` 保持连接。代理需支持流式响应，服务端设置 `X-Accel-Buffering: no`，每 15 秒发送心跳。
+- 使用 SSE 的付款页通过 `GET /store/invoices/:number/events` 订阅状态，请求携带 `x-publishable-api-key` 和 `x-invoice-key`（可用统一令牌）。首次连接及重连均读取当前状态。事件名为 `payment-status`，数据包含 `status` 和可选的 `payment_reason`。仅 `unpaid` 和 `on_hold` 保持连接。代理需支持流式响应，服务端设置 `X-Accel-Buffering: no`，每 15 秒发送心跳并复查状态。收到数据库通知时也会立即复查，无需在 Medusa 原生表上安装触发器。
 
 新建原生订单与账单共用递增序列，起点为 **200000**。旧原生订单和导入的 WordPress 历史订单号保持不变；数据库事务失败等情况可能导致正常的序列空号。`apps/backend/src/scripts/set-order-number-start.ts` 只提高序列、不回退现有号码。
 

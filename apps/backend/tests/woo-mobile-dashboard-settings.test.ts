@@ -1,3 +1,4 @@
+import { runMobileRoute } from './woo-mobile-fixture'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { GET as tasks } from '../src/api/wp-json/wc-admin/onboarding/tasks/route'
@@ -22,15 +23,9 @@ test('Dashboard metadata requires a paired Woo device and the mobile feature swi
   for (const [switchValue, expectedStatus] of [['false',404], ['true',401]] as const) {
     process.env.WOO_MOBILE_ENABLED = switchValue
     for (const route of [tasks, settings, setting]) {
-      const res = {
-        code:200, headers:{} as Record<string,string>,
-        setHeader(key:string, value:string) {this.headers[key] = value},
-        status(code:number) {this.code = code; return this},
-        json(body:any) {return body},
-      }
-      const result = await route({headers:{},params:{id:'woocommerce_date_type'}}, res)
+      const res = await runMobileRoute(route,{headers:{},params:{id:'woocommerce_date_type'}})
       assert.equal(res.code, expectedStatus)
-      assert.equal(result.data.status, expectedStatus)
+      assert.equal((res.body as {data:{status:number}}).data.status, expectedStatus)
       assert.equal(res.headers['Cache-Control'], 'private, no-store')
     }
   }

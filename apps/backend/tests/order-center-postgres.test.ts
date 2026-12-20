@@ -943,9 +943,53 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
           source_order_no:String(invoice.display_id),customer_email:email,requested_shipping_method:'Express',amount_cents:500})
         resume.release()
         assert.equal((await pending).invoice.status,'canceled')
-        assert.equal((await request(path,200,{})).invoice.status,'canceled')
+        assert.equal((await request(path,409,{})).code,'INVOICE_CANCELED')
         assert.deepEqual(await states(),[{state:'applied'}])
       } finally {resume.release();orders.cancel=original}
+    })
+    await sub.test('invoice edits, resend and transactional void follow receipt and refund status',async context=>{
+      const previous={...process.env}
+      context.after(()=>{process.env=previous})
+      Object.assign(process.env,{INVOICE_EMAIL_ENABLED:'true',STOREFRONT_URL:'https://testmedusa.365d4u.com'})
+      const email=randomUUID()+'@example.test'
+      const invoice=await createInvoice(scope,{email,items:[{title:'Setting',unit_price:20,quantity:1}]},
+        user.id,randomUUID(),{suppressEmail:true})
+      const path='/admin/invoices/'+invoice.display_id
+      const record=await invoiceRecord(String(invoice.display_id))
+      const session=await payment.createPaymentSession(record.payment_collection_id,{amount:20,currency_code:'usd',
+        provider_id:'pp_system_default',data:{invoice_number:invoice.display_id}})
+      // Exercise a signed provider result while Medusa still sees a pending session.
+      await db.query("UPDATE payment_session SET provider_id='pp_paypal_paypal' WHERE id=$1",[session.id])
+      const key='paypal-receipt:'+session.id
+      await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
+        VALUES ($1,$2,$3,now(),now())`,[randomUUID(),key,{status:'pending',reason:'ECHECK'}])
+      const edit={email,note:'Updated',contact_version:0}
+      const blocked=async(base:string,status:string)=>{
+        const {invoice}=await request(base,200)
+        assert.equal(invoice.status,status)
+        if(status==='on_hold') assert.equal(invoice.payment_reason,'echeck')
+        for(const suffix of ['','/resend','/void','/payment-policy']){
+          const response=await request(base+suffix,409,suffix==='/payment-policy'?{no_ocean_limit:true}:edit)
+          assert.equal(response.code,'INVOICE_'+status.toUpperCase())
+          assert.match(response.message,/awaiting confirmation|refunded|paid|canceled/i)
+        }
+        assert.equal((await request(base,200)).invoice.contact_version,invoice.contact_version)
+        assert.deepEqual((await db.query("SELECT id FROM d4u_order_action WHERE order_id=$1 AND action='native_write'",
+          [invoice.id])).rows,[])
+      }
+      await blocked(path,'on_hold')
+      await db.query("UPDATE d4u_content_record SET payload=$2 WHERE key=$1",[key,{status:'failed'}])
+      assert.equal((await request(path,200,edit)).invoice.status,'failed')
+      const sent=await fetch(url+path+'/resend',{method:'POST',headers:{authorization:'Bearer '+bearer,
+        'idempotency-key':randomUUID(),'content-type':'application/json'},body:'{}'})
+      assert.equal(sent.status,202)
+      assert.equal((await sent.json() as Row).queued,true)
+      assert.equal((await request(path+'/void',200,{})).invoice.status,'canceled')
+      const paid=await paidOrder()
+      const paidPath='/admin/invoices/'+(await orders.retrieveOrder(paid.id)).display_id
+      await blocked(paidPath,'paid')
+      await refundPaymentWorkflow(scope).run({input:{payment_id:paid.auth.id,amount:paid.amount,idempotency_key:randomUUID()}})
+      await blocked(paidPath,'refunded')
     })
     await sub.test('manual invoices use an IAM SID, live grants and the real Medusa workflows',async context=>{
       const previous={...process.env}
@@ -988,7 +1032,7 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       assert.equal((await db.query(`SELECT 1 FROM d4u_content_record WHERE key LIKE 'invoice-mail:%:resend:%'
         AND payload->>'order_id'=$1 AND payload->>'channel'='customer'`,[invoice.id])).rows.length,1)
       assert.equal((await send(path+'/void',200,{})).invoice.status,'canceled')
-      await send(path+'/resend',400,{})
+      assert.equal((await send(path+'/resend',409,{})).code,'INVOICE_CANCELED')
       await grant(false)
       for (const action of ['','/resend','/void']) await send(path+action,403,{})
     })

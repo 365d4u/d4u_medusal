@@ -1,3 +1,4 @@
+import { mobileScope } from './woo-mobile-fixture'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
@@ -33,7 +34,7 @@ test('PostgreSQL draft sync, submit, staff isolation and retry of interrupted is
       CREATE TABLE d4u_custom_order(medusa_order_id text, deleted_at timestamptz);
       INSERT INTO region(id, automatic_taxes) VALUES ('reg_1', false);
       INSERT INTO d4u_content_record(id,key,payload) VALUES ('store','store','{"region_id":"reg_1"}');`)
-    const scope = {resolve: () => ({execute: (_key: string, task: () => unknown) => task()})}
+    const scope = mobileScope()
     const issued = new Map<string,any>()
     let interrupt = true
     const service = new WooMobileOrders(scope, db, async (_scope, input, actor, requestId, options) => {

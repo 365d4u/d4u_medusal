@@ -313,6 +313,54 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   }
   const returning = link + '?payment_return=1'
 
+  it('checks a pending eCheck by GET and permits a retry after a confirmed failure', async () => {
+    replies.push(
+      { body: { invoice: { ...invoice, status: 'on_hold', payment_reason: 'echeck' } } },
+      { body: { invoice: { ...invoice, status: 'failed' } } },
+      session
+    )
+    await page.goto(returning)
+    await page.getByText(/PayPal eCheck is still clearing/).waitFor()
+    assert.equal(await pay.count(), 0)
+    assert.equal(await choosePaypal.count(), 0)
+    assert.equal(page.url(), origin + link)
+    await refresh.click()
+    await page.getByText('Payment Failed', { exact: true }).waitFor()
+    assert.ok(await choosePaypal.isEnabled())
+    await pay.click()
+    await secure.waitFor()
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', '/payment'])
+  })
+
+  it('uses the frozen shipping address when a new attempt replaces a failed payment', async () => {
+    const failed = { ...invoice, status: 'failed', shipping_address: null }
+    replies.push({ body: { invoice: failed } }, { body: { session: {
+      ...session.body.session, data: { ...session.body.session.data, shipping_address: address },
+    } } }, { body: { invoice: { ...failed, status: 'unpaid' } } })
+    await page.goto(link)
+    await page.getByText('Payment Failed', { exact: true }).waitFor()
+    for (const [name,value] of Object.entries(address)) {
+      if (!value || name === 'country_code') continue
+      const input = page.locator('#invoice-shipping-' + name.replaceAll('_', '-'))
+      await input.fill(value)
+    }
+    await pay.click()
+    await secure.waitFor()
+    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET'])
+  })
+
+  it('closes the payment form on a full refund, including a concurrent refund during payment', async () => {
+    replies.push(unpaid, { status: 400, body: { message: 'This invoice has been refunded.' } },
+      { body: { invoice: { ...invoice, status: 'refunded' } } })
+    await page.goto(link)
+    await pay.click()
+    await page.getByText('Payment Refunded').waitFor()
+    assert.equal(await pay.count(), 0)
+    assert.equal(await choosePaypal.count(), 0)
+    assert.equal(await receipt.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET'])
+  })
+
   it('prevents payment and switching during a delayed recheck, then shows the receipt', async () => {
     const pending = gate()
     replies.push(unpaid, { ...paid, wait: pending.wait })
@@ -388,6 +436,17 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       assert.equal(await page.getByTestId('invoice-method-' + choice.provider_id).getAttribute('aria-checked'), 'true')
     })
   }
+
+  it('releases a declined card and its saved fields even when the method and version stay the same', async () => {
+    await openCard()
+    replies.push({ body: { invoice: { ...invoice, status: 'failed' } } })
+    await refresh.click()
+    await page.getByText('Payment Failed', { exact: true }).waitFor()
+    assert.ok(await email.isEnabled())
+    assert.ok(await street.isEnabled())
+    assert.ok(await pay.isEnabled())
+    assert.equal(await secure.count(), 0)
+  })
 
   it('removing consent discards the panel without unlocking saved addresses', async () => {
     await openCard()

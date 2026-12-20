@@ -566,21 +566,32 @@ export function translateSourceOrderType(
   return (locale === 'en' ? en[type] : zh[type]) ?? type
 }
 
+export function canChangeManualInvoice(status: string): boolean {
+  return status === 'unpaid' || status === 'failed'
+}
+
 export function translateManualInvoiceStatus(
   status: string,
-  locale: AdminLocale = 'zh-CN'
+  locale: AdminLocale = 'zh-CN',
+  reason?: string
 ): string {
   const zh: Record<string, string> = {
     unpaid: '待支付',
+    failed: '支付失败',
+    on_hold: reason === 'echeck' ? 'PayPal 电子支票待清算' : '付款审核中',
+    refunded: '已退款',
     paid: '已支付',
     canceled: '已作废',
     cancelled: '已作废',
   }
   const en: Record<string, string> = {
     unpaid: 'Unpaid',
+    failed: 'Payment Failed',
+    on_hold: reason === 'echeck' ? 'PayPal eCheck Pending' : 'Payment Pending',
+    refunded: 'Refunded',
     paid: 'Paid',
     canceled: 'Canceled',
     cancelled: 'Canceled',
   }
-  return (locale === 'en' ? en[status] : zh[status]) ?? status
+  return (locale === 'en' ? en[status] : zh[status]) ?? (locale === 'en' ? 'Unknown' : '状态未知')
 }

@@ -1,3 +1,4 @@
+import { runMobileRoute } from './woo-mobile-fixture'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
@@ -37,19 +38,12 @@ test('order notes follow staff order access while draft aliases stay private', a
   const staff = { id:'staff-a', email:'staff-a@example.invalid', first_name:'', last_name:'' }
   const device = await issueWooMobilePassword(staff, 'Android fixture')
   const basic = 'Basic ' + Buffer.from(staff.email + ':' + device.password).toString('base64')
-  const get = async (id: string, authorization?: string) => {
-    const res = {
-      code: 200, data: undefined as any, setHeader() {},
-      status(code: number) { this.code = code; return this },
-      json(data: any) { this.data = data; return this },
-    }
-    await GET({ params: {id}, headers: {authorization}, scope: {} }, res)
-    return res
-  }
+  const get = (id: string, authorization?: string) =>
+    runMobileRoute(GET, { params: {id}, headers: {authorization} })
   for (const id of ['210001','210002','210003','4000000000000001','4000000000000003']) {
     const res = await get(id, basic)
     assert.equal(res.code, 200)
-    assert.deepEqual(res.data, [])
+    assert.deepEqual(res.body, [])
   }
   assert.equal((await get('210001')).code, 401)
   for (const id of ['4000000000000002','210004','999','bad']) {

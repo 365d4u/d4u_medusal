@@ -9,14 +9,16 @@ import { businessEnvironment } from '../modules/payment-shared/environment'
 import { database, sha256 } from '../modules/payment-shared/security'
 import { invoiceOrder, invoiceOrderSnapshot, invoiceRecord, invoiceStatus, invoiceView } from './invoices'
 import { enqueueInvoiceEmail } from './invoice-email'
+import { requireMutableInvoice } from './invoice-mutations'
+import { invoiceAttemptFailed } from './invoice-payment-status'
 import { validInvoiceEmail } from './invoice-note'
 
 function invalid(message: string): never {
   throw new MedusaError(MedusaError.Types.INVALID_DATA,message)
 }
 
-function requireUnpaidInvoice(status: string, row: Row) {
-  if (status !== 'unpaid' || row.order_kind !== 'invoice' || row.order_status !== 'active' ||
+function requireUnsettledOrder(row: Row) {
+  if (row.order_kind !== 'invoice' || row.order_status !== 'active' ||
       row.payment_status !== 'unpaid' || !row.priced || row.busy_id || row.open_authorization ||
       Number(row.captured) !== 0 || row.reasons.some((r: string) => r !== 'INVOICE_MANUAL'))
     invalid('Only unpaid manual invoices without unresolved payments can be changed.')
@@ -34,9 +36,9 @@ async function voidInvoice(scope: MedusaContainer, record: Row, actor: string) {
     if (row.busy_id) throw new MedusaError(MedusaError.Types.CONFLICT,'Order is busy.')
     const order = await invoiceOrderSnapshot(scope,record,tx)
     const status = invoiceStatus(record,order)
-    if (status === 'canceled') return
-    requireUnpaidInvoice(status,row)
-    if (order.payment_collections.some(p => p.payment_sessions?.some(s => !['error','canceled'].includes(s.status)) ||
+    requireMutableInvoice(status)
+    requireUnsettledOrder(row)
+    if (order.payment_collections.some(p => p.payment_sessions?.some(s => !invoiceAttemptFailed(s,order.invoice_receipts)) ||
         p.payments?.some(payment => !payment.canceled_at))) invalid('Resolve active payment attempts before voiding.')
     const request = randomUUID()
     const key = 'ocn_'+request+':'+id
@@ -46,7 +48,6 @@ async function voidInvoice(scope: MedusaContainer, record: Row, actor: string) {
       [key,businessEnvironment(),id,actor,request,sha256('invoice-void:'+id),row.native_version])
     return key
   }))
-  if (!claim) return
   try {
     await cancelOrderWorkflow(scope).run({ input: { order_id: id, canceled_by: actor, no_notification: true } })
   } catch (error) {
@@ -71,7 +72,8 @@ export async function invoiceAction(scope: MedusaContainer, number: string, acto
     const order = await invoiceOrder(scope,record)
     const invoice = invoiceView(record,order,true)
     if (action === 'void') return { invoice }
-    requireUnpaidInvoice(invoice.status,await authoritativeOrder(db,record.order_id,internalAccess))
+    requireMutableInvoice(invoice.status)
+    requireUnsettledOrder(await authoritativeOrder(db,record.order_id,internalAccess))
     if (!requestId || !/^[a-f0-9-]{36}$/.test(requestId)) invalid('A valid request ID is required.')
     if (process.env.INVOICE_EMAIL_ENABLED !== 'true' || !validInvoiceEmail(record.email ?? ''))
       invalid('Enable invoice email and provide a valid recipient before resending.')

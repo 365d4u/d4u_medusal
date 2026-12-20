@@ -98,7 +98,8 @@ interface MockInvoice {
   paid_at: string | null
   amount: number
   currency_code: string
-  status: 'unpaid' | 'paid' | 'canceled'
+  status: 'unpaid' | 'paid' | 'canceled' | 'on_hold' | 'refunded' | 'failed'
+  payment_reason?: 'echeck'
   items: Array<{ title: string; unit_price: number; quantity: number; thumbnail?: string }>
   invoice_email: string
   email: string
@@ -853,6 +854,14 @@ function createItem282MockMedusa() {
       notifications: [],
     },
   ]
+
+  for (const [index, status] of (['failed', 'on_hold', 'refunded'] as const).entries()) {
+    const number = 9110 + index
+    manualInvoices.push({
+      ...manualInvoices[1], id: 'order_inv_' + number, display_id: number, status,
+      payment_reason: status === 'on_hold' ? 'echeck' : undefined,
+    })
+  }
 
   const allBills = () => [...shippingBills, ...pagedCustomerBills]
 
@@ -2037,6 +2046,33 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
       await page.waitForTimeout(250)
       assert.deepEqual(state.capturedInvoiceVoids, ['9102'])
       await page.keyboard.press('Escape')
+    })
+
+    await t.test('Manual invoice list and detail show payment outcomes and only failed payments allow changes', async () => {
+      for (const [number, label, editable] of [
+        [9110, /支付失败|Payment Failed/, true],
+        [9111, /PayPal 电子支票待清算|PayPal eCheck Pending/, false],
+        [9112, /已退款|Refunded/, false],
+      ] as const) {
+        const row = page.getByTestId('manual-invoice-row-' + number)
+        await row.getByText(label).waitFor()
+        await row.click()
+        const sheet = page.getByTestId('manual-invoice-detail-sheet')
+        await sheet.getByRole('heading', { name: '#' + number }).locator('..').getByText(label).waitFor()
+        for (const action of ['edit-email-input', 'edit-note-input', 'save-contact-btn', 'resend-btn', 'void-btn']) {
+          const control = sheet.getByTestId('manual-invoice-' + action)
+          if (editable) assert.ok(await control.isEnabled())
+          else assert.equal(await control.count(), 0)
+        }
+        if (editable) {
+          await sheet.getByTestId('manual-invoice-void-btn').click()
+          await page.getByTestId('void-manual-invoice-dialog').waitFor()
+          await page.keyboard.press('Escape')
+          await page.getByTestId('void-manual-invoice-dialog').waitFor({ state: 'detached' })
+        }
+        await page.keyboard.press('Escape')
+        await sheet.waitFor({ state: 'detached' })
+      }
     })
 
     await t.test('4. Native OrderDetailSheet & CustomFulfillmentSheet: linked shipping bills + 409 UNPAID_SHIPPING_BILL_WARNING force-ship override & audit refresh', async () => {

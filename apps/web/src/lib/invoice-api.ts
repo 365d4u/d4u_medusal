@@ -55,7 +55,9 @@ export interface PublicInvoiceView {
   /** USD major currency unit (e.g. 1250.5 — NOT cents). */
   amount: number
   currency_code: string
-  status: 'unpaid' | 'paid' | 'canceled'
+  status: 'unpaid' | 'failed' | 'on_hold' | 'paid' | 'refunded' | 'canceled'
+  payment_reason?: 'echeck'
+  receipt_payment?: { paid_at: string; provider_id: string } | null
   email: string
   items: InvoiceLineItem[]
   shipping_address?: InvoiceAddress | null
@@ -78,6 +80,7 @@ export interface InvoicePaymentSession {
   id: string
   provider_id: InvoiceProviderId | string
   data: {
+    shipping_address?: InvoiceAddress
     approval_url?: string
     fields?: Record<string, string>
     method?: 'Credit Card' | 'ApplePay'
@@ -354,6 +357,10 @@ export function pickDefaultInvoiceProvider(
   return methods.find((m) => m.available)?.id ?? null
 }
 
+export function canPayInvoice(status: PublicInvoiceView['status']): boolean {
+  return status === 'unpaid' || status === 'failed'
+}
+
 function isInvoiceConflict(err: unknown): err is StoreApiError {
   return err instanceof StoreApiError && (err.status === 400 || err.status === 409)
 }
@@ -368,7 +375,7 @@ export function isInvoiceOpenPaymentError(err: unknown): boolean {
 
 export function isInvoiceTerminalError(err: unknown): boolean {
   return isInvoiceConflict(err) &&
-    /\b(?:already (?:been )?paid|(?:is|was|has been) cancell?ed)\b/i.test(err.message)
+    /\b(?:already (?:been )?paid|(?:is|was|has been) (?:cancell?ed|refunded)|payment is awaiting confirmation)\b/i.test(err.message)
 }
 
 export const SAVED_INVOICE_DETAILS_NOTICE =

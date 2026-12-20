@@ -15,6 +15,7 @@ import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import { formatDateTime, toSafeHttpUrl } from '@/lib/format'
 import {
   beginInvoicePaymentSession,
+  canPayInvoice,
   completeInvoicePaymentByToken,
   describeInvoiceError,
   EMPTY_INVOICE_ADDRESS,
@@ -58,7 +59,8 @@ interface Operation { kind: OperationKind }
 
 function paymentChoiceKey(invoice: PublicInvoiceView) {
   const { provider_id, version } = invoice.payment_choice
-  return JSON.stringify([invoice.display_id, invoice.status, provider_id, version])
+  // Starting a retry can move a failed invoice back to unpaid without changing the session choice.
+  return JSON.stringify([invoice.display_id, canPayInvoice(invoice.status), provider_id, version])
 }
 
 interface ActiveOceanSession {
@@ -144,7 +146,7 @@ export function InvoiceCheckoutClient({
   // Exact in-memory snapshot equality avoids hash collisions. Never persist it.
   const formSnapshot = JSON.stringify([email, shipping, sameAddress, billing])
   const activeOceanSession =
-    invoice?.status === 'unpaid' && termsAccepted && detailsLocked &&
+    invoice && canPayInvoice(invoice.status) && termsAccepted && detailsLocked &&
     oceanSession?.choice === choice && oceanSession.providerId === selectedProvider &&
     oceanSession.formSnapshot === formSnapshot
       ? oceanSession
@@ -192,16 +194,16 @@ export function InvoiceCheckoutClient({
     resetForm = false
   ) => {
     if (activeRef.current !== owner || terminalRef.current) return
-    if (!['unpaid', 'paid', 'canceled'].includes(loaded.status)) throw new Error()
+    if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold'].includes(loaded.status)) throw new Error()
     if (loaded.status !== 'unpaid') {
-      terminalRef.current = true
+      terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
       setActiveOceanSession(null)
       clearPaymentReturnQueryParam(loaded.payment_path)
     }
     setInvoice(loaded)
     setLoadError(null)
-    setSavedChoice(previous => previous === paymentChoiceKey(loaded) ? previous : null)
+    setSavedChoice(previous => loaded.status !== 'failed' && previous === paymentChoiceKey(loaded) ? previous : null)
     if (!resetForm && formHydratedRef.current) return
     formHydratedRef.current = true
     setEmail(loaded.email || '')
@@ -221,14 +223,14 @@ export function InvoiceCheckoutClient({
         ? await completeInvoicePaymentByToken(token)
         : await fetchInvoiceByToken(token)
       if (activeRef.current !== owner) return
-      if (kind === 'status' && latest.status === 'unpaid') throw new Error()
+      if (kind === 'status' && canPayInvoice(latest.status)) throw new Error()
       applySnapshot(owner, latest, kind === 'load' || kind === 'details')
-      if (latest.status !== 'unpaid') return
-      if (kind === 'verify') {
+      if (!canPayInvoice(latest.status)) return
+      if (kind === 'verify' && latest.status === 'unpaid') {
         setPendingReturnNotice(
           'Your payment has not been confirmed yet. Please check again before submitting a new payment.'
         )
-      } else if (kind === 'details') {
+      } else if (kind === 'details' && latest.status === 'unpaid') {
         setSavedChoice(paymentChoiceKey(latest))
         setSubmitError(SAVED_INVOICE_DETAILS_NOTICE)
       } else if (kind === 'version') {
@@ -306,7 +308,7 @@ export function InvoiceCheckoutClient({
   }
 
   const handleSelectMethod = async (nextProvider: InvoiceProviderId) => {
-    if (invoice?.status !== 'unpaid' || nextProvider === selectedProvider || loadError) return
+    if (!invoice || !canPayInvoice(invoice.status) || nextProvider === selectedProvider || loadError) return
     await runMutation('method', async owner => {
       const result = await switchInvoicePaymentMethod(token, {
         provider_id: nextProvider,
@@ -333,7 +335,7 @@ export function InvoiceCheckoutClient({
   }, [begin, finish])
 
   const handleSubmitPayment = async () => {
-    if (invoice?.status !== 'unpaid' || !selectedProvider || busy || loadError) return
+    if (!invoice || !canPayInvoice(invoice.status) || !selectedProvider || busy || loadError) return
     if (activeOceanSession) {
       document.getElementById('invoice-ocean-panel')
         ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -370,7 +372,7 @@ export function InvoiceCheckoutClient({
         if (activeRef.current !== owner) return
         current = switched.invoice
         applySnapshot(owner, current)
-        if (current.status !== 'unpaid') return
+        if (!canPayInvoice(current.status)) return
         const methods = resolveInvoicePaymentMethods(current, applePaySupported)
         if (current.payment_choice.provider_id !== selectedProvider ||
             !methods.some(method => method.id === selectedProvider && method.available)) {
@@ -390,8 +392,8 @@ export function InvoiceCheckoutClient({
       if (activeRef.current !== owner) return
       const sessionChoice = paymentChoiceKey(current)
 
-      // Session reuse checks billing and email only. Confirm changed shipping
-      // before letting a customer pay with an address the order may not contain.
+      // Medusa freezes shipping per attempt until capture. Recheck status and choice,
+      // using the session address first and the order address for older sessions.
       if (invoiceAddressesDiffer(current.shipping_address, shipping)) {
         let saved: PublicInvoiceView
         try {
@@ -407,7 +409,7 @@ export function InvoiceCheckoutClient({
         }
         if (activeRef.current !== owner) return
         const changed = paymentChoiceKey(saved) !== sessionChoice ||
-          invoiceAddressesDiffer(saved.shipping_address, shipping) ||
+          invoiceAddressesDiffer(session.data?.shipping_address ?? saved.shipping_address, shipping) ||
           !resolveInvoicePaymentMethods(saved, applePaySupported)
             .some(method => method.id === selectedProvider && method.available)
         applySnapshot(owner, saved, changed)
@@ -682,6 +684,35 @@ export function InvoiceCheckoutClient({
             </div>
           )
         })()
+      ) : invoice.status === 'on_hold' || invoice.status === 'refunded' ? (
+        <Card
+          padding="lg"
+          className="mx-auto max-w-xl text-center space-y-5"
+          data-testid="invoice-payment-status"
+        >
+          <p className="text-sm text-[#595959]">Order #{invoice.display_id} · {formattedTotal}</p>
+          {invoice.status === 'on_hold' ? (
+            <>
+              <h1 className="text-2xl font-bold">Payment Pending</h1>
+              <p className="text-sm text-[#595959]">
+                {invoice.payment_reason === 'echeck'
+                  ? 'Your PayPal eCheck is still clearing.'
+                  : 'We are waiting for confirmation of your payment.'}{' '}
+                Please do not pay again.
+              </p>
+              <Button variant="secondary" loading={busy} disabled={busy} onClick={() => void runQuery('refresh')}>
+                Refresh Status
+              </Button>
+            </>
+          ) : (
+            <>
+              <h1 className="text-2xl font-bold">Payment Refunded</h1>
+              <p className="text-sm text-[#595959]">
+                This order has been fully refunded. No further payment is due.
+              </p>
+            </>
+          )}
+        </Card>
       ) : invoice.status === 'canceled' ? (
         <Card
           padding="lg"
@@ -733,6 +764,11 @@ export function InvoiceCheckoutClient({
             </Badge>
           </div>
 
+          {invoice.status === 'failed' && !activeOceanSession ? (
+            <Alert variant="danger" title="Payment Failed">
+              Your last payment was unsuccessful. Check your details and try again or choose another payment method.
+            </Alert>
+          ) : null}
           {pendingReturnNotice ? (
             <Alert
               variant="warning"

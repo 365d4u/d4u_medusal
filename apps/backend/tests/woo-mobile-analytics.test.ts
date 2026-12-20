@@ -1,3 +1,4 @@
+import { runMobileRoute } from './woo-mobile-fixture'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
@@ -104,12 +105,10 @@ test('mobile revenue and order stats group native payments and Woo history by lo
   const flag = process.env.WOO_MOBILE_ENABLED
   process.env.WOO_MOBILE_ENABLED = 'true'
   t.after(() => { if (flag === undefined) delete process.env.WOO_MOBILE_ENABLED; else process.env.WOO_MOBILE_ENABLED=flag })
-  const res = { code:0, setHeader(){}, status(code:number){this.code=code; return this}, json(){} }
-  await revenueRoute({headers:{},query:opts},res)
-  assert.equal(res.code,401)
-  res.code=0
-  await productReportRoute({headers:{},query:opts},res)
-  assert.equal(res.code,401)
+  for (const route of [revenueRoute,productReportRoute]) {
+    const res = await runMobileRoute(route,{headers:{},query:opts})
+    assert.equal(res.code,401)
+  }
 
   await t.test('product ranking combines catalog sales, skips fees and honors employee scope and returns',async () => {
     await db.exec(`

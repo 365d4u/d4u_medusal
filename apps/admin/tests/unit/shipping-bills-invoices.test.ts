@@ -17,6 +17,7 @@ import {
 } from '../../src/lib/phase4-orders-api.ts'
 import {
   buildShippingBillPaymentCardItem,
+  canChangeManualInvoice,
   buildShippingBillRefundSignature,
   clearShippingBillRefundKey,
   extractUnpaidShippingBillWarning,
@@ -480,4 +481,19 @@ test('Bilingual translators for shipping bills and manual invoices cover all enu
   assert.equal(translateSourceOrderType('legacy_order', 'en'), 'Legacy Order')
   assert.equal(translateManualInvoiceStatus('canceled', 'zh-CN'), '已作废')
   assert.equal(translateManualInvoiceStatus('canceled', 'en'), 'Canceled')
+})
+
+test('Manual invoices allow changes after a failed payment and explain holds and refunds', () => {
+  for (const status of ['unpaid', 'failed']) assert.ok(canChangeManualInvoice(status))
+  for (const status of ['on_hold', 'refunded', 'paid', 'canceled', 'cancelled', 'unknown']) {
+    assert.equal(canChangeManualInvoice(status), false)
+  }
+  assert.equal(translateManualInvoiceStatus('failed', 'zh-CN'), '支付失败')
+  assert.equal(translateManualInvoiceStatus('failed', 'en'), 'Payment Failed')
+  assert.equal(translateManualInvoiceStatus('on_hold', 'zh-CN'), '付款审核中')
+  assert.equal(translateManualInvoiceStatus('on_hold', 'en'), 'Payment Pending')
+  assert.equal(translateManualInvoiceStatus('on_hold', 'zh-CN', 'echeck'), 'PayPal 电子支票待清算')
+  assert.equal(translateManualInvoiceStatus('on_hold', 'en', 'echeck'), 'PayPal eCheck Pending')
+  assert.equal(translateManualInvoiceStatus('refunded', 'zh-CN'), '已退款')
+  assert.equal(translateManualInvoiceStatus('refunded', 'en'), 'Refunded')
 })

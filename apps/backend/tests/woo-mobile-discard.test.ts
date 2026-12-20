@@ -1,3 +1,4 @@
+import { mobileScope } from './woo-mobile-fixture'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
@@ -23,7 +24,7 @@ test('discard removes only an owned, unsubmitted mobile draft and serializes wit
     let issued = 0
     const issuing = new Promise<void>(resolve => { startIssue = resolve })
     const ready = new Promise<void>(resolve => { finishIssue = resolve })
-    const service = new WooMobileOrders({ resolve: () => lock }, db, async () => {
+    const service = new WooMobileOrders(mobileScope(lock), db, async () => {
       startIssue()
       await ready
       issued++

@@ -1,3 +1,4 @@
+import { runMobileRoute } from './woo-mobile-fixture'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { XMLParser } from 'fast-xml-parser'
@@ -73,17 +74,12 @@ test('the app can read configuration only after authorization and only with mobi
     if (prior === undefined) delete process.env.WOO_MOBILE_ENABLED
     else process.env.WOO_MOBILE_ENABLED = prior
   })
-  const res = {
-    statusCode: 0, body: undefined as any, setHeader() {},
-    status(code: number) { this.statusCode = code; return this },
-    json(data: any) { this.body = data; return this },
-  }
   for (const [enabled, expectedStatus] of [['true', 401], ['false', 404]] as const) {
     process.env.WOO_MOBILE_ENABLED = enabled
     for (const handler of [generalSettings, systemStatus, orderTotals]) {
-      await handler({ headers: {} }, res)
-      assert.equal(res.statusCode, expectedStatus)
-      assert.equal(res.body.data.status, expectedStatus)
+      const res = await runMobileRoute(handler, { headers: {} })
+      assert.equal(res.code, expectedStatus)
+      assert.equal((res.body as {data:{status:number}}).data.status, expectedStatus)
     }
   }
 })

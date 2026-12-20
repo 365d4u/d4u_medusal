@@ -12,6 +12,7 @@ import { assertOceanAllowed, oceanAllowed } from "./payment-policy"
 import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
 import { enqueueInvoiceEmail } from './invoice-email'
 import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId, UNIFIED_INVOICE_TOKEN_PREFIX } from '../shared/contracts'
+import { requireMutableInvoice } from './invoice-mutations'
 import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState } from './invoice-payment-status'
 
 export { currentInvoiceSession } from './invoice-payment-status'
@@ -142,7 +143,7 @@ export async function updateInvoiceContact(scope:any,record:any,input:any,actor:
  return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
   record=await invoiceRecord(String(record.display_id))
   const order=await invoiceOrder(scope,record)
-  if(!canPayInvoice(invoiceView(record,order).status))throw invalid('Only unpaid invoices can be edited.')
+  requireMutableInvoice(invoiceStatus(record,order))
   if(input.contact_version!==Number(record.contact_version||0))throw invalid('Invoice details changed in another page. Refresh before saving.')
   const next={...record,email,note,customer_note:note,invoice_email_recipient:email,invoice_email_enabled:process.env.INVOICE_EMAIL_ENABLED==='true',contact_version:Number(record.contact_version||0)+1,contact_updated_by:actor,contact_updated_at:new Date().toISOString()}
   // Persist the send intent before updating the order so retries can reconcile
