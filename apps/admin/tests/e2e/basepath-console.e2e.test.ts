@@ -11,7 +11,7 @@ import { chromium } from 'playwright'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
-const BASE_PATH = '/test-admin'
+const BASE_PATH = process.env.TEST_BASE_PATH || '/test-admin'
 const EXPECTED_BFF_SECRET = 'e2e-basepath-bff-secret-264'
 const MEDUSA_ADMIN_EXTERNAL_URL = 'https://testmedusa.365d4u.com/app'
 
@@ -349,6 +349,77 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       return sendJson(200, { anomalies: [], count: 0, limit: 20, offset: 0 })
     }
 
+    if (pathname === '/admin/payment-bills' && method === 'GET') {
+      return sendJson(200, {
+        items: [
+          {
+            source: 'medusa_invoice',
+            ref: '200099',
+            bill_key: 'medusa_invoice:200099',
+            origin: 'manual',
+            display_number: '200099',
+            title: 'Subpath Verified Bill',
+            currency_code: 'usd',
+            gross_cents: 15000,
+            captured_cents: 15000,
+            refunded_cents: 0,
+            net_cents: 15000,
+            payment_status: 'paid',
+            risk_status: 'clear',
+            risk_reasons: [],
+            gateway: 'pp_paypal_paypal',
+            transaction_id: 'PP-BP-99',
+            paypal_order_id: null,
+            recipient_email: 'bp@example.com',
+            payer_email: 'bp@example.com',
+            customer_name: 'Subpath Buyer',
+            created_at: '2026-12-20T01:00:00.000Z',
+            paid_at: '2026-12-20T01:10:00.000Z',
+            time_basis: 'capture_settled_at',
+            created_by: 'usr_wilson_bp',
+            medusa_order_id: 'order_bp_200099',
+            woo_order_number: null,
+            capabilities: {
+              can_copy_payment_url: false,
+              can_edit_contact: false,
+              can_resend: false,
+              can_void: false,
+              can_manage_payment_limit: false,
+              can_export_pdf: true,
+            },
+          },
+        ],
+        total: 1,
+        limit: 50,
+        offset: 0,
+        visible_sources: ['medusa_invoice', 'woo_legacy'],
+        summary: {
+          shanghai_date: '2026-12-20',
+          today_paid_count: 1,
+          today_paid_gross_cents: 15000,
+          today_by_source: {
+            medusa_invoice: { count: 1, gross_cents: 15000 },
+            woo_legacy: { count: 0, gross_cents: 0 },
+          },
+          filtered_count: 1,
+          filtered_paid_count: 1,
+          filtered_paid_gross_cents: 15000,
+          filtered_refunded_cents: 0,
+          filtered_review_count: 0,
+        },
+      })
+    }
+
+    if (pathname === '/admin/payment-bills/pdf' && method === 'POST') {
+      const pdfBytes = Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8')
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'attachment; filename="365d4u-payment-bills.pdf"',
+      })
+      res.end(pdfBytes)
+      return
+    }
+
     // Products & Upload endpoints
     if (pathname === '/admin/stores' && method === 'GET') {
       return sendJson(200, {
@@ -637,7 +708,8 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         `${consoleOrigin}${BASE_PATH}/login?iam_error=invalid_state`
       )
       const badCbSetCookie = badCbRes.headers.get('set-cookie') || ''
-      assert.match(badCbSetCookie, /d4u_console_iam_tx=;.*Path=\/test-admin;.*Max-Age=0/)
+      const escapedBasePath = BASE_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      assert.match(badCbSetCookie, new RegExp(`d4u_console_iam_tx=;.*Path=${escapedBasePath};.*Max-Age=0`))
     })
 
     // Create Playwright context with network telemetry for zero root /api/* leaks
@@ -813,7 +885,27 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/settings/store`)
       assert.ok(
         seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200),
-        'Expected /test-admin/api/admin/store-management/website 200'
+        `Expected ${BASE_PATH}/api/admin/store-management/website 200`
+      )
+
+      // 3e. Payment Bills workbench + PDF export under basePath
+      await page.goto(`${subpathBaseUrl}/invoices`, { waitUntil: 'networkidle' })
+      assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/invoices`)
+      await page.waitForSelector('[data-testid="payment-bills-table"]')
+      assert.ok(
+        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/payment-bills` && r.status === 200),
+        `Expected ${BASE_PATH}/api/admin/payment-bills 200`
+      )
+      await page.click('[data-testid="bill-checkbox-medusa_invoice:200099"]')
+      await page.waitForSelector('[data-testid="bills-export-pdf-btn"]')
+      const [pdfDownload] = await Promise.all([
+        page.waitForEvent('download'),
+        page.click('[data-testid="bills-export-pdf-btn"]'),
+      ])
+      assert.equal(pdfDownload.suggestedFilename(), '365d4u-payment-bills.pdf')
+      assert.ok(
+        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/payment-bills/pdf` && r.status === 200),
+        `Expected ${BASE_PATH}/api/admin/payment-bills/pdf 200`
       )
 
       // Assert zero root /api/* leaks, zero API errors, zero pageerror, zero console.error
@@ -859,6 +951,12 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
 
       await page.goto(subpathBaseUrl, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/login`)
+
+      // Verify ?sso_error=1 alert renders under basePath login route
+      await page.goto(`${subpathBaseUrl}/login?sso_error=1`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="login-sso-error"]')
+      const ssoText = await page.locator('[data-testid="login-sso-error"]').textContent()
+      assert.ok(ssoText?.includes('飞书账号尚未开通运营台访问权限'), `Expected SSO error text, got ${ssoText}`)
 
       assert.deepEqual(leakedRootApiRequests, [])
       assert.deepEqual(pageErrors, [])

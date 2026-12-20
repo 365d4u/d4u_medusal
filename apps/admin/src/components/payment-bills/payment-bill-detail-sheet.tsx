@@ -1,0 +1,1389 @@
+'use client'
+
+import * as React from 'react'
+import { toast } from 'sonner'
+import {
+  AlertTriangle,
+  Ban,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  FileDown,
+  History,
+  Mail,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react'
+import type {
+  PaymentBillAddress,
+  PaymentBillAttempt,
+  PaymentBillDetail,
+  PaymentBillOceanReceipt,
+  PaymentBillRef,
+} from '@d4u/contracts'
+import { adminApi } from '@/lib/api-client'
+import { formatMoney } from '@/lib/format'
+import {
+  generateLowercaseUuid,
+  invoiceContactConflictMessage,
+  MAX_MANUAL_INVOICE_NOTE_LENGTH,
+} from '@/lib/shipping-bills-helpers'
+import {
+  billStatusTone,
+  extractAuditDiffEntries,
+  formatAddressLines,
+  formatAuditEventTitle,
+  formatAuditFieldValue,
+  formatBillMoneyOrDash,
+  formatShanghaiDateTime,
+  hasAddressContent,
+  receiptEventTone,
+  translateAuditFieldLabel,
+  translateAuditSource,
+  translateBillGateway,
+  translateBillOrigin,
+  translateBillRiskReason,
+  translateBillStatus,
+  translateBillTimeBasis,
+  translateReceiptEventState,
+  triggerPdfDownload,
+  truncateId,
+} from '@/lib/payment-bills-helpers'
+import { useAdminI18n } from '@/lib/i18n'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Separator } from '@/components/ui/separator'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { StatusDotPill } from '@/components/orders/order-visuals'
+
+export interface PaymentBillDetailSheetProps {
+  billRef: PaymentBillRef | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onMutated: () => void
+}
+
+function AddressCard({
+  title,
+  address,
+  emptyLabel,
+}: {
+  title: string
+  address: PaymentBillAddress | null
+  emptyLabel: string
+}) {
+  const lines = formatAddressLines(address)
+  return (
+    <div className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-3.5 space-y-1.5">
+      <div className="text-xs font-semibold text-foreground">{title}</div>
+      {hasAddressContent(address) && lines.length > 0 ? (
+        <div className="space-y-0.5 text-xs text-muted-foreground leading-relaxed">
+          {lines.map((line, idx) => (
+            <div key={idx} className={idx === 0 ? 'font-medium text-foreground' : undefined}>
+              {line}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="text-xs text-muted-foreground">{emptyLabel}</div>
+      )}
+    </div>
+  )
+}
+
+function OceanReceiptBlock({
+  receipt,
+  t,
+}: {
+  receipt: PaymentBillOceanReceipt
+  t: (zh: string, en: string) => string
+}) {
+  const entries: Array<[string, string | null]> = [
+    [t('Ocean 交易号', 'Ocean Payment ID'), receipt.payment_id],
+    [t('网关订单号', 'Gateway Order'), receipt.order_number],
+    [t('网关状态', 'Gateway Status'), receipt.payment_status],
+    [t('鉴权类型', 'Auth Type'), receipt.payment_authType],
+    [t('返回详情', 'Details'), receipt.details],
+    [t('风控结果', 'Risk'), receipt.risk],
+    [t('卡号末四位', 'Card Last 4'), receipt.card_last_four ? `•••• ${receipt.card_last_four}` : null],
+  ].filter(([, v]) => Boolean(v)) as Array<[string, string]>
+
+  if (entries.length === 0) return null
+
+  return (
+    <div className="rounded-md border border-[#E5E2DC] dark:border-border bg-[#F7F6F3]/60 dark:bg-muted/30 p-2.5 space-y-1.5">
+      <div className="text-[11px] font-medium text-foreground">
+        {t('Oceanpayment 脱敏回执', 'Oceanpayment Verified Receipt')}
+      </div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
+        {entries.map(([label, val]) => (
+          <div key={label} className="min-w-0">
+            <span className="text-muted-foreground">{label}: </span>
+            <span className="font-mono text-foreground break-all">{val}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function PaymentBillDetailSheet({
+  billRef,
+  open,
+  onOpenChange,
+  onMutated,
+}: PaymentBillDetailSheetProps) {
+  const { locale, t } = useAdminI18n()
+
+  const [detail, setDetail] = React.useState<PaymentBillDetail | null>(null)
+  const [loading, setLoading] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+
+  // Contact edit state (Path A only)
+  const [editEmail, setEditEmail] = React.useState('')
+  const [editNote, setEditNote] = React.useState('')
+  const [savingContact, setSavingContact] = React.useState(false)
+  const [contactError, setContactError] = React.useState<string | null>(null)
+
+  // Other action states
+  const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
+  const [exportingPdf, setExportingPdf] = React.useState(false)
+  const [resending, setResending] = React.useState(false)
+  const [togglingOcean, setTogglingOcean] = React.useState(false)
+  const [voidDialogOpen, setVoidDialogOpen] = React.useState(false)
+  const [voiding, setVoiding] = React.useState(false)
+  const [voidError, setVoidError] = React.useState<string | null>(null)
+
+  // Audit history pagination & expand/collapse
+  const [loadingMoreAudit, setLoadingMoreAudit] = React.useState(false)
+  const [expandedAuditIds, setExpandedAuditIds] = React.useState<Set<string>>(() => new Set())
+
+  const sessionSeqRef = React.useRef(0)
+  const abortRef = React.useRef<AbortController | null>(null)
+  const resendIdempRef = React.useRef<{ sig: string; key: string } | null>(null)
+
+  const copyText = async (key: string, value: string, successLabel: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedKey(key)
+      toast.success(successLabel)
+      setTimeout(() => setCopiedKey(prev => (prev === key ? null : prev)), 1800)
+    } catch {
+      toast.error(t('复制失败', 'Copy failed'))
+    }
+  }
+
+  const loadDetail = React.useCallback(
+    async (
+      target: PaymentBillRef,
+      opts?: { preserveOnError?: boolean; preserveContactError?: boolean }
+    ) => {
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
+      const seq = ++sessionSeqRef.current
+
+      if (!opts?.preserveOnError) {
+        setLoading(true)
+        setDetail(null)
+      }
+      setError(null)
+      if (!opts?.preserveContactError) {
+        setContactError(null)
+      }
+
+      try {
+        const res = await adminApi.getPaymentBillDetail(target.source, target.ref, {
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted || seq !== sessionSeqRef.current) return
+        setDetail(res)
+        setEditEmail(res.recipient_email ?? '')
+        setEditNote(res.note ?? '')
+        setExpandedAuditIds(new Set())
+        resendIdempRef.current = null
+      } catch (err) {
+        if (controller.signal.aborted || seq !== sessionSeqRef.current) return
+        setError(err instanceof Error ? err.message : t('加载账单详情失败', 'Failed to load bill detail'))
+      } finally {
+        if (seq === sessionSeqRef.current) {
+          setLoading(false)
+        }
+      }
+    },
+    [t]
+  )
+
+  React.useEffect(() => {
+    if (open && billRef) {
+      void loadDetail(billRef)
+    } else if (!open) {
+      abortRef.current?.abort()
+      sessionSeqRef.current += 1
+      setDetail(null)
+      setError(null)
+      setVoidDialogOpen(false)
+      setVoidError(null)
+    }
+  }, [open, billRef, loadDetail])
+
+  React.useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+      sessionSeqRef.current += 1
+    }
+  }, [])
+
+  const isPathA = detail?.source === 'medusa_invoice'
+  const isPathB = detail?.source === 'woo_legacy'
+
+  const handleExportPdf = async () => {
+    if (!detail || exportingPdf) return
+    setExportingPdf(true)
+    try {
+      const blob = await adminApi.exportPaymentBillsPdf([
+        { source: detail.source, ref: detail.ref },
+      ])
+      triggerPdfDownload(blob, '365d4u-payment-bills.pdf')
+      toast.success(t('PDF 已导出', 'PDF exported'))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('PDF 导出失败', 'PDF export failed'))
+    } finally {
+      setExportingPdf(false)
+    }
+  }
+
+  const handleSaveContact = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!detail || detail.source !== 'medusa_invoice' || !detail.capabilities.can_edit_contact || savingContact) {
+      return
+    }
+    const targetRef = detail.ref
+    const version = Number(detail.contact_version ?? 0)
+    setSavingContact(true)
+    setContactError(null)
+    try {
+      await adminApi.updateManualInvoiceContact(targetRef, {
+        email: editEmail.trim(),
+        note: editNote.trim(),
+        contact_version: version,
+      })
+      toast.success(t('收件邮箱与备注已更新', 'Email and note updated'))
+      onMutated()
+      await loadDetail({ source: 'medusa_invoice', ref: targetRef }, { preserveOnError: true })
+    } catch (err) {
+      const conflictMsg = invoiceContactConflictMessage(err, locale)
+      if (conflictMsg) {
+        setContactError(conflictMsg)
+        toast.warning(conflictMsg)
+        onMutated()
+        await loadDetail(
+          { source: 'medusa_invoice', ref: targetRef },
+          { preserveOnError: true, preserveContactError: true }
+        )
+      } else {
+        setContactError(err instanceof Error ? err.message : t('保存失败', 'Update failed'))
+      }
+    } finally {
+      setSavingContact(false)
+    }
+  }
+
+  const handleResend = async () => {
+    if (!detail || detail.source !== 'medusa_invoice' || !detail.capabilities.can_resend || resending) {
+      return
+    }
+    const recipient = (detail.recipient_email || '').trim()
+    if (!recipient || editEmail.trim() !== recipient) return
+    const sig = `${detail.ref}:${recipient}:${detail.contact_version ?? 0}`
+    let key: string
+    if (resendIdempRef.current && resendIdempRef.current.sig === sig) {
+      key = resendIdempRef.current.key
+    } else {
+      key = generateLowercaseUuid()
+      resendIdempRef.current = { sig, key }
+    }
+    setResending(true)
+    try {
+      await adminApi.resendManualInvoiceEmail(detail.ref, key)
+      resendIdempRef.current = null
+      toast.success(t(`已重发邮件至 ${recipient}`, `Email resent to ${recipient}`))
+      onMutated()
+      await loadDetail({ source: 'medusa_invoice', ref: detail.ref }, { preserveOnError: true })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('重发邮件失败', 'Resend failed'))
+    } finally {
+      setResending(false)
+    }
+  }
+
+  const handleConfirmVoid = async () => {
+    if (!detail || detail.source !== 'medusa_invoice' || !detail.capabilities.can_void || voiding) {
+      return
+    }
+    setVoiding(true)
+    setVoidError(null)
+    try {
+      await adminApi.voidManualInvoice(detail.ref)
+      setVoidDialogOpen(false)
+      toast.success(t(`账单 #${detail.display_number} 已作废`, `Bill #${detail.display_number} voided`))
+      onMutated()
+      await loadDetail({ source: 'medusa_invoice', ref: detail.ref }, { preserveOnError: true })
+    } catch (err) {
+      setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
+    } finally {
+      setVoiding(false)
+    }
+  }
+
+  const handleToggleOceanLimit = async (checked: boolean) => {
+    if (
+      !detail ||
+      detail.source !== 'medusa_invoice' ||
+      !detail.capabilities.can_manage_payment_limit ||
+      togglingOcean
+    ) {
+      return
+    }
+    setTogglingOcean(true)
+    try {
+      await adminApi.updateManualInvoicePaymentPolicy(detail.ref, checked)
+      toast.success(
+        checked
+          ? t('已豁免本单 Oceanpayment 限额', 'Oceanpayment limit exempted')
+          : t('已恢复本单 Oceanpayment 限额', 'Oceanpayment limit restored')
+      )
+      onMutated()
+      await loadDetail({ source: 'medusa_invoice', ref: detail.ref }, { preserveOnError: true })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('限额设置失败', 'Failed to update limit'))
+    } finally {
+      setTogglingOcean(false)
+    }
+  }
+
+  const handleLoadEarlierAudit = async () => {
+    if (!detail || detail.source !== 'medusa_invoice' || !detail.audit_next_cursor || loadingMoreAudit) {
+      return
+    }
+    const expectedRef = detail.ref
+    const cursor = detail.audit_next_cursor
+    const expectedSeq = sessionSeqRef.current
+    setLoadingMoreAudit(true)
+    try {
+      const older = await adminApi.getPaymentBillDetail('medusa_invoice', expectedRef, {
+        audit_before: cursor,
+      })
+      if (expectedSeq !== sessionSeqRef.current) return
+      setDetail(prev => {
+        if (!prev || prev.source !== 'medusa_invoice' || prev.ref !== expectedRef) return prev
+        const existingIds = new Set(prev.audit_history.map(e => e.id))
+        const appended = (older.audit_history || []).filter(e => !existingIds.has(e.id))
+        return {
+          ...prev,
+          audit_history: [...prev.audit_history, ...appended],
+          audit_next_cursor: older.audit_next_cursor,
+        }
+      })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('加载更早记录失败', 'Failed to load earlier history'))
+    } finally {
+      setLoadingMoreAudit(false)
+    }
+  }
+
+  const capturesByPayment = React.useMemo(() => {
+    const map = new Map<string, PaymentBillDetail['captures']>()
+    for (const c of detail?.captures || []) {
+      const list = map.get(c.payment_id) || []
+      list.push(c)
+      map.set(c.payment_id, list)
+    }
+    return map
+  }, [detail?.captures])
+
+  const refundsByPayment = React.useMemo(() => {
+    const map = new Map<string, PaymentBillDetail['refunds']>()
+    for (const r of detail?.refunds || []) {
+      const list = map.get(r.payment_id) || []
+      list.push(r)
+      map.set(r.payment_id, list)
+    }
+    return map
+  }, [detail?.refunds])
+
+  const paymentIdsSet = React.useMemo(
+    () => new Set((detail?.payments || []).map(p => p.id)),
+    [detail?.payments]
+  )
+
+  const unlinkedRefunds = React.useMemo(
+    () => (detail?.refunds || []).filter(r => !paymentIdsSet.has(r.payment_id)),
+    [detail?.refunds, paymentIdsSet]
+  )
+
+  const renderAttemptCard = (item: PaymentBillAttempt, isAttempt: boolean) => {
+    const caps = isAttempt ? [] : capturesByPayment.get(item.id) || []
+    const refs = isAttempt ? [] : refundsByPayment.get(item.id) || []
+    return (
+      <div
+        key={item.id}
+        className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-3.5 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              {translateBillGateway(item.provider_id, locale)}
+            </span>
+            {item.status && (
+              <Badge variant="outline" className="text-[10px]">
+                {item.status}
+              </Badge>
+            )}
+          </div>
+          <span className="text-xs font-semibold tabular-nums text-foreground">
+            {formatMoney(item.amount_cents, item.currency_code)}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+          {item.transaction_id && (
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="shrink-0">{t('流水号', 'Tx ID')}:</span>
+              <span className="font-mono text-foreground truncate">{item.transaction_id}</span>
+              <button
+                type="button"
+                className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                onClick={() =>
+                  void copyText(`tx-${item.id}`, item.transaction_id!, t('流水号已复制', 'Tx ID copied'))
+                }
+                aria-label={t('复制流水号', 'Copy transaction ID')}
+              >
+                {copiedKey === `tx-${item.id}` ? (
+                  <Check className="h-3 w-3 text-emerald-600" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+              </button>
+            </div>
+          )}
+          {item.paypal_order_id && (
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="shrink-0">PayPal Order:</span>
+              <span className="font-mono text-foreground truncate">{item.paypal_order_id}</span>
+            </div>
+          )}
+          {item.payment_session_id && (
+            <div className="truncate">
+              <span>{t('会话', 'Session')}: </span>
+              <span className="font-mono">{truncateId(item.payment_session_id)}</span>
+            </div>
+          )}
+          {item.captured_at && (
+            <div className="tabular-nums">
+              {t('入账', 'Captured')}: {formatShanghaiDateTime(item.captured_at, locale, { withSeconds: true })}
+            </div>
+          )}
+          {item.created_at && (
+            <div className="tabular-nums">
+              {t('创建', 'Created')}: {formatShanghaiDateTime(item.created_at, locale, { withSeconds: true })}
+            </div>
+          )}
+        </div>
+
+        {caps.length > 0 && (
+          <div className="space-y-1 pt-1 border-t border-[#E5E2DC] dark:border-border">
+            <div className="text-[11px] font-medium text-foreground">
+              {t(`Capture 入账记录 (${caps.length})`, `Captures (${caps.length})`)}
+            </div>
+            {caps.map(c => (
+              <div
+                key={c.id}
+                className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums"
+              >
+                <span className="font-mono truncate">{c.id}</span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span>{formatShanghaiDateTime(c.created_at, locale)}</span>
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                    {formatMoney(c.amount_cents, item.currency_code)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {refs.length > 0 && (
+          <div className="space-y-1 pt-1 border-t border-[#E5E2DC] dark:border-border">
+            <div className="text-[11px] font-medium text-foreground">
+              {t(`退款记录 (${refs.length})`, `Refunds (${refs.length})`)}
+            </div>
+            {refs.map(r => (
+              <div
+                key={r.id}
+                className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Badge variant="outline" className="text-[10px]">
+                    {r.status}
+                  </Badge>
+                  <span className="font-mono truncate">{r.provider_refund_id || r.id}</span>
+                  {r.note && <span className="truncate">· {r.note}</span>}
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span>{formatShanghaiDateTime(r.created_at, locale)}</span>
+                  <span className="font-semibold text-red-600 dark:text-red-400">
+                    -{formatMoney(r.amount_cents, item.currency_code)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {item.receipt && <OceanReceiptBlock receipt={item.receipt} t={t} />}
+      </div>
+    )
+  }
+
+  const savedRecipientEmail = (detail?.recipient_email || '').trim()
+  const hasUnsavedEmailChange = editEmail.trim() !== savedRecipientEmail
+
+  return (
+    <>
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-2xl p-0 flex flex-col bg-card border-l border-[#E5E2DC] dark:border-border"
+          data-testid="payment-bill-detail-sheet"
+        >
+          <SheetHeader className="px-6 py-4 border-b border-[#E5E2DC] dark:border-border">
+            <div className="flex items-center justify-between gap-3 pr-6">
+              <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                <SheetTitle className="text-base font-semibold text-foreground tabular-nums">
+                  {detail ? `#${detail.display_number}` : billRef ? `#${billRef.ref}` : t('账单详情', 'Bill Detail')}
+                </SheetTitle>
+                {detail && (
+                  <Badge variant="muted" className="text-[11px]">
+                    {translateBillOrigin(detail.origin, locale)}
+                  </Badge>
+                )}
+                {isPathB && (
+                  <Badge
+                    variant="outline"
+                    className="text-[11px] border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                    data-testid="detail-woo-readonly-badge"
+                  >
+                    {t('老 Woo 实付回执（只读）', 'Legacy Woo Receipt (Read-Only)')}
+                  </Badge>
+                )}
+              </div>
+              {detail && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 px-2"
+                  onClick={() => billRef && void loadDetail(billRef, { preserveOnError: true })}
+                  aria-label={t('刷新详情', 'Refresh detail')}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+            <SheetDescription className="sr-only">
+              {t('支付账单详情抽屉', 'Payment bill detail drawer')}
+            </SheetDescription>
+          </SheetHeader>
+
+          <ScrollArea className="flex-1">
+            <div className="p-6 space-y-5">
+              {loading && !detail ? (
+                <div className="space-y-3" data-testid="detail-loading">
+                  <Skeleton className="h-24 w-full rounded-xl" />
+                  <Skeleton className="h-16 w-full rounded-xl" />
+                  <Skeleton className="h-32 w-full rounded-xl" />
+                </div>
+              ) : error && !detail ? (
+                <Alert variant="destructive" data-testid="detail-error">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>{t('加载失败', 'Failed to Load')}</AlertTitle>
+                  <AlertDescription className="flex items-center justify-between gap-2">
+                    <span>{error}</span>
+                    {billRef && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="bg-background"
+                        onClick={() => void loadDetail(billRef)}
+                      >
+                        {t('重试', 'Retry')}
+                      </Button>
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : detail ? (
+                <>
+                  {/* Top Summary Card */}
+                  <div className="rounded-xl border border-[#E5E2DC] dark:border-border bg-[#F7F6F3]/50 dark:bg-muted/20 p-4 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-sm font-semibold text-foreground break-words">
+                          {detail.title || `#${detail.display_number}`}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusDotPill
+                            tone={billStatusTone(detail.payment_status)}
+                            label={translateBillStatus(detail.payment_status, locale)}
+                          />
+                          {detail.risk_status === 'review' ? (
+                            <StatusDotPill tone="amber" label={t('需复核', 'Review')} />
+                          ) : (
+                            <Badge variant="muted" className="text-[11px]">
+                              {t('风险正常', 'Risk Clear')}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <div className="text-2xl font-bold tracking-tight text-foreground">
+                          {formatMoney(detail.gross_cents, detail.currency_code)}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground uppercase">
+                          {detail.currency_code}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 4 Monetary Totals */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[#E5E2DC] dark:border-border text-xs tabular-nums">
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">{t('毛额', 'Gross')}</div>
+                        <div className="font-semibold text-foreground">
+                          {formatMoney(detail.gross_cents, detail.currency_code)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">{t('已收', 'Captured')}</div>
+                        <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                          {formatMoney(detail.captured_cents, detail.currency_code)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">{t('已退', 'Refunded')}</div>
+                        <div
+                          className={
+                            detail.refunded_cents > 0
+                              ? 'font-semibold text-red-600 dark:text-red-400'
+                              : 'font-semibold text-foreground'
+                          }
+                        >
+                          {formatMoney(detail.refunded_cents, detail.currency_code)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">{t('净收', 'Net')}</div>
+                        <div className="font-semibold text-foreground">
+                          {formatMoney(detail.net_cents, detail.currency_code)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Timestamps & Identifiers */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 pt-2 border-t border-[#E5E2DC] dark:border-border text-xs">
+                      <div className="tabular-nums">
+                        <span className="text-muted-foreground">{t('实付时间 (上海)', 'Paid (Shanghai)')}: </span>
+                        <span className="font-medium text-foreground" data-testid="detail-paid-at">
+                          {formatShanghaiDateTime(detail.paid_at, locale, { withSeconds: true })}
+                        </span>
+                        <span className="ml-1.5 text-[10px] text-muted-foreground">
+                          ({translateBillTimeBasis(detail.time_basis, locale)})
+                        </span>
+                      </div>
+                      <div className="tabular-nums">
+                        <span className="text-muted-foreground">{t('创建时间', 'Created')}: </span>
+                        <span className="text-foreground">
+                          {formatShanghaiDateTime(detail.created_at, locale)}
+                        </span>
+                      </div>
+                      {(detail.creator_name || detail.created_by) && (
+                        <div>
+                          <span className="text-muted-foreground">{t('创建人', 'Created By')}: </span>
+                          <span className="text-foreground">{detail.creator_name || detail.created_by}</span>
+                        </div>
+                      )}
+                      {detail.medusa_order_id && (
+                        <div className="truncate">
+                          <span className="text-muted-foreground">Medusa ID: </span>
+                          <span className="font-mono text-foreground">{detail.medusa_order_id}</span>
+                        </div>
+                      )}
+                      {detail.woo_order_number && (
+                        <div>
+                          <span className="text-muted-foreground">Woo #: </span>
+                          <span className="font-mono text-foreground">{detail.woo_order_number}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Risk / Legacy Review Alert */}
+                  {(detail.risk_status === 'review' ||
+                    detail.risk_reasons.length > 0 ||
+                    detail.legacy_receipt_review) && (
+                    <Alert variant="warning" data-testid="detail-risk-alert">
+                      <ShieldAlert className="h-4 w-4" />
+                      <AlertTitle>
+                        {detail.legacy_receipt_review
+                          ? t('老 Woo 回执需人工复核', 'Legacy Woo Receipt Needs Review')
+                          : t('风险复核提示', 'Risk Review Flagged')}
+                      </AlertTitle>
+                      <AlertDescription>
+                        {detail.risk_reasons.length > 0 ? (
+                          <ul className="list-disc pl-4 space-y-0.5 text-xs">
+                            {detail.risk_reasons.map(reason => (
+                              <li key={reason}>{translateBillRiskReason(reason, locale)}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <span className="text-xs">
+                            {t('该笔历史回执包含异常标记，请核对下方流水时间线。', 'Check the receipt timeline below.')}
+                          </span>
+                        )}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {/* Action Bar (strictly gated by source & capabilities) */}
+                  <div className="flex flex-wrap items-center gap-2" data-testid="detail-action-bar">
+                    {isPathA && detail.capabilities.can_copy_payment_url && detail.payment_url && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="bg-primary text-primary-foreground hover:bg-primary/90"
+                          onClick={() =>
+                            void copyText(
+                              'payment_url',
+                              detail.payment_url!,
+                              t('支付链接已复制', 'Payment link copied')
+                            )
+                          }
+                          data-testid="detail-copy-payment-url"
+                        >
+                          {copiedKey === 'payment_url' ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          <span>{t('复制支付链接', 'Copy Link')}</span>
+                        </Button>
+                        <Button type="button" size="sm" variant="outline" asChild>
+                          <a href={detail.payment_url} target="_blank" rel="noreferrer">
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>{t('打开支付页', 'Open Page')}</span>
+                          </a>
+                        </Button>
+                      </>
+                    )}
+
+                    {detail.capabilities.can_export_pdf && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={exportingPdf}
+                        onClick={() => void handleExportPdf()}
+                        data-testid="detail-export-pdf"
+                      >
+                        <FileDown className="h-3.5 w-3.5" />
+                        <span>{exportingPdf ? t('导出中...', 'Exporting...') : t('导出 PDF', 'Export PDF')}</span>
+                      </Button>
+                    )}
+
+                    {isPathA && detail.capabilities.can_resend && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={resending || !savedRecipientEmail || hasUnsavedEmailChange}
+                        onClick={() => void handleResend()}
+                        data-testid="detail-resend-email"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        <span>{resending ? t('发送中...', 'Sending...') : t('重发邮件', 'Resend Email')}</span>
+                      </Button>
+                    )}
+
+                    {isPathA && detail.capabilities.can_void && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-900 dark:text-red-400"
+                        onClick={() => {
+                          setVoidError(null)
+                          setVoidDialogOpen(true)
+                        }}
+                        data-testid="detail-void-btn"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        <span>{t('作废账单', 'Void Bill')}</span>
+                      </Button>
+                    )}
+                  </div>
+
+                  {/* Single-Bill Oceanpayment Limit Switch (Path A + capability) */}
+                  {isPathA && detail.capabilities.can_manage_payment_limit && (
+                    <div
+                      className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E2DC] dark:border-border bg-background px-4 py-3"
+                      data-testid="detail-ocean-limit-row"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-foreground">
+                          {t('单笔 Oceanpayment 限额豁免', 'Oceanpayment Limit Exemption')}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {detail.no_ocean_limit
+                            ? t('当前已豁免，允许大额银行卡支付', 'Exempted: allows Oceanpayment above threshold')
+                            : t('按店铺默认限额校验', 'Standard threshold enforced')}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={detail.no_ocean_limit === true}
+                        disabled={togglingOcean}
+                        onCheckedChange={checked => void handleToggleOceanLimit(checked)}
+                        aria-label={t('单笔 Oceanpayment 限额豁免', 'Oceanpayment Limit Exemption')}
+                        data-testid="detail-ocean-limit-switch"
+                      />
+                    </div>
+                  )}
+
+                  {/* Line Items */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-foreground">
+                      {t('商品明细', 'Line Items')}
+                    </div>
+                    <div className="rounded-lg border border-[#E5E2DC] dark:border-border overflow-hidden">
+                      {detail.items.length === 0 ? (
+                        <div className="p-3 text-xs text-muted-foreground">—</div>
+                      ) : (
+                        <div className="divide-y divide-[#E5E2DC] dark:divide-border">
+                          {detail.items.map((item, idx) => (
+                            <div
+                              key={`${item.title}-${idx}`}
+                              className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs bg-background"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium text-foreground break-words">
+                                  {item.title}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground tabular-nums">
+                                  {item.quantity} × {formatBillMoneyOrDash(item.unit_price_cents, detail.currency_code)}
+                                </div>
+                              </div>
+                              <div className="font-semibold text-foreground tabular-nums shrink-0">
+                                {formatBillMoneyOrDash(item.total_cents, detail.currency_code)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Contact & Note */}
+                  <div className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-4 space-y-3">
+                    <div className="text-xs font-semibold text-foreground">
+                      {t('收件人 / 核实付款邮箱与备注', 'Contact & Note')}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {isPathB ? t('Woo 账单邮箱', 'Woo Billing Email') : t('收件邮箱', 'Recipient Email')}
+                        </div>
+                        <div className="font-medium text-foreground break-all mt-0.5">
+                          {detail.recipient_email || '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {t('核实付款邮箱', 'Verified Payer Email')}
+                        </div>
+                        <div className="font-medium text-foreground break-all mt-0.5">
+                          {detail.payer_email || '—'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {isPathA && detail.capabilities.can_edit_contact ? (
+                      <form onSubmit={handleSaveContact} className="space-y-3 pt-2 border-t border-[#E5E2DC] dark:border-border">
+                        {contactError && (
+                          <Alert variant="warning" data-testid="detail-contact-error">
+                            <AlertDescription className="text-xs">{contactError}</AlertDescription>
+                          </Alert>
+                        )}
+                        <div className="space-y-1">
+                          <Label htmlFor="detail-edit-email" className="text-xs">
+                            {t('更新收件邮箱', 'Recipient Email')}
+                          </Label>
+                          <Input
+                            id="detail-edit-email"
+                            type="email"
+                            maxLength={254}
+                            value={editEmail}
+                            onChange={e => setEditEmail(e.target.value)}
+                            placeholder="customer@example.com"
+                            disabled={savingContact}
+                            className="h-9 text-xs"
+                            data-testid="detail-edit-email"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="detail-edit-note" className="text-xs">
+                            {t('客户可见备注', 'Customer Note')}
+                          </Label>
+                          <Textarea
+                            id="detail-edit-note"
+                            rows={2}
+                            maxLength={MAX_MANUAL_INVOICE_NOTE_LENGTH}
+                            value={editNote}
+                            onChange={e => setEditNote(e.target.value)}
+                            disabled={savingContact}
+                            className="text-xs"
+                            data-testid="detail-edit-note"
+                          />
+                        </div>
+                        <div className="flex items-center justify-end">
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={savingContact}
+                            data-testid="detail-save-contact"
+                          >
+                            {savingContact ? t('保存中...', 'Saving...') : t('保存邮箱与备注', 'Save Contact')}
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      detail.note && (
+                        <div className="pt-2 border-t border-[#E5E2DC] dark:border-border text-xs">
+                          <div className="text-[11px] text-muted-foreground">{t('备注', 'Note')}</div>
+                          <div className="mt-0.5 whitespace-pre-wrap text-foreground">{detail.note}</div>
+                        </div>
+                      )
+                    )}
+                  </div>
+
+                  {/* Billing & Shipping Addresses */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <AddressCard
+                      title={t('账单地址', 'Billing Address')}
+                      address={detail.billing_address}
+                      emptyLabel="—"
+                    />
+                    <AddressCard
+                      title={t('收货地址', 'Shipping Address')}
+                      address={detail.shipping_address}
+                      emptyLabel="—"
+                    />
+                  </div>
+
+                  {/* Path B: Woo Legacy Receipt Events Timeline */}
+                  {isPathB && (
+                    <div className="space-y-2.5" data-testid="detail-woo-receipt-events">
+                      <div className="text-xs font-semibold text-foreground">
+                        {t(`老 Woo 实付回执时间线 (${detail.receipt_events.length})`, `Woo Receipt Timeline (${detail.receipt_events.length})`)}
+                      </div>
+                      {detail.receipt_events.length === 0 ? (
+                        <div className="rounded-lg border border-[#E5E2DC] dark:border-border p-3 text-xs text-muted-foreground">
+                          —
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {detail.receipt_events.map((ev, idx) => (
+                            <div
+                              key={`${ev.transaction_id}-${ev.state}-${idx}`}
+                              className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-3.5 space-y-1.5"
+                              data-testid={`woo-receipt-event-${idx}`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <StatusDotPill
+                                    tone={receiptEventTone(ev.state)}
+                                    label={translateReceiptEventState(ev.state, locale)}
+                                  />
+                                  <span className="text-xs font-medium text-foreground">
+                                    {translateBillGateway(ev.method, locale)}
+                                  </span>
+                                </div>
+                                <span className="text-xs font-semibold tabular-nums text-foreground">
+                                  {formatMoney(ev.amount_cents, detail.currency_code)}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <span>{t('流水号', 'Tx ID')}:</span>
+                                  <span className="font-mono text-foreground truncate">
+                                    {ev.transaction_id || '—'}
+                                  </span>
+                                  {ev.transaction_id && (
+                                    <button
+                                      type="button"
+                                      className="text-muted-foreground hover:text-foreground cursor-pointer"
+                                      onClick={() =>
+                                        void copyText(
+                                          `woo-tx-${idx}`,
+                                          ev.transaction_id,
+                                          t('流水号已复制', 'Tx ID copied')
+                                        )
+                                      }
+                                    >
+                                      {copiedKey === `woo-tx-${idx}` ? (
+                                        <Check className="h-3 w-3 text-emerald-600" />
+                                      ) : (
+                                        <Copy className="h-3 w-3" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                                <span className="tabular-nums">
+                                  {formatShanghaiDateTime(ev.created_at, locale, { withSeconds: true })}
+                                  {' · '}
+                                  {translateBillTimeBasis(ev.time_basis, locale)}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Path A: Payments, Captures, Refunds, Attempts, Notifications & Audit History */}
+                  {isPathA && (
+                    <>
+                      <div className="space-y-2.5">
+                        <div className="text-xs font-semibold text-foreground">
+                          {t(`支付与入账记录 (${detail.payments.length})`, `Payments & Captures (${detail.payments.length})`)}
+                        </div>
+                        {detail.payments.length === 0 ? (
+                          <div className="rounded-lg border border-[#E5E2DC] dark:border-border p-3 text-xs text-muted-foreground">
+                            {t('暂无已确认支付记录', 'No confirmed payment records')}
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {detail.payments.map(p => renderAttemptCard(p, false))}
+                          </div>
+                        )}
+
+                        {unlinkedRefunds.length > 0 && (
+                          <div className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-3.5 space-y-1.5">
+                            <div className="text-xs font-semibold text-foreground">
+                              {t('退款记录', 'Refunds')}
+                            </div>
+                            {unlinkedRefunds.map(r => (
+                              <div
+                                key={r.id}
+                                className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {r.status}
+                                  </Badge>
+                                  <span className="font-mono">{r.provider_refund_id || r.id}</span>
+                                </div>
+                                <span className="font-semibold text-red-600 dark:text-red-400">
+                                  -{formatMoney(r.amount_cents, detail.currency_code)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {detail.ocean_verified_receipt &&
+                          !detail.payments.some(p => p.receipt?.payment_id === detail.ocean_verified_receipt?.payment_id) && (
+                            <OceanReceiptBlock receipt={detail.ocean_verified_receipt} t={t} />
+                          )}
+                      </div>
+
+                      {detail.attempts.length > 0 && (
+                        <div className="space-y-2.5">
+                          <div className="text-xs font-semibold text-foreground">
+                            {t(`支付尝试 (${detail.attempts.length})`, `Payment Attempts (${detail.attempts.length})`)}
+                          </div>
+                          <div className="space-y-2">
+                            {detail.attempts.map(a => renderAttemptCard(a, true))}
+                          </div>
+                        </div>
+                      )}
+
+                      {detail.notifications.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="text-xs font-semibold text-foreground">
+                            {t(`邮件通知记录 (${detail.notifications.length})`, `Email Notifications (${detail.notifications.length})`)}
+                          </div>
+                          <div className="rounded-lg border border-[#E5E2DC] dark:border-border divide-y divide-[#E5E2DC] dark:divide-border overflow-hidden">
+                            {detail.notifications.map((n, idx) => (
+                              <div
+                                key={`${n.type}-${idx}`}
+                                className="px-3.5 py-2.5 bg-background text-xs flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-medium text-foreground">{n.type}</span>
+                                    {n.state && (
+                                      <Badge variant="outline" className="text-[10px]">
+                                        {n.state}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-muted-foreground truncate">
+                                    {n.recipient || '—'} · {t(`${n.attempts} 次尝试`, `${n.attempts} attempts`)}
+                                  </div>
+                                  {n.last_error && (
+                                    <div className="text-[11px] text-red-600 dark:text-red-400 break-words">
+                                      {n.last_error}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                                  {formatShanghaiDateTime(n.sent_at, locale)}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Audit History with Cursor Pagination */}
+                      <div className="space-y-2.5" data-testid="detail-audit-section">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                            <History className="h-3.5 w-3.5 text-muted-foreground" />
+                            <span>
+                              {t(`审计历史 (${detail.audit_history.length})`, `Audit History (${detail.audit_history.length})`)}
+                            </span>
+                          </div>
+                          {detail.audit_history.length > 0 && (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() =>
+                                  setExpandedAuditIds(new Set(detail.audit_history.map(e => e.id)))
+                                }
+                              >
+                                {t('全部展开', 'Expand All')}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() => setExpandedAuditIds(new Set())}
+                              >
+                                {t('全部收起', 'Collapse')}
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+
+                        {detail.audit_history.length === 0 ? (
+                          <div className="rounded-lg border border-[#E5E2DC] dark:border-border p-3 text-xs text-muted-foreground">
+                            —
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {detail.audit_history.map(event => {
+                              const diffs = extractAuditDiffEntries(
+                                event.before_value,
+                                event.after_value
+                              )
+                              const isExpanded = expandedAuditIds.has(event.id)
+                              const actorLabel =
+                                event.actor === 'payment_link'
+                                  ? t('客户支付页', 'Customer')
+                                  : event.actor_name || event.actor
+                              return (
+                                <div
+                                  key={event.id}
+                                  className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-3 space-y-1.5"
+                                  data-testid={`audit-event-${event.id}`}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-medium text-foreground">
+                                        {formatAuditEventTitle(event, locale)}
+                                      </div>
+                                      <div className="text-[11px] text-muted-foreground">
+                                        {actorLabel ? `${actorLabel} · ` : ''}
+                                        {translateAuditSource(event.source, locale)}
+                                      </div>
+                                    </div>
+                                    <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                                      {formatShanghaiDateTime(event.occurred_at, locale, {
+                                        withSeconds: true,
+                                      })}
+                                    </span>
+                                  </div>
+
+                                  {diffs.length > 0 && (
+                                    <div>
+                                      <button
+                                        type="button"
+                                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                                        onClick={() =>
+                                          setExpandedAuditIds(prev => {
+                                            const next = new Set(prev)
+                                            if (next.has(event.id)) next.delete(event.id)
+                                            else next.add(event.id)
+                                            return next
+                                          })
+                                        }
+                                      >
+                                        {isExpanded ? (
+                                          <ChevronDown className="h-3 w-3" />
+                                        ) : (
+                                          <ChevronRight className="h-3 w-3" />
+                                        )}
+                                        <span>
+                                          {t(`${diffs.length} 项字段变化`, `${diffs.length} changed fields`)}
+                                        </span>
+                                      </button>
+                                      {isExpanded && (
+                                        <div className="mt-2 space-y-1 rounded-md bg-[#F7F6F3] dark:bg-muted/40 p-2 text-[11px]">
+                                          {diffs.map(d => (
+                                            <div key={d.key} className="grid grid-cols-1 gap-0.5">
+                                              <span className="font-medium text-foreground">
+                                                {translateAuditFieldLabel(d.key, locale)}
+                                              </span>
+                                              <div className="text-muted-foreground break-all">
+                                                {event.before_value !== null ? (
+                                                  <>
+                                                    <span>
+                                                      {formatAuditFieldValue(
+                                                        d.key,
+                                                        d.before,
+                                                        locale,
+                                                        detail.currency_code
+                                                      )}
+                                                    </span>
+                                                    <span className="mx-1.5 text-foreground">→</span>
+                                                  </>
+                                                ) : null}
+                                                <span className="text-foreground">
+                                                  {formatAuditFieldValue(
+                                                    d.key,
+                                                    d.after,
+                                                    locale,
+                                                    detail.currency_code
+                                                  )}
+                                                </span>
+                                              </div>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+
+                        {detail.audit_next_cursor && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="w-full"
+                            disabled={loadingMoreAudit}
+                            onClick={() => void handleLoadEarlierAudit()}
+                            data-testid="detail-load-earlier-audit"
+                          >
+                            {loadingMoreAudit
+                              ? t('加载中...', 'Loading...')
+                              : t('加载更早记录', 'Load Earlier Activity')}
+                          </Button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </>
+              ) : null}
+            </div>
+          </ScrollArea>
+        </SheetContent>
+      </Sheet>
+
+      {/* Void Confirmation Dialog (Path A only) */}
+      <Dialog open={voidDialogOpen} onOpenChange={setVoidDialogOpen}>
+        <DialogContent data-testid="void-bill-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('确认作废支付账单', 'Confirm Void Payment Bill')}</DialogTitle>
+            <DialogDescription>
+              {detail
+                ? t(
+                    `确认作废账单 #${detail.display_number}（${formatMoney(detail.gross_cents, detail.currency_code)}）？作废后客户将无法通过原支付链接付款。`,
+                    `Void bill #${detail.display_number} (${formatMoney(detail.gross_cents, detail.currency_code)})? The customer will no longer be able to pay via this link.`
+                  )
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          {voidError && (
+            <Alert variant="destructive">
+              <AlertDescription className="text-xs">{voidError}</AlertDescription>
+            </Alert>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={voiding}
+              onClick={() => setVoidDialogOpen(false)}
+            >
+              {t('取消', 'Cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={voiding}
+              onClick={() => void handleConfirmVoid()}
+              data-testid="void-bill-confirm"
+            >
+              {voiding ? t('作废中...', 'Voiding...') : t('确认作废', 'Void Bill')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}

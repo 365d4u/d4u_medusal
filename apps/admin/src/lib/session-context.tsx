@@ -6,6 +6,7 @@ import { adminApi, AdminApiError, registerUnauthorizedHandler } from './api-clie
 import { stripBasePath } from './base-path'
 import type { StaffSession } from './admin-types'
 import { resolveNavPermissions, type NavPermissions } from './permissions'
+import { isPaymentCardsWorkbenchEnabled } from './feature-flags'
 import { getPublicMedusaAdminUrl, getPublicStorefrontUrl } from './bff/config'
 import { isSafeEndSessionUrl } from './bff/cookies'
 
@@ -17,6 +18,7 @@ interface StaffSessionContextValue {
   error: string | null
   publicMedusaAdminUrl: string | null
   publicStorefrontUrl: string | null
+  paymentCardsWorkbenchEnabled: boolean
   refreshSession: () => Promise<void>
   logout: () => Promise<void>
   sidebarCounts: {
@@ -183,6 +185,9 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
     session?.public_config?.medusa_admin_url || getPublicMedusaAdminUrl()
   const publicStorefrontUrl =
     session?.public_config?.storefront_url || getPublicStorefrontUrl()
+  const paymentCardsWorkbenchEnabled = isPaymentCardsWorkbenchEnabled(
+    session?.public_config?.enable_payment_cards_workbench
+  )
 
   const contextValue = React.useMemo<StaffSessionContextValue>(
     () => ({
@@ -193,6 +198,7 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
       error,
       publicMedusaAdminUrl,
       publicStorefrontUrl,
+      paymentCardsWorkbenchEnabled,
       refreshSession,
       logout,
       sidebarCounts,
@@ -206,6 +212,7 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
       error,
       publicMedusaAdminUrl,
       publicStorefrontUrl,
+      paymentCardsWorkbenchEnabled,
       refreshSession,
       logout,
       sidebarCounts,

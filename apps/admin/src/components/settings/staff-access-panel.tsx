@@ -792,7 +792,7 @@ export function StaffAccessPanel() {
           </Badge>
         )}
         {grant.create_invoices && (
-          <Badge variant="outline">{t('可开发票', 'Invoices')}</Badge>
+          <Badge variant="outline">{t('创建与管理支付账单', 'Create & Manage Payment Bills')}</Badge>
         )}
         {grant.manage_payment_limit && (
           <Badge variant="warning">{t('限额豁免', 'Limit Override')}</Badge>
@@ -1638,7 +1638,7 @@ export function StaffAccessPanel() {
                       {/* Custom Order Role & Invoice Permissions */}
                       <div className="space-y-4 rounded-lg border border-border bg-background p-4">
                         <div className="text-xs font-semibold text-foreground">
-                          {t('定制履约角色与发票专项权限', 'Custom Order Role & Invoice Permissions')}
+                          {t('定制履约角色与支付账单专项权限', 'Custom Order Role & Payment Bills Permissions')}
                         </div>
 
                         <div className="space-y-1.5">
@@ -1677,7 +1677,7 @@ export function StaffAccessPanel() {
                             data-testid="staff-toggle-create-invoices"
                           />
                           <span className="text-sm font-medium text-foreground">
-                            {t('允许创建历史发票', 'Create Invoices')}
+                            {t('创建与管理支付账单', 'Create & Manage Payment Bills')}
                           </span>
                         </label>
 
