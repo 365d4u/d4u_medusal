@@ -1846,6 +1846,114 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
         state.orderDetailError400Id = null
       }
     })
+
+    await t.test('12. Codex R3 Regression: Back right after submitting Sophia (before q lands in URL, both 0ms and 750ms delayed nav) clears search input, URL query & restores 4 bills', async () => {
+      state.actorRole = 'superadmin'
+      state.visibleSourcesOverride = null
+      let delaySearchNav = false
+      const routePattern = `**${p('/payment-bills')}*`
+      const navHandler = async (route: import('playwright').Route) => {
+        const req = route.request()
+        if (delaySearchNav && req.headers()['rsc'] === '1') {
+          await new Promise(r => setTimeout(r, 750))
+        }
+        await route.continue()
+      }
+      await page.route(routePattern, navHandler)
+
+      try {
+        // Case A: Immediate Back (0ms nav delay) before ?q=Sophia settles in URL
+        await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+        assert.equal(await page.locator('tbody tr').count(), 4)
+
+        await page.click('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+        await page.waitForSelector('[data-testid="detail-self-serve-content"]')
+        await page.waitForFunction(
+          () => new URL(window.location.href).searchParams.get('bill') === 'self_serve_deposit:co_ss_001'
+        )
+
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(
+          () =>
+            document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0 &&
+            new URL(window.location.href).search === ''
+        )
+
+        await page.fill('[data-testid="bills-search-input"]', 'Sophia')
+        await page.click('[data-testid="bills-search-submit"]')
+        // Immediately trigger Back without waiting for q=Sophia to commit to the URL
+        await page.goBack()
+        await page.waitForFunction(() => document.querySelectorAll('tbody tr').length === 4)
+        await page.waitForTimeout(350)
+
+        assert.equal(
+          new URL(page.url()).search,
+          '',
+          `R3 Case A: URL must have no query params after immediate Back, got ${page.url()}`
+        )
+        assert.equal(
+          await page.locator('[data-testid="bills-search-input"]').inputValue(),
+          '',
+          'R3 Case A: Search input must be cleared after immediate Back'
+        )
+        assert.equal(
+          await page.locator('tbody tr').count(),
+          4,
+          'R3 Case A: Table must restore all 4 bills after immediate Back'
+        )
+
+        // Case B: Delayed search navigation (750ms RSC delay) — wait for table to show 1 row before Back, then wait 1450ms
+        await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+        assert.equal(await page.locator('tbody tr').count(), 4)
+
+        await page.click('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+        await page.waitForSelector('[data-testid="detail-self-serve-content"]')
+        await page.waitForFunction(
+          () => new URL(window.location.href).searchParams.get('bill') === 'self_serve_deposit:co_ss_001'
+        )
+
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(
+          () =>
+            document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0 &&
+            new URL(window.location.href).search === ''
+        )
+
+        delaySearchNav = true
+        await page.fill('[data-testid="bills-search-input"]', 'Sophia')
+        await page.click('[data-testid="bills-search-submit"]')
+        await page.waitForFunction(() => document.querySelectorAll('tbody tr').length === 1)
+        assert.equal(
+          new URL(page.url()).search,
+          '',
+          'R3 Case B precondition: q=Sophia must still be pending (not yet written to URL) when Back fires'
+        )
+
+        await page.goBack()
+        await page.waitForTimeout(1450)
+
+        assert.equal(
+          new URL(page.url()).search,
+          '',
+          `R3 Case B: URL must remain clean after delayed nav Back, got ${page.url()}`
+        )
+        assert.equal(
+          await page.locator('[data-testid="bills-search-input"]').inputValue(),
+          '',
+          'R3 Case B: Search input must remain empty after delayed nav Back'
+        )
+        assert.equal(
+          await page.locator('tbody tr').count(),
+          4,
+          'R3 Case B: Table must restore and keep all 4 bills after delayed nav Back'
+        )
+      } finally {
+        delaySearchNav = false
+        await page.unroute(routePattern, navHandler)
+      }
+    })
   } finally {
     if (browser) await browser.close()
     adminProc.kill('SIGTERM')

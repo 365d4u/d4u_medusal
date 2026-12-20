@@ -226,7 +226,6 @@ function PaymentBillsContent() {
     ) => {
       pruneExpiredSuperseded()
       const prevDesired = desiredUrlStateRef.current
-      const prevCanonical = serializeManagedUrlState(prevDesired)
       const nextDesired: ManagedBillsUrlState = {
         source:
           patch.source === undefined ? prevDesired.source : patch.source ? patch.source : null,
@@ -258,17 +257,88 @@ function PaymentBillsContent() {
     [pruneExpiredSuperseded, router]
   )
 
-  // P2 (R2): Explicit browser Back/Forward (popstate) is always authoritative — clear pending/superseded guards immediately
+  const applyManagedUrlState = React.useCallback(
+    (target: ManagedBillsUrlState) => {
+      const allowed = effectiveSourcesRef.current
+      const nextQ = target.q || ''
+      setSearchInput(nextQ)
+      setSubmittedQ(nextQ)
+      setSourceFilter(parseBillSourceQueryParam(target.source, allowed))
+      setOffset(0)
+
+      const parsedBill = parseBillQueryParam(target.bill)
+      if (parsedBill) {
+        if (target.action !== null) {
+          updateUrlParams({ action: null }, 'replace')
+        }
+        if (!allowed.includes(parsedBill.source)) {
+          setForbiddenDeepLink(parsedBill)
+          setActiveBill(null)
+          setDetailOpen(false)
+          setCreateOpen(false)
+          return
+        }
+        setForbiddenDeepLink(null)
+        setActiveBill(parsedBill)
+        setDetailOpen(true)
+        setCreateOpen(false)
+        return
+      }
+
+      setForbiddenDeepLink(null)
+      setDetailOpen(false)
+      setActiveBill(null)
+      if (target.action === 'new' && permissions.canCreateManualInvoices) {
+        setCreateOpen(true)
+      } else {
+        setCreateOpen(false)
+      }
+    },
+    [permissions.canCreateManualInvoices, updateUrlParams]
+  )
+
+  // P2 (R2+R3): Explicit browser Back/Forward (popstate) is always authoritative —
+  // directly parse window.location.search, sync local filter/drawer state, abort any
+  // in-flight list request, and suppress any interrupted pending navigation.
   React.useEffect(() => {
     const onPopState = () => {
-      pendingCanonicalRef.current = null
+      const normalizedPath = window.location.pathname.replace(/\/+$/, '')
+      if (!normalizedPath.endsWith('/payment-bills')) {
+        return
+      }
+
+      const targetManaged = readManagedUrlState(new URLSearchParams(window.location.search))
+      const targetCanonical = serializeManagedUrlState(targetManaged)
+
+      pruneExpiredSuperseded()
+      const interruptedPending = pendingCanonicalRef.current
       supersededCanonicalsRef.current.clear()
+      if (interruptedPending !== null && interruptedPending !== targetCanonical) {
+        supersededCanonicalsRef.current.set(
+          interruptedPending,
+          Date.now() + SUPERSEDED_NAV_TTL_MS
+        )
+      }
+      pendingCanonicalRef.current = null
+      desiredUrlStateRef.current = targetManaged
+      lastCommittedCanonicalRef.current = targetCanonical
+
+      const hadInFlightList =
+        listAbortRef.current !== null && !listAbortRef.current.signal.aborted
+      reqSeqRef.current += 1
+      listAbortRef.current?.abort()
+      listAbortRef.current = null
+
+      applyManagedUrlState(targetManaged)
+      if (hadInFlightList) {
+        setRefreshTick(n => n + 1)
+      }
     }
     window.addEventListener('popstate', onPopState)
     return () => {
       window.removeEventListener('popstate', onPopState)
     }
-  }, [])
+  }, [applyManagedUrlState, pruneExpiredSuperseded])
 
   // P1 (R2): Abort any in-flight batch PDF export on unmount
   React.useEffect(() => {
@@ -403,41 +473,9 @@ function PaymentBillsContent() {
     pendingCanonicalRef.current = null
     lastCommittedCanonicalRef.current = observedCanonical
     desiredUrlStateRef.current = observedManagedUrl
-
-    const nextQ = observedManagedUrl.q || ''
-    setSearchInput(nextQ)
-    setSubmittedQ(nextQ)
-    setSourceFilter(parseBillSourceQueryParam(observedManagedUrl.source, allowed))
-    setOffset(0)
-
-    const parsedBill = parseBillQueryParam(observedManagedUrl.bill)
-    if (parsedBill) {
-      if (observedManagedUrl.action !== null) {
-        updateUrlParams({ action: null }, 'replace')
-      }
-      if (!allowed.includes(parsedBill.source)) {
-        setForbiddenDeepLink(parsedBill)
-        setActiveBill(null)
-        setDetailOpen(false)
-        setCreateOpen(false)
-        return
-      }
-      setForbiddenDeepLink(null)
-      setActiveBill(parsedBill)
-      setDetailOpen(true)
-      setCreateOpen(false)
-      return
-    }
-
-    setForbiddenDeepLink(null)
-    setDetailOpen(false)
-    setActiveBill(null)
-    if (observedManagedUrl.action === 'new' && permissions.canCreateManualInvoices) {
-      setCreateOpen(true)
-    } else {
-      setCreateOpen(false)
-    }
+    applyManagedUrlState(observedManagedUrl)
   }, [
+    applyManagedUrlState,
     observedCanonical,
     observedManagedUrl,
     permissions.canCreateManualInvoices,
@@ -499,6 +537,9 @@ function PaymentBillsContent() {
         setErrorObj(err)
       })
       .finally(() => {
+        if (listAbortRef.current === controller) {
+          listAbortRef.current = null
+        }
         if (seq === reqSeqRef.current) {
           setLoading(false)
         }
