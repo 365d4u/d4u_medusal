@@ -1603,22 +1603,42 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
     )
 
-    // "How to Start" tab shows Start Directly with $100 Design Deposit + direct button + Talk to a Concierge First
+    // "How to Start" tab (Item 338 Plan A): 4-step process first + compact single-row action bar + warranty/shipping strip
     await p.locator('[data-custom-pdp-pill="how-to-start"]').click()
-    const howToStartCard = p.getByTestId('how-to-start-deposit-card')
-    await howToStartCard.waitFor({ state: 'visible' })
+    const howToStartPanel = p.locator('[data-custom-pdp-panel="how-to-start"]')
+    await howToStartPanel.waitFor({ state: 'visible' })
+    const howToStartPanelText = (await howToStartPanel.textContent()) ?? ''
+    assert.equal(howToStartPanelText.includes('CHOOSE HOW TO BEGIN'), false)
+    assert.equal(howToStartPanelText.includes('FASTEST START'), false)
+    assert.equal(howToStartPanelText.includes('HAVE QUESTIONS FIRST?'), false)
+    assert.equal(howToStartPanelText.includes('HOW CUSTOM ORDERS WORK'), false)
+    assert.match(howToStartPanelText, /4 Simple Steps to Your Custom Piece/)
+
+    const howToStartBar = p.getByTestId('how-to-start-action-bar')
+    await howToStartBar.waitFor({ state: 'visible' })
     assert.match(
-      (await howToStartCard.textContent()) ?? '',
-      /Start Directly with \$100 Design Deposit/
+      (await howToStartBar.textContent()) ?? '',
+      /\$100 deposit · 100% credited toward your piece\./
     )
-    assert.match((await howToStartCard.textContent()) ?? '', /100% credited/)
     assert.equal(
       (await p.getByTestId('how-to-start-deposit-cta').textContent())?.trim(),
-      'Pay $100 Deposit to Start'
+      'Pay $100 Deposit'
+    )
+    assert.equal(
+      (await p.getByTestId('how-to-start-quote-cta').textContent())?.trim(),
+      'Ask a Concierge'
     )
     await p.getByTestId('how-to-start-quote-cta').click()
     await p.getByTestId('how-to-start-quote-panel').waitFor({ state: 'visible' })
     await p.keyboard.press('Escape')
+
+    const guaranteesStrip = p.getByTestId('how-to-start-guarantees-strip')
+    await guaranteesStrip.waitFor({ state: 'visible' })
+    const guaranteesText = (await guaranteesStrip.textContent()) ?? ''
+    assert.match(guaranteesText, /1\.5-Year Free Warranty/)
+    assert.match(guaranteesText, /18-month craftsmanship & stone coverage/)
+    assert.match(guaranteesText, /Insured Global Shipping/)
+    assert.match(guaranteesText, /Free insured US & \$300\+ express/)
 
     await assertLayoutHygiene(p, 'Eligible custom PDP desktop')
 
@@ -1641,8 +1661,15 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       'Get Price'
     )
     await page!.locator('[data-custom-pdp-pill="how-to-start"]').click()
-    assert.equal(await page!.getByTestId('how-to-start-deposit-card').count(), 0)
     assert.equal(await page!.getByTestId('how-to-start-deposit-cta').count(), 0)
+    assert.match(
+      (await page!.getByTestId('how-to-start-action-bar').textContent()) ?? '',
+      /Ready to begin\? Share your idea with a concierge\./
+    )
+    assert.equal(
+      (await page!.getByTestId('how-to-start-quote-cta').textContent())?.trim(),
+      'Ask a Concierge'
+    )
 
     // 3. No-deposit custom PDP (`deposit_cents: null`) hides deposit CTA & preserves Stage 1
     await page!.goto('/product/one-of-one-crown-chain', { waitUntil: 'networkidle' })
@@ -1652,7 +1679,14 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       'Get Price'
     )
     await page!.locator('[data-custom-pdp-pill="how-to-start"]').click()
-    assert.equal(await page!.getByTestId('how-to-start-deposit-card').count(), 0)
+    assert.equal(await page!.getByTestId('how-to-start-deposit-cta').count(), 0)
+    assert.match(
+      (await page!.getByTestId('how-to-start-action-bar').textContent()) ?? '',
+      /Ready to begin\? Share your idea with a concierge\./
+    )
+    await page!.getByTestId('how-to-start-quote-cta').click()
+    await page!.getByTestId('how-to-start-quote-panel').waitFor({ state: 'visible' })
+    await page!.keyboard.press('Escape')
   })
 
   it('redirects logged-out customers cleanly to /account/login?next=%2Fproduct%2F... and returns back to the product page after sign-in', async () => {
