@@ -891,10 +891,13 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
         methods:[...methods,appleMethod,{id:plan,enabled:true,label:'Klarna'},{id:plan2,label:'Afterpay',enabled:true}],
         applepay_enabled:true,applepay_hosted:true,ocean_sandbox:false,ocean:{enabled:true,threshold:1000},
       }})
-      if (action==='status' && !closed) return route.fulfill({json:attempt})
+      if (action==='status' && !closed) return route.fulfill({json:cancelCalls
+        ? {...attempt,state:'expired',action:undefined} : attempt})
       if (action==='cancel') {
         assert.deepEqual(route.request().postDataJSON(),{ref:attempt.attempt_ref})
         if (++cancelCalls===1) return route.fulfill({status:409,json:{code:'CANCELLATION_UNCONFIRMED'}})
+        if (cancelCalls===2) return route.fulfill({status:404,json:{code:'ATTEMPT_NOT_FOUND'}})
+        assert.equal(cancelCalls,3)
         closed = true
         return route.fulfill({json:{...attempt,state:'cancelled',safe_to_retry:true,action:undefined}})
       }
@@ -910,7 +913,14 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.getByText(/Cancellation has not been confirmed/).waitFor()
     assert.ok(await page.getByTestId('payment-method-'+apple).isDisabled())
     await cancel.click()
+    await page.getByText(/The payment window has closed/).waitFor()
+    assert.ok(await page.getByTestId('payment-method-'+plan2).isDisabled())
+    assert.doesNotMatch(await page.locator('main').innerText(),/could not find an active checkout session/i)
+    await cancel.click()
     await page.getByTestId('payment-method-'+plan2).click()
+    assert.equal(await page.getByText('Pending Klarna payment').count(),0)
+    assert.equal(await page.getByText('Payment Notice').count(),0)
+    assert.equal(cancelCalls,3)
     assert.equal(await page.getByTestId('payment-method-'+plan2).getAttribute('aria-checked'),'true')
     await page.getByTestId('payment-method-'+apple).click()
     assert.doesNotMatch(await page.locator('main').innerText(),/oceanpayment/i)

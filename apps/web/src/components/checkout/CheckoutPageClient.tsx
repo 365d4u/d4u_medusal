@@ -212,7 +212,8 @@ export function CheckoutPageClient() {
   const [paymentError, setPaymentError] = useState<string | null>(null)
   const [pendingRecoveryHint, setPendingRecoveryHint] = useState(false)
   const [pendingAttempt, setPendingAttempt] = useState<PublicCheckoutAttemptView | null>(null)
-  const [recovering, setRecovering] = useState(false)
+  const [recoveryAction, setRecoveryAction] = useState<'resume' | 'check' | 'cancel' | null>(null)
+  const recovering = recoveryAction !== null
   const recoveryRead = useRef(0)
   const pending = pendingAttempt && pendingAttempt.cart_id === cart?.id ? pendingAttempt : null
   const [activeAttempt, setActiveAttempt] =
@@ -345,7 +346,7 @@ export function CheckoutPageClient() {
     setPendingRecoveryHint(false)
     recoveryRead.current++
     setPendingAttempt(null)
-    setRecovering(false)
+    setRecoveryAction(null)
     setActiveAttempt(null)
     setPromoCode('')
     setPromoFeedback(null)
@@ -658,6 +659,9 @@ export function CheckoutPageClient() {
     } else if (attempt.state === 'captured_order_pending') {
       router.replace('/checkout/return?ref=' + encodeURIComponent(attempt.attempt_ref))
     } else if (attempt.safe_to_retry) {
+      if (installmentMethod(attempt.provider_id)) {
+        setSelectedProvider(current => current === attempt.provider_id ? null : current)
+      }
       setPendingAttempt(null)
       setActiveAttempt(null)
       setPaymentError(null)
@@ -738,7 +742,7 @@ export function CheckoutPageClient() {
   const recover = async (action: 'resume' | 'check' | 'cancel') => {
     if (!pending || !cart || recovering || paymentSubmitting) return
     const seq = ++recoveryRead.current
-    setRecovering(true)
+    setRecoveryAction(action)
     setPaymentError(null)
     try {
       const latest = action === 'cancel'
@@ -752,9 +756,25 @@ export function CheckoutPageClient() {
         continueAttempt(latest, pending.provider_id)
       }
     } catch (err) {
-      if (seq === recoveryRead.current) setPaymentError(describeCheckoutError(err))
+      if (seq !== recoveryRead.current) return
+      if (err instanceof StoreApiError && (err.code === 'CHECKOUT_SESSION_MISSING' || err.code === 'ATTEMPT_NOT_FOUND')) {
+        // A different tab may have switched the bound attempt. Never cancel
+        // that new attempt, or treat a missing session as proof of closure.
+        try {
+          const current = await fetchCheckoutStatus()
+          if (seq !== recoveryRead.current) return
+          if (current.cart_id === cart.id) {
+            restoreAttempt(current)
+            if (current.attempt_ref !== pending.attempt_ref || current.safe_to_retry ||
+                current.state === 'completed' || current.state === 'captured_order_pending') return
+          }
+        } catch { /* No verified result. Keep the payment locked. */ }
+        if (seq === recoveryRead.current) {
+          setPaymentError('We could not confirm this payment. Refresh checkout to check again. If you already paid, do not pay again.')
+        }
+      } else setPaymentError(describeCheckoutError(err))
     } finally {
-      if (seq === recoveryRead.current) setRecovering(false)
+      if (seq === recoveryRead.current) setRecoveryAction(null)
     }
   }
 
@@ -973,6 +993,10 @@ export function CheckoutPageClient() {
       }
 
       if (attempt.state === 'expired') {
+        if (!attempt.safe_to_retry) {
+          restoreAttempt(attempt)
+          return
+        }
         setPaymentError(
           'Your previous checkout session expired. Please refresh your bag or try another payment method.'
         )
@@ -1147,7 +1171,7 @@ export function CheckoutPageClient() {
           </Alert>
         ) : null}
 
-        {cancelledBanner ? (
+        {cancelledBanner && !pending ? (
           <Alert variant="info" title="Payment Cancelled">
             Your previous payment redirect was cancelled before completion. Your
             shopping bag is intact — review your details and choose a payment
@@ -1259,7 +1283,9 @@ export function CheckoutPageClient() {
               <div id="checkout-payment-notice" className="empty:hidden space-y-3">
               {pending && (
                 <Alert variant="info" title={'Pending ' + pendingName + ' payment'} className="break-words">
-                  <p className="mb-3">We are checking your previous payment automatically. If you have already paid, please do not pay again.</p>
+                  <p className="mb-3">{pendingPlan && pending.state === 'expired'
+                    ? 'The payment window has closed. If you did not pay, cancel this payment to choose another method. If you paid, check the status before continuing.'
+                    : 'We are checking your previous payment automatically. If you have already paid, please do not pay again.'}</p>
                   <div className="flex flex-wrap gap-3">
                     {pending.state === 'awaiting_provider' && pending.action && pending.cart_revision === cart.cart_revision && (
                       <Button type="button" size="sm" disabled={recovering} onClick={() => void recover('resume')}>
@@ -1272,9 +1298,9 @@ export function CheckoutPageClient() {
                     {pendingPlan && ['awaiting_provider', 'expired'].includes(pending.state) &&
                       <button type="button" className="underline" disabled={recovering} onClick={() => {
                         if (window.confirm('Cancel the unfinished ' + pendingPlan + ' payment and choose another method?')) void recover('cancel')
-                      }}>Cancel {pendingPlan} and change payment method</button>}
+                      }}>{recoveryAction === 'cancel' ? 'Confirming cancellation…' : 'Cancel ' + pendingPlan + ' and change payment method'}</button>}
                   </div>
-                  {pending.state === 'expired' && <p className="mt-2">The payment window has expired. Contact {SITE_CONTACT_CONFIG.email.displayValue} if the status does not update.</p>}
+                  {!pendingPlan && pending.state === 'expired' && <p className="mt-2">The payment window has expired. Contact {SITE_CONTACT_CONFIG.email.displayValue} if the status does not update.</p>}
                 </Alert>
               )}
               {paymentError ? (

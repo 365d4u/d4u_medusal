@@ -1,4 +1,4 @@
-import { describe, it, beforeEach } from 'node:test'
+import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -564,12 +564,13 @@ describe('Phase 4B BFF Strict Origin Whitelist, Exact JSON MIME, and Streaming 3
 })
 
 describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, Bounds & Timeout', () => {
-  beforeEach((t) => {
+  let socketLifetime: ReturnType<typeof setTimeout>
+  beforeEach(() => {
     resetBffRefreshStateForTests()
     // Mock fetch has no live socket to keep Node running for the server's unref'ed deadlines.
-    const socketLifetime = setTimeout(() => {}, 30_000)
-    t.after(() => clearTimeout(socketLifetime))
+    socketLifetime = setTimeout(() => {}, 30_000)
   })
+  afterEach(() => clearTimeout(socketLifetime))
 
   it('NEVER refreshes, replays, or clears cookies on business 401 (INVALID_OR_EXPIRED_CODE / INVALID_CREDENTIALS)', async () => {
     assert.equal(NON_SESSION_401_CODES.has('INVALID_OR_EXPIRED_CODE'), true)

@@ -3798,15 +3798,19 @@ export const handleCheckoutPaymentPost = cartEndpoint(async (request, options) =
   }
 
   let view: StorefrontCheckoutAttemptView
+  let actualBinding: CheckoutBinding
   try {
     view = parseStorefrontCheckoutAttemptView(attemptRes.body)
+    if (view.cart_id !== cartId || !CHECKOUT_REF_PATTERN.test(view.attempt_ref)) {
+      throw new StorefrontContractError('Invalid checkout identity')
+    }
     if (binding !== existingChk && (
       (attemptRes.status !== 200 && attemptRes.status !== 201) ||
-      view.cart_id !== cartId || view.cart_revision !== binding.cart_revision ||
-      view.provider_id !== binding.provider_id || !CHECKOUT_REF_PATTERN.test(view.attempt_ref)
+      view.cart_revision !== binding.cart_revision || view.provider_id !== binding.provider_id
     )) {
       throw new StorefrontContractError('Invalid recovered attempt')
     }
+    actualBinding = bindingForAttempt(view, binding, currentEpoch, secret)
   } catch {
     return jsonBffResponse(
       {
@@ -3850,9 +3854,7 @@ export const handleCheckoutPaymentPost = cartEndpoint(async (request, options) =
     // `safe_to_retry === false`: retain & bind attempt_ref + capability_token for reconciliation.
     const boundCookie: CheckoutCookiePayload = {
       cart_id: view.cart_id,
-      cart_revision: view.cart_revision,
-      provider_id: binding.provider_id,
-      idempotency_key: binding.idempotency_key,
+      ...actualBinding,
       attempt_epoch: currentEpoch,
       attempt_ref: view.attempt_ref,
       capability_token: view.capability_token ?? capabilityToken,
@@ -3874,6 +3876,25 @@ export const handleCheckoutPaymentPost = cartEndpoint(async (request, options) =
   })
 })
 
+// A signed-in shopper may start PayPal and get back an earlier Klarna attempt.
+// Keep the original key only when it actually belongs to the returned payment.
+function bindingForAttempt(
+  view: StorefrontCheckoutAttemptView, previous: CheckoutBinding, epoch: number, secret: string
+): CheckoutBinding {
+  const provider = ALLOWED_STOREFRONT_PROVIDERS.find(id => id === view.provider_id)
+  if (!provider || !SHA256_HEX_PATTERN.test(view.cart_revision)) {
+    throw new StorefrontContractError('Invalid checkout binding')
+  }
+  const same = previous.provider_id === provider && previous.cart_revision === view.cart_revision
+  return {
+    provider_id: provider,
+    cart_revision: view.cart_revision,
+    idempotency_key: same ? previous.idempotency_key : deriveCheckoutAttemptCredentials(
+      secret, view.cart_id, epoch, view.cart_revision, provider
+    ).idempotency_key,
+  }
+}
+
 // --- 10. GET /account/api/checkout/status & POST /account/api/checkout/complete ---
 
 function resolveBoundAttemptFromCookie(
@@ -3883,7 +3904,7 @@ function resolveBoundAttemptFromCookie(
   nowMs: number,
   optionalRef?: string | null
 ):
-  | { ok: true; attempt_ref: string; capability_token: string }
+  | { ok: true; attempt_ref: string; capability_token: string; checkout: CheckoutCookiePayload }
   | { ok: false; response: Response } {
   const parsedChk = readSignedCheckoutCookie(request, secret, nowMs)
   if (!parsedChk.payload || !parsedChk.payload.attempt_ref) {
@@ -3926,6 +3947,33 @@ function resolveBoundAttemptFromCookie(
     ok: true,
     attempt_ref: parsedChk.payload.attempt_ref,
     capability_token: parsedChk.payload.capability_token,
+    checkout: parsedChk.payload,
+  }
+}
+
+async function readBoundStatus(
+  request: Request, options: BffRuntimeOptions, checkout: CheckoutCookiePayload
+): Promise<StorefrontCheckoutAttemptView | Response> {
+  if (!checkout.attempt_ref) throw new StorefrontContractError('Missing checkout reference')
+  const status = await callMedusaStore(request, {
+    ...options,
+    method: 'GET',
+    path: `/store/checkout/attempts/${encodeURIComponent(checkout.attempt_ref)}`,
+    extraHeaders: { 'X-D4U-Checkout-Capability': checkout.capability_token },
+    authMode: 'none',
+  })
+  if (!status.ok) {
+    return jsonBffResponse(normalizeErrorPayload(status.body, status.status, 'Unable to verify checkout status.'),
+      { status: status.status })
+  }
+  try {
+    const view = parseStorefrontCheckoutAttemptView(status.body)
+    if (view.attempt_ref !== checkout.attempt_ref || view.cart_id !== checkout.cart_id ||
+        view.cart_revision !== checkout.cart_revision) throw new StorefrontContractError('Checkout mismatch')
+    return view
+  } catch {
+    return jsonBffResponse({ code: 'INVALID_UPSTREAM_RESPONSE',
+      message: 'Checkout status response was malformed.' }, { status: 502 })
   }
 }
 
@@ -3948,39 +3996,8 @@ export async function handleCheckoutStatusGet(
   const resolved = resolveBoundAttemptFromCookie(request, secret, secure, nowMs, refParam)
   if (!resolved.ok) return resolved.response
 
-  const statusRes = await callMedusaStore(request, {
-    ...options,
-    method: 'GET',
-    path: `/store/checkout/attempts/${encodeURIComponent(resolved.attempt_ref)}`,
-    extraHeaders: {
-      'X-D4U-Checkout-Capability': resolved.capability_token,
-    },
-    authMode: 'none',
-  })
-
-  if (!statusRes.ok) {
-    return jsonBffResponse(
-      normalizeErrorPayload(
-        statusRes.body,
-        statusRes.status,
-        'Unable to verify checkout status.'
-      ),
-      { status: statusRes.status }
-    )
-  }
-
-  let view: StorefrontCheckoutAttemptView
-  try {
-    view = parseStorefrontCheckoutAttemptView(statusRes.body)
-  } catch {
-    return jsonBffResponse(
-      {
-        code: 'INVALID_UPSTREAM_RESPONSE',
-        message: 'Checkout status response was malformed.',
-      },
-      { status: 502 }
-    )
-  }
+  const view = await readBoundStatus(request, options, resolved.checkout)
+  if (view instanceof Response) return view
 
   const nowIso = new Date(nowMs).toISOString()
   const setCookies: string[] = []
@@ -4011,6 +4028,17 @@ export async function handleCheckoutStatusGet(
           { nowMs, secure, secret }
         )
       )
+    }
+  } else if (installmentMethod(view.provider_id) && view.provider_id !== resolved.checkout.provider_id) {
+    // Repair already open tabs on the next verified status read, without
+    // changing the original checkout's capability or its expiry.
+    const cart = readSignedCartCookie(request, secret, nowMs).payload
+    const epoch = getCartAttemptEpoch(cart)
+    if (cart?.cart_id === view.cart_id && matchesCheckoutEpoch(resolved.checkout, epoch, secret)) {
+      const repaired = { ...resolved.checkout, ...bindingForAttempt(view, resolved.checkout, epoch, secret) }
+      setCookies.push(buildSetSignedCookieHeader(CHECKOUT_COOKIE_NAME, repaired, {
+        maxAge: repaired.exp - Math.floor(nowMs / 1000), secure, secret,
+      }))
     }
   }
 
@@ -4070,14 +4098,22 @@ async function mutateBoundAttempt(
   const resolved = resolveBoundAttemptFromCookie(request, secret, secure, nowMs, optionalRef)
   if (!resolved.ok) return resolved.response
 
+  let cancelProvider: string | undefined
   if (operation === 'cancel') {
-    const checkout = readSignedCheckoutCookie(request, secret, nowMs).payload
+    const checkout = resolved.checkout
     const cart = readSignedCartCookie(request, secret, nowMs).payload
-    if (!optionalRef || !checkout || !cart || checkout.cart_id !== cart.cart_id ||
-        !matchesCheckoutEpoch(checkout, getCartAttemptEpoch(cart), secret) ||
-        !installmentMethod(checkout.provider_id)) {
+    if (!optionalRef || !cart || checkout.cart_id !== cart.cart_id ||
+        !matchesCheckoutEpoch(checkout, getCartAttemptEpoch(cart), secret)) {
       return jsonBffResponse({ code: 'ATTEMPT_NOT_FOUND' }, { status: 404 })
     }
+    // A previously issued cookie may still name the shopper's newer selection.
+    // Verify the original signed reference with Medusa before attempting closure.
+    const current = await readBoundStatus(request, options, checkout)
+    if (current instanceof Response) return current
+    if (!installmentMethod(current.provider_id)) {
+      return jsonBffResponse({ code: 'CANCELLATION_UNCONFIRMED' }, { status: 409 })
+    }
+    cancelProvider = current.provider_id
   }
   const completeRes = await callMedusaStore(request, {
     ...options,
@@ -4105,9 +4141,8 @@ async function mutateBoundAttempt(
   try {
     view = parseStorefrontCheckoutAttemptView(completeRes.body)
     if (operation === 'cancel') {
-      const checkout = readSignedCheckoutCookie(request, secret, nowMs).payload
-      if (view.attempt_ref !== resolved.attempt_ref || view.cart_id !== checkout?.cart_id ||
-          view.provider_id !== checkout.provider_id ||
+      if (view.attempt_ref !== resolved.attempt_ref || view.cart_id !== resolved.checkout.cart_id ||
+          view.cart_revision !== resolved.checkout.cart_revision || view.provider_id !== cancelProvider ||
           (view.safe_to_retry && !['cancelled', 'declined'].includes(view.state))) {
         throw new StorefrontContractError('Invalid cancellation response')
       }
