@@ -9,7 +9,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { MedusaError, Modules } from "@medusajs/framework/utils"
 import { createOrderWorkflow, createOrderPaymentCollectionWorkflow, capturePaymentWorkflow } from "@medusajs/medusa/core-flows"
 import { database, decimal, equal, sha256, seal } from "../modules/payment-shared/security"
-import { assertOceanAllowed, oceanAllowed } from "./payment-policy"
+import { assertOceanAllowed, legacyInstallments, oceanAllowed } from "./payment-policy"
 import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
 import { enqueueInvoiceEmail } from './invoice-email'
 import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId, UNIFIED_INVOICE_TOKEN_PREFIX } from '../shared/contracts'
@@ -58,12 +58,26 @@ export function invoiceUnifiedToken(record: InvoiceLink) {
   return UNIFIED_INVOICE_TOKEN_PREFIX + BigInt(record.display_id).toString(36) + '.' + digest.toString('base64url')
 }
 export function invoicePayPath(record: InvoiceLink) { return '/pay/' + invoiceUnifiedToken(record) }
-// Compatibility alias for external clients that recognize WooCommerce payment links.
-// Existing mo_ URLs and the Medusa display ID are unchanged.
-export function invoiceCompatKey(token:string){return 'wc_order_'+createHash('sha256').update('woocommerce:'+token).digest('hex').slice(0,32)}
+// Stable Woo-style share alias. Use a separate namespace from all previously issued keys.
+const wooAlphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+export function invoiceCompatKey(token: string) {
+  if (!/^[a-f0-9]{64}$/.test(token)) throw invalidLink()
+  let n = BigInt('0x' + createHash('sha256').update('woocommerce-payit-v2:' + token).digest('hex'))
+  let suffix = ''
+  for (let i = 0; i < 13; i++) {
+    suffix += wooAlphabet[Number(n % 62n)]
+    n /= 62n
+  }
+  return 'wc_order_' + suffix
+}
+export function invoiceSharePath(record: InvoiceLink) {
+  if (!/^[1-9]\d*$/.test(String(record.display_id)) || !Number.isSafeInteger(Number(record.display_id))) throw invalidLink()
+  return '/payit/' + record.display_id + '/' + invoiceCompatKey(record.token)
+}
 export function validInvoiceKey(record:any,key:string){
   if(isUnifiedInvoiceToken(key))return equal(invoiceUnifiedToken(record),key)
-  if(/^wc_order_[a-f0-9]{32}$/.test(key))return equal(invoiceCompatKey(record.token),key)
+  if(/^wc_order_[A-Za-z0-9]{13}$/.test(key))return equal(invoiceCompatKey(record.token),key)
+  if(/^wc_order_[a-f0-9]{32}$/.test(key))return equal('wc_order_'+createHash('sha256').update('woocommerce:'+record.token).digest('hex').slice(0,32),key)
   return /^mo_[a-z0-9]{7}$/.test(key)?equal(invoiceShortKey(record.token),key):/^[a-f0-9]{64}$/.test(key)&&equal(record.token,key)
 }
 export async function invoiceRecord(number:string,key?:string){
@@ -111,10 +125,10 @@ export function invoiceView(record:any,order:any,admin=false){
   view.ocean_allowed=oceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
   view.payment_methods=order.payment_settings?.methods
   view.payment_config={ocean_sandbox:order.payment_settings?.ocean_sandbox,applepay_enabled:order.payment_settings?.applepay_enabled,
-    applepay_hosted:order.payment_settings?.applepay_hosted}
+    applepay_hosted:order.payment_settings?.applepay_hosted,...(legacyInstallments(record)&&{legacy_installments:true})}
   view.payment_path=invoicePayPath(record)
   view.customer_note=record.customer_note||''
-  if(admin)Object.assign(view,{payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+view.payment_path,note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
+  if(admin)Object.assign(view,{payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+invoiceSharePath(record),note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
   return view
 }
 export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{metadata?:Record<string,any>,suppressEmail?:boolean,legacy?:InvoiceLink}={}){
@@ -179,6 +193,11 @@ export function invoicePaymentChoice(record:any,order:any){
   return {provider_id:record.payment_provider||active?.provider_id||'pp_paypal_paypal',version:Number(record.payment_version||0)}
 }
 export const OCEAN_INVOICE_PROVIDERS=['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',...plans.map(p=>p.id)]
+function checkInvoiceLimit(provider:string,record:any,order:any) {
+  if (!OCEAN_INVOICE_PROVIDERS.includes(provider)) return
+  if (installmentProvider(provider) && legacyInstallments(record)) return
+  assertOceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
+}
 export function validateInvoiceProvider(provider:string,appleEnabled=process.env.APPLEPAY_ENABLED==='true'){
   if(!['pp_paypal_paypal',...OCEAN_INVOICE_PROVIDERS].includes(provider))throw invalid('Choose an available payment method.')
   if(provider==='pp_oceanpayment-applepay_oceanpayment'&&!appleEnabled)throw invalid('Apple Pay is not enabled on this store.')
@@ -200,7 +219,7 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     validateInvoiceProvider(provider,order.payment_settings?.applepay_enabled===true)
     if(!order.payment_settings.methods.some((method:any)=>method.id===provider&&method.enabled))throw invalid('This payment method is no longer available. Please choose another method.')
     await assertMethodEnabled(provider)
-    if(OCEAN_INVOICE_PROVIDERS.includes(provider))assertOceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
+    checkInvoiceLimit(provider,record,order)
     if(input.payment_version!==choice.version)throw invalid('The payment method changed in another page. Refresh this page before switching.')
     if(provider===choice.provider_id)return {invoice:view}
     // Preserve both families' signed sessions for late callbacks. The version
@@ -220,7 +239,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     validateInvoiceProvider(provider,order.payment_settings?.applepay_enabled===true)
     if(!order.payment_settings.methods.some((method:any)=>method.id===provider&&method.enabled))throw invalid('This payment method is no longer available. Please choose another method.')
     await assertMethodEnabled(provider)
-    if(OCEAN_INVOICE_PROVIDERS.includes(provider))assertOceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
+    checkInvoiceLimit(provider,record,order)
     assertInvoiceChoice(invoicePaymentChoice(record,order),input)
     const shipping=cleanInvoiceAddress(input.shipping_address),billing=input.same_address!==false?shipping:cleanInvoiceAddress(input.billing_address),email=String(input.email||"").trim().toLowerCase()
     if(email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email))throw invalid("Enter a valid email address.")

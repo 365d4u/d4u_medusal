@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isIP } from 'node:net'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { createInvoice, invoiceCompatKey, invoiceRecord } from './invoices'
+import { createInvoice, invoiceSharePath, invoiceRecord } from './invoices'
 import { createInput, WooError, wooError } from './woocommerce-contract'
 import { retiredWooOrderCreation, wooDependencies } from './woocommerce-http'
 
@@ -48,7 +48,7 @@ export function crmWebsiteInvoice(deps = dependencies, env: NodeJS.ProcessEnv = 
       const record = await deps.invoiceRecord(id)
       return res.status(200).json({
         success: true, order_id: Number(id), source: 'CRM',
-        payment_url: origin + '/payit/' + id + '/' + invoiceCompatKey(record.token),
+        payment_url: origin + invoiceSharePath({display_id:id,token:record.token}),
       })
     } catch (error: any) {
       const known = error instanceof WooError ? error :

@@ -1550,12 +1550,13 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     )
   })
 
-  it('keeps /pay/inv_... manual invoice checkout, return confirmation, and /payit/* 302 redirect intact with zero regressions', async () => {
+  it('renders the verified /payit link in place and confirms manual invoices on the receipt page', async () => {
+    const sharePath = `/payit/200005/${LEGACY_INVOICE_KEY}?utm=regression`
     const req = request({
       host: HOST,
       port,
       method: 'GET',
-      path: `/payit/200005/${LEGACY_INVOICE_KEY}?utm=regression`,
+      path: sharePath,
       headers: {
         Host: SHOP_HOST,
         'X-Forwarded-Host': SHOP_HOST,
@@ -1563,13 +1564,17 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       },
     })
     req.end()
-    const [redirectRes] = await once(req, 'response')
-    redirectRes.resume()
-    assert.equal(redirectRes.statusCode, 302)
-    assert.equal(redirectRes.headers.location, INVOICE_PATH)
+    const [response] = await once(req, 'response')
+    response.resume()
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.headers.location, undefined)
+    assert.equal(response.headers['referrer-policy'], 'no-referrer')
 
-    await page.goto(INVOICE_PATH)
+    await page.goto(sharePath)
     await page.getByTestId('invoice-pay-button').waitFor()
+    assert.equal(page.url(), origin + sharePath)
+    assert.equal(await page.locator('footer').count(), 0)
+    assert.equal(await page.locator('#invoice-navigation').count(), 1)
     const unpaidText = await page.locator('main').innerText()
     assert.match(unpaidText, /Custom Engraving Adjustment/)
     assert.match(unpaidText, /\$120\.50/)
@@ -1577,6 +1582,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     state.invoiceStatus = 'paid'
     await page.goto(`${INVOICE_PATH}?payment_return=1`)
     await page.getByTestId('invoice-paid-receipt').waitFor()
+    assert.equal(page.url(), origin + INVOICE_PATH + '/thank-you')
     assert.ok(state.invoiceCalls.some((c) => c.path === '/complete'))
   })
 })

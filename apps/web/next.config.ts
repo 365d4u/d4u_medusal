@@ -90,6 +90,10 @@ const nextConfig: NextConfig = {
     // Location even when Next is bound to a private reverse-proxy address.
     return {
       beforeFiles: [{
+        source: '/payit/:number/:key',
+        has: [{ type: 'header', key: 'x-verified-invoice-token', value: '(?<verified>inv_[a-z0-9]{1,11}[.][a-zA-Z0-9_-]{24})' }],
+        destination: '/pay/:verified',
+      }, {
         source: '/pay/:token',
         has: [{ type: 'header', key: 'x-invoice-redirect', value: '1' }],
         destination: '/pay/api/invoices/:token/return',

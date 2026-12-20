@@ -1,0 +1,154 @@
+.header {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 auto;
+  position: relative;
+  padding: 0 30px;
+  height: 90px;
+  max-width: 1440px;
+  background: white;
+  color: #111;
+}
+.header button, .header > a:last-child { padding: 4px; cursor: pointer }
+.brand { position: absolute; left: 50%; transform: translateX(-50%) }
+.brand img { width: 50px; height: 50px; object-fit: contain }
+.header nav {
+  background: white;
+  position: absolute;
+  top: 100%;
+  inset-inline: 0;
+  z-index: 2;
+  padding: 20px 30px;
+  display: none;
+  gap: 26px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.header nav[data-open="true"] { display: flex; flex-wrap: wrap }
+.header a:hover { text-decoration: underline }
+.page {
+  margin: 0 auto;
+  padding: 19px 30px 50px;
+  width: 100%;
+  max-width: 1440px;
+  color: black;
+}
+.invoice {
+  width: 100%;
+  max-width: 1000px;
+  font-size: clamp(18px, 16.9px + .36vw, 22px);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.benefits { display: flex; align-items: center; justify-content: space-around; margin-bottom: 50px }
+.benefits img { width: 30%; aspect-ratio: 4.2; object-fit: contain }
+.number { font-weight: 600; font-size: clamp(16px, 1.3vw, 18px); line-height: 1.125; margin: 0 4px 22px }
+.summary {
+  width: 100%;
+  max-width: 700px;
+  text-align: left;
+  border-collapse: collapse;
+  border: 1px solid #e1e1e1;
+  line-height: 1.5;
+  margin-bottom: 47px;
+}
+.summary tr { border-bottom: 1px solid #e1e1e1 }
+.summary th, .summary td { text-align: left; padding: 1em; font-weight: 700 }
+.summary thead th:first-child { width: 40% }
+.summary thead th:nth-child(2) { width: 25% }
+.summary tbody td { font-weight: 300; padding-block: 2em }
+.summary tbody td:first-child, .note { overflow-wrap: anywhere }
+.summary td:last-child { white-space: nowrap }
+.summary img { margin: 0 0 8px; object-fit: contain }
+.note, .notice { white-space: pre-line; margin: 0 6px 24px; font-size: 16px; font-weight: 400 }
+.invoice fieldset { min-width: 0; padding: 0; border: none; margin: 0 }
+.address { margin: 0 2% }
+.address h2, .payment h2 {
+  font-size: clamp(28px, 26px + .58vw, 34px);
+  line-height: 1.125;
+  font-weight: 600;
+  margin: 0 0 25px;
+}
+.field { min-width: 0; margin: 0 0 24px }
+.field label { display: block; line-height: 2; font-weight: 600; margin-bottom: .7em }
+.field label span, .field p { color: #cb0000 }
+.field p { font-size: 14px; margin-top: 4px }
+.field input, .field select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0 17px;
+  background: white;
+  color: #111;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  height: 48px;
+  font-size: 16px;
+  font-weight: 400;
+}
+.field input::placeholder { color: #707070; font-size: 14px }
+.field select { border-color: #544; border-radius: 4px; height: 52px; padding-right: 6px }
+.field select:required:invalid { color: #707070 }
+.field select option { color: #111 }
+.field [aria-invalid="true"], .terms [aria-invalid="true"] { outline: 2px solid #c00 }
+.field :is(input,select):focus-visible, .option input:focus-visible, .submit button:focus-visible {
+  outline: 2px solid #1557b7;
+  outline-offset: 1px;
+}
+.names, .pair { display: grid; column-gap: 4%; grid-template-columns: repeat(2, minmax(0,1fr)) }
+.pair { grid-template-columns: minmax(0,1fr) }
+.same { display: block; margin: 28px 2% 40px; cursor: pointer }
+.same input, .terms input { accent-color: #087bff; margin-right: .5rem; width: 13px; height: 13px }
+.payment h2 { margin: 0 2px 45px }
+.options { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr) }
+.option { border: 1px solid #ddd; border-radius: 4px; font-size: 15px; line-height: 21px }
+.option[data-selected="true"] { border: 2px solid #000; box-shadow: 0 2px 5px #0001 }
+.option label { display: flex; align-items: center; cursor: pointer; font-weight: 600; padding: 12px 15px; color: #333 }
+.option[data-selected="true"] label { color: #000 }
+.option input { flex: none; cursor: inherit; accent-color: black; width: 18px; height: 18px; margin-right: 12px }
+.option label:has(input:disabled) { cursor: default }
+.option label small { font-size: 12px; line-height: 1.4; font-weight: 400; margin-left: auto; padding-left: 8px }
+.detail { padding: 5px 15px 12px 45px; font-size: 13px; line-height: 1.45; font-weight: 400 }
+.brands > span { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 5px }
+.brands img { height: 17px; max-width: 40px; width: auto; object-fit: contain }
+.submit { margin: 48px 1em 0 }
+.terms { display: flex; align-items: flex-start; gap: 16px; font-size: 14px; line-height: 2; font-weight: 400 }
+.terms input { margin: 7px 0 0 4px; flex: none }
+.terms a { color: #0000da; text-decoration: underline; text-underline-offset: 2px }
+.pay {
+  display: block;
+  background: black;
+  color: white;
+  border-radius: 5px;
+  margin-top: 32px;
+  width: 100%;
+  min-height: 55px;
+  padding: 10px;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pay:disabled { opacity: .65; cursor: default }
+.refresh { display: block; margin: 18px auto 0; color: #555; font-size: 13px; text-decoration: underline; cursor: pointer }
+@media (min-width: 768px) {
+  .header { padding-inline: 50px; height: 140px }
+  .header button { display: none }
+  .header nav { position: static; display: flex; padding: 0; gap: 44px }
+  .brand { position: static; transform: none }
+  .page { padding-inline: 50px }
+  .pair { grid-template-columns: repeat(2, minmax(0,1fr)) }
+}
+@media (max-width: 480px) {
+  .detail { padding-inline: 10px }
+  .summary:has(td[data-long="true"]) :is(th,td) { padding-inline: .55em; font-size: 16px }
+}
+@media (max-width: 375px) {
+  .page, .header { padding-inline: 16px }
+  .detail { padding-inline: 6px }
+  .summary th, .summary td { padding-inline: .55em; font-size: 16px }
+  .option label { padding-inline: 10px }
+  .submit { margin-inline: 0 }
+}

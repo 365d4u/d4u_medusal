@@ -1,5 +1,5 @@
 import { BlockList, isIP } from 'node:net'
-import { isUnifiedInvoiceToken } from '../../../../packages/contracts/src/invoice-token.ts'
+import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId } from '../../../../packages/contracts/src/invoice-token.ts'
 import {
   isExactJsonContentType,
   MAX_BFF_JSON_BODY_BYTES,
@@ -405,6 +405,46 @@ export async function proxyInvoiceGet(
   })
 }
 
+// Only the server verifies the complete invoice key. Keep it out of the upstream URL.
+export async function proxyInvoiceEvents(request: Request, token: string, options: InvoiceBffOptions = {}) {
+  const number = parseUnifiedInvoiceDisplayId(token)
+  if (!number || request.method !== 'GET') return invalidTokenNotFoundResponse()
+  const config = resolveInvoiceUpstreamConfig(options.env)
+  if (!config.ok) return config.response
+  const unavailable = () => new Response(null, { status: 503, headers: INVOICE_PRIVACY_HEADERS })
+  const handshake = new AbortController()
+  const timer = setTimeout(() => handshake.abort(), options.timeoutMs ?? 15_000)
+  try {
+    const response = await (options.fetchImpl ?? fetch)(`${config.backendUrl}/store/invoices/${number}/events`, {
+      headers: {
+        Accept: 'text/event-stream',
+        'x-publishable-api-key': config.publishableKey,
+        'x-invoice-key': token,
+      },
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.any([request.signal, handshake.signal]),
+    })
+    if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      await response.body?.cancel()
+      return response.status === 404 ? invalidTokenNotFoundResponse() : unavailable()
+    }
+    return new Response(response.body, {
+      headers: {
+        ...INVOICE_PRIVACY_HEADERS,
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'private, no-store, no-transform',
+        'X-Accel-Buffering': 'no',
+      },
+    })
+  } catch {
+    return unavailable()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Anonymous BFF proxy: `POST /pay/api/invoices/:token/method` -> Medusa `POST /store/invoices/by-token/:token/method`.
  */
@@ -533,22 +573,12 @@ export async function proxyInvoiceComplete(
   })
 }
 
-/**
- * Legacy invoice GET and gateway POST redirect handler shared by:
- * - `GET /payit/:number/:key`
- * - `GET /checkout/order-pay/:number/?key=...`
- * Verifies the legacy link against Medusa `GET /store/invoices/:number` with `x-invoice-key`,
- * validates `invoice.payment_path` is a safe same-origin `/pay/inv_...` path,
- * and returns HTTP `302` (GET) or `303` (POST) stripping the legacy key and all arbitrary query parameters
- * (preserving ONLY `?payment_return=1` when originally present).
- */
-export async function handleLegacyInvoiceRedirect(
-  request: Request,
+// Resolve the exact number/key pair anonymously before routing to the payment UI.
+export async function resolveLegacyInvoicePath(
   params: { number: string; key: string },
   options: InvoiceBffOptions = {}
-): Promise<Response> {
-  const number = (params.number ?? '').trim()
-  const key = (params.key ?? '').trim()
+): Promise<string | Response> {
+  const { number, key } = params
   if (!/^\d+$/.test(number) || !isValidLegacyInvoiceKey(key)) {
     return invoicePlainTextResponse(
       'Invoice not found or payment link is invalid.',
@@ -587,13 +617,25 @@ export async function handleLegacyInvoiceRedirect(
 
   const invoice = upstream.data.invoice as Record<string, unknown> | undefined
   const paymentPath = invoice?.payment_path
-  if (!isSafeInvoicePaymentPath(paymentPath)) {
+  if (!isSafeInvoicePaymentPath(paymentPath) ||
+      String(parseUnifiedInvoiceDisplayId(paymentPath.slice('/pay/'.length))) !== number) {
     return invoicePlainTextResponse(
       'Invoice not found or payment link is invalid.',
       404
     )
   }
 
+  return paymentPath
+}
+
+// Only the historical order-pay GET and gateway return POSTs redirect.
+export async function handleLegacyInvoiceRedirect(
+  request: Request,
+  params: { number: string; key: string },
+  options: InvoiceBffOptions = {}
+): Promise<Response> {
+  const paymentPath = await resolveLegacyInvoicePath(params, options)
+  if (typeof paymentPath !== 'string') return paymentPath
   let isPaymentReturn = false
   try {
     const parsedUrl = new URL(request.url)

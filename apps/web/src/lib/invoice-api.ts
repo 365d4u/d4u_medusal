@@ -76,6 +76,7 @@ export interface PublicInvoiceView {
     ocean_sandbox?: boolean
     applepay_enabled?: boolean
     applepay_hosted?: boolean
+    legacy_installments?: boolean
   }
   payment_path: string
 }
@@ -320,7 +321,8 @@ export function resolveInvoicePaymentMethods(
 
     const plan = installmentMethod(id)
     if (plan) {
-      if (!oceanAllowed || !installmentMarket(billingCountry, invoice.currency_code)) continue
+      if (!oceanAllowed && invoice.payment_config?.legacy_installments !== true) continue
+      if (!installmentMarket(billingCountry, invoice.currency_code)) continue
       out.push({ id, label: m.label || plan, available: true,
         subtitle: 'Pay in installments · Subject to approval' })
       continue
@@ -332,7 +334,7 @@ export function resolveInvoicePaymentMethods(
       out.push({
         id,
         label: hosted ? 'Apple Pay' : m.label || 'Apple Pay',
-        subtitle: hosted ? 'Continue to Oceanpayment · Requires a compatible Apple device'
+        subtitle: hosted ? 'Requires a compatible Apple device'
           : 'Express biometric checkout on Safari & Apple devices',
         available: oceanAllowed,
         badge: oceanAllowed ? 'Express' : undefined,
