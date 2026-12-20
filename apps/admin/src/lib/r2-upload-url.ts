@@ -1,0 +1,154 @@
+/**
+ * Strict Cloudflare R2 presigned PUT URL validator for `apps/admin`.
+ *
+ * Enforces HTTPS-only Cloudflare R2 account endpoint (or explicitly pinned origin),
+ * exact bucket + environment staging directory (`pending-media/` vs `pending-video/`),
+ * and strict filename patterns (`admin-product-<uuid>.(webp|jpg|png|gif)` for images,
+ * `video-*.mp4` for videos). Rejects localhost, loopback IPs, HTTP, credentials,
+ * explicit ports, path traversal, dot segments, cross-bucket, and cross-env paths.
+ */
+
+export type AdminR2UploadKind = 'image' | 'video'
+
+const R2_ACCOUNT_HOST_RE = /^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/i
+const PINNED_STAGING_PREFIX_RE =
+  /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)+pending-(?:media|video)\/$/
+const ADMIN_IMAGE_FILENAME_RE =
+  /^admin-product-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.(?:webp|jpg|png|gif)$/
+const ADMIN_VIDEO_FILENAME_RE = /^video-[A-Za-z0-9._-]+\.mp4$/
+
+const DEFAULT_ADMIN_IMAGE_PATH_RE =
+  /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/(?:c365|test_c365)\/medusa\/pending-media\/admin-product-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.(?:webp|jpg|png|gif)$/
+const DEFAULT_ADMIN_VIDEO_PATH_RE =
+  /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/(?:c365|test_c365)\/medusa\/pending-video\/video-[A-Za-z0-9._-]+\.mp4$/
+
+export interface AdminR2UrlValidationConfig {
+  kind: AdminR2UploadKind
+  origin?: string
+  prefix?: string
+  bucket?: string
+  /** When true, both `origin` and `prefix` must be configured (fail-closed pinning). */
+  requirePin?: boolean
+}
+
+export function validateAdminR2UploadUrl(
+  value: unknown,
+  config: AdminR2UrlValidationConfig
+): string | null {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (!/^https:\/\//i.test(raw) || /[\s\\\x00-\x1f\x7f#]/.test(raw)) return null
+  // Reject dot segments and encoded path/dot traversal before URL normalization
+  const rawPathPart = raw.split('?')[0]
+  if (/(?:\/\.{1,2}(?:\/|$)|%(?:2e|2f|5c))/i.test(rawPathPart)) return null
+
+  const origin = config.origin?.trim()
+  const prefix = config.prefix?.trim()
+  const bucket = config.bucket?.trim()
+  if (config.requirePin && (!origin || !prefix)) return null
+
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) {
+      return null
+    }
+
+    // Reject loopback/local hosts unconditionally
+    const hostLower = url.hostname.toLowerCase()
+    if (
+      hostLower === 'localhost' ||
+      hostLower.endsWith('.localhost') ||
+      hostLower === '127.0.0.1' ||
+      hostLower === '0.0.0.0' ||
+      hostLower === '::1' ||
+      hostLower === '[::1]'
+    ) {
+      return null
+    }
+
+    if (origin) {
+      const pin = new URL(origin)
+      if (
+        pin.protocol !== 'https:' ||
+        pin.username ||
+        pin.password ||
+        pin.port ||
+        pin.href !== `${pin.origin}/` ||
+        pin.origin !== url.origin
+      ) {
+        return null
+      }
+    } else if (!R2_ACCOUNT_HOST_RE.test(url.hostname)) {
+      return null
+    }
+
+    if (bucket && !url.pathname.startsWith(`/${bucket}/`)) {
+      return null
+    }
+
+    if (prefix) {
+      if (!PINNED_STAGING_PREFIX_RE.test(prefix)) return null
+      const expectedPrefix =
+        config.kind === 'image'
+          ? prefix.replace(/pending-(?:media|video)\/$/, 'pending-media/')
+          : prefix.replace(/pending-(?:media|video)\/$/, 'pending-video/')
+      if (!url.pathname.startsWith(expectedPrefix)) return null
+      const leaf = url.pathname.slice(expectedPrefix.length)
+      const leafRe =
+        config.kind === 'image' ? ADMIN_IMAGE_FILENAME_RE : ADMIN_VIDEO_FILENAME_RE
+      if (!leafRe.test(leaf)) return null
+    } else {
+      const defaultPathRe =
+        config.kind === 'image'
+          ? DEFAULT_ADMIN_IMAGE_PATH_RE
+          : DEFAULT_ADMIN_VIDEO_PATH_RE
+      if (!defaultPathRe.test(url.pathname)) return null
+    }
+
+    return url.href
+  } catch {
+    return null
+  }
+}
+
+export function validateClientAdminR2UploadUrl(
+  rawUrl: unknown,
+  kind: AdminR2UploadKind = 'image',
+  overrides?: { origin?: string; prefix?: string; bucket?: string; requirePin?: boolean }
+): string | null {
+  const production = process.env.NODE_ENV === 'production'
+  return validateAdminR2UploadUrl(rawUrl, {
+    kind,
+    origin:
+      (production ? undefined : overrides?.origin) ??
+      process.env.NEXT_PUBLIC_R2_UPLOAD_ORIGIN,
+    prefix:
+      (production ? undefined : overrides?.prefix) ??
+      process.env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX,
+    bucket: production ? undefined : overrides?.bucket,
+    requirePin: overrides?.requirePin,
+  })
+}
+
+export function extractSingleR2ContentType(
+  rawHeaders: unknown,
+  expectedMime?: string
+): string | null {
+  if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+    return null
+  }
+  let found: string | null = null
+  for (const [k, v] of Object.entries(rawHeaders as Record<string, unknown>)) {
+    if (k.trim().toLowerCase() !== 'content-type') continue
+    if (typeof v !== 'string') return null
+    const clean = v.trim().toLowerCase()
+    if (!clean || clean.length > 128 || /[\r\n\x00-\x1f\x7f;\s]/.test(clean)) {
+      return null
+    }
+    if (found && found !== clean) return null
+    found = clean
+  }
+  if (!found) return null
+  if (expectedMime && found !== expectedMime.trim().toLowerCase()) return null
+  return found
+}

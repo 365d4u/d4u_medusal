@@ -37,6 +37,8 @@ import {
 import {
   handleDiscussionSubmit,
   handleReviewMediaUpload,
+  handleReviewMediaUploadComplete,
+  handleReviewMediaUploadPrepare,
   handleReviewVideoUpload,
   handleStoreReviewSubmit,
 } from '../src/lib/shop-feedback-bff.ts'
@@ -124,7 +126,28 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
       message: 'Please sign in to continue.',
     })
 
-    const resMedia = await handleReviewMediaUpload(
+    const resMedia = await handleReviewMediaUploadPrepare(
+      new Request('https://www.365d4u.com/shop/api/review-media-upload/prepare', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          filename: 'photo.webp',
+          content_type: 'image/webp',
+          content_length: 1024,
+        }),
+      }),
+      { env: TEST_ENV, fetchImpl: countingFetch }
+    )
+    assert.equal(resMedia.status, 401)
+    assert.deepEqual(await resMedia.json(), {
+      code: 'AUTH_REQUIRED',
+      message: 'Please sign in to continue.',
+    })
+
+    const resRetiredMedia = await handleReviewMediaUpload(
       new Request('https://www.365d4u.com/shop/api/review-media', {
         method: 'POST',
         headers: {
@@ -135,11 +158,8 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
       }),
       { env: TEST_ENV, fetchImpl: countingFetch }
     )
-    assert.equal(resMedia.status, 401)
-    assert.deepEqual(await resMedia.json(), {
-      code: 'AUTH_REQUIRED',
-      message: 'Please sign in to continue.',
-    })
+    assert.equal(resRetiredMedia.status, 410)
+    assert.equal(((await resRetiredMedia.json()) as { code?: string }).code, 'DIRECT_UPLOAD_REQUIRED')
 
     const resVideo = await handleReviewVideoUpload(
       new Request('https://www.365d4u.com/shop/api/review-video-upload', {
@@ -222,15 +242,19 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
           { env: TEST_ENV, nowMs: () => nowMs, fetchImpl: failingRefreshFetch }
         ),
       () =>
-        handleReviewMediaUpload(
-          new Request('https://www.365d4u.com/account/api/review-media', {
+        handleReviewMediaUploadPrepare(
+          new Request('https://www.365d4u.com/account/api/review-media-upload/prepare', {
             method: 'POST',
             headers: {
               Origin: 'https://www.365d4u.com',
-              'Content-Type': 'application/octet-stream',
+              'Content-Type': 'application/json',
               Cookie: expiredCookieWithRt,
             },
-            body: PNG_HEADER,
+            body: JSON.stringify({
+              filename: 'photo.webp',
+              content_type: 'image/webp',
+              content_length: 1024,
+            }),
           }),
           { env: TEST_ENV, nowMs: () => nowMs, fetchImpl: failingRefreshFetch }
         ),
@@ -506,15 +530,19 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
     assert.equal(disc429.status, 429)
     assert.equal(disc429.headers.get('retry-after'), '120')
 
-    const media429 = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/account/api/review-media', {
+    const media429 = await handleReviewMediaUploadPrepare(
+      new Request('https://www.365d4u.com/account/api/review-media-upload/prepare', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
-          'Content-Type': 'application/octet-stream',
+          'Content-Type': 'application/json',
           Cookie: authCookie,
         },
-        body: PNG_HEADER,
+        body: JSON.stringify({
+          filename: 'photo.webp',
+          content_type: 'image/webp',
+          content_length: 1024,
+        }),
       }),
       {
         env: TEST_ENV,
@@ -528,15 +556,17 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
     assert.equal(media429.status, 429)
     assert.equal(media429.headers.get('retry-after'), '65')
 
-    const media401 = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/account/api/review-media', {
+    const media401 = await handleReviewMediaUploadComplete(
+      new Request('https://www.365d4u.com/account/api/review-media-upload/complete', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
-          'Content-Type': 'application/octet-stream',
+          'Content-Type': 'application/json',
           Cookie: authCookie,
         },
-        body: PNG_HEADER,
+        body: JSON.stringify({
+          upload_ticket: `eyJzY29wZSI6InN0b3JlLXJldmlldyJ9.${'E'.repeat(43)}`,
+        }),
       }),
       {
         env: TEST_ENV,
@@ -1207,8 +1237,37 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
           return
         }
 
-        if (url.pathname === '/store/review-media' && req.method === 'POST') {
+        if (url.pathname === '/store/review-media-upload/prepare' && req.method === 'POST') {
           recordedMediaCalls.push({ auth: req.headers.authorization ?? null })
+          const auth = req.headers.authorization ?? ''
+          const token = auth.replace(/^Bearer\s+/i, '')
+          if (!token || !activeTokens.has(token)) {
+            res.statusCode = 401
+            res.end(JSON.stringify({ message: 'Please sign in to submit a review or question.' }))
+            return
+          }
+          const parsed = JSON.parse(rawBody || '{}') as { content_type?: string }
+          const mime = parsed.content_type || 'image/webp'
+          const extMap: Record<string, string> = {
+            'image/webp': 'webp',
+            'image/jpeg': 'jpg',
+            'image/png': 'png',
+            'image/gif': 'gif',
+          }
+          const ext = extMap[mime] || 'webp'
+          res.end(
+            JSON.stringify({
+              upload_url: `https://acct123.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-media/store-review-11111111-2222-4333-8444-555555555555.${ext}?X-Amz-Signature=item243`,
+              method: 'PUT',
+              headers: { 'Content-Type': mime },
+              upload_ticket: `eyJzY29wZSI6InN0b3JlLXJldmlldyJ9.${'F'.repeat(43)}`,
+              expires_in_seconds: 300,
+            })
+          )
+          return
+        }
+
+        if (url.pathname === '/store/review-media-upload/complete' && req.method === 'POST') {
           const auth = req.headers.authorization ?? ''
           const token = auth.replace(/^Bearer\s+/i, '')
           if (!token || !activeTokens.has(token)) {
@@ -1218,8 +1277,21 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
           }
           res.end(
             JSON.stringify({
-              url: 'https://img.365d4u.com/wp-content/uploads/uploaded-243.png',
-              type: 'image',
+              url: 'https://img.365d4u.com/c365/medusa/review-243-01J00000000000000000000000.webp',
+              key: 'c365/medusa/review-243-01J00000000000000000000000.webp',
+              content_type: 'image/webp',
+              size_bytes: 16,
+            })
+          )
+          return
+        }
+
+        if (url.pathname === '/store/review-media' && req.method === 'POST') {
+          res.statusCode = 410
+          res.end(
+            JSON.stringify({
+              code: 'DIRECT_UPLOAD_REQUIRED',
+              message: 'Direct R2 upload required.',
             })
           )
           return
@@ -1310,6 +1382,10 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: 'pk_test_item243',
       STOREFRONT_COOKIE_SECRET: 'item243_test_secret_at_least_32_characters_long',
       ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+      R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
+      NEXT_PUBLIC_R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
+      R2_UPLOAD_PATH_PREFIX: '/d4u-media/c365/medusa/pending-video/',
+      NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: '/d4u-media/c365/medusa/pending-video/',
     }
     delete env.APP_ORIGIN
     delete env.NEXT_PUBLIC_SITE_URL

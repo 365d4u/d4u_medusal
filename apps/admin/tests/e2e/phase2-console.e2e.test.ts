@@ -109,6 +109,10 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
     capturedPricingPuts: [] as Array<{ productId: string; body: Record<string, unknown> }>,
     capturedAttrPosts: [] as Array<Record<string, unknown>>,
     capturedUploadHeaders: [] as Array<Record<string, string | undefined>>,
+    capturedR2PrepareHeaders: [] as Array<Record<string, string | undefined>>,
+    capturedR2PrepareBodies: [] as Array<Record<string, unknown>>,
+    capturedR2CompleteBodies: [] as Array<Record<string, unknown>>,
+    failNextR2Prepare429: false,
     capturedReviewPosts: [] as Array<{ section: string; body: Record<string, unknown> }>,
     capturedSettingsPosts: [] as Array<{ section: string; body: Record<string, unknown> }>,
     r2PutReceived: 0,
@@ -598,12 +602,67 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
       )
     }
 
+    // Direct R2 image upload control plane (prepare & complete — JSON only!)
+    if (pathname === '/admin/r2-media-upload/prepare' && method === 'POST') {
+      const body = await readJsonBody(req)
+      state.capturedR2PrepareHeaders.push({
+        cookie: req.headers.cookie,
+        authorization: req.headers.authorization,
+        bffSecret: req.headers['x-d4u-console-bff-secret'] as string | undefined,
+        origin: req.headers.origin,
+        contentType: req.headers['content-type'] as string | undefined,
+      })
+      state.capturedR2PrepareBodies.push(body)
+      if (state.failNextR2Prepare429) {
+        state.failNextR2Prepare429 = false
+        return sendJson(
+          429,
+          { code: 'RATE_LIMITED', message: 'Too many image upload requests.' },
+          { ...iamRefreshHeaders, 'Retry-After': '45' }
+        )
+      }
+      const mime = String(body.content_type || 'image/webp')
+      const extMap: Record<string, string> = {
+        'image/webp': 'webp',
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/gif': 'gif',
+      }
+      const ext = extMap[mime] || 'webp'
+      return sendJson(
+        200,
+        {
+          upload_url: `https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-media/admin-product-11111111-2222-4333-8444-555555555555.${ext}?X-Amz-Signature=phase2mock`,
+          method: 'PUT',
+          headers: { 'Content-Type': mime },
+          upload_ticket: `eyJzY29wZSI6ImFkbWluLXByb2R1Y3QifQ.${'B'.repeat(43)}`,
+          expires_in_seconds: 300,
+        },
+        iamRefreshHeaders
+      )
+    }
+
+    if (pathname === '/admin/r2-media-upload/complete' && method === 'POST') {
+      const body = await readJsonBody(req)
+      state.capturedR2CompleteBodies.push(body)
+      return sendJson(
+        200,
+        {
+          url: 'https://img.3654u.top/c365/medusa/extra-01J00000000000000000000000.webp',
+          key: 'c365/medusa/extra-01J00000000000000000000000.webp',
+          content_type: 'image/webp',
+          size_bytes: 100,
+        },
+        iamRefreshHeaders
+      )
+    }
+
     // R2 video upload
     if (pathname === '/admin/r2-video-upload' && method === 'POST') {
       const body = await readJsonBody(req)
       if (body.action === 'prepare') {
         return sendJson(200, {
-          url: `http://127.0.0.1:${mockPortRef.port}/mock-r2-put`,
+          url: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/video-11111111-2222-4333-8444-555555555555-01J00000000000000000000000.mp4?X-Amz-Signature=phase2vid',
           headers: { 'content-type': 'video/mp4' },
           receipt: 'rcpt_1.sig',
         })
@@ -1082,54 +1141,80 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
     const baseUrl = `http://127.0.0.1:${adminPort}`
     await waitForHttp(`${baseUrl}/login`)
 
-    // 1. P1-10: Direct BFF upload security tests (CSRF, IAM cookie + BFF secret, TTL refresh, Magic Bytes, 413)
-    await t.test('1. P1-10 /api/admin-upload enforces CSRF, 365D Staff IAM cookie+secret, TTL refresh, magic bytes, and size limit', async () => {
-      // Cross-origin CSRF blocked -> 403
-      const csrfForm = new FormData()
-      csrfForm.append('files', new File([VALID_PNG_BYTES], 'a.png', { type: 'image/png' }))
-      const csrfRes = await fetch(`${baseUrl}/api/admin-upload`, {
+    // 1. Direct R2 image upload BFF security + /api/admin-upload 410 retirement
+    await t.test('1. /api/admin-upload returns 410 DIRECT_UPLOAD_REQUIRED; /api/admin/r2-media-upload/* enforces CSRF, IAM cookie+secret, TTL refresh, JSON-only, and 4 KiB cap', async () => {
+      // Retired multipart relay returns 410 immediately without reading multipart or forwarding to /admin/uploads
+      const retiredForm = new FormData()
+      retiredForm.append('files', new File([VALID_PNG_BYTES], 'legacy.png', { type: 'image/png' }))
+      const retiredRes = await fetch(`${baseUrl}/api/admin-upload`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
+        },
+        body: retiredForm,
+      })
+      assert.equal(retiredRes.status, 410)
+      assert.equal(retiredRes.headers.get('cache-control'), 'private, no-store')
+      assert.equal(((await retiredRes.json()) as { code?: string }).code, 'DIRECT_UPLOAD_REQUIRED')
+      assert.equal(state.capturedUploadHeaders.length, 0, 'Retired /api/admin-upload must NEVER forward to /admin/uploads')
+
+      // Cross-origin CSRF blocked on r2-media-upload/prepare -> 403
+      const csrfRes = await fetch(`${baseUrl}/api/admin/r2-media-upload/prepare`, {
         method: 'POST',
         headers: {
           Origin: 'https://evil.example',
+          'Content-Type': 'application/json',
           Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
         },
-        body: csrfForm,
+        body: JSON.stringify({ filename: 'a.webp', content_type: 'image/webp', content_length: 128 }),
       })
       assert.equal(csrfRes.status, 403)
 
-      // Spoofed PNG magic bytes -> 415
-      const spoofForm = new FormData()
-      spoofForm.append('files', new File(['not-a-png-file'], 'spoof.png', { type: 'image/png' }))
-      const spoofRes = await fetch(`${baseUrl}/api/admin-upload`, {
+      // Non-JSON content-type rejected -> 415
+      const nonJsonRes = await fetch(`${baseUrl}/api/admin/r2-media-upload/prepare`, {
         method: 'POST',
         headers: {
           Origin: baseUrl,
+          'Content-Type': 'application/octet-stream',
           Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
         },
-        body: spoofForm,
+        body: VALID_PNG_BYTES,
       })
-      assert.equal(spoofRes.status, 415)
+      assert.equal(nonJsonRes.status, 415)
 
-      // Valid IAM cookie + same-origin + real PNG magic bytes -> 200 + IAM TTL Set-Cookie + NO Bearer leaked upstream!
-      const okForm = new FormData()
-      okForm.append('files', new File([VALID_PNG_BYTES], 'real.png', { type: 'image/png' }))
-      const okRes = await fetch(`${baseUrl}/api/admin-upload`, {
+      // > 4 KiB JSON rejected -> 413
+      const bigJsonRes = await fetch(`${baseUrl}/api/admin/r2-media-upload/prepare`, {
         method: 'POST',
         headers: {
           Origin: baseUrl,
+          'Content-Type': 'application/json',
           Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
         },
-        body: okForm,
+        body: JSON.stringify({ filename: 'x'.repeat(4500) + '.webp', content_type: 'image/webp', content_length: 128 }),
+      })
+      assert.equal(bigJsonRes.status, 413)
+
+      // Valid IAM cookie + same-origin + valid JSON -> 200 + IAM TTL Set-Cookie + NO Bearer leaked upstream!
+      const okRes = await fetch(`${baseUrl}/api/admin/r2-media-upload/prepare`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          'Content-Type': 'application/json',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
+        },
+        body: JSON.stringify({ filename: 'real.webp', content_type: 'image/webp', content_length: 128 }),
       })
       assert.equal(okRes.status, 200)
+      assert.equal(okRes.headers.get('cache-control'), 'private, no-store')
       const setCookie = okRes.headers.get('set-cookie') || ''
       assert.ok(setCookie.includes('d4u_console_iam_sid=iam_sid_superadmin'), `Expected IAM TTL refresh cookie, got ${setCookie}`)
-      assert.equal(state.capturedUploadHeaders.length, 1)
-      assert.equal(state.capturedUploadHeaders[0].authorization, undefined, 'Must NEVER send Authorization in staff_iam mode')
-      assert.equal(state.capturedUploadHeaders[0].bffSecret, 'test-bff-secret-phase2')
-      assert.ok(state.capturedUploadHeaders[0].cookie?.includes('d4u_staff_iam_sid=iam_sid_superadmin'))
+      assert.equal(state.capturedR2PrepareHeaders.length, 1)
+      assert.equal(state.capturedR2PrepareHeaders[0].authorization, undefined, 'Must NEVER send Authorization in staff_iam mode')
+      assert.equal(state.capturedR2PrepareHeaders[0].bffSecret, 'test-bff-secret-phase2')
+      assert.ok(state.capturedR2PrepareHeaders[0].cookie?.includes('d4u_staff_iam_sid=iam_sid_superadmin'))
 
-      // Direct bypass via /api/admin/uploads MUST be blocked (403 PROXY_PREFIX_FORBIDDEN)
+      // Direct bypass via /api/admin/uploads MUST remain blocked (403 PROXY_PREFIX_FORBIDDEN)
       const bypassRes = await fetch(`${baseUrl}/api/admin/uploads`, {
         method: 'POST',
         headers: { Origin: baseUrl, Cookie: 'd4u_console_iam_sid=iam_sid_superadmin' },
@@ -1142,12 +1227,29 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
     const page = await context.newPage()
     page.setDefaultTimeout(12_000)
 
+    const capturedDirectR2Puts: Array<{ url: string; method: string; contentType: string | null; forbiddenHeaders: string[] }> = []
+    await page.route('https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/**', async route => {
+      const req = route.request()
+      const hdrs = req.headers()
+      const forbidden = Object.keys(hdrs).filter(k =>
+        ['authorization', 'cache-control', 'content-md5', 'cookie'].includes(k.toLowerCase()) ||
+        k.toLowerCase().startsWith('x-amz-')
+      )
+      capturedDirectR2Puts.push({
+        url: req.url(),
+        method: req.method(),
+        contentType: hdrs['content-type'] ?? null,
+        forbiddenHeaders: forbidden,
+      })
+      await route.fulfill({ status: 200, body: '' })
+    })
+
     const consoleErrors: string[] = []
     const pageErrors: string[] = []
     page.on('console', msg => {
       if (msg.type() === 'error') {
         const txt = msg.text()
-        if (/status of (409|503)/.test(txt)) return
+        if (/status of (409|429|503)/.test(txt)) return
         consoleErrors.push(txt)
       }
     })
@@ -1315,13 +1417,32 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.waitForSelector('[data-testid="attrs-load-error"]')
       assert.equal(await page.locator('[data-testid="save-product-attrs-btn"]').count(), 0)
 
-      // P0-2: Upload a new PNG and save media -> MUST preserve existing `{ id: 'img_bracelet_orig', url }`!
+      // P0-2 + Direct R2 image upload: Upload a new PNG -> hits JSON prepare + direct R2 PUT (single Content-Type) + JSON complete,
+      // ZERO calls to /admin/uploads, AND preserves existing `{ id: 'img_bracelet_orig', url }` on Save Media!
+      const putsBefore = capturedDirectR2Puts.length
       await page.setInputFiles('[data-testid="product-image-file-input"]', {
         name: 'extra.png',
         mimeType: 'image/png',
         buffer: VALID_PNG_BYTES,
       })
-      await page.waitForTimeout(200)
+      await page.waitForTimeout(300)
+      assert.equal(capturedDirectR2Puts.length, putsBefore + 1, 'Expected browser to PUT image directly to R2')
+      const lastPut = capturedDirectR2Puts[capturedDirectR2Puts.length - 1]
+      assert.equal(lastPut.method, 'PUT')
+      assert.ok(lastPut.contentType && /^image\/(webp|png|jpeg|gif)$/.test(lastPut.contentType))
+      assert.deepEqual(lastPut.forbiddenHeaders, [], 'Direct R2 PUT must NOT send forbidden CORS headers')
+      assert.equal(state.capturedUploadHeaders.length, 0, 'Must NEVER relay image bytes to /admin/uploads')
+
+      // Failure path: prepare 429 MUST NOT fall back to /api/admin-upload or /admin/uploads!
+      state.failNextR2Prepare429 = true
+      await page.setInputFiles('[data-testid="product-image-file-input"]', {
+        name: 'rate-limited.png',
+        mimeType: 'image/png',
+        buffer: VALID_PNG_BYTES,
+      })
+      await page.waitForTimeout(250)
+      assert.equal(state.capturedUploadHeaders.length, 0, 'Prepare failure must NEVER fall back to server relay')
+
       await page.click('[data-testid="save-product-media-btn"]')
       await page.waitForTimeout(250)
       const mediaUpd = state.capturedProductUpdates[state.capturedProductUpdates.length - 1]

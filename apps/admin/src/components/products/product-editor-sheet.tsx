@@ -59,6 +59,7 @@ import {
   validateVideoFileForR2,
   type ProductPricingFormState,
 } from '@/lib/phase2-domains'
+import { extractSingleR2ContentType } from '@/lib/r2-upload-url'
 import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
@@ -172,21 +173,32 @@ interface ProductEditorSheetProps {
 
 function putFileToPresignedUrl(
   url: string,
-  file: File,
+  file: Blob,
   headers: Record<string, string> | undefined,
   signal: AbortSignal,
-  onProgress: (percent: number) => void
+  onProgress: (percent: number) => void,
+  expectedContentType?: string
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(new Error('Upload aborted'))
       return
     }
+    const resolvedContentType =
+      extractSingleR2ContentType(headers, expectedContentType) ||
+      (expectedContentType ? expectedContentType.trim().toLowerCase() : null) ||
+      (file.type ? file.type.trim().toLowerCase() : null)
+    if (!resolvedContentType) {
+      reject(new Error('Missing verified Content-Type for direct R2 upload'))
+      return
+    }
     const xhr = new XMLHttpRequest()
     const abortHandler = () => xhr.abort()
     xhr.open('PUT', url)
+    xhr.withCredentials = false
     xhr.timeout = 5 * 60 * 1000
-    xhr.setRequestHeader('Content-Type', headers?.['content-type'] || 'video/mp4')
+    // Strictly single Content-Type header matching R2 CORS allowlist
+    xhr.setRequestHeader('Content-Type', resolvedContentType)
     xhr.upload.onprogress = e => {
       if (e.lengthComputable && e.total > 0) {
         onProgress(Math.min(100, Math.floor((e.loaded * 100) / e.total)))
@@ -268,6 +280,7 @@ export function ProductEditorSheet({
   const reqSeqRef = React.useRef(0)
   const abortRef = React.useRef<AbortController | null>(null)
   const uploadAbortRef = React.useRef<AbortController | null>(null)
+  const imageUploadAbortRef = React.useRef<AbortController | null>(null)
   const mountedRef = React.useRef(true)
 
   React.useEffect(() => {
@@ -571,6 +584,7 @@ export function ProductEditorSheet({
     return () => {
       abortRef.current?.abort()
       uploadAbortRef.current?.abort()
+      imageUploadAbortRef.current?.abort()
     }
   }, [productId, open, loadAll])
 
@@ -1039,21 +1053,27 @@ export function ProductEditorSheet({
     const file = e.currentTarget.files?.[0]
     e.currentTarget.value = ''
     if (!file || !canWriteNative) return
+    imageUploadAbortRef.current?.abort()
+    const controller = new AbortController()
+    imageUploadAbortRef.current = controller
     const seq = reqSeqRef.current
     setUploadingImage(true)
     try {
-      const { url } = await adminApi.uploadAdminImage(file)
-      if (!mountedRef.current || seq !== reqSeqRef.current) return
+      const { url } = await adminApi.uploadAdminImage(file, controller.signal)
+      if (!mountedRef.current || controller.signal.aborted || seq !== reqSeqRef.current) return
       // New image omits id; existing images retain their id
       setImages(prev => (prev.some(i => i.url === url) ? prev : [...prev, { url }]))
       setThumbnail(prev => prev || url)
       toast.success(t('图片已上传，请点击「保存图片」生效', 'Image uploaded — click Save Media to persist'))
     } catch (err) {
+      if (controller.signal.aborted || seq !== reqSeqRef.current) return
       if (mountedRef.current) {
         toast.error(err instanceof Error ? err.message : t('图片上传失败', 'Image upload failed'))
       }
     } finally {
-      if (mountedRef.current) setUploadingImage(false)
+      if (mountedRef.current && imageUploadAbortRef.current === controller) {
+        setUploadingImage(false)
+      }
     }
   }
 
@@ -1123,18 +1143,25 @@ export function ProductEditorSheet({
     try {
       const prep = await adminApi.prepareR2VideoUpload(file.size, controller.signal)
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      if (!prep.url || !prep.receipt || !validateR2PresignedPutUrl(prep.url)) {
+      if (!prep.url || !prep.receipt || !validateR2PresignedPutUrl(prep.url, 'video')) {
         throw new Error(t('R2 上传地址校验失败，请重试', 'Invalid R2 presigned upload URL'))
       }
 
       setVideoUploadStatus(t('正在上传视频至 R2 (0%)...', 'Uploading video to R2 (0%)...'))
-      await putFileToPresignedUrl(prep.url, file, prep.headers, controller.signal, pct => {
-        if (mountedRef.current && seq === reqSeqRef.current) {
-          setVideoUploadStatus(
-            t(`正在上传视频至 R2 (${pct}%)...`, `Uploading video to R2 (${pct}%)...`)
-          )
-        }
-      })
+      await putFileToPresignedUrl(
+        prep.url,
+        file,
+        prep.headers,
+        controller.signal,
+        pct => {
+          if (mountedRef.current && seq === reqSeqRef.current) {
+            setVideoUploadStatus(
+              t(`正在上传视频至 R2 (${pct}%)...`, `Uploading video to R2 (${pct}%)...`)
+            )
+          }
+        },
+        'video/mp4'
+      )
 
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
       setVideoUploadStatus(t('正在确认 R2 视频发布...', 'Confirming R2 video publish...'))

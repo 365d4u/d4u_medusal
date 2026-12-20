@@ -116,6 +116,8 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       origin: string
     }>,
     capturedUploads: [] as Array<{ contentType: string; cookie: string; bffSecret: string }>,
+    capturedR2ImagePrepares: [] as Array<{ contentType: string; cookie: string; bffSecret: string }>,
+    capturedR2ImageCompletes: [] as Array<{ cookie: string; bffSecret: string }>,
     capturedLogouts: [] as Array<{ cookie: string; bffSecret: string; origin: string }>,
   }
 
@@ -411,6 +413,44 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       })
     }
 
+    if (pathname === '/admin/r2-media-upload/prepare' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const mime = String(body.content_type || 'image/webp')
+      const extMap: Record<string, string> = {
+        'image/webp': 'webp',
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/gif': 'gif',
+      }
+      const ext = extMap[mime] || 'webp'
+      state.capturedR2ImagePrepares.push({
+        contentType: String(req.headers['content-type'] || ''),
+        cookie: cookieHeader,
+        bffSecret,
+      })
+      return sendJson(200, {
+        upload_url: `https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-media/admin-product-11111111-2222-4333-8444-555555555555.${ext}?X-Amz-Signature=bpmock`,
+        method: 'PUT',
+        headers: { 'Content-Type': mime },
+        upload_ticket: `eyJzY29wZSI6ImFkbWluLXByb2R1Y3QifQ.${'C'.repeat(43)}`,
+        expires_in_seconds: 300,
+      })
+    }
+
+    if (pathname === '/admin/r2-media-upload/complete' && method === 'POST') {
+      await readJsonBody(req)
+      state.capturedR2ImageCompletes.push({
+        cookie: cookieHeader,
+        bffSecret,
+      })
+      return sendJson(200, {
+        url: 'https://img.3654u.top/c365/medusa/subpath-test-01J00000000000000000000000.webp',
+        key: 'c365/medusa/subpath-test-01J00000000000000000000000.webp',
+        content_type: 'image/webp',
+        size_bytes: 100,
+      })
+    }
+
     if (pathname === '/admin/uploads' && method === 'POST') {
       const chunks: Buffer[] = []
       await new Promise<void>(resolve => {
@@ -649,6 +689,16 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
     const consoleErrors: string[] = []
     const seenApiRequests: Array<{ method: string; pathname: string; status: number }> = []
     const leakedRootApiRequests: Array<{ method: string; url: string; status: number }> = []
+    const capturedR2Puts: Array<{ method: string; contentType: string | null }> = []
+
+    await page.route('https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/**', async route => {
+      const req = route.request()
+      capturedR2Puts.push({
+        method: req.method(),
+        contentType: req.headers()['content-type'] ?? null,
+      })
+      await route.fulfill({ status: 200, body: '' })
+    })
 
     page.on('pageerror', err => pageErrors.push(err.message))
     page.on('console', msg => {
@@ -766,9 +816,17 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
       )
     })
 
-    // 3. Visit all core pages + product upload under /test-admin and verify 0 root /api/* leaks
-    await t.test('3. Orders, Products (+ /test-admin/api/admin-upload), Tracking, Staff, and Store Settings all hit /test-admin/api/* with 0 errors', async () => {
-      // 3a. Products page + real PNG upload through /test-admin/api/admin-upload
+    // 3. Visit all core pages + direct R2 product image upload under /test-admin and verify 0 root /api/* leaks
+    await t.test('3. Orders, Products (+ /test-admin/api/admin/r2-media-upload/*), Tracking, Staff, and Store Settings all hit /test-admin/api/* with 0 errors', async () => {
+      // Verify retired /test-admin/api/admin-upload returns 410 DIRECT_UPLOAD_REQUIRED
+      const retiredRes = await fetch(`${subpathBaseUrl}/api/admin-upload`, {
+        method: 'POST',
+        headers: { Origin: consoleOrigin, Cookie: `d4u_console_iam_sid=${loggedInSid}` },
+      })
+      assert.equal(retiredRes.status, 410)
+      assert.equal(((await retiredRes.json()) as { code?: string }).code, 'DIRECT_UPLOAD_REQUIRED')
+
+      // 3a. Products page + real PNG direct R2 upload through /test-admin/api/admin/r2-media-upload/{prepare,complete}
       await page.goto(`${subpathBaseUrl}/products`, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/products`)
       await page.waitForSelector('[data-testid="edit-product-btn-prod_bp_01"]')
@@ -781,15 +839,23 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         mimeType: 'image/png',
         buffer: VALID_PNG_BYTES,
       })
-      // Wait for upload call to reach mock Medusa backend
+      // Wait for complete call to reach mock Medusa backend
       const uploadDeadline = Date.now() + 8_000
-      while (state.capturedUploads.length === 0 && Date.now() < uploadDeadline) {
+      while (state.capturedR2ImageCompletes.length === 0 && Date.now() < uploadDeadline) {
         await new Promise(r => setTimeout(r, 100))
       }
-      assert.equal(state.capturedUploads.length, 1, 'Expected /test-admin/api/admin-upload to forward to /admin/uploads')
+      assert.equal(state.capturedR2ImagePrepares.length, 1, 'Expected /test-admin/api/admin/r2-media-upload/prepare')
+      assert.equal(state.capturedR2ImageCompletes.length, 1, 'Expected /test-admin/api/admin/r2-media-upload/complete')
+      assert.equal(capturedR2Puts.length, 1, 'Expected direct browser PUT to R2')
+      assert.equal(capturedR2Puts[0].method, 'PUT')
+      assert.equal(state.capturedUploads.length, 0, 'Must NEVER relay image binaries to /admin/uploads')
       assert.ok(
-        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin-upload` && r.status === 200),
-        'Expected 200 response from /test-admin/api/admin-upload'
+        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/r2-media-upload/prepare` && r.status === 200),
+        'Expected 200 response from /test-admin/api/admin/r2-media-upload/prepare'
+      )
+      assert.ok(
+        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/r2-media-upload/complete` && r.status === 200),
+        'Expected 200 response from /test-admin/api/admin/r2-media-upload/complete'
       )
 
       // 3b. Tracking & Attribution page

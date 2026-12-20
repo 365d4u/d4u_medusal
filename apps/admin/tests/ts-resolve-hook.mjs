@@ -7,6 +7,9 @@ const ADMIN_SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === 'next/server') {
+      return nextResolve('next/server.js', context)
+    }
     if (specifier.startsWith('@/')) {
       const rel = specifier.slice(2)
       const candidates = [

@@ -1324,15 +1324,20 @@ describe('Wave 2 P2-1, P2-5, P2-12: Cookie iat/exp Deadlines, Raw Cart Revision 
 })
 
 describe('Wave 2 P2-7, P2-8, P2-9, P2-11, P2-13, P2-14: R2 Upload, Media URL, Bounded JSON, Ocean & Cart Mutation Persistence', () => {
-  it('builds single deduplicated content-type header on direct R2 PUT, disables credentials/redirects, and validates R2 host', async () => {
+  it('builds single Content-Type header on direct R2 PUT (stripping x-amz/md5/auth), disables credentials/redirects, and validates R2 host', async () => {
     const headers = buildDirectVideoPutHeaders({
       'content-type': 'video/mp4',
       'x-amz-date': '20261211T000000Z',
+      'content-md5': 'abc==',
+      'cache-control': 'public, max-age=31536000',
       Authorization: 'Bearer should-be-stripped',
       'X-Evil-Header': 'nope',
     })
+    assert.deepEqual([...headers.keys()], ['content-type'])
     assert.equal(headers.get('content-type'), 'video/mp4')
-    assert.equal(headers.get('x-amz-date'), '20261211T000000Z')
+    assert.equal(headers.get('x-amz-date'), null)
+    assert.equal(headers.get('content-md5'), null)
+    assert.equal(headers.get('cache-control'), null)
     assert.equal(headers.get('authorization'), null)
     assert.equal(headers.get('x-evil-header'), null)
 
@@ -1366,11 +1371,12 @@ describe('Wave 2 P2-7, P2-8, P2-9, P2-11, P2-13, P2-14: R2 Upload, Media URL, Bo
       sanitizeR2UploadHeaders({
         'content-type': 'video/mp4',
         'X-Amz-Checksum-Sha256': 'abc123',
+        'Content-MD5': 'abc==',
+        'Cache-Control': 'max-age=1',
         Cookie: 'secret=1',
       }),
       {
         'content-type': 'video/mp4',
-        'x-amz-checksum-sha256': 'abc123',
       }
     )
 

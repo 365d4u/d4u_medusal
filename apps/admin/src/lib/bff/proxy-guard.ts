@@ -24,6 +24,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'inventory-items',
   'stock-locations',
   'r2-video-upload',
+  'r2-media-upload',
   'staff-access',
   'users',
   'stores',
@@ -105,6 +106,18 @@ export function validateAdminProxySegments(
       status: 403,
       code: 'PROXY_PREFIX_FORBIDDEN',
       message: `Upstream admin prefix "${prefix}" is not allowlisted.`,
+    }
+  }
+
+  if (prefix === 'r2-media-upload') {
+    const action = normalized[1]
+    if (normalized.length !== 2 || (action !== 'prepare' && action !== 'complete')) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Only POST r2-media-upload/prepare and r2-media-upload/complete are allowlisted.',
+      }
     }
   }
 

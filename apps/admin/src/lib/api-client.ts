@@ -1,4 +1,21 @@
 import { stripBasePath, withBasePath } from './base-path'
+import {
+  ADMIN_IMAGE_MAX_EDGE_PX,
+  ImagePreprocessError,
+  preprocessImageForDirectUpload,
+  type PreprocessImageOptions,
+} from './browser-image-preprocess'
+import {
+  extractSingleR2ContentType,
+  validateClientAdminR2UploadUrl,
+} from './r2-upload-url'
+import {
+  isImageUploadMimeType,
+  type DirectImageUploadCompleteRequest,
+  type DirectImageUploadCompleteResponse,
+  type DirectImageUploadPrepareRequest,
+  type DirectImageUploadPrepareResponse,
+} from '../../../../packages/contracts/src/media-upload.ts'
 import type {
   AdminCustomerSummary,
   AdminPaymentCard,
@@ -65,6 +82,11 @@ const CODE_MESSAGES: Record<string, string> = {
   SHIPPING_BILL_NOT_PAYABLE: '物流账单当前不可支付 / Shipping fee bill is not payable.',
   OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额 / Oceanpayment limit reached.',
   CONFLICT: '数据版本已更新，请刷新后重试 / Record version conflict, please refresh.',
+  DIRECT_UPLOAD_REQUIRED: '服务端图片中转已停用，请刷新页面使用 R2 直传 / Direct R2 upload is required.',
+  INVALID_MEDIA_FILE: '图片格式或文件大小不符合要求（仅支持 WebP/JPG/PNG/GIF，最大 10MB）/ Invalid image file.',
+  INVALID_UPLOAD_TICKET: '上传凭证已失效，请重新上传 / Upload ticket invalid or expired.',
+  UPLOAD_CONFLICT: '图片上传未完成或已变更，请重新上传 / Upload missing or modified.',
+  RATE_LIMITED: '上传过于频繁，请稍后重试 / Too many upload requests.',
   UPSTREAM_UNAVAILABLE: '后端服务暂不可达，请稍后重试 / Backend service unavailable.',
 }
 
@@ -147,11 +169,19 @@ async function requestJson<T>(
     headers?: Record<string, string>
     signal?: AbortSignal
     skipAuthRedirect?: boolean
+    fetchImpl?: typeof fetch
   } = {}
 ): Promise<T> {
-  const { method = 'GET', body, headers = {}, signal, skipAuthRedirect = false } = options
+  const {
+    method = 'GET',
+    body,
+    headers = {},
+    signal,
+    skipAuthRedirect = false,
+    fetchImpl = fetch,
+  } = options
   const requestUrl = withBasePath(url)
-  const res = await fetch(requestUrl, {
+  const res = await fetchImpl(requestUrl, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
@@ -726,36 +756,28 @@ export const adminApi = {
       body: { id: productId, attributes },
     })
   },
-  async uploadAdminImage(file: File, signal?: AbortSignal): Promise<{ url: string }> {
-    const formData = new FormData()
-    formData.append('files', file)
-    const res = await fetch(withBasePath('/api/admin-upload'), {
+  prepareR2ImageUpload(
+    body: DirectImageUploadPrepareRequest,
+    signal?: AbortSignal
+  ): Promise<DirectImageUploadPrepareResponse> {
+    return requestJson<DirectImageUploadPrepareResponse>('/api/admin/r2-media-upload/prepare', {
       method: 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      body: formData,
+      body: body as unknown as Record<string, unknown>,
       signal,
     })
-    const text = await res.text()
-    let parsed: Record<string, unknown> = {}
-    if (text) {
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>
-      } catch {
-        parsed = { message: text }
-      }
-    }
-    if (!res.ok) {
-      if (res.status === 401) unauthorizedHandler?.()
-      const msg = typeof parsed.message === 'string' ? parsed.message : `Upload failed (${res.status})`
-      throw new AdminApiError(res.status, msg, typeof parsed.code === 'string' ? parsed.code : undefined)
-    }
-    const files = Array.isArray(parsed.files) ? (parsed.files as Array<{ url?: string }>) : []
-    const url = files[0]?.url
-    if (typeof url !== 'string' || !url) {
-      throw new AdminApiError(502, 'Upload response missing file url', 'INVALID_UPLOAD_RESPONSE')
-    }
-    return { url }
+  },
+  completeR2ImageUpload(
+    body: DirectImageUploadCompleteRequest,
+    signal?: AbortSignal
+  ): Promise<DirectImageUploadCompleteResponse> {
+    return requestJson<DirectImageUploadCompleteResponse>('/api/admin/r2-media-upload/complete', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+      signal,
+    })
+  },
+  async uploadAdminImage(file: File, signal?: AbortSignal): Promise<{ url: string }> {
+    return uploadAdminImageDirect(file, { signal })
   },
   prepareR2VideoUpload(
     bytes: number,
@@ -977,4 +999,134 @@ export const adminApi = {
       body: {},
     })
   },
+}
+
+export interface UploadAdminImageDirectOptions {
+  signal?: AbortSignal
+  fetchImpl?: typeof fetch
+  preprocessOptions?: PreprocessImageOptions
+  r2UrlOverrides?: { origin?: string; prefix?: string; bucket?: string; requirePin?: boolean }
+}
+
+/**
+ * 3-layer browser image preprocessing (2048px) -> JSON prepare -> verified R2 direct PUT
+ * (single Content-Type header, omit credentials, error on redirect, no-referrer) -> JSON complete.
+ * Never falls back to server binary relay under any failure condition.
+ */
+export async function uploadAdminImageDirect(
+  file: File,
+  options: UploadAdminImageDirectOptions = {}
+): Promise<{ url: string }> {
+  const fetchImpl = options.fetchImpl ?? fetch
+  const signal = options.signal
+
+  let processed
+  try {
+    processed = await preprocessImageForDirectUpload(file, {
+      ...options.preprocessOptions,
+      maxEdgePx: options.preprocessOptions?.maxEdgePx ?? ADMIN_IMAGE_MAX_EDGE_PX,
+    })
+  } catch (err) {
+    if (err instanceof ImagePreprocessError) {
+      throw new AdminApiError(400, err.message, err.code)
+    }
+    throw err
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const prepareBody: DirectImageUploadPrepareRequest = {
+    filename: processed.filename,
+    content_type: processed.contentType,
+    content_length: processed.sizeBytes,
+  }
+
+  const prepared = await requestJson<DirectImageUploadPrepareResponse>(
+    '/api/admin/r2-media-upload/prepare',
+    {
+      method: 'POST',
+      body: prepareBody as unknown as Record<string, unknown>,
+      signal,
+      fetchImpl,
+    }
+  )
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const verifiedUrl = validateClientAdminR2UploadUrl(
+    prepared.upload_url,
+    'image',
+    options.r2UrlOverrides
+  )
+  const verifiedContentType = extractSingleR2ContentType(
+    prepared.headers,
+    processed.contentType
+  )
+  const uploadTicket =
+    typeof prepared.upload_ticket === 'string' ? prepared.upload_ticket.trim() : ''
+
+  if (
+    prepared.method !== 'PUT' ||
+    !verifiedUrl ||
+    !verifiedContentType ||
+    !isImageUploadMimeType(verifiedContentType) ||
+    !uploadTicket
+  ) {
+    throw new AdminApiError(
+      502,
+      '图片直传地址安全校验失败 / R2 presigned image upload URL failed security verification.',
+      'INVALID_UPLOAD_RESPONSE'
+    )
+  }
+
+  // Strictly single Content-Type header to match R2 bucket CORS allowlist
+  const putRes = await fetchImpl(verifiedUrl, {
+    method: 'PUT',
+    body: processed.blob,
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    headers: {
+      'Content-Type': verifiedContentType,
+    },
+    signal,
+  })
+  if (!putRes.ok) {
+    throw new AdminApiError(
+      putRes.status || 502,
+      `图片直传存储失败 (${putRes.status}) / Direct R2 image upload failed.`,
+      'STORAGE_UPLOAD_FAILED'
+    )
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const completeBody: DirectImageUploadCompleteRequest = {
+    upload_ticket: uploadTicket,
+  }
+  const completed = await requestJson<DirectImageUploadCompleteResponse>(
+    '/api/admin/r2-media-upload/complete',
+    {
+      method: 'POST',
+      body: completeBody as unknown as Record<string, unknown>,
+      signal,
+      fetchImpl,
+    }
+  )
+
+  if (typeof completed?.url !== 'string' || !/^https:\/\//i.test(completed.url.trim())) {
+    throw new AdminApiError(
+      502,
+      '图片发布响应缺少有效地址 / Upload completion response missing valid image url.',
+      'INVALID_UPLOAD_RESPONSE'
+    )
+  }
+
+  return { url: completed.url.trim() }
 }
