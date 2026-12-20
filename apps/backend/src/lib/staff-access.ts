@@ -100,6 +100,12 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     return method==='PUT' && clean.startsWith('/admin/custom-orders/product-specs/') &&
       (products || (custom && grant.custom_order_role==='admin'))
   }
+  if (clean==='/admin/payment-bills' || clean.startsWith('/admin/payment-bills/')) {
+    if (method==='GET' && /^\/admin\/payment-bills\/medusa_invoice\/[^/]+$/.test(clean)) return grant.pages.includes('invoices')
+    if (method==='GET' && /^\/admin\/payment-bills\/woo_legacy\/[^/]+$/.test(clean)) return grant.pages.includes('orders')
+    return ((method==='GET' && clean==='/admin/payment-bills') || (method==='POST' && clean==='/admin/payment-bills/pdf'))
+      && grant.pages.some(page=>page==='invoices'||page==='orders')
+  }
   if (method==='GET' && /^\/admin\/order-center\/orders(?:\/[^/]+)?$/.test(clean))
     return grant.pages.some(page=>['orders','custom-orders','invoices'].includes(page))
   if (method==='POST' && /^\/admin\/order-center\/orders\/[^/]+\/actions$/.test(clean))
@@ -130,6 +136,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(method==='POST'&&/^\/admin\/invoices\/\d+(?:\/(?:resend|void))?$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+\/payment-policy$/.test(clean))return grant.pages.includes('invoices')&&grant.manage_payment_limit===true
   if(method==='POST'&&(clean==='/admin/store-management/product-attributes'||clean==='/admin/r2-video-upload'))return grant.pages.includes('products')
+  if(method==='POST'&&/^\/admin\/r2-media-upload\/(prepare|complete)$/.test(clean))return grant.pages.includes('products')
   return false
 }
 export async function requireStaffAccess(req:any,_res:any,next:any){

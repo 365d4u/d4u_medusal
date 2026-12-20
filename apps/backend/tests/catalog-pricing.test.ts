@@ -18,6 +18,7 @@ test('catalog from price excludes deposits and preserves tag display type',()=>{
 test('Fresh Drops filters ancestor categories before its twelve-item limit and sorts by date',()=>{
  const items=Array.from({length:25},(_,i)=>({id:i,created_at:new Date(2026,0,i+1).toISOString(),category_slugs:i>12?['ready-to-ship','pendants']:[]}))
  assert.deepEqual(freshDrops(items).map(p=>p.id),Array.from({length:12},(_,i)=>12-i))
+ assert.deepEqual(freshDrops(items.map(p=>({...p,fresh_drops_weight:p.id===0?20:0}))).slice(0,2).map(p=>p.id),[0,12])
 })
 test('homepage testimonials sample eligible media reviews since 2025, without mutating the review list',()=>{
  const items=Array.from({length:20},(_,id)=>({id,review_date:id<2?'2024-01-01':'2026-01-01',media:id<4?[]:[{type:'video',url:'https://example.com/video.mp4'}]}))

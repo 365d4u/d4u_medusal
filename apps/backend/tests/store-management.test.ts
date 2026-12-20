@@ -1,6 +1,8 @@
 import {test,type TestContext} from 'node:test'
 import assert from 'node:assert/strict'
 import {PGlite} from '@electric-sql/pglite'
+import {mergeMetadata} from '@medusajs/framework/utils'
+import {SAME_PRODUCT_VIDEO_ERROR,validateNativeProductVideos} from '../src/lib/admin-product-video'
 import {database} from '../src/modules/payment-shared/security'
 import {PAYMENT_METHODS,validatePaymentSettings,assertMethodEnabled,publicReviews,validateReview,reviewImport,validateCommentThreads,validateWebsiteContent,validAdminMediaUrl} from '../src/lib/store-management'
 import {GET as getManagement,POST as saveManagement} from '../src/api/admin/store-management/[section]/route'
@@ -117,6 +119,185 @@ test('Admin media saves accept only the configured R2 namespace and keep histori
  const website={slides:[{pc_video_url:r2,poster_url:legacy,link_url:'https://www.365d4u.com/catalog'}]}
  assert.deepEqual(validateWebsiteContent(website),website)
  assert.throws(()=>validateWebsiteContent({slides:[{pc_video_url:'javascript:alert(1)'}]}),/Active scripts/)
+})
+
+test('Catalog covers round-trip independently, preserve other keys and support explicit deletion',async t=>{
+ const oldEnv=process.env
+ const url='postgres://catalog-cover-fixture',id='prod_cover'
+ process.env={DATABASE_URL:url,BUSINESS_ENVIRONMENT:'test'}
+ t.after(()=>{process.env=oldEnv})
+ const video='https://img.365d4u.com/detail.mp4'
+ const cover='https://img.3654u.top/test_c365/medusa/cover.MP4'
+ const {service,pg}=await productFixture(t,url,id,{source:'import',nullable:null,legacy:{id:9,video}},async db=>{
+  await db.query("UPDATE product SET metadata=metadata || '{\"parallel\":true}'::jsonb")
+ })
+ const req={params:{section:'product-attributes'},auth_context:{actor_id:'admin_1'},scope:{resolve:()=>service}} as any
+ const res={setHeader(){},json:(value:any)=>value} as any
+ const load=async()=> (await getManagement({...req,query:{id}},res) as any).attributes
+ const save=async(changes:Record<string,unknown>)=> (await saveManagement({...req,body:{id,
+  attributes:{...productAttributes,video,...changes}}},res) as any).product.metadata
+ assert.equal((await load()).catalog_cover_video,null)
+ const first=await save({catalog_cover_video:cover,video:undefined})
+ assert.equal(first.catalog_cover_video,cover)
+ assert.equal(first.legacy.video,video)
+ assert.equal(Object.hasOwn(first.legacy,'catalog_cover_video'),false)
+ assert.equal((await load()).catalog_cover_video,cover)
+ assert.equal((await load()).video,video)
+ assert.equal((await save({})).catalog_cover_video,cover)
+ const history=await pg.query<{payload:any}>('SELECT payload FROM d4u_content_record WHERE key=$1',['product-attribute-history:'+id])
+ assert.equal(history.rows[0].payload.attributes.catalog_cover_video,cover)
+ const invalid=['http://img.365d4u.com/x.mp4','https://img.365d4u.com/x.jpg',video+'?download',video+'#hash',
+  'https://img.365d4u.com@evil.test/x.mp4','https://img.3654u.top/c365/medusa/x.mp4',cover+' ',42,false,{},[video]]
+ for(const value of invalid)for(const field of ['video','catalog_cover_video']){
+  await assert.rejects(()=>save({[field]:value}),{message:'Use a valid HTTPS MP4 video link from the store media library.'})
+ }
+ assert.deepEqual((await service.retrieveProduct()).metadata,first)
+ for(const clear of [null,'']){
+  const updated=await save({catalog_cover_video:video,video:cover})
+  assert.equal(updated.legacy.video,cover)
+  assert.equal(updated.catalog_cover_video,video)
+  const result=await save({catalog_cover_video:clear})
+  assert.equal(Object.hasOwn(result,'catalog_cover_video'),false)
+  assert.equal((await load()).catalog_cover_video,null)
+  assert.deepEqual(result,{source:'import',nullable:null,parallel:true,legacy:{id:9,...productAttributes,video,semi_full_payment_only:true}})
+ }
+})
+
+test('Concurrent dual-tab video saves preserve independent slots, reject same-slot races with 409, and block same-URL reuse',async t=>{
+ const oldEnv=process.env
+ const url='postgres://catalog-cover-concurrency-fixture',id='prod_race'
+ process.env={DATABASE_URL:url,BUSINESS_ENVIRONMENT:'test'}
+ t.after(()=>{process.env=oldEnv})
+ const coverA='https://img.3654u.top/test_c365/medusa/cover-a.mp4'
+ const coverB='https://img.3654u.top/test_c365/medusa/cover-b.mp4'
+ const detailB='https://img.365d4u.com/detail-b.mp4'
+ const {service}=await productFixture(t,url,id,{legacy:{id:10}})
+ const req={params:{section:'product-attributes'},auth_context:{actor_id:'admin_race'},scope:{resolve:()=>service}} as any
+ const saveRaw=async(attrs:Record<string,unknown>)=>{
+  let statusCode=200
+  let payload:any
+  const res={setHeader(){},status(code:number){statusCode=code;return this},json(value:any){payload=value;return value}} as any
+  await saveManagement({...req,body:{id,attributes:attrs}},res)
+  return {statusCode,payload}
+ }
+ const baseNonVideo={specifications:'ring size',short_description:'',personal_summary:'',checkout_summary:'',cd_no:'',
+  is_semi:true,is_ready_to_ship:false,semi_deposit:true,show_on_checkout:false,full_payment_only:true,sort:0}
+
+ // Tab A and Tab B both opened when cover='' and video=''.
+ // Tab A saves ONLY coverA (omitting video).
+ const resA=await saveRaw({...baseNonVideo,catalog_cover_video:coverA,expected_catalog_cover_video:''})
+ assert.equal(resA.statusCode,200)
+ assert.equal(resA.payload.product.metadata.catalog_cover_video,coverA)
+
+ // Tab B saves ONLY detailB (omitting catalog_cover_video) -> MUST preserve coverA!
+ const resB=await saveRaw({...baseNonVideo,video:detailB,expected_video:''})
+ assert.equal(resB.statusCode,200)
+ assert.equal(resB.payload.product.metadata.catalog_cover_video,coverA)
+ assert.equal(resB.payload.product.metadata.legacy.video,detailB)
+
+ // Tab C has stale cover baseline '' and attempts to overwrite cover -> 409 CONFLICT, DB keeps coverA!
+ const resConflict=await saveRaw({...baseNonVideo,catalog_cover_video:coverB,expected_catalog_cover_video:''})
+ assert.equal(resConflict.statusCode,409)
+ assert.equal(resConflict.payload.code,'PRODUCT_VIDEO_CONFLICT')
+ assert.equal((await service.retrieveProduct()).metadata.catalog_cover_video,coverA)
+
+ // Tab D has stale detail baseline '' and attempts to overwrite detail -> 409 CONFLICT, DB keeps detailB!
+ const resDetailConflict=await saveRaw({...baseNonVideo,video:'https://img.365d4u.com/detail-c.mp4',expected_video:''})
+ assert.equal(resDetailConflict.statusCode,409)
+ assert.equal(resDetailConflict.payload.code,'PRODUCT_VIDEO_CONFLICT')
+ assert.equal((await service.retrieveProduct()).metadata.legacy.video,detailB)
+
+ // Same-URL reuse rejected both in a single request and against existing cover/detail (including RFC 3986 unreserved percent-encoding)
+ const encodedCoverA='https://img.3654u.top/test_c365/medusa/%63over-a.mp4'
+ await assert.rejects(
+  ()=>saveRaw({...baseNonVideo,video:coverA,expected_video:detailB}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ await assert.rejects(
+  ()=>saveRaw({...baseNonVideo,video:encodedCoverA,expected_video:detailB}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ await assert.rejects(
+  ()=>saveRaw({...baseNonVideo,catalog_cover_video:detailB,expected_catalog_cover_video:coverA}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ await assert.rejects(
+  ()=>saveRaw({...baseNonVideo,catalog_cover_video:coverB,expected_catalog_cover_video:coverA,video:coverB,expected_video:detailB}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // Case-sensitive path difference stays allowed (Cover-a.mp4 !== cover-a.mp4)
+ const distinctCaseDetail='https://img.3654u.top/test_c365/medusa/Cover-a.mp4'
+ const resDistinctCase=await saveRaw({...baseNonVideo,video:distinctCaseDetail,expected_video:detailB})
+ assert.equal(resDistinctCase.statusCode,200)
+ assert.equal(resDistinctCase.payload.product.metadata.legacy.video,distinctCaseDetail)
+})
+
+test('Native product metadata validates single and batch writes (including all 4 partial DB-merged combinations and RFC 3986 encoding)',async t=>{
+ const oldEnv=process.env
+ const url='postgres://native-video-fixture'
+ process.env={DATABASE_URL:url,BUSINESS_ENVIRONMENT:'test'}
+ t.after(()=>{process.env=oldEnv})
+ const cover='https://img.365d4u.com/cover.mp4'
+ const encodedCover='https://img.365d4u.com/%63over.mp4'
+ const detail='https://img.365d4u.com/detail.mp4'
+ const encodedDetail='https://img.365d4u.com/%64etail.mp4'
+ const existing={catalog_cover_video:cover,legacy:{video:detail},marker:true}
+ await productFixture(t,url,'prod_Native1',existing)
+ const check=async(originalUrl:string,body:unknown,validated=false,params?:Record<string,string>)=>{
+  let called=false
+  await validateNativeProductVideos({originalUrl,params,[validated?'validatedBody':'body']:body} as any,{} as any,()=>{called=true})
+  assert.ok(called)
+ }
+ const invalid={metadata:{catalog_cover_video:'https://img.365d4u.com/cover.jpg'}}
+ for(const path of ['/admin/products','/admin/products/prod_Native1']){
+  await assert.rejects(()=>check(path,invalid),/HTTPS MP4/)
+  await assert.rejects(()=>check(path,{metadata:{legacy:{video:'http://img.365d4u.com/detail.mp4'}}}),/HTTPS MP4/)
+  await assert.rejects(()=>check(path,{metadata:{catalog_cover_video:cover,legacy:{video:cover}}}),{message:SAME_PRODUCT_VIDEO_ERROR})
+  await assert.rejects(()=>check(path,{metadata:{catalog_cover_video:cover,legacy:{video:encodedCover}}}),{message:SAME_PRODUCT_VIDEO_ERROR})
+ }
+ for(const key of ['create','update'])await assert.rejects(()=>check('/admin/products/batch',{[key]:[invalid]}),/HTTPS MP4/)
+
+ // All 4 partial update combinations merging with existing DB metadata (cover=A, detail=B) MUST be rejected:
+ // 1. Single update: catalog_cover_video=B (and encoded %64etail.mp4) when DB has legacy.video=B
+ await assert.rejects(
+  ()=>check('/admin/products/prod_Native1',{metadata:{catalog_cover_video:detail}},true,{id:'prod_Native1'}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ await assert.rejects(
+  ()=>check('/admin/products/prod_Native1',{metadata:{catalog_cover_video:encodedDetail}},true),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // 2. Single update: legacy.video=A (and encoded %63over.mp4) when DB has catalog_cover_video=A
+ await assert.rejects(
+  ()=>check('/admin/products/prod_Native1',{metadata:{legacy:{video:cover}}},true,{id:'prod_Native1'}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ await assert.rejects(
+  ()=>check('/admin/products/prod_Native1',{metadata:{legacy:{video:encodedCover}}},true),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // 3. Batch update: catalog_cover_video=B when DB has legacy.video=B
+ await assert.rejects(
+  ()=>check('/admin/products/batch',{update:[{id:'prod_Native1',metadata:{catalog_cover_video:detail}}]},true),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // 4. Batch update: legacy.video=A when DB has catalog_cover_video=A
+ await assert.rejects(
+  ()=>check('/admin/products/batch',{update:[{id:'prod_Native1',metadata:{legacy:{video:encodedCover}}}]},true),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // Swapping both slots in one request (cover=B, detail=A) succeeds cleanly
+ await check('/admin/products/prod_Native1',{metadata:{catalog_cover_video:detail,legacy:{video:cover}}},true,{id:'prod_Native1'})
+ await check('/admin/products/batch',{update:[{id:'prod_Native1',metadata:{catalog_cover_video:detail,legacy:{video:cover}}}]},true)
+
+ for(const clear of [null,'']){
+  const update={metadata:{catalog_cover_video:clear}}
+  await check('/admin/products/prod_Native1?fields=metadata',update,true)
+  assert.deepEqual(mergeMetadata(existing,update.metadata),{legacy:existing.legacy,marker:true})
+  const create={metadata:{catalog_cover_video:clear,source:'new'}}
+  await check('/admin/products/batch',{create:[create],update:[{metadata:{catalog_cover_video:cover}}]})
+  assert.deepEqual(create.metadata,{source:'new'})
+ }
 })
 
 test('Product video saves use scoped R2 uploads and stored review media can be retained',async t=>{
@@ -245,6 +426,31 @@ test('Full payment only toggle preserves a concurrent quota deduction, records h
  }
 })
 
+test('Fresh Drops weight round-trips independently and survives saves from older consoles',async t=>{
+ const url='postgres://product-weight-fixture',id='prod_weight'
+ const prevDb=process.env.DATABASE_URL
+ process.env.DATABASE_URL=url
+ try{
+  const {service}=await productFixture(t,url,id,{legacy:{sort:7}})
+  const req={params:{section:'product-attributes'},auth_context:{actor_id:'admin_1'},scope:{resolve:()=>service}} as any
+  const res={setHeader(){},json:(value:any)=>value} as any
+  const save=(patch:object)=>saveManagement({...req,body:{id,attributes:{...productAttributes,sort:7,...patch}}},res)
+  const load=async()=>((await getManagement({...req,query:{id}},res)) as any).attributes
+  await save({fresh_drops_weight:90})
+  assert.equal((await load()).sort,7)
+  await save({sort:12})
+  assert.equal((await load()).fresh_drops_weight,90)
+  for(const value of [-1,0.5,'90',null,Number.MAX_SAFE_INTEGER+1]){
+   await assert.rejects(()=>save({fresh_drops_weight:value}),/Fresh Drops weight/)
+  }
+  await save({fresh_drops_weight:0})
+  assert.equal((await load()).fresh_drops_weight,0)
+ }finally{
+  if(prevDb===undefined)delete process.env.DATABASE_URL
+  else process.env.DATABASE_URL=prevDb
+ }
+})
+
 for(const metadata of [null,{legacy:[]},{legacy:''}]){
  test(`Product attributes round-trip through POST and GET with stored metadata ${JSON.stringify(metadata)}`,async t=>{
   const url='postgres://product-attributes-json-fixture',id='prod_attr'
@@ -256,7 +462,7 @@ for(const metadata of [null,{legacy:[]},{legacy:''}]){
    const res={setHeader(){},json:(value:any)=>value} as any
    await saveManagement({...req,body:{id,attributes:productAttributes}},res)
    const loaded=await getManagement({...req,query:{id}},res) as any
-   assert.deepEqual(loaded.attributes,{...productAttributes,semi_full_payment_only:true})
+   assert.deepEqual(loaded.attributes,{...productAttributes,catalog_cover_video:null,semi_full_payment_only:true})
   }finally{
    if(prevDb===undefined)delete process.env.DATABASE_URL
    else process.env.DATABASE_URL=prevDb

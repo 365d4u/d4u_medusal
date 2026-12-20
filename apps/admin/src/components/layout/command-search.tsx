@@ -8,6 +8,7 @@ import {
   CreditCard,
   FolderKanban,
   LayoutDashboard,
+  ReceiptText,
   Scale,
   Search,
   ShoppingBag,
@@ -36,7 +37,7 @@ export function CommandSearch({
 }) {
   const router = useRouter()
   const { t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, paymentCardsWorkbenchEnabled } = useStaffSession()
   const [query, setQuery] = React.useState('')
   const [results, setResults] = React.useState<OrderCenterSummary[]>([])
   const [searching, setSearching] = React.useState(false)
@@ -120,8 +121,12 @@ export function CommandSearch({
       return
     }
     if (order.order_kind === 'invoice') {
-      const searchParam = buildLegacyInvoiceSearchParam(order.order_no, order.order_id)
-      go(`/orders/legacy?tab=invoices&search=${encodeURIComponent(searchParam)}`)
+      const invoiceRef = buildLegacyInvoiceSearchParam(order.order_no, order.order_id)
+      if (/^\d+$/.test(invoiceRef)) {
+        go(`/invoices?bill=${encodeURIComponent(`medusa_invoice:${invoiceRef}`)}`)
+      } else {
+        go(`/invoices?q=${encodeURIComponent(order.order_no)}`)
+      }
       return
     }
     go(`/orders?q=${encodeURIComponent(order.order_no)}&openId=${encodeURIComponent(order.order_id)}`)
@@ -146,7 +151,15 @@ export function CommandSearch({
         icon: <ShoppingBag className="h-4 w-4 text-muted-foreground" />,
       })
     }
-    if (permissions.canAccessCustomOrders) {
+    if (permissions.canAccessPaymentBills) {
+      items.push({
+        label: t('支付账单', 'Payment Bills'),
+        keywords: 'payment bills invoices 支付账单 账单 收款',
+        href: '/invoices',
+        icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders) {
       items.push(
         {
           label: t('定制履约看板', 'Custom Order Kanban'),
@@ -182,7 +195,7 @@ export function CommandSearch({
     return items.filter(
       i => i.label.toLowerCase().includes(trimmedQuery) || i.keywords.toLowerCase().includes(trimmedQuery)
     )
-  }, [permissions, t, trimmedQuery])
+  }, [permissions, paymentCardsWorkbenchEnabled, t, trimmedQuery])
 
   return (
     <CommandDialog
@@ -246,7 +259,7 @@ export function CommandSearch({
                       : order.order_kind === 'custom'
                         ? t('定制单 → 履约看板', 'Custom → Kanban')
                         : order.order_kind === 'invoice'
-                          ? t('老账单 → 历史归档', 'Invoice → Legacy')
+                          ? t('支付账单 → 账单详情', 'Payment Bill → Detail')
                           : t('现货单 → 订单详情', 'Standard → Detail')}
                   </span>
                 </div>

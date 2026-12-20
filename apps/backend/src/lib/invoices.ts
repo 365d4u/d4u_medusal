@@ -1,5 +1,7 @@
 import { freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
 import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
+import { cancelOceanCheckout } from '../modules/oceanpayment/cancel-checkout'
+import { readStorefrontPayPalEvidence } from '../modules/paypal/service'
 import type { Connection } from '../modules/customization/store'
 import { requireOrdinary } from './native-order-boundary'
 import { businessEnvironment } from '../modules/payment-shared/environment'
@@ -210,6 +212,28 @@ function assertInvoicePayable(status:string){
 export function assertInvoiceChoice(choice:any,input:any){
   if(input.payment_version!==choice.version||input.provider_id!==choice.provider_id)throw invalid("The payment method changed in another page. Refresh this page before paying.")
 }
+async function retireInvoiceSelection(record:any,order:any) {
+  const sessions = order.payment_collections.find((c:any)=>c.id===record.payment_collection_id)?.payment_sessions ?? []
+  for (const session of sessions) {
+    if (!currentInvoiceSession(record,session) || invoiceAttemptFailed(session,order.invoice_receipts) ||
+        installmentProvider(session.provider_id)) continue
+    const data = session.data, binding = data?.binding
+    let retired = false
+    if (session.status==='pending' && binding?.session_id===session.id && binding.amount===decimal(record.amount) &&
+        binding.currency===record.currency_code.toUpperCase() && !binding.attempt_ref) {
+      try {
+        if (session.provider_id==='pp_paypal_paypal') {
+          const state = await readStorefrontPayPalEvidence(data,session.id)
+          retired = ['pending','cancelled','declined'].includes(state)
+        } else if (binding.method === (session.provider_id==='pp_oceanpayment-applepay_oceanpayment' ? 'ApplePay' : 'Credit Card') &&
+                   OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)) {
+          retired = await cancelOceanCheckout(data,process.env.COOKIE_SECRET!,order.invoice_receipts[invoiceAttemptKey(session)])
+        }
+      } catch { /* Keep the current selection on an unverified response. */ }
+    }
+    if (!retired) throw invalid('Cancellation has not been confirmed. Check the payment status before paying again.')
+  }
+}
 export async function changeInvoicePaymentMethod(scope:any,record:any,input:any){
   return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
     record=await invoiceRecord(String(record.display_id))
@@ -222,6 +246,7 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     checkInvoiceLimit(provider,record,order)
     if(input.payment_version!==choice.version)throw invalid('The payment method changed in another page. Refresh this page before switching.')
     if(provider===choice.provider_id)return {invoice:view}
+    await retireInvoiceSelection(record,order)
     // Preserve both families' signed sessions for late callbacks. The version
     // fences stale checkout actions without deleting the funds reference.
     record={...record,payment_provider:provider,payment_version:choice.version+1}
@@ -288,6 +313,10 @@ export async function completeInvoicePayment(scope:any,record:any){
     const candidates=winner?sessions.filter((s:any)=>s.id===winner.session_id)
       :confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s)&&!invoiceAttemptFailed(s,order.invoice_receipts))
     for(const session of candidates){
+      // The browser can come back from a closed wallet or 3DS before any
+      // notification. Keep the form accessible, without retrying authorization.
+      if (OCEAN_INVOICE_PROVIDERS.includes(session.provider_id) &&
+          oceanFinality('notification',order.invoice_receipts[invoiceAttemptKey(session)])!=='captured') continue
       try{const payment=await service.authorizePaymentSession(session.id,{});if(payment)await capturePaymentWorkflow(scope).run({input:{payment_id:payment.id}})}
       catch(error){
         const invoice=invoiceView(record,await invoiceOrder(scope,record))

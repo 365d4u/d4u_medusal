@@ -4,6 +4,7 @@ import {
   getPublicMedusaAdminUrl,
   getPublicStorefrontUrl,
 } from '@/lib/bff/config'
+import { isPaymentCardsWorkbenchEnabled } from '@/lib/feature-flags'
 import { shouldSetSecureCookie } from '@/lib/bff/cookies'
 import {
   appendCookiesToHeaders,
@@ -178,6 +179,7 @@ export async function GET(request: Request) {
       public_config: {
         medusa_admin_url: getPublicMedusaAdminUrl(),
         storefront_url: getPublicStorefrontUrl(),
+        enable_payment_cards_workbench: isPaymentCardsWorkbenchEnabled(),
       },
     },
     { status: pendingAccess ? 403 : 200, headers: { 'Cache-Control': 'private, no-store' } }

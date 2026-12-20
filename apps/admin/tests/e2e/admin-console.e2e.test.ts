@@ -2010,6 +2010,125 @@ function createRealContractMockMedusa(options: {
     }
 
     // Real backend `listInvoiceReport` search behavior: strips leading `#` ONLY, matches exact display_id or order_id!
+    if (pathname === '/admin/payment-bills' && method === 'GET') {
+      return sendJson(200, {
+        items: [
+          {
+            source: 'medusa_invoice',
+            ref: '9001',
+            bill_key: 'medusa_invoice:9001',
+            origin: 'manual',
+            display_number: '9001',
+            title: 'Legacy Custom Invoice #9001',
+            currency_code: 'usd',
+            gross_cents: 45000,
+            captured_cents: 45000,
+            refunded_cents: 0,
+            net_cents: 45000,
+            payment_status: 'paid',
+            risk_status: 'clear',
+            risk_reasons: [],
+            gateway: 'pp_paypal_paypal',
+            transaction_id: 'PP-9001',
+            paypal_order_id: 'PP-ORD-9001',
+            recipient_email: 'inv9001@example.com',
+            payer_email: 'inv9001@example.com',
+            customer_name: 'Buyer 9001',
+            created_at: '2026-12-10T09:00:00.000Z',
+            paid_at: '2026-12-10T09:15:00.000Z',
+            time_basis: 'capture_settled_at',
+            created_by: 'usr_super',
+            medusa_order_id: 'order_inv_9001',
+            woo_order_number: null,
+            capabilities: {
+              can_copy_payment_url: false,
+              can_edit_contact: false,
+              can_resend: false,
+              can_void: false,
+              can_manage_payment_limit: false,
+              can_export_pdf: true,
+            },
+          },
+        ],
+        total: 1,
+        limit: 50,
+        offset: 0,
+        visible_sources: ['medusa_invoice', 'woo_legacy'],
+        summary: {
+          shanghai_date: '2026-12-20',
+          today_paid_count: 1,
+          today_paid_gross_cents: 45000,
+          today_by_source: {
+            medusa_invoice: { count: 1, gross_cents: 45000 },
+            woo_legacy: { count: 0, gross_cents: 0 },
+          },
+          filtered_count: 1,
+          filtered_paid_count: 1,
+          filtered_paid_gross_cents: 45000,
+          filtered_refunded_cents: 0,
+          filtered_review_count: 0,
+        },
+      })
+    }
+
+    if (pathname === '/admin/payment-bills/medusa_invoice/9001' && method === 'GET') {
+      return sendJson(200, {
+        source: 'medusa_invoice',
+        ref: '9001',
+        bill_key: 'medusa_invoice:9001',
+        origin: 'manual',
+        display_number: '9001',
+        title: 'Legacy Custom Invoice #9001',
+        currency_code: 'usd',
+        gross_cents: 45000,
+        captured_cents: 45000,
+        refunded_cents: 0,
+        net_cents: 45000,
+        payment_status: 'paid',
+        risk_status: 'clear',
+        risk_reasons: [],
+        gateway: 'pp_paypal_paypal',
+        transaction_id: 'PP-9001',
+        paypal_order_id: 'PP-ORD-9001',
+        recipient_email: 'inv9001@example.com',
+        payer_email: 'inv9001@example.com',
+        customer_name: 'Buyer 9001',
+        created_at: '2026-12-10T09:00:00.000Z',
+        paid_at: '2026-12-10T09:15:00.000Z',
+        time_basis: 'capture_settled_at',
+        created_by: 'usr_super',
+        medusa_order_id: 'order_inv_9001',
+        woo_order_number: null,
+        capabilities: {
+          can_copy_payment_url: false,
+          can_edit_contact: false,
+          can_resend: false,
+          can_void: false,
+          can_manage_payment_limit: false,
+          can_export_pdf: true,
+        },
+        note: null,
+        creator_name: 'Wilson',
+        order_status: 'completed',
+        items: [{ title: 'Legacy Custom Invoice #9001', quantity: 1, unit_price_cents: 45000, total_cents: 45000 }],
+        billing_address: null,
+        shipping_address: null,
+        payment_url: null,
+        contact_version: 1,
+        no_ocean_limit: false,
+        attempts: [],
+        payments: [],
+        captures: [],
+        refunds: [],
+        ocean_verified_receipt: null,
+        notifications: [],
+        receipt_events: [],
+        legacy_receipt_review: false,
+        audit_history: [],
+        audit_next_cursor: null,
+      })
+    }
+
     if (pathname === '/admin/invoices' && method === 'GET') {
       const rawSearch = url.searchParams.get('search')?.trim() || ''
       const clean = rawSearch.replace(/^#/, '')
@@ -2071,6 +2190,7 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         STAFF_CONSOLE_BFF_SECRET: expectedBffSecret,
         NEXT_PUBLIC_MEDUSA_ADMIN_URL: 'http://127.0.0.1:19000/app',
         NEXT_PUBLIC_STOREFRONT_URL: 'http://127.0.0.1:13001',
+        NEXT_PUBLIC_ENABLE_PAYMENT_CARDS_WORKBENCH: 'true',
       },
       stdio: 'pipe',
     })
@@ -2494,6 +2614,11 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
       await page.click('[data-testid="command-hit-CO-20261216-018"]')
       await page.waitForURL(u => u.pathname === '/orders/custom' && u.searchParams.get('orderId') === 'co_01')
       await page.waitForSelector('[data-testid="custom-fulfillment-sheet"]')
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="fulfillment-sheet-order-no"]')?.textContent?.trim() ===
+          'CO-20261216-018'
+      )
       const openedNo = await page.locator('[data-testid="fulfillment-sheet-order-no"]').textContent()
       assert.equal(openedNo?.trim(), 'CO-20261216-018')
       assert.ok(
@@ -2508,34 +2633,20 @@ test('Admin Console Phase 1 R3 + 365D Staff IAM E2E Suite (Real Backend Contract
         () => document.querySelectorAll('[data-testid="custom-fulfillment-sheet"]').length === 0
       )
 
-      // Navigate to /orders/legacy?tab=invoices on the SAME origin, then CommandSearch INV-9001 -> ?tab=invoices&search=9001
-      const currentOrigin = new URL(page.url()).origin
-      await page.goto(`${currentOrigin}/orders/legacy?tab=invoices`, { waitUntil: 'networkidle' })
-      await page.waitForSelector('[data-testid="legacy-invoices-table"]')
+      // CommandSearch INV-9001 now routes directly to /invoices?bill=medusa_invoice:9001 (not /orders/legacy)
       await page.click('[data-testid="global-search-trigger"]')
       await page.fill('[data-testid="command-search-input"]', 'INV-9001')
       await page.waitForSelector('[data-testid="command-hit-INV-9001"]')
       await page.click('[data-testid="command-hit-INV-9001"]')
       await page.waitForURL(
         u =>
-          u.pathname === '/orders/legacy' &&
-          u.searchParams.get('tab') === 'invoices' &&
-          u.searchParams.get('search') === '9001'
+          u.pathname === '/invoices' &&
+          u.searchParams.get('bill') === 'medusa_invoice:9001'
       )
-      await page.waitForFunction(() => {
-        const txt = document.querySelector('[data-testid="legacy-invoices-table"]')?.textContent || ''
-        return txt.includes('#9001') && !txt.includes('#9002')
-      })
-      const invTableText = await page.locator('[data-testid="legacy-invoices-table"]').textContent()
-      assert.ok(invTableText?.includes('已支付'), `Expected translated invoice status 已支付, got ${invTableText}`)
-
-      // P1-08: Browser Back removing ?search=9001 in-place MUST clear search and show both #9001 and #9002!
-      await page.goBack()
-      await page.waitForURL(u => u.pathname === '/orders/legacy' && !u.searchParams.has('search'))
-      await page.waitForFunction(() => {
-        const txt = document.querySelector('[data-testid="legacy-invoices-table"]')?.textContent || ''
-        return txt.includes('#9001') && txt.includes('#9002')
-      })
+      await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
+      const sheetText = await page.locator('[data-testid="payment-bill-detail-sheet"]').textContent()
+      assert.ok(sheetText?.includes('#9001'), `Expected #9001 in detail sheet, got ${sheetText}`)
+      await page.keyboard.press('Escape')
     })
 
     await t.test('4. Custom Kanban: Policy B, delayed switch-order race, quote revision, explicit null spec, parallel artifact lock & 2x screenshot', async () => {

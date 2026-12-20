@@ -3,6 +3,7 @@ export const MAX_WATERFALL_ASPECT_RATIO = 1.8
 export const WATERFALL_FOOTER_FOOTPRINT = 0.36
 
 export interface WaterfallMediaDimensions {
+  cover_video_url?: string | null
   video_url?: string | null
   video_width?: number | null
   video_height?: number | null
@@ -42,6 +43,16 @@ function isValidVideoDimension(value: unknown): value is number {
 export function computeWaterfallAspectRatio(
   card: WaterfallMediaDimensions
 ): WaterfallAspectRatio {
+  // Cover videos do not carry independent dimensions; never apply legacy display video_width/video_height to them.
+  const hasCoverVideo =
+    typeof card.cover_video_url === 'string' && card.cover_video_url.trim().length > 0
+  if (hasCoverVideo) {
+    return {
+      ratio: 1,
+      cssAspectRatio: '1 / 1',
+    }
+  }
+
   const hasVideo = typeof card.video_url === 'string' && card.video_url.trim().length > 0
   if (
     hasVideo &&

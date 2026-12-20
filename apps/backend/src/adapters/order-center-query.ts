@@ -48,6 +48,8 @@ WITH duplicate_anchors AS (
       AND coalesce(o.metadata->>'d4u_ledger_authority','customization_module')='customization_module'
       AND i.payload->>'order_id' IS DISTINCT FROM o.id AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true' AS valid_owner,
     lower(c.currency_code) IS DISTINCT FROM lower(o.currency_code) AS custom_currency_mismatch,
+    (legacy.payload->>'legacy_receipt_review'='true' OR i.payload->>'legacy_receipt_review'='true'
+      OR o.metadata->>'legacy_receipt_review'='true') AS legacy_review,
     ${invoiceFields}
   FROM "order" o
   LEFT JOIN order_address addr ON addr.id=o.shipping_address_id AND addr.deleted_at IS NULL
@@ -57,6 +59,9 @@ WITH duplicate_anchors AS (
   LEFT JOIN (SELECT DISTINCT medusa_order_id FROM d4u_custom_order WHERE deleted_at IS NOT NULL) archived
     ON archived.medusa_order_id=o.id
   LEFT JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
+  LEFT JOIN d4u_content_record legacy ON legacy.key='order:'||coalesce(o.metadata->>'woo_bill_number',o.display_id::text)
+    AND legacy.deleted_at IS NULL AND (legacy.payload->>'medusa_invoice_id'=o.id
+      OR (i.payload->>'created_by'='api:woo-bill' AND o.metadata->>'woo_bill_number' IS NOT NULL))
   ${summaryJoin}
   WHERE o.deleted_at IS NULL AND o.is_draft_order=false AND o.status IS DISTINCT FROM 'draft'
     AND c.status IS DISTINCT FROM 'draft'
@@ -174,7 +179,7 @@ facts AS (
     array_remove(ARRAY[
       CASE WHEN h.uncertain_action THEN 'STATE_REVIEW' END,
       CASE WHEN b.order_kind='custom' AND b.valid_owner IS NOT TRUE THEN 'CUSTOM_LINK' END,
-      CASE WHEN b.order_kind='invoice' THEN 'INVOICE_MANUAL' END,
+      CASE WHEN b.order_kind='invoice' AND b.legacy_review THEN 'LEGACY_RECEIPT_REVIEW' END,
       CASE WHEN bill.invalid THEN 'INVOICE_MISMATCH' END,
       CASE WHEN b.order_kind='custom' AND ((b.native_status='canceled')<>(b.custom_status='cancelled')
         OR (b.native_status='completed' AND b.custom_status<>'completed') OR f.id IS NOT NULL) THEN 'NATIVE_CONFLICT' END,

@@ -3108,6 +3108,7 @@ export function projectHydratedWishlistProduct(
     title,
     subtitle: rec.subtitle ?? null,
     thumbnail: rec.thumbnail ?? legacy?.image ?? null,
+    cover_video_url: rec.cover_video_url ?? metadata?.catalog_cover_video ?? null,
     video_url: legacy?.video ?? metadata?.video ?? null,
     video_width: legacy?.video_width ?? metadata?.video_width ?? null,
     video_height: legacy?.video_height ?? metadata?.video_height ?? null,

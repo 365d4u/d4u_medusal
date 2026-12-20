@@ -112,6 +112,7 @@ export function WaterfallVideoProvider({ children }: { children: ReactNode }) {
   const refreshMountedGeometry = () => {
     if (typeof window === 'undefined') return
     const vh = window.innerHeight || 900
+    const vw = window.innerWidth || 1280
     const viewportCenter = vh / 2
     for (const record of stateRef.current.recordsById.values()) {
       if (!record.mounted) continue
@@ -120,8 +121,14 @@ export function WaterfallVideoProvider({ children }: { children: ReactNode }) {
         0,
         Math.min(rect.bottom, vh) - Math.max(rect.top, 0)
       )
+      const visibleWidth = Math.max(
+        0,
+        Math.min(rect.right, vw) - Math.max(rect.left, 0)
+      )
       record.intersectionRatio =
-        rect.height > 0 ? Math.min(1, Math.max(0, visibleHeight / rect.height)) : 0
+        rect.height > 0 && rect.width > 0
+          ? Math.min(1, Math.max(0, (visibleWidth * visibleHeight) / (rect.width * rect.height)))
+          : 0
       const cardCenter = rect.top + rect.height / 2
       record.distanceToViewportCenter = Math.abs(cardCenter - viewportCenter)
     }

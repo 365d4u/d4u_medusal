@@ -1,6 +1,6 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { parseStorefrontCheckoutAttemptInput, StorefrontInputError } from '../shared/contracts'
-import { byRef, createAttempt, completeAttempt, readAttempt, cancelInstallmentAttempt } from '../modules/storefront-checkout/attempts'
+import { byRef, createAttempt, completeAttempt, readAttempt, cancelCheckoutAttempt } from '../modules/storefront-checkout/attempts'
 import { checkoutNative } from '../modules/storefront-checkout/cart'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { database } from '../modules/payment-shared/security'
@@ -27,7 +27,7 @@ export function checkoutEndpoint(operation: 'create'|'read'|'complete'|'cancel')
       if (operation === 'read') return res.json(await readAttempt(db,native,req.params.ref,caller,secret))
       if (req.body && Object.keys(req.body).length) throw new CheckoutError(400,'INVALID_INPUT')
       const row = await byRef(db,req.params.ref,caller)
-      const act = operation==='cancel' ? cancelInstallmentAttempt : completeAttempt
+      const act = operation==='cancel' ? cancelCheckoutAttempt : completeAttempt
       return res.json(await withCartLock(row.cart_id,work=>act(work,native,req.params.ref,caller,secret)))
     } catch (err) {
       if (err instanceof StorefrontInputError) return res.status(400).json({code:'INVALID_INPUT'})

@@ -62,17 +62,83 @@ test('publishes a size-bound browser R2 upload once and returns only the public 
     if (command instanceof CopyObjectCommand) {
       assert.equal(command.input.CopySource, upload.pathname)
       assert.equal(command.input.CopySourceIfMatch, '"uploaded"')
+      assert.equal(command.input.MetadataDirective, 'REPLACE')
+      assert.equal(command.input.ContentType, 'video/mp4')
+      assert.equal(command.input.CacheControl, 'public, max-age=31536000, immutable')
       copiedKey = command.input.Key
       published = true
       return {}
     }
-    if (command instanceof DeleteObjectCommand) return {}
+    if (command instanceof DeleteObjectCommand) {
+      assert.equal('/synthetic-bucket/' + command.input.Key, upload.pathname)
+      return {}
+    }
     assert.fail('Unexpected S3 request')
   })
   const first = await call({ action: 'complete', receipt: prepared.data.receipt })
   assert.equal(first.status, 200)
+  assert.ok(commands.mock.calls.at(-1)?.arguments[0] instanceof DeleteObjectCommand)
   assert.deepEqual(first.data, { url: 'https://img.3654u.top/' + copiedKey, type: 'video' })
   assert.equal(validReviewMedia(first.data), true)
   assert.deepEqual(await call({ action: 'complete', receipt: prepared.data.receipt }), first)
   assert.equal(commands.mock.calls.filter(({ arguments: [command] }) => command instanceof CopyObjectCommand).length, 1)
+})
+
+test('product videos use the same immutable publication and clean up their staging key', async t => {
+  const old = process.env
+  process.env = {
+    BUSINESS_ENVIRONMENT: 'test', R2_ENDPOINT: 'https://' + '0'.repeat(32) + '.r2.cloudflarestorage.com',
+    R2_BUCKET: 'synthetic-bucket', R2_ACCESS_KEY_ID: 'fixture', R2_SECRET_ACCESS_KEY: 'fixture', COOKIE_SECRET: 'fixture',
+  }
+  t.after(() => { process.env = old })
+  const prepared = await call({ action: 'prepare', bytes: 200 }, admin)
+  const path = new URL(prepared.data.url).pathname
+  const commands = t.mock.method(S3Client.prototype, 'send', async command => {
+    if (command instanceof HeadObjectCommand) throw { $metadata: { httpStatusCode: 404 } }
+    if (command instanceof GetObjectCommand) return {
+      ContentLength: 12, ContentRange: 'bytes 0-11/200', ContentType: 'video/mp4', ETag: '"mp4"',
+      Body: { transformToByteArray: async () => Buffer.from('....ftypisom') },
+    }
+    if (command instanceof CopyObjectCommand) {
+      assert.equal(command.input.CopySource, path)
+      assert.equal(command.input.CopySourceIfMatch, '"mp4"')
+      assert.equal(command.input.ContentType, 'video/mp4')
+      assert.equal(command.input.MetadataDirective, 'REPLACE')
+      assert.equal(command.input.CacheControl, 'public, max-age=31536000, immutable')
+      return {}
+    }
+    if (command instanceof DeleteObjectCommand) {
+      assert.equal('/synthetic-bucket/' + command.input.Key, path)
+      return {}
+    }
+    assert.fail('Unexpected S3 request')
+  })
+  const done = await call({ action: 'complete', receipt: prepared.data.receipt }, admin)
+  assert.equal(done.status, 200)
+  assert.match(done.data.url, /^https:\/\/img\.3654u\.top\/test_c365\/medusa\/video-.*\.mp4$/)
+  assert.deepEqual(commands.mock.calls.map(c => c.arguments[0].constructor.name),
+    ['HeadObjectCommand', 'GetObjectCommand', 'CopyObjectCommand', 'DeleteObjectCommand'])
+})
+
+test('product upload failures explain the next step without exposing the storage provider', async t => {
+  const oldEnv = process.env
+  process.env = {
+    BUSINESS_ENVIRONMENT: 'test', R2_ENDPOINT: 'https://' + '0'.repeat(32) + '.r2.cloudflarestorage.com',
+    R2_BUCKET: 'synthetic-bucket', R2_ACCESS_KEY_ID: 'synthetic',
+    R2_SECRET_ACCESS_KEY: 'synthetic', COOKIE_SECRET: 'synthetic-receipt-key',
+  }
+  t.after(() => { process.env = oldEnv })
+  const prepare = {action:'prepare', bytes:1000}
+  const {data:{receipt}} = await call(prepare,admin)
+  t.mock.method(S3Client.prototype,'send',async () => { throw {$metadata:{httpStatusCode:404}} })
+  const missing = await call({action:'complete',receipt},admin)
+  delete process.env.R2_BUCKET
+  const unavailable = await call(prepare,admin)
+  process.env.MEDUSA_MEDIA_PROVIDER = 'cos'
+  const disabled = await call(prepare,admin)
+  assert.deepEqual([missing.status,unavailable.status,disabled.status],[409,502,503])
+  for (const response of [missing,unavailable,disabled]) {
+    assert.doesNotMatch(response.data.message,/cloudflare|r2/i)
+    assert.match(response.data.message,/please (upload|try)/i)
+  }
 })

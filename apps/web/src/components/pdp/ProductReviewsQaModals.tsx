@@ -326,6 +326,8 @@ export function AskQuestionModal({
 
   const activeSeqRef = useRef(0)
   const submitAbortRef = useRef<AbortController | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
+  const attachmentsRef = useRef<UploadedReviewMedia[]>([])
   const nameDirtyRef = useRef(false)
   const lastSessionEpochRef = useRef(sessionEpoch)
   const lastAccountKeyRef = useRef<string | null>(accountKey)
@@ -374,13 +376,19 @@ export function AskQuestionModal({
           : effectiveReplyTarget,
       name: override?.name ?? name,
       content: override?.content ?? content,
-      attachments: override?.attachments ?? attachments,
+      attachments: override?.attachments ?? attachmentsRef.current,
     })
   }
 
   const handleModalOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && !sessionExpired && draftRestored) {
-      clearSavedFeedbackDraft('qa', productId)
+    if (!nextOpen) {
+      uploadAbortRef.current?.abort()
+      uploadAbortRef.current = null
+      submitAbortRef.current?.abort()
+      submitAbortRef.current = null
+      if (!sessionExpired && draftRestored) {
+        clearSavedFeedbackDraft('qa', productId)
+      }
     }
     onOpenChange(nextOpen)
   }
@@ -388,8 +396,11 @@ export function AskQuestionModal({
   // Isolate every open / target / product / page lifecycle cleanly
   useEffect(() => {
     activeSeqRef.current += 1
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
+    attachmentsRef.current = []
     nameDirtyRef.current = false
     draftOwnerKeyRef.current = null
     restoredDraftForOpenRef.current = false
@@ -410,6 +421,8 @@ export function AskQuestionModal({
   useEffect(() => {
     if (!open || authState !== 'unauthenticated') return
     activeSeqRef.current += 1
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
     setUploading(false)
@@ -430,8 +443,11 @@ export function AskQuestionModal({
     const previousOwner = draftOwnerKeyRef.current
     if (previousOwner && previousOwner !== accountKey) {
       activeSeqRef.current += 1
+      uploadAbortRef.current?.abort()
+      uploadAbortRef.current = null
       submitAbortRef.current?.abort()
       submitAbortRef.current = null
+      attachmentsRef.current = []
       draftOwnerKeyRef.current = accountKey
       lastAccountKeyRef.current = accountKey
       nameDirtyRef.current = false
@@ -478,6 +494,7 @@ export function AskQuestionModal({
       setContent(saved.content)
     }
     if (saved.attachments.length > 0) {
+      attachmentsRef.current = saved.attachments
       setAttachments(saved.attachments)
     }
     if (!replyTarget && saved.replyTarget) {
@@ -498,6 +515,7 @@ export function AskQuestionModal({
   useEffect(() => {
     return () => {
       activeSeqRef.current += 1
+      uploadAbortRef.current?.abort()
       submitAbortRef.current?.abort()
     }
   }, [])
@@ -510,7 +528,7 @@ export function AskQuestionModal({
     e.target.value = ''
     if (files.length === 0 || authState !== 'authenticated') return
 
-    const remaining = Math.max(0, MAX_QA_ATTACHMENTS - attachments.length)
+    const remaining = Math.max(0, MAX_QA_ATTACHMENTS - attachmentsRef.current.length)
     if (remaining === 0) {
       setError(
         `You can attach up to ${MAX_QA_ATTACHMENTS} photos or videos per message.`
@@ -525,24 +543,37 @@ export function AskQuestionModal({
         : null
 
     const requestSeq = activeSeqRef.current
+    const uploadController = new AbortController()
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = uploadController
     setError(null)
     setSessionExpired(false)
     setUploading(true)
 
     const failures: string[] = []
-    let latestAttachments = [...attachments]
     try {
       for (const file of files.slice(0, remaining)) {
-        if (activeSeqRef.current !== requestSeq) return
+        if (activeSeqRef.current !== requestSeq || uploadController.signal.aborted) return
         try {
-          const res = await uploadReviewMediaFile(file)
-          if (activeSeqRef.current !== requestSeq) return
-          latestAttachments = [...latestAttachments, res]
-          setAttachments(latestAttachments)
+          const res = await uploadReviewMediaFile(file, {
+            signal: uploadController.signal,
+          })
+          if (activeSeqRef.current !== requestSeq || uploadController.signal.aborted) return
+          setAttachments((prev) => {
+            const next = [...prev, res]
+            attachmentsRef.current = next
+            return next
+          })
         } catch (err) {
-          if (activeSeqRef.current !== requestSeq) return
+          if (
+            activeSeqRef.current !== requestSeq ||
+            uploadController.signal.aborted ||
+            (err instanceof ReviewMediaUploadError && err.code === 'UPLOAD_ABORTED')
+          ) {
+            return
+          }
           if (err instanceof ReviewMediaUploadError && err.status === 401) {
-            persistDraftForReauth({ attachments: latestAttachments })
+            persistDraftForReauth({ attachments: attachmentsRef.current })
             setSessionExpired(true)
             setError(null)
             onSessionExpired?.()
@@ -552,12 +583,15 @@ export function AskQuestionModal({
           failures.push(`${label}: ${mapMediaUploadError(err)}`)
         }
       }
-      if (activeSeqRef.current !== requestSeq) return
+      if (activeSeqRef.current !== requestSeq || uploadController.signal.aborted) return
       const feedback = buildBatchUploadFeedback(limitNotice, failures)
       if (feedback) {
         setError(feedback)
       }
     } finally {
+      if (uploadAbortRef.current === uploadController) {
+        uploadAbortRef.current = null
+      }
       if (activeSeqRef.current === requestSeq) {
         setUploading(false)
       }
@@ -850,7 +884,11 @@ export function AskQuestionModal({
                           type="button"
                           aria-label="Remove attachment"
                           onClick={() =>
-                            setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                            setAttachments((prev) => {
+                              const next = prev.filter((_, i) => i !== idx)
+                              attachmentsRef.current = next
+                              return next
+                            })
                           }
                           className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#0B0B0B] text-white cursor-pointer"
                         >
@@ -946,6 +984,8 @@ export function WriteStoreReviewModal({
 
   const activeSeqRef = useRef(0)
   const submitAbortRef = useRef<AbortController | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
+  const attachmentsRef = useRef<UploadedReviewMedia[]>([])
   const nameDirtyRef = useRef(false)
   const lastSessionEpochRef = useRef(sessionEpoch)
   const lastAccountKeyRef = useRef<string | null>(accountKey)
@@ -982,13 +1022,19 @@ export function WriteStoreReviewModal({
       rating: override?.rating ?? rating,
       name: override?.name ?? name,
       content: override?.content ?? content,
-      attachments: override?.attachments ?? attachments,
+      attachments: override?.attachments ?? attachmentsRef.current,
     })
   }
 
   const handleModalOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && !sessionExpired && draftRestored) {
-      clearSavedFeedbackDraft('review')
+    if (!nextOpen) {
+      uploadAbortRef.current?.abort()
+      uploadAbortRef.current = null
+      submitAbortRef.current?.abort()
+      submitAbortRef.current = null
+      if (!sessionExpired && draftRestored) {
+        clearSavedFeedbackDraft('review')
+      }
     }
     onOpenChange(nextOpen)
   }
@@ -996,8 +1042,11 @@ export function WriteStoreReviewModal({
   // Isolate every modal open lifecycle cleanly
   useEffect(() => {
     activeSeqRef.current += 1
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
+    attachmentsRef.current = []
     nameDirtyRef.current = false
     draftOwnerKeyRef.current = null
     restoredDraftForOpenRef.current = false
@@ -1017,6 +1066,8 @@ export function WriteStoreReviewModal({
   useEffect(() => {
     if (!open || authState !== 'unauthenticated') return
     activeSeqRef.current += 1
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
     setUploading(false)
@@ -1037,8 +1088,11 @@ export function WriteStoreReviewModal({
     const previousOwner = draftOwnerKeyRef.current
     if (previousOwner && previousOwner !== accountKey) {
       activeSeqRef.current += 1
+      uploadAbortRef.current?.abort()
+      uploadAbortRef.current = null
       submitAbortRef.current?.abort()
       submitAbortRef.current = null
+      attachmentsRef.current = []
       draftOwnerKeyRef.current = accountKey
       lastAccountKeyRef.current = accountKey
       nameDirtyRef.current = false
@@ -1085,6 +1139,7 @@ export function WriteStoreReviewModal({
       setContent(saved.content)
     }
     if (saved.attachments.length > 0) {
+      attachmentsRef.current = saved.attachments
       setAttachments(saved.attachments)
     }
     setDraftRestored(true)
@@ -1101,6 +1156,7 @@ export function WriteStoreReviewModal({
   useEffect(() => {
     return () => {
       activeSeqRef.current += 1
+      uploadAbortRef.current?.abort()
       submitAbortRef.current?.abort()
     }
   }, [])
@@ -1113,7 +1169,7 @@ export function WriteStoreReviewModal({
     e.target.value = ''
     if (files.length === 0 || authState !== 'authenticated') return
 
-    const remaining = Math.max(0, MAX_REVIEW_ATTACHMENTS - attachments.length)
+    const remaining = Math.max(0, MAX_REVIEW_ATTACHMENTS - attachmentsRef.current.length)
     if (remaining === 0) {
       setError(
         `You can attach up to ${MAX_REVIEW_ATTACHMENTS} photos or videos per review.`
@@ -1128,24 +1184,37 @@ export function WriteStoreReviewModal({
         : null
 
     const requestSeq = activeSeqRef.current
+    const uploadController = new AbortController()
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = uploadController
     setError(null)
     setSessionExpired(false)
     setUploading(true)
 
     const failures: string[] = []
-    let latestAttachments = [...attachments]
     try {
       for (const file of files.slice(0, remaining)) {
-        if (activeSeqRef.current !== requestSeq) return
+        if (activeSeqRef.current !== requestSeq || uploadController.signal.aborted) return
         try {
-          const res = await uploadReviewMediaFile(file)
-          if (activeSeqRef.current !== requestSeq) return
-          latestAttachments = [...latestAttachments, res]
-          setAttachments(latestAttachments)
+          const res = await uploadReviewMediaFile(file, {
+            signal: uploadController.signal,
+          })
+          if (activeSeqRef.current !== requestSeq || uploadController.signal.aborted) return
+          setAttachments((prev) => {
+            const next = [...prev, res]
+            attachmentsRef.current = next
+            return next
+          })
         } catch (err) {
-          if (activeSeqRef.current !== requestSeq) return
+          if (
+            activeSeqRef.current !== requestSeq ||
+            uploadController.signal.aborted ||
+            (err instanceof ReviewMediaUploadError && err.code === 'UPLOAD_ABORTED')
+          ) {
+            return
+          }
           if (err instanceof ReviewMediaUploadError && err.status === 401) {
-            persistDraftForReauth({ attachments: latestAttachments })
+            persistDraftForReauth({ attachments: attachmentsRef.current })
             setSessionExpired(true)
             setError(null)
             onSessionExpired?.()
@@ -1155,12 +1224,15 @@ export function WriteStoreReviewModal({
           failures.push(`${label}: ${mapMediaUploadError(err)}`)
         }
       }
-      if (activeSeqRef.current !== requestSeq) return
+      if (activeSeqRef.current !== requestSeq || uploadController.signal.aborted) return
       const feedback = buildBatchUploadFeedback(limitNotice, failures)
       if (feedback) {
         setError(feedback)
       }
     } finally {
+      if (uploadAbortRef.current === uploadController) {
+        uploadAbortRef.current = null
+      }
       if (activeSeqRef.current === requestSeq) {
         setUploading(false)
       }
@@ -1461,7 +1533,11 @@ export function WriteStoreReviewModal({
                           type="button"
                           aria-label="Remove attachment"
                           onClick={() =>
-                            setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                            setAttachments((prev) => {
+                              const next = prev.filter((_, i) => i !== idx)
+                              attachmentsRef.current = next
+                              return next
+                            })
                           }
                           className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#0B0B0B] text-white cursor-pointer"
                         >

@@ -96,6 +96,7 @@ function applyMedusaProductFieldParser(
 
 function createPhase4MockMedusa() {
   const state = {
+    savedAttributes: new Map<string, Record<string, unknown>>(),
     failNextVariantsInventory503: false,
     failNextInventoryItemsGet503: false,
     failNextVariantInventoryLinkForItemId: null as string | null,
@@ -105,6 +106,18 @@ function createPhase4MockMedusa() {
     delayNextStoresGet: false,
     releaseDelayedStoresGet: null as (() => void) | null,
     failNextStoresGet503: false,
+    storesOverride: null as Array<{
+      id: string
+      name: string
+      default_sales_channel_id?: string | null
+      default_location_id?: string | null
+    }> | null,
+    salesChannelsOverride: null as Array<{
+      id: string
+      name: string
+      is_disabled?: boolean
+      deleted_at?: string | null
+    }> | null,
     delayNextInventoryPostKey: null as string | null,
     returnStaleSnapshotForDelayedInventoryPost: false,
     releaseDelayedInventoryPost: null as (() => void) | null,
@@ -711,6 +724,8 @@ function createPhase4MockMedusa() {
     }
 
     // Stores & Sales Channels
+    const activeStores = state.storesOverride ?? stores
+    const activeSalesChannels = state.salesChannelsOverride ?? salesChannels
     if (pathname === '/admin/stores' && method === 'GET') {
       if (state.delayNextStoresGet) {
         state.delayNextStoresGet = false
@@ -722,21 +737,21 @@ function createPhase4MockMedusa() {
         state.failNextStoresGet503 = false
         return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Stores 503' })
       }
-      return sendJson(200, { stores, count: stores.length })
+      return sendJson(200, { stores: activeStores, count: activeStores.length })
     }
     if (pathname === '/admin/sales-channels' && method === 'GET') {
       const limit = Math.min(100, Number(url.searchParams.get('limit') || '100'))
       const offset = Number(url.searchParams.get('offset') || '0')
       return sendJson(200, {
-        sales_channels: salesChannels.slice(offset, offset + limit),
-        count: salesChannels.length,
+        sales_channels: activeSalesChannels.slice(offset, offset + limit),
+        count: activeSalesChannels.length,
         limit,
         offset,
       })
     }
     const scOneMatch = /^\/admin\/sales-channels\/([^/]+)$/.exec(pathname)
     if (scOneMatch && method === 'GET') {
-      const found = salesChannels.find(sc => sc.id === scOneMatch[1])
+      const found = activeSalesChannels.find(sc => sc.id === scOneMatch[1])
       if (!found) return sendJson(404, { message: 'Sales channel not found' })
       return sendJson(200, { sales_channel: found })
     }
@@ -893,7 +908,7 @@ function createPhase4MockMedusa() {
         images: [],
         categories: [],
         tags: [],
-        sales_channels: salesChannels.filter(sc => scIds.includes(sc.id)),
+        sales_channels: activeSalesChannels.filter(sc => scIds.includes(sc.id)),
         options: createdOptions,
         variants: createdVariants,
         metadata: {},
@@ -937,7 +952,7 @@ function createPhase4MockMedusa() {
       const next = { ...products[idx], ...body }
       if (Array.isArray(body.sales_channels)) {
         const scIds = (body.sales_channels as Array<{ id: string }>).map(s => s.id)
-        next.sales_channels = salesChannels.filter(sc => scIds.includes(sc.id))
+        next.sales_channels = activeSalesChannels.filter(sc => scIds.includes(sc.id))
       }
       if (Array.isArray(body.categories)) {
         const catIds = (body.categories as Array<{ id: string }>).map(c => c.id)
@@ -1409,6 +1424,11 @@ function createPhase4MockMedusa() {
         source: 'default_standard',
       })
     }
+    if (pathname === '/admin/store-management/product-attributes' && method === 'POST') {
+      const body = await readJsonBody(req)
+      state.savedAttributes.set(String(body.id), body.attributes as Record<string, unknown>)
+      return sendJson(200, { product: { id: body.id } })
+    }
     if (pathname === '/admin/store-management/product-attributes' && method === 'GET') {
       return sendJson(200, {
         attributes: {
@@ -1425,6 +1445,7 @@ function createPhase4MockMedusa() {
           show_on_checkout: false,
           sort: 0,
           video: '',
+          ...state.savedAttributes.get(url.searchParams.get('id') || ''),
         },
       })
     }
@@ -1522,6 +1543,29 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
       await preview.waitFor({ state: 'detached' })
       await thumbnail.click()
       await page.getByTestId('product-editor-sheet').waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByTestId('product-editor-sheet').waitFor({ state: 'detached' })
+    })
+
+    await t.test('Fresh Drops weight saves and reopens independently of the regular sort order', async () => {
+      const openAttributes = async () => {
+        await page.getByTestId('edit-product-btn-prod_tennis').click()
+        await page.getByTestId('product-sheet-tab-media').click()
+      }
+      await openAttributes()
+      const weight = page.locator('#attr-fresh-drops-weight')
+      assert.equal(await weight.inputValue(), '0')
+      await weight.fill('85')
+      await Promise.all([
+        page.waitForResponse(r => r.url().endsWith('/product-attributes') && r.request().method() === 'POST'),
+        page.getByTestId('save-product-attrs-btn').click(),
+      ])
+      assert.equal(state.savedAttributes.get('prod_tennis')?.fresh_drops_weight, 85)
+      assert.equal(state.savedAttributes.get('prod_tennis')?.sort, 0)
+      await page.keyboard.press('Escape')
+      await page.getByTestId('product-editor-sheet').waitFor({ state: 'detached' })
+      await openAttributes()
+      assert.equal(await weight.inputValue(), '85')
       await page.keyboard.press('Escape')
       await page.getByTestId('product-editor-sheet').waitFor({ state: 'detached' })
     })
@@ -2165,6 +2209,215 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
 
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+    })
+
+    // 9. Item 318: Single enabled sales channel read-only lock, disabled filtering, multi-channel recovery & 0-channel save guard
+    await t.test('9. Single sales channel read-only lock, disabled filtering, multi-channel restore, and 0-channel save block', async () => {
+      products.unshift(
+        {
+          id: 'prod_legacy_unassigned',
+          title: 'Legacy Unassigned Pendant',
+          subtitle: 'No channel yet',
+          handle: 'legacy-unassigned-pendant',
+          status: 'published',
+          description: 'Historical product with zero sales channels.',
+          thumbnail: null,
+          images: [],
+          categories: [],
+          tags: [],
+          sales_channels: [],
+          options: [{ id: 'opt_lu', title: 'Style', is_exclusive: true, values: [{ id: 'ov_lu', value: 'Default' }] }],
+          variants: [{ id: 'var_lu', title: 'Default', sku: 'LEG-UN-1', manage_inventory: false, prices: [{ id: 'pr_lu', currency_code: 'usd', amount: 180 }], options: [], inventory_items: [] }],
+          metadata: {},
+        },
+        {
+          id: 'prod_legacy_disabled_sc',
+          title: 'Legacy Disabled Channel Ring',
+          subtitle: 'Bound to disabled channel',
+          handle: 'legacy-disabled-channel-ring',
+          status: 'published',
+          description: 'Historical product bound only to disabled Default Sales Channel.',
+          thumbnail: null,
+          images: [],
+          categories: [],
+          tags: [],
+          sales_channels: [
+            { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+          ],
+          options: [{ id: 'opt_ld', title: 'Style', is_exclusive: true, values: [{ id: 'ov_ld', value: 'Default' }] }],
+          variants: [{ id: 'var_ld', title: 'Default', sku: 'LEG-DIS-1', manage_inventory: false, prices: [{ id: 'pr_ld', currency_code: 'usd', amount: 220 }], options: [], inventory_items: [] }],
+          metadata: {},
+        }
+      )
+
+      // 9a. Single enabled channel (365D4U Storefront) + disabled Default Sales Channel filtered out
+      state.salesChannelsOverride = [
+        { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+        { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: false },
+      ]
+      await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
+
+      // Create product in single-channel mode: read-only locked card, ZERO checkboxes, disabled channel hidden, submits sole channel ID
+      await page.click('[data-testid="new-product-btn"]')
+      await page.waitForSelector('[data-testid="sales-channel-single-locked"]')
+      assert.equal(
+        await page.locator('[data-testid="sales-channel-locked-name"]').textContent(),
+        '365D4U Storefront'
+      )
+      assert.equal(
+        await page.locator('[data-testid="product-sales-channels-section"] button[role="checkbox"]').count(),
+        0,
+        'Single-channel mode MUST NOT render any uncheckable checkbox'
+      )
+      assert.equal(
+        await page.locator('[data-testid="sales-channel-checkbox-sc_default_empty"]').count(),
+        0,
+        'Disabled channel MUST be filtered out'
+      )
+      const createsBeforeSingle = state.capturedProductCreates.length
+      await page.fill('[data-testid="product-title-input"]', 'Single Channel Guard Necklace')
+      await page.click('[data-testid="save-product-basic-btn"]')
+      await page.waitForTimeout(300)
+      assert.equal(state.capturedProductCreates.length, createsBeforeSingle + 1)
+      assert.deepEqual(
+        state.capturedProductCreates[createsBeforeSingle].sales_channels,
+        [{ id: 'sc_365d_storefront' }]
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // Edit historical unassigned product (sales_channels: []) -> locked card + auto-assign notice + save ALWAYS carries sole channel ID
+      await page.click('[data-testid="edit-product-btn-prod_legacy_unassigned"]')
+      await page.waitForSelector('[data-testid="sales-channel-single-locked"]')
+      await page.waitForSelector('[data-testid="sales-channel-auto-assign-notice"]')
+      assert.equal(
+        await page.locator('[data-testid="product-sales-channels-section"] button[role="checkbox"]').count(),
+        0
+      )
+      const updatesBeforeUnassigned = state.capturedProductUpdates.length
+      await page.fill('[data-testid="product-subtitle-input"]', 'Auto-assigned on save')
+      await page.click('[data-testid="save-product-basic-btn"]')
+      await page.waitForTimeout(300)
+      assert.equal(state.capturedProductUpdates.length, updatesBeforeUnassigned + 1)
+      assert.deepEqual(
+        state.capturedProductUpdates[updatesBeforeUnassigned].body.sales_channels,
+        [{ id: 'sc_365d_storefront' }],
+        'Single-channel edit MUST always send the sole enabled sales channel ID'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // Edit historical product bound to disabled channel -> shows read-only disabled notice (no checkbox) and migrates to sole channel on save
+      await page.click('[data-testid="edit-product-btn-prod_legacy_disabled_sc"]')
+      await page.waitForSelector('[data-testid="sales-channel-single-locked"]')
+      await page.waitForSelector('[data-testid="sales-channel-disabled-bound-notice"]')
+      await page.waitForSelector('[data-testid="sales-channel-disabled-item-sc_default_empty"]')
+      assert.equal(
+        await page.locator('[data-testid="product-sales-channels-section"] button[role="checkbox"]').count(),
+        0
+      )
+      const updatesBeforeDisabledMigrate = state.capturedProductUpdates.length
+      await page.click('[data-testid="save-product-basic-btn"]')
+      await page.waitForTimeout(300)
+      assert.equal(state.capturedProductUpdates.length, updatesBeforeDisabledMigrate + 1)
+      assert.deepEqual(
+        state.capturedProductUpdates[updatesBeforeDisabledMigrate].body.sales_channels,
+        [{ id: 'sc_365d_storefront' }],
+        'Saving disabled-bound product in single-channel mode MUST migrate to sole enabled channel'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // 9b. Multi-channel mode (>1 enabled + 1 disabled): restores checkboxes, hides disabled from options, blocks zero selection, allows removing legacy disabled binding
+      const legacyDisabledRec = products.find(p => p.id === 'prod_legacy_disabled_sc')!
+      legacyDisabledRec.sales_channels = [
+        { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: false },
+        { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+      ]
+      state.salesChannelsOverride = [
+        { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+        { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: false },
+        { id: 'sc_wholesale', name: 'Wholesale Portal', is_disabled: false },
+      ]
+      await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
+
+      await page.click('[data-testid="edit-product-btn-prod_legacy_disabled_sc"]')
+      await page.waitForSelector('[data-testid="sales-channel-multi-list"]')
+      assert.equal(await page.locator('[data-testid="sales-channel-single-locked"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="sales-channel-checkbox-sc_365d_storefront"]').count(), 1)
+      assert.equal(await page.locator('[data-testid="sales-channel-checkbox-sc_wholesale"]').count(), 1)
+      assert.equal(
+        await page.locator('[data-testid="sales-channel-checkbox-sc_default_empty"]').count(),
+        0,
+        'Disabled channel MUST NOT appear as a selectable checkbox in multi-channel mode'
+      )
+      await page.waitForSelector('[data-testid="sales-channel-disabled-item-sc_default_empty"]')
+      await page.click('[data-testid="remove-disabled-sales-channel-sc_default_empty"]')
+      await page.waitForSelector('[data-testid="sales-channel-disabled-item-sc_default_empty"]', {
+        state: 'detached',
+      })
+
+      // Unchecking last enabled channel MUST show warning & disable Save button (cannot submit sales_channels: [])
+      await page.click('[data-testid="sales-channel-checkbox-sc_365d_storefront"]')
+      await page.waitForSelector('[data-testid="sales-channel-empty-warning"]')
+      assert.equal(
+        await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(),
+        true,
+        'Multi-channel edit MUST block saving when 0 enabled channels are selected'
+      )
+
+      // Re-select enabled channel -> Save unlocks and persists clean enabled-only channel list!
+      await page.click('[data-testid="sales-channel-checkbox-sc_wholesale"]')
+      assert.equal(await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(), false)
+      const updatesBeforeMultiSave = state.capturedProductUpdates.length
+      await page.click('[data-testid="save-product-basic-btn"]')
+      await page.waitForTimeout(300)
+      assert.equal(state.capturedProductUpdates.length, updatesBeforeMultiSave + 1)
+      assert.deepEqual(
+        state.capturedProductUpdates[updatesBeforeMultiSave].body.sales_channels,
+        [{ id: 'sc_wholesale' }]
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // 9c. Zero enabled channels (all disabled) -> explicit alert & blocks BOTH Create and Edit until recovered!
+      state.salesChannelsOverride = [
+        { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: true },
+        { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+      ]
+      await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
+
+      // Create blocked when 0 enabled channels
+      await page.click('[data-testid="new-product-btn"]')
+      await page.waitForSelector('[data-testid="editor-sales-channels-empty-error"]')
+      assert.equal(
+        await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(),
+        true,
+        'Create MUST be blocked when 0 enabled sales channels exist'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // Edit blocked when 0 enabled channels, then recovers on Retry when 1 enabled channel returns
+      await page.click('[data-testid="edit-product-btn-prod_tennis"]')
+      await page.waitForSelector('[data-testid="editor-sales-channels-empty-error"]')
+      assert.equal(
+        await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(),
+        true,
+        'Edit MUST be blocked when 0 enabled sales channels exist'
+      )
+      state.salesChannelsOverride = [
+        { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: false },
+      ]
+      await page.click('[data-testid="editor-sales-channels-retry-btn"]')
+      await page.waitForSelector('[data-testid="sales-channel-single-locked"]')
+      assert.equal(await page.locator('[data-testid="save-product-basic-btn"]').isDisabled(), false)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // Restore default overrides
+      state.salesChannelsOverride = null
+      state.storesOverride = null
     })
 
     // Sanity-check prod_tennis still has its edited relations intact

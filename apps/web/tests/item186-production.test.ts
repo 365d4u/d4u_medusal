@@ -426,10 +426,15 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await choosePaypal.click()
     try { await blocked(recheck, refresh, pay) } finally { pending.release() }
     await page.getByRole('button', { name: 'Pay with PayPal' }).waitFor()
-    await recheck.click()
-    await page.locator('[data-testid="invoice-recheck-payment"]:enabled').waitFor()
+    assert.equal(await recheck.count(), 0)
+    assert.equal(page.url(), origin + link)
+    const refreshed = page.waitForResponse(res =>
+      res.request().method() === 'GET' && res.url().endsWith('/pay/api/invoices/' + token))
+    await refresh.click()
+    await refreshed
+    await page.locator('button:enabled', { hasText: 'Refresh Status' }).waitFor()
     for (const control of [pay, refresh, choosePaypal]) assert.ok(await control.isEnabled())
-    assert.deepEqual(apiPaths(), ['/complete', '/method', '/complete'])
+    assert.deepEqual(apiPaths(), ['/complete', '/method', 'GET'])
   })
 
   it('blocks verification while opening a session and locks the saved addresses', async () => {
@@ -727,8 +732,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     })
     await page.goto('/checkout')
     await page.getByTestId('checkout-pay-button').click()
-    await page.getByRole('button', { name: 'Pay Securely', exact: true }).click()
     const processing = page.getByRole('button', { name: 'Processing Secure Payment…' })
+    await processing.waitFor()
     assert.ok(await processing.isDisabled())
     assert.ok(await page.evaluate('window.submitted'))
     await page.evaluate('window.oceanpaymentCallBack({})')

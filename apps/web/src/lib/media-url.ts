@@ -1,3 +1,4 @@
+import { storefrontProductVideoUrl } from '../../../../packages/contracts/src/storefront.ts'
 import {
   appendPreservedQueryParams,
   canonicalizeLegacyCategoryHandle,
@@ -101,6 +102,14 @@ export function toSafeImageUrl(
   } catch {
     return null
   }
+}
+
+/**
+ * Validates a product card cover video URL against the strict Wave 1 shared contract:
+ * HTTPS MP4 on trusted store media hosts only, no query string, fragment, credentials, or traversal.
+ */
+export function toSafeCoverVideoUrl(raw: unknown): string | null {
+  return storefrontProductVideoUrl(raw)
 }
 
 /**
