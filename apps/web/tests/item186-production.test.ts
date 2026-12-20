@@ -312,8 +312,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       if (url.origin !== origin) return route.abort()
       if (url.pathname.startsWith('/vendor/oceanpayment-')) {
         return route.fulfill({ contentType: 'application/javascript', body:
-          `window.onePageApplePay = window.Oceanpayment = { init() {
+          `window.onePageApplePay = window.Oceanpayment = { init(sandbox, cssUrl) {
              const node=document.getElementById('oceanpayment-element')
+             if (node) node.dataset.cardStyle = cssUrl || ''
              if (node) node.innerHTML='<iframe id="oceanpayment-iframe-card" width="100%" height="125" ${scale > 1 ? 'src="https://frame.example.test/"' : 'srcdoc="test"'}></iframe>'
           }, checkout(fields) { window.submitted = fields.order_number; window.submissionCount = (window.submissionCount || 0) + 1 } }` })
       }
@@ -395,6 +396,32 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.goto(thankYou + '?payment_return=1')
     await page.getByText('Payment not confirmed').waitFor()
     assert.equal(await receipt.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  it('shows only MM/YY when the hosted expiry field is empty', async () => {
+    replies.push(unpaid)
+    await page.goto(link)
+    await secure.waitFor()
+    const css = await page.locator('#oceanpayment-element').getAttribute('data-card-style')
+    assert.equal(css, origin + '/vendor/card-expiry-v1.css')
+    // Exercise the provider's expiry markup in the local SDK stub only.
+    await secure.evaluate((frame, url) => {
+      (frame as HTMLIFrameElement).srcdoc = `<!doctype html><link rel="stylesheet" href="${url}">
+        <div class="expiration_date"><div class="field__input-wrapper" style="width:110px">
+          <label for="checkout_expiration_date" hidden>Expiration Date</label>
+          <input id="checkout_expiration_date" style="width:100px" placeholder="Expiration Date(MM/YY)">
+        </div></div>`
+    }, css)
+    const expiry = page.frameLocator('#oceanpayment-iframe-card').locator('#checkout_expiration_date')
+    await expiry.waitFor()
+    const hint = () => expiry.evaluate(input => getComputedStyle(input.parentElement!, '::before').content)
+    assert.equal(await hint(), '"MM/YY"')
+    assert.equal(await expiry.evaluate(input => getComputedStyle(input, '::placeholder').opacity), '0')
+    await expiry.fill('1')
+    assert.equal(await hint(), 'none')
+    await expiry.clear()
+    assert.equal(await hint(), '"MM/YY"')
     assert.deepEqual(apiPaths(), ['GET'])
   })
 

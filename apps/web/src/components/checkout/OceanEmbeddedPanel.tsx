@@ -287,7 +287,8 @@ export function OceanEmbeddedPanel({
           await loadPinnedScript(OCEAN_CARD_SCRIPT_SRC)
           if (isStale()) return
           if (!win.Oceanpayment) throw new Error('Card form unavailable')
-          win.Oceanpayment.init(sandbox, '', 'en_US', { showCardName: false })
+          const cardStyles = new URL('/vendor/card-expiry-v1.css', window.location.origin).href
+          win.Oceanpayment.init(sandbox, cardStyles, 'en_US', { showCardName: false })
           const frame = containerRef.current?.querySelector<HTMLIFrameElement>('#oceanpayment-iframe-card')
           if (!frame) throw new Error('Card form unavailable')
           frame.title = 'Secure card details'
