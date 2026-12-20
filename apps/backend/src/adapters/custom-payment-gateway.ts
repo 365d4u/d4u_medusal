@@ -1,8 +1,10 @@
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { paymentConnections, encryptConnections, decryptConnections, environmentConnections, type Connections } from '../lib/payment-connections'
 import { assertMethodEnabled } from '../lib/store-management'
+import { checkoutProviderId, completePaypal, customPlan } from '../lib/custom-payment-policy'
 import { PayPalClient, PayPalRefundDeclined, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
 import { oceanHostedSessionFields } from '../modules/oceanpayment/session'
+import { availablePlans, installmentRequest, planCredentials, sendTrade, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
 import { oceanOrderRequest } from '../modules/oceanpayment/order-api'
 import { cancelOceanOrder } from '../modules/oceanpayment/cancel-checkout'
@@ -11,7 +13,7 @@ import { CustomizationError, type Row } from '../modules/customization/store'
 import { httpOrigin, resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
 import { formatCentsToMajorString, type InstallmentMetadata, type PaymentMode } from '../shared/contracts'
 
-export const customProviders = ['paypal_ppcp','paypal_pay_in_4','ocean_card','ocean_applepay'] as const
+export const customProviders = ['paypal_ppcp','paypal_pay_in_4','ocean_card','ocean_applepay','klarna','afterpay'] as const
 export type CustomProvider = typeof customProviders[number]
 export type VerifiedCapture = { provider_payment_id: string; captured_amount_cents: number; currency_code: string;
   payment_method: string; captured_at?: string; installment_metadata?: InstallmentMetadata }
@@ -37,7 +39,7 @@ export type GatewayNotification = { body: Row; headers: Row }
 export interface CustomPaymentGatewayAdapter {
   lockConfig(provider: CustomProvider): Promise<{ version: number; environmentSnapshot?: ReturnType<typeof encryptConnections> }>
   validateConfig(i: PaymentIntent): Promise<void>
-  createSession(i: PaymentIntent, billing: Row, ip?: string): Promise<GatewaySession>
+  createSession(i: PaymentIntent, billing: Row, ip?: string, items?: Parameters<typeof installmentRequest>[4]): Promise<GatewaySession>
   cancelUnpaid(i: PaymentIntent, closePending?: boolean): Promise<boolean>
   // Without authorizeCapture this operation can only observe the PSP.
   capture(i: PaymentIntent, options?: { returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void> }): Promise<VerifiedCapture | null>
@@ -78,11 +80,11 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Oceanpayment terminal credentials are incomplete')
     return credentials
   }
-  const method = (p: CustomProvider) => p === 'ocean_applepay' ? 'ApplePay' : 'Credit Card'
   const pinnedConnections = async (i: PaymentIntent) => {
     let config: Connections
     try {
-      config = i.payment_config_version === 0 ? decryptConnections(i.environment_config_json) : await connections(i.payment_config_version)
+      config = i.payment_config_version === 0 || customPlan(i.payment_provider)
+        ? decryptConnections(i.environment_config_json) : await connections(i.payment_config_version)
     } catch { throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Original payment configuration is unavailable') }
     if (!isPaypal(i.payment_provider)) oceanCredentials(config, i.payment_provider)
     return config
@@ -143,14 +145,27 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
   return {
     async lockConfig(p) {
       const kind = isPaypal(p) ? 'paypal' : p === 'ocean_applepay' ? 'applepay' : 'ocean'
+      const plan = customPlan(p)
       try {
-        await enable({ paypal: 'pp_paypal_paypal', applepay: 'pp_oceanpayment-applepay_oceanpayment', ocean: 'pp_oceanpayment_oceanpayment' }[kind])
+        await enable(checkoutProviderId(p))
       } catch (error) {
         if ((error as Row)?.type === 'invalid_data') throw new CustomizationError(422, 'PROVIDER_DISABLED', 'This payment method is unavailable')
         throw error
       }
       const c = await connections()
-      if (c[kind]?.enabled === false) throw new CustomizationError(422, 'PROVIDER_DISABLED', 'This payment method is unavailable')
+      if (!c[kind]?.enabled || (plan && !availablePlans(c.ocean).some(entry => entry.id === plan.id)))
+        throw new CustomizationError(422, 'PROVIDER_DISABLED', 'This payment method is unavailable')
+      if (plan) {
+        // Live plan terminals are environment-only, even with versioned store
+        // connections. Preserve just this terminal for callbacks and refunds.
+        const { account, terminal, code } = planCredentials(plan)
+        const pinned = environmentConnections({})
+        pinned.revision = c.revision
+        pinned.ocean = { enabled: true, environment: 'production', account, terminal, secure_code: code, public_key: '' }
+        return { version: c.revision, environmentSnapshot: encryptConnections(pinned) }
+      }
+      if (kind === 'paypal' && !completePaypal(c.paypal))
+        throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'PayPal credentials are incomplete')
       if (kind !== 'paypal') oceanCredentials(c, p)
       if (c.revision !== 0) return { version: c.revision }
       // Environment defaults have no immutable database revision until the first
@@ -164,7 +179,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       return { version: 0, environmentSnapshot: encryptConnections(pinned) }
     },
     async validateConfig(i) { await pinnedConnections(i) },
-    async createSession(i, billing, ip) {
+    async createSession(i, billing, ip, items) {
       const c = await pinnedConnections(i)
       const amount = formatCentsToMajorString(i.amount_cents)
       const storefront = resolveCustomStorefrontUrl(options.storefront)
@@ -188,12 +203,24 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           approval_url: order.links?.find(l => ['approve','payer-action'].includes(l.rel))?.href,
           funding_source: i.payment_provider === 'paypal_pay_in_4' ? 'paylater' : 'paypal' } }
       }
-      const paymentMethod = method(i.payment_provider)
+      const plan = customPlan(i.payment_provider)
+      const paymentMethod = plan?.method ?? (i.payment_provider === 'ocean_applepay' ? 'ApplePay' : 'Credit Card')
       const backend = httpOrigin(options.backend ?? process.env.PUBLIC_BACKEND_URL)
       if (!backend) throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Public backend URL is unavailable')
-      const fields = oceanHostedSessionFields(oceanCredentials(c, i.payment_provider), { id: i.intent_no, amount, currency_code: i.currency_code,
+      const credentials = oceanCredentials(c, i.payment_provider)
+      const input = { id: i.intent_no, amount, currency_code: i.currency_code,
         email: i.payment_card_id ? billing.email : i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl: returnUrl.href,
-        noticeUrl: backend + '/webhooks/oceanpayment' })
+        noticeUrl: backend + '/webhooks/oceanpayment' }
+      if (plan) {
+        const fields = installmentRequest(credentials, input, plan.method, billing, items ?? [
+          { type: '1', title: '365D4U Jewelry', sku: i.intent_no, quantity: 1, cents: i.amount_cents, tax: 0 },
+        ])
+        const { paymentId, approval_url } = await sendTrade(fields, credentials.code, transport)
+        return { id: externalId(paymentId), checkout: {
+          kind: 'ocean_redirect', mode: 'installment', method: plan.method, sandbox: false, approval_url,
+        } }
+      }
+      const fields = oceanHostedSessionFields(credentials, input)
       const sandbox = c.ocean.environment !== 'production'
       const action_url = sandbox ? 'https://test-secure.oceanpayment.com/gateway/service/pay' : 'https://secure.oceanpayment.com/gateway/service/pay'
       return { id: i.intent_no, checkout: { mode: 'hosted', action_url, fields, sandbox, method: paymentMethod } }
@@ -208,14 +235,23 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         return ['CREATED','SAVED','PAYER_ACTION_REQUIRED','VOIDED'].includes(order.status) &&
           !unit.payments?.captures?.length && !unit.payments?.authorizations?.length
       }
-      if (i.provider_session_id !== i.intent_no) invalid()
+      const trade = customPlan(i.payment_provider) ? i.provider_session_id : undefined
+      if (!trade && i.provider_session_id !== i.intent_no) invalid()
+      // cancelOceanOrder verifies the order and chooses an open trade. Plans
+      // also have an exact trade from sendTrade, so fence the outgoing close.
+      const send: typeof fetch = trade ? (url, init) => {
+        const body = init?.body
+        if (body instanceof URLSearchParams && body.has('payment_authType') && body.get('payment_id') !== trade) invalid()
+        return transport(url, init)
+      } : transport
       return cancelOceanOrder(oceanCredentials(c, i.payment_provider), i.intent_no, i.currency_code.toUpperCase(),
-        formatCentsToMajorString(i.amount_cents), c.ocean.environment === 'production', { send: transport, timeout, closePending })
+        formatCentsToMajorString(i.amount_cents), c.ocean.environment === 'production', { send, timeout, closePending })
     },
     async capture(i, { notification, authorizeCapture, returning } = {}) {
       const c = await pinnedConnections(i)
       if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture, returning)
       const credentials = oceanCredentials(c, i.payment_provider)
+      const plan = customPlan(i.payment_provider)
       let data: Row
       let capturedAt: string | undefined
       if (notification) {
@@ -224,7 +260,14 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const verify = nonTransaction ? verifyNotificationSignature : verifyNotification
         try { verify(data, credentials.account, credentials.terminal, credentials.code) } catch { invalid() }
         if (data.order_number !== i.intent_no) invalid()
-        if (nonTransaction || oceanFinality('notification',data) === 'declined') return null
+        if (nonTransaction) return null
+        if (plan) {
+          if (!i.provider_session_id) pending()
+          try {
+            verifyPlanIdentity(plan.method, { method: i.gateway_session_json?.checkout.method, trade_id: i.provider_session_id }, data)
+          } catch { invalid() }
+        }
+        if (oceanFinality('notification',data) === 'declined') return null
         if (oceanFinality('notification',data) !== 'captured') pending()
       } else {
         const sale = await oceanOrderRequest('check/normal', { order_number: i.intent_no }, credentials,
@@ -235,10 +278,11 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(sale.payment_dateTime))
           capturedAt = sale.payment_dateTime.replace(' ', 'T') + '+08:00'
       }
-      if ((i.provider_session_id && i.provider_session_id !== i.intent_no) || data.order_number !== i.intent_no ||
+      if ((i.provider_session_id && i.provider_session_id !== (plan ? data.payment_id : i.intent_no)) || data.order_number !== i.intent_no ||
           !amountMatches(data.order_amount, data.order_currency, i.amount_cents, i.currency_code)) invalid()
       return { provider_payment_id: externalId(data.payment_id), captured_amount_cents: i.amount_cents, captured_at: capturedAt,
-        currency_code: i.currency_code, payment_method: i.payment_provider === 'ocean_applepay' ? 'apple_pay' : 'credit_card' }
+        currency_code: i.currency_code, payment_method: plan ? i.payment_provider : i.payment_provider === 'ocean_applepay' ? 'apple_pay' : 'credit_card',
+        ...(plan && { installment_metadata: { bnpl_provider: i.payment_provider } }) }
     },
     async refund(i, r) {
       const c = await pinnedConnections(i)

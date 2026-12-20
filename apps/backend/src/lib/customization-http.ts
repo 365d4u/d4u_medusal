@@ -91,7 +91,7 @@ function adminCardDetail(card: PaymentCard) {
 }
 export const issueCard: Execute = async (rt, c) => adminCardDetail(await createCombinedPaymentCard(rt, c))
 export const cancelCard: Execute = async (rt, c) => adminCardDetail(await cancelPaymentCard(rt, c))
-export const cardDetail: Execute = async (rt, c) => {
+export const cardDetail = async (rt: CustomizationRuntime, c: Command) => {
   const card = await getCard(rt.reader, c.id!, c.actor.type === 'card')
   return c.actor.type === 'card' ? publicCard(card) : adminCardDetail(card)
 }

@@ -64,7 +64,8 @@ type RefundRow = Row & { status: string; provider_refund_id: string | null; crea
 export async function listRefunds(rt: CustomizationRuntime, { actor, body }: Command) {
   requireFinance(actor)
   const { rows, ...page } = await readPage<RefundRow>(rt, body, 'd4u_custom_refund',
-    `id,refund_no,custom_order_id,tranche_id,payment_intent_id,amount_cents,currency_code,provider,provider_family,
+    `id,refund_no,custom_order_id,tranche_id,payment_intent_id,amount_cents,currency_code,
+    coalesce(metadata_json->>'payment_method',provider) AS provider,provider_family,
     provider_refund_id,status,reason,actor_staff_id,failure_reason,completed_at,created_at,
     metadata_json->>'shipping_fee_bill_id' AS shipping_fee_bill_id,metadata_json->>'closed_by' AS closed_by,metadata_json->>'closed_at' AS closed_at,
     metadata_json->>'closure_reason' AS closure_reason,metadata_json->>'lease_until' AS lease_until`,

@@ -66,6 +66,32 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
       assert.ok(!json.includes(field), field)
   }
   privateFields(publicView)
+  const env = process.env
+  try {
+    process.env = { ...env, PAYPAL_ENABLED: 'true', PAYPAL_CLIENT_ID: 'client', PAYPAL_CLIENT_SECRET: 'secret', PAYPAL_WEBHOOK_ID: 'hook',
+      OCEAN_ENABLED: 'true', OCEAN_ENVIRONMENT: 'production', OCEAN_ACCOUNT: 'merchant', OCEAN_TERMINAL: 'card', OCEAN_SECURE_CODE: 'card-code',
+      APPLEPAY_ENABLED: 'true', OCEAN_APPLEPAY_TERMINAL: 'apple', OCEAN_APPLEPAY_SECURE_CODE: 'apple-code', OCEAN_APPLEPAY_MODE: 'hosted',
+      OCEAN_KLARNA_ENABLED: 'true', WOO_KLARNA_ACCOUNT: 'plan', WOO_KLARNA_TERMINAL: 'klarna', WOO_KLARNA_SECURE_CODE: 'klarna-code',
+      OCEAN_AFTERPAY_ENABLED: 'true', WOO_AFTERPAY_ACCOUNT: 'plan', WOO_AFTERPAY_TERMINAL: 'afterpay', WOO_AFTERPAY_SECURE_CODE: 'afterpay-code' }
+    const ocean = { enabled: true, threshold: 475, currency: 'usd' }
+    const methods = ['pp_paypal_paypal', 'pp_oceanpayment_oceanpayment', 'pp_oceanpayment-applepay_oceanpayment']
+      .map(id => ({ id, enabled: id !== 'pp_oceanpayment_oceanpayment', label: 'private-setting' }))
+    await db.query("INSERT INTO d4u_content_record(id,key,payload) VALUES ('card-policy','settings:payments',$1)", [JSON.stringify({ methods, ocean })])
+    const policy = async () => (await request(cardPath, 200)).payment_policy
+    const on = { enabled: true }, off = { enabled: false }
+    assert.deepEqual(await policy(), {
+      methods: { paypal_ppcp: on, ocean_card: off, ocean_applepay: on, klarna: on, afterpay: on },
+      applepay_hosted: true, ocean_sandbox: false, ocean, installment_currencies: ['USD'], installment_countries: ['US'],
+    })
+    Object.assign(process.env, { PAYPAL_WEBHOOK_ID: '', OCEAN_APPLEPAY_SECURE_CODE: ' ', WOO_KLARNA_ACCOUNT: '', OCEAN_AFTERPAY_ENABLED: 'false' })
+    assert.deepEqual((await policy()).methods, { paypal_ppcp: off, ocean_card: off, ocean_applepay: off, klarna: off, afterpay: off })
+    await db.query("DELETE FROM d4u_content_record WHERE id='card-policy'")
+    Object.assign(process.env, { OCEAN_ENVIRONMENT: 'sandbox', OCEAN_APPLEPAY_MODE: 'embedded', WOO_KLARNA_ACCOUNT: 'plan', OCEAN_AFTERPAY_ENABLED: 'true' })
+    const sandbox = await policy()
+    assert.equal(sandbox.applepay_hosted, false)
+    assert.equal(sandbox.ocean_sandbox, true)
+    assert.deepEqual(sandbox.methods, { paypal_ppcp: off, ocean_card: on, ocean_applepay: off, klarna: off, afterpay: off })
+  } finally { process.env = env }
   const start = (path: string, body: Row) => request(path + '/payment-intents', 201, undefined, body)
   const paypalBody = { payment_provider: 'paypal_ppcp', idempotency_key: 'return-paypal', return_path: '/pay/callback?target=card&ref=client' }
   const session = await start(cardPath, paypalBody)
@@ -115,11 +141,14 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
   assert.ok(!JSON.stringify(saved).includes(ocean.return_ref))
   assert.deepEqual(await confirm({ return_ref: ocean.return_ref }), { status: 'pending' })
   psp.oceanOrders.set(ocean.intent_no, { ...ocean.session.fields, payment_id: 'declined', payment_results: '0', auth_status: '0' })
-  assert.deepEqual(await confirm({ return_ref: ocean.return_ref }), { status: 'failed' })
-  psp.oceanOrders.set(ocean.intent_no, { ...ocean.session.fields, payment_id: 'ocean-cross-webview', payment_results: '1', auth_status: '0' })
-  const verified = await confirm({ return_ref: ocean.return_ref })
+  assert.deepEqual(await confirm({ return_ref: ocean.return_ref }), { status: 'cancelled' })
+  // A verified decline retires this attempt. Cross-WebView payment uses a fresh one.
+  const retry = await start(store + '/' + oceanCard.access_token, { payment_provider: 'ocean_card', billing_address: billing, idempotency_key: 'retry-ocean' })
+  psp.oceanOrders.set(retry.intent_no, { ...retry.session.fields, payment_id: 'ocean-cross-webview', payment_results: '1', auth_status: '0' })
+  const verified = await confirm({ return_ref: retry.return_ref })
   assert.equal(verified.receipt.amount_cents, 290)
-  assert.deepEqual(await confirm({ return_ref: ocean.return_ref }), verified)
+  assert.deepEqual(await confirm({ return_ref: retry.return_ref }), verified)
+  assert.deepEqual(await confirm({ return_ref: ocean.return_ref }), { status: 'cancelled' })
   const offlineCard = await machine(cards, 201, { ...routing, items: [{ custom_order_id: more.id, amount_cents: 25 }] })
   const recordPath = cards + '/' + offlineCard.id + '/payments'
   const offline = { payment_provider: 'manual_recorded', payment_method: 'cash', idempotency_key: 'cash-receipt', note: 'Internal till note' }
