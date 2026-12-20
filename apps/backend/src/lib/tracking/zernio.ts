@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { TRACKING_MODES, trackingUnixSeconds, type StandardTrackingEvent, type StandardTrackingEventName,
-  type TrackingMode } from '../../shared/contracts'
+import { parseAttributionTouch, TRACKING_MODES, trackingObject, trackingUnixSeconds,
+  type StandardTrackingEvent, type StandardTrackingEventName, type TrackingMode } from '../../shared/contracts'
 import { MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 
 const names: Record<StandardTrackingEventName,string> = {
@@ -8,21 +8,32 @@ const names: Record<StandardTrackingEventName,string> = {
   lead:'Lead',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',payment_card_viewed:'PaymentCardViewed',
   complete_registration:'CompleteRegistration',purchase:'Purchase',custom_payment_received:'Purchase',order_refunded:'Refund',
 }
-function destinations(raw?: string) {
+function parseDestinations(raw?: string) {
   if (!raw?.trim()) return undefined
-  const ids: unknown = raw.trim().startsWith('[') ? JSON.parse(raw) : raw.split(',').map(s=>s.trim())
-  if (!Array.isArray(ids) || !ids.length || !ids.every(id=>typeof id === 'string' && /^[\w.:-]{1,200}$/.test(id)))
-    throw new Error('Invalid destination IDs')
-  return ids as string[]
+  const pairs: unknown = raw.trim().startsWith('[') ? JSON.parse(raw) : raw.split(',').map(pair=>{
+    const [accountId,destinationId,extra] = pair.split(':').map(id=>id.trim())
+    if (extra !== undefined) throw new Error('Invalid destination pair')
+    return {accountId,destinationId}
+  })
+  if (!Array.isArray(pairs) || !pairs.length) throw new Error('Missing destinations')
+  const valid = (id: unknown): id is string => typeof id === 'string' && /^[\w.-]{1,200}$/.test(id)
+  return pairs.map(pair=>{
+    const {accountId,destinationId} = trackingObject(pair,['accountId','destinationId'])
+    if (!valid(accountId) || !valid(destinationId)) throw new Error('Invalid destination')
+    return {accountId,destinationId}
+  })
 }
-function prodAllowed(env: NodeJS.ProcessEnv) {
+function storefrontOrigin(raw?: string) {
   try {
-    const origin = new URL(env.ANALYTICS_STOREFRONT_ORIGIN ?? '')
-    const hosts = (env.ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS ?? '365d4u.com,www.365d4u.com').split(',').map(h=>h.trim().toLowerCase())
-    return env.NODE_ENV === 'production' && (env.BUSINESS_ENVIRONMENT ?? 'production') === 'production' &&
-      origin.protocol === 'https:' && !origin.username && !origin.password &&
-      origin.pathname === '/' && !origin.search && !origin.hash && hosts.includes(origin.host)
-  } catch { return false }
+    const origin = new URL(raw ?? '')
+    if (origin.protocol === 'https:' && !origin.username && !origin.password &&
+        origin.pathname === '/' && !origin.search && !origin.hash) return origin
+  } catch { return undefined }
+}
+function prodAllowed(env: NodeJS.ProcessEnv, origin?: URL) {
+  const hosts = (env.ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS ?? '365d4u.com,www.365d4u.com').split(',').map(h=>h.trim().toLowerCase())
+  return env.NODE_ENV === 'production' && (env.BUSINESS_ENVIRONMENT ?? 'production') === 'production' &&
+    origin && hosts.includes(origin.host)
 }
 export function zernioConfig(env: NodeJS.ProcessEnv = process.env) {
   const enabled = env.ANALYTICS_ZERNIO_ENABLED === 'true'
@@ -31,11 +42,12 @@ export function zernioConfig(env: NodeJS.ProcessEnv = process.env) {
   const apiKey = env.ANALYTICS_ZERNIO_API_KEY?.trim()
   const profileId = env.ANALYTICS_ZERNIO_PROFILE_ID?.trim()
   const testCode = env.ANALYTICS_ZERNIO_TEST_CODE?.trim()
-  const base = (env.ANALYTICS_ZERNIO_API_BASE_URL || 'https://zernio.com/api').replace(/\/+$/,'')
+  const base = (env.ANALYTICS_ZERNIO_API_BASE_URL || 'https://api.zernio.com').replace(/\/+$/,'')
+  const origin = storefrontOrigin(env.ANALYTICS_STOREFRONT_ORIGIN)
   const errors: string[] = []
-  let destinationIds: string[] | undefined
-  try { destinationIds = destinations(env.ANALYTICS_ZERNIO_DESTINATION_IDS) }
-  catch { errors.push('Invalid ANALYTICS_ZERNIO_DESTINATION_IDS') }
+  let destinations: ReturnType<typeof parseDestinations>
+  try { destinations = parseDestinations(env.ANALYTICS_ZERNIO_DESTINATION_IDS) }
+  catch { errors.push('Invalid ANALYTICS_ZERNIO_DESTINATION_IDS: expected accountId:destinationId pairs or a JSON array of {accountId,destinationId}') }
   try {
     const url = new URL(base)
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error()
@@ -46,29 +58,54 @@ export function zernioConfig(env: NodeJS.ProcessEnv = process.env) {
     if (!apiKey) errors.push('Missing ANALYTICS_ZERNIO_API_KEY')
     if (!profileId) errors.push('Missing ANALYTICS_ZERNIO_PROFILE_ID')
     if (mode === 'test' && !testCode) errors.push('Missing ANALYTICS_ZERNIO_TEST_CODE')
-    if (mode === 'production' && !prodAllowed(env))
+    if (mode === 'production' && !prodAllowed(env,origin))
       errors.push('Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin')
   }
-  return {enabled,mode,apiKey,profileId,testCode,base,destinationIds,errors}
+  return {enabled,mode,apiKey,profileId,testCode,base,origin:origin?.origin,destinations,errors}
 }
 
-const digest = (value: string) => createHash('sha256').update(value).digest('hex')
-function wireEvent(event: StandardTrackingEvent, identity: Identity) {
+function publicSourceUrl(landing_page?: string | null, origin?: string) {
+  if (!landing_page) return
+  try {
+    // Apply the Store's privacy checks to older outbox snapshots as well.
+    const page = parseAttributionTouch({landing_page}).landing_page
+    if (page?.startsWith('https://')) return page
+    if (origin && page?.startsWith('/')) return origin + page
+  } catch { return undefined }
+}
+function present(fields: Record<string,string | null | undefined>) {
+  const result: Record<string,string> = {}
+  for (const [key,value] of Object.entries(fields)) if (value) result[key] = value
+  return result
+}
+function hashed(fields: Record<string,string>) {
+  return Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,createHash('sha256').update(v).digest('hex')]))
+}
+function wireEvent(event: StandardTrackingEvent, identity: Identity, origin?: string) {
   const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = event.attribution
-  const user: Record<string,string> = {}
-  const fields = {
+  const eventTime = trackingUnixSeconds(event.event_time)
+  const sourceUrl = publicSourceUrl(last?.landing_page ?? first?.landing_page,origin)
+  const campaign = last?.utm_campaign ?? first?.utm_campaign
+  const fbclid = last?.fbclid ?? first?.fbclid
+  const clickIds = present({
+    fbp:last?.fbp ?? first?.fbp,
+    fbc:last?.fbc ?? first?.fbc ?? (fbclid && `fb.1.${eventTime * 1000}.${fbclid}`),
+    gclid:last?.gclid ?? first?.gclid,ttclid:last?.ttclid ?? first?.ttclid,
+  })
+  const user = present({
     email:identity.email?.trim().toLowerCase(),phone:identity.phone?.replace(/\D/g,''),
     externalId:identity.externalId?.trim() || anonymous_id,visitorId:zernio_visitor_id,
-    fbclid:last?.fbclid ?? first?.fbclid,gclid:last?.gclid ?? first?.gclid,
-    fbp:last?.fbp ?? first?.fbp,fbc:last?.fbc ?? first?.fbc,
+  })
+  return {
+    eventName:names[event.event_name],eventId:event.event_id,eventTime,
+    actionSource:event.source === 'app' ? 'app' : 'web',
+    ...(event.value_cents != null && {value:event.value_cents/100}),
+    ...(event.currency && {currency:event.currency}),
+    ...(sourceUrl && {sourceUrl}),...(campaign && {campaign:{name:campaign}}),
+    ...(event.items.length && {items:event.items.map(i=>({id:i.sku ?? i.item_id,quantity:i.quantity,
+      ...(i.price_cents != null && {price:i.price_cents/100})}))}),
+    user:{...user,...(Object.keys(clickIds).length && {clickIds})},
   }
-  for (const [key,value] of Object.entries(fields)) if (value) user[key] = value
-  const data = { ...event.metadata,order_type:event.order_type,payment_stage:event.payment_stage,
-    ...(event.value_cents != null && {value:event.value_cents/100,currency:event.currency}),
-    contents:event.items.map(i=>({id:i.sku ?? i.item_id,quantity:i.quantity,
-      ...(i.price_cents != null && {item_price:i.price_cents/100})})) }
-  return {eventName:names[event.event_name],eventId:event.event_id,eventTime:trackingUnixSeconds(event.event_time),
-    user,customData:data}
 }
 function retryAfter(header: string | null) {
   if (!header) return
@@ -88,58 +125,70 @@ export class ZernioTrackingAdapter implements TrackingDestinationAdapter {
   }
 
   async deliver(event: StandardTrackingEvent, identity: Identity = {}): Promise<Delivery> {
-    const {profileId,destinationIds,base,apiKey,testCode,errors,mode} = this.config
+    const {profileId,destinations,base,origin,apiKey,testCode,errors,mode} = this.config
     const refund = event.event_name === 'order_refunded'
     const original = event.metadata.original_event_id
     const method = refund ? 'DELETE' : 'POST'
-    const path = '/v2/tracking/events' + (refund ? '/'+encodeURIComponent(original ?? '') : '')
-    const wire = wireEvent(event,identity)
-    const body = {profileId:profileId || null,...(destinationIds && {destinationIds}),
-      ...(mode === 'test' && {testCode}),...(!refund && {events:[wire]})}
-    const hashed = Object.fromEntries(Object.entries(wire.user).map(([key,v])=>[key,digest(v)]))
-    const preview = {...wire,user:hashed,customData:{...wire.customData,
-      ...(event.metadata.search_term && {search_term:'[redacted]'})}}
-    const request = {method,path,idempotencyKey:event.event_id,body:{...body,...(mode === 'test' && {testCode:'[redacted]'}),
-      ...(!refund && {events:[preview]})}}
+    const path = '/v2/tracking/events' + (refund
+      ? `/${encodeURIComponent(original ?? '')}?profileId=${encodeURIComponent(profileId ?? '')}` : '')
+    const wire = wireEvent(event,identity,origin)
+    const body = {profileId:profileId || null,events:[wire],...(destinations && {destinations}),
+      ...(mode === 'test' && {testCode})}
+    const {clickIds,...fields} = wire.user
+    const preview = {...wire,user:{...hashed(fields),...(clickIds && {clickIds:hashed(clickIds)})}}
+    const request = {method,path,idempotencyKey:event.event_id,...(!refund && {
+      body:{...body,events:[preview],...(mode === 'test' && {testCode:'[redacted]'})}})}
     if (errors.length) return {request,status:'failed',error:errors.join(', ')}
     if (!event.event_id || (refund && !original) || (wire.eventName === 'Purchase' &&
         (!event.currency || !Number.isSafeInteger(event.value_cents) || event.value_cents! <= 0)))
       return {request,status:'failed',error:'Invalid tracking receipt'}
     if (mode === 'dry_run') return {request,status:'skipped_dry_run'}
     // Response bodies can echo identifiers and credentials. Keep bounded, scrubbed diagnostics only.
+    const sensitive = [apiKey,testCode,...Object.values<string>(fields),...Object.values<string>(clickIds ?? {})]
     const safe = (raw: unknown) => {
       if (typeof raw !== 'string') return ''
       let text = raw
-      for (const value of [apiKey,testCode,...Object.values(wire.user)]) if (value) text = text.replaceAll(value,'[redacted]')
+      for (const value of sensitive) if (value) text = text.replaceAll(value,'[redacted]')
       return text.replace(/\S+@\S+|(?:\+?\d[ .()-]?){7,}|(?:bearer|token|api[_-]?key|secret)[ :=]+\S+/gi,'[redacted]').slice(0,200)
     }
     try {
       const result = await this.send(base+path,{method,redirect:'error',signal:AbortSignal.timeout(10000),
-        headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json','Idempotency-Key':event.event_id},
-        body:JSON.stringify(body)})
+        headers:{Authorization:'Bearer '+apiKey,'Idempotency-Key':event.event_id,...(!refund && {'Content-Type':'application/json'})},
+        ...(!refund && {body:JSON.stringify(body)})})
       const httpStatus = result.status
       const data = await result.json().catch(()=>null)
       const code = safe(data?.error?.code ?? data?.code ?? data?.error)
       const reason = safe(data?.error?.message ?? data?.message)
       const common = {request,httpStatus,response:{code,reason}}
-      if (refund && httpStatus === 422 && /\b(?:platform_)?not_supported\b/i.test(code+' '+reason))
-        return {...common,status:'not_supported_by_platform',error:code || reason}
-      if (!result.ok) return {...common,status:'failed',error:[String(httpStatus),code,reason].filter(Boolean).join(' '),
-        retry:httpStatus===429 || httpStatus>=500 || httpStatus===408,
-        retryAfterMs:httpStatus===429 ? retryAfter(result.headers.get('retry-after')) : undefined}
+      if (refund && (httpStatus === 404 || (httpStatus === 422 && /\b(?:platform_)?not_supported\b/i.test(code+' '+reason))))
+        return {...common,status:'not_supported_by_platform',error:code || reason || 'Original event not found',retry:false}
+      if (!result.ok) {
+        const retry = [408,409,429].includes(httpStatus) || httpStatus>=500
+        return {...common,status:'failed',error:[String(httpStatus),code,reason].filter(Boolean).join(' '),retry,
+          retryAfterMs:retry ? retryAfter(result.headers.get('retry-after')) : undefined}
+      }
       if (!refund && (!data || typeof data !== 'object' || Array.isArray(data)))
         return {...common,status:'failed',error:'Invalid delivery response',retry:true}
       const results = Array.isArray(data?.destinations) ? data.destinations : []
+      const queued = data?.queuedDestinations
+      const noDestination = Array.isArray(data?.warnings) && data.warnings.some(w=>(w?.code ?? w)==='no_destination')
+      const response = {destinations:results.length,...(Number.isInteger(queued) && {queuedDestinations:queued}),
+        ...(noDestination && {warnings:['no_destination']})}
+      if (refund && results.length && results.every(d=>d?.status === 'not_supported'))
+        return {request,httpStatus,response,status:'not_supported_by_platform',retry:false}
+      if (!refund && noDestination && queued === 0 && !results.length)
+        return {request,httpStatus,response,status:'failed',error:'no_destination',retry:false}
       const failures: string[] = []
       for (const d of [data,...results]) {
         const list = Array.isArray(d?.failures) ? d.failures : []
-        if (!list.length && !(Number(d?.eventsFailed)>0)) continue
+        if (!list.length && !(Number(d?.eventsFailed)>0) && d?.status !== 'failed') continue
         const reasons = list.slice(0,5).map(f=>safe(f?.message ?? f?.reason ?? f?.error?.message ?? f?.error ?? f?.code ?? f))
+        if (d.status === 'failed') reasons.push(safe(d.error?.message ?? d.error ?? d.message))
         failures.push([safe(d.platform ?? d.destinationId),...reasons].filter(Boolean).join(' ') || 'Destination rejected events')
       }
       if (failures.length) return {request,httpStatus,status:'partial_failed',error:failures.join(', ').slice(0,500),
-        response:{failures:failures.slice(0,10)},retry:true}
-      return {request,httpStatus,status:'sent',response:{destinations:results.length}}
+        response:{...response,failures:failures.slice(0,10)},retry:true}
+      return {request,httpStatus,status:'sent',response}
     } catch {
       return {request,status:'failed',error:'Tracking request failed or timed out',retry:true}
     }

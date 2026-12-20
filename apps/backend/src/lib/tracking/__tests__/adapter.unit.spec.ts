@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { StandardTrackingEvent } from '../../../shared/contracts'
 import { ZernioTrackingAdapter, zernioConfig } from '../zernio'
 
@@ -6,14 +7,15 @@ const testEnv = {ANALYTICS_ZERNIO_ENABLED:'true',ANALYTICS_ZERNIO_MODE:'test',AN
 const event: StandardTrackingEvent = {
   event_id:'cst_pay_tranche',event_name:'custom_payment_received',source:'server',value_cents:12345,currency:'USD',
   event_time:'2026-01-01T08:00:00+08:00',order_type:'custom',payment_stage:'custom_installment',
-  items:[{item_id:'ring',quantity:1}],metadata:{custom_order_id:'co_id'},
-  attribution:{zernio_visitor_id:'v-id',first_touch:{fbclid:'fbclick',fbp:'browser'},last_touch:{gclid:'gclick',fbc:'click'}},
+  items:[{item_id:'ring',sku:'R01',quantity:2,price_cents:6172},{item_id:'box',quantity:1}],metadata:{custom_order_id:'co_id'},
+  attribution:{zernio_visitor_id:'v-id',first_touch:{fbclid:'fbclick',fbp:'browser',utm_campaign:'first'},
+    last_touch:{gclid:'gclick',fbc:'meta-click',ttclid:'tt-click',utm_campaign:'last',landing_page:'/rings?private=abc'}},
 }
 const identity = {email:' Buyer@Example.test ',phone:'+1 (212) 555-0111',externalId:'cus_123'}
 function setup(env: NodeJS.ProcessEnv, payload: unknown = {}, status=200, retryAfter='120') {
   const calls: {url:string; init:RequestInit; body:any}[] = []
   const adapter = new ZernioTrackingAdapter(zernioConfig(env),async (url,init)=>{
-    calls.push({url:String(url),init:init!,body:JSON.parse(String(init!.body))})
+    calls.push({url:String(url),init:init!,body:init?.body == null ? undefined : JSON.parse(String(init.body))})
     return Response.json(payload,{status,headers:{'Retry-After':retryAfter}})
   })
   return {adapter,calls}
@@ -33,23 +35,61 @@ test('dry run and invalid modes never send',async ()=>{
     expect(blocked.calls).toHaveLength(0)
   }
 })
-test('test mode uses a scoped v2 batch and stable key, with no credentials in previews',async ()=>{
-  const {adapter,calls} = setup({...testEnv,ANALYTICS_ZERNIO_DESTINATION_IDS:'a, b'})
+test('test mode sends exactly the v2 fields and hashes identities and click IDs in previews',async ()=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_ZERNIO_DESTINATION_IDS:'acct:101, other:202',
+    ANALYTICS_STOREFRONT_ORIGIN:'https://store.test/'})
   const result = await adapter.deliver(event,identity)
   expect(result.status).toBe('sent')
-  expect(calls[0]).toMatchObject({url:'https://zernio.com/api/v2/tracking/events',
-    init:{method:'POST',headers:{'Idempotency-Key':event.event_id,Authorization:'Bearer private-key'}},
-    body:{testCode:'secret-code',profileId:'profile',destinationIds:['a','b'],events:[{
-      eventId:event.event_id,eventName:'Purchase',eventTime:1767225600,
+  expect(calls[0]).toMatchObject({url:'https://api.zernio.com/v2/tracking/events',
+    init:{method:'POST',headers:{'Idempotency-Key':event.event_id,Authorization:'Bearer private-key'}}})
+  expect(calls[0].body).toEqual({testCode:'secret-code',profileId:'profile',
+    destinations:[{accountId:'acct',destinationId:'101'},{accountId:'other',destinationId:'202'}],events:[{
+      eventId:event.event_id,eventName:'Purchase',eventTime:1767225600,actionSource:'web',
+      value:123.45,currency:'USD',sourceUrl:'https://store.test/rings',campaign:{name:'last'},
+      items:[{id:'R01',quantity:2,price:61.72},{id:'box',quantity:1}],
       user:{email:'buyer@example.test',phone:'12125550111',externalId:'cus_123',visitorId:'v-id',
-        fbclid:'fbclick',fbp:'browser',gclid:'gclick',fbc:'click'},
-      customData:{order_type:'custom',custom_order_id:'co_id',payment_stage:'custom_installment',value:123.45,currency:'USD'},
-    }]}})
-  expect(JSON.stringify(result)).not.toMatch(/secret-code|private-key|example.test|5550111|cus_123/)
+        clickIds:{fbp:'browser',gclid:'gclick',fbc:'meta-click',ttclid:'tt-click'}},
+    }]})
+  const digest = (s:string)=>createHash('sha256').update(s).digest('hex')
+  expect(result.request.body).toMatchObject({testCode:'[redacted]',events:[{user:{
+    email:digest('buyer@example.test'),phone:digest('12125550111'),externalId:digest('cus_123'),visitorId:digest('v-id'),
+    clickIds:{fbp:digest('browser'),gclid:digest('gclick'),fbc:digest('meta-click'),ttclid:digest('tt-click')},
+  }}]})
+  expect(JSON.stringify(result)).not.toMatch(/secret-code|private-key|example.test|5550111|cus_123|browser|gclick|meta-click|tt-click|v-id/)
+})
+test('profile routing omits destinations and derives fbc from the event time for app events',async ()=>{
+  for (const ids of [undefined,'  ']) {
+    const {adapter,calls} = setup({...testEnv,ANALYTICS_ZERNIO_DESTINATION_IDS:ids,ANALYTICS_ZERNIO_API_BASE_URL:'https://proxy.test/api/'})
+    await adapter.deliver({...event,event_name:'lead',source:'app',items:[],value_cents:null,currency:null,
+      attribution:{anonymous_id:'anon',first_touch:{fbclid:'fbclick',landing_page:'https://store.test/path#private',utm_campaign:'first'}}})
+    expect(calls[0].url).toBe('https://proxy.test/api/v2/tracking/events')
+    expect(calls[0].body).toEqual({testCode:'secret-code',profileId:'profile',events:[{
+      eventId:event.event_id,eventName:'Lead',eventTime:1767225600,actionSource:'app',
+      sourceUrl:'https://store.test/path',campaign:{name:'first'},
+      user:{externalId:'anon',clickIds:{fbc:'fb.1.1767225600000.fbclick'}},
+    }]})
+  }
+})
+test('unsafe landing pages and empty click IDs are omitted while user is always present',async ()=>{
+  for (const landing_page of ['//other.test/path','http://store.test/path','/pay/private','/invoices/abc',
+    '/buyer%40example.test','https://user@store.test/path','https://store.test/checkout/token']) {
+    const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
+    await adapter.deliver({...event,attribution:{last_touch:{landing_page}}})
+    expect(calls[0].body.events[0]).not.toHaveProperty('sourceUrl')
+    expect(calls[0].body.events[0].user).toEqual({})
+  }
+})
+test('malformed destination configuration fails closed before sending',async ()=>{
+  for (const ids of ['a,b','a:','a:b:c','a:b,','["a"]','[{','[{"accountId":"acct","destinationId":123}]',
+    '[{"accountId":"acct","destinationId":"123","extra":true}]']) {
+    const {adapter,calls} = setup({...testEnv,ANALYTICS_ZERNIO_DESTINATION_IDS:ids})
+    expect((await adapter.deliver(event)).error).toMatch(/ANALYTICS_ZERNIO_DESTINATION_IDS.*accountId:destinationId/)
+    expect(calls).toHaveLength(0)
+  }
 })
 test('production requires an exact HTTPS storefront host, production process, credentials and explicit enablement',async ()=>{
   const env = {...testEnv,NODE_ENV:'production',ANALYTICS_ZERNIO_MODE:'production',
-    ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com',ANALYTICS_ZERNIO_DESTINATION_IDS:'["a"]'}
+    ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com',ANALYTICS_ZERNIO_DESTINATION_IDS:'[{"accountId":"acct","destinationId":"101"}]'}
   for (const invalid of [{BUSINESS_ENVIRONMENT:'test'},{BUSINESS_ENVIRONMENT:'staging'},{BUSINESS_ENVIRONMENT:''},
     {NODE_ENV:'test'},{ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com.evil.test'},
     {ANALYTICS_STOREFRONT_ORIGIN:'https://testmedusa.365d4u.com'},{ANALYTICS_ZERNIO_ENABLED:'false'}]) {
@@ -60,7 +100,7 @@ test('production requires an exact HTTPS storefront host, production process, cr
   const {adapter,calls} = setup(env)
   await adapter.deliver(event)
   expect(calls[0].body.testCode).toBeUndefined()
-  expect(calls[0].body.destinationIds).toEqual(['a'])
+  expect(calls[0].body.destinations).toEqual([{accountId:'acct',destinationId:'101'}])
   expect((await setup({...env,BUSINESS_ENVIRONMENT:'production'}).adapter.deliver(event)).status).toBe('sent')
 })
 test('Retry-After seconds and HTTP dates cannot hold a tracking event for more than an hour',async ()=>{
@@ -69,20 +109,48 @@ test('Retry-After seconds and HTTP dates cannot hold a tracking event for more t
     expect(await adapter.deliver(event)).toMatchObject({status:'failed',retry:true,retryAfterMs:3_600_000})
   }
 })
-test('HTTP 200 partial errors, rate limit, and unsupported refund are distinct outcomes',async ()=>{
-  for (const payload of [{destinations:[{eventsFailed:1,platform:'meta',failures:[{message:'invalid pixel private-key secret-code'}]}]},
+test('202 records queued destinations and flags missing forwarding rules without retrying',async ()=>{
+  const queued = await setup(testEnv,{destinations:[],queuedDestinations:2},202).adapter.deliver(event)
+  expect(queued).toMatchObject({status:'sent',response:{destinations:0,queuedDestinations:2}})
+  for (const warning of ['no_destination',{code:'no_destination',message:'secret-code'}]) {
+    const empty = await setup(testEnv,{destinations:[],queuedDestinations:0,warnings:[warning]},202).adapter.deliver(event)
+    expect(empty).toMatchObject({status:'failed',retry:false,response:{queuedDestinations:0,warnings:['no_destination']}})
+    expect(JSON.stringify(empty)).not.toContain('secret-code')
+  }
+})
+test('temporary failures honor Retry-After while key reuse is terminal',async ()=>{
+  for (const status of [408,409,429,503]) {
+    const payload = status === 409 ? {error:{code:'idempotency_conflict'}} : {}
+    expect(await setup(testEnv,payload,status).adapter.deliver(event)).toMatchObject({status:'failed',retry:true,retryAfterMs:120000})
+  }
+  const reused = await setup(testEnv,{code:'idempotency_key_reused'},422).adapter.deliver(event)
+  expect(reused).toMatchObject({status:'failed',retry:false})
+  expect(reused.retryAfterMs).toBeUndefined()
+})
+test('partial errors are retryable and redact echoed click IDs and credentials',async ()=>{
+  for (const payload of [{destinations:[{eventsFailed:1,platform:'meta',failures:[{message:'invalid pixel private-key secret-code gclick tt-click'}]}]},
     {failures:[{reason:'invalid pixel'}]}]) {
     const result = await setup(testEnv,payload).adapter.deliver(event)
     expect(result).toMatchObject({status:'partial_failed',retry:true})
     expect(result.error).toContain('invalid pixel')
-    expect(JSON.stringify(result)).not.toMatch(/private-key|secret-code/)
+    expect(JSON.stringify(result)).not.toMatch(/private-key|secret-code|gclick|tt-click/)
   }
-  expect(await setup(testEnv,{},429).adapter.deliver(event)).toMatchObject({status:'failed',retry:true,retryAfterMs:120000})
-  const {adapter,calls} = setup(testEnv,{error:{code:'platform_not_supported'}},422)
-  const refund = {...event,event_id:'ref_1',event_name:'order_refunded' as const,metadata:{original_event_id:'std_pay_1'}}
-  const result = await adapter.deliver(refund)
-  expect(result.status).toBe('not_supported_by_platform')
-  expect(result.retry).toBeFalsy()
-  expect(calls[0]).toMatchObject({url:'https://zernio.com/api/v2/tracking/events/std_pay_1',
-    init:{method:'DELETE',headers:{'Idempotency-Key':'ref_1'}}})
+})
+test('refunds encode profile and event IDs without a body and stop on unsupported or missing events',async ()=>{
+  const refund = {...event,event_id:'ref_1',event_name:'order_refunded' as const,metadata:{original_event_id:'std_pay/1'}}
+  const unsupported = {status:'not_supported'}
+  for (const [status,payload] of [[200,{destinations:[unsupported,unsupported]}],
+    [404,{}],[422,{error:{code:'platform_not_supported'}}]] as const) {
+    const {adapter,calls} = setup({...testEnv,ANALYTICS_ZERNIO_PROFILE_ID:'one & two'},payload,status)
+    const result = await adapter.deliver(refund)
+    expect(result).toMatchObject({status:'not_supported_by_platform',retry:false})
+    expect(calls[0]).toMatchObject({url:'https://api.zernio.com/v2/tracking/events/std_pay%2F1?profileId=one%20%26%20two',
+      init:{method:'DELETE',headers:{'Idempotency-Key':'ref_1'}}})
+    expect(calls[0].init.body).toBeUndefined()
+    expect(result.request).not.toHaveProperty('body')
+  }
+  const failed = await setup(testEnv,{destinations:[unsupported,{status:'failed'}]}).adapter.deliver(refund)
+  expect(failed).toMatchObject({status:'partial_failed',retry:true})
+  const mixed = await setup(testEnv,{destinations:[unsupported,{status:'retracted'}]}).adapter.deliver(refund)
+  expect(mixed.status).toBe('sent')
 })
