@@ -25,6 +25,7 @@ import type {
   PaymentBillDetail,
   PaymentBillOceanReceipt,
   PaymentBillRef,
+  PaymentBillSource,
 } from '@d4u/contracts'
 import { adminApi, AdminApiError } from '@/lib/api-client'
 import { withBasePath } from '@/lib/base-path'
@@ -43,6 +44,7 @@ import {
   formatAuditFieldValue,
   formatBillMoneyOrDash,
   formatPaymentBillPdfError,
+  formatPaymentBillsError,
   formatShanghaiDateTime,
   getBillPaymentMethodLabel,
   getSafeReferenceImageUrl,
@@ -94,6 +96,7 @@ import { StatusDotPill } from '@/components/orders/order-visuals'
 export interface PaymentBillDetailSheetProps {
   billRef: PaymentBillRef | null
   open: boolean
+  allowedSources?: readonly PaymentBillSource[]
   onOpenChange: (open: boolean) => void
   onMutated: () => void
 }
@@ -211,11 +214,19 @@ function ReferenceThumbnail({
 export function PaymentBillDetailSheet({
   billRef,
   open,
+  allowedSources,
   onOpenChange,
   onMutated,
 }: PaymentBillDetailSheetProps) {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
+  const allowedSourcesRef = React.useRef<readonly PaymentBillSource[] | undefined>(allowedSources)
+  allowedSourcesRef.current = allowedSources
+  const allowedSourcesKey = allowedSources ? allowedSources.join(',') : '__all__'
+  const isSourceAllowed = React.useCallback((src: PaymentBillSource): boolean => {
+    const allowed = allowedSourcesRef.current
+    return !allowed || allowed.includes(src)
+  }, [])
 
   const [detail, setDetail] = React.useState<PaymentBillDetail | null>(null)
   const [loading, setLoading] = React.useState(false)
@@ -316,7 +327,7 @@ export function PaymentBillDetailSheet({
       }
     ): Promise<{ ok: boolean; aborted?: boolean; error?: string; detail?: PaymentBillDetail }> => {
       const token = opts?.expectedToken ?? sessionTokenRef.current
-      if (!isCurrentSession(token, target)) {
+      if (!isCurrentSession(token, target) || !isSourceAllowed(target.source)) {
         return { ok: false, aborted: true }
       }
 
@@ -346,7 +357,9 @@ export function PaymentBillDetailSheet({
         if (
           controller.signal.aborted ||
           getSeq !== getSeqRef.current ||
-          !isCurrentSession(token, target)
+          !isCurrentSession(token, target) ||
+          !isSourceAllowed(target.source) ||
+          !isSourceAllowed(res.source)
         ) {
           return { ok: false, aborted: true }
         }
@@ -392,12 +405,15 @@ export function PaymentBillDetailSheet({
         if (
           controller.signal.aborted ||
           getSeq !== getSeqRef.current ||
-          !isCurrentSession(token, target)
+          !isCurrentSession(token, target) ||
+          !isSourceAllowed(target.source)
         ) {
           return { ok: false, aborted: true }
         }
-        const msg =
-          err instanceof Error ? err.message : t('加载账单详情失败', 'Failed to load bill detail')
+        const msg = formatPaymentBillsError(err, locale, {
+          zh: '加载账单详情失败，请稍后重试。',
+          en: 'Failed to load bill details. Please try again.',
+        })
         if (opts?.preserveOnError) {
           setRefreshError(msg)
           setStaleAfterWrite(true)
@@ -412,7 +428,7 @@ export function PaymentBillDetailSheet({
         }
       }
     },
-    [isCurrentSession, t]
+    [isCurrentSession, isSourceAllowed, locale, t]
   )
 
   const billSource = billRef?.source ?? null
@@ -432,7 +448,7 @@ export function PaymentBillDetailSheet({
     setLoadingMoreAudit(false)
     resendIdempRef.current = null
 
-    if (open && billSource && billId) {
+    if (open && billSource && billId && isSourceAllowed(billSource)) {
       const nextTarget: PaymentBillRef = { source: billSource, ref: billId }
       activeTargetRef.current = nextTarget
       void loadDetail(nextTarget, { expectedToken: nextToken })
@@ -443,7 +459,20 @@ export function PaymentBillDetailSheet({
       setLoading(false)
       setRefreshing(false)
     }
-  }, [open, billSource, billId, loadDetail])
+  }, [open, billSource, billId, isSourceAllowed, loadDetail])
+
+  // P1-1: Immediately abort in-flight detail & clear stale data when server narrows allowedSources below active bill
+  React.useEffect(() => {
+    if (!billSource || isSourceAllowed(billSource)) return
+    abortRef.current?.abort()
+    abortRef.current = null
+    sessionTokenRef.current += 1
+    activeTargetRef.current = null
+    setDetail(null)
+    setError(null)
+    setLoading(false)
+    setRefreshing(false)
+  }, [billSource, allowedSourcesKey, isSourceAllowed])
 
   React.useEffect(() => {
     mountedRef.current = true
@@ -455,12 +484,13 @@ export function PaymentBillDetailSheet({
     }
   }, [])
 
-  // P1-1: Always verify rendered detail strictly matches the active billRef!
+  // P1-1: Always verify rendered detail strictly matches the active billRef AND current allowedSources!
   const matchedDetail =
     detail &&
     billRef &&
     detail.source === billRef.source &&
-    detail.ref === billRef.ref
+    detail.ref === billRef.ref &&
+    (!allowedSources || allowedSources.includes(detail.source))
       ? detail
       : null
 
@@ -601,7 +631,12 @@ export function PaymentBillDetailSheet({
           preserveContactError: true,
         })
       } else if (isCurrentSession(opToken, opTarget)) {
-        setContactError(err instanceof Error ? err.message : t('保存失败', 'Update failed'))
+        setContactError(
+          formatPaymentBillsError(err, locale, {
+            zh: '保存邮箱与备注失败，请稍后重试。',
+            en: 'Failed to update email and note. Please try again.',
+          })
+        )
       }
     } finally {
       setBillOp(key, null)
@@ -648,7 +683,12 @@ export function PaymentBillDetailSheet({
       // P1-2: Resend status-change 409 immediately revokes copy/writes & refreshes!
       if (await handleStatusConflict409(err, opTarget, true)) return
       if (isCurrentSession(opToken, opTarget)) {
-        toast.error(err instanceof Error ? err.message : t('重发邮件失败', 'Resend failed'))
+        toast.error(
+          formatPaymentBillsError(err, locale, {
+            zh: '重发邮件失败，请稍后重试。',
+            en: 'Failed to resend email. Please try again.',
+          })
+        )
       }
     } finally {
       setBillOp(key, null)
@@ -704,7 +744,12 @@ export function PaymentBillDetailSheet({
       // P1-2: Void status-change 409 closes dialog, immediately revokes copy/writes, & refreshes!
       if (await handleStatusConflict409(err, opTarget, true)) return
       if (isCurrentSession(opToken, opTarget)) {
-        setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
+        setVoidError(
+          formatPaymentBillsError(err, locale, {
+            zh: '作废账单失败，请稍后重试。',
+            en: 'Failed to void bill. Please try again.',
+          })
+        )
       }
     } finally {
       setBillOp(key, null)
@@ -750,7 +795,12 @@ export function PaymentBillDetailSheet({
       // P1-2: Ocean limit status-change 409 immediately revokes copy/writes & refreshes!
       if (await handleStatusConflict409(err, opTarget, true)) return
       if (isCurrentSession(opToken, opTarget)) {
-        toast.error(err instanceof Error ? err.message : t('限额设置失败', 'Failed to update limit'))
+        toast.error(
+          formatPaymentBillsError(err, locale, {
+            zh: '更新支付限额设置失败，请稍后重试。',
+            en: 'Failed to update payment limit setting. Please try again.',
+          })
+        )
       }
     } finally {
       setBillOp(key, null)
@@ -787,7 +837,12 @@ export function PaymentBillDetailSheet({
       })
     } catch (err) {
       if (!isCurrentSession(opToken, opTarget)) return
-      toast.error(err instanceof Error ? err.message : t('加载更早记录失败', 'Failed to load earlier history'))
+      toast.error(
+        formatPaymentBillsError(err, locale, {
+          zh: '加载更早活动记录失败，请稍后重试。',
+          en: 'Failed to load earlier activity. Please try again.',
+        })
+      )
     } finally {
       if (mountedRef.current) setLoadingMoreAudit(false)
     }

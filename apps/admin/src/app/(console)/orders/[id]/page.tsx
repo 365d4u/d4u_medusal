@@ -33,6 +33,10 @@ import {
   type NativeMedusaOrderDetail,
   type OrderCenterDetailWithFinance,
 } from '@/lib/phase4-orders-api'
+import {
+  isMatchingCustomDetailForOrder,
+  isMatchingDepositBillForOrder,
+} from '@/lib/payment-bills-helpers'
 import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -40,7 +44,10 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { PaymentPoolBar } from '@/components/orders/order-visuals'
-import { SelfServeOrderReadOnlyPanel } from '@/components/orders/self-serve-order-readonly-panel'
+import {
+  SelfServeOrderReadOnlyPanel,
+  type SupplementaryOrderLoadIssue,
+} from '@/components/orders/self-serve-order-readonly-panel'
 
 export default function OrderDetailPage() {
   const params = useParams<{ id: string }>()
@@ -63,6 +70,8 @@ export default function OrderDetailPage() {
   const [depositBill, setDepositBill] = React.useState<PaymentBillDetail | null>(null)
   const [customDetail, setCustomDetail] = React.useState<CustomOrderDetailResponse | null>(null)
   const [nativeOrder, setNativeOrder] = React.useState<NativeMedusaOrderDetail | null>(null)
+  const [supplementaryLoadIssue, setSupplementaryLoadIssue] =
+    React.useState<SupplementaryOrderLoadIssue>(null)
   const [reloadTick, setReloadTick] = React.useState(0)
 
   React.useEffect(() => {
@@ -78,6 +87,7 @@ export default function OrderDetailPage() {
     setDepositBill(null)
     setCustomDetail(null)
     setNativeOrder(null)
+    setSupplementaryLoadIssue(null)
 
     const run = async () => {
       try {
@@ -95,27 +105,78 @@ export default function OrderDetailPage() {
         if (oc.order_kind === 'custom' || Boolean(oc.custom)) {
           const authCustomId =
             oc.custom?.custom_order_id || extractCustomOrderIdFromCenterDetail(oc)
-          const [depRes, custRes, natRes] = await Promise.allSettled([
+          const shouldFetchDeposit =
             oc.source === 'storefront_self_serve' &&
-            authCustomId &&
+            Boolean(authCustomId) &&
             (permissions.canAccessManualInvoices || permissions.canAccessCustomOrders)
-              ? adminApi.getPaymentBillDetail('self_serve_deposit', authCustomId, {
+          const shouldFetchCustom = Boolean(permissions.canAccessCustomOrders && authCustomId)
+          const shouldFetchNative =
+            !permissions.canAccessCustomOrders && permissions.canAccessNativeOrders
+
+          const [depRes, custRes, natRes] = await Promise.allSettled([
+            shouldFetchDeposit
+              ? adminApi.getPaymentBillDetail('self_serve_deposit', authCustomId!, {
                   signal: controller.signal,
                 })
               : Promise.resolve(null),
-            permissions.canAccessCustomOrders && authCustomId
-              ? adminApi.getCustomOrderDetail(authCustomId, controller.signal)
+            shouldFetchCustom
+              ? adminApi.getCustomOrderDetail(authCustomId!, controller.signal)
               : Promise.resolve(null),
-            !permissions.canAccessCustomOrders && permissions.canAccessNativeOrders
+            shouldFetchNative
               ? phase4OrdersApi.getNativeOrderDetail(orderId, controller.signal)
               : Promise.resolve(null),
           ])
           if (!active || controller.signal.aborted) return
-          if (depRes.status === 'fulfilled' && depRes.value) setDepositBill(depRes.value)
-          if (custRes.status === 'fulfilled' && custRes.value) setCustomDetail(custRes.value)
-          if (natRes.status === 'fulfilled' && natRes.value && natRes.value.id === orderId) {
-            setNativeOrder(natRes.value)
+
+          let issue: SupplementaryOrderLoadIssue = null
+          const expected = { orderId, customOrderId: authCustomId || '', orderNo: oc.order_no }
+
+          if (shouldFetchDeposit) {
+            if (depRes.status === 'fulfilled' && depRes.value) {
+              if (isMatchingDepositBillForOrder(depRes.value, expected)) {
+                setDepositBill(depRes.value)
+              } else {
+                issue = 'mismatch'
+              }
+            } else if (depRes.status === 'rejected') {
+              const status = depRes.reason instanceof AdminApiError ? depRes.reason.status : 0
+              if (status !== 403 && status !== 404) {
+                issue = issue ?? 'failed'
+              }
+            }
           }
+
+          if (shouldFetchCustom) {
+            if (custRes.status === 'fulfilled' && custRes.value) {
+              if (isMatchingCustomDetailForOrder(custRes.value, expected)) {
+                setCustomDetail(custRes.value)
+              } else {
+                issue = 'mismatch'
+              }
+            } else if (custRes.status === 'rejected') {
+              const status = custRes.reason instanceof AdminApiError ? custRes.reason.status : 0
+              if (status !== 403 && status !== 404) {
+                issue = issue ?? 'failed'
+              }
+            }
+          }
+
+          if (shouldFetchNative) {
+            if (natRes.status === 'fulfilled' && natRes.value) {
+              if (natRes.value.id === orderId) {
+                setNativeOrder(natRes.value)
+              } else {
+                issue = 'mismatch'
+              }
+            } else if (natRes.status === 'rejected') {
+              const status = natRes.reason instanceof AdminApiError ? natRes.reason.status : 0
+              if (status !== 403 && status !== 404) {
+                issue = issue ?? 'failed'
+              }
+            }
+          }
+
+          setSupplementaryLoadIssue(issue)
           return
         }
 
@@ -305,6 +366,7 @@ export default function OrderDetailPage() {
               depositBill={depositBill}
               customDetail={customDetail}
               nativeOrder={nativeOrder}
+              supplementaryLoadIssue={supplementaryLoadIssue}
               locale={locale}
               t={t}
             />

@@ -2124,6 +2124,11 @@ export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-C
         ? 'Order state conflict (409). Reload order details before retrying.'
         : '订单状态或库存/金额校验冲突（409），请刷新详情后核对。'
     }
+    if (err.status >= 500) {
+      return isEn
+        ? 'Order service encountered a temporary error. Please try again shortly.'
+        : '订单服务暂时异常，请稍后重试。'
+    }
     if (err.message && err.message.trim()) {
       return err.message.trim()
     }

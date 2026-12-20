@@ -54,10 +54,17 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
+import {
+  isMatchingCustomDetailForOrder,
+  isMatchingDepositBillForOrder,
+} from '@/lib/payment-bills-helpers'
 import { NativeOrderActions } from './native-order-actions'
 import { LinkedShippingBillsCard } from './linked-shipping-bills-card'
 import { PaymentPoolBar, StatusDotPill, type UnifiedOrderRow } from './order-visuals'
-import { SelfServeOrderReadOnlyPanel } from './self-serve-order-readonly-panel'
+import {
+  SelfServeOrderReadOnlyPanel,
+  type SupplementaryOrderLoadIssue,
+} from './self-serve-order-readonly-panel'
 import { normalizeNativeSourceOrderNo } from '@/lib/shipping-bills-helpers'
 
 export function OrderDetailSheet({
@@ -76,6 +83,8 @@ export function OrderDetailSheet({
   const [loading, setLoading] = React.useState(false)
   const [customDetail, setCustomDetail] = React.useState<CustomOrderDetailResponse | null>(null)
   const [depositBill, setDepositBill] = React.useState<PaymentBillDetail | null>(null)
+  const [supplementaryLoadIssue, setSupplementaryLoadIssue] =
+    React.useState<SupplementaryOrderLoadIssue>(null)
   const [orderCenterDetail, setOrderCenterDetail] =
     React.useState<OrderCenterDetailWithFinance | null>(null)
   const [nativeOrder, setNativeOrder] = React.useState<NativeMedusaOrderDetail | null>(null)
@@ -126,6 +135,7 @@ export function OrderDetailSheet({
       setLoading(false)
       setCustomDetail(null)
       setDepositBill(null)
+      setSupplementaryLoadIssue(null)
       setOrderCenterDetail(null)
       setNativeOrder(null)
       setNativeStatus('idle')
@@ -153,6 +163,7 @@ export function OrderDetailSheet({
     setCustomIdUnresolved(false)
     setCustomDetail(null)
     setDepositBill(null)
+    setSupplementaryLoadIssue(null)
     setOrderCenterDetail(null)
     setNativeOrder(null)
     setNativeStatus('idle')
@@ -205,30 +216,78 @@ export function OrderDetailSheet({
           const authCustomId =
             oc.custom?.custom_order_id || extractCustomOrderIdFromCenterDetail(oc)
           if (oc.source === 'storefront_self_serve' || !permissions.canAccessCustomOrders) {
-            const [depRes, custRes, natRes] = await Promise.allSettled([
-              authCustomId &&
+            const shouldFetchDeposit =
+              oc.source === 'storefront_self_serve' &&
+              Boolean(authCustomId) &&
               (permissions.canAccessManualInvoices || permissions.canAccessCustomOrders)
-                ? adminApi.getPaymentBillDetail('self_serve_deposit', authCustomId, {
+            const shouldFetchCustom = Boolean(permissions.canAccessCustomOrders && authCustomId)
+            const shouldFetchNative =
+              !permissions.canAccessCustomOrders && permissions.canAccessNativeOrders
+
+            const [depRes, custRes, natRes] = await Promise.allSettled([
+              shouldFetchDeposit
+                ? adminApi.getPaymentBillDetail('self_serve_deposit', authCustomId!, {
                     signal: controller.signal,
                   })
                 : Promise.resolve(null),
-              permissions.canAccessCustomOrders && authCustomId
-                ? adminApi.getCustomOrderDetail(authCustomId, controller.signal)
+              shouldFetchCustom
+                ? adminApi.getCustomOrderDetail(authCustomId!, controller.signal)
                 : Promise.resolve(null),
-              !permissions.canAccessCustomOrders && permissions.canAccessNativeOrders
+              shouldFetchNative
                 ? phase4OrdersApi.getNativeOrderDetail(orderId, controller.signal)
                 : Promise.resolve(null),
             ])
             if (!isStillValid()) return
-            if (depRes.status === 'fulfilled' && depRes.value) {
-              setDepositBill(depRes.value)
+
+            let issue: SupplementaryOrderLoadIssue = null
+            const expected = { orderId, customOrderId: authCustomId || '', orderNo: oc.order_no }
+
+            if (shouldFetchDeposit) {
+              if (depRes.status === 'fulfilled' && depRes.value) {
+                if (isMatchingDepositBillForOrder(depRes.value, expected)) {
+                  setDepositBill(depRes.value)
+                } else {
+                  issue = 'mismatch'
+                }
+              } else if (depRes.status === 'rejected') {
+                const status = depRes.reason instanceof AdminApiError ? depRes.reason.status : 0
+                if (status !== 403 && status !== 404) {
+                  issue = issue ?? 'failed'
+                }
+              }
             }
-            if (custRes.status === 'fulfilled' && custRes.value) {
-              setCustomDetail(custRes.value)
+
+            if (shouldFetchCustom) {
+              if (custRes.status === 'fulfilled' && custRes.value) {
+                if (isMatchingCustomDetailForOrder(custRes.value, expected)) {
+                  setCustomDetail(custRes.value)
+                } else {
+                  issue = 'mismatch'
+                }
+              } else if (custRes.status === 'rejected') {
+                const status = custRes.reason instanceof AdminApiError ? custRes.reason.status : 0
+                if (status !== 403 && status !== 404) {
+                  issue = issue ?? 'failed'
+                }
+              }
             }
-            if (natRes.status === 'fulfilled' && natRes.value && natRes.value.id === orderId) {
-              setNativeOrder(natRes.value)
+
+            if (shouldFetchNative) {
+              if (natRes.status === 'fulfilled' && natRes.value) {
+                if (natRes.value.id === orderId) {
+                  setNativeOrder(natRes.value)
+                } else {
+                  issue = 'mismatch'
+                }
+              } else if (natRes.status === 'rejected') {
+                const status = natRes.reason instanceof AdminApiError ? natRes.reason.status : 0
+                if (status !== 403 && status !== 404) {
+                  issue = issue ?? 'failed'
+                }
+              }
             }
+
+            setSupplementaryLoadIssue(issue)
             return
           }
           await loadCustomOrderFlow(authCustomId)
@@ -445,8 +504,8 @@ export function OrderDetailSheet({
 
   const error = customIdUnresolved
     ? t(
-        '无法解析该定制单的定制域主键（custom_order_id），请刷新后重试。',
-        'Could not resolve custom_order_id for this order. Please retry.'
+        '暂无法关联该定制单详情，请刷新后重试。',
+        'Could not load linked customization details. Please retry.'
       )
     : errorObj
       ? formatPhase4OrderError(errorObj, locale)
@@ -566,6 +625,7 @@ export function OrderDetailSheet({
               depositBill={depositBill}
               customDetail={customDetail}
               nativeOrder={nativeOrder}
+              supplementaryLoadIssue={supplementaryLoadIssue}
               locale={locale}
               t={t}
             />
@@ -625,20 +685,22 @@ export function OrderDetailSheet({
                 </div>
               </div>
 
-              {/* Linked Shipping Fee Bills (Custom Order) */}
-              <LinkedShippingBillsCard
-                sourceOrderType="custom_order"
-                sourceOrderId={customDetail.order.id}
-                sourceOrderNo={customDetail.order.order_no}
-                customerEmail={customDetail.order.customer_email}
-                customerId={customDetail.order.customer_id}
-                refreshKey={reloadNonce}
-              />
+              {/* Linked Shipping Fee Bills (Custom Order — hidden when payment cards workbench is disabled) */}
+              {paymentCardsWorkbenchEnabled && (
+                <LinkedShippingBillsCard
+                  sourceOrderType="custom_order"
+                  sourceOrderId={customDetail.order.id}
+                  sourceOrderNo={customDetail.order.order_no}
+                  customerEmail={customDetail.order.customer_email}
+                  customerId={customDetail.order.customer_id}
+                  refreshKey={reloadNonce}
+                />
+              )}
 
-              {/* Authoritative 4-Stage Watermark Gate */}
+              {/* 4-Stage Fulfillment Progress */}
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold text-foreground">
-                  {t('四阶段状态机与后端权威水位线', '4-Stage Fulfillment (Authoritative Thresholds)')}
+                  {t('四阶段履约进度与解锁条件', '4-Stage Fulfillment Progress')}
                 </h4>
                 <div className="space-y-2" data-testid="sheet-authoritative-stages">
                   {customDetail.progress.stages.map(st => (
@@ -968,23 +1030,25 @@ export function OrderDetailSheet({
                     </div>
                   </div>
 
-                  {/* Linked Shipping Fee Bills (Native Standard Order) */}
-                  <LinkedShippingBillsCard
-                    sourceOrderType="native_order"
-                    sourceOrderId={nativeOrder.id}
-                    sourceOrderNo={normalizeNativeSourceOrderNo(
-                      nativeOrder.display_id,
-                      orderCenterDetail.order_no || order?.orderNo
-                    )}
-                    customerEmail={
-                      nativeOrder.email ||
-                      nativeOrder.customer?.email ||
-                      order?.customerEmail ||
-                      ''
-                    }
-                    customerId={nativeOrder.customer?.id || null}
-                    refreshKey={coord.mutationEpoch + reloadNonce}
-                  />
+                  {/* Linked Shipping Fee Bills (Native Standard Order — hidden when payment cards workbench is disabled) */}
+                  {paymentCardsWorkbenchEnabled && (
+                    <LinkedShippingBillsCard
+                      sourceOrderType="native_order"
+                      sourceOrderId={nativeOrder.id}
+                      sourceOrderNo={normalizeNativeSourceOrderNo(
+                        nativeOrder.display_id,
+                        orderCenterDetail.order_no || order?.orderNo
+                      )}
+                      customerEmail={
+                        nativeOrder.email ||
+                        nativeOrder.customer?.email ||
+                        order?.customerEmail ||
+                        ''
+                      }
+                      customerId={nativeOrder.customer?.id || null}
+                      refreshKey={coord.mutationEpoch + reloadNonce}
+                    />
+                  )}
 
                   {Boolean(effectiveRefreshLockErrorObj) && (
                     <div

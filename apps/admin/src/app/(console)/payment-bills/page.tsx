@@ -32,12 +32,14 @@ import {
   billStatusTone,
   encodeBillQueryParam,
   formatPaymentBillPdfError,
+  formatPaymentBillsError,
   formatShanghaiDateTime,
   getAuthorizedBillSources,
   getBillPaymentMethodLabel,
   isBillPdfExportable,
   parseBillQueryParam,
   parseBillSourceQueryParam,
+  pruneSelectedBillsBySources,
   resolveEffectiveVisibleSources,
   selectPageExportableBills,
   toggleBillSelection,
@@ -78,9 +80,34 @@ import { CreatePaymentBillSheet } from '@/components/payment-bills/create-paymen
 import { PaymentBillDetailSheet } from '@/components/payment-bills/payment-bill-detail-sheet'
 
 const PAGE_SIZE = 50
+const SUPERSEDED_NAV_TTL_MS = 10_000
 
 type DatePreset = NonNullable<PaymentBillsQuery['date_preset']>
 type SortOption = NonNullable<PaymentBillsQuery['sort']>
+
+interface ManagedBillsUrlState {
+  source: string | null
+  q: string | null
+  bill: string | null
+  action: string | null
+}
+
+function readManagedUrlState(sp: Pick<URLSearchParams, 'get'>): ManagedBillsUrlState {
+  const source = sp.get('source')?.trim() || null
+  const q = sp.get('q') || null
+  const bill = sp.get('bill')?.trim() || null
+  const action = sp.get('action')?.trim() || null
+  return { source, q, bill, action }
+}
+
+function serializeManagedUrlState(state: ManagedBillsUrlState): string {
+  const sp = new URLSearchParams()
+  if (state.source) sp.set('source', state.source)
+  if (state.q) sp.set('q', state.q)
+  if (state.bill) sp.set('bill', state.bill)
+  if (state.action) sp.set('action', state.action)
+  return sp.toString()
+}
 
 function PaymentBillsContent() {
   const router = useRouter()
@@ -123,8 +150,14 @@ function PaymentBillsContent() {
 
   // Data state
   const [loading, setLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
+  const [errorObj, setErrorObj] = React.useState<unknown>(null)
   const [data, setData] = React.useState<PaymentBillsListResponse | null>(null)
+  const error = errorObj
+    ? formatPaymentBillsError(errorObj, locale, {
+        zh: '加载支付账单失败，请稍后重试。',
+        en: 'Failed to load payment bills. Please try again.',
+      })
+    : null
 
   // Cross-page selection (keyed by bill_key, capped at PAYMENT_BILL_PDF_LIMIT = 20)
   const [selectedMap, setSelectedMap] = React.useState<Map<string, PaymentBillRef>>(() => new Map())
@@ -143,7 +176,7 @@ function PaymentBillsContent() {
   const reqSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
 
-  // Stabilize on primitive key so repeated identical list responses NEVER re-trigger fetch loop
+  // Stabilize on primitive key so repeated identical list responses NEVER re-trigger fetch loop (P2-4)
   const hasServerVisibleSources = data !== null && Array.isArray(data.visible_sources)
   const serverVisibleSourcesKey = hasServerVisibleSources ? data.visible_sources.join(',') : ''
   const effectiveSources = React.useMemo(() => {
@@ -154,46 +187,27 @@ function PaymentBillsContent() {
       : null
     return resolveEffectiveVisibleSources(authorizedSources, serverVisible)
   }, [authorizedSources, hasServerVisibleSources, serverVisibleSourcesKey])
+  const effectiveSourcesKey = effectiveSources.join(',')
+  const effectiveSourcesRef = React.useRef(effectiveSources)
+  effectiveSourcesRef.current = effectiveSources
 
-  // Ensure sourceFilter stays within authorized/visible sources
-  React.useEffect(() => {
-    if (sourceFilter !== 'all' && !effectiveSources.includes(sourceFilter)) {
-      setSourceFilter('all')
-    }
-  }, [sourceFilter, effectiveSources])
-
-  // P2-2: Validate custom date preset before querying
-  const customDateValidation = React.useMemo(
-    () => validateCustomDateRange(paidFrom, paidTo, locale),
-    [paidFrom, paidTo, locale]
+  // P1-2: Synchronously maintained desired URL state & superseded navigation guard
+  const initialManagedUrl = React.useMemo(() => readManagedUrlState(searchParams), []) // eslint-disable-line react-hooks/exhaustive-deps
+  const desiredUrlStateRef = React.useRef<ManagedBillsUrlState>(initialManagedUrl)
+  const pendingCanonicalRef = React.useRef<string | null>(null)
+  const supersededCanonicalsRef = React.useRef<Map<string, number>>(new Map())
+  const lastCommittedCanonicalRef = React.useRef<string>(
+    serializeManagedUrlState(initialManagedUrl)
   )
 
-  // P2-1 + Wave 2: Sync URL query params (?bill=..., ?action=new, ?source=..., ?q=...) bidirectionally
-  const billParam = searchParams.get('bill')
-  const actionParam = searchParams.get('action')
-  const qParam = searchParams.get('q')
-  const sourceParam = searchParams.get('source')
-
-  const lastSyncedUrlQRef = React.useRef<string | null>(qParam)
-  const lastSyncedUrlSourceRef = React.useRef<string | null>(sourceParam)
-
-  React.useEffect(() => {
-    if (qParam !== lastSyncedUrlQRef.current) {
-      lastSyncedUrlQRef.current = qParam
-      const nextQ = qParam || ''
-      setSearchInput(nextQ)
-      setSubmittedQ(nextQ)
-      setOffset(0)
+  const pruneExpiredSuperseded = React.useCallback(() => {
+    const now = Date.now()
+    for (const [key, expiresAt] of supersededCanonicalsRef.current.entries()) {
+      if (expiresAt <= now) {
+        supersededCanonicalsRef.current.delete(key)
+      }
     }
-  }, [qParam])
-
-  React.useEffect(() => {
-    if (sourceParam !== lastSyncedUrlSourceRef.current) {
-      lastSyncedUrlSourceRef.current = sourceParam
-      setSourceFilter(parseBillSourceQueryParam(sourceParam, effectiveSources))
-      setOffset(0)
-    }
-  }, [sourceParam, effectiveSources])
+  }, [])
 
   const updateUrlParams = React.useCallback(
     (
@@ -205,101 +219,205 @@ function PaymentBillsContent() {
       },
       mode: 'push' | 'replace' = 'replace'
     ) => {
-      const next = new URLSearchParams(searchParams.toString())
-      if (patch.bill === null) next.delete('bill')
-      else if (patch.bill) next.set('bill', patch.bill)
-      if (patch.action === null) next.delete('action')
-      else if (patch.action) next.set('action', patch.action)
-      if (patch.source === null) {
-        next.delete('source')
-        lastSyncedUrlSourceRef.current = null
-      } else if (patch.source) {
-        next.set('source', patch.source)
-        lastSyncedUrlSourceRef.current = patch.source
+      pruneExpiredSuperseded()
+      const prevDesired = desiredUrlStateRef.current
+      const prevCanonical = serializeManagedUrlState(prevDesired)
+      const nextDesired: ManagedBillsUrlState = {
+        source:
+          patch.source === undefined ? prevDesired.source : patch.source ? patch.source : null,
+        q: patch.q === undefined ? prevDesired.q : patch.q ? patch.q : null,
+        bill: patch.bill === undefined ? prevDesired.bill : patch.bill ? patch.bill : null,
+        action:
+          patch.action === undefined ? prevDesired.action : patch.action ? patch.action : null,
       }
-      if (patch.q === null) {
-        next.delete('q')
-        lastSyncedUrlQRef.current = null
-      } else if (patch.q) {
-        next.set('q', patch.q)
-        lastSyncedUrlQRef.current = patch.q
+      const nextCanonical = serializeManagedUrlState(nextDesired)
+      desiredUrlStateRef.current = nextDesired
+
+      if (pendingCanonicalRef.current !== null && pendingCanonicalRef.current !== nextCanonical) {
+        supersededCanonicalsRef.current.set(
+          pendingCanonicalRef.current,
+          Date.now() + SUPERSEDED_NAV_TTL_MS
+        )
       }
-      const qs = next.toString()
-      const href = qs ? `/payment-bills?${qs}` : '/payment-bills'
+      if (prevCanonical !== nextCanonical && mode === 'replace') {
+        supersededCanonicalsRef.current.set(prevCanonical, Date.now() + SUPERSEDED_NAV_TTL_MS)
+      }
+      // Explicitly targeting nextCanonical clears any prior suppression for it (e.g. intentional reopen)
+      supersededCanonicalsRef.current.delete(nextCanonical)
+      pendingCanonicalRef.current = nextCanonical
+
+      const href = nextCanonical ? `/payment-bills?${nextCanonical}` : '/payment-bills'
       if (mode === 'push') {
         router.push(href, { scroll: false })
       } else {
         router.replace(href, { scroll: false })
       }
     },
-    [router, searchParams]
+    [pruneExpiredSuperseded, router]
   )
 
+  // P1-1: Whenever server narrows visible_sources, converge sourceFilter, active drawer, URL params & selection immediately!
   React.useEffect(() => {
-    const parsed = parseBillQueryParam(billParam)
-    if (parsed) {
-      // P2-1: Normalize legacy dual-param deep links (?action=new&bill=...) by removing conflicting action=new
-      if (actionParam !== null) {
+    const allowed = effectiveSourcesRef.current
+    const urlPatch: { source?: null; bill?: null } = {}
+
+    if (sourceFilter !== 'all' && !allowed.includes(sourceFilter)) {
+      setSourceFilter('all')
+      if (desiredUrlStateRef.current.source) {
+        urlPatch.source = null
+      }
+    }
+
+    if (activeBill && !allowed.includes(activeBill.source)) {
+      setDetailOpen(false)
+      setActiveBill(null)
+      setForbiddenDeepLink(activeBill)
+      if (desiredUrlStateRef.current.bill) {
+        urlPatch.bill = null
+      }
+    }
+
+    if (desiredUrlStateRef.current.source) {
+      const parsedSource = parseBillSourceQueryParam(desiredUrlStateRef.current.source, allowed)
+      if (parsedSource === 'all') {
+        urlPatch.source = null
+      }
+    }
+
+    if (urlPatch.source === null || urlPatch.bill === null) {
+      updateUrlParams(urlPatch, 'replace')
+    }
+
+    setSelectedMap(prev => pruneSelectedBillsBySources(prev, allowed))
+  }, [effectiveSourcesKey, sourceFilter, activeBill, updateUrlParams])
+
+  // P2-2: Validate custom date preset before querying
+  const customDateValidation = React.useMemo(
+    () => validateCustomDateRange(paidFrom, paidTo, locale),
+    [paidFrom, paidTo, locale]
+  )
+
+  // P1-2 + P2-1: Reconcile URL searchParams with local state, ignoring superseded delayed navigations
+  const rawSearchString = searchParams.toString()
+  const observedManagedUrl = React.useMemo(
+    () => readManagedUrlState(new URLSearchParams(rawSearchString)),
+    [rawSearchString]
+  )
+  const observedCanonical = React.useMemo(
+    () => serializeManagedUrlState(observedManagedUrl),
+    [observedManagedUrl]
+  )
+
+  const initialUrlHydratedRef = React.useRef(false)
+
+  React.useEffect(() => {
+    pruneExpiredSuperseded()
+    const allowed = effectiveSourcesRef.current
+
+    // First mount: hydrate drawer/action/deep-link state from initial URL
+    if (!initialUrlHydratedRef.current) {
+      initialUrlHydratedRef.current = true
+      lastCommittedCanonicalRef.current = observedCanonical
+      const parsedBill = parseBillQueryParam(observedManagedUrl.bill)
+      if (parsedBill) {
+        if (observedManagedUrl.action !== null) {
+          updateUrlParams({ action: null }, 'replace')
+        }
+        if (!allowed.includes(parsedBill.source)) {
+          setForbiddenDeepLink(parsedBill)
+          setActiveBill(null)
+          setDetailOpen(false)
+          setCreateOpen(false)
+          return
+        }
+        setForbiddenDeepLink(null)
+        setActiveBill(parsedBill)
+        setDetailOpen(true)
+        setCreateOpen(false)
+        return
+      }
+      if (observedManagedUrl.action === 'new' && permissions.canCreateManualInvoices) {
+        setCreateOpen(true)
+      }
+      return
+    }
+
+    // If our latest intentional navigation landed, mark settled without overwriting newer local state
+    if (pendingCanonicalRef.current !== null && observedCanonical === pendingCanonicalRef.current) {
+      pendingCanonicalRef.current = null
+      lastCommittedCanonicalRef.current = observedCanonical
+      return
+    }
+
+    // If a delayed/superseded navigation arrived late (e.g. slow push after Escape or fast q/source switch),
+    // ignore it completely and re-assert the latest desired URL so the address bar converges!
+    const supersededExpiry = supersededCanonicalsRef.current.get(observedCanonical)
+    if (supersededExpiry !== undefined && supersededExpiry > Date.now()) {
+      const targetCanonical = serializeManagedUrlState(desiredUrlStateRef.current)
+      if (targetCanonical !== observedCanonical) {
+        pendingCanonicalRef.current = targetCanonical
+        const targetHref = targetCanonical ? `/payment-bills?${targetCanonical}` : '/payment-bills'
+        router.replace(targetHref, { scroll: false })
+      }
+      return
+    }
+
+    // Genuine external navigation (Browser Back/Forward or external Link)
+    if (observedCanonical === lastCommittedCanonicalRef.current) {
+      return
+    }
+    pendingCanonicalRef.current = null
+    lastCommittedCanonicalRef.current = observedCanonical
+    desiredUrlStateRef.current = observedManagedUrl
+
+    const nextQ = observedManagedUrl.q || ''
+    setSearchInput(nextQ)
+    setSubmittedQ(nextQ)
+    setSourceFilter(parseBillSourceQueryParam(observedManagedUrl.source, allowed))
+    setOffset(0)
+
+    const parsedBill = parseBillQueryParam(observedManagedUrl.bill)
+    if (parsedBill) {
+      if (observedManagedUrl.action !== null) {
         updateUrlParams({ action: null }, 'replace')
       }
-      // P1-5: Gate unauthorized deep-link sources BEFORE issuing any detail GET request!
-      if (!authorizedSources.includes(parsed.source)) {
-        setForbiddenDeepLink(parsed)
+      if (!allowed.includes(parsedBill.source)) {
+        setForbiddenDeepLink(parsedBill)
         setActiveBill(null)
         setDetailOpen(false)
         setCreateOpen(false)
         return
       }
       setForbiddenDeepLink(null)
-      setActiveBill(parsed)
+      setActiveBill(parsedBill)
       setDetailOpen(true)
       setCreateOpen(false)
       return
     }
 
-    // URL no longer has ?bill= (e.g. Browser Back) -> close detail drawer cleanly
     setForbiddenDeepLink(null)
     setDetailOpen(false)
     setActiveBill(null)
-
-    if (actionParam === 'new' && permissions.canCreateManualInvoices) {
+    if (observedManagedUrl.action === 'new' && permissions.canCreateManualInvoices) {
       setCreateOpen(true)
     } else {
-      // URL no longer has ?action=new (e.g. Browser Back) -> close create drawer cleanly
       setCreateOpen(false)
     }
-  }, [billParam, actionParam, authorizedSources, permissions.canCreateManualInvoices, updateUrlParams])
-
-  const buildQuery = React.useCallback((): PaymentBillsQuery => {
-    const q: PaymentBillsQuery = {
-      sort: sortBy,
-      limit: PAGE_SIZE,
-      offset,
-      date_preset: datePreset,
-    }
-    if (submittedQ.trim()) q.q = submittedQ.trim()
-    if (statusFilter !== 'all') q.status = statusFilter
-    if (sourceFilter !== 'all' && effectiveSources.includes(sourceFilter)) {
-      q.source = sourceFilter
-    }
-    if (riskFilter !== 'all') q.risk = riskFilter
-    if (datePreset === 'custom') {
-      if (paidFrom.trim()) q.paid_from = paidFrom.trim()
-      if (paidTo.trim()) q.paid_to = paidTo.trim()
-    }
-    return q
   }, [
-    sortBy,
-    offset,
-    datePreset,
-    submittedQ,
-    statusFilter,
-    sourceFilter,
-    effectiveSources,
-    riskFilter,
-    paidFrom,
-    paidTo,
+    observedCanonical,
+    observedManagedUrl,
+    permissions.canCreateManualInvoices,
+    pruneExpiredSuperseded,
+    router,
+    updateUrlParams,
   ])
+
+  // P2-4: Derive primitive source param so identical server visible_sources NEVER triggers duplicate initial GET
+  const effectiveSourceParam: PaymentBillSource | undefined =
+    sourceFilter !== 'all' && effectiveSources.includes(sourceFilter) ? sourceFilter : undefined
+  const trimmedQ = submittedQ.trim()
+  const customPaidFrom = datePreset === 'custom' ? paidFrom.trim() : ''
+  const customPaidTo = datePreset === 'custom' ? paidTo.trim() : ''
 
   const [customDateAwaitingFetch, setCustomDateAwaitingFetch] = React.useState(false)
 
@@ -313,15 +431,30 @@ function PaymentBillsContent() {
       return
     }
 
+    const query: PaymentBillsQuery = {
+      sort: sortBy,
+      limit: PAGE_SIZE,
+      offset,
+      date_preset: datePreset,
+    }
+    if (trimmedQ) query.q = trimmedQ
+    if (statusFilter !== 'all') query.status = statusFilter
+    if (effectiveSourceParam) query.source = effectiveSourceParam
+    if (riskFilter !== 'all') query.risk = riskFilter
+    if (datePreset === 'custom') {
+      if (customPaidFrom) query.paid_from = customPaidFrom
+      if (customPaidTo) query.paid_to = customPaidTo
+    }
+
     listAbortRef.current?.abort()
     const controller = new AbortController()
     listAbortRef.current = controller
     const seq = ++reqSeqRef.current
     setLoading(true)
-    setError(null)
+    setErrorObj(null)
 
     void adminApi
-      .listPaymentBills(buildQuery(), controller.signal)
+      .listPaymentBills(query, controller.signal)
       .then(res => {
         if (controller.signal.aborted || seq !== reqSeqRef.current) return
         setData(res)
@@ -329,9 +462,7 @@ function PaymentBillsContent() {
       })
       .catch(err => {
         if (controller.signal.aborted || seq !== reqSeqRef.current) return
-        setError(
-          err instanceof Error ? err.message : t('加载支付账单失败', 'Failed to load payment bills')
-        )
+        setErrorObj(err)
       })
       .finally(() => {
         if (seq === reqSeqRef.current) {
@@ -346,9 +477,15 @@ function PaymentBillsContent() {
     permissions.canAccessPaymentBills,
     datePreset,
     customDateValidation.ready,
-    buildQuery,
+    sortBy,
+    offset,
+    trimmedQ,
+    statusFilter,
+    effectiveSourceParam,
+    riskFilter,
+    customPaidFrom,
+    customPaidTo,
     refreshTick,
-    t,
   ])
 
   const triggerRefresh = React.useCallback(() => {
@@ -371,8 +508,10 @@ function PaymentBillsContent() {
 
   const openBillDetail = React.useCallback(
     (ref: PaymentBillRef, mode: 'push' | 'replace' = 'push') => {
-      if (!authorizedSources.includes(ref.source)) {
+      if (!effectiveSourcesRef.current.includes(ref.source)) {
         setForbiddenDeepLink(ref)
+        setDetailOpen(false)
+        setActiveBill(null)
         return
       }
       setForbiddenDeepLink(null)
@@ -382,7 +521,7 @@ function PaymentBillsContent() {
       // P2-1: Atomically clear action=new when setting bill=...
       updateUrlParams({ bill: encodeBillQueryParam(ref.source, ref.ref), action: null }, mode)
     },
-    [authorizedSources, updateUrlParams]
+    [updateUrlParams]
   )
 
   const openCreateSheet = React.useCallback(() => {
@@ -398,7 +537,13 @@ function PaymentBillsContent() {
     setDetailOpen(nextOpen)
     if (!nextOpen) {
       setActiveBill(null)
-      if (searchParams.has('bill') || searchParams.has('action')) {
+      // P1-2: Always clear desired bill/action even if the opening push hasn't settled in searchParams yet!
+      if (
+        desiredUrlStateRef.current.bill !== null ||
+        desiredUrlStateRef.current.action !== null ||
+        searchParams.has('bill') ||
+        searchParams.has('action')
+      ) {
         updateUrlParams({ bill: null, action: null }, 'replace')
       }
     }
@@ -407,12 +552,14 @@ function PaymentBillsContent() {
   const handleCreateOpenChange = (nextOpen: boolean) => {
     setCreateOpen(nextOpen)
     if (!nextOpen) {
-      updateUrlParams({ action: null }, 'replace')
+      if (desiredUrlStateRef.current.action !== null || searchParams.has('action')) {
+        updateUrlParams({ action: null }, 'replace')
+      }
     }
   }
 
   const handleToggleRowSelect = (row: PaymentBillListItem) => {
-    if (!isBillPdfExportable(row)) return
+    if (!effectiveSources.includes(row.source) || !isBillPdfExportable(row)) return
     const { next, limitReached } = toggleBillSelection(selectedMap, row.bill_key, {
       source: row.source,
       ref: row.ref,
@@ -430,8 +577,8 @@ function PaymentBillsContent() {
   }
 
   const exportablePageItems = React.useMemo(
-    () => items.filter(row => isBillPdfExportable(row)),
-    [items]
+    () => items.filter(row => effectiveSources.includes(row.source) && isBillPdfExportable(row)),
+    [items, effectiveSources]
   )
 
   const allCurrentPageSelected =
@@ -439,9 +586,10 @@ function PaymentBillsContent() {
     exportablePageItems.every(row => selectedMap.has(row.bill_key))
 
   const handleTogglePageSelectAll = (checked: boolean) => {
+    const eligibleRows = items.filter(row => effectiveSources.includes(row.source))
     const { next, limitReached } = selectPageExportableBills(
       selectedMap,
-      items,
+      eligibleRows,
       checked,
       PAYMENT_BILL_PDF_LIMIT
     )
@@ -458,12 +606,16 @@ function PaymentBillsContent() {
 
   const handleBatchExportPdf = async () => {
     if (selectedMap.size === 0 || exportingBatch) return
-    const refs = Array.from(selectedMap.values()).filter(ref => ref.source !== 'self_serve_deposit')
+    const allowed = new Set(effectiveSourcesRef.current)
+    const refs = Array.from(selectedMap.values()).filter(
+      ref => allowed.has(ref.source) && ref.source !== 'self_serve_deposit'
+    )
     if (refs.length === 0) {
+      setSelectedMap(new Map())
       toast.warning(
         t(
-          '高定自助定金不支持导出老式发票 PDF',
-          'Self-serve deposits do not support legacy invoice PDF export.'
+          '当前已选账单不支持导出 PDF 或已超出可见范围。',
+          'Selected bills are not eligible for PDF export or are outside your visible scope.'
         )
       )
       return
@@ -509,7 +661,12 @@ function PaymentBillsContent() {
         t('支付链接已复制', 'Payment link copied')
       )
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('获取支付链接失败', 'Failed to fetch link'))
+      toast.error(
+        formatPaymentBillsError(err, locale, {
+          zh: '获取支付链接失败，请稍后重试。',
+          en: 'Failed to fetch payment link. Please try again.',
+        })
+      )
     } finally {
       setCopyingUrlKey(null)
     }
@@ -526,8 +683,13 @@ function PaymentBillsContent() {
     setRiskFilter('all')
     setSortBy('paid_desc')
     setOffset(0)
-    setError(null)
-    if (searchParams.has('source') || searchParams.has('q')) {
+    setErrorObj(null)
+    if (
+      desiredUrlStateRef.current.source !== null ||
+      desiredUrlStateRef.current.q !== null ||
+      searchParams.has('source') ||
+      searchParams.has('q')
+    ) {
       updateUrlParams({ source: null, q: null }, 'replace')
     }
   }
@@ -838,7 +1000,7 @@ function PaymentBillsContent() {
                     setDatePreset(preset.id)
                     setOffset(0)
                     if (preset.id !== 'custom') {
-                      setError(null)
+                      setErrorObj(null)
                     }
                   }}
                   data-testid={`bills-date-${preset.id}`}
@@ -1093,7 +1255,7 @@ function PaymentBillsContent() {
               onClick={() => {
                 setDatePreset('all')
                 setOffset(0)
-                setError(null)
+                setErrorObj(null)
               }}
               data-testid="bills-custom-date-back-all"
             >
@@ -1467,6 +1629,7 @@ function PaymentBillsContent() {
       <PaymentBillDetailSheet
         billRef={activeBill}
         open={detailOpen}
+        allowedSources={effectiveSources}
         onOpenChange={handleDetailOpenChange}
         onMutated={handleBillMutated}
       />

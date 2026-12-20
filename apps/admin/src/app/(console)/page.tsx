@@ -27,6 +27,7 @@ import {
 import {
   billStatusTone,
   encodeBillQueryParam,
+  formatPaymentBillsError,
   formatShanghaiDateTime,
   getAuthorizedBillSources,
   getBillPaymentMethodLabel,
@@ -90,38 +91,55 @@ function PaymentBillsFocusedDashboard() {
     data: null,
   })
 
+  const reqSeqRef = React.useRef(0)
+  const abortRef = React.useRef<AbortController | null>(null)
+
   const loadAll = React.useCallback(async () => {
-    setBillsSlice({ loading: true, error: null, data: null })
-    setStandardKpi({ loading: true, error: null, data: null })
-    setAnomaliesKpi({ loading: true, error: null, data: null })
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const seq = ++reqSeqRef.current
+
+    setBillsSlice(prev => ({ loading: true, error: null, data: prev.data }))
+    setStandardKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setAnomaliesKpi(prev => ({ loading: true, error: null, data: prev.data }))
 
     const [billsRes, stdPendingRes, allOrdersRes, anomaliesRes] = await Promise.allSettled([
       permissions.canAccessPaymentBills
-        ? adminApi.listPaymentBills({ sort: 'paid_desc', limit: 10 })
+        ? adminApi.listPaymentBills({ sort: 'paid_desc', limit: 10 }, controller.signal)
         : Promise.resolve(null),
       permissions.canAccessNativeOrders
-        ? adminApi.listOrderCenterOrders({
-            order_kind: 'standard',
-            order_status: 'active',
-            payment_status: 'settled',
-            fulfillment_status: 'unfulfilled',
-            limit: 1,
-          })
+        ? adminApi.listOrderCenterOrders(
+            {
+              order_kind: 'standard',
+              order_status: 'active',
+              payment_status: 'settled',
+              fulfillment_status: 'unfulfilled',
+              limit: 1,
+            },
+            controller.signal
+          )
         : Promise.resolve(null),
       permissions.canAccessOrders
-        ? adminApi.listOrderCenterOrders({ limit: 1 })
+        ? adminApi.listOrderCenterOrders({ limit: 1 }, controller.signal)
         : Promise.resolve(null),
       permissions.canAccessFinance
-        ? adminApi.listPaymentAnomalies({ limit: 50 })
+        ? adminApi.listPaymentAnomalies({ limit: 50 }, controller.signal)
         : Promise.resolve(null),
     ])
+
+    // P1-4: Drop stale or aborted responses so an earlier slow request NEVER overwrites fresher KPIs/counts
+    if (controller.signal.aborted || seq !== reqSeqRef.current) return
 
     if (billsRes.status === 'fulfilled' && billsRes.value) {
       setBillsSlice({ loading: false, error: null, data: billsRes.value })
     } else if (billsRes.status === 'rejected') {
       setBillsSlice({
         loading: false,
-        error: billsRes.reason?.message || t('支付账单加载失败', 'Payment bills unavailable'),
+        error: formatPaymentBillsError(billsRes.reason, locale, {
+          zh: '支付账单加载失败，请稍后重试。',
+          en: 'Payment bills unavailable.',
+        }),
         data: null,
       })
     } else {
@@ -137,7 +155,10 @@ function PaymentBillsFocusedDashboard() {
     } else if (stdPendingRes.status === 'rejected') {
       setStandardKpi({
         loading: false,
-        error: stdPendingRes.reason?.message || t('待发货现货统计加载失败', 'Standard orders unavailable'),
+        error: formatPaymentBillsError(stdPendingRes.reason, locale, {
+          zh: '待发货现货统计加载失败。',
+          en: 'Standard orders unavailable.',
+        }),
         data: null,
       })
     } else {
@@ -151,7 +172,10 @@ function PaymentBillsFocusedDashboard() {
     } else if (anomaliesRes.status === 'rejected') {
       setAnomaliesKpi({
         loading: false,
-        error: anomaliesRes.reason?.message || 'Anomalies unavailable',
+        error: formatPaymentBillsError(anomaliesRes.reason, locale, {
+          zh: '收款异常统计加载失败。',
+          en: 'Anomalies unavailable.',
+        }),
         data: null,
       })
     } else {
@@ -174,11 +198,15 @@ function PaymentBillsFocusedDashboard() {
     permissions.canAccessOrders,
     permissions.canAccessFinance,
     setSidebarCounts,
-    t,
+    locale,
   ])
 
   React.useEffect(() => {
     void loadAll()
+    return () => {
+      abortRef.current?.abort()
+      reqSeqRef.current += 1
+    }
   }, [loadAll])
 
   const authorizedSources = React.useMemo(
@@ -257,7 +285,13 @@ function PaymentBillsFocusedDashboard() {
               </Link>
             </Button>
           )}
-          <Button variant="outline" size="sm" className="h-9" onClick={() => void loadAll()}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9"
+            onClick={() => void loadAll()}
+            data-testid="dashboard-refresh-btn"
+          >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>{t('刷新', 'Refresh')}</span>
           </Button>
@@ -606,41 +640,53 @@ function LegacyWorkbenchDashboard() {
 
   const [selectedOrder, setSelectedOrder] = React.useState<UnifiedOrderRow | null>(null)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  const legacyReqSeqRef = React.useRef(0)
+  const legacyAbortRef = React.useRef<AbortController | null>(null)
 
   const loadAll = React.useCallback(async () => {
-    setCustomKpi({ loading: true, error: null, data: null })
-    setStandardKpi({ loading: true, error: null, data: null })
-    setCardsKpi({ loading: true, error: null, data: null })
-    setAlertsKpi({ loading: true, error: null, data: null })
-    setRecentSlice({ loading: true, error: null, data: null })
+    legacyAbortRef.current?.abort()
+    const controller = new AbortController()
+    legacyAbortRef.current = controller
+    const seq = ++legacyReqSeqRef.current
+
+    setCustomKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setStandardKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setCardsKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setAlertsKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setRecentSlice(prev => ({ loading: true, error: null, data: prev.data }))
 
     const [customRes, stdPendingRes, recentOcRes, cardsRes, anomaliesRes, outboxRes] =
       await Promise.allSettled([
         permissions.canAccessCustomOrders
-          ? adminApi.listCustomOrders({ status: 'active', limit: 20 })
+          ? adminApi.listCustomOrders({ status: 'active', limit: 20 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessOrders
-          ? adminApi.listOrderCenterOrders({
-              order_kind: 'standard',
-              order_status: 'active',
-              payment_status: 'settled',
-              fulfillment_status: 'unfulfilled',
-              limit: 1,
-            })
+          ? adminApi.listOrderCenterOrders(
+              {
+                order_kind: 'standard',
+                order_status: 'active',
+                payment_status: 'settled',
+                fulfillment_status: 'unfulfilled',
+                limit: 1,
+              },
+              controller.signal
+            )
           : Promise.resolve(null),
         permissions.canAccessOrders
-          ? adminApi.listOrderCenterOrders({ limit: 8 })
+          ? adminApi.listOrderCenterOrders({ limit: 8 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessCustomOrders
-          ? adminApi.listPaymentCards({ status: 'open', limit: 50 })
+          ? adminApi.listPaymentCards({ status: 'open', limit: 50 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessFinance
-          ? adminApi.listPaymentAnomalies({ limit: 50 })
+          ? adminApi.listPaymentAnomalies({ limit: 50 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessCustomOrders && permissions.canAccessFinance
-          ? adminApi.listOutboxEvents({ status: 'dead_letter', limit: 1 })
+          ? adminApi.listOutboxEvents({ status: 'dead_letter', limit: 1 }, controller.signal)
           : Promise.resolve(null),
       ])
+
+    if (controller.signal.aborted || seq !== legacyReqSeqRef.current) return
 
     let activeCustomCount: number | undefined
     let openCardCount: number | undefined
@@ -777,6 +823,10 @@ function LegacyWorkbenchDashboard() {
 
   React.useEffect(() => {
     void loadAll()
+    return () => {
+      legacyAbortRef.current?.abort()
+      legacyReqSeqRef.current += 1
+    }
   }, [loadAll])
 
   const openOrder = (row: UnifiedOrderRow) => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
-import { sanitizeReturnTo } from '../../src/lib/bff/cookies.ts'
+import { buildLoginRedirectTarget, sanitizeReturnTo } from '../../src/lib/bff/cookies.ts'
 import { isPaymentCardsWorkbenchEnabled } from '../../src/lib/feature-flags.ts'
 import { resolveNavPermissions } from '../../src/lib/permissions.ts'
 import { translateStaffPage } from '../../src/lib/phase3-api.ts'
@@ -15,14 +15,18 @@ import {
   formatAuditFieldValue,
   formatBillMoneyOrDash,
   formatPaymentBillPdfError,
+  formatPaymentBillsError,
   formatShanghaiDateTime,
   getAuthorizedBillSources,
   getBillPaymentMethodLabel,
   getSafeReferenceImageUrl,
   isBillPdfExportable,
   isInvoiceStatusChangeConflict,
+  isMatchingCustomDetailForOrder,
+  isMatchingDepositBillForOrder,
   parseBillQueryParam,
   parseBillSourceQueryParam,
+  pruneSelectedBillsBySources,
   resolveEffectiveVisibleSources,
   selectPageExportableBills,
   toggleBillSelection,
@@ -604,4 +608,132 @@ test('Wave 2 self-serve deposit guards: PDF exclusion, page select-all skipping,
   }
   const badge = resolveUnifiedOrderBadge(readOnlySelfServeOrder, tZh)
   assert.equal(badge.actionLabel, '查看详情')
+
+  // P1-5: Stage 3 self-serve order WITH non-empty allowed_actions STILL shows 查看详情 (never 发尾款卡)
+  const stage3SelfServeManaged: UnifiedOrderRow = {
+    ...readOnlySelfServeOrder,
+    stage: 3,
+    orderCenterRecord: {
+      ...readOnlySelfServeOrder.orderCenterRecord!,
+      allowed_actions: ['propose_quote', 'record_payment'],
+    },
+  }
+  assert.equal(resolveUnifiedOrderBadge(stage3SelfServeManaged, tZh).actionLabel, '查看详情')
+
+  // P1-5: Ordinary custom order when paymentCardsWorkbenchEnabled is false shows 查看详情
+  const ordinaryCustom: UnifiedOrderRow = {
+    ...stage3SelfServeManaged,
+    source: 'admin_workbench',
+  }
+  assert.equal(
+    resolveUnifiedOrderBadge(ordinaryCustom, tZh, { paymentCardsWorkbenchEnabled: false }).actionLabel,
+    '查看详情'
+  )
+})
+
+test('Codex P1-1, P1-3, P2-2, P2-3 regressions: selection pruning, 401 returnTo query preservation, ownership validation, and error sanitization', () => {
+  // P1-1: pruneSelectedBillsBySources removes revoked sources and empty array clears all
+  const initialSelected = new Map<string, PaymentBillRef>([
+    ['medusa_invoice:200025', { source: 'medusa_invoice', ref: '200025' }],
+    ['woo_legacy:189760', { source: 'woo_legacy', ref: '189760' }],
+  ])
+  const narrowed = pruneSelectedBillsBySources(initialSelected, ['woo_legacy'])
+  assert.equal(narrowed.size, 1)
+  assert.equal(narrowed.has('woo_legacy:189760'), true)
+  assert.equal(narrowed.has('medusa_invoice:200025'), false)
+  assert.equal(pruneSelectedBillsBySources(initialSelected, []).size, 0)
+
+  // P1-3: buildLoginRedirectTarget preserves Feishu deep-link query params with single basePath handling
+  const prevBasePath = process.env.NEXT_PUBLIC_BASE_PATH
+  try {
+    delete process.env.NEXT_PUBLIC_BASE_PATH
+    assert.equal(
+      buildLoginRedirectTarget('/payment-bills', '?source=self_serve_deposit&q=CO_20261220_0001'),
+      `/login?returnTo=${encodeURIComponent('/payment-bills?source=self_serve_deposit&q=CO_20261220_0001')}`
+    )
+    assert.equal(buildLoginRedirectTarget('/login', '?returnTo=%2F'), '/login')
+    assert.equal(buildLoginRedirectTarget('/', ''), '/login')
+
+    process.env.NEXT_PUBLIC_BASE_PATH = '/app'
+    assert.equal(
+      buildLoginRedirectTarget('/app/payment-bills', '?source=self_serve_deposit&q=CO_20261220_0001'),
+      `/login?returnTo=${encodeURIComponent('/payment-bills?source=self_serve_deposit&q=CO_20261220_0001')}`
+    )
+    assert.equal(
+      buildLoginRedirectTarget('/app/app/payment-bills', '?source=self_serve_deposit&q=CO_1'),
+      `/login?returnTo=${encodeURIComponent('/payment-bills?source=self_serve_deposit&q=CO_1')}`
+    )
+  } finally {
+    if (prevBasePath === undefined) delete process.env.NEXT_PUBLIC_BASE_PATH
+    else process.env.NEXT_PUBLIC_BASE_PATH = prevBasePath
+  }
+
+  // P2-2: Strict ownership checks reject mismatched linked deposit bill or custom order detail
+  const validBill = {
+    source: 'self_serve_deposit' as const,
+    ref: 'co_ss_001',
+    medusa_order_id: 'order_ss_001',
+    self_serve_deposit: {
+      custom_order_id: 'co_ss_001',
+      custom_order_no: 'CO_20261220_0001',
+    },
+  } as unknown as import('@d4u/contracts').PaymentBillDetail
+  assert.equal(
+    isMatchingDepositBillForOrder(validBill, {
+      orderId: 'order_ss_001',
+      customOrderId: 'co_ss_001',
+      orderNo: 'CO_20261220_0001',
+    }),
+    true
+  )
+  assert.equal(
+    isMatchingDepositBillForOrder(
+      { ...validBill, ref: 'co_ss_002' },
+      { orderId: 'order_ss_001', customOrderId: 'co_ss_001', orderNo: 'CO_20261220_0001' }
+    ),
+    false
+  )
+  assert.equal(
+    isMatchingDepositBillForOrder(
+      { ...validBill, medusa_order_id: 'order_ss_002' },
+      { orderId: 'order_ss_001', customOrderId: 'co_ss_001', orderNo: 'CO_20261220_0001' }
+    ),
+    false
+  )
+  assert.equal(
+    isMatchingCustomDetailForOrder(
+      { order: { id: 'co_ss_001', medusa_order_id: 'order_ss_001', order_no: 'CO_20261220_0001' } },
+      { orderId: 'order_ss_001', customOrderId: 'co_ss_001', orderNo: 'CO_20261220_0001' }
+    ),
+    true
+  )
+  assert.equal(
+    isMatchingCustomDetailForOrder(
+      { order: { id: 'co_ss_002', medusa_order_id: 'order_ss_001', order_no: 'CO_20261220_0001' } },
+      { orderId: 'order_ss_001', customOrderId: 'co_ss_001', orderNo: 'CO_20261220_0001' }
+    ),
+    false
+  )
+
+  // P2-3: Unknown 500 or raw technical jargon MUST NEVER pass through to staff UI
+  const jargon500 = Object.assign(new Error('Medusa BFF error: custom_order_id tranche failed'), {
+    status: 500,
+  })
+  const formattedZh = formatPaymentBillsError(jargon500, 'zh-CN', {
+    zh: '加载支付账单失败，请稍后重试。',
+    en: 'Failed to load payment bills.',
+  })
+  assert.equal(formattedZh, '加载支付账单失败，请稍后重试。')
+  assert.equal(/Medusa|BFF|custom_order_id|tranche/i.test(formattedZh), false)
+
+  const jargon400 = Object.assign(new Error('Invalid self_serve_deposit BFF payload'), {
+    status: 400,
+  })
+  assert.equal(
+    formatPaymentBillsError(jargon400, 'en', {
+      zh: '操作失败',
+      en: 'Operation failed.',
+    }),
+    'Operation failed.'
+  )
 })

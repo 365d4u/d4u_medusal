@@ -605,6 +605,97 @@ function createPaymentBillsMockMedusa() {
       })
     }
 
+    if (pathname === '/admin/staff-access/directory' && method === 'GET') {
+      return sendJson(200, {
+        revision: 'rev_pb_1',
+        sync: {
+          upstreamProvider: 'feishu',
+          upstreamAppId: 'cli_365d',
+          directoryFresh: true,
+          departmentAccessEnabled: true,
+          snapshotAt: '2026-12-20T09:00:00.000Z',
+          lastSyncedAt: '2026-12-20T09:00:00.000Z',
+          lastTrustedAt: '2026-12-20T09:00:00.000Z',
+          nextSyncAt: '2026-12-20T09:15:00.000Z',
+          manualSyncAfter: null,
+          consecutiveFailures: 0,
+          lastError: null,
+          maxAgeSeconds: 2700,
+        },
+        departments: [
+          {
+            id: '0',
+            name: '365D HQ',
+            parentId: null,
+            directMemberCount: 2,
+            totalMemberCount: 2,
+            children: [],
+          },
+        ],
+        people: [
+          {
+            openId: 'ou_ops_ada',
+            name: 'Ada Ops',
+            avatarUrl: null,
+            membershipsKnown: true,
+            departmentIds: ['0'],
+            ancestorDepartmentIds: ['0'],
+          },
+        ],
+      })
+    }
+
+    if (pathname === '/admin/staff-access/roles' && method === 'GET') {
+      return sendJson(200, {
+        revision: 'rev_pb_1',
+        roles: [],
+        permissionCodes: ['orders', 'invoices', 'create_invoices', 'manage_payment_limit'],
+      })
+    }
+
+    const mockOpsEmployee = {
+      openId: 'ou_ops_ada',
+      name: 'Ada Ops',
+      avatarUrl: null,
+      membershipsKnown: true,
+      departmentIds: ['0'],
+      ancestorDepartmentIds: ['0'],
+      userId: 'usr_ops',
+      lastLoginAt: '2026-12-20T08:00:00.000Z',
+      permissionVersion: 1,
+      status: 'active',
+      roleIds: [],
+      directGrant: {
+        isSuperAdmin: false,
+        permissions: ['invoices', 'orders', 'create_invoices'],
+      },
+      effective: {
+        enabled: true,
+        isSuperAdmin: false,
+        permissions: ['invoices', 'orders', 'create_invoices'],
+        sources: {
+          invoices: [{ type: 'direct' }],
+          orders: [{ type: 'direct' }],
+          create_invoices: [{ type: 'direct' }],
+        },
+      },
+    }
+
+    if (pathname === '/admin/staff-access/employees' && method === 'GET') {
+      return sendJson(200, {
+        revision: 'rev_pb_1',
+        self: 'usr_super',
+        employees: [mockOpsEmployee],
+      })
+    }
+
+    if (pathname === '/admin/staff-access/employees/detail' && method === 'POST') {
+      return sendJson(200, {
+        revision: 'rev_pb_1',
+        employee: mockOpsEmployee,
+      })
+    }
+
     if (pathname === '/admin/staff-access' && method === 'GET') {
       return sendJson(200, {
         iam_enabled: true,
@@ -1532,28 +1623,32 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
 
     await t.test('5. Staff permissions page displays updated Payment Bills labels in ZH & EN', async () => {
       await page.goto(`${defaultOrigin}/settings/staff`, { waitUntil: 'networkidle' })
-      await page.waitForSelector('[data-testid="staff-tab-users"]')
-      await page.click('[data-testid="staff-tab-users"]')
-      await page.click('[data-testid="staff-user-edit-btn-usr_ops"]')
-      await page.waitForSelector('[data-testid="staff-page-checkbox-label-invoices"]')
+      await page.waitForSelector('[data-testid="staff-main-tab-employees"]')
+      await page.click('[data-testid="staff-main-tab-employees"]')
+      await page.waitForSelector('[data-testid="employee-manage-btn-0"]')
+      await page.click('[data-testid="employee-manage-btn-0"]')
+      await page.waitForSelector('[data-testid="employee-tab-direct"]')
+      await page.click('[data-testid="employee-tab-direct"]')
+      await page.waitForSelector('[data-testid="employee-direct-perm-checkbox-invoices"]')
 
-      const zhPageLabel = await page.locator('[data-testid="staff-page-checkbox-label-invoices"]').textContent()
-      assert.ok(zhPageLabel?.includes('支付账单'), `Expected 支付账单, got ${zhPageLabel}`)
-      assert.ok(!zhPageLabel?.includes('历史发票归档'), `Must not show old 历史发票归档 label`)
-      const sheetZh = await page.locator('[data-testid="staff-toggle-create-invoices"]').locator('..').textContent()
-      assert.ok(sheetZh?.includes('创建与管理支付账单'), `Expected 创建与管理支付账单, got ${sheetZh}`)
-      assert.ok(!sheetZh?.includes('允许创建历史发票'), `Must not show old 允许创建历史发票 label`)
+      const zhMatrixText = (await page.locator('[data-testid="employee-direct-perm"]').textContent()) || ''
+      assert.ok(zhMatrixText.includes('账单与发票'), `Expected 账单与发票 in ZH matrix, got ${zhMatrixText}`)
+      assert.ok(zhMatrixText.includes('开具发票'), `Expected 开具发票 in ZH matrix, got ${zhMatrixText}`)
+      assert.ok(!zhMatrixText.includes('历史发票归档'), 'Must not show old 历史发票归档 label')
+      assert.ok(!zhMatrixText.includes('允许创建历史发票'), 'Must not show old 允许创建历史发票 label')
 
       // Switch to EN and verify English permission labels too
       await page.keyboard.press('Escape')
       await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-lang-en"]')
-      await page.click('[data-testid="staff-user-edit-btn-usr_ops"]')
-      await page.waitForSelector('[data-testid="staff-page-checkbox-label-invoices"]')
-      const enPageLabel = await page.locator('[data-testid="staff-page-checkbox-label-invoices"]').textContent()
-      assert.ok(enPageLabel?.includes('Payment Bills'), `Expected Payment Bills, got ${enPageLabel}`)
-      const sheetEn = await page.locator('[data-testid="staff-toggle-create-invoices"]').locator('..').textContent()
-      assert.ok(sheetEn?.includes('Create & Manage Payment Bills'), `Expected Create & Manage Payment Bills, got ${sheetEn}`)
+      await page.click('[data-testid="employee-manage-btn-0"]')
+      await page.waitForSelector('[data-testid="employee-tab-direct"]')
+      await page.click('[data-testid="employee-tab-direct"]')
+      await page.waitForSelector('[data-testid="employee-direct-perm-checkbox-invoices"]')
+      const enMatrixText = (await page.locator('[data-testid="employee-direct-perm"]').textContent()) || ''
+      assert.ok(enMatrixText.includes('Invoices & Billing'), `Expected Invoices & Billing in EN matrix, got ${enMatrixText}`)
+      assert.ok(enMatrixText.includes('Create Invoices'), `Expected Create Invoices in EN matrix, got ${enMatrixText}`)
+
       // Restore ZH locale for subsequent regression subtests
       await page.keyboard.press('Escape')
       await page.click('[data-testid="staff-menu-trigger"]')

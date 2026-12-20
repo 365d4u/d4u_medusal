@@ -91,11 +91,18 @@ type ActorRole = 'superadmin' | 'invoices_only' | 'orders_only' | 'custom_only'
 function createWave2MockMedusa(mockPort: number) {
   const state = {
     actorRole: 'superadmin' as ActorRole,
+    visibleSourcesOverride: null as PaymentBillSource[] | null,
+    expireSession401: false,
+    dashboardBillsOverride: null as { count: number; grossCents: number } | null,
+    delayNextBillsListMs: 0,
+    billsListError500Message: null as string | null,
+    depositDetailMode: 'normal' as 'normal' | 'mismatch' | 'error_503',
     capturedListQueries: [] as Array<Record<string, string>>,
     capturedDetailGets: [] as string[],
     capturedPdfBodies: [] as unknown[],
     capturedCustomOrderGets: [] as string[],
     capturedOrderCenterGets: [] as string[],
+    capturedShippingBillGets: [] as string[],
   }
 
   const thumbUrl = `http://127.0.0.1:${mockPort}/mock-assets/ring-thumb.svg`
@@ -482,7 +489,7 @@ function createWave2MockMedusa(mockPort: number) {
       order_status: 'active',
       payment_status: 'partial',
       refund_status: 'none',
-      fulfillment_status: 'unfulfilled',
+      fulfillment_status: 'production',
       risk_status: 'clear',
       currency_code: 'usd',
       minor_digits: 2,
@@ -494,14 +501,73 @@ function createWave2MockMedusa(mockPort: number) {
         due_minor: 200000,
         overpaid_minor: 0,
       },
-      custom_stage: 0 as const,
-      allowed_actions: canManage ? ['propose_quote', 'cancel'] : [],
+      custom_stage: 3 as const,
+      allowed_actions: canManage ? ['propose_quote', 'record_payment', 'cancel'] : [],
       blocked_actions: {},
       version: 'v1',
       created_at: '2026-12-20T03:18:00.000Z',
       updated_at: '2026-12-20T03:18:00.000Z',
     }
   }
+
+  const workbenchCustomOrderSummary = (role: ActorRole) => {
+    const canManage = role === 'superadmin' || role === 'custom_only'
+    return {
+      order_id: 'order_wb_001',
+      order_no: 'CO_WB_20261220_0009',
+      order_kind: 'custom' as const,
+      source: 'admin_workbench',
+      order_status: 'active',
+      payment_status: 'partial',
+      refund_status: 'none',
+      fulfillment_status: 'design',
+      risk_status: 'clear',
+      currency_code: 'usd',
+      minor_digits: 2,
+      amounts: {
+        total_minor: 180000,
+        captured_minor: 60000,
+        refunded_minor: 0,
+        net_minor: 60000,
+        due_minor: 120000,
+        overpaid_minor: 0,
+      },
+      custom_stage: 1 as const,
+      allowed_actions: canManage ? ['propose_quote', 'cancel'] : [],
+      blocked_actions: {},
+      version: 'v1',
+      created_at: '2026-12-20T01:00:00.000Z',
+      updated_at: '2026-12-20T01:00:00.000Z',
+    }
+  }
+
+  const standardOrderSummary = () => ({
+    order_id: 'order_std_001',
+    order_no: '#9010',
+    order_kind: 'standard' as const,
+    source: 'storefront',
+    order_status: 'active',
+    payment_status: 'settled',
+    refund_status: 'none',
+    fulfillment_status: 'unfulfilled',
+    risk_status: 'clear',
+    currency_code: 'usd',
+    minor_digits: 2,
+    amounts: {
+      total_minor: 32000,
+      captured_minor: 32000,
+      refunded_minor: 0,
+      net_minor: 32000,
+      due_minor: 0,
+      overpaid_minor: 0,
+    },
+    custom_stage: null,
+    allowed_actions: ['fulfill', 'ship'],
+    blocked_actions: {},
+    version: 'v1',
+    created_at: '2026-12-20T01:20:00.000Z',
+    updated_at: '2026-12-20T01:20:00.000Z',
+  })
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase()
@@ -535,6 +601,9 @@ function createWave2MockMedusa(mockPort: number) {
     }
 
     if (pathname === '/admin/staff-access/me' && method === 'GET') {
+      if (state.expireSession401) {
+        return sendJson(401, { code: 'UNAUTHORIZED', message: 'Expired session' })
+      }
       return sendJson(200, {
         grant: grantForRole(state.actorRole),
         auth_provider: 'emailpass',
@@ -548,9 +617,17 @@ function createWave2MockMedusa(mockPort: number) {
     }
 
     if (pathname === '/admin/users/me' && method === 'GET') {
+      if (state.expireSession401) {
+        return sendJson(401, { code: 'UNAUTHORIZED', message: 'Expired session' })
+      }
       return sendJson(200, {
         user: { id: 'usr_w2', email: 'ops@365d4u.com', first_name: 'Wilson', last_name: 'Ops' },
       })
+    }
+
+    if (pathname === '/admin/shipping-fee-bills' && method === 'GET') {
+      state.capturedShippingBillGets.push(url.search)
+      return sendJson(200, { bills: [], count: 0, limit: 100, offset: 0 })
     }
 
     if (pathname === '/admin/payment-reconciliation/anomalies' && method === 'GET') {
@@ -563,7 +640,23 @@ function createWave2MockMedusa(mockPort: number) {
       for (const [k, v] of url.searchParams.entries()) qParams[k] = v
       state.capturedListQueries.push(qParams)
 
-      const visibleSources = visibleSourcesForRole(state.actorRole)
+      const delayMs = state.delayNextBillsListMs
+      if (delayMs > 0) {
+        state.delayNextBillsListMs = 0
+      }
+      const overrideToday = state.dashboardBillsOverride
+      const err500 = state.billsListError500Message
+
+      if (delayMs > 0) {
+        await new Promise(resolve => setTimeout(resolve, delayMs))
+      }
+
+      const visibleSources = state.visibleSourcesOverride ?? visibleSourcesForRole(state.actorRole)
+
+      if (err500) {
+        return sendJson(500, { code: 'INTERNAL_ERROR', message: err500 })
+      }
+
       const q = (qParams.q || '').trim().toLowerCase()
       const source = qParams.source === 'woo_receipt' ? 'woo_legacy' : qParams.source || ''
 
@@ -599,6 +692,13 @@ function createWave2MockMedusa(mockPort: number) {
         ? { count: 2, gross_cents: 100000 }
         : { count: 0, gross_cents: 0 }
 
+      const todayPaidCount = overrideToday
+        ? overrideToday.count
+        : mToday.count + wToday.count + sToday.count
+      const todayPaidGrossCents = overrideToday
+        ? overrideToday.grossCents
+        : mToday.gross_cents + wToday.gross_cents + sToday.gross_cents
+
       return sendJson(200, {
         items: filtered.map(toListItem),
         total: filtered.length,
@@ -607,8 +707,8 @@ function createWave2MockMedusa(mockPort: number) {
         visible_sources: visibleSources,
         summary: {
           shanghai_date: '2026-12-20',
-          today_paid_count: mToday.count + wToday.count + sToday.count,
-          today_paid_gross_cents: mToday.gross_cents + wToday.gross_cents + sToday.gross_cents,
+          today_paid_count: todayPaidCount,
+          today_paid_gross_cents: todayPaidGrossCents,
           today_by_source: {
             medusa_invoice: mToday,
             woo_legacy: wToday,
@@ -651,9 +751,17 @@ function createWave2MockMedusa(mockPort: number) {
       const [, src, rawRef] = detailMatch
       const ref = decodeURIComponent(rawRef)
       state.capturedDetailGets.push(`${src}:${ref}`)
-      const visible = visibleSourcesForRole(state.actorRole)
+      const visible = state.visibleSourcesOverride ?? visibleSourcesForRole(state.actorRole)
       if (!visible.includes(src as PaymentBillSource)) {
         return sendJson(403, { code: 'FORBIDDEN', message: 'Forbidden' })
+      }
+      if (src === 'self_serve_deposit' && ref === 'co_ss_001') {
+        if (state.depositDetailMode === 'error_503') {
+          return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Medusa BFF error 503' })
+        }
+        if (state.depositDetailMode === 'mismatch') {
+          return sendJson(200, depositMinimalXss)
+        }
       }
       const found = allBills.find(b => b.source === src && b.ref === ref)
       if (!found) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
@@ -664,19 +772,29 @@ function createWave2MockMedusa(mockPort: number) {
     if (pathname === '/admin/order-center/orders' && method === 'GET') {
       const kind = url.searchParams.get('order_kind')
       if (kind === 'standard') {
-        return sendJson(200, { orders: [], count: 0, limit: 20, offset: 0, totals: [], unpriced_count: 0 })
+        const std = standardOrderSummary()
+        return sendJson(200, { orders: [std], count: 1, limit: 20, offset: 0, totals: [], unpriced_count: 0 })
       }
-      const ocRow = selfServeOrderCenterSummary(state.actorRole)
+      const ordersList =
+        state.actorRole === 'superadmin'
+          ? [
+              selfServeOrderCenterSummary(state.actorRole),
+              workbenchCustomOrderSummary(state.actorRole),
+              standardOrderSummary(),
+            ]
+          : state.actorRole === 'orders_only'
+            ? [selfServeOrderCenterSummary(state.actorRole), standardOrderSummary()]
+            : [selfServeOrderCenterSummary(state.actorRole)]
       return sendJson(200, {
-        orders: [ocRow],
-        count: 1,
+        orders: ordersList,
+        count: ordersList.length,
         limit: 20,
         offset: 0,
         totals: [
           {
             currency_code: 'usd',
             minor_digits: 2,
-            count: 1,
+            count: ordersList.length,
             total_minor: 250000,
             captured_minor: 50000,
             refunded_minor: 0,
@@ -694,37 +812,127 @@ function createWave2MockMedusa(mockPort: number) {
     if (ocDetailMatch && method === 'GET') {
       const id = decodeURIComponent(ocDetailMatch[1])
       state.capturedOrderCenterGets.push(id)
-      if (id !== 'order_ss_001') {
-        return sendJson(404, { code: 'ORDER_NOT_FOUND', message: 'Order not found' })
-      }
-      const base = selfServeOrderCenterSummary(state.actorRole)
-      return sendJson(200, {
-        order: {
-          ...base,
-          custom: {
-            custom_order_id: 'co_ss_001',
-            version: 1,
-            quote_revision: 0,
-            product_minor: 250000,
-            shipping_minor: 0,
-            stages: [],
-            artifacts: [],
+      if (id === 'order_ss_001') {
+        const base = selfServeOrderCenterSummary(state.actorRole)
+        return sendJson(200, {
+          order: {
+            ...base,
+            custom: {
+              custom_order_id: 'co_ss_001',
+              version: 1,
+              quote_revision: 0,
+              product_minor: 250000,
+              shipping_minor: 0,
+              stages: [],
+              artifacts: [],
+            },
+            aliases: [
+              { source: 'custom_id', value: 'co_ss_001' },
+              { source: 'custom_number', value: 'CO_20261220_0001' },
+            ],
+            review_reasons: [],
           },
-          aliases: [
-            { source: 'custom_id', value: 'co_ss_001' },
-            { source: 'custom_number', value: 'CO_20261220_0001' },
-          ],
-          review_reasons: [],
-        },
-      })
+        })
+      }
+      if (id === 'order_wb_001') {
+        const base = workbenchCustomOrderSummary(state.actorRole)
+        return sendJson(200, {
+          order: {
+            ...base,
+            custom: {
+              custom_order_id: 'co_wb_001',
+              version: 1,
+              quote_revision: 0,
+              product_minor: 180000,
+              shipping_minor: 0,
+              stages: [],
+              artifacts: [],
+            },
+            aliases: [{ source: 'custom_id', value: 'co_wb_001' }],
+            review_reasons: [],
+          },
+        })
+      }
+      if (id === 'order_std_001') {
+        return sendJson(200, {
+          order: {
+            ...standardOrderSummary(),
+            custom: null,
+            aliases: [],
+            review_reasons: [],
+          },
+        })
+      }
+      return sendJson(404, { code: 'ORDER_NOT_FOUND', message: 'Order not found' })
     }
 
     // Custom Orders detail (forbidden for orders_only and invoices_only!)
     const customMatch = /^\/admin\/custom-orders\/([^/]+)$/.exec(pathname)
     if (customMatch && method === 'GET') {
-      state.capturedCustomOrderGets.push(decodeURIComponent(customMatch[1]))
+      const customId = decodeURIComponent(customMatch[1])
+      state.capturedCustomOrderGets.push(customId)
       if (state.actorRole === 'orders_only' || state.actorRole === 'invoices_only') {
         return sendJson(403, { code: 'FORBIDDEN', message: 'Custom orders access denied' })
+      }
+      if (customId === 'co_wb_001') {
+        return sendJson(200, {
+          order: {
+            id: 'co_wb_001',
+            order_no: 'CO_WB_20261220_0009',
+            bundle_group_no: null,
+            medusa_order_id: 'order_wb_001',
+            customer_id: 'cus_wb',
+            customer_email: 'workbench.vip@example.com',
+            title: 'Bespoke Sapphire Cocktail Ring',
+            status: 'active',
+            current_stage: 1,
+            stage_started: true,
+            product_id: 'prod_anchor',
+            variant_id: 'var_anchor',
+            sku: 'CUSTOM-JEWELRY-GENERIC',
+            product_classification: 'physical_custom_jewelry',
+            requires_shipping: true,
+            is_billable_digital_good: false,
+            currency_code: 'usd',
+            product_total_cents: 180000,
+            shipping_fee_cents: 0,
+            paid_total_cents: 60000,
+            refunded_total_cents: 0,
+            threshold_policy_code: 'standard',
+            spec_json: {
+              metal_type: '18K 白金',
+              ring_size_or_dimension: 'US 7',
+              note: '顾问建单定制需求',
+            },
+            staff_id: 'staff_ada',
+            version: 1,
+            promoted_at: '2026-12-20T01:00:00.000Z',
+            cancelled_at: null,
+            created_at: '2026-12-20T01:00:00.000Z',
+            updated_at: '2026-12-20T01:00:00.000Z',
+          },
+          progress: {
+            custom_order_id: 'co_wb_001',
+            total_paid_cents: 60000,
+            grand_total_cents: 180000,
+            remaining_balance_cents: 120000,
+            overpaid_cents: 0,
+            paid_ratio_bps: 3333,
+            paid_percentage: 33,
+            is_fully_paid: false,
+            is_promoted_from_draft: true,
+            current_unlocked_stage: 1,
+            next_stage_no: 2,
+            next_stage_shortfall_cents: 0,
+            can_auto_unlock_next_stage: true,
+            highest_threshold_met_stage_no: 1,
+            stages: [],
+          },
+          artifacts: [],
+          quote_revisions: [],
+          stage_overrides: [],
+          payments: [],
+        })
       }
       return sendJson(200, {
         order: {
@@ -789,8 +997,30 @@ function createWave2MockMedusa(mockPort: number) {
     // Native Medusa order detail (allowed for orders_only & superadmin; forbidden for invoices_only)
     const nativeMatch = /^\/admin\/orders\/([^/]+)$/.exec(pathname)
     if (nativeMatch && method === 'GET') {
+      const natId = decodeURIComponent(nativeMatch[1])
       if (state.actorRole === 'invoices_only' || state.actorRole === 'custom_only') {
         return sendJson(403, { code: 'FORBIDDEN', message: 'Native orders access denied' })
+      }
+      if (natId === 'order_std_001') {
+        return sendJson(200, {
+          order: {
+            id: 'order_std_001',
+            display_id: 9010,
+            status: 'pending',
+            fulfillment_status: 'not_fulfilled',
+            payment_status: 'captured',
+            currency_code: 'usd',
+            email: 'std.buyer@example.com',
+            total: 320,
+            created_at: '2026-12-20T01:20:00.000Z',
+            updated_at: '2026-12-20T01:20:00.000Z',
+            customer: { id: 'cus_std', email: 'std.buyer@example.com', first_name: 'Std', last_name: 'Buyer' },
+            items: [{ id: 'item_std_1', title: 'Gold Chain 20in', quantity: 1, unit_price: 320, variant_sku: 'CHN-20' }],
+            shipping_address: { first_name: 'Std', last_name: 'Buyer', address_1: '100 Main St', city: 'NYC', country_code: 'us' },
+            fulfillments: [],
+            payment_collections: [],
+          },
+        })
       }
       return sendJson(200, {
         order: {
@@ -1189,6 +1419,254 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
       )
       assert.equal(await page.locator('[data-testid="order-detail-error"]').count(), 0)
       await assertVisualAndCopyGuardrails(page, 'Orders Sheet (orders_only)')
+      state.actorRole = 'superadmin'
+    })
+
+    await t.test('6. P1-1 & P2-4: Zero duplicate initial list GET + server narrowing closes open deposit drawer and prunes cross-page selection', async () => {
+      try {
+        state.actorRole = 'superadmin'
+        state.visibleSourcesOverride = null
+        state.capturedListQueries.length = 0
+
+        await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+        await page.waitForTimeout(200)
+        assert.equal(
+          state.capturedListQueries.length,
+          1,
+          `P2-4: Expected exactly 1 initial list GET when permissions match visible_sources, got ${state.capturedListQueries.length}`
+        )
+
+        // Scenario A: Deep-link opens deposit drawer immediately while list GET is delayed 450ms and returns narrowed visible_sources=['woo_legacy']
+        state.delayNextBillsListMs = 450
+        state.visibleSourcesOverride = ['woo_legacy']
+        // Temporarily allow the initial detail GET to succeed BEFORE the delayed list GET lands
+        const origOverride = state.visibleSourcesOverride
+        state.visibleSourcesOverride = null
+        await page.goto(`${origin}${p('/payment-bills')}?bill=self_serve_deposit:co_ss_001`, {
+          waitUntil: 'domcontentloaded',
+        })
+        await page.waitForSelector('[data-testid="detail-self-serve-content"]')
+        // Now narrow server visible_sources while the delayed list GET hasn't returned yet -> trigger list return with ['woo_legacy']
+        state.visibleSourcesOverride = origOverride
+        await page.waitForSelector('[data-testid="visible-source-scope-badge"]')
+        await page.waitForFunction(
+          () => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0
+        )
+        assert.equal(new URL(page.url()).searchParams.get('bill'), null, 'P1-1: Revoked ?bill= param must be cleaned')
+        assert.ok(
+          !((await page.locator('body').textContent()) || '').includes('sophia.chen@example.com'),
+          'P1-1: Closed deposit drawer must no longer display revoked customer email'
+        )
+
+        // Scenario B: Select manual invoice, then server narrows to ['woo_legacy'] on refresh -> selection pruned & bulk bar disappears
+        state.visibleSourcesOverride = null
+        await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="bill-checkbox-medusa_invoice:200025"]')
+        await page.click('[data-testid="bill-checkbox-medusa_invoice:200025"]')
+        await page.waitForSelector('[data-testid="bills-bulk-bar"]')
+
+        state.visibleSourcesOverride = ['woo_legacy']
+        await page.click('[data-testid="payment-bills-refresh"]')
+        await page.waitForSelector('[data-testid="visible-source-scope-badge"]')
+        assert.equal(
+          await page.locator('[data-testid="bills-bulk-bar"]').count(),
+          0,
+          'P1-1: Revoked manual invoice selection must be pruned'
+        )
+
+        // Scenario C: Empty visible_sources [] -> remains safe and clean
+        state.visibleSourcesOverride = []
+        await page.click('[data-testid="payment-bills-refresh"]')
+        await page.waitForSelector('[data-testid="bills-empty"]')
+        assert.equal(await page.locator('[data-testid="bills-bulk-bar"]').count(), 0)
+      } finally {
+        state.visibleSourcesOverride = null
+        state.delayNextBillsListMs = 0
+      }
+    })
+
+    await t.test('7. P1-2: Fast q+source transitions merge cleanly without overwriting URL, and Escape cancels delayed drawer push', async () => {
+      await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+
+      // Delay Next.js RSC navigations to /payment-bills by 450ms to reproduce rapid-operation race
+      let delayNav = true
+      const routePattern = `**${p('/payment-bills')}*`
+      const navHandler = async (route: import('playwright').Route) => {
+        const req = route.request()
+        if (delayNav && req.headers()['rsc'] === '1') {
+          await new Promise(r => setTimeout(r, 450))
+        }
+        await route.continue()
+      }
+      await page.route(routePattern, navHandler)
+
+      try {
+        // Rapidly submit q=Sophia THEN immediately select source=self_serve_deposit while nav #1 is still in flight
+        await page.fill('[data-testid="bills-search-input"]', 'Sophia')
+        await page.click('[data-testid="bills-search-submit"]')
+        await page.click('[data-testid="bills-filter-source"]')
+        await page.click('[data-testid="bills-source-option-self_serve_deposit"]')
+
+        await page.waitForTimeout(1000)
+        const mergedUrl = new URL(page.url())
+        assert.equal(mergedUrl.searchParams.get('q'), 'Sophia', `P1-2: q must survive rapid source select: ${page.url()}`)
+        assert.equal(
+          mergedUrl.searchParams.get('source'),
+          'self_serve_deposit',
+          `P1-2: source must survive rapid q submit: ${page.url()}`
+        )
+        assert.equal(await page.locator('tbody tr').count(), 1)
+
+        // Clear search THEN immediately select medusa_invoice -> old q MUST NOT linger in URL
+        await page.click('[data-testid="bills-search-clear"]')
+        await page.click('[data-testid="bills-filter-source"]')
+        await page.click('[data-testid="bills-source-option-medusa_invoice"]')
+        await page.waitForTimeout(1000)
+        const clearedUrl = new URL(page.url())
+        assert.equal(clearedUrl.searchParams.get('q'), null, `P1-2: cleared q must not remain in URL: ${page.url()}`)
+        assert.equal(clearedUrl.searchParams.get('source'), 'medusa_invoice')
+
+        // Click row to open drawer (delayed push) -> immediately press Escape -> drawer MUST NOT re-open when push lands!
+        await page.click('[data-testid="bill-row-medusa_invoice:200025"]')
+        await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(
+          () => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0
+        )
+        await page.waitForTimeout(1000)
+        assert.equal(
+          await page.locator('[data-testid="payment-bill-detail-sheet"]').count(),
+          0,
+          'P1-2: Delayed opening push MUST NOT re-open an already-closed drawer'
+        )
+        assert.equal(new URL(page.url()).searchParams.get('bill'), null)
+      } finally {
+        delayNav = false
+        await page.unroute(routePattern, navHandler)
+      }
+    })
+
+    await t.test('8. P1-3: Expired session 401 re-login preserves Feishu deep-link query params without double basePath', async () => {
+      // Cookie is already present from initial login; simulate expired upstream session (401 on /admin/staff-access/me)
+      state.expireSession401 = true
+      await page.goto(`${origin}${p('/payment-bills')}?source=self_serve_deposit&q=CO_20261220_0001`, {
+        waitUntil: 'networkidle',
+      })
+      await page.waitForSelector('[data-testid="login-form"]')
+
+      const loginUrl = new URL(page.url())
+      assert.equal(loginUrl.pathname, p('/login'))
+      assert.equal(
+        loginUrl.searchParams.get('returnTo'),
+        '/payment-bills?source=self_serve_deposit&q=CO_20261220_0001',
+        `P1-3: returnTo must keep full Feishu query string without basePath prefix, got ${loginUrl.toString()}`
+      )
+
+      // Restore valid session and sign back in -> must land directly on filtered Feishu deep link
+      state.expireSession401 = false
+      await page.fill('input[type="email"]', 'ops@365d4u.com')
+      await page.fill('input[type="password"]', 'test-password')
+      await page.click('button[type="submit"]')
+      await page.waitForSelector('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+
+      const returnedUrl = new URL(page.url())
+      assert.equal(returnedUrl.pathname, p('/payment-bills'))
+      assert.equal(returnedUrl.searchParams.get('source'), 'self_serve_deposit')
+      assert.equal(returnedUrl.searchParams.get('q'), 'CO_20261220_0001')
+      assert.equal(await page.locator('tbody tr').count(), 1)
+    })
+
+    await t.test('9. P1-4: Dashboard out-of-order refresh never lets an older slow response overwrite fresher KPIs', async () => {
+      state.dashboardBillsOverride = null
+      await page.goto(`${origin}${p('/')}`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="dashboard-today-gross"]')
+      assert.equal((await page.locator('[data-testid="dashboard-today-gross"]').textContent())?.trim(), '$2,639')
+
+      // Trigger Refresh #1 (delayed 700ms with stale $2,639 / 4 bills), then immediately Refresh #2 (fast with fresh $3,139 / 5 bills)
+      state.delayNextBillsListMs = 700
+      state.dashboardBillsOverride = { count: 4, grossCents: 263900 }
+      await page.click('[data-testid="dashboard-refresh-btn"]')
+      await page.waitForTimeout(80)
+
+      state.dashboardBillsOverride = { count: 5, grossCents: 313900 }
+      await page.click('[data-testid="dashboard-refresh-btn"]')
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="dashboard-today-gross"]')?.textContent?.trim() === '$3,139'
+      )
+
+      // Wait well past Refresh #1's 700ms arrival -> KPI MUST stay at $3,139 / 5 笔!
+      await page.waitForTimeout(900)
+      assert.equal((await page.locator('[data-testid="dashboard-today-gross"]').textContent())?.trim(), '$3,139')
+      assert.ok((await page.locator('[data-testid="dashboard-today-count"]').textContent())?.includes('5 笔'))
+      state.dashboardBillsOverride = null
+    })
+
+    await t.test('10. P1-5 & P2-1/P2-2/P2-3: Hidden shipping write entries, unified row button, real source label, mismatch/503 guards & sanitized 500 copy', async () => {
+      // P1-5: As superadmin with workbench flag=false, stage-3 self-serve row MUST show 查看详情 (never 发尾款卡),
+      // and opening standard/custom drawers MUST NOT mount shipping-bill write entries or request /admin/shipping-fee-bills!
+      state.actorRole = 'superadmin'
+      state.capturedShippingBillGets.length = 0
+      await page.goto(`${origin}${p('/orders')}`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="order-action-CO_20261220_0001"]')
+      assert.equal(
+        (await page.locator('[data-testid="order-action-CO_20261220_0001"]').textContent())?.trim(),
+        '查看详情',
+        'P1-5: Stage-3 managed self-serve row must show 查看详情 (never 发尾款卡)'
+      )
+      assert.equal(
+        (await page.locator('[data-testid="order-action-CO_WB_20261220_0009"]').textContent())?.trim(),
+        '查看详情',
+        'P1-5: Ordinary custom order with flag=false must show 查看详情'
+      )
+
+      await page.click('[data-testid="order-row-#9010"]')
+      await page.waitForSelector('[data-testid="order-detail-sheet"]')
+      await page.waitForSelector('[data-testid="native-order-items"]')
+      assert.equal(await page.locator('[data-testid="linked-shipping-bills-section"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="drawer-create-shipping-bill-btn"]').count(), 0)
+      assert.equal(state.capturedShippingBillGets.length, 0, 'P1-5: Must not request shipping-fee-bills when workbench flag is false')
+
+      // P2-1: Ordinary custom order (admin_workbench) on /orders/[id] MUST NOT show 高定自助定金 badge
+      await page.goto(`${origin}${p('/orders/order_wb_001')}`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="order-panel-source-badge"]')
+      const wbBadgeText = (await page.locator('[data-testid="order-panel-source-badge"]').textContent())?.trim()
+      assert.equal(wbBadgeText, '运营工作台')
+      assert.ok(!((await page.locator('[data-testid="order-detail-page"]').textContent()) || '').includes('高定自助定金'))
+
+      // P2-2a: Mismatched linked deposit bill payload MUST be rejected (never render other customer's email!)
+      state.actorRole = 'invoices_only'
+      state.depositDetailMode = 'mismatch'
+      await page.goto(`${origin}${p('/orders/order_ss_001')}`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="order-self-serve-load-warning"]')
+      const mismatchPageText = (await page.locator('[data-testid="order-detail-page"]').textContent()) || ''
+      assert.ok(!mismatchPageText.includes('liam.wu@example.com'), 'P2-2: Mismatched deposit bill email MUST NOT render')
+      assert.equal(
+        (await page.locator('[data-testid="order-self-serve-customer-email"]').textContent())?.trim(),
+        '资料暂时无法加载'
+      )
+
+      // P2-2b: 503 on linked deposit bill MUST show explicit load warning + 资料暂时无法加载 (never silent 未填写)
+      state.depositDetailMode = 'error_503'
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="order-self-serve-load-warning"]')
+      assert.equal(
+        (await page.locator('[data-testid="order-self-serve-notes"]').textContent())?.trim(),
+        '资料暂时无法加载'
+      )
+      await assertVisualAndCopyGuardrails(page, 'Order Detail 503 Fallback')
+      state.depositDetailMode = 'normal'
+
+      // P2-3: 500 with raw "Medusa BFF error" on /admin/payment-bills MUST NEVER leak raw technical jargon
+      state.actorRole = 'superadmin'
+      state.billsListError500Message = 'Medusa BFF error: custom_order_id failed'
+      await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="bills-load-error"]')
+      const errText = (await page.locator('[data-testid="bills-load-error"]').textContent()) || ''
+      assert.ok(errText.includes('加载支付账单失败'), `Expected friendly error copy, got: ${errText}`)
+      await assertVisualAndCopyGuardrails(page, 'Payment Bills 500 Sanitized Error')
+      state.billsListError500Message = null
     })
   } finally {
     if (browser) await browser.close()

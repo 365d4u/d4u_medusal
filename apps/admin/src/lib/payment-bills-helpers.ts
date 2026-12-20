@@ -398,19 +398,158 @@ export function formatPaymentBillPdfError(
   err: unknown,
   locale: AdminLocale = 'zh-CN'
 ): string {
+  return formatPaymentBillsError(err, locale, {
+    zh: 'PDF 导出失败，请稍后重试',
+    en: 'PDF export failed. Please try again.',
+  })
+}
+
+const TECHNICAL_JARGON_RE =
+  /\b(?:Medusa|BFF|Cloudflare\s*R2|R2|tranche|Outbox|woo_legacy|self_serve_deposit|openId|custom_order_id|PostgreSQL|SQLSTATE|TypeError|SyntaxError|ECONNREFUSED|stack)\b/i
+
+export function formatPaymentBillsError(
+  err: unknown,
+  locale: AdminLocale = 'zh-CN',
+  fallback: { zh: string; en: string } = {
+    zh: '账单请求失败，请稍后重试',
+    en: 'Request failed. Please try again.',
+  }
+): string {
+  const isEn = locale === 'en'
+  const status =
+    err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : undefined
   const code =
     err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
       ? (err as { code: string }).code
       : undefined
+
   if (code === SELF_SERVE_PDF_ERROR) {
-    return locale === 'en'
+    return isEn
       ? 'Self-serve deposits do not support legacy invoice PDF export.'
       : '高定自助定金不支持导出老式发票 PDF'
   }
-  if (err instanceof Error && err.message.trim()) {
-    return err.message.trim()
+  if (code === 'UNAUTHORIZED' || status === 401) {
+    return isEn ? 'Session expired. Please sign in again.' : '登录会话已过期，请重新登录。'
   }
-  return locale === 'en' ? 'PDF export failed' : 'PDF 导出失败'
+  if (code === 'FORBIDDEN' || status === 403) {
+    return isEn
+      ? 'You do not have permission to access this payment bill.'
+      : '当前账号无权访问该支付账单。'
+  }
+  if (code === 'NOT_FOUND' || status === 404) {
+    return isEn ? 'Payment bill not found.' : '未找到对应支付账单记录。'
+  }
+  if (code === 'CSRF_FORBIDDEN') {
+    return isEn ? 'Security check failed. Please refresh and try again.' : '安全校验未通过，请刷新页面后重试。'
+  }
+  if (code === 'INVALID_DATE_RANGE') {
+    return isEn
+      ? 'Invalid paid date range. Please check the selected dates.'
+      : '所选实付日期范围无效，请重新选择。'
+  }
+  if (code === 'NETWORK_ERROR') {
+    return isEn ? 'Network error. Please check your connection and retry.' : '网络连接异常，请稍后重试。'
+  }
+  if (code === 'RATE_LIMITED' || status === 429) {
+    return isEn ? 'Too many requests. Please try again shortly.' : '请求过于频繁，请稍后再试。'
+  }
+  if (
+    code === 'UPSTREAM_UNAVAILABLE' ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return isEn
+      ? 'Billing service is temporarily unavailable. Please try again shortly.'
+      : '账单服务暂时繁忙，请稍后重试。'
+  }
+  if (status !== undefined && status >= 500) {
+    return isEn ? fallback.en : fallback.zh
+  }
+
+  // Never forward raw error messages containing internal/technical jargon or unknown server strings
+  const raw = err instanceof Error ? err.message.trim() : ''
+  if (raw && !TECHNICAL_JARGON_RE.test(raw) && status !== undefined && status >= 400 && status < 500) {
+    return raw
+  }
+  return isEn ? fallback.en : fallback.zh
+}
+
+/**
+ * Verifies a fetched self-serve deposit bill strictly belongs to the active order
+ * (prevents mismatched payloads from rendering another customer's brief).
+ */
+export function isMatchingDepositBillForOrder(
+  bill: PaymentBillDetail | null | undefined,
+  expected: { orderId: string; customOrderId: string; orderNo?: string | null }
+): bill is PaymentBillDetail {
+  if (!bill) return false
+  if (bill.source !== 'self_serve_deposit') return false
+  if (bill.ref !== expected.customOrderId) return false
+  if (bill.medusa_order_id && bill.medusa_order_id !== expected.orderId) return false
+  if (
+    bill.self_serve_deposit?.custom_order_id &&
+    bill.self_serve_deposit.custom_order_id !== expected.customOrderId
+  ) {
+    return false
+  }
+  if (
+    expected.orderNo &&
+    bill.self_serve_deposit?.custom_order_no &&
+    bill.self_serve_deposit.custom_order_no !== expected.orderNo
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Verifies a fetched custom-order detail strictly matches the active order center record.
+ */
+export function isMatchingCustomDetailForOrder(
+  detail:
+    | { order?: { id?: string; medusa_order_id?: string | null; order_no?: string | null } }
+    | null
+    | undefined,
+  expected: { orderId: string; customOrderId: string; orderNo?: string | null }
+): boolean {
+  if (!detail?.order) return false
+  if (detail.order.id !== expected.customOrderId) return false
+  if (detail.order.medusa_order_id && detail.order.medusa_order_id !== expected.orderId) {
+    return false
+  }
+  if (expected.orderNo && detail.order.order_no && detail.order.order_no !== expected.orderNo) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Filters a bill selection map down to only sources still authorized by the server intersection
+ * and eligible for PDF export (excluding self-serve deposits).
+ */
+export function pruneSelectedBillsBySources(
+  current: ReadonlyMap<string, PaymentBillRef>,
+  allowedSources: readonly PaymentBillSource[]
+): Map<string, PaymentBillRef> {
+  const allowed = new Set(allowedSources)
+  let changed = false
+  for (const [, ref] of current) {
+    if (!allowed.has(ref.source) || ref.source === 'self_serve_deposit') {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return current instanceof Map ? current : new Map(current)
+  const next = new Map<string, PaymentBillRef>()
+  for (const [key, ref] of current) {
+    if (allowed.has(ref.source) && ref.source !== 'self_serve_deposit') {
+      next.set(key, ref)
+    }
+  }
+  return next
 }
 
 export function hasAddressContent(addr: PaymentBillAddress | null | undefined): boolean {

@@ -73,7 +73,8 @@ export function resolveOrderPaymentBadge(
 
 export function resolveUnifiedOrderBadge(
   row: UnifiedOrderRow,
-  t: (zh: string, en: string) => string
+  t: (zh: string, en: string) => string,
+  options?: { paymentCardsWorkbenchEnabled?: boolean }
 ): { tone: 'amber' | 'blue' | 'emerald' | 'zinc' | 'red'; label: string; actionLabel: string } {
   // Always honor order_status terminal states first
   if (row.orderStatus === 'cancelled') {
@@ -133,10 +134,14 @@ export function resolveUnifiedOrderBadge(
   }
 
   // Custom orders
+  const isSelfServeCustom = row.source === 'storefront_self_serve'
+  const workbenchDisabled = options?.paymentCardsWorkbenchEnabled === false
   const isReadOnlyCustom =
-    row.orderCenterRecord?.allowed_actions !== undefined &&
-    row.orderCenterRecord.allowed_actions.length === 0
-  if (row.source === 'storefront_self_serve' && isReadOnlyCustom) {
+    isSelfServeCustom ||
+    workbenchDisabled ||
+    (row.orderCenterRecord?.allowed_actions !== undefined &&
+      row.orderCenterRecord.allowed_actions.length === 0)
+  if (isSelfServeCustom) {
     return {
       tone: row.paymentStatus === 'settled' ? 'emerald' : 'blue',
       label:

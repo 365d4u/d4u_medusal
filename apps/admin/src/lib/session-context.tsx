@@ -3,12 +3,11 @@
 import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { adminApi, AdminApiError, registerUnauthorizedHandler } from './api-client'
-import { stripBasePath } from './base-path'
 import type { StaffSession } from './admin-types'
 import { resolveNavPermissions, type NavPermissions } from './permissions'
 import { isPaymentCardsWorkbenchEnabled } from './feature-flags'
 import { getPublicMedusaAdminUrl, getPublicStorefrontUrl } from './bff/config'
-import { isSafeEndSessionUrl } from './bff/cookies'
+import { buildLoginRedirectTarget, isSafeEndSessionUrl } from './bff/cookies'
 
 interface StaffSessionContextValue {
   session: StaffSession | null
@@ -97,12 +96,12 @@ export function StaffSessionProvider({ children }: { children: React.ReactNode }
           sessionRef.current = null
           setSession(null)
           setSidebarCounts({})
-          const normalizedPathname = stripBasePath(pathnameRef.current || '/')
-          const target =
-            normalizedPathname && normalizedPathname !== '/' && normalizedPathname !== '/login'
-              ? `/login?returnTo=${encodeURIComponent(normalizedPathname)}`
-              : '/login'
-          routerRef.current.replace(target)
+          const rawPath =
+            typeof window !== 'undefined' && window.location.pathname
+              ? window.location.pathname
+              : pathnameRef.current || '/'
+          const rawSearch = typeof window !== 'undefined' ? window.location.search : ''
+          routerRef.current.replace(buildLoginRedirectTarget(rawPath, rawSearch))
           return
         }
         if (err.status === 403 || err.code === 'ADMIN_ACCESS_PENDING') {

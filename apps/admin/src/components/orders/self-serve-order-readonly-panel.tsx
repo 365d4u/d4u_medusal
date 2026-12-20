@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { Gem, User } from 'lucide-react'
+import { AlertTriangle, Gem, User } from 'lucide-react'
 import type { PaymentBillDetail } from '@d4u/contracts'
 import type { CustomOrderDetailResponse } from '@/lib/admin-types'
 import type {
@@ -21,8 +21,9 @@ import {
   getBillPaymentMethodLabel,
   getSafeReferenceImageUrl,
 } from '@/lib/payment-bills-helpers'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { PaymentPoolBar } from './order-visuals'
+import { formatOrderSourceLabel, PaymentPoolBar } from './order-visuals'
 
 function SafeReferenceThumb({
   url,
@@ -84,11 +85,14 @@ function sanitizeReferenceSku(sku: string | null | undefined): string | null {
   return trimmed
 }
 
+export type SupplementaryOrderLoadIssue = 'failed' | 'mismatch' | null
+
 export function SelfServeOrderReadOnlyPanel({
   orderCenterDetail,
   depositBill,
   customDetail,
   nativeOrder,
+  supplementaryLoadIssue = null,
   locale,
   t,
 }: {
@@ -96,10 +100,16 @@ export function SelfServeOrderReadOnlyPanel({
   depositBill?: PaymentBillDetail | null
   customDetail?: CustomOrderDetailResponse | null
   nativeOrder?: NativeMedusaOrderDetail | null
+  supplementaryLoadIssue?: SupplementaryOrderLoadIssue
   locale: AdminLocale
   t: (zh: string, en: string) => string
 }) {
-  const deposit = depositBill?.self_serve_deposit ?? null
+  const isSelfServe = orderCenterDetail.source === 'storefront_self_serve'
+  const sourceBadgeLabel = isSelfServe
+    ? t('高定自助定金', 'Self-Serve Deposit')
+    : formatOrderSourceLabel(orderCenterDetail.source, t)
+
+  const deposit = isSelfServe ? (depositBill?.self_serve_deposit ?? null) : null
   const specRaw = (customDetail?.order.spec_json ?? null) as Record<string, unknown> | null
 
   const refThumbUrl =
@@ -127,10 +137,10 @@ export function SelfServeOrderReadOnlyPanel({
     .filter(Boolean)
     .join(' ')
     .trim()
-  const customerName = depositBill?.customer_name || nativeCustomerName || null
+  const customerName = (isSelfServe ? depositBill?.customer_name : null) || nativeCustomerName || null
   const customerEmail =
     deposit?.customer_email ??
-    depositBill?.recipient_email ??
+    (isSelfServe ? depositBill?.recipient_email : null) ??
     customDetail?.order.customer_email ??
     nativeOrder?.email ??
     nativeOrder?.customer?.email ??
@@ -151,15 +161,44 @@ export function SelfServeOrderReadOnlyPanel({
     null
   const customizationNotes =
     deposit?.customization_notes ??
-    depositBill?.note ??
+    (isSelfServe ? depositBill?.note : null) ??
     readSpecString(specRaw, 'notes') ??
     customDetail?.order.spec_json?.note ??
     null
 
   const unpricedLabel = t('待核对', 'Unpriced')
+  const unavailableFieldLabel = t('资料暂时无法加载', 'Temporarily unavailable')
+  const renderField = (val: string | null | undefined) => {
+    if (typeof val === 'string' && val.trim().length > 0) return val.trim()
+    if (supplementaryLoadIssue) return unavailableFieldLabel
+    return displayOrUnfilled(val, locale)
+  }
 
   return (
     <div className="space-y-4" data-testid="order-self-serve-readonly-panel">
+      {/* P2-2: Explicit load failure / ownership mismatch banner (never silently mask errors as 未填写) */}
+      {supplementaryLoadIssue && (
+        <Alert variant="warning" data-testid="order-self-serve-load-warning">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>
+            {supplementaryLoadIssue === 'mismatch'
+              ? t('关联定制资料核验不一致', 'Linked Details Mismatch')
+              : t('定制资料暂时无法加载', 'Customization Details Unavailable')}
+          </AlertTitle>
+          <AlertDescription className="text-xs">
+            {supplementaryLoadIssue === 'mismatch'
+              ? t(
+                  '返回的参考款或客户定制资料与当前订单归属不匹配，已拦截展示，请刷新后重试。',
+                  'Returned reference or customer brief details did not match this order and were hidden. Please refresh.'
+                )
+              : t(
+                  '参考款与客户定制需求资料暂时无法加载，以下缺失项并非客户未填写，请稍后刷新重试。',
+                  'Reference design and customization brief are temporarily unavailable. Missing fields below do not mean the customer left them blank.'
+                )}
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Unified Ledger Financial Summary */}
       <div className="rounded-xl border border-[#E5E2DC] dark:border-border bg-[#F7F6F3]/60 dark:bg-muted/30 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -170,8 +209,9 @@ export function SelfServeOrderReadOnlyPanel({
             <Badge
               variant="outline"
               className="text-[11px] border-[#0B0B0B]/20 bg-white text-[#0B0B0B] dark:border-border dark:bg-background dark:text-foreground"
+              data-testid="order-panel-source-badge"
             >
-              {t('高定自助定金', 'Self-Serve Deposit')}
+              {sourceBadgeLabel}
             </Badge>
             {orderCenterDetail.allowed_actions.length === 0 && (
               <Badge variant="muted" className="text-[11px]" data-testid="order-readonly-badge">
@@ -253,7 +293,7 @@ export function SelfServeOrderReadOnlyPanel({
             {t('支付', 'Payment')}:{' '}
             {translatePaymentStatus(orderCenterDetail.payment_status, locale)}
           </Badge>
-          {depositBill && (
+          {isSelfServe && depositBill && (
             <Badge variant="muted">
               {t('定金方式', 'Deposit Method')}: {getBillPaymentMethodLabel(depositBill, locale)}
             </Badge>
@@ -288,7 +328,7 @@ export function SelfServeOrderReadOnlyPanel({
                 className="font-semibold text-foreground break-words mt-0.5"
                 data-testid="order-self-serve-ref-title"
               >
-                {displayOrUnfilled(refTitle, locale)}
+                {renderField(refTitle)}
               </div>
             </div>
             <div>
@@ -299,7 +339,7 @@ export function SelfServeOrderReadOnlyPanel({
                 className="font-mono text-foreground mt-0.5 break-all"
                 data-testid="order-self-serve-ref-sku"
               >
-                {displayOrUnfilled(refSku, locale)}
+                {renderField(refSku)}
               </div>
             </div>
           </div>
@@ -325,7 +365,7 @@ export function SelfServeOrderReadOnlyPanel({
               className="font-medium text-foreground mt-0.5 break-words"
               data-testid="order-self-serve-customer-name"
             >
-              {displayOrUnfilled(customerName, locale)}
+              {renderField(customerName)}
             </div>
           </div>
           <div>
@@ -336,7 +376,7 @@ export function SelfServeOrderReadOnlyPanel({
               className="font-medium text-foreground mt-0.5 break-all"
               data-testid="order-self-serve-customer-email"
             >
-              {displayOrUnfilled(customerEmail, locale)}
+              {renderField(customerEmail)}
             </div>
           </div>
           <div>
@@ -347,7 +387,7 @@ export function SelfServeOrderReadOnlyPanel({
               className="font-medium text-foreground mt-0.5 break-words tabular-nums"
               data-testid="order-self-serve-customer-phone"
             >
-              {displayOrUnfilled(customerPhone, locale)}
+              {renderField(customerPhone)}
             </div>
           </div>
           <div>
@@ -358,7 +398,7 @@ export function SelfServeOrderReadOnlyPanel({
               className="font-medium text-foreground mt-0.5 break-words"
               data-testid="order-self-serve-preferred-contact"
             >
-              {displayOrUnfilled(preferredContact, locale)}
+              {renderField(preferredContact)}
             </div>
           </div>
           <div>
@@ -369,7 +409,7 @@ export function SelfServeOrderReadOnlyPanel({
               className="font-medium text-foreground mt-0.5 break-words"
               data-testid="order-self-serve-metal-preference"
             >
-              {displayOrUnfilled(metalPreference, locale)}
+              {renderField(metalPreference)}
             </div>
           </div>
           <div>
@@ -380,7 +420,7 @@ export function SelfServeOrderReadOnlyPanel({
               className="font-medium text-foreground mt-0.5 break-words"
               data-testid="order-self-serve-size-note"
             >
-              {displayOrUnfilled(sizeNote, locale)}
+              {renderField(sizeNote)}
             </div>
           </div>
         </div>
@@ -393,7 +433,7 @@ export function SelfServeOrderReadOnlyPanel({
             className="mt-1 rounded-lg border border-[#E5E2DC] dark:border-border bg-[#F7F6F3]/70 dark:bg-muted/30 p-3 whitespace-pre-wrap break-words text-foreground leading-relaxed"
             data-testid="order-self-serve-notes"
           >
-            {displayOrUnfilled(customizationNotes, locale)}
+            {renderField(customizationNotes)}
           </div>
         </div>
       </div>

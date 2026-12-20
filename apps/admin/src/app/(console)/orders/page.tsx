@@ -462,7 +462,9 @@ function AllOrdersContent() {
         id: 'action',
         header: () => <div className="text-right">{t('操作', 'Action')}</div>,
         cell: ({ row }) => {
-          const badge = resolveUnifiedOrderBadge(row.original, t)
+          const badge = resolveUnifiedOrderBadge(row.original, t, {
+            paymentCardsWorkbenchEnabled,
+          })
           return (
             <div className="text-right">
               <Button
@@ -482,7 +484,7 @@ function AllOrdersContent() {
         },
       },
     ],
-    [locale, openDetail, t]
+    [locale, openDetail, paymentCardsWorkbenchEnabled, t]
   )
 
   const table = useReactTable({

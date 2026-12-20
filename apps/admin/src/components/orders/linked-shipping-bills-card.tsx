@@ -40,7 +40,7 @@ export function LinkedShippingBillsCard({
   refreshKey?: number
 }) {
   const { locale, t } = useAdminI18n()
-  const { permissions, publicStorefrontUrl } = useStaffSession()
+  const { permissions, paymentCardsWorkbenchEnabled, publicStorefrontUrl } = useStaffSession()
 
   const [bills, setBills] = React.useState<ShippingFeeBillDTO[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -72,7 +72,7 @@ export function LinkedShippingBillsCard({
     const expectedKey = `${sourceOrderType}:${sourceOrderId}`
     const controller = new AbortController()
 
-    if (!sourceOrderId || !permissions.canAccessShippingBills) {
+    if (!sourceOrderId || !permissions.canAccessShippingBills || !paymentCardsWorkbenchEnabled) {
       setBills([])
       setLoading(false)
       setLoadFailed(false)
@@ -114,9 +114,16 @@ export function LinkedShippingBillsCard({
       })
 
     return () => controller.abort()
-  }, [sourceOrderType, sourceOrderId, permissions.canAccessShippingBills, refreshKey, localRefresh])
+  }, [
+    sourceOrderType,
+    sourceOrderId,
+    permissions.canAccessShippingBills,
+    paymentCardsWorkbenchEnabled,
+    refreshKey,
+    localRefresh,
+  ])
 
-  if (!permissions.canAccessShippingBills) return null
+  if (!permissions.canAccessShippingBills || !paymentCardsWorkbenchEnabled) return null
 
   const boundOrder: BoundShippingBillOrder = {
     source_order_type: sourceOrderType,
