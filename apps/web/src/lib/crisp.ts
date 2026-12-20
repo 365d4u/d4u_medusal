@@ -50,6 +50,7 @@ export const CRISP_EXCLUDED_PATH_PREFIXES = [
 const CRISP_NO_SESSION_PROBE_PREFIXES = ['/pay', '/payit'] as const
 
 const CRISP_RUNTIME_SYMBOL = Symbol.for('d4u.web.crisp.runtime.v1')
+const CRISP_HISTORY_GUARD_SYMBOL = Symbol.for('d4u.web.crisp.historyGuard.v1')
 const LEGACY_UNKNOWN_FINGERPRINT = '__legacy_authed__'
 const MAX_CRISP_EMAIL_LENGTH = 254
 const MAX_CRISP_NICKNAME_LENGTH = 80
@@ -70,10 +71,21 @@ export interface CrispBrowserWindow {
   $crisp?: CrispQueueLike
   CRISP_WEBSITE_ID?: string
   location?: {
+    origin?: string
     pathname?: string
+    assign?: (url: string) => void
+    replace?: (url: string) => void
+    reload?: () => void
   }
+  history?: {
+    pushState?: (data: unknown, unused: string, url?: string | URL | null) => void
+    replaceState?: (data: unknown, unused: string, url?: string | URL | null) => void
+  }
+  addEventListener?: (type: string, listener: (ev: Event) => void) => void
+  removeEventListener?: (type: string, listener: (ev: Event) => void) => void
   localStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
   [CRISP_RUNTIME_SYMBOL]?: CrispRuntimeState
+  [CRISP_HISTORY_GUARD_SYMBOL]?: boolean
 }
 
 export interface CrispScriptElementLike {
@@ -85,6 +97,7 @@ export interface CrispScriptElementLike {
   onerror?: ((this: unknown, ev?: unknown) => unknown) | null
   setAttribute(name: string, value: string): void
   remove?: () => void
+  parentNode?: { removeChild?: (node: unknown) => unknown } | null
 }
 
 export interface CrispDocumentLike {
@@ -92,7 +105,18 @@ export interface CrispDocumentLike {
   documentElement?: { appendChild(node: unknown): unknown } | null
   getElementById(id: string): unknown
   querySelector(selector: string): unknown
+  querySelectorAll?: (selector: string) => ArrayLike<unknown>
   createElement(tag: string): CrispScriptElementLike
+  addEventListener?: (
+    type: string,
+    listener: (ev: Event) => void,
+    options?: boolean | AddEventListenerOptions
+  ) => void
+  removeEventListener?: (
+    type: string,
+    listener: (ev: Event) => void,
+    options?: boolean | EventListenerOptions
+  ) => void
 }
 
 export interface CrispRuntimeOverrides {
@@ -126,8 +150,9 @@ export interface CrispRuntimeState {
   websiteId: string | null
   bootstrapped: boolean
   scriptRequested: boolean
+  scriptLoaded: boolean
   scriptLoadAttempts: number
-  sdkLoaded: boolean
+  sdkReady: boolean
   loadFailed: boolean
   listenersBound: boolean
   sessionLoaded: boolean
@@ -309,8 +334,9 @@ function createFreshRuntimeState(): CrispRuntimeState {
     websiteId: null,
     bootstrapped: false,
     scriptRequested: false,
+    scriptLoaded: false,
     scriptLoadAttempts: 0,
-    sdkLoaded: false,
+    sdkReady: false,
     loadFailed: false,
     listenersBound: false,
     sessionLoaded: false,
@@ -357,7 +383,9 @@ function getOrCreateRuntimeState(win: CrispBrowserWindow): CrispRuntimeState {
 
 function emitUiStateChange(state: CrispRuntimeState): void {
   const canRetryLoad =
-    state.sdkLoaded || state.scriptLoadAttempts < CRISP_MAX_SCRIPT_LOAD_ATTEMPTS
+    state.sdkReady ||
+    state.scriptLoaded ||
+    state.scriptLoadAttempts < CRISP_MAX_SCRIPT_LOAD_ATTEMPTS
   if (
     state.snapshot.unreadCount === state.unreadCount &&
     state.snapshot.chatOpen === state.chatOpen &&
@@ -456,11 +484,17 @@ function hasPriorPersistedSession(persisted: PersistedCrispSessionState): boolea
   return persisted.fp !== null || persisted.pr
 }
 
-function markCrispSdkLoaded(
+/**
+ * Marks that Crisp's live SDK has actually initialized and drained `window.$crisp`
+ * (invoked ONLY from `session:loaded` / `chat:opened`, never merely `script.onload`).
+ * Clears persisted `pendingReset` (`pr: false`) only once the SDK has consumed it.
+ */
+function markCrispSdkConsumedQueue(
   win: CrispBrowserWindow,
   state: CrispRuntimeState
 ): void {
-  state.sdkLoaded = true
+  state.scriptLoaded = true
+  state.sdkReady = true
   state.loadFailed = false
   state.preLoadOpenQueued = false
   if (state.resetQueuedForCurrentSdk) {
@@ -491,9 +525,12 @@ function executeCrispSessionReset(
     state.resetQueuedForCurrentSdk = true
   }
 
-  // Only clear pendingReset if the live SDK is already loaded and consumed the reset;
-  // otherwise persist pr:true so a script-load failure or navigation still resets on next load.
-  const resetConsumedLive = state.bootstrapped && state.sdkLoaded
+  // Only clear pendingReset when the live Crisp SDK has ALREADY initialized and
+  // consumed the reset (never merely after script.onload before queue drain).
+  const resetConsumedLive =
+    state.bootstrapped &&
+    state.sdkReady &&
+    (!Array.isArray(win.$crisp) || state.sessionLoaded)
   writePersistedSessionState(win, {
     fp: nextFingerprint,
     pr: !resetConsumedLive,
@@ -507,12 +544,12 @@ function flushDeferredOpenIfRequested(
 ): void {
   if (!state.deferredOpenRequested) return
   state.deferredOpenRequested = false
-  if (state.loadFailed && !state.sdkLoaded) return
+  if (state.loadFailed && !state.sdkReady) return
   if (state.chatOpen) return
-  if (!state.sdkLoaded && state.preLoadOpenQueued) return
+  if (!state.sdkReady && state.preLoadOpenQueued) return
 
   state.pendingOpen = true
-  if (!state.sdkLoaded) {
+  if (!state.sdkReady) {
     state.preLoadOpenQueued = true
   }
   pushCrispCommand(win, ['do', 'chat:show'])
@@ -699,7 +736,7 @@ export function bootstrapCrisp(
       'session:loaded',
       () => {
         state.sessionLoaded = true
-        markCrispSdkLoaded(win, state)
+        markCrispSdkConsumedQueue(win, state)
         if (!state.chatOpen && !state.pendingOpen) {
           pushCrispCommand(win, ['do', 'chat:hide'])
         }
@@ -715,7 +752,7 @@ export function bootstrapCrisp(
         state.deferredOpenRequested = false
         state.preLoadOpenQueued = false
         state.unreadCount = 0
-        markCrispSdkLoaded(win, state)
+        markCrispSdkConsumedQueue(win, state)
       },
     ])
 
@@ -767,7 +804,7 @@ export function injectCrispScript(
   }
 
   const state = getOrCreateRuntimeState(win)
-  if (state.sdkLoaded || state.scriptRequested) {
+  if (state.sdkReady || state.scriptLoaded || state.scriptRequested) {
     return true
   }
 
@@ -793,11 +830,16 @@ export function injectCrispScript(
   script.setAttribute(CRISP_SCRIPT_ATTR, 'true')
 
   script.onload = () => {
-    markCrispSdkLoaded(win, state)
+    // Script download succeeded, but DO NOT clear `pendingReset` here: wait until
+    // Crisp's live SDK actually drains `window.$crisp` and invokes `session:loaded`.
+    state.scriptLoaded = true
+    state.loadFailed = false
+    emitUiStateChange(state)
   }
 
   script.onerror = () => {
-    state.sdkLoaded = false
+    state.scriptLoaded = false
+    state.sdkReady = false
     state.scriptRequested = false
     state.loadFailed = true
     state.pendingOpen = false
@@ -820,24 +862,304 @@ export function injectCrispScript(
   return true
 }
 
+function removeCrispScriptElements(doc: CrispDocumentLike | null): void {
+  if (!doc) return
+  const removeNode = (node: unknown) => {
+    if (!node || typeof node !== 'object') return
+    const el = node as CrispScriptElementLike
+    try {
+      if (typeof el.remove === 'function') {
+        el.remove()
+      } else if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+        el.parentNode.removeChild(el)
+      }
+    } catch {
+      // Ignore DOM removal errors.
+    }
+  }
+  try {
+    if (typeof doc.querySelectorAll === 'function') {
+      const nodes = doc.querySelectorAll(`script[${CRISP_SCRIPT_ATTR}="true"], #${CRISP_SCRIPT_ID}`)
+      for (let i = 0; i < nodes.length; i += 1) {
+        removeNode(nodes[i])
+      }
+    } else {
+      removeNode(doc.getElementById(CRISP_SCRIPT_ID))
+      removeNode(doc.querySelector(`script[${CRISP_SCRIPT_ATTR}="true"]`))
+    }
+  } catch {
+    // Ignore selector errors.
+  }
+}
+
 /**
- * Hides any already-bootstrapped Crisp chat box when SPA-navigating onto an
- * excluded payment route (`/pay*`, `/payit*`, `/checkout/callback`, `/checkout/return`).
- * Never initializes Crisp on its own.
+ * Returns `true` when Crisp has been bootstrapped, injected, or has any
+ * `<script data-d4u-crisp>` / `window.$crisp` / `CRISP_WEBSITE_ID` presence
+ * in the current document.
+ */
+export function isCrispActiveInDocument(
+  overrides?: CrispRuntimeOverrides
+): boolean {
+  const win = resolveWindow(overrides)
+  const doc = resolveDocument(overrides)
+  if (!win) return false
+  const state = win[CRISP_RUNTIME_SYMBOL]
+  if (
+    state?.bootstrapped ||
+    state?.scriptRequested ||
+    state?.scriptLoaded ||
+    state?.sdkReady
+  ) {
+    return true
+  }
+  if (
+    typeof win.$crisp !== 'undefined' ||
+    typeof win.CRISP_WEBSITE_ID !== 'undefined'
+  ) {
+    return true
+  }
+  if (doc) {
+    if (
+      doc.getElementById(CRISP_SCRIPT_ID) ||
+      doc.querySelector(`script[${CRISP_SCRIPT_ATTR}="true"]`)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Tears down Crisp in the current document prior to crossing into an excluded
+ * payment route (`/pay*`, `/payit*`, `/checkout/callback`, `/checkout/return`):
+ * closes & hides any live UI, removes pending `<script>` elements, and deletes
+ * `window.CRISP_WEBSITE_ID` so an in-flight loader cannot initialize on a token route.
+ */
+export function teardownCrispForPaymentIsolation(
+  overrides?: CrispRuntimeOverrides
+): boolean {
+  const win = resolveWindow(overrides)
+  const doc = resolveDocument(overrides)
+  if (!win) return false
+
+  const wasActive = isCrispActiveInDocument(overrides)
+  const state = win[CRISP_RUNTIME_SYMBOL]
+  if (state?.bootstrapped) {
+    state.chatOpen = false
+    state.pendingOpen = false
+    state.deferredOpenRequested = false
+    state.scriptRequested = false
+    state.scriptLoaded = false
+    pushCrispCommand(win, ['do', 'chat:close'])
+    pushCrispCommand(win, ['do', 'chat:hide'])
+    emitUiStateChange(state)
+  }
+
+  removeCrispScriptElements(doc)
+  try {
+    delete win.CRISP_WEBSITE_ID
+  } catch {
+    win.CRISP_WEBSITE_ID = undefined
+  }
+  return wasActive
+}
+
+/**
+ * Hides and tears down any active Crisp instance when transitioning onto an
+ * excluded payment route. Never initializes Crisp on its own.
  */
 export function hideCrispForExcludedRoute(
   overrides?: CrispRuntimeOverrides
 ): void {
+  teardownCrispForPaymentIsolation(overrides)
+}
+
+function resolveSameOriginExcludedTarget(
+  rawTarget: string | URL | null | undefined,
+  win: CrispBrowserWindow
+): URL | null {
+  if (rawTarget == null) return null
+  const str = typeof rawTarget === 'string' ? rawTarget.trim() : String(rawTarget).trim()
+  if (!str) return null
+  const origin = win.location?.origin
+  if (!origin || !/^https?:\/\/[^/\s]+$/i.test(origin)) return null
+  try {
+    const basePath = win.location?.pathname || '/'
+    const resolved = new URL(str, `${origin}${basePath}`)
+    if (resolved.origin.toLowerCase() !== origin.toLowerCase()) {
+      return null
+    }
+    return isCrispExcludedRoute(resolved.pathname) ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Enforces a clean full-document boundary when the current document already has
+ * Crisp active/in-flight and enters an excluded payment route (e.g. via `popstate`
+ * or route commit). Tears down Crisp and reloads into a fresh Crisp-free document.
+ */
+export function enforceCrispPaymentDocumentBoundary(
+  pathname: string | null | undefined,
+  overrides?: CrispRuntimeOverrides
+): boolean {
   const win = resolveWindow(overrides)
-  if (!win) return
-  const state = win[CRISP_RUNTIME_SYMBOL]
-  if (!state?.bootstrapped) return
-  state.chatOpen = false
-  state.pendingOpen = false
-  state.deferredOpenRequested = false
-  pushCrispCommand(win, ['do', 'chat:close'])
-  pushCrispCommand(win, ['do', 'chat:hide'])
-  emitUiStateChange(state)
+  if (!win) return false
+  if (!isCrispExcludedRoute(pathname)) return false
+  if (!isCrispActiveInDocument(overrides)) return false
+
+  teardownCrispForPaymentIsolation(overrides)
+  if (typeof win.location?.reload === 'function') {
+    win.location.reload()
+    return true
+  }
+  return false
+}
+
+/**
+ * Installs full-document payment-route isolation guards whenever Crisp is enabled:
+ * 1. Capture-phase click guard intercepting same-origin `<a href>` links to `/pay*`,
+ *    `/payit*`, `/checkout/callback`, or `/checkout/return` while Crisp is active.
+ * 2. `history.pushState` / `history.replaceState` boundary guard intercepting
+ *    programmatic navigation into excluded payment routes BEFORE the URL mutates,
+ *    removing pending `<script>` nodes, clearing `CRISP_WEBSITE_ID`, and performing
+ *    a clean hard document navigation (`location.assign` / `location.replace`).
+ * 3. `popstate` guard reloading into a clean Crisp-free document if Back/Forward
+ *    re-enters a payment route from a Crisp-bearing document.
+ */
+export function installCrispPaymentNavigationGuard(
+  overrides?: CrispRuntimeOverrides
+): () => void {
+  const win = resolveWindow(overrides)
+  const doc = resolveDocument(overrides)
+  if (!win || !doc) return () => {}
+
+  const onCaptureClick = (rawEvent: Event) => {
+    try {
+      const event = rawEvent as MouseEvent
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return
+      }
+      if (!isCrispActiveInDocument(overrides)) return
+
+      const target = event.target as Element | null
+      const anchor =
+        target && typeof target.closest === 'function'
+          ? (target.closest('a[href]') as HTMLAnchorElement | null)
+          : null
+      if (!anchor) return
+
+      const anchorTarget = (anchor.getAttribute('target') ?? '').trim().toLowerCase()
+      if (anchorTarget && anchorTarget !== '_self') return
+      if (anchor.hasAttribute('download')) return
+
+      const rawHref = anchor.getAttribute('href')
+      const resolved = resolveSameOriginExcludedTarget(rawHref, win)
+      if (!resolved) return
+
+      event.preventDefault()
+      if (typeof event.stopImmediatePropagation === 'function') {
+        event.stopImmediatePropagation()
+      } else {
+        event.stopPropagation()
+      }
+      teardownCrispForPaymentIsolation(overrides)
+      if (typeof win.location?.assign === 'function') {
+        win.location.assign(resolved.href)
+      }
+    } catch {
+      // Never block normal clicks if URL resolution fails unexpectedly.
+    }
+  }
+
+  const onPopState = () => {
+    try {
+      enforceCrispPaymentDocumentBoundary(win.location?.pathname, overrides)
+    } catch {
+      // Ignore navigation errors in restricted runtimes.
+    }
+  }
+
+  doc.addEventListener?.('click', onCaptureClick, true)
+  win.addEventListener?.('popstate', onPopState)
+
+  let restoreHistory: (() => void) | null = null
+  const historyObj = win.history
+  if (
+    historyObj &&
+    !win[CRISP_HISTORY_GUARD_SYMBOL] &&
+    typeof historyObj.pushState === 'function' &&
+    typeof historyObj.replaceState === 'function'
+  ) {
+    const origPushState = historyObj.pushState
+    const origReplaceState = historyObj.replaceState
+
+    const wrappedPushState = function (
+      this: unknown,
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) {
+      if (url != null && isCrispActiveInDocument(overrides)) {
+        const resolved = resolveSameOriginExcludedTarget(url, win)
+        if (resolved) {
+          teardownCrispForPaymentIsolation(overrides)
+          if (typeof win.location?.assign === 'function') {
+            win.location.assign(resolved.href)
+            return
+          }
+        }
+      }
+      return origPushState.call(this, data, unused, url)
+    }
+
+    const wrappedReplaceState = function (
+      this: unknown,
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) {
+      if (url != null && isCrispActiveInDocument(overrides)) {
+        const resolved = resolveSameOriginExcludedTarget(url, win)
+        if (resolved) {
+          teardownCrispForPaymentIsolation(overrides)
+          if (typeof win.location?.replace === 'function') {
+            win.location.replace(resolved.href)
+            return
+          }
+        }
+      }
+      return origReplaceState.call(this, data, unused, url)
+    }
+
+    win[CRISP_HISTORY_GUARD_SYMBOL] = true
+    historyObj.pushState = wrappedPushState
+    historyObj.replaceState = wrappedReplaceState
+
+    restoreHistory = () => {
+      if (historyObj.pushState === wrappedPushState) {
+        historyObj.pushState = origPushState
+      }
+      if (historyObj.replaceState === wrappedReplaceState) {
+        historyObj.replaceState = origReplaceState
+      }
+      delete win[CRISP_HISTORY_GUARD_SYMBOL]
+    }
+  }
+
+  return () => {
+    doc.removeEventListener?.('click', onCaptureClick, true)
+    win.removeEventListener?.('popstate', onPopState)
+    restoreHistory?.()
+  }
 }
 
 /**
@@ -875,14 +1197,14 @@ export function openCrispChat(overrides?: CrispRuntimeOverrides): boolean {
     return true
   }
 
-  if (!state.sdkLoaded && state.preLoadOpenQueued) {
+  if (!state.sdkReady && state.preLoadOpenQueued) {
     state.pendingOpen = true
     emitUiStateChange(state)
     return true
   }
 
   state.pendingOpen = true
-  if (!state.sdkLoaded) {
+  if (!state.sdkReady) {
     state.preLoadOpenQueued = true
   }
   pushCrispCommand(win, ['do', 'chat:show'])
@@ -934,8 +1256,8 @@ export function syncCrispCustomerIdentity(
       changed = true
     } else {
       // Same customer across reload or fresh sign-in from anonymous guest:
-      // keep pr:true only if a boot-time reset is still awaiting l.js consumption.
-      const keepPendingReset = persisted.pr && !state.sdkLoaded
+      // keep pr:true only if a boot-time reset is still awaiting live SDK consumption.
+      const keepPendingReset = persisted.pr && !state.sdkReady
       writePersistedSessionState(win, { fp: fingerprint, pr: keepPendingReset })
     }
 
@@ -976,7 +1298,7 @@ export function syncCrispCustomerIdentity(
     persisted.pr &&
     state.resetQueuedForCurrentSdk
   ) {
-    if (state.sdkLoaded) {
+    if (state.sdkReady) {
       writePersistedSessionState(win, { fp: null, pr: false })
     }
     state.ownershipStatus = 'verified'
@@ -1031,7 +1353,7 @@ export function handleCrispSessionProbeFailure(
     persisted.pr &&
     state.resetQueuedForCurrentSdk
   ) {
-    if (state.sdkLoaded) {
+    if (state.sdkReady) {
       writePersistedSessionState(win, { fp: null, pr: false })
     }
     state.ownershipStatus = 'verified'

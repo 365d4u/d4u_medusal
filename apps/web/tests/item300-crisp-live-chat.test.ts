@@ -155,6 +155,11 @@ function createFakeCrispDom(
     script?.onload?.({})
   }
 
+  const triggerSdkReady = () => {
+    triggerLastScriptLoad()
+    emitCrispEvent('session:loaded')
+  }
+
   const triggerLastScriptError = () => {
     const script = scripts[scripts.length - 1]
     script?.onerror?.({})
@@ -168,6 +173,7 @@ function createFakeCrispDom(
     getQueue,
     emitCrispEvent,
     triggerLastScriptLoad,
+    triggerSdkReady,
     triggerLastScriptError,
   }
 }
@@ -382,7 +388,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
     assert.equal(dom.scripts[0]?.attrs[CRISP_SCRIPT_ATTR], 'true')
     assert.equal(dom.win.CRISP_WEBSITE_ID, SYNTHETIC_CRISP_WEBSITE_ID)
 
-    dom.triggerLastScriptLoad()
+    dom.triggerSdkReady()
     const initialCmds = dom.getQueue()
     assert.deepEqual(initialCmds[0], ['safe', true])
     assert.deepEqual(initialCmds[1], ['do', 'chat:hide'])
@@ -497,7 +503,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       getDocument: () => guestDom.doc,
     }
     injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, guestOv)
-    guestDom.triggerLastScriptLoad()
+    guestDom.triggerSdkReady()
     assert.equal(openCrispChat(guestOv), true)
     assert.equal(handleCrispSessionProbeFailure(guestOv), false)
     assert.equal(
@@ -518,7 +524,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       getDocument: () => doc1.doc,
     }
     injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov1)
-    doc1.triggerLastScriptLoad()
+    doc1.triggerSdkReady()
     assert.equal(
       syncCrispCustomerIdentity(
         { email: 'alice@example.test', first_name: 'Alice', last_name: 'Wonder' },
@@ -542,7 +548,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       getDocument: () => doc2.doc,
     }
     injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov2)
-    doc2.triggerLastScriptLoad()
+    doc2.triggerSdkReady()
     const lenBeforeB = doc2.getQueue().length
     assert.equal(
       syncCrispCustomerIdentity(
@@ -571,7 +577,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       getDocument: () => doc3.doc,
     }
     injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov3)
-    doc3.triggerLastScriptLoad()
+    doc3.triggerSdkReady()
     const lenBeforeDeferredClick = doc3.getQueue().length
     assert.equal(openCrispChat(ov3), true)
     assert.equal(
@@ -599,7 +605,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       getDocument: () => doc4.doc,
     }
     injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov4)
-    doc4.triggerLastScriptLoad()
+    doc4.triggerSdkReady()
     const lenBeforeFailClosed = doc4.getQueue().length
     openCrispChat(ov4)
     assert.equal(doc4.getQueue().length, lenBeforeFailClosed)
@@ -645,12 +651,19 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       ['do', 'session:reset', [false]],
       ['do', 'chat:hide'],
     ])
-    assert.equal(readPersistedCrispSessionState(ov6).pr, true, 'pr must remain true until l.js actually loads')
+    assert.equal(readPersistedCrispSessionState(ov6).pr, true, 'pr must remain true before script onload')
+    // R2-3: script.onload ALONE (before Crisp drains queue & emits session:loaded) MUST NOT clear pr!
     doc6.triggerLastScriptLoad()
     assert.deepEqual(
       readPersistedCrispSessionState(ov6),
+      { fp: null, pr: true },
+      'pr MUST remain true after script.onload until Crisp SDK actually consumes the queue'
+    )
+    doc6.emitCrispEvent('session:loaded')
+    assert.deepEqual(
+      readPersistedCrispSessionState(ov6),
       { fp: null, pr: false },
-      'pr clears once l.js has loaded and consumed session:reset'
+      'pr clears ONLY once Crisp SDK drains the queue and emits session:loaded'
     )
 
     // 7. Cross-tab external invalidation preserves another tab's newer fpB when Tab 1 resets A
@@ -661,7 +674,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       getDocument: () => tab1.doc,
     }
     injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, tab1Ov)
-    tab1.triggerLastScriptLoad()
+    tab1.triggerSdkReady()
     syncCrispCustomerIdentity(
       { email: 'alice@example.test', first_name: 'Alice', last_name: null },
       tab1Ov
@@ -692,7 +705,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
         getWindow: () => domA.win,
         getDocument: () => domA.doc,
       })
-      domA.triggerLastScriptLoad()
+      domA.triggerSdkReady()
 
       const alice = makeCustomer('cust_alice', 'alice@example.test', 'Alice', 'Wonder')
       await fetchAccountSession(async () =>
@@ -751,7 +764,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
         getWindow: () => domB.win,
         getDocument: () => domB.doc,
       })
-      domB.triggerLastScriptLoad()
+      domB.triggerSdkReady()
 
       await fetchAccountSession(async () =>
         new Response(JSON.stringify({ authenticated: true, customer: alice }), {
@@ -1160,6 +1173,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
   interface PageRoutingOptions {
     delayCrispGate?: () => Promise<void> | undefined
     failCrispScript?: () => boolean
+    crispScriptBody?: () => string
     sessionHandler?: () => Promise<{
       status?: number
       body: Record<string, unknown>
@@ -1194,7 +1208,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
         await route.fulfill({
           status: 200,
           contentType: 'application/javascript; charset=utf-8',
-          body: MOCK_CRISP_LJS_SCRIPT,
+          body: options.crispScriptBody ? options.crispScriptBody() : MOCK_CRISP_LJS_SCRIPT,
         })
         return
       }
@@ -1487,26 +1501,332 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       )
     }
 
-    // 3. SPA transition from public route -> /pay/[token] immediately closes + hides Crisp
+    // 3. Programmatic pushState & anchor clicks from public route -> /pay/* cross a clean full-document boundary
     crispRequests.length = 0
+    sessionProbes.length = 0
     await page.goto('/contact', { waitUntil: 'load' })
     await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
     await page.getByTestId('contact-live-chat-card').click()
-    const beforePayNav = await page.evaluate(
+
+    crispRequests.length = 0
+    sessionProbes.length = 0
+    await Promise.all([
+      page.waitForURL((u) => u.pathname === '/pay/inv_spa_300'),
+      page.evaluate(() => {
+        window.history.pushState(null, '', '/pay/inv_spa_300')
+      }),
+    ])
+    await page.waitForLoadState('load')
+    await page.waitForTimeout(150)
+    assert.equal(crispRequests.length, 0, 'Hard boundary reload onto /pay/inv_spa_300 must load 0 Crisp scripts')
+    assert.equal(sessionProbes.length, 0, '/pay/inv_spa_300 must probe 0 sessions')
+    assert.equal(
+      await page.evaluate(() => ({
+        hasCrisp: typeof (window as unknown as { $crisp?: unknown }).$crisp !== 'undefined',
+        hasWebsiteId:
+          typeof (window as unknown as { CRISP_WEBSITE_ID?: unknown }).CRISP_WEBSITE_ID !==
+          'undefined',
+        scripts: document.querySelectorAll('script[data-d4u-crisp]').length,
+      })).then((r) => JSON.stringify(r)),
+      JSON.stringify({ hasCrisp: false, hasWebsiteId: false, scripts: 0 })
+    )
+
+    // 4. Same-origin <a href="/pay/link_tok_300"> click while Crisp is active forces clean full-document boundary
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
+    crispRequests.length = 0
+    sessionProbes.length = 0
+    await page.evaluate(() => {
+      const link = document.createElement('a')
+      link.id = 'test-pay-boundary-link'
+      link.href = '/pay/link_tok_300'
+      link.textContent = 'Pay Invoice'
+      document.body.appendChild(link)
+    })
+    await Promise.all([
+      page.waitForURL((u) => u.pathname === '/pay/link_tok_300'),
+      page.locator('#test-pay-boundary-link').click(),
+    ])
+    await page.waitForLoadState('load')
+    await page.waitForTimeout(150)
+    assert.equal(crispRequests.length, 0)
+    assert.equal(sessionProbes.length, 0)
+    assert.equal(
+      await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
+      'undefined'
+    )
+    assert.deepEqual(pageErrors, [])
+  })
+
+  it('R2-1 E2E: in-flight l.js on /contact NEVER executes on /pay/TEST_PENDING or /payit/TEST_PENDING after pushState', async (t) => {
+    const executedOnPaths: string[] = []
+    let releaseDelayedCrisp!: () => void
+    let crispRequestedResolve!: () => void
+    let delayGate: Promise<void> | undefined
+    let crispRequestedPromise: Promise<void>
+
+    const INSTRUMENTED_LJS = `
+      console.info('[crisp-exec]', window.location.pathname, String(window.CRISP_WEBSITE_ID || ''));
+      ${MOCK_CRISP_LJS_SCRIPT}
+    `
+
+    const { page, pageErrors } = await openConfiguredPage(
+      t,
+      enabledApp.origin,
+      { width: 1440, height: 900 },
+      {
+        delayCrispGate: () => delayGate,
+        crispScriptBody: () => INSTRUMENTED_LJS,
+        sessionHandler: () => ({ body: { authenticated: false, customer: null } }),
+        onCrispRequest: () => crispRequestedResolve?.(),
+      }
+    )
+
+    page.on('console', (msg) => {
+      const text = msg.text()
+      if (text.startsWith('[crisp-exec]')) {
+        executedOnPaths.push(text)
+      }
+    })
+
+    for (const targetPayPath of ['/pay/TEST_PENDING', '/payit/TEST_PENDING']) {
+      executedOnPaths.length = 0
+      delayGate = new Promise<void>((r) => {
+        releaseDelayedCrisp = r
+      })
+      crispRequestedPromise = new Promise<void>((r) => {
+        crispRequestedResolve = r
+      })
+
+      await page.goto('/contact', { waitUntil: 'domcontentloaded' })
+      await crispRequestedPromise
+
+      // Trigger history.pushState into payment path while l.js is STILL in-flight!
+      const navDone = page.waitForURL((u) => u.pathname === targetPayPath)
+      await page.evaluate((dest) => {
+        window.history.pushState(null, '', dest)
+      }, targetPayPath)
+      await navDone
+      await page.waitForLoadState('load')
+
+      // Release delayed l.js after transition -> must NEVER execute with targetPayPath!
+      releaseDelayedCrisp()
+      delayGate = undefined
+      await page.waitForTimeout(200)
+
+      assert.equal(
+        executedOnPaths.some((line) => line.includes(targetPayPath)),
+        false,
+        `In-flight l.js MUST NEVER execute on ${targetPayPath}, saw: ${JSON.stringify(executedOnPaths)}`
+      )
+      const payDocState = await page.evaluate(() => ({
+        pathname: window.location.pathname,
+        hasCrisp: typeof (window as unknown as { $crisp?: unknown }).$crisp !== 'undefined',
+        hasWebsiteId:
+          typeof (window as unknown as { CRISP_WEBSITE_ID?: unknown }).CRISP_WEBSITE_ID !==
+          'undefined',
+        scriptCount: document.querySelectorAll('script[data-d4u-crisp]').length,
+      }))
+      assert.deepEqual(payDocState, {
+        pathname: targetPayPath,
+        hasCrisp: false,
+        hasWebsiteId: false,
+        scriptCount: 0,
+      })
+    }
+
+    assert.deepEqual(pageErrors, [])
+  })
+
+  it('R2-2 E2E: delayed pre-logout Provider GET /account/api/auth/session resolving or failing after Sign out NEVER re-binds User A or restores fingerprint', async (t) => {
+    const alice = makeCustomer('cust_alice_r22', 'alice.r22@example.test', 'Alice', 'DelayedGet')
+    let sessionCallCount = 0
+    let activeSession: { authenticated: boolean; customer: Record<string, unknown> | null } = {
+      authenticated: true,
+      customer: alice,
+    }
+    let releaseFirstProviderGet!: () => void
+    let firstProviderGetStarted!: () => void
+    const firstProviderGetStartedPromise = new Promise<void>((r) => {
+      firstProviderGetStarted = r
+    })
+    const firstProviderGetGate = new Promise<void>((r) => {
+      releaseFirstProviderGet = r
+    })
+
+    const { page, pageErrors } = await openConfiguredPage(
+      t,
+      enabledApp.origin,
+      { width: 1440, height: 900 },
+      {
+        sessionHandler: async () => {
+          sessionCallCount += 1
+          // Call #1 on /account/profile is CrispChatProvider's initial session GET -> hold it!
+          // Call #2 is AccountShell's GET -> let it resolve immediately so /account/profile renders Alice!
+          if (sessionCallCount === 2) {
+            firstProviderGetStarted()
+            await firstProviderGetGate
+            return { body: { authenticated: true, customer: alice } }
+          }
+          return { body: activeSession }
+        },
+      }
+    )
+
+    // Pre-seed Alice's persisted session via / so Crisp knows Alice was signed in
+    await page.goto('/', { waitUntil: 'load' })
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.r22@example.test']])
+      )
+    })
+
+    // Navigate to /account/profile: Provider GET (#2) is delayed while AccountShell GET (#3) renders Alice!
+    await page.goto('/account/profile', { waitUntil: 'load' })
+    await firstProviderGetStartedPromise
+    const signOutBtn = page.getByRole('button', { name: /sign out/i }).first()
+    await signOutBtn.waitFor({ state: 'visible' })
+    await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
+
+    // Click Sign out while Provider's pre-logout GET is STILL in-flight!
+    activeSession = { authenticated: false, customer: null }
+    const logLenBeforeSignOut = await page.evaluate(
       () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
     )
-    await page.evaluate(() => {
-      window.history.pushState(null, '', '/pay/inv_spa_300')
-    })
+    await signOutBtn.click()
+
     await page.waitForFunction(
       (start) => {
         const tail = ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start)
         return (
-          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:close'])) &&
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'session:reset', [false]])) &&
           tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:hide']))
         )
       },
-      beforePayNav
+      logLenBeforeSignOut
+    )
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem('d4u_crisp_session_v1')),
+      null
+    )
+    const logLenAfterSignOut = await page.evaluate(
+      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
+    )
+
+    // Now release the delayed pre-logout GET returning Alice -> MUST be dropped completely!
+    releaseFirstProviderGet()
+    await page.waitForTimeout(200)
+    const tailAfterStaleGet = await page.evaluate(
+      (start) => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start),
+      logLenAfterSignOut
+    )
+    assert.equal(
+      tailAfterStaleGet.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.r22@example.test']])
+      ),
+      false,
+      `Stale pre-logout GET must NEVER re-bind Alice: ${JSON.stringify(tailAfterStaleGet)}`
+    )
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem('d4u_crisp_session_v1')),
+      null,
+      'Stale pre-logout GET must NEVER restore Alice fingerprint in localStorage'
+    )
+    assert.deepEqual(pageErrors, [])
+  })
+
+  it('R2-3 E2E: two-phase loader firing onload before draining $crisp keeps pr:true across immediate reload until SDK consumes session:reset', async (t) => {
+    const alice = makeCustomer('cust_alice_r23', 'alice.r23@example.test', 'Alice', 'TwoPhase')
+    let sessionMode: 'alice' | 'anon' = 'alice'
+    let crispMode: 'normal' | 'fail' | 'two_phase_onload_only' = 'normal'
+
+    const TWO_PHASE_ONLOAD_ONLY_SCRIPT = `
+      (() => {
+        // Simulates Crisp loader downloading & firing script.onload immediately while
+        // deferring queue drain & session:loaded by 5s (never reached before reload).
+        window.__crispTwoPhaseOnloadFired = true;
+      })();
+    `
+
+    const { page, pageErrors } = await openConfiguredPage(
+      t,
+      enabledApp.origin,
+      { width: 1440, height: 900 },
+      {
+        failCrispScript: () => crispMode === 'fail',
+        crispScriptBody: () =>
+          crispMode === 'two_phase_onload_only'
+            ? TWO_PHASE_ONLOAD_ONLY_SCRIPT
+            : MOCK_CRISP_LJS_SCRIPT,
+        sessionHandler: () =>
+          sessionMode === 'alice'
+            ? { body: { authenticated: true, customer: alice } }
+            : { body: { authenticated: false, customer: null } },
+      }
+    )
+
+    // 1. Bind Alice normally
+    await page.goto('/', { waitUntil: 'load' })
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.r23@example.test']])
+      )
+    })
+
+    // 2. Logout while l.js fails -> persists pr:true
+    crispMode = 'fail'
+    await page.goto('/account', { waitUntil: 'load' })
+    await page.getByRole('button', { name: /sign out/i }).first().waitFor({ state: 'visible' })
+    await page.waitForTimeout(100)
+    sessionMode = 'anon'
+    await page.getByRole('button', { name: /sign out/i }).first().click()
+    await page.waitForURL((u) => u.pathname === '/account/login')
+    assert.deepEqual(
+      JSON.parse((await page.evaluate(() => window.localStorage.getItem('d4u_crisp_session_v1'))) ?? '{}'),
+      { fp: null, pr: true }
+    )
+
+    // 3. Visit /contact with 2-phase loader: script.onload fires, queue NOT drained yet -> pr MUST STAY true!
+    crispMode = 'two_phase_onload_only'
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.waitForFunction(
+      () => (window as unknown as { __crispTwoPhaseOnloadFired?: boolean }).__crispTwoPhaseOnloadFired === true
+    )
+    await page.waitForTimeout(100)
+    assert.deepEqual(
+      JSON.parse((await page.evaluate(() => window.localStorage.getItem('d4u_crisp_session_v1'))) ?? '{}'),
+      { fp: null, pr: true },
+      'script.onload alone MUST NOT clear pr:true before Crisp SDK actually consumes session:reset'
+    )
+
+    // 4. Reload immediately with real queue-draining SDK -> session:reset MUST STILL run before open, then pr clears!
+    crispMode = 'normal'
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
+    await page.getByTestId('contact-live-chat-card').click()
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:open']))
+    })
+    const finalLog = await page.evaluate(
+      () => (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+    )
+    const resetIdx = finalLog.findIndex(
+      (c) => JSON.stringify(c) === JSON.stringify(['do', 'session:reset', [false]])
+    )
+    const openIdx = finalLog.findIndex(
+      (c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:open'])
+    )
+    assert.ok(
+      resetIdx >= 0 && openIdx > resetIdx,
+      `Reload after onload-only 2-phase load MUST still execute session:reset before chat:open: ${JSON.stringify(finalLog)}`
+    )
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem('d4u_crisp_session_v1')),
+      null,
+      'pr clears cleanly once SDK drains queue and emits session:loaded'
     )
     assert.deepEqual(pageErrors, [])
   })
@@ -1826,7 +2146,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     assert.deepEqual(pageErrors, [])
   })
 
-  it('P1-3 E2E (2-Tab): Tab 1 on /pay/[token] still receives Tab 2 logout invalidation with 0 probes on /pay*, then re-verifies on /contact', async (t) => {
+  it('P1-3 E2E (2-Tab / 3-Tab): cross-tab logout isolates active Crisp tab immediately and keeps /pay* tab clean with 0 probes before re-verifying on /contact', async (t) => {
     const alice = makeCustomer('cust_alice_2tab', 'alice.2tab@example.test', 'Alice', 'TwoTab')
     let activeSession: { authenticated: boolean; customer: Record<string, unknown> | null } = {
       authenticated: true,
@@ -1851,7 +2171,14 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       sessionHandler: () => ({ body: activeSession }),
     })
 
-    // 1. Tab 1 syncs Alice on /contact and opens Live Chat
+    const tab3 = await context.newPage()
+    const tab3Errors: string[] = []
+    tab3.on('pageerror', (err) => tab3Errors.push(err.message))
+    await installPageRoutes(tab3, enabledApp.origin, {
+      sessionHandler: () => ({ body: activeSession }),
+    })
+
+    // 1. Tab 1 syncs Alice on /contact and crosses hard boundary onto clean Crisp-free /pay/inv_2tab
     await tab1.goto('/contact', { waitUntil: 'load' })
     await tab1.waitForFunction(() => {
       const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
@@ -1859,14 +2186,27 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
         (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.2tab@example.test']])
       )
     })
-    await tab1.getByTestId('contact-live-chat-card').click()
+    await Promise.all([
+      tab1.waitForURL((u) => u.pathname === '/pay/inv_2tab'),
+      tab1.evaluate(() => {
+        window.history.pushState(null, '', '/pay/inv_2tab')
+      }),
+    ])
+    await tab1.waitForLoadState('load')
+    assert.equal(
+      await tab1.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
+      'undefined'
+    )
 
-    // 2. Tab 1 switches path via History API to /pay/inv_2tab (excluded payment route)
-    await tab1.evaluate(() => {
-      window.history.pushState(null, '', '/pay/inv_2tab')
+    // 2. Tab 3 sits on /checkout (allowed route with active Crisp synced to Alice)
+    await tab3.goto('/checkout', { waitUntil: 'load' })
+    await tab3.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.2tab@example.test']])
+      )
     })
-    await tab1.waitForTimeout(100)
-    const tab1LogBeforeTab2SignOut = await tab1.evaluate(
+    const tab3LogBeforeSignOut = await tab3.evaluate(
       () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
     )
     const probesBeforeSignOut = tab1SessionProbes.length
@@ -1878,8 +2218,8 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     await tab2.getByRole('button', { name: /sign out/i }).first().click()
     await tab2.waitForURL((u) => u.pathname === '/account/login')
 
-    // 4. Tab 1 (still on /pay/inv_2tab!) MUST immediately reset & hide Crisp with ZERO /pay* session probes!
-    await tab1.waitForFunction(
+    // 4. Tab 3 (active Crisp tab) immediately resets & hides Crisp; Tab 1 on /pay/* makes 0 session probes!
+    await tab3.waitForFunction(
       (start) => {
         const tail = ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start)
         return (
@@ -1887,7 +2227,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
           tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:hide']))
         )
       },
-      tab1LogBeforeTab2SignOut
+      tab3LogBeforeSignOut
     )
     assert.equal(
       tab1SessionProbes.length,
@@ -1895,32 +2235,19 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       'Tab 1 on /pay/* must make ZERO network session probes when cross-tab sign-out arrives'
     )
 
-    // 5. Tab 1 returns via /pay/return -> /contact -> MUST re-probe /account/api/auth/session cleanly!
+    // 5. Tab 1 returns via /pay/return -> /contact -> probes /account/api/auth/session cleanly as anonymous!
     await tab1.evaluate(() => {
       window.history.pushState(null, '', '/pay/return')
     })
     await tab1.waitForTimeout(60)
     assert.equal(tab1SessionProbes.length, probesBeforeSignOut)
 
-    await tab1.evaluate(() => {
-      window.history.pushState(null, '', '/contact')
-    })
-    await tab1.waitForFunction(
-      (prevCount) => {
-        return prevCount >= 0
-      },
-      probesBeforeSignOut
-    )
-    // Wait for the fresh /contact session re-verification probe
-    const deadline = Date.now() + 5000
-    while (tab1SessionProbes.length <= probesBeforeSignOut && Date.now() < deadline) {
-      await tab1.waitForTimeout(50)
-    }
+    await tab1.goto('/contact', { waitUntil: 'load' })
+    await tab1.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
     assert.ok(
       tab1SessionProbes.length > probesBeforeSignOut,
       'Returning from /pay/* to /contact after cross-tab logout MUST re-probe /account/api/auth/session'
     )
-
     const beforeContactOpen = await tab1.evaluate(
       () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
     )
@@ -1938,6 +2265,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
 
     assert.deepEqual(tab1Errors, [])
     assert.deepEqual(tab2Errors, [])
+    assert.deepEqual(tab3Errors, [])
   })
 
   it('P2-2 E2E: l.js load failure shows fallback hint, performs bounded retries (max 3), and keeps contact menu open on SMS/WhatsApp/Call when exhausted', async (t) => {

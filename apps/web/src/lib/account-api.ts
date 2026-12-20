@@ -742,6 +742,10 @@ function ensureAccountAuthEpochSubscription(): void {
   })
 }
 
+export function getAccountAuthEpoch(): number {
+  return accountAuthEpoch
+}
+
 export function getAccountAuthEpochForTests(): number {
   return accountAuthEpoch
 }
@@ -781,8 +785,10 @@ export async function fetchAccountSession(
         accountSessionCustomerId = resolvedId
       }
     } else if (!res.authenticated) {
-      if (accountSessionActive !== false || accountSessionCustomerId !== null) {
+      if (accountSessionActive === true || accountSessionCustomerId !== null) {
         bumpAccountAuthEpoch(false, null)
+      } else {
+        accountSessionActive = false
       }
     }
   }

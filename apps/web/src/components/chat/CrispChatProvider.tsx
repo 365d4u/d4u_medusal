@@ -2,14 +2,16 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePathname } from 'next/navigation'
-import { fetchAccountSession } from '@/lib/account-api'
+import { fetchAccountSession, getAccountAuthEpoch } from '@/lib/account-api'
 import {
+  enforceCrispPaymentDocumentBoundary,
   getCrispServerUiSnapshot,
   getCrispUiSnapshot,
   handleCrispExternalSessionInvalidation,
   handleCrispSessionProbeFailure,
   hideCrispForExcludedRoute,
   injectCrispScript,
+  installCrispPaymentNavigationGuard,
   isCrispEnabledForPath,
   isCrispExcludedRoute,
   isInLocalCrispSessionNotification,
@@ -41,22 +43,30 @@ export function useIsCrispEnabled(): boolean {
  *   (0 external requests to `client.crisp.chat`, 0 `/account/api/auth/session` probes).
  * - Enabled on public storefront routes, `/shop`, `/product/*`, `/cart`, `/checkout`,
  *   `/account/*`, `/contact`, and policy pages.
- * - Explicitly excluded & hidden on all bearer-token payment routes (`/pay`, `/pay/*`,
- *   `/payit`, `/payit/*`) and checkout gateway callback/return routes (`/checkout/callback`,
- *   `/checkout/return`) so bearer URLs are never observed by third-party SDK scripts.
- * - Always subscribes to cross-tab `subscribeSessionChanges` regardless of route so
- *   logging out or switching accounts in another tab immediately isolates any prior
- *   Crisp session and forces re-verification upon returning to an allowed route,
- *   while still keeping network session probes strictly disabled on payment routes.
+ * - Enforces a full-document payment privacy boundary for all bearer-token payment
+ *   routes (`/pay`, `/pay/*`, `/payit/*`) and checkout gateway callback/return routes
+ *   (`/checkout/callback`, `/checkout/return`) via click, `history.pushState`/`replaceState`,
+ *   and `popstate` guards so an in-flight or active `l.js` NEVER runs in a token document.
+ * - Always subscribes to `subscribeSessionChanges` across every route, synchronously
+ *   invalidating and aborting any in-flight session GET probe on local or cross-tab
+ *   auth changes (checked against both monotonic `accountAuthEpoch` and `sessionProbeSeqRef`)
+ *   while keeping network session probes strictly disabled on payment routes.
  */
 export function CrispChatProvider() {
   const pathname = usePathname()
   const websiteId = resolveCrispWebsiteId()
   const sessionProbeSeqRef = useRef(0)
+  const activeProbeControllerRef = useRef<AbortController | null>(null)
   const initialSessionSyncedRef = useRef(false)
   const [sessionSignalSeq, setSessionSignalSeq] = useState(0)
 
-  // Effect 1: Route-scoped Crisp script bootstrap / exclusion hiding
+  // Effect 0: Full-document payment navigation isolation guard (click, history API, popstate)
+  useEffect(() => {
+    if (!websiteId) return
+    return installCrispPaymentNavigationGuard()
+  }, [websiteId])
+
+  // Effect 1: Route-scoped Crisp script bootstrap / excluded payment boundary enforcement
   useEffect(() => {
     if (!websiteId) return
 
@@ -66,6 +76,9 @@ export function CrispChatProvider() {
         : pathname
 
     if (isCrispExcludedRoute(effectivePath) || isCrispExcludedRoute(pathname)) {
+      if (enforceCrispPaymentDocumentBoundary(effectivePath || pathname)) {
+        return
+      }
       hideCrispForExcludedRoute()
       return
     }
@@ -73,11 +86,18 @@ export function CrispChatProvider() {
     injectCrispScript(websiteId)
   }, [websiteId, pathname])
 
-  // Effect 2: ALWAYS-ON cross-tab / external session invalidation listener across EVERY route
+  // Effect 2: ALWAYS-ON local + cross-tab session change listener across EVERY route
   useEffect(() => {
     if (!websiteId) return
 
     return subscribeSessionChanges(() => {
+      // Unconditionally invalidate and abort ANY in-flight session GET probe on every
+      // auth change (local logout/login/switch OR cross-tab) so a delayed pre-logout
+      // GET can never re-bind a previous customer or restore fingerprints.
+      sessionProbeSeqRef.current += 1
+      activeProbeControllerRef.current?.abort()
+      activeProbeControllerRef.current = null
+
       if (isInLocalCrispSessionNotification()) {
         // Authoritative same-tab auth mutation already synced Crisp synchronously.
         initialSessionSyncedRef.current = true
@@ -112,14 +132,24 @@ export function CrispChatProvider() {
     let cancelled = false
     const controller =
       typeof AbortController !== 'undefined' ? new AbortController() : null
+    activeProbeControllerRef.current = controller
+    const startEpoch = getAccountAuthEpoch()
     const seq = ++sessionProbeSeqRef.current
+
+    const isStale = () =>
+      cancelled ||
+      seq !== sessionProbeSeqRef.current ||
+      getAccountAuthEpoch() !== startEpoch
 
     void fetchAccountSession(
       undefined,
       controller ? { signal: controller.signal } : undefined
     )
       .then((session) => {
-        if (cancelled || seq !== sessionProbeSeqRef.current) return
+        if (isStale()) return
+        if (activeProbeControllerRef.current === controller) {
+          activeProbeControllerRef.current = null
+        }
         initialSessionSyncedRef.current = true
         if (session.authenticated && session.customer) {
           syncCrispCustomerIdentity(session.customer)
@@ -128,7 +158,10 @@ export function CrispChatProvider() {
         }
       })
       .catch(() => {
-        if (cancelled || seq !== sessionProbeSeqRef.current) return
+        if (isStale()) return
+        if (activeProbeControllerRef.current === controller) {
+          activeProbeControllerRef.current = null
+        }
         // Fail closed when a prior authenticated customer marker exists; preserve
         // anonymous chat for genuinely fresh never-signed-in guests.
         initialSessionSyncedRef.current = true
@@ -137,6 +170,9 @@ export function CrispChatProvider() {
 
     return () => {
       cancelled = true
+      if (activeProbeControllerRef.current === controller) {
+        activeProbeControllerRef.current = null
+      }
       controller?.abort()
     }
   }, [websiteId, pathname, sessionSignalSeq])
