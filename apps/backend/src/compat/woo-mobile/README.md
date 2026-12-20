@@ -35,7 +35,7 @@ Medusa 按 `src/api/<路径>/route.ts` 注册路由。下表的方括号表示�
 | GET | `/wp-json/wc-analytics/reports/products` |
 | GET | `/wp-json/wc-analytics/reports/revenue/stats` |
 
-旧服务的 `GET/POST /wp-json/cus365d/v1/get_order_status` 和 `POST /wp-json/cus365d/v1/auto_create_order`（410）独立保留，不受移动端开关控制。
+旧服务的 `GET/POST /wp-json/cus365d/v1/get_order_status` 和 `POST /wp-json/cus365d/v1/auto_create_order` 独立保留，不受移动端开关控制。建单仅允许生产配置的 CRM 工作节点调用，其他来源返回 410。
 
 ## 退役
 
