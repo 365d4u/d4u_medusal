@@ -9,6 +9,7 @@ import ts from 'typescript'
 
 import nextConfig from '../next.config.ts'
 import * as siteAssets from '../src/lib/site-assets.ts'
+import * as paymentMethodsRegistry from '../src/lib/payment-methods-registry.ts'
 import {
   loginWithGoogleIdToken,
   logoutAccount,
@@ -1362,6 +1363,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
           React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
       },
       '@/lib/site-assets': siteAssets,
+      '@/lib/payment-methods-registry': paymentMethodsRegistry,
       '@/components/layout/NewsletterForm': { NewsletterForm },
     })
 

@@ -3,6 +3,10 @@
 import { useEffect, useState } from 'react'
 import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
+  resolvePaymentMethodDisplay,
+  type PaymentBadgeImage,
+} from '@/lib/payment-methods-registry'
+import {
   isOceanProvider,
   type BillingAddressInput,
   type BillingValidationErrors,
@@ -26,6 +30,17 @@ interface PaymentMethodSelectorProps {
   /** True on combined payment cards so Oceanpayment collects the actual payer's email. */
   requireBillingEmail?: boolean
   disabled?: boolean
+  /**
+   * Reserved extension slot for backend-returned BNPL methods (e.g. Klarna, Afterpay).
+   * Empty by default so BNPL options never appear publicly until backend integration lands.
+   */
+  extraMethods?: ReadonlyArray<{
+    id: string
+    label?: string
+    enabled: boolean
+  }>
+  selectedExtraProviderId?: string | null
+  onSelectExtraProvider?: (providerId: string) => void
 }
 
 export function detectIosInAppBrowser(userAgent: string): boolean {
@@ -60,6 +75,9 @@ export function PaymentMethodSelector({
   billingErrors = {},
   requireBillingEmail = false,
   disabled = false,
+  extraMethods = [],
+  selectedExtraProviderId = null,
+  onSelectExtraProvider,
 }: PaymentMethodSelectorProps) {
   const [applePaySupported, setApplePaySupported] = useState(false)
   const [applePayChecked, setApplePayChecked] = useState(false)
@@ -83,50 +101,95 @@ export function PaymentMethodSelector({
   const stateRequired = countryCode === 'US' || countryCode === 'CA'
   const hideApplePayForIosIab = applePayChecked && !applePaySupported && isIosInApp
 
-  const paypalOption = {
-    id: 'paypal_ppcp' as CustomProvider,
+  const paypalDisplay = resolvePaymentMethodDisplay('paypal_ppcp')
+  const applePayDisplay = resolvePaymentMethodDisplay('ocean_applepay')
+  const cardDisplay = resolvePaymentMethodDisplay('ocean_card')
+
+  interface SelectorOption {
+    id: string
+    customProvider?: CustomProvider
+    title: string
+    subtitle: string
+    badge?: string
+    blocked: boolean
+    unavailableLabel?: string
+    badges: readonly PaymentBadgeImage[]
+    brandPillLabel?: string
+    brandPillClassName?: string
+  }
+
+  const paypalOption: SelectorOption = {
+    id: 'paypal_ppcp',
+    customProvider: 'paypal_ppcp',
     title: 'PayPal & Pay in 4',
     subtitle:
-      'Express mobile checkout · Pay in Full or Pay Later / Pay in 4 inside PayPal',
+      paypalDisplay.hostedSubtitle ?? paypalDisplay.subtitle,
     badge:
       oceanBlocked || oceanAdvisory ? 'Recommended' : 'Fastest Checkout',
     blocked: false,
-    unavailableLabel: undefined as string | undefined,
+    unavailableLabel: undefined,
+    badges: paypalDisplay.badges,
   }
 
-  const applePayOption = {
-    id: 'ocean_applepay' as CustomProvider,
-    title: 'Apple Pay',
+  const applePayOption: SelectorOption = {
+    id: 'ocean_applepay',
+    customProvider: 'ocean_applepay',
+    title: applePayDisplay.defaultLabel,
     subtitle:
       applePayChecked && !applePaySupported
         ? 'Available in Safari on supported Apple devices'
-        : 'Express biometric checkout on Safari & Apple devices',
-    badge: applePaySupported && !oceanBlocked ? 'Express' : undefined,
+        : applePayDisplay.subtitle,
+    badge: applePaySupported && !oceanBlocked ? applePayDisplay.defaultBadge : undefined,
     blocked: oceanBlocked || !applePaySupported,
     unavailableLabel: oceanBlocked
       ? 'Over Card Limit'
       : applePayChecked && !applePaySupported
         ? 'Safari / Apple Device Only'
         : undefined,
+    badges: applePayDisplay.badges,
   }
 
-  const cardOption = {
-    id: 'ocean_card' as CustomProvider,
-    title: 'Credit or Debit Card',
-    subtitle:
-      'Visa, Mastercard, American Express · Encrypted hosted checkout',
-    badge: undefined as string | undefined,
+  const cardOption: SelectorOption = {
+    id: 'ocean_card',
+    customProvider: 'ocean_card',
+    title: cardDisplay.defaultLabel,
+    subtitle: cardDisplay.hostedSubtitle ?? cardDisplay.subtitle,
+    badge: undefined,
     blocked: oceanBlocked,
     unavailableLabel: oceanBlocked ? 'Over Card Limit' : undefined,
+    badges: cardDisplay.badges,
   }
+
+  const extraOptions: SelectorOption[] = extraMethods
+    .filter((method) => method.enabled)
+    .map((method) => {
+      const display = resolvePaymentMethodDisplay(method.id)
+      return {
+        id: method.id,
+        title: method.label || display.defaultLabel,
+        subtitle: display.hostedSubtitle ?? display.subtitle,
+        badge: display.defaultBadge,
+        blocked: display.subjectToOceanCardLimit ? oceanBlocked : false,
+        unavailableLabel:
+          display.subjectToOceanCardLimit && oceanBlocked
+            ? 'Over Card Limit'
+            : undefined,
+        badges: display.badges,
+        brandPillLabel: display.brandPillLabel,
+        brandPillClassName: display.brandPillClassName,
+      }
+    })
 
   // Prioritize zero-form express methods (Apple Pay + PayPal / Pay in 4) at the top on mobile.
   // Hide Apple Pay automatically inside iOS social in-app browsers where ApplePaySession is unavailable.
-  const methods = hideApplePayForIosIab
-    ? [paypalOption, cardOption]
-    : applePaySupported && !oceanBlocked
-      ? [applePayOption, paypalOption, cardOption]
-      : [paypalOption, cardOption, applePayOption]
+  const methods: SelectorOption[] = [
+    ...(hideApplePayForIosIab
+      ? [paypalOption, cardOption]
+      : applePaySupported && !oceanBlocked
+        ? [applePayOption, paypalOption, cardOption]
+        : [paypalOption, cardOption, applePayOption]),
+    ...extraOptions,
+  ]
 
   const updateField = (key: keyof BillingAddressInput, value: string) => {
     onChangeBillingAddress({ ...billingAddress, [key]: value })
@@ -156,7 +219,9 @@ export function PaymentMethodSelector({
 
       <div className="grid grid-cols-1 gap-2.5">
         {methods.map((method) => {
-          const isSelected = selectedProvider === method.id
+          const isSelected = method.customProvider
+            ? !selectedExtraProviderId && selectedProvider === method.customProvider
+            : selectedExtraProviderId === method.id
           const isDisabled = disabled || Boolean(method.blocked)
 
           return (
@@ -164,7 +229,14 @@ export function PaymentMethodSelector({
               key={method.id}
               type="button"
               disabled={isDisabled}
-              onClick={() => onSelectProvider(method.id)}
+              data-testid={`payment-selector-${method.id}`}
+              onClick={() => {
+                if (method.customProvider) {
+                  onSelectProvider(method.customProvider)
+                } else {
+                  onSelectExtraProvider?.(method.id)
+                }
+              }}
               className={`w-full text-left rounded-xl border p-4 transition-all ${
                 isSelected
                   ? 'border-[#0B0B0B] bg-[#F6F6F6] ring-1 ring-[#0B0B0B]'
@@ -186,22 +258,65 @@ export function PaymentMethodSelector({
                   ) : null}
                 </span>
                 <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-[#0B0B0B]">
-                      {method.title}
-                    </span>
-                    {method.badge ? (
-                      <Badge variant={oceanBlocked || oceanAdvisory ? 'dark' : 'neutral'}>
-                        {method.badge}
-                      </Badge>
-                    ) : null}
-                    {method.unavailableLabel ? (
-                      <Badge variant="neutral">{method.unavailableLabel}</Badge>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="text-sm font-semibold text-[#0B0B0B]">
+                        {method.title}
+                      </span>
+                      {method.badge ? (
+                        <Badge variant={oceanBlocked || oceanAdvisory ? 'dark' : 'neutral'}>
+                          {method.badge}
+                        </Badge>
+                      ) : null}
+                      {method.unavailableLabel ? (
+                        <Badge variant="neutral">{method.unavailableLabel}</Badge>
+                      ) : null}
+                    </div>
+                    {method.badges.length === 1 ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={method.badges[0].src}
+                        alt={method.badges[0].alt}
+                        width={100}
+                        height={64}
+                        loading="eager"
+                        decoding="async"
+                        className="h-[22px] w-auto aspect-[100/64] shrink-0 rounded-[4px] border border-[#E5E5E5] bg-white block"
+                      />
+                    ) : method.brandPillLabel ? (
+                      <span
+                        className={`inline-flex shrink-0 items-center rounded-[4px] px-2 py-0.5 text-[11px] font-bold tracking-[0.01em] ${
+                          method.brandPillClassName ||
+                          'bg-[#F6F6F6] text-[#0B0B0B] border border-[#E5E5E5]'
+                        }`}
+                      >
+                        {method.brandPillLabel}
+                      </span>
                     ) : null}
                   </div>
                   <p className="mt-1 text-xs text-[#595959] leading-relaxed">
                     {method.subtitle}
                   </p>
+                  {method.badges.length > 1 ? (
+                    <div
+                      className="mt-2.5 flex flex-wrap items-center gap-1.5"
+                      data-testid={`payment-selector-badges-${method.id}`}
+                    >
+                      {method.badges.map((badge) => (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          key={badge.id}
+                          src={badge.src}
+                          alt={badge.alt}
+                          width={100}
+                          height={64}
+                          loading="eager"
+                          decoding="async"
+                          className="h-[20px] sm:h-[22px] w-auto aspect-[100/64] shrink-0 rounded-[4px] border border-[#E5E5E5] bg-white block"
+                        />
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </button>

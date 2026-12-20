@@ -23,6 +23,7 @@ import {
   formatInvoiceLineTotal,
   formatInvoiceMajorMoney,
   invoiceAddressesDiffer,
+  isInvoiceBnplProvider,
   isInvoiceOceanProvider,
   isInvoiceOpenPaymentError,
   isInvoiceTerminalError,
@@ -46,6 +47,7 @@ import {
   StoreApiError,
   subscribeSessionChanges,
 } from '@/lib/store-api'
+import { resolvePaymentMethodDisplay } from '@/lib/payment-methods-registry'
 import { trackPaymentCardViewed } from '@/lib/tracking'
 
 interface InvoiceCheckoutClientProps {
@@ -447,6 +449,15 @@ export function InvoiceCheckoutClient({
           sandbox: session.data.sandbox ?? (current.payment_config?.ocean_sandbox !== false),
           fields,
         })
+        return
+      }
+
+      // Reserved BNPL checkout slot (Klarna / Afterpay): wire Oceanpayment hosted redirect
+      // here once the backend BNPL provider is merged on main (see docs/oceanpayment-bnpl-extension-slot.md).
+      if (isInvoiceBnplProvider(selectedProvider)) {
+        setSubmitError(
+          'This installment option is not yet active for online checkout. Please select PayPal or Credit Card.'
+        )
       }
     })
   }
@@ -483,6 +494,10 @@ export function InvoiceCheckoutClient({
     }
     if (selectedProvider === 'pp_oceanpayment-applepay_oceanpayment') {
       return `Continue with Apple Pay · ${formattedTotal}`
+    }
+    if (isInvoiceBnplProvider(selectedProvider)) {
+      const display = resolvePaymentMethodDisplay(selectedProvider)
+      return `${display.ctaVerb} · ${formattedTotal}`
     }
     return `Continue to Card Payment · ${formattedTotal}`
   }, [submitting, activeOceanSession, selectedProvider, formattedTotal])
@@ -1452,30 +1467,73 @@ export function InvoiceCheckoutClient({
                               ) : null}
                             </span>
                             <div className="flex-1 min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-sm font-semibold text-[#0B0B0B]">
-                                  {method.label}
-                                </span>
-                                {method.badge ? (
-                                  <Badge
-                                    variant={
-                                      !invoice.ocean_allowed
-                                        ? 'dark'
-                                        : 'neutral'
-                                    }
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <span className="text-sm font-semibold text-[#0B0B0B]">
+                                    {method.label}
+                                  </span>
+                                  {method.badge ? (
+                                    <Badge
+                                      variant={
+                                        !invoice.ocean_allowed && !method.isBnpl
+                                          ? 'dark'
+                                          : 'neutral'
+                                      }
+                                    >
+                                      {method.badge}
+                                    </Badge>
+                                  ) : null}
+                                  {method.unavailableReason ? (
+                                    <Badge variant="neutral">
+                                      {method.unavailableReason}
+                                    </Badge>
+                                  ) : null}
+                                </div>
+                                {method.badges.length === 1 ? (
+                                  /* eslint-disable-next-line @next/next/no-img-element */
+                                  <img
+                                    src={method.badges[0].src}
+                                    alt={method.badges[0].alt}
+                                    width={100}
+                                    height={64}
+                                    loading="eager"
+                                    decoding="async"
+                                    className="h-[22px] w-auto aspect-[100/64] shrink-0 rounded-[4px] border border-[#E5E5E5] bg-white block"
+                                  />
+                                ) : method.brandPillLabel ? (
+                                  <span
+                                    className={`inline-flex shrink-0 items-center rounded-[4px] px-2 py-0.5 text-[11px] font-bold tracking-[0.01em] ${
+                                      method.brandPillClassName ||
+                                      'bg-[#F6F6F6] text-[#0B0B0B] border border-[#E5E5E5]'
+                                    }`}
                                   >
-                                    {method.badge}
-                                  </Badge>
-                                ) : null}
-                                {method.unavailableReason ? (
-                                  <Badge variant="neutral">
-                                    {method.unavailableReason}
-                                  </Badge>
+                                    {method.brandPillLabel}
+                                  </span>
                                 ) : null}
                               </div>
                               <p className="mt-1 text-xs text-[#595959] leading-relaxed">
                                 {method.subtitle}
                               </p>
+                              {method.badges.length > 1 ? (
+                                <div
+                                  className="mt-2.5 flex flex-wrap items-center gap-1.5"
+                                  data-testid={`invoice-method-badges-${method.id}`}
+                                >
+                                  {method.badges.map((badge) => (
+                                    /* eslint-disable-next-line @next/next/no-img-element */
+                                    <img
+                                      key={badge.id}
+                                      src={badge.src}
+                                      alt={badge.alt}
+                                      width={100}
+                                      height={64}
+                                      loading="eager"
+                                      decoding="async"
+                                      className="h-[20px] sm:h-[22px] w-auto aspect-[100/64] shrink-0 rounded-[4px] border border-[#E5E5E5] bg-white block"
+                                    />
+                                  ))}
+                                </div>
+                              ) : null}
                             </div>
                           </div>
                         </button>

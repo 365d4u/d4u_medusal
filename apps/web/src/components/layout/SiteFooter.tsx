@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { NewsletterForm } from '@/components/layout/NewsletterForm'
-import { SITE_UI_ASSETS } from '@/lib/site-assets'
+import { getActiveFooterPaymentBadges } from '@/lib/payment-methods-registry'
 
 interface FooterColumnConfig {
   id: 'service' | 'information' | 'category'
@@ -63,22 +63,13 @@ const SOCIAL_CHANNELS = [
   { name: 'YouTube', href: 'https://www.youtube.com/@custom365d' },
 ] as const
 
-const PAYMENT_BADGE_IMAGES = [
-  { alt: 'PayPal', src: SITE_UI_ASSETS.paymentBadges.paypal },
-  { alt: 'Apple Pay', src: SITE_UI_ASSETS.paymentBadges.applePay },
-  { alt: 'Visa', src: SITE_UI_ASSETS.paymentBadges.visa },
-  { alt: 'Debit Card', src: SITE_UI_ASSETS.paymentBadges.debitCard },
-  { alt: 'Mastercard', src: SITE_UI_ASSETS.paymentBadges.mastercard },
-  { alt: 'SSL Secure', src: SITE_UI_ASSETS.paymentBadges.sslSecure },
-  { alt: 'Secure Checkout', src: SITE_UI_ASSETS.paymentBadges.secureCheckout },
-] as const
-
 export function SiteFooter() {
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     service: true,
     information: false,
     category: true,
   })
+  const paymentBadges = getActiveFooterPaymentBadges()
 
   const toggleSection = (id: string) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -176,16 +167,22 @@ export function SiteFooter() {
       </div>
 
       {/* Payment & Security Trust Badges */}
-      <div className="mx-auto max-w-[1200px] mt-6 lg:mt-8 flex flex-wrap items-center justify-start md:justify-end gap-[10px]">
-        {PAYMENT_BADGE_IMAGES.map((badge) => (
-          <div key={badge.alt} className="shrink-0">
+      <div
+        aria-label="Accepted payment methods and security badges"
+        data-testid="footer-payment-badges"
+        className="mx-auto max-w-[1200px] mt-6 lg:mt-8 flex flex-wrap items-center justify-start md:justify-end gap-[8px] sm:gap-[10px]"
+      >
+        {paymentBadges.map((badge) => (
+          <div key={badge.id} className="shrink-0">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={badge.src}
               alt={badge.alt}
+              width={100}
+              height={64}
               loading="eager"
               decoding="async"
-              className="w-[50px] md:w-[60px] h-auto block"
+              className="w-[50px] md:w-[60px] aspect-[100/64] h-auto block rounded-[5px]"
             />
           </div>
         ))}

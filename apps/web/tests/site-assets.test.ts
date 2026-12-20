@@ -3,14 +3,18 @@ import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import { VERIFIED_EDITORIAL_MEDIA } from '../src/content/pages/editorial-routes.ts'
 import { PLACEHOLDER_JEWELRY_IMAGE, toSafeImageUrl } from '../src/lib/media-url.ts'
+import {
+  FOOTER_PAYMENT_BADGES,
+  getActiveFooterPaymentBadges,
+} from '../src/lib/payment-methods-registry.ts'
 import { SITE_BRAND_ASSETS, SITE_UI_ASSETS } from '../src/lib/site-assets.ts'
 
 const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
 const cdn = 'https://img.3654u.top/c365'
 const ui = `${cdn}/site-assets`
 
-describe('Item 225: fixed storefront assets', () => {
-  it('uses all 23 distinct CDN objects, including the shared image fallback', () => {
+describe('Item 225 + Item 301: fixed storefront assets', () => {
+  it('uses all 29 distinct CDN objects, including the 12 active + 1 reserved payment badges', () => {
     assert.deepEqual(SITE_BRAND_ASSETS, {
       logoDark: `${cdn}/brand/logo-365d4u-dark.png`,
       logoLight: `${cdn}/brand/logo-365d4u-light.png`,
@@ -25,7 +29,7 @@ describe('Item 225: fixed storefront assets', () => {
       ...Object.values(SITE_UI_ASSETS.paymentBadges),
       ...Object.values(SITE_UI_ASSETS.live),
     ]
-    assert.equal(new Set(urls).size, 23)
+    assert.equal(new Set(urls).size, 29)
     for (const url of urls) assert.equal(toSafeImageUrl(url), url)
   })
 
@@ -97,20 +101,33 @@ describe('Item 225: fixed storefront assets', () => {
     })
   })
 
-  it('maps each footer badge and the mobile and desktop Live images to their CDN files', () => {
+  it('maps each footer badge (12 active + 1 reserved Klarna) and Live images to their CDN files', () => {
     const footer = read('components/layout/SiteFooter.tsx')
-    for (const [label, key, file] of [
+    assert.ok(footer.includes('getActiveFooterPaymentBadges()'))
+    const expectedBadges = [
       ['PayPal', 'paypal', 'paypal'],
       ['Apple Pay', 'applePay', 'apple-pay'],
-      ['Visa', 'visa', 'visa'],
-      ['Debit Card', 'debitCard', 'debit-card'],
+      ['VISA', 'visa', 'visa'],
       ['Mastercard', 'mastercard', 'mastercard'],
+      ['Maestro', 'maestro', 'maestro'],
+      ['JCB', 'jcb', 'jcb'],
+      ['American Express', 'amex', 'amex'],
+      ['Diners Club International', 'dinersClub', 'diners-club'],
+      ['Discover', 'discover', 'discover'],
+      ['Klarna', 'klarna', 'klarna'],
+      ['UnionPay Debit Card', 'debitCard', 'debit-card'],
       ['SSL Secure', 'sslSecure', 'ssl-secure'],
       ['Secure Checkout', 'secureCheckout', 'secure-checkout'],
-    ] as const) {
-      assert.ok(footer.includes(`alt: '${label}', src: SITE_UI_ASSETS.paymentBadges.${key}`))
+    ] as const
+    assert.equal(FOOTER_PAYMENT_BADGES.length, expectedBadges.length)
+    expectedBadges.forEach(([label, key, file], index) => {
       assert.equal(SITE_UI_ASSETS.paymentBadges[key], `${ui}/payment-badges/${file}.png`)
-    }
+      assert.equal(FOOTER_PAYMENT_BADGES[index].alt, label)
+      assert.equal(FOOTER_PAYMENT_BADGES[index].src, `${ui}/payment-badges/${file}.png`)
+    })
+    const active = getActiveFooterPaymentBadges()
+    assert.equal(active.length, 12)
+    assert.equal(active.some((badge) => badge.id === 'klarna'), false)
     assert.deepEqual(SITE_UI_ASSETS.live, {
       iconWhite: `${ui}/live/live-icon-white.png`,
       posterDesktop: `${ui}/live/live-poster-desktop.png`,

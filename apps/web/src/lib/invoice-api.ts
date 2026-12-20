@@ -1,5 +1,11 @@
 import { formatMajorDecimalCurrency } from './format.ts'
 import {
+  isReservedBnplProvider,
+  resolvePaymentMethodDisplay,
+  type PaymentBadgeImage,
+  type ReservedBnplProviderId,
+} from './payment-methods-registry.ts'
+import {
   describeStoreError,
   parseRetryAfterSeconds,
   StoreApiError,
@@ -9,6 +15,7 @@ export type InvoiceProviderId =
   | 'pp_paypal_paypal'
   | 'pp_oceanpayment_oceanpayment'
   | 'pp_oceanpayment-applepay_oceanpayment'
+  | ReservedBnplProviderId
 
 export interface InvoiceLineItem {
   title: string
@@ -118,6 +125,8 @@ const ALLOWED_INVOICE_PROVIDERS = new Set<string>([
   'pp_paypal_paypal',
   'pp_oceanpayment_oceanpayment',
   'pp_oceanpayment-applepay_oceanpayment',
+  'pp_oceanpayment-klarna_oceanpayment',
+  'pp_oceanpayment-afterpay_oceanpayment',
 ])
 
 export function isInvoiceOceanProvider(providerId: string): boolean {
@@ -125,6 +134,12 @@ export function isInvoiceOceanProvider(providerId: string): boolean {
     providerId === 'pp_oceanpayment_oceanpayment' ||
     providerId === 'pp_oceanpayment-applepay_oceanpayment'
   )
+}
+
+export function isInvoiceBnplProvider(
+  providerId: string
+): providerId is ReservedBnplProviderId {
+  return isReservedBnplProvider(providerId)
 }
 
 /**
@@ -287,12 +302,20 @@ export interface ResolvedInvoiceMethodOption {
   available: boolean
   badge?: string
   unavailableReason?: string
+  badges: readonly PaymentBadgeImage[]
+  brandPillLabel?: string
+  brandPillClassName?: string
+  isBnpl?: boolean
 }
 
 /**
  * Resolves the selectable payment methods for an invoice strictly honoring
  * `payment_methods[].enabled`, `ocean_allowed`, `payment_config.applepay_enabled`,
  * and browser `ApplePaySession.canMakePayments()`.
+ *
+ * Reserved BNPL methods (`pp_oceanpayment-klarna_oceanpayment`,
+ * `pp_oceanpayment-afterpay_oceanpayment`) only appear when returned with
+ * `enabled: true` by the backend, and are exempt from the $1000 card cap.
  */
 export function resolveInvoicePaymentMethods(
   invoice: PublicInvoiceView,
@@ -310,16 +333,18 @@ export function resolveInvoicePaymentMethods(
     if (!m || !ALLOWED_INVOICE_PROVIDERS.has(m.id)) continue
     const id = m.id as InvoiceProviderId
     if (m.enabled !== true) continue
+    const display = resolvePaymentMethodDisplay(id)
 
     if (id === 'pp_oceanpayment-applepay_oceanpayment') {
       if (!appleEnabledByStore || !applePaySupported) continue
       out.push({
         id,
-        label: m.label || 'Apple Pay',
-        subtitle: 'Express biometric checkout on Safari & Apple devices',
+        label: m.label || display.defaultLabel,
+        subtitle: display.subtitle,
         available: oceanAllowed,
-        badge: oceanAllowed ? 'Express' : undefined,
+        badge: oceanAllowed ? display.defaultBadge : undefined,
         unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',
+        badges: display.badges,
       })
       continue
     }
@@ -327,20 +352,37 @@ export function resolveInvoicePaymentMethods(
     if (id === 'pp_oceanpayment_oceanpayment') {
       out.push({
         id,
-        label: m.label || 'Credit or Debit Card',
-        subtitle: 'Visa, Mastercard, American Express · Secure embedded card entry',
+        label: m.label || display.defaultLabel,
+        subtitle: display.subtitle,
         available: oceanAllowed,
         unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',
+        badges: display.badges,
+      })
+      continue
+    }
+
+    if (isReservedBnplProvider(id)) {
+      out.push({
+        id,
+        label: m.label || display.defaultLabel,
+        subtitle: display.subtitle,
+        available: true,
+        badge: display.defaultBadge,
+        badges: display.badges,
+        brandPillLabel: display.brandPillLabel,
+        brandPillClassName: display.brandPillClassName,
+        isBnpl: true,
       })
       continue
     }
 
     out.push({
       id: 'pp_paypal_paypal',
-      label: m.label || 'PayPal',
-      subtitle: 'Express checkout · Pay in Full or Pay Later inside PayPal',
+      label: m.label || display.defaultLabel,
+      subtitle: display.subtitle,
       available: true,
-      badge: !oceanAllowed ? 'Recommended' : 'Express',
+      badge: !oceanAllowed ? 'Recommended' : display.defaultBadge,
+      badges: display.badges,
     })
   }
 
