@@ -24,6 +24,10 @@ import {
   parseAnonymousId,
 } from './tracking/attribution.ts'
 import { normalizeFavoritesCount } from './format.ts'
+import {
+  notifyCrispCustomerAuthenticated,
+  notifyCrispCustomerLoggedOut,
+} from './crisp.ts'
 
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
@@ -738,6 +742,7 @@ function onAccountAuthSuccess(
 ): void {
   clearLegacyCustomerSessionStorage()
   clearConfirmedWishlistState()
+  notifyCrispCustomerAuthenticated(result?.customer)
   notifySessionChanged()
 
   const customerId =
@@ -926,6 +931,7 @@ export async function logoutAccount(
     clearLegacyCustomerSessionStorage()
     clearConfirmedWishlistState()
     markCustomerAttributionLoggedOut()
+    notifyCrispCustomerLoggedOut()
     notifySessionChanged()
   }
 
@@ -964,11 +970,13 @@ export async function updateAccountProfile(
   if (payload.first_name?.trim()) body.first_name = payload.first_name.trim()
   if (payload.last_name?.trim()) body.last_name = payload.last_name.trim()
   if (payload.phone?.trim()) body.phone = payload.phone.trim()
-  return bffRequest<AccountCustomerProfile>('/account/api/profile', {
+  const updated = await bffRequest<AccountCustomerProfile>('/account/api/profile', {
     method: 'PATCH',
     body,
     fetchImpl,
   })
+  notifyCrispCustomerAuthenticated(updated)
+  return updated
 }
 
 export async function requestSetPasswordOtp(

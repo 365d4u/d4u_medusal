@@ -7,14 +7,19 @@ import {
   type Ref,
 } from 'react'
 import Link from 'next/link'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, MessageSquare } from 'lucide-react'
+import {
+  useCrispUiState,
+  useIsCrispEnabled,
+} from '@/components/chat/CrispChatProvider'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
 import {
   FLOATING_CONTACT_CHANNELS,
   SITE_CONTACT_CONFIG,
   type ContactChannelDefinition,
 } from '@/content/pages/contact-config'
-import type { LeadEventType } from '@/lib/tracking'
+import { openCrispChat } from '@/lib/crisp'
+import { trackLead, type LeadEventType } from '@/lib/tracking'
 
 export function ChatBubbleDotsGlyph({
   className,
@@ -140,6 +145,8 @@ export function ContactChannelMenuPanel({
 }: ContactChannelMenuPanelProps) {
   const titleId = useId()
   const optInUrl = SITE_CONTACT_CONFIG.smsConsent.href || '/sms-consent'
+  const showLiveChat = useIsCrispEnabled()
+  const { unreadCount } = useCrispUiState()
 
   return (
     <div
@@ -172,9 +179,60 @@ export function ContactChannelMenuPanel({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
       >
         <div className="flex flex-col">
+          {showLiveChat ? (
+            <button
+              type="button"
+              tabIndex={tabIndex}
+              onClick={() => {
+                trackLead({
+                  leadType,
+                  channel: 'live_chat',
+                  productId,
+                  pageType,
+                })
+                onNavigateLinkClick?.()
+                openCrispChat()
+              }}
+              data-contact-channel-id="live_chat"
+              data-testid={`${testIdPrefix}-channel-live-chat`}
+              className="group flex w-full items-center gap-3.5 bg-white px-5 py-3.5 text-left transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111] cursor-pointer"
+            >
+              <span className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white">
+                <MessageSquare
+                  aria-hidden="true"
+                  className="h-[20px] w-[20px]"
+                  strokeWidth={1.9}
+                />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2">
+                  <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
+                    Live Chat
+                  </span>
+                  {unreadCount > 0 ? (
+                    <span
+                      data-testid={`${testIdPrefix}-live-chat-unread`}
+                      aria-label={`${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'}`}
+                      className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#111111] px-1.5 text-[10.5px] font-semibold leading-none text-white tabular-nums"
+                    >
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.35] text-[#555555]">
+                  Instant concierge reply
+                </span>
+              </span>
+              <ChevronRight
+                aria-hidden="true"
+                className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
+                strokeWidth={2}
+              />
+            </button>
+          ) : null}
           {FLOATING_CONTACT_CHANNELS.map((channel, index) => (
             <div key={channel.id}>
-              {index > 0 ? (
+              {index > 0 || showLiveChat ? (
                 <div
                   aria-hidden="true"
                   className="mx-5 h-px bg-[#EFECE6]"
