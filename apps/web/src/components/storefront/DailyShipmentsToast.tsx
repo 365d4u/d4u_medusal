@@ -9,14 +9,12 @@ import {
   DAILY_SHIPMENTS_API_PATH,
   DAILY_SHIPMENTS_CACHE_TTL_MS,
   DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS,
-  DAILY_SHIPMENTS_MOBILE_BREAKPOINT_PX,
   DAILY_SHIPMENTS_NEGATIVE_CACHE_TTL_MS,
   DAILY_SHIPMENTS_TOAST_ENTRANCE_DELAY_MS,
   DAILY_SHIPMENTS_TOAST_ROTATE_INTERVAL_MS,
-  formatShipmentRelativeTime,
+  formatShipmentMonth,
   getSafeBrowserStorage,
   isDailyShipmentsToastListingPath,
-  isDailyShipmentsToastSilentPath,
   readDailyShipmentsCollapsed,
   writeDailyShipmentsCollapsed,
   type DailyShipmentItem,
@@ -44,6 +42,7 @@ async function loadClientDailyShipments(): Promise<ClientShipments> {
       const response = await fetch(DAILY_SHIPMENTS_API_PATH, {
         method: 'GET',
         credentials: 'omit',
+        referrerPolicy: 'no-referrer',
         headers: {
           Accept: 'application/json',
         },
@@ -67,31 +66,9 @@ async function loadClientDailyShipments(): Promise<ClientShipments> {
   return inFlightClientRequest
 }
 
-/**
- * Global storefront floating recent-shipments toast.
- * - Strictly silent (no DOM render & zero network calls) across ALL viewports on
- *   `/product/*`, `/pay*`, `/payit*`, `/checkout*`, `/cart*`, `/account*`, and `/timeline*`.
- * - Additionally silent on mobile (`< 768px`) catalog listing routes that display
- *   the bottom `Filter & Sort` pill (`/shop`, `/product-category/*`, `/ready-to-ship`,
- *   `/full-custom`, `/semi-custom`, `/search`).
- * - Auto-fades cleanly via `IntersectionObserver` whenever `<footer>` enters the viewport.
- * - Desktop listing pages auto-collapse into a compact `h-9` pill after 6 seconds so
- *   product card prices stay unobstructed; home `/` rotates gently with hover/focus pause
- *   and `Esc` collapse.
- * - Solid pure-white `#ffffff` surface with warm-stone border `#E5E2DC`, zero glassmorphism,
- *   and strict sibling `<Link>` + close `<button>` structure to prevent misclick navigation.
- */
 export function DailyShipmentsToast() {
   const pathname = usePathname()
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean | null>(null)
-
-  const isAlwaysSilent = isDailyShipmentsToastSilentPath(pathname)
   const isListingPath = isDailyShipmentsToastListingPath(pathname)
-  // On listing routes, stay silent until viewport width is confirmed desktop (>= 768px)
-  // so mobile listing pages never trigger a wasted API fetch or transient flash.
-  const isSilent =
-    isAlwaysSilent || (isListingPath && isMobileViewport !== false)
-
   const [items, setItems] = useState<DailyShipmentItem[]>([])
   const [visible, setVisible] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
@@ -100,49 +77,19 @@ export function DailyShipmentsToast() {
   const [isHovered, setIsHovered] = useState(false)
   const [isFocused, setIsFocused] = useState(false)
   const paused = isHovered || isFocused
-  const [nowMs, setNowMs] = useState<number>(() => Date.now())
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const pillRef = useRef<HTMLButtonElement | null>(null)
 
-  // Track mobile (< 768px) vs desktop (>= 768px) viewport cleanly on client mount/resize
-  // only when the current route is a listing route that depends on viewport width.
-  useEffect(() => {
-    if (!isListingPath) return
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      setIsMobileViewport(false)
-      return
-    }
-    const mediaQuery = window.matchMedia(
-      `(max-width: ${DAILY_SHIPMENTS_MOBILE_BREAKPOINT_PX - 1}px)`
-    )
-    const syncViewport = () => setIsMobileViewport(mediaQuery.matches)
-    syncViewport()
-
-    if (typeof mediaQuery.addEventListener === 'function') {
-      mediaQuery.addEventListener('change', syncViewport)
-      return () => mediaQuery.removeEventListener('change', syncViewport)
-    }
-    mediaQuery.addListener(syncViewport)
-    return () => mediaQuery.removeListener(syncViewport)
-  }, [isListingPath])
-
   // Sync persisted user-collapse preference whenever route changes so temporary
   // listing auto-collapse does not keep the toast collapsed on `/`.
   useEffect(() => {
-    if (isSilent) return
     const storage = getSafeBrowserStorage()
     setCollapsed(readDailyShipmentsCollapsed(storage))
-  }, [isSilent, pathname])
+  }, [pathname])
 
-  // Fetch data and schedule gentle entrance ONLY on allowed public storefront routes
+  // One request and refresh schedule across client-side page changes.
   useEffect(() => {
-    if (isSilent) {
-      setVisible(false)
-      setItems([])
-      return
-    }
-
     let cancelled = false
 
     let refreshTimer: number
@@ -150,7 +97,6 @@ export function DailyShipmentsToast() {
       const loaded = await loadClientDailyShipments()
       if (cancelled) return
       setItems(loaded.items)
-      setNowMs(Date.now())
       refreshTimer = window.setTimeout(
         refresh,
         Math.max(0, loaded.expiresAt - Date.now())
@@ -161,7 +107,6 @@ export function DailyShipmentsToast() {
     const entranceTimer = window.setTimeout(() => {
       if (!cancelled) {
         setVisible(true)
-        setNowMs(Date.now())
       }
     }, DAILY_SHIPMENTS_TOAST_ENTRANCE_DELAY_MS)
 
@@ -170,16 +115,12 @@ export function DailyShipmentsToast() {
       window.clearTimeout(entranceTimer)
       window.clearTimeout(refreshTimer)
     }
-  }, [isSilent])
+  }, [])
 
   // Automatically fade out and disable pointer events whenever `<footer>` enters viewport
   // on scrollable pages (where the footer starts below the initial fold) so brand ownership
   // and legal links are never obscured, without hiding the toast on abnormally short pages.
   useEffect(() => {
-    if (isSilent) {
-      setIsFooterVisible(false)
-      return
-    }
     if (
       typeof document === 'undefined' ||
       typeof IntersectionObserver === 'undefined'
@@ -211,10 +152,10 @@ export function DailyShipmentsToast() {
     return () => {
       observer.disconnect()
     }
-  }, [isSilent, pathname, visible])
+  }, [pathname, visible])
 
-  // Removing the card during navigation doesn't dispatch mouseleave or blur.
-  const cardVisible = !isSilent && visible && !collapsed && items.length > 0
+  // Synchronize hover and focus when the same toast survives a route change.
+  const cardVisible = visible && !collapsed && items.length > 0
   const activelyShown = cardVisible && !isFooterVisible
 
   useEffect(() => {
@@ -228,9 +169,9 @@ export function DailyShipmentsToast() {
     if (!activelyShown) return
     document.addEventListener('visibilitychange', syncInteraction)
     return () => document.removeEventListener('visibilitychange', syncInteraction)
-  }, [activelyShown])
+  }, [activelyShown, pathname])
 
-  // Desktop catalog listing pages auto-collapse after 6s so first-row product
+  // Catalog listing pages auto-collapse after 6s so first-row product
   // prices remain unobstructed; hovering or focusing pauses the countdown.
   useEffect(() => {
     if (!activelyShown || !isListingPath || paused) {
@@ -256,7 +197,6 @@ export function DailyShipmentsToast() {
     const interval = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
       setCurrentIndex((prev) => (prev + 1) % items.length)
-      setNowMs(Date.now())
     }, DAILY_SHIPMENTS_TOAST_ROTATE_INTERVAL_MS)
 
     return () => {
@@ -272,7 +212,7 @@ export function DailyShipmentsToast() {
       const focusInsideToast = Boolean(
         containerRef.current?.contains(document.activeElement)
       )
-      if (!focusInsideToast && document.querySelector('[role="dialog"]')) {
+      if (!focusInsideToast && document.querySelector('dialog[open], [role="dialog"]')) {
         return
       }
       event.preventDefault()
@@ -288,19 +228,17 @@ export function DailyShipmentsToast() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [activelyShown])
 
-  if (isSilent || !visible || items.length === 0) {
+  if (!visible || items.length === 0) {
     return null
   }
 
   const current = items[currentIndex % items.length] ?? items[0]
   if (!current) return null
 
-  const relativeTime = formatShipmentRelativeTime(current.timestampMs, {
-    nowMs,
-  })
+  const month = formatShipmentMonth(current.timestampMs)
   const metaParts: string[] = []
   if (current.customerMasked) metaParts.push(current.customerMasked)
-  if (relativeTime) metaParts.push(relativeTime)
+  if (month) metaParts.push(month)
   const metaText =
     metaParts.length > 0 ? `${metaParts.join(' · ')} →` : 'View studio footage →'
 
@@ -313,7 +251,6 @@ export function DailyShipmentsToast() {
 
   const handleExpand = () => {
     setCollapsed(false)
-    setNowMs(Date.now())
     writeDailyShipmentsCollapsed(getSafeBrowserStorage(), false)
   }
 
@@ -324,10 +261,10 @@ export function DailyShipmentsToast() {
       data-testid="daily-shipments-toast-root"
       data-footer-hidden={isFooterVisible ? 'true' : 'false'}
       data-listing-mode={isListingPath ? 'true' : 'false'}
-      className={`fixed left-3 sm:left-4 bottom-[max(0.75rem,env(safe-area-inset-bottom))] sm:bottom-4 z-[35] transition-[opacity,transform] duration-200 ${
+      className={`ml-auto mb-[var(--order-offset)] transition-[opacity,transform] duration-200 ${
         isFooterVisible
           ? 'pointer-events-none opacity-0 translate-y-2'
-          : 'opacity-100 translate-y-0'
+          : 'pointer-events-auto opacity-100 translate-y-0'
       }`}
     >
       {collapsed ? (
@@ -366,16 +303,22 @@ export function DailyShipmentsToast() {
               setIsFocused(false)
             }
           }}
-          className="flex w-[264px] max-w-[calc(100vw-24px)] items-start gap-2 rounded-[12px] border border-[#E5E2DC] bg-white p-2 shadow-[0_6px_20px_rgba(17,17,17,0.08)] transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[#111111]"
+          className="flex w-[264px] max-w-[calc(100vw-138px)] items-start gap-2 rounded-[12px] border border-[#E5E2DC] bg-white p-2 shadow-[0_6px_20px_rgba(17,17,17,0.08)] transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[#111111]"
         >
           <Link
             href={targetHref}
+            onNavigate={event => {
+              if (pathname !== '/timeline') return
+              // Use native fragment navigation so the timeline receives a hashchange.
+              event.preventDefault()
+              window.location.hash = encodeURIComponent(current.anchorId)
+            }}
             prefetch={false}
             tabIndex={isFooterVisible ? -1 : undefined}
             data-testid="daily-shipments-toast-link"
             className="flex min-w-0 flex-1 items-center gap-2 text-left no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] rounded-[8px]"
           >
-            <div className="relative flex h-[44px] w-[44px] shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-[#E5E2DC] bg-[#111111]">
+            <div className="relative flex max-[384px]:hidden h-[44px] w-[44px] shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-[#E5E2DC] bg-[#111111]">
               {current.coverImageUrl ? (
                 <SafeMediaImage
                   src={current.coverImageUrl}

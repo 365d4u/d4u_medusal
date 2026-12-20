@@ -7,9 +7,7 @@ import {
   DEFAULT_TIMELINE_PAGE_SIZE,
   MAX_TIMELINE_PAGE_SIZE,
   handleTimelineApiQuery,
-  isDailyShipmentsToastLiftedPath,
   isDailyShipmentsToastListingPath,
-  isDailyShipmentsToastSilentPath,
   parseFeishuDailyShipments,
   queryDailyShipmentsPage,
   resetDailyShipmentsCache,
@@ -64,41 +62,8 @@ function assertNoPlaintextBuyerEmails(text: string) {
   )
 }
 
-describe('Item 231: Toast route/viewport silence matrix & zero-blur guardrails', () => {
-  it('hides toast on PDP and private/checkout routes across both desktop and mobile', () => {
-    const alwaysSilent = [
-      '/product',
-      '/product/2mm-custom-name-tennis-chain',
-      '/product/1-5-inch-fully-iced-360-cross-pendant?color=gold',
-      '/pay',
-      '/pay/inv_12345.token',
-      '/payit/legacy-token',
-      '/checkout',
-      '/checkout/order-pay/123',
-      '/cart',
-      '/account',
-      '/account/login',
-      '/account/custom-orders',
-      '/timeline',
-      '/timeline#ORDER-001',
-    ]
-
-    for (const route of alwaysSilent) {
-      assert.equal(
-        isDailyShipmentsToastSilentPath(route, { isMobile: false }),
-        true,
-        `Desktop should be silent on ${route}`
-      )
-      assert.equal(
-        isDailyShipmentsToastSilentPath(route, { isMobile: true }),
-        true,
-        `Mobile should be silent on ${route}`
-      )
-      assert.equal(isDailyShipmentsToastLiftedPath(route), false)
-    }
-  })
-
-  it('hides toast on mobile (<768px) listing routes while keeping desktop listing mode active', () => {
+describe('Item 231: Toast listing mode & zero-blur guardrails', () => {
+  it('recognizes listings for auto-collapse on every viewport', () => {
     const listingRoutes = [
       '/shop',
       '/shop?feed=flash',
@@ -117,23 +82,11 @@ describe('Item 231: Toast route/viewport silence matrix & zero-blur guardrails',
         true,
         `Expected ${route} to be recognized as listing path`
       )
-      assert.equal(
-        isDailyShipmentsToastSilentPath(route, { isMobile: true }),
-        true,
-        `Mobile should be silent on listing route ${route}`
-      )
-      assert.equal(
-        isDailyShipmentsToastSilentPath(route, { isMobile: false }),
-        false,
-        `Desktop should allow toast (with 6s auto-collapse) on ${route}`
-      )
     }
 
     const retainedPublicRoutes = ['/', '/about', '/customer-says', '/faqs', '/contact']
     for (const route of retainedPublicRoutes) {
       assert.equal(isDailyShipmentsToastListingPath(route), false)
-      assert.equal(isDailyShipmentsToastSilentPath(route, { isMobile: false }), false)
-      assert.equal(isDailyShipmentsToastSilentPath(route, { isMobile: true }), false)
     }
   })
 

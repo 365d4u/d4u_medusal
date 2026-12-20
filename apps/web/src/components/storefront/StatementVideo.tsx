@@ -1,173 +1,159 @@
 'use client'
 
-import { Play, VolumeX, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { HomepageStatementVideo } from '@/lib/storefront-api'
-import styles from './StatementVideo.module.css'
+import { usePathname } from 'next/navigation'
+import { Play, VolumeX, X } from 'lucide-react'
 
-export function StatementVideo({ previewUrl, videoUrl }: HomepageStatementVideo) {
-  const preferenceKey = `statement-video:minimized:${previewUrl}`
+const baseUrl = 'https://img.3654u.top/c365/r2/15372874-a0d6-4826-bc2d-ff39c01660d6/2026/12/official-account-update'
+const previewUrl = baseUrl + '-mini.mp4'
+const fullUrl = baseUrl + '-web-e8d5857f.mp4'
+const storageKey = 'statement-video:minimized:' + previewUrl
+
+export function StatementVideo() {
+  const pathname = usePathname()
+  const watchButton = useRef<HTMLButtonElement>(null)
+  const restoreButton = useRef<HTMLButtonElement>(null)
+  const preview = useRef<HTMLVideoElement>(null)
+  const player = useRef<HTMLVideoElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
   const [minimized, setMinimized] = useState<boolean | null>(null)
-  const [previewPlaying, setPreviewPlaying] = useState(false)
-  const [playbackFailed, setPlaybackFailed] = useState(false)
-  const previewRef = useRef<HTMLVideoElement>(null)
-  const fullVideoRef = useRef<HTMLVideoElement>(null)
-  const dialogRef = useRef<HTMLDialogElement>(null)
-  const openRef = useRef<HTMLButtonElement>(null)
-  const restoreRef = useRef<HTMLButtonElement>(null)
+  const [previewPaused, setPreviewPaused] = useState(false)
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     try {
-      setMinimized(sessionStorage.getItem(preferenceKey) === '1')
+      setMinimized(sessionStorage.getItem(storageKey) === '1')
     } catch {
       setMinimized(false)
     }
-  }, [preferenceKey])
+  }, [])
 
-  useEffect(() => {
-    const preview = previewRef.current
-    if (!preview) return
-
-    function updatePlayback() {
-      if (document.hidden || dialogRef.current?.open) {
-        preview?.pause()
-        if (document.hidden) fullVideoRef.current?.pause()
-      } else {
-        void preview?.play().catch(() => setPreviewPlaying(false))
-      }
-    }
-
-    updatePlayback()
-    document.addEventListener('visibilitychange', updatePlayback)
-    return () => document.removeEventListener('visibilitychange', updatePlayback)
-  }, [minimized, previewUrl])
-
-  function toggleMinimized(value: boolean) {
-    try {
-      if (value) sessionStorage.setItem(preferenceKey, '1')
-      else sessionStorage.removeItem(preferenceKey)
-    } catch {
-      // The control still applies to the current page.
-    }
+  function minimize(value: boolean) {
     setMinimized(value)
     requestAnimationFrame(() => {
-      const target = value ? restoreRef.current : openRef.current
-      target?.focus({ preventScroll: true })
+      const next = value ? restoreButton.current : watchButton.current
+      next?.focus({ preventScroll: true })
     })
-  }
-
-  function openVideo() {
-    const dialog = dialogRef.current
-    const fullVideo = fullVideoRef.current
-    if (!dialog || !fullVideo) return
-    if (typeof dialog.showModal !== 'function') {
-      window.location.assign(videoUrl)
-      return
+    try {
+      if (value) sessionStorage.setItem(storageKey, '1')
+      else sessionStorage.removeItem(storageKey)
+    } catch {
+      // In private browsing the in-memory state still works.
     }
+  }
 
-    setPlaybackFailed(false)
-    dialog.showModal()
-    previewRef.current?.pause()
-    fullVideo.src = videoUrl
-    fullVideo.muted = false
-    void fullVideo.play().catch(() => {
-      if (dialog.open) fullVideo.focus()
+  useEffect(() => {
+    dialog.current?.close()
+  }, [pathname])
+
+  useEffect(() => {
+    const clip = preview.current
+    const modal = dialog.current
+    if (!clip || !modal) return
+    const syncPlayback = () => {
+      if (document.hidden || modal.open) clip.pause()
+      else void clip.play().catch(() => setPreviewPaused(true))
+    }
+    syncPlayback()
+    document.addEventListener('visibilitychange', syncPlayback)
+    modal.addEventListener('close', syncPlayback)
+    return () => {
+      document.removeEventListener('visibilitychange', syncPlayback)
+      modal.removeEventListener('close', syncPlayback)
+      clip.pause()
+    }
+  }, [minimized])
+
+  function watch() {
+    const video = player.current
+    if (!dialog.current || !video) return
+    preview.current?.pause()
+    setFailed(false)
+    dialog.current.showModal()
+    video.src = fullUrl
+    void video.play().catch(() => {
+      // Native controls remain available when autoplay is blocked.
+      if (video.error) setFailed(true)
     })
   }
 
-  function afterClose() {
-    const fullVideo = fullVideoRef.current
-    fullVideo?.pause()
-    fullVideo?.removeAttribute('src')
-    fullVideo?.load()
-    if (!document.hidden) void previewRef.current?.play().catch(() => setPreviewPlaying(false))
-    openRef.current?.focus({ preventScroll: true })
+  function stop() {
+    const video = player.current
+    if (!video) return
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
   }
 
   if (minimized === null) return null
 
   return (
-    <aside className={styles.widget} aria-label="Official update">
+    <aside aria-label="Official update" className="pointer-events-auto shrink-0 text-[11px] md:text-[13px] font-semibold text-white">
       {minimized ? (
         <button
-          ref={restoreRef}
           type="button"
-          className={styles.restore}
-          onClick={() => toggleMinimized(false)}
+          ref={restoreButton}
+          onClick={() => minimize(false)}
+          aria-label="Restore official update"
+          className="inline-flex min-h-11 items-center gap-1 rounded-full bg-[#171717] px-2 shadow-lg md:px-3"
         >
-          <Play size={14} fill="currentColor" aria-hidden />
-          Official update
+          <Play size={13} aria-hidden /> Official update
         </button>
       ) : (
-        <div className={styles.card}>
+        <div className="relative aspect-[9/16] w-[90px] md:w-[124px] max-h-[45dvh] overflow-hidden rounded-xl bg-[#191919] shadow-lg ring-1 ring-white">
           <video
-            ref={previewRef}
+            ref={preview}
             src={previewUrl}
-            muted
-            loop
-            playsInline
-            preload="none"
-            aria-hidden
-            onPlaying={() => setPreviewPlaying(true)}
-            onPause={() => setPreviewPlaying(false)}
-            onError={() => setPreviewPlaying(false)}
+            muted playsInline loop preload="none"
+            aria-hidden="true"
+            onPlaying={() => setPreviewPaused(false)}
+            className="h-full w-full object-contain"
           />
           <button
-            ref={openRef}
             type="button"
-            className={styles.open}
-            aria-haspopup="dialog"
+            ref={watchButton}
             aria-label="Watch official update with sound"
-            onClick={openVideo}
+            aria-haspopup="dialog"
+            onClick={watch}
+            className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/80 via-transparent pb-2"
           >
-            <VolumeX className={styles.muted} size={14} aria-hidden />
-            {!previewPlaying ? <Play className={styles.play} size={22} fill="currentColor" aria-hidden /> : null}
+            <VolumeX className="absolute left-1.5 top-2 rounded-full bg-black/70 p-1" size={23} />
+            {previewPaused && <Play className="absolute top-1/2 -translate-y-1/2 rounded-full bg-black/70 p-1" size={30} />}
             Official update
           </button>
           <button
             type="button"
-            className={styles.minimize}
             aria-label="Minimize official update"
-            onClick={() => toggleMinimized(true)}
+            className="absolute -right-1 -top-1 grid size-11 place-items-center"
+            onClick={() => minimize(true)}
           >
-            <X size={15} aria-hidden />
+            <X className="rounded-full bg-black/70 p-1" size={24} />
           </button>
         </div>
       )}
-
       <dialog
-        ref={dialogRef}
-        className={styles.dialog}
+        ref={dialog}
         aria-label="Official update"
-        onClick={(event) => {
-          if (event.target === event.currentTarget) event.currentTarget.close()
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') event.stopPropagation()
-        }}
-        onClose={afterClose}
+        className="fixed inset-0 m-auto aspect-[9/16] w-[min(92vw,48dvh,460px)] overflow-hidden rounded-[14px] border-0 bg-[#111] p-0 text-white backdrop:bg-black/80"
+        onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }}
+        onClose={stop}
       >
         <video
-          ref={fullVideoRef}
-          controls
-          playsInline
-          preload="none"
-          aria-label="Official account update"
-          onError={() => {
-            if (dialogRef.current?.open) setPlaybackFailed(true)
-          }}
+          ref={player}
+          controls playsInline preload="none"
+          aria-label="Official update"
+          onError={() => { if (dialog.current?.open) setFailed(true) }}
+          className="h-full w-full object-contain"
         />
+        {failed && <a href={fullUrl} className="absolute inset-x-0 top-1/2 bg-black p-3 text-center underline">Open video</a>}
         <button
           type="button"
-          className={styles.close}
-          aria-label="Close video"
-          onClick={() => dialogRef.current?.close()}
+          aria-label="Close official update"
+          className="absolute right-1 top-1 grid size-11 place-items-center"
+          onClick={() => dialog.current?.close()}
         >
-          <X size={22} aria-hidden />
+          <X className="rounded-full bg-black/70 p-1.5" size={34} />
         </button>
-        {playbackFailed ? (
-          <a className={styles.fallback} href={videoUrl}>Open the original video</a>
-        ) : null}
       </dialog>
     </aside>
   )

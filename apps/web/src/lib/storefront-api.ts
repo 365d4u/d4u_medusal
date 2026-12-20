@@ -1204,6 +1204,14 @@ const DEFAULT_HERO_COPY = [
   },
 ] as const
 
+// The migrated homepage still references these three older clips. Match the asset
+// rather than its position so subsequent CMS edits and reordering remain effective.
+const MIGRATED_SHOWCASE_VIDEOS = new Map([
+  ['/c365/2025/10/h265/thm/CD25MAY457%E8%A7%86%E9%A2%91.mp4', '/videos/showcase/ct26novl019744.mp4'],
+  ['/c365/2025/10/h265/thm/PD-C0373%E8%A7%86%E9%A2%91.mp4', '/videos/showcase/ct26oct5256.mp4'],
+  ['/c365/2025/09/h265/thm/PD-C0286%E8%A7%86%E9%A2%91.mp4', '/videos/showcase/20261218-170705.mp4'],
+])
+
 export function projectHomepageSettings(raw: unknown): {
   announcement: TopAnnouncement
   announcements: TopAnnouncement[]
@@ -1312,13 +1320,13 @@ export function projectHomepageSettings(raw: unknown): {
     if (!rec) return
     const videoUrl = toSafeVideoUrl(rec.video_url)
     if (!videoUrl) return
-    const posterUrl = toSafeImageUrl(rec.poster_url)
+    const clip = MIGRATED_SHOWCASE_VIDEOS.get(new URL(videoUrl).pathname)
     const title = asNonEmptyString(rec.title, 120) ?? `365D4U Showcase ${index + 1}`
     videos.push({
       id: `video-${index + 1}`,
       title,
-      videoUrl,
-      posterUrl,
+      videoUrl: clip ?? videoUrl,
+      posterUrl: clip ? null : toSafeImageUrl(rec.poster_url),
     })
   })
 

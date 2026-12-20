@@ -6,6 +6,7 @@ import {
   useId,
   useRef,
   useState,
+  type ReactNode,
   type MouseEvent as ReactMouseEvent,
 } from 'react'
 import { usePathname } from 'next/navigation'
@@ -96,9 +97,7 @@ function getPositionClasses(
     // On mobile listing routes, lift strictly above the centered Filter & Sort pill (bottom 24px..70px)
     return 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6'
   }
-  // On mobile/narrow viewports (< 768px), lift above bottom-left DailyShipmentsToast (~66px + 12px bottom)
-  // so collapsed trigger (320px) and expanded panel (360px/390px) have zero coordinate overlap.
-  return 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6'
+  return 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
 }
 
 function getPanelMaxHeightClasses(
@@ -112,8 +111,7 @@ function getPanelMaxHeightClasses(
     // Reserves mobile bottom offset (82px) + trigger (48px) + gap (12px) + 12px top margin = 154px
     return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-110px)]'
   }
-  // Reserves mobile bottom offset (88px) + trigger (48px) + gap (12px) + 12px top margin = 160px
-  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-160px)] md:max-h-[calc(100dvh-110px)]'
+  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-84px)] md:max-h-[calc(100dvh-110px)]'
 }
 
 function isElementFocusableAndVisible(
@@ -153,9 +151,9 @@ function isElementFocusableAndVisible(
  * - Silently omitted on `/checkout`, `/pay`, `/pay/*`, `/payit/*`, `/account/*`, `/cart`,
  *   and static 404 fallback routes for silent prefixes.
  * - Smart mobile anti-overlap positioning on `/product/*` (above sticky bar), catalog
- *   listing routes (above centered `Filter & Sort` pill), and default routes (above DailyShipmentsToast).
+ *   listing routes (above centered `Filter & Sort` pill), and default routes (below the orders card).
  */
-export function FloatingContactWidget() {
+export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const pathname = usePathname()
   const { unreadCount } = useCrispUiState()
   const [mounted, setMounted] = useState(false)
@@ -192,6 +190,8 @@ export function FloatingContactWidget() {
       ? getFloatingContactLayoutMode(normalizedRouterPathname)
       : resolveFloatingContactLayoutMode(pathname, browserPathname)
 
+  const updatesRef = useRef<HTMLDivElement>(null)
+  const [updatesOverlap, setUpdatesOverlap] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -346,6 +346,7 @@ export function FloatingContactWidget() {
   useEffect(() => {
     if (layoutMode !== 'pdp' || typeof window === 'undefined') {
       setPdpBottomOffsetPx(null)
+      setUpdatesOverlap(false)
       setPdpMobileZoneHidden(false)
       return
     }
@@ -432,6 +433,19 @@ export function FloatingContactWidget() {
         }
       }
 
+      // Keep the purchase controls clickable as they scroll behind the floating updates.
+      const protectedRects = [primaryCtaRow, priceNoteEl]
+        .map(el => el?.getBoundingClientRect())
+        .filter((rect): rect is DOMRect => !!rect && rect.width > 0 && rect.height > 0)
+      const overlap = !stickyVisible && Array.from(updatesRef.current?.children ?? []).some(el => {
+        const box = el.getBoundingClientRect()
+        return protectedRects.some(rect =>
+          rect.left < box.right && rect.right > box.left &&
+          rect.top < box.bottom && rect.bottom > box.top
+        )
+      })
+      setUpdatesOverlap(overlap)
+
       const overrideValue = nextBottom !== baseBottom ? nextBottom : null
       setPdpBottomOffsetPx((prev) =>
         prev === overrideValue ? prev : overrideValue
@@ -514,12 +528,15 @@ export function FloatingContactWidget() {
     }
   }, [layoutMode, pathname])
 
-  if (layoutMode === 'hidden') {
-    return null
-  }
+  if (!mounted) return null
 
-  const positionClasses = getPositionClasses(layoutMode)
-  const panelMaxHeightClasses = getPanelMaxHeightClasses(layoutMode)
+  const showContact = layoutMode !== 'hidden'
+  const positionClasses = showContact
+    ? getPositionClasses(layoutMode)
+    : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
+      ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+104px)] lg:bottom-6'
+      : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
+  const panelMaxHeightClasses = showContact ? getPanelMaxHeightClasses(layoutMode) : ''
   const hideForMobileProtectedZone =
     layoutMode === 'pdp' && pdpMobileZoneHidden && !open
   const dynamicBottomStyle =
@@ -535,7 +552,7 @@ export function FloatingContactWidget() {
         }
       : undefined
 
-  return (
+  const contact = showContact && (
     <aside
       ref={rootRef}
       aria-label="365D4U direct contact concierge"
@@ -618,5 +635,20 @@ export function FloatingContactWidget() {
         ) : null}
       </button>
     </aside>
+  )
+
+  return (
+    <>
+      <div
+        ref={updatesRef}
+        style={dynamicBottomStyle}
+        className={`pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${positionClasses} ${
+          showContact ? '[--order-offset:60px]' : '[--order-offset:0px]'
+        } ${open || hideForMobileProtectedZone || updatesOverlap ? 'invisible' : ''}`}
+      >
+        {children}
+      </div>
+      {contact}
+    </>
   )
 }

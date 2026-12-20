@@ -50,7 +50,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     )
     assert.deepEqual(liveOfferCard, { label: 'HOLIDAY DROP', tone: 'flash' })
 
-    // Bespoke / requiresQuote -> muted BESPOKE (even on Fresh Drops or Collections)
+    // Quote cards already show Custom Quote below the title.
     const bespokeCard = deriveWhatsHotMicroTag(
       {
         isFlashSale: false,
@@ -64,7 +64,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
       null,
       'NEW ARRIVAL'
     )
-    assert.deepEqual(bespokeCard, { label: 'BESPOKE', tone: 'muted' })
+    assert.equal(bespokeCard, null)
 
     // Standard priced item across Fresh Drops, What's Hot tabs, and Collection tabs
     const baseStandard = {

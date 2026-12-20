@@ -9,7 +9,6 @@ import {
   ProductShelfCarousel,
   type ShelfTabItem,
 } from '@/components/storefront/ProductShelfCarousel'
-import { StatementVideo } from '@/components/storefront/StatementVideo'
 import { VerifiedReviewsIsland } from '@/components/storefront/VerifiedReviewsIsland'
 import { VideoShowcaseSection } from '@/components/storefront/VideoShowcaseSection'
 import { WhatsHotShowcase } from '@/components/storefront/WhatsHotShowcase'
@@ -89,7 +88,6 @@ export default async function StorefrontHomePage() {
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">
       <HeroBanner slides={heroSlides} />
-      {data.statementVideo ? <StatementVideo {...data.statementVideo} /> : null}
 
       {/* 2. Scrolling Craftsmanship / Setting Styles Marquee */}
       {!hasLiveSaleProducts ? <BrandScrollMarquee /> : null}
