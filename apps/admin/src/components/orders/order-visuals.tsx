@@ -172,6 +172,8 @@ export function formatOrderSourceLabel(
       return t('CRM 会话', 'CRM Inbox')
     case 'customization':
       return t('定制中心', 'Customization')
+    case 'storefront_self_serve':
+      return t('高定自助定金', 'Self-Serve Deposit')
     case 'manual_invoice':
       return t('支付账单', 'Payment Bill')
     default:

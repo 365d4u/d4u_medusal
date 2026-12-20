@@ -4,7 +4,7 @@ import type { FulfillmentStageNo } from './threshold-policy'
 
 export const ORDER_FILTERS = {
   order_kind: ['standard', 'custom', 'invoice'],
-  source: ['storefront', 'admin_workbench', 'crm_inbox', 'customization', 'manual_invoice'],
+  source: ['storefront', 'admin_workbench', 'crm_inbox', 'customization', 'manual_invoice', 'storefront_self_serve'],
   order_status: ['active', 'cancelled', 'completed', 'review'],
   payment_status: ['unpaid', 'partial', 'settled', 'overpaid', 'review'],
   refund_status: ['none', 'pending', 'partial', 'full', 'review'],

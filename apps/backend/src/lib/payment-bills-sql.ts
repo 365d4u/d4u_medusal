@@ -1,3 +1,4 @@
+import { depositSql } from './deposit-bill'
 import { decimal } from '../adapters/order-center-invoices'
 import { oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
 import { ordinaryOrderSql } from './custom-native-order'
@@ -259,7 +260,7 @@ function legacySql(search: boolean, both: boolean, selected: boolean) {
 
 // Migration decisions precede all filters, including source. A number alone is
 // never an association. An operator with just one grant only queries that source.
-export function billProjection(native: boolean, legacy: boolean, search: boolean, selected: boolean) {
+export function billProjection(native: boolean, legacy: boolean, search: boolean, selected: boolean, deposits = false) {
   const both = native && legacy
   // Keep bind positions stable for both single-source variants.
   const args = 'args AS (SELECT $1::text AS env,$2::text AS term,$3::int[] AS numbers)'
@@ -287,6 +288,15 @@ export function billProjection(native: boolean, legacy: boolean, search: boolean
       refunded,matches OR native_matches AS matches,
       CASE WHEN native_paid AND collected THEN array_append(issues,'DUAL_PATH_CAPTURE') ELSE issues END AS issues
     FROM legacy WHERE linked IS NULL OR (collected AND (NOT native_paid OR (receipt_debit AND NOT same_capture)))`)
+  if (deposits) {
+    ctes.push(`deposits AS MATERIALIZED (${depositSql(selected ? 'selected' : 'list')})`)
+    const term = match(`number,ref,info->>'customer_email',info->>'customer_name',info->>'customer_phone',info->>'preferred_contact',
+      regexp_replace(info->>'customer_phone','[^0-9]','','g'),info->>'reference_product_title',info->>'reference_product_sku'`)
+    branches.push(`SELECT 'self_serve_deposit'::text AS source,number,ref,medusa_id,created_at,paid_at,
+      'payment_captured_at'::text AS basis,gross,gross AS captured,'paid'::text AS state,gateway,tx,NULL::text AS paypal,info,
+      NULL::text AS woo_number,'self_serve_deposit'::text AS origin,refunded,${search ? term : 'true'} AS matches,
+      CASE WHEN refunded>gross THEN ARRAY['INVOICE_MISMATCH'] ELSE ARRAY[]::text[] END AS issues FROM deposits`)
+  }
   return ctes.join(',\n') + `, combined AS (${branches.join('\nUNION ALL\n')}), bills AS (
     SELECT *,source||':'||ref AS bill_key,
       CASE WHEN refunded>0 AND refunded>=captured THEN 'refunded' WHEN refunded>0 THEN 'partially_refunded'

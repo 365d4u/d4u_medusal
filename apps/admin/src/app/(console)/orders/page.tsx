@@ -11,6 +11,7 @@ import {
 import { AlertTriangle, Download, RefreshCw, Search } from 'lucide-react'
 import { adminApi } from '@/lib/api-client'
 import type { CustomOrderRecord, OrderTotalBucket } from '@/lib/admin-types'
+import { formatPhase4OrderError } from '@/lib/phase4-orders-api'
 import {
   formatCurrencyBucketsSummary,
   formatMinorAmount,
@@ -72,7 +73,8 @@ function AllOrdersContent() {
   const [offset, setOffset] = React.useState(0)
 
   const [loading, setLoading] = React.useState(true)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [loadErrorObj, setLoadErrorObj] = React.useState<unknown>(null)
+  const loadError = loadErrorObj ? formatPhase4OrderError(loadErrorObj, locale) : null
   const [rows, setRows] = React.useState<UnifiedOrderRow[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
   const [totalsByCurrency, setTotalsByCurrency] = React.useState<OrderTotalBucket[]>([])
@@ -145,13 +147,15 @@ function AllOrdersContent() {
       paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
         ? adminApi.listCustomOrders({ status: 'active', limit: 1 })
         : Promise.resolve(null),
-      adminApi.listOrderCenterOrders({
-        order_kind: 'standard',
-        order_status: 'active',
-        payment_status: 'settled',
-        fulfillment_status: 'unfulfilled',
-        limit: 1,
-      }),
+      permissions.canAccessNativeOrders
+        ? adminApi.listOrderCenterOrders({
+            order_kind: 'standard',
+            order_status: 'active',
+            payment_status: 'settled',
+            fulfillment_status: 'unfulfilled',
+            limit: 1,
+          })
+        : Promise.resolve(null),
       paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
         ? adminApi.listPaymentCards({ status: 'open', limit: 50 })
         : Promise.resolve(null),
@@ -166,9 +170,9 @@ function AllOrdersContent() {
     }
 
     let readyStandard: number | null = null
-    if (readyStdRes.status === 'fulfilled') {
+    if (readyStdRes.status === 'fulfilled' && readyStdRes.value) {
       readyStandard = readyStdRes.value.count
-    } else {
+    } else if (readyStdRes.status === 'rejected') {
       errors.push(readyStdRes.reason?.message || 'Standard KPI failed')
     }
 
@@ -195,12 +199,17 @@ function AllOrdersContent() {
       ...(activeCustom !== null ? { customOrders: activeCustom } : {}),
       ...(openCards !== null ? { openCards } : {}),
     }))
-  }, [paymentCardsWorkbenchEnabled, permissions.canAccessCustomOrders, setSidebarCounts])
+  }, [
+    paymentCardsWorkbenchEnabled,
+    permissions.canAccessCustomOrders,
+    permissions.canAccessNativeOrders,
+    setSidebarCounts,
+  ])
 
   const loadPage = React.useCallback(async () => {
     const seq = ++reqSeqRef.current
     setLoading(true)
-    setLoadError(null)
+    setLoadErrorObj(null)
 
     const orderKindParam =
       tab === 'custom' || tab === 'custom_ready'
@@ -278,7 +287,7 @@ function AllOrdersContent() {
       setRows([])
       setTotalCount(0)
       setTotalsByCurrency([])
-      setLoadError(err instanceof Error ? err.message : 'Failed to load orders')
+      setLoadErrorObj(err)
     } finally {
       if (seq === reqSeqRef.current) setLoading(false)
     }
@@ -455,7 +464,9 @@ function AllOrdersContent() {
         id: 'action',
         header: () => <div className="text-right">{t('操作', 'Action')}</div>,
         cell: ({ row }) => {
-          const badge = resolveUnifiedOrderBadge(row.original, t)
+          const badge = resolveUnifiedOrderBadge(row.original, t, {
+            paymentCardsWorkbenchEnabled,
+          })
           return (
             <div className="text-right">
               <Button
@@ -475,7 +486,7 @@ function AllOrdersContent() {
         },
       },
     ],
-    [locale, openDetail, t]
+    [locale, openDetail, paymentCardsWorkbenchEnabled, t]
   )
 
   const table = useReactTable({

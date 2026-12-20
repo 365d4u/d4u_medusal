@@ -220,14 +220,14 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
   const signingKey = scope.resolve('configModule').projectConfig.http.jwtSecret
   const eventSink = scope.resolve<CustomDomainEventSink>('customDomainEventSink', { allowUnregistered: true }) ?? customOutbox
   const gateway = scope.resolve<import('./custom-payment-gateway').CustomPaymentGatewayAdapter | CaptureVerifier>('customPaymentGateway', { allowUnregistered: true })
-  return {
+  const runtime: CustomizationRuntime = {
     reader: { query: pool.query.bind(pool), snapshot: run => pgTransaction(pool, 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY', run) },
     returnRefSecret: typeof signingKey === 'string' || Buffer.isBuffer(signingKey) ? signingKey : undefined,
     acl, gateway: gateway && 'verifyCapture' in gateway ? gateway : undefined,
     intentGateway: gateway && 'createSession' in gateway ? gateway : createCustomPaymentGateway(),
     oceanPolicy: async () => (await paymentSettings(process.env.DATABASE_URL!)).ocean,
     async transaction(run) {
-      const observers: ((db: Connection) => Promise<unknown>)[] = []
+      const observers: ((db: Connection, runtime: CustomizationRuntime) => Promise<unknown>)[] = []
       const committed = await pgTransaction(pool, 'BEGIN', async db => {
         const changed=new Set<string>()
         const result=await run({ query: db.query.bind(db), eventSink, afterCommit: work=>observers.push(work), observeOrder:id=>changed.add(id),
@@ -236,8 +236,9 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
         for (const id of [...changed].sort()) await recordOrderEvents(db,id)
         return result
       })
-      for (const work of observers) bestEffort(()=>work(pool))
+      for (const work of observers) bestEffort(()=>work(pool,runtime))
       return committed
     },
   }
+  return runtime
 }

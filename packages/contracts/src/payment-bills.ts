@@ -1,6 +1,6 @@
 // Staff read model. All monetary values are integer cents. Timestamps are ISO 8601.
-export const PAYMENT_BILL_SOURCES = ['medusa_invoice', 'woo_legacy'] as const
-export const PAYMENT_BILL_ORIGINS = ['manual', 'crm', 'woo_migrated', 'woo_legacy', 'woo_mobile'] as const
+export const PAYMENT_BILL_SOURCES = ['medusa_invoice', 'woo_legacy', 'self_serve_deposit'] as const
+export const PAYMENT_BILL_ORIGINS = ['manual', 'crm', 'woo_migrated', 'woo_legacy', 'woo_mobile', 'self_serve_deposit'] as const
 export const PAYMENT_BILL_STATUSES = [
   'paid', 'unpaid', 'partially_refunded', 'refunded', 'failed', 'on_hold', 'canceled', 'pending_review',
 ] as const
@@ -18,7 +18,7 @@ export interface PaymentBillsQuery {
   q?: string
   status?: PaymentBillStatus
   risk?: PaymentBillRiskStatus
-  source?: PaymentBillSource
+  source?: PaymentBillSource | 'woo_receipt'
   origin?: PaymentBillOrigin
   gateway?: string
   date_preset?: typeof PAYMENT_BILL_DATES[number]
@@ -44,7 +44,29 @@ export interface PaymentBillRef {
   ref: string
 }
 
+/** Reference design and the customer's request. No physical fulfillment SKU or checkout token. */
+export interface SelfServeDepositFields {
+  custom_order_id: string
+  custom_order_no: string
+  reference_product_id: string | null
+  reference_product_title: string
+  reference_product_sku: string | null
+  reference_product_handle: string | null
+  reference_product_thumbnail_url: string | null
+  customer_email: string
+  customer_phone: string | null
+  customization_notes: string | null
+  preferred_contact: string | null
+  metal_preference: string | null
+  size_note: string | null
+  payment_method_label: string
+}
+
+export const SELF_SERVE_PDF_ERROR = 'PDF_NOT_AVAILABLE_FOR_SELF_SERVE_DEPOSIT'
+
 export interface PaymentBillListItem extends PaymentBillRef {
+  pdf_available: boolean
+  self_serve_deposit: SelfServeDepositFields | null
   bill_key: string
   origin: PaymentBillOrigin
   display_number: string

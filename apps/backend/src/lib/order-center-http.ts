@@ -42,6 +42,8 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
         return res.status(202).json(replay)
       }
       if (mode==='action') {
+        if (area==='admin' && !access.manage)
+          throw new ContractValidationError('ORDER_ACCESS_DENIED','Order access denied')
         if (Object.keys(req.query).length) throw new ContractValidationError('INVALID_ORDER_ACTION','Unexpected query')
         const grant=req.staff_grant
         const actor: Actor=area==='store' ? {type:'customer',id:access.customerId!}
@@ -55,7 +57,9 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
         throw new ContractValidationError('INVALID_ORDER_QUERY', 'Expected an order ID only')
       const query = parseOrderQuery(req.query)
       const { reader } = customizationRuntime(req.scope)
-      const result = await readOrderCenter(reader, access, query, id)
+      // This additional scope is only passed to reads. Commands retain their original kinds.
+      const result = await readOrderCenter(reader, area==='admin' && !access.manage
+        ? {...access,readSelfServe:true} : access, query, id)
       return res.status(200).json(result)
     } catch (error) {
       if (error instanceof UnpaidShippingBills) return res.status(409).json(error.response())

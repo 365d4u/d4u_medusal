@@ -37,7 +37,7 @@ async function trackedFixture(t: TestContext) {
   const transaction = rt.transaction
   rt.transaction = async run=>{
     const callbacks: (()=>Promise<unknown>)[] = []
-    const result = await transaction(tx=>run({...tx,afterCommit:fn=>callbacks.push(()=>fn(pg))}))
+    const result = await transaction(tx=>run({...tx,afterCommit:fn=>callbacks.push(()=>fn(pg,rt))}))
     for (const work of callbacks) await work()
     return result
   }

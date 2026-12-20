@@ -15,7 +15,7 @@ import {
   Scale,
   ShoppingBag,
 } from 'lucide-react'
-import type { PaymentBillListItem, PaymentBillsListResponse } from '@d4u/contracts'
+import type { PaymentBillListItem, PaymentBillSource, PaymentBillsListResponse } from '@d4u/contracts'
 import { adminApi } from '@/lib/api-client'
 import {
   formatCurrencyBucketsSummary,
@@ -27,11 +27,14 @@ import {
 import {
   billStatusTone,
   encodeBillQueryParam,
+  formatPaymentBillsError,
   formatShanghaiDateTime,
+  formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
+  getBillPaymentMethodLabel,
   resolveEffectiveVisibleSources,
-  translateBillGateway,
   translateBillOrigin,
+  translateBillSource,
   translateBillStatus,
   translateBillTimeBasis,
   truncateId,
@@ -89,38 +92,55 @@ function PaymentBillsFocusedDashboard() {
     data: null,
   })
 
+  const reqSeqRef = React.useRef(0)
+  const abortRef = React.useRef<AbortController | null>(null)
+
   const loadAll = React.useCallback(async () => {
-    setBillsSlice({ loading: true, error: null, data: null })
-    setStandardKpi({ loading: true, error: null, data: null })
-    setAnomaliesKpi({ loading: true, error: null, data: null })
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const seq = ++reqSeqRef.current
+
+    setBillsSlice(prev => ({ loading: true, error: null, data: prev.data }))
+    setStandardKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setAnomaliesKpi(prev => ({ loading: true, error: null, data: prev.data }))
 
     const [billsRes, stdPendingRes, allOrdersRes, anomaliesRes] = await Promise.allSettled([
       permissions.canAccessPaymentBills
-        ? adminApi.listPaymentBills({ sort: 'paid_desc', limit: 10 })
+        ? adminApi.listPaymentBills({ sort: 'paid_desc', limit: 10 }, controller.signal)
         : Promise.resolve(null),
       permissions.canAccessNativeOrders
-        ? adminApi.listOrderCenterOrders({
-            order_kind: 'standard',
-            order_status: 'active',
-            payment_status: 'settled',
-            fulfillment_status: 'unfulfilled',
-            limit: 1,
-          })
+        ? adminApi.listOrderCenterOrders(
+            {
+              order_kind: 'standard',
+              order_status: 'active',
+              payment_status: 'settled',
+              fulfillment_status: 'unfulfilled',
+              limit: 1,
+            },
+            controller.signal
+          )
         : Promise.resolve(null),
       permissions.canAccessOrders
-        ? adminApi.listOrderCenterOrders({ limit: 1 })
+        ? adminApi.listOrderCenterOrders({ limit: 1 }, controller.signal)
         : Promise.resolve(null),
       permissions.canAccessFinance
-        ? adminApi.listPaymentAnomalies({ limit: 50 })
+        ? adminApi.listPaymentAnomalies({ limit: 50 }, controller.signal)
         : Promise.resolve(null),
     ])
+
+    // P1-4: Drop stale or aborted responses so an earlier slow request NEVER overwrites fresher KPIs/counts
+    if (controller.signal.aborted || seq !== reqSeqRef.current) return
 
     if (billsRes.status === 'fulfilled' && billsRes.value) {
       setBillsSlice({ loading: false, error: null, data: billsRes.value })
     } else if (billsRes.status === 'rejected') {
       setBillsSlice({
         loading: false,
-        error: billsRes.reason?.message || t('支付账单加载失败', 'Payment bills unavailable'),
+        error: formatPaymentBillsError(billsRes.reason, locale, {
+          zh: '支付账单加载失败，请稍后重试。',
+          en: 'Payment bills unavailable.',
+        }),
         data: null,
       })
     } else {
@@ -136,7 +156,10 @@ function PaymentBillsFocusedDashboard() {
     } else if (stdPendingRes.status === 'rejected') {
       setStandardKpi({
         loading: false,
-        error: stdPendingRes.reason?.message || t('待发货现货统计加载失败', 'Standard orders unavailable'),
+        error: formatPaymentBillsError(stdPendingRes.reason, locale, {
+          zh: '待发货现货统计加载失败。',
+          en: 'Standard orders unavailable.',
+        }),
         data: null,
       })
     } else {
@@ -150,7 +173,10 @@ function PaymentBillsFocusedDashboard() {
     } else if (anomaliesRes.status === 'rejected') {
       setAnomaliesKpi({
         loading: false,
-        error: anomaliesRes.reason?.message || 'Anomalies unavailable',
+        error: formatPaymentBillsError(anomaliesRes.reason, locale, {
+          zh: '收款异常统计加载失败。',
+          en: 'Anomalies unavailable.',
+        }),
         data: null,
       })
     } else {
@@ -173,11 +199,15 @@ function PaymentBillsFocusedDashboard() {
     permissions.canAccessOrders,
     permissions.canAccessFinance,
     setSidebarCounts,
-    t,
+    locale,
   ])
 
   React.useEffect(() => {
     void loadAll()
+    return () => {
+      abortRef.current?.abort()
+      reqSeqRef.current += 1
+    }
   }, [loadAll])
 
   const authorizedSources = React.useMemo(
@@ -186,18 +216,28 @@ function PaymentBillsFocusedDashboard() {
         isSuperAdmin: permissions.isSuperAdmin,
         canAccessManualInvoices: permissions.canAccessManualInvoices,
         canAccessNativeOrders: permissions.canAccessNativeOrders,
+        canAccessCustomOrders: permissions.canAccessCustomOrders,
       }),
-    [permissions.isSuperAdmin, permissions.canAccessManualInvoices, permissions.canAccessNativeOrders]
+    [
+      permissions.isSuperAdmin,
+      permissions.canAccessManualInvoices,
+      permissions.canAccessNativeOrders,
+      permissions.canAccessCustomOrders,
+    ]
   )
-  const serverVisibleSourcesKey = (billsSlice.data?.visible_sources || []).join(',')
+  const hasServerVisibleSources =
+    billsSlice.data !== null && Array.isArray(billsSlice.data.visible_sources)
+  const serverVisibleSourcesKey = hasServerVisibleSources
+    ? billsSlice.data!.visible_sources.join(',')
+    : ''
   const effectiveSources = React.useMemo(() => {
-    const serverVisible = serverVisibleSourcesKey
-      ? (serverVisibleSourcesKey.split(',') as Array<'medusa_invoice' | 'woo_legacy'>)
+    const serverVisible = hasServerVisibleSources
+      ? serverVisibleSourcesKey
+        ? (serverVisibleSourcesKey.split(',') as PaymentBillSource[])
+        : []
       : null
     return resolveEffectiveVisibleSources(authorizedSources, serverVisible)
-  }, [authorizedSources, serverVisibleSourcesKey])
-  const showMedusaBreakdown = effectiveSources.includes('medusa_invoice')
-  const showWooBreakdown = effectiveSources.includes('woo_legacy')
+  }, [authorizedSources, hasServerVisibleSources, serverVisibleSourcesKey])
 
   const summary = billsSlice.data?.summary ?? null
   // P2-3: Strictly filter "Recent Paid Bills" to bills with a real paid_at timestamp (while keeping full-scope summary KPIs)
@@ -205,8 +245,11 @@ function PaymentBillsFocusedDashboard() {
     () => (billsSlice.data?.items || []).filter(bill => Boolean(bill.paid_at)),
     [billsSlice.data?.items]
   )
-  const medusaToday = summary?.today_by_source?.medusa_invoice ?? { count: 0, gross_cents: 0 }
-  const wooToday = summary?.today_by_source?.woo_legacy ?? { count: 0, gross_cents: 0 }
+  const breakdownEntries = effectiveSources.map(src => ({
+    source: src,
+    label: translateBillSource(src, locale),
+    stats: summary?.today_by_source?.[src] ?? { count: 0, gross_cents: 0 },
+  }))
 
   return (
     <div className="space-y-6" data-testid="dashboard-payment-bills-focus">
@@ -243,7 +286,13 @@ function PaymentBillsFocusedDashboard() {
               </Link>
             </Button>
           )}
-          <Button variant="outline" size="sm" className="h-9" onClick={() => void loadAll()}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9"
+            onClick={() => void loadAll()}
+            data-testid="dashboard-refresh-btn"
+          >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>{t('刷新', 'Refresh')}</span>
           </Button>
@@ -260,14 +309,18 @@ function PaymentBillsFocusedDashboard() {
       >
         <Card className="border-[#E5E2DC] dark:border-border" data-testid="kpi-today-paid">
           <CardContent className="p-5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground shrink-0">
                 <Calendar className="h-3.5 w-3.5" />
-                <span>{t('今日实付', 'Paid Today')}</span>
+                <span>{t('今日实付', "Today's Paid")}</span>
               </span>
               {summary?.shanghai_date && (
-                <Badge variant="muted" className="text-[10px] tabular-nums" data-testid="dashboard-shanghai-date">
-                  {summary.shanghai_date}
+                <Badge
+                  variant="muted"
+                  className="text-[10px] font-normal tabular-nums"
+                  data-testid="dashboard-shanghai-date"
+                >
+                  {formatTodayPaidDateTzLabel(summary.shanghai_date, locale)}
                 </Badge>
               )}
             </div>
@@ -286,18 +339,12 @@ function PaymentBillsFocusedDashboard() {
                   </span>
                 </div>
                 <div className="text-[11px] text-muted-foreground tabular-nums space-y-0.5" data-testid="dashboard-today-breakdown">
-                  {showMedusaBreakdown && (
-                    <div>
-                      {t('新账单', 'New')}: {medusaToday.count} {t('笔', '')} ·{' '}
-                      {formatMoney(medusaToday.gross_cents, 'usd', { compactWhole: true })}
+                  {breakdownEntries.map(entry => (
+                    <div key={entry.source} data-testid={`dashboard-today-breakdown-${entry.source}`}>
+                      {entry.label}: {entry.stats.count} {t('笔', '')} ·{' '}
+                      {formatMoney(entry.stats.gross_cents, 'usd', { compactWhole: true })}
                     </div>
-                  )}
-                  {showWooBreakdown && (
-                    <div>
-                      {t('老 Woo', 'Woo')}: {wooToday.count} {t('笔', '')} ·{' '}
-                      {formatMoney(wooToday.gross_cents, 'usd', { compactWhole: true })}
-                    </div>
-                  )}
+                  ))}
                 </div>
               </>
             ) : (
@@ -409,7 +456,7 @@ function PaymentBillsFocusedDashboard() {
               <TableHeader>
                 <TableRow className="border-b border-[#E5E2DC] dark:border-border">
                   <TableHead>{t('单号 / 标题', 'Bill / Title')}</TableHead>
-                  <TableHead>{t('实付时间 (上海)', 'Paid Time (SH)')}</TableHead>
+                  <TableHead>{t('实付时间 (UTC+8)', 'Paid At (UTC+8)')}</TableHead>
                   <TableHead className="text-right">{t('金额', 'Amount')}</TableHead>
                   <TableHead>{t('渠道 / 流水', 'Channel / Tx')}</TableHead>
                   <TableHead>{t('客户 / 邮箱', 'Customer / Email')}</TableHead>
@@ -432,13 +479,24 @@ function PaymentBillsFocusedDashboard() {
                       data-testid={`dashboard-bill-row-${bill.bill_key}`}
                     >
                       <TableCell className="min-w-[180px] max-w-[250px]">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-semibold text-foreground tabular-nums">
-                            #{bill.display_number}
+                            {bill.source === 'self_serve_deposit'
+                              ? bill.display_number
+                              : `#${bill.display_number}`}
                           </span>
-                          <Badge variant="muted" className="px-1.5 py-0 text-[10px] font-normal">
-                            {translateBillOrigin(bill.origin, locale)}
-                          </Badge>
+                          {bill.source === 'self_serve_deposit' ? (
+                            <Badge
+                              variant="outline"
+                              className="px-1.5 py-0 text-[10px] font-medium border-[#0B0B0B]/20 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+                            >
+                              {translateBillSource('self_serve_deposit', locale)}
+                            </Badge>
+                          ) : (
+                            <Badge variant="muted" className="px-1.5 py-0 text-[10px] font-normal">
+                              {translateBillOrigin(bill.origin, locale)}
+                            </Badge>
+                          )}
                         </div>
                         <div className="text-xs text-muted-foreground truncate mt-0.5">
                           {bill.title || '—'}
@@ -464,7 +522,7 @@ function PaymentBillsFocusedDashboard() {
                       </TableCell>
                       <TableCell className="min-w-[130px] max-w-[180px]">
                         <div className="text-xs text-foreground truncate">
-                          {translateBillGateway(bill.gateway, locale)}
+                          {getBillPaymentMethodLabel(bill, locale)}
                         </div>
                         <div className="text-[11px] font-mono text-muted-foreground truncate">
                           {truncateId(txId, 7, 5)}
@@ -587,41 +645,53 @@ function LegacyWorkbenchDashboard() {
 
   const [selectedOrder, setSelectedOrder] = React.useState<UnifiedOrderRow | null>(null)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  const legacyReqSeqRef = React.useRef(0)
+  const legacyAbortRef = React.useRef<AbortController | null>(null)
 
   const loadAll = React.useCallback(async () => {
-    setCustomKpi({ loading: true, error: null, data: null })
-    setStandardKpi({ loading: true, error: null, data: null })
-    setCardsKpi({ loading: true, error: null, data: null })
-    setAlertsKpi({ loading: true, error: null, data: null })
-    setRecentSlice({ loading: true, error: null, data: null })
+    legacyAbortRef.current?.abort()
+    const controller = new AbortController()
+    legacyAbortRef.current = controller
+    const seq = ++legacyReqSeqRef.current
+
+    setCustomKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setStandardKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setCardsKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setAlertsKpi(prev => ({ loading: true, error: null, data: prev.data }))
+    setRecentSlice(prev => ({ loading: true, error: null, data: prev.data }))
 
     const [customRes, stdPendingRes, recentOcRes, cardsRes, anomaliesRes, outboxRes] =
       await Promise.allSettled([
         permissions.canAccessCustomOrders
-          ? adminApi.listCustomOrders({ status: 'active', limit: 20 })
+          ? adminApi.listCustomOrders({ status: 'active', limit: 20 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessOrders
-          ? adminApi.listOrderCenterOrders({
-              order_kind: 'standard',
-              order_status: 'active',
-              payment_status: 'settled',
-              fulfillment_status: 'unfulfilled',
-              limit: 1,
-            })
+          ? adminApi.listOrderCenterOrders(
+              {
+                order_kind: 'standard',
+                order_status: 'active',
+                payment_status: 'settled',
+                fulfillment_status: 'unfulfilled',
+                limit: 1,
+              },
+              controller.signal
+            )
           : Promise.resolve(null),
         permissions.canAccessOrders
-          ? adminApi.listOrderCenterOrders({ limit: 8 })
+          ? adminApi.listOrderCenterOrders({ limit: 8 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessCustomOrders
-          ? adminApi.listPaymentCards({ status: 'open', limit: 50 })
+          ? adminApi.listPaymentCards({ status: 'open', limit: 50 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessFinance
-          ? adminApi.listPaymentAnomalies({ limit: 50 })
+          ? adminApi.listPaymentAnomalies({ limit: 50 }, controller.signal)
           : Promise.resolve(null),
         permissions.canAccessCustomOrders && permissions.canAccessFinance
-          ? adminApi.listOutboxEvents({ status: 'dead_letter', limit: 1 })
+          ? adminApi.listOutboxEvents({ status: 'dead_letter', limit: 1 }, controller.signal)
           : Promise.resolve(null),
       ])
+
+    if (controller.signal.aborted || seq !== legacyReqSeqRef.current) return
 
     let activeCustomCount: number | undefined
     let openCardCount: number | undefined
@@ -758,6 +828,10 @@ function LegacyWorkbenchDashboard() {
 
   React.useEffect(() => {
     void loadAll()
+    return () => {
+      legacyAbortRef.current?.abort()
+      legacyReqSeqRef.current += 1
+    }
   }, [loadAll])
 
   const openOrder = (row: UnifiedOrderRow) => {

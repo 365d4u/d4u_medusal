@@ -29,7 +29,7 @@ test('scope and item validation apply even if global staff middleware is disable
   await assert.rejects(billAccess({staff_grant:grant}),{type:'unauthorized'})
   await assert.rejects(billAccess({auth_context,staff_grant:{...grant,enabled:false}}),{type:'forbidden'})
   const access = await billAccess({auth_context,staff_grant:grant})
-  assert.deepEqual(access.sources,['medusa_invoice'])
+  assert.deepEqual(access.sources,['medusa_invoice','self_serve_deposit'])
   const native = {source:'medusa_invoice',ref:'200027'}, woo = {source:'woo_legacy',ref:'189760~61~62'}
   assert.equal(billRefs(Array(20).fill(native),access).length,20)
   assert.throws(()=>billRefs([native,woo],access),{type:'forbidden'})
@@ -41,6 +41,24 @@ test('scope and item validation apply even if global staff middleware is disable
   assert.equal(allowsStaffRequest(grant,'GET','/admin/payment-bills/woo_legacy/1'),false)
   assert.equal(allowsStaffRequest(grant,'POST','/admin/payment-bills/medusa_invoice/1'),false)
   assert.equal(allowsStaffRequest({...grant,pages:['orders']},'GET','/admin/payment-bills/medusa_invoice/1'),false)
+})
+
+test('only deposit readers can resolve the custom reference and no read grant implies a write',async()=>{
+  const auth_context = {actor_type:'user',actor_id:'user'}
+  const ref = {source:'self_serve_deposit',ref:'co_abc'}
+  for (const page of ['invoices','orders','custom-orders']) {
+    const staff_grant = {...grant,pages:[page]}
+    const access=await billAccess({auth_context,staff_grant})
+    assert.equal(allowsStaffRequest(staff_grant,'GET','/admin/payment-bills/self_serve_deposit/co_abc'),page!=='orders')
+    if (page==='orders') assert.throws(()=>billRefs([ref],access),{type:'forbidden'})
+    else assert.deepEqual(billRefs([ref],access),[ref])
+    if (page==='custom-orders') continue
+    for (const path of ['custom-orders/drafts','payment-cards','payment-cards/card/cancel','payment-cards/card/payments',
+      'custom-orders/co_abc/quote-revisions','custom-orders/co_abc/advance-stage','custom-orders/co_abc/refunds',
+      'custom-orders/payment-intents/id/refund','custom-orders/refunds/id/close','order-center/orders/id/actions'])
+      assert.equal(allowsStaffRequest(staff_grant,'POST','/admin/'+path),false,path)
+    assert.equal(allowsStaffRequest(staff_grant,'PATCH','/admin/custom-orders/co_abc'),false)
+  }
 })
 
 test('only explicitly allowlisted values reach the read model and audit timeline',()=>{

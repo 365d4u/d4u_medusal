@@ -214,6 +214,25 @@ export function sanitizeReturnTo(raw: string | null | undefined, fallback = '/')
 }
 
 /**
+ * Builds the internal Next.js App Router target for redirecting an expired session
+ * to `/login` while preserving both internal pathname and query string (e.g. Feishu
+ * deep links like `/payment-bills?source=self_serve_deposit&q=...`).
+ * Never prefixes `basePath` because `router.replace(...)` adds `basePath` once.
+ */
+export function buildLoginRedirectTarget(
+  rawPathname: string | null | undefined,
+  rawSearch: string | null | undefined = ''
+): string {
+  const path = (rawPathname || '/').trim() || '/'
+  const search = typeof rawSearch === 'string' && rawSearch.startsWith('?') ? rawSearch : ''
+  const returnTo = sanitizeReturnTo(`${path}${search}`, '/')
+  if (!returnTo || returnTo === '/' || returnTo.startsWith('/login')) {
+    return '/login'
+  }
+  return `/login?returnTo=${encodeURIComponent(returnTo)}`
+}
+
+/**
  * Only allow navigating to an upstream `end_session_url` if it uses `https:`
  * or a localhost/loopback `http:` URL (prevents open redirect / javascript: XSS).
  */

@@ -31,12 +31,19 @@ import { formatMoney } from '@/lib/format'
 import {
   billStatusTone,
   encodeBillQueryParam,
+  formatPaymentBillPdfError,
+  formatPaymentBillsError,
   formatShanghaiDateTime,
+  formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
+  getBillPaymentMethodLabel,
+  isBillPdfExportable,
   parseBillQueryParam,
+  parseBillSourceQueryParam,
+  pruneSelectedBillsBySources,
   resolveEffectiveVisibleSources,
+  selectPageExportableBills,
   toggleBillSelection,
-  translateBillGateway,
   translateBillOrigin,
   translateBillSource,
   translateBillStatus,
@@ -74,9 +81,34 @@ import { CreatePaymentBillSheet } from '@/components/payment-bills/create-paymen
 import { PaymentBillDetailSheet } from '@/components/payment-bills/payment-bill-detail-sheet'
 
 const PAGE_SIZE = 50
+const SUPERSEDED_NAV_TTL_MS = 10_000
 
 type DatePreset = NonNullable<PaymentBillsQuery['date_preset']>
 type SortOption = NonNullable<PaymentBillsQuery['sort']>
+
+interface ManagedBillsUrlState {
+  source: string | null
+  q: string | null
+  bill: string | null
+  action: string | null
+}
+
+function readManagedUrlState(sp: Pick<URLSearchParams, 'get'>): ManagedBillsUrlState {
+  const source = sp.get('source')?.trim() || null
+  const q = sp.get('q') || null
+  const bill = sp.get('bill')?.trim() || null
+  const action = sp.get('action')?.trim() || null
+  return { source, q, bill, action }
+}
+
+function serializeManagedUrlState(state: ManagedBillsUrlState): string {
+  const sp = new URLSearchParams()
+  if (state.source) sp.set('source', state.source)
+  if (state.q) sp.set('q', state.q)
+  if (state.bill) sp.set('bill', state.bill)
+  if (state.action) sp.set('action', state.action)
+  return sp.toString()
+}
 
 function PaymentBillsContent() {
   const router = useRouter()
@@ -91,18 +123,26 @@ function PaymentBillsContent() {
         isSuperAdmin: permissions.isSuperAdmin,
         canAccessManualInvoices: permissions.canAccessManualInvoices,
         canAccessNativeOrders: permissions.canAccessNativeOrders,
+        canAccessCustomOrders: permissions.canAccessCustomOrders,
       }),
-    [permissions.isSuperAdmin, permissions.canAccessManualInvoices, permissions.canAccessNativeOrders]
+    [
+      permissions.isSuperAdmin,
+      permissions.canAccessManualInvoices,
+      permissions.canAccessNativeOrders,
+      permissions.canAccessCustomOrders,
+    ]
   )
 
-  // Filter & query state
+  // Filter & query state (initializes from URL deep links ?source=...&q=...)
   const [searchInput, setSearchInput] = React.useState(() => searchParams.get('q') || '')
   const [submittedQ, setSubmittedQ] = React.useState(() => searchParams.get('q') || '')
   const [datePreset, setDatePreset] = React.useState<DatePreset>('all')
   const [paidFrom, setPaidFrom] = React.useState('')
   const [paidTo, setPaidTo] = React.useState('')
   const [statusFilter, setStatusFilter] = React.useState<'all' | PaymentBillStatus>('all')
-  const [sourceFilter, setSourceFilter] = React.useState<'all' | PaymentBillSource>('all')
+  const [sourceFilter, setSourceFilter] = React.useState<'all' | PaymentBillSource>(() =>
+    parseBillSourceQueryParam(searchParams.get('source'), authorizedSources)
+  )
   const [riskFilter, setRiskFilter] = React.useState<'all' | PaymentBillRiskStatus>('all')
   const [sortBy, setSortBy] = React.useState<SortOption>('paid_desc')
   const [offset, setOffset] = React.useState(0)
@@ -111,8 +151,14 @@ function PaymentBillsContent() {
 
   // Data state
   const [loading, setLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
+  const [errorObj, setErrorObj] = React.useState<unknown>(null)
   const [data, setData] = React.useState<PaymentBillsListResponse | null>(null)
+  const error = errorObj
+    ? formatPaymentBillsError(errorObj, locale, {
+        zh: '加载支付账单失败，请稍后重试。',
+        en: 'Failed to load payment bills. Please try again.',
+      })
+    : null
 
   // Cross-page selection (keyed by bill_key, capped at PAYMENT_BILL_PDF_LIMIT = 20)
   const [selectedMap, setSelectedMap] = React.useState<Map<string, PaymentBillRef>>(() => new Map())
@@ -130,22 +176,224 @@ function PaymentBillsContent() {
 
   const reqSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
+  const batchPdfSeqRef = React.useRef(0)
+  const batchPdfAbortRef = React.useRef<{
+    controller: AbortController
+    sources: PaymentBillSource[]
+  } | null>(null)
 
-  // Stabilize on primitive key so repeated identical list responses NEVER re-trigger fetch loop
-  const serverVisibleSourcesKey = (data?.visible_sources || []).join(',')
+  // Stabilize on primitive key so repeated identical list responses NEVER re-trigger fetch loop (P2-4)
+  const hasServerVisibleSources = data !== null && Array.isArray(data.visible_sources)
+  const serverVisibleSourcesKey = hasServerVisibleSources ? data.visible_sources.join(',') : ''
   const effectiveSources = React.useMemo(() => {
-    const serverVisible = serverVisibleSourcesKey
-      ? (serverVisibleSourcesKey.split(',') as PaymentBillSource[])
+    const serverVisible = hasServerVisibleSources
+      ? serverVisibleSourcesKey
+        ? (serverVisibleSourcesKey.split(',') as PaymentBillSource[])
+        : []
       : null
     return resolveEffectiveVisibleSources(authorizedSources, serverVisible)
-  }, [authorizedSources, serverVisibleSourcesKey])
+  }, [authorizedSources, hasServerVisibleSources, serverVisibleSourcesKey])
+  const effectiveSourcesKey = effectiveSources.join(',')
+  const effectiveSourcesRef = React.useRef(effectiveSources)
+  effectiveSourcesRef.current = effectiveSources
 
-  // Ensure sourceFilter stays within authorized/visible sources
-  React.useEffect(() => {
-    if (sourceFilter !== 'all' && !effectiveSources.includes(sourceFilter)) {
-      setSourceFilter('all')
+  // P1-2: Synchronously maintained desired URL state & superseded navigation guard
+  const initialManagedUrl = React.useMemo(() => readManagedUrlState(searchParams), []) // eslint-disable-line react-hooks/exhaustive-deps
+  const desiredUrlStateRef = React.useRef<ManagedBillsUrlState>(initialManagedUrl)
+  const pendingCanonicalRef = React.useRef<string | null>(null)
+  const supersededCanonicalsRef = React.useRef<Map<string, number>>(new Map())
+  const lastCommittedCanonicalRef = React.useRef<string>(
+    serializeManagedUrlState(initialManagedUrl)
+  )
+
+  const pruneExpiredSuperseded = React.useCallback(() => {
+    const now = Date.now()
+    for (const [key, expiresAt] of supersededCanonicalsRef.current.entries()) {
+      if (expiresAt <= now) {
+        supersededCanonicalsRef.current.delete(key)
+      }
     }
-  }, [sourceFilter, effectiveSources])
+  }, [])
+
+  const updateUrlParams = React.useCallback(
+    (
+      patch: {
+        bill?: string | null
+        action?: string | null
+        source?: string | null
+        q?: string | null
+      },
+      mode: 'push' | 'replace' = 'replace'
+    ) => {
+      pruneExpiredSuperseded()
+      const prevDesired = desiredUrlStateRef.current
+      const nextDesired: ManagedBillsUrlState = {
+        source:
+          patch.source === undefined ? prevDesired.source : patch.source ? patch.source : null,
+        q: patch.q === undefined ? prevDesired.q : patch.q ? patch.q : null,
+        bill: patch.bill === undefined ? prevDesired.bill : patch.bill ? patch.bill : null,
+        action:
+          patch.action === undefined ? prevDesired.action : patch.action ? patch.action : null,
+      }
+      const nextCanonical = serializeManagedUrlState(nextDesired)
+      desiredUrlStateRef.current = nextDesired
+
+      if (pendingCanonicalRef.current !== null && pendingCanonicalRef.current !== nextCanonical) {
+        supersededCanonicalsRef.current.set(
+          pendingCanonicalRef.current,
+          Date.now() + SUPERSEDED_NAV_TTL_MS
+        )
+      }
+      // Explicitly targeting nextCanonical clears any prior suppression for it (e.g. intentional reopen)
+      supersededCanonicalsRef.current.delete(nextCanonical)
+      pendingCanonicalRef.current = nextCanonical
+
+      const href = nextCanonical ? `/payment-bills?${nextCanonical}` : '/payment-bills'
+      if (mode === 'push') {
+        router.push(href, { scroll: false })
+      } else {
+        router.replace(href, { scroll: false })
+      }
+    },
+    [pruneExpiredSuperseded, router]
+  )
+
+  const applyManagedUrlState = React.useCallback(
+    (target: ManagedBillsUrlState) => {
+      const allowed = effectiveSourcesRef.current
+      const nextQ = target.q || ''
+      setSearchInput(nextQ)
+      setSubmittedQ(nextQ)
+      setSourceFilter(parseBillSourceQueryParam(target.source, allowed))
+      setOffset(0)
+
+      const parsedBill = parseBillQueryParam(target.bill)
+      if (parsedBill) {
+        if (target.action !== null) {
+          updateUrlParams({ action: null }, 'replace')
+        }
+        if (!allowed.includes(parsedBill.source)) {
+          setForbiddenDeepLink(parsedBill)
+          setActiveBill(null)
+          setDetailOpen(false)
+          setCreateOpen(false)
+          return
+        }
+        setForbiddenDeepLink(null)
+        setActiveBill(parsedBill)
+        setDetailOpen(true)
+        setCreateOpen(false)
+        return
+      }
+
+      setForbiddenDeepLink(null)
+      setDetailOpen(false)
+      setActiveBill(null)
+      if (target.action === 'new' && permissions.canCreateManualInvoices) {
+        setCreateOpen(true)
+      } else {
+        setCreateOpen(false)
+      }
+    },
+    [permissions.canCreateManualInvoices, updateUrlParams]
+  )
+
+  // P2 (R2+R3): Explicit browser Back/Forward (popstate) is always authoritative —
+  // directly parse window.location.search, sync local filter/drawer state, abort any
+  // in-flight list request, and suppress any interrupted pending navigation.
+  React.useEffect(() => {
+    const onPopState = () => {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, '')
+      if (!normalizedPath.endsWith('/payment-bills')) {
+        return
+      }
+
+      const targetManaged = readManagedUrlState(new URLSearchParams(window.location.search))
+      const targetCanonical = serializeManagedUrlState(targetManaged)
+
+      pruneExpiredSuperseded()
+      const interruptedPending = pendingCanonicalRef.current
+      supersededCanonicalsRef.current.clear()
+      if (interruptedPending !== null && interruptedPending !== targetCanonical) {
+        supersededCanonicalsRef.current.set(
+          interruptedPending,
+          Date.now() + SUPERSEDED_NAV_TTL_MS
+        )
+      }
+      pendingCanonicalRef.current = null
+      desiredUrlStateRef.current = targetManaged
+      lastCommittedCanonicalRef.current = targetCanonical
+
+      const hadInFlightList =
+        listAbortRef.current !== null && !listAbortRef.current.signal.aborted
+      reqSeqRef.current += 1
+      listAbortRef.current?.abort()
+      listAbortRef.current = null
+
+      applyManagedUrlState(targetManaged)
+      if (hadInFlightList) {
+        setRefreshTick(n => n + 1)
+      }
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => {
+      window.removeEventListener('popstate', onPopState)
+    }
+  }, [applyManagedUrlState, pruneExpiredSuperseded])
+
+  // P1 (R2): Abort any in-flight batch PDF export on unmount
+  React.useEffect(() => {
+    return () => {
+      batchPdfAbortRef.current?.controller.abort()
+      batchPdfAbortRef.current = null
+      batchPdfSeqRef.current += 1
+    }
+  }, [])
+
+  // P1-1: Whenever server narrows visible_sources, converge sourceFilter, active drawer, in-flight PDF, URL params & selection immediately!
+  React.useEffect(() => {
+    const allowed = effectiveSourcesRef.current
+    const urlPatch: { source?: null; bill?: null } = {}
+
+    if (
+      batchPdfAbortRef.current &&
+      batchPdfAbortRef.current.sources.some(src => !allowed.includes(src))
+    ) {
+      batchPdfAbortRef.current.controller.abort()
+      batchPdfAbortRef.current = null
+      batchPdfSeqRef.current += 1
+      setExportingBatch(false)
+    }
+
+    if (sourceFilter !== 'all' && !allowed.includes(sourceFilter)) {
+      setSourceFilter('all')
+      if (desiredUrlStateRef.current.source) {
+        urlPatch.source = null
+      }
+    }
+
+    if (activeBill && !allowed.includes(activeBill.source)) {
+      setDetailOpen(false)
+      setActiveBill(null)
+      setForbiddenDeepLink(activeBill)
+      if (desiredUrlStateRef.current.bill) {
+        urlPatch.bill = null
+      }
+    }
+
+    if (desiredUrlStateRef.current.source) {
+      const parsedSource = parseBillSourceQueryParam(desiredUrlStateRef.current.source, allowed)
+      if (parsedSource === 'all') {
+        urlPatch.source = null
+      }
+    }
+
+    if (urlPatch.source === null || urlPatch.bill === null) {
+      updateUrlParams(urlPatch, 'replace')
+    }
+
+    setSelectedMap(prev => pruneSelectedBillsBySources(prev, allowed))
+  }, [effectiveSourcesKey, sourceFilter, activeBill, updateUrlParams])
 
   // P2-2: Validate custom date preset before querying
   const customDateValidation = React.useMemo(
@@ -153,102 +401,96 @@ function PaymentBillsContent() {
     [paidFrom, paidTo, locale]
   )
 
-  // P2-1: Sync URL query params (?bill=..., ?action=new, ?q=...) bidirectionally including Browser Back/Forward
-  const billParam = searchParams.get('bill')
-  const actionParam = searchParams.get('action')
-  const qParam = searchParams.get('q')
-
-  React.useEffect(() => {
-    if (qParam !== null) {
-      setSearchInput(qParam)
-      setSubmittedQ(qParam)
-      setOffset(0)
-    }
-  }, [qParam])
-
-  const updateUrlParams = React.useCallback(
-    (patch: { bill?: string | null; action?: string | null }, mode: 'push' | 'replace' = 'replace') => {
-      const next = new URLSearchParams(searchParams.toString())
-      if (patch.bill === null) next.delete('bill')
-      else if (patch.bill) next.set('bill', patch.bill)
-      if (patch.action === null) next.delete('action')
-      else if (patch.action) next.set('action', patch.action)
-      const qs = next.toString()
-      const href = qs ? `/payment-bills?${qs}` : '/payment-bills'
-      if (mode === 'push') {
-        router.push(href, { scroll: false })
-      } else {
-        router.replace(href, { scroll: false })
-      }
-    },
-    [router, searchParams]
+  // P1-2 + P2-1: Reconcile URL searchParams with local state, ignoring superseded delayed navigations
+  const rawSearchString = searchParams.toString()
+  const observedManagedUrl = React.useMemo(
+    () => readManagedUrlState(new URLSearchParams(rawSearchString)),
+    [rawSearchString]
+  )
+  const observedCanonical = React.useMemo(
+    () => serializeManagedUrlState(observedManagedUrl),
+    [observedManagedUrl]
   )
 
+  const initialUrlHydratedRef = React.useRef(false)
+
   React.useEffect(() => {
-    const parsed = parseBillQueryParam(billParam)
-    if (parsed) {
-      // P2-1: Normalize legacy dual-param deep links (?action=new&bill=...) by removing conflicting action=new
-      if (actionParam !== null) {
-        updateUrlParams({ action: null }, 'replace')
-      }
-      // P1-5: Gate unauthorized deep-link sources BEFORE issuing any detail GET request!
-      if (!authorizedSources.includes(parsed.source)) {
-        setForbiddenDeepLink(parsed)
-        setActiveBill(null)
-        setDetailOpen(false)
+    pruneExpiredSuperseded()
+    const allowed = effectiveSourcesRef.current
+
+    // First mount: hydrate drawer/action/deep-link state from initial URL
+    if (!initialUrlHydratedRef.current) {
+      initialUrlHydratedRef.current = true
+      lastCommittedCanonicalRef.current = observedCanonical
+      const parsedBill = parseBillQueryParam(observedManagedUrl.bill)
+      if (parsedBill) {
+        if (observedManagedUrl.action !== null) {
+          updateUrlParams({ action: null }, 'replace')
+        }
+        if (!allowed.includes(parsedBill.source)) {
+          setForbiddenDeepLink(parsedBill)
+          setActiveBill(null)
+          setDetailOpen(false)
+          setCreateOpen(false)
+          return
+        }
+        setForbiddenDeepLink(null)
+        setActiveBill(parsedBill)
+        setDetailOpen(true)
         setCreateOpen(false)
         return
       }
-      setForbiddenDeepLink(null)
-      setActiveBill(parsed)
-      setDetailOpen(true)
-      setCreateOpen(false)
+      if (observedManagedUrl.action === 'new' && permissions.canCreateManualInvoices) {
+        setCreateOpen(true)
+      }
       return
     }
 
-    // URL no longer has ?bill= (e.g. Browser Back) -> close detail drawer cleanly
-    setForbiddenDeepLink(null)
-    setDetailOpen(false)
-    setActiveBill(null)
+    // If our latest intentional navigation landed, mark settled without overwriting newer local state
+    if (pendingCanonicalRef.current !== null && observedCanonical === pendingCanonicalRef.current) {
+      pendingCanonicalRef.current = null
+      supersededCanonicalsRef.current.delete(observedCanonical)
+      lastCommittedCanonicalRef.current = observedCanonical
+      return
+    }
 
-    if (actionParam === 'new' && permissions.canCreateManualInvoices) {
-      setCreateOpen(true)
-    } else {
-      // URL no longer has ?action=new (e.g. Browser Back) -> close create drawer cleanly
-      setCreateOpen(false)
+    // If a delayed/superseded navigation arrived late (e.g. slow push after Escape or fast q/source switch),
+    // ignore it completely and re-assert the latest desired URL so the address bar converges!
+    const supersededExpiry = supersededCanonicalsRef.current.get(observedCanonical)
+    if (supersededExpiry !== undefined && supersededExpiry > Date.now()) {
+      const targetCanonical = serializeManagedUrlState(desiredUrlStateRef.current)
+      if (targetCanonical !== observedCanonical) {
+        pendingCanonicalRef.current = targetCanonical
+        const targetHref = targetCanonical ? `/payment-bills?${targetCanonical}` : '/payment-bills'
+        router.replace(targetHref, { scroll: false })
+      }
+      return
     }
-  }, [billParam, actionParam, authorizedSources, permissions.canCreateManualInvoices, updateUrlParams])
 
-  const buildQuery = React.useCallback((): PaymentBillsQuery => {
-    const q: PaymentBillsQuery = {
-      sort: sortBy,
-      limit: PAGE_SIZE,
-      offset,
-      date_preset: datePreset,
+    // Genuine external navigation (Browser Back/Forward or external Link)
+    if (observedCanonical === lastCommittedCanonicalRef.current) {
+      return
     }
-    if (submittedQ.trim()) q.q = submittedQ.trim()
-    if (statusFilter !== 'all') q.status = statusFilter
-    if (sourceFilter !== 'all' && effectiveSources.includes(sourceFilter)) {
-      q.source = sourceFilter
-    }
-    if (riskFilter !== 'all') q.risk = riskFilter
-    if (datePreset === 'custom') {
-      if (paidFrom.trim()) q.paid_from = paidFrom.trim()
-      if (paidTo.trim()) q.paid_to = paidTo.trim()
-    }
-    return q
+    pendingCanonicalRef.current = null
+    lastCommittedCanonicalRef.current = observedCanonical
+    desiredUrlStateRef.current = observedManagedUrl
+    applyManagedUrlState(observedManagedUrl)
   }, [
-    sortBy,
-    offset,
-    datePreset,
-    submittedQ,
-    statusFilter,
-    sourceFilter,
-    effectiveSources,
-    riskFilter,
-    paidFrom,
-    paidTo,
+    applyManagedUrlState,
+    observedCanonical,
+    observedManagedUrl,
+    permissions.canCreateManualInvoices,
+    pruneExpiredSuperseded,
+    router,
+    updateUrlParams,
   ])
+
+  // P2-4: Derive primitive source param so identical server visible_sources NEVER triggers duplicate initial GET
+  const effectiveSourceParam: PaymentBillSource | undefined =
+    sourceFilter !== 'all' && effectiveSources.includes(sourceFilter) ? sourceFilter : undefined
+  const trimmedQ = submittedQ.trim()
+  const customPaidFrom = datePreset === 'custom' ? paidFrom.trim() : ''
+  const customPaidTo = datePreset === 'custom' ? paidTo.trim() : ''
 
   const [customDateAwaitingFetch, setCustomDateAwaitingFetch] = React.useState(false)
 
@@ -262,15 +504,30 @@ function PaymentBillsContent() {
       return
     }
 
+    const query: PaymentBillsQuery = {
+      sort: sortBy,
+      limit: PAGE_SIZE,
+      offset,
+      date_preset: datePreset,
+    }
+    if (trimmedQ) query.q = trimmedQ
+    if (statusFilter !== 'all') query.status = statusFilter
+    if (effectiveSourceParam) query.source = effectiveSourceParam
+    if (riskFilter !== 'all') query.risk = riskFilter
+    if (datePreset === 'custom') {
+      if (customPaidFrom) query.paid_from = customPaidFrom
+      if (customPaidTo) query.paid_to = customPaidTo
+    }
+
     listAbortRef.current?.abort()
     const controller = new AbortController()
     listAbortRef.current = controller
     const seq = ++reqSeqRef.current
     setLoading(true)
-    setError(null)
+    setErrorObj(null)
 
     void adminApi
-      .listPaymentBills(buildQuery(), controller.signal)
+      .listPaymentBills(query, controller.signal)
       .then(res => {
         if (controller.signal.aborted || seq !== reqSeqRef.current) return
         setData(res)
@@ -278,11 +535,12 @@ function PaymentBillsContent() {
       })
       .catch(err => {
         if (controller.signal.aborted || seq !== reqSeqRef.current) return
-        setError(
-          err instanceof Error ? err.message : t('加载支付账单失败', 'Failed to load payment bills')
-        )
+        setErrorObj(err)
       })
       .finally(() => {
+        if (listAbortRef.current === controller) {
+          listAbortRef.current = null
+        }
         if (seq === reqSeqRef.current) {
           setLoading(false)
         }
@@ -295,9 +553,15 @@ function PaymentBillsContent() {
     permissions.canAccessPaymentBills,
     datePreset,
     customDateValidation.ready,
-    buildQuery,
+    sortBy,
+    offset,
+    trimmedQ,
+    statusFilter,
+    effectiveSourceParam,
+    riskFilter,
+    customPaidFrom,
+    customPaidTo,
     refreshTick,
-    t,
   ])
 
   const triggerRefresh = React.useCallback(() => {
@@ -320,8 +584,10 @@ function PaymentBillsContent() {
 
   const openBillDetail = React.useCallback(
     (ref: PaymentBillRef, mode: 'push' | 'replace' = 'push') => {
-      if (!authorizedSources.includes(ref.source)) {
+      if (!effectiveSourcesRef.current.includes(ref.source)) {
         setForbiddenDeepLink(ref)
+        setDetailOpen(false)
+        setActiveBill(null)
         return
       }
       setForbiddenDeepLink(null)
@@ -331,7 +597,7 @@ function PaymentBillsContent() {
       // P2-1: Atomically clear action=new when setting bill=...
       updateUrlParams({ bill: encodeBillQueryParam(ref.source, ref.ref), action: null }, mode)
     },
-    [authorizedSources, updateUrlParams]
+    [updateUrlParams]
   )
 
   const openCreateSheet = React.useCallback(() => {
@@ -347,7 +613,13 @@ function PaymentBillsContent() {
     setDetailOpen(nextOpen)
     if (!nextOpen) {
       setActiveBill(null)
-      if (searchParams.has('bill') || searchParams.has('action')) {
+      // P1-2: Always clear desired bill/action even if the opening push hasn't settled in searchParams yet!
+      if (
+        desiredUrlStateRef.current.bill !== null ||
+        desiredUrlStateRef.current.action !== null ||
+        searchParams.has('bill') ||
+        searchParams.has('action')
+      ) {
         updateUrlParams({ bill: null, action: null }, 'replace')
       }
     }
@@ -356,11 +628,14 @@ function PaymentBillsContent() {
   const handleCreateOpenChange = (nextOpen: boolean) => {
     setCreateOpen(nextOpen)
     if (!nextOpen) {
-      updateUrlParams({ action: null }, 'replace')
+      if (desiredUrlStateRef.current.action !== null || searchParams.has('action')) {
+        updateUrlParams({ action: null }, 'replace')
+      }
     }
   }
 
   const handleToggleRowSelect = (row: PaymentBillListItem) => {
+    if (!effectiveSources.includes(row.source) || !isBillPdfExportable(row)) return
     const { next, limitReached } = toggleBillSelection(selectedMap, row.bill_key, {
       source: row.source,
       ref: row.ref,
@@ -377,27 +652,25 @@ function PaymentBillsContent() {
     setSelectedMap(next)
   }
 
+  const exportablePageItems = React.useMemo(
+    () => items.filter(row => effectiveSources.includes(row.source) && isBillPdfExportable(row)),
+    [items, effectiveSources]
+  )
+
   const allCurrentPageSelected =
-    items.length > 0 && items.every(row => selectedMap.has(row.bill_key))
+    exportablePageItems.length > 0 &&
+    exportablePageItems.every(row => selectedMap.has(row.bill_key))
 
   const handleTogglePageSelectAll = (checked: boolean) => {
-    const next = new Map(selectedMap)
-    if (!checked) {
-      for (const row of items) next.delete(row.bill_key)
-      setSelectedMap(next)
-      return
-    }
-    let hitCap = false
-    for (const row of items) {
-      if (next.has(row.bill_key)) continue
-      if (next.size >= PAYMENT_BILL_PDF_LIMIT) {
-        hitCap = true
-        break
-      }
-      next.set(row.bill_key, { source: row.source, ref: row.ref })
-    }
+    const eligibleRows = items.filter(row => effectiveSources.includes(row.source))
+    const { next, limitReached } = selectPageExportableBills(
+      selectedMap,
+      eligibleRows,
+      checked,
+      PAYMENT_BILL_PDF_LIMIT
+    )
     setSelectedMap(next)
-    if (hitCap) {
+    if (limitReached) {
       toast.warning(
         t(
           `已达到单次导出上限 (${PAYMENT_BILL_PDF_LIMIT} 笔)`,
@@ -409,18 +682,54 @@ function PaymentBillsContent() {
 
   const handleBatchExportPdf = async () => {
     if (selectedMap.size === 0 || exportingBatch) return
-    const refs = Array.from(selectedMap.values())
+    const allowed = new Set(effectiveSourcesRef.current)
+    const refs = Array.from(selectedMap.values()).filter(
+      ref => allowed.has(ref.source) && ref.source !== 'self_serve_deposit'
+    )
+    if (refs.length === 0) {
+      setSelectedMap(new Map())
+      toast.warning(
+        t(
+          '当前已选账单不支持导出 PDF 或已超出可见范围。',
+          'Selected bills are not eligible for PDF export or are outside your visible scope.'
+        )
+      )
+      return
+    }
+    batchPdfAbortRef.current?.controller.abort()
+    const controller = new AbortController()
+    const seq = ++batchPdfSeqRef.current
+    const exportSources = Array.from(new Set(refs.map(r => r.source)))
+    batchPdfAbortRef.current = { controller, sources: exportSources }
     setExportingBatch(true)
     try {
-      const blob = await adminApi.exportPaymentBillsPdf(refs)
+      const blob = await adminApi.exportPaymentBillsPdf(refs, controller.signal)
+      // P1 (R2): Re-verify request was not aborted AND every exported source is still visible before downloading!
+      if (
+        controller.signal.aborted ||
+        seq !== batchPdfSeqRef.current ||
+        !refs.every(r => effectiveSourcesRef.current.includes(r.source))
+      ) {
+        return
+      }
       triggerPdfDownload(blob, '365d4u-payment-bills.pdf')
       toast.success(
         t(`已导出 ${refs.length} 笔账单 PDF`, `Exported ${refs.length} bill(s) to PDF`)
       )
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('PDF 导出失败', 'PDF export failed'))
+      if (
+        controller.signal.aborted ||
+        seq !== batchPdfSeqRef.current ||
+        !refs.every(r => effectiveSourcesRef.current.includes(r.source))
+      ) {
+        return
+      }
+      toast.error(formatPaymentBillPdfError(err, locale))
     } finally {
-      setExportingBatch(false)
+      if (seq === batchPdfSeqRef.current) {
+        batchPdfAbortRef.current = null
+        setExportingBatch(false)
+      }
     }
   }
 
@@ -451,7 +760,12 @@ function PaymentBillsContent() {
         t('支付链接已复制', 'Payment link copied')
       )
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('获取支付链接失败', 'Failed to fetch link'))
+      toast.error(
+        formatPaymentBillsError(err, locale, {
+          zh: '获取支付链接失败，请稍后重试。',
+          en: 'Failed to fetch payment link. Please try again.',
+        })
+      )
     } finally {
       setCopyingUrlKey(null)
     }
@@ -468,7 +782,15 @@ function PaymentBillsContent() {
     setRiskFilter('all')
     setSortBy('paid_desc')
     setOffset(0)
-    setError(null)
+    setErrorObj(null)
+    if (
+      desiredUrlStateRef.current.source !== null ||
+      desiredUrlStateRef.current.q !== null ||
+      searchParams.has('source') ||
+      searchParams.has('q')
+    ) {
+      updateUrlParams({ source: null, q: null }, 'replace')
+    }
   }
 
   const hasActiveFilters =
@@ -487,8 +809,8 @@ function PaymentBillsContent() {
           <AlertTitle>{t('无访问权限', 'Access Restricted')}</AlertTitle>
           <AlertDescription>
             {t(
-              '当前账号尚未开通「支付账单」或「订单」访问权限，请联系管理员配置。',
-              'Your account does not have Payment Bills or Orders access.'
+              '当前账号尚未开通「支付账单」、「订单」或「定制订单」访问权限，请联系管理员配置。',
+              'Your account does not have Payment Bills, Orders, or Custom Orders access.'
             )}
           </AlertDescription>
         </Alert>
@@ -501,10 +823,11 @@ function PaymentBillsContent() {
   const hasPrev = offset > 0
   const hasNext = offset + PAGE_SIZE < total
 
-  const showMedusaBreakdown = effectiveSources.includes('medusa_invoice')
-  const showWooBreakdown = effectiveSources.includes('woo_legacy')
-  const medusaToday = summary?.today_by_source?.medusa_invoice ?? { count: 0, gross_cents: 0 }
-  const wooToday = summary?.today_by_source?.woo_legacy ?? { count: 0, gross_cents: 0 }
+  const breakdownEntries = effectiveSources.map(src => ({
+    source: src,
+    label: translateBillSource(src, locale),
+    stats: summary?.today_by_source?.[src] ?? { count: 0, gross_cents: 0 },
+  }))
 
   // P2-2: Gate table, filtered summary, bulk bar, and pagination by query readiness (not just error)
   const isCustomDateInvalid = datePreset === 'custom' && Boolean(customDateValidation.error)
@@ -522,9 +845,10 @@ function PaymentBillsContent() {
           </h1>
           {effectiveSources.length === 1 && (
             <Badge variant="muted" className="text-[11px]" data-testid="visible-source-scope-badge">
-              {effectiveSources[0] === 'medusa_invoice'
-                ? t('当前可见范围：新账单', 'Scope: New Bills')
-                : t('当前可见范围：老 Woo 实付', 'Scope: Legacy Woo')}
+              {t(
+                `当前可见范围：${translateBillSource(effectiveSources[0], locale)}`,
+                `Scope: ${translateBillSource(effectiveSources[0], locale)}`
+              )}
             </Badge>
           )}
         </div>
@@ -589,14 +913,18 @@ function PaymentBillsContent() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="border-[#E5E2DC] dark:border-border bg-card" data-testid="bills-kpi-today">
           <CardContent className="p-4 sm:p-5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground shrink-0">
                 <Calendar className="h-3.5 w-3.5" />
-                <span>{t('上海今日实付', 'Paid Today (Shanghai)')}</span>
+                <span>{t('今日实付', "Today's Paid")}</span>
               </div>
               {summary?.shanghai_date && (
-                <Badge variant="muted" className="text-[11px] tabular-nums" data-testid="bills-shanghai-date">
-                  {summary.shanghai_date}
+                <Badge
+                  variant="muted"
+                  className="text-[11px] font-normal tabular-nums"
+                  data-testid="bills-shanghai-date"
+                >
+                  {formatTodayPaidDateTzLabel(summary.shanghai_date, locale)}
                 </Badge>
               )}
             </div>
@@ -623,23 +951,17 @@ function PaymentBillsContent() {
                   className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums"
                   data-testid="bills-today-breakdown"
                 >
-                  {showMedusaBreakdown && (
-                    <span>
-                      {t('新账单', 'New Bills')}{' '}
-                      <strong className="font-medium text-foreground">{medusaToday.count}</strong>{' '}
-                      {t('笔', '')} · {formatMoney(medusaToday.gross_cents, 'usd', { compactWhole: true })}
-                    </span>
-                  )}
-                  {showMedusaBreakdown && showWooBreakdown && (
-                    <span className="text-[#E5E2DC] dark:text-border">|</span>
-                  )}
-                  {showWooBreakdown && (
-                    <span>
-                      {t('老 Woo', 'Legacy Woo')}{' '}
-                      <strong className="font-medium text-foreground">{wooToday.count}</strong>{' '}
-                      {t('笔', '')} · {formatMoney(wooToday.gross_cents, 'usd', { compactWhole: true })}
-                    </span>
-                  )}
+                  {breakdownEntries.map((entry, idx) => (
+                    <React.Fragment key={entry.source}>
+                      {idx > 0 && <span className="text-[#E5E2DC] dark:text-border">|</span>}
+                      <span data-testid={`bills-today-breakdown-${entry.source}`}>
+                        {entry.label}{' '}
+                        <strong className="font-medium text-foreground">{entry.stats.count}</strong>{' '}
+                        {t('笔', '')} ·{' '}
+                        {formatMoney(entry.stats.gross_cents, 'usd', { compactWhole: true })}
+                      </span>
+                    </React.Fragment>
+                  ))}
                 </div>
               </>
             ) : (
@@ -717,8 +1039,10 @@ function PaymentBillsContent() {
             <form
               onSubmit={e => {
                 e.preventDefault()
+                const trimmed = searchInput.trim()
                 setOffset(0)
-                setSubmittedQ(searchInput.trim())
+                setSubmittedQ(trimmed)
+                updateUrlParams({ q: trimmed || null }, 'replace')
               }}
               className="flex items-center gap-1.5 flex-1 min-w-[240px] max-w-md"
             >
@@ -728,8 +1052,8 @@ function PaymentBillsContent() {
                   value={searchInput}
                   onChange={e => setSearchInput(e.target.value)}
                   placeholder={t(
-                    '单号 / 邮箱 / 客户 / 标题 / 流水号 / 物流号...',
-                    'Bill #, email, customer, title, tx ID...'
+                    '单号 / 邮箱 / 客户 / 参考款 / 手机号 / 流水号...',
+                    'Bill #, email, customer, product, phone, tx ID...'
                   )}
                   className="pl-8 pr-8 h-9 text-xs bg-background"
                   data-testid="bills-search-input"
@@ -741,6 +1065,7 @@ function PaymentBillsContent() {
                       setSearchInput('')
                       setSubmittedQ('')
                       setOffset(0)
+                      updateUrlParams({ q: null }, 'replace')
                     }}
                     className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
                     aria-label={t('清空搜索', 'Clear search')}
@@ -778,7 +1103,7 @@ function PaymentBillsContent() {
                     setDatePreset(preset.id)
                     setOffset(0)
                     if (preset.id !== 'custom') {
-                      setError(null)
+                      setErrorObj(null)
                     }
                   }}
                   data-testid={`bills-date-${preset.id}`}
@@ -797,7 +1122,7 @@ function PaymentBillsContent() {
           {/* Custom Date Inputs (P2-2: validate before querying) */}
           {datePreset === 'custom' && (
             <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="bills-custom-date-range">
-              <span className="text-muted-foreground">{t('实付日期 (上海)', 'Paid Date (Shanghai)')}:</span>
+              <span className="text-muted-foreground">{t('实付日期 (UTC+8)', 'Paid Date (UTC+8)')}:</span>
               <Input
                 type="date"
                 value={paidFrom}
@@ -859,17 +1184,19 @@ function PaymentBillsContent() {
               <Select
                 value={sourceFilter}
                 onValueChange={v => {
-                  setSourceFilter(v as 'all' | PaymentBillSource)
+                  const nextSource = v as 'all' | PaymentBillSource
+                  setSourceFilter(nextSource)
                   setOffset(0)
+                  updateUrlParams({ source: nextSource === 'all' ? null : nextSource }, 'replace')
                 }}
               >
-                <SelectTrigger className="w-[136px] h-8 text-xs bg-background" data-testid="bills-filter-source">
+                <SelectTrigger className="w-[152px] h-8 text-xs bg-background" data-testid="bills-filter-source">
                   <SelectValue placeholder={t('账单来源', 'Source')} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t('全部来源', 'All Sources')}</SelectItem>
                   {effectiveSources.map(src => (
-                    <SelectItem key={src} value={src}>
+                    <SelectItem key={src} value={src} data-testid={`bills-source-option-${src}`}>
                       {translateBillSource(src, locale)}
                     </SelectItem>
                   ))}
@@ -1019,8 +1346,8 @@ function PaymentBillsContent() {
             </div>
             <div className="text-xs text-muted-foreground">
               {t(
-                '填写任意一端上海实付日期后将自动加载对应账单。',
-                'Enter at least one Shanghai paid date above to load matching bills.'
+                '填写任意一端实付日期（按北京时间 UTC+8 统计）后将自动加载对应账单。',
+                'Enter at least one paid date (Beijing Time, UTC+8) above to load matching bills.'
               )}
             </div>
             <Button
@@ -1031,7 +1358,7 @@ function PaymentBillsContent() {
               onClick={() => {
                 setDatePreset('all')
                 setOffset(0)
-                setError(null)
+                setErrorObj(null)
               }}
               data-testid="bills-custom-date-back-all"
             >
@@ -1059,13 +1386,14 @@ function PaymentBillsContent() {
                     <TableHead className="w-[36px] pl-3 pr-1">
                       <Checkbox
                         checked={allCurrentPageSelected}
+                        disabled={exportablePageItems.length === 0}
                         onCheckedChange={c => handleTogglePageSelectAll(c === true)}
-                        aria-label={t('全选本页', 'Select page')}
+                        aria-label={t('全选本页可导出账单', 'Select exportable bills on page')}
                         data-testid="bills-select-page"
                       />
                     </TableHead>
                     <TableHead className="px-2.5">{t('单号 / 标题', 'Bill / Title')}</TableHead>
-                    <TableHead className="px-2.5">{t('实付时间 (上海)', 'Paid Time (SH)')}</TableHead>
+                    <TableHead className="px-2.5">{t('实付时间 (UTC+8)', 'Paid At (UTC+8)')}</TableHead>
                     <TableHead className="px-2.5 text-right">{t('金额', 'Amount')}</TableHead>
                     <TableHead className="px-2.5">{t('渠道 / 流水', 'Channel / Tx')}</TableHead>
                     <TableHead className="px-2.5">{t('客户 / 邮箱', 'Customer / Email')}</TableHead>
@@ -1076,9 +1404,12 @@ function PaymentBillsContent() {
                 </TableHeader>
                 <TableBody>
                   {items.map(row => {
-                    const selected = selectedMap.has(row.bill_key)
+                    const isSelfServe = row.source === 'self_serve_deposit'
+                    const exportable = isBillPdfExportable(row)
+                    const selected = exportable && selectedMap.has(row.bill_key)
                     const txId = row.transaction_id || row.paypal_order_id
                     const primaryEmail = row.payer_email || row.recipient_email
+                    const displayLabel = isSelfServe ? row.display_number : `#${row.display_number}`
                     return (
                       <TableRow
                         key={row.bill_key}
@@ -1090,21 +1421,48 @@ function PaymentBillsContent() {
                           className="pl-3 pr-1"
                           onClick={e => e.stopPropagation()}
                         >
-                          <Checkbox
-                            checked={selected}
-                            onCheckedChange={() => handleToggleRowSelect(row)}
-                            aria-label={`Select #${row.display_number}`}
-                            data-testid={`bill-checkbox-${row.bill_key}`}
-                          />
+                          {exportable ? (
+                            <Checkbox
+                              checked={selected}
+                              onCheckedChange={() => handleToggleRowSelect(row)}
+                              aria-label={`Select ${displayLabel}`}
+                              data-testid={`bill-checkbox-${row.bill_key}`}
+                            />
+                          ) : (
+                            <Checkbox
+                              checked={false}
+                              disabled
+                              aria-label={t(
+                                '高定自助定金不支持导出老式发票 PDF',
+                                'Self-serve deposit cannot be exported as legacy invoice PDF'
+                              )}
+                              title={t(
+                                '高定自助定金不支持导出老式发票 PDF',
+                                'Self-serve deposit cannot be exported as legacy invoice PDF'
+                              )}
+                              className="opacity-35 cursor-not-allowed"
+                              data-testid={`bill-checkbox-disabled-${row.bill_key}`}
+                            />
+                          )}
                         </TableCell>
-                        <TableCell className="px-2.5 max-w-[200px]">
-                          <div className="flex items-center gap-1.5">
+                        <TableCell className="px-2.5 max-w-[220px]">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-semibold text-foreground tabular-nums">
-                              #{row.display_number}
+                              {displayLabel}
                             </span>
-                            <Badge variant="muted" className="px-1.5 py-0 text-[10px] font-normal shrink-0">
-                              {translateBillOrigin(row.origin, locale)}
-                            </Badge>
+                            {isSelfServe ? (
+                              <Badge
+                                variant="outline"
+                                className="px-1.5 py-0 text-[10px] font-medium shrink-0 border-[#0B0B0B]/20 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+                                data-testid={`bill-self-serve-badge-${row.bill_key}`}
+                              >
+                                {translateBillSource('self_serve_deposit', locale)}
+                              </Badge>
+                            ) : (
+                              <Badge variant="muted" className="px-1.5 py-0 text-[10px] font-normal shrink-0">
+                                {translateBillOrigin(row.origin, locale)}
+                              </Badge>
+                            )}
                           </div>
                           <div className="text-xs text-muted-foreground truncate mt-0.5">
                             {row.title || '—'}
@@ -1130,7 +1488,7 @@ function PaymentBillsContent() {
                         </TableCell>
                         <TableCell className="px-2.5 max-w-[140px]">
                           <div className="text-xs text-foreground truncate">
-                            {translateBillGateway(row.gateway, locale)}
+                            {getBillPaymentMethodLabel(row, locale)}
                           </div>
                           {txId ? (
                             <div
@@ -1191,7 +1549,7 @@ function PaymentBillsContent() {
                           onClick={e => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">
-                            {row.capabilities.can_copy_payment_url && (
+                            {!isSelfServe && row.capabilities.can_copy_payment_url && (
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -1232,8 +1590,11 @@ function PaymentBillsContent() {
             {/* Mobile Card Layout */}
             <div className="md:hidden divide-y divide-[#E5E2DC] dark:divide-border">
               {items.map(row => {
-                const selected = selectedMap.has(row.bill_key)
+                const isSelfServe = row.source === 'self_serve_deposit'
+                const exportable = isBillPdfExportable(row)
+                const selected = exportable && selectedMap.has(row.bill_key)
                 const primaryEmail = row.payer_email || row.recipient_email
+                const displayLabel = isSelfServe ? row.display_number : `#${row.display_number}`
                 return (
                   <div
                     key={row.bill_key}
@@ -1243,20 +1604,41 @@ function PaymentBillsContent() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5 min-w-0">
                         <div className="pt-0.5" onClick={e => e.stopPropagation()}>
-                          <Checkbox
-                            checked={selected}
-                            onCheckedChange={() => handleToggleRowSelect(row)}
-                            aria-label={`Select #${row.display_number}`}
-                          />
+                          {exportable ? (
+                            <Checkbox
+                              checked={selected}
+                              onCheckedChange={() => handleToggleRowSelect(row)}
+                              aria-label={`Select ${displayLabel}`}
+                            />
+                          ) : (
+                            <Checkbox
+                              checked={false}
+                              disabled
+                              aria-label={t(
+                                '高定自助定金不支持导出老式发票 PDF',
+                                'Self-serve deposit cannot be exported as legacy invoice PDF'
+                              )}
+                              className="opacity-35 cursor-not-allowed"
+                            />
+                          )}
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-semibold text-sm text-foreground tabular-nums">
-                              #{row.display_number}
+                              {displayLabel}
                             </span>
-                            <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
-                              {translateBillOrigin(row.origin, locale)}
-                            </Badge>
+                            {isSelfServe ? (
+                              <Badge
+                                variant="outline"
+                                className="px-1.5 py-0 text-[10px] font-medium border-[#0B0B0B]/20 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+                              >
+                                {translateBillSource('self_serve_deposit', locale)}
+                              </Badge>
+                            ) : (
+                              <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                                {translateBillOrigin(row.origin, locale)}
+                              </Badge>
+                            )}
                           </div>
                           <div className="text-xs text-muted-foreground truncate mt-0.5">
                             {row.title || '—'}
@@ -1292,7 +1674,7 @@ function PaymentBillsContent() {
 
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                       <span className="truncate">{primaryEmail || row.customer_name || '—'}</span>
-                      <span className="shrink-0">{translateBillGateway(row.gateway, locale)}</span>
+                      <span className="shrink-0">{getBillPaymentMethodLabel(row, locale)}</span>
                     </div>
                   </div>
                 )
@@ -1350,6 +1732,7 @@ function PaymentBillsContent() {
       <PaymentBillDetailSheet
         billRef={activeBill}
         open={detailOpen}
+        allowedSources={effectiveSources}
         onOpenChange={handleDetailOpenChange}
         onMutated={handleBillMutated}
       />

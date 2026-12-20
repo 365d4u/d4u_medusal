@@ -4,6 +4,7 @@ import * as React from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
+  ArrowRight,
   Ban,
   Check,
   ChevronDown,
@@ -11,10 +12,12 @@ import {
   Copy,
   ExternalLink,
   FileDown,
+  Gem,
   History,
   Mail,
   RefreshCw,
   ShieldAlert,
+  User,
 } from 'lucide-react'
 import type {
   PaymentBillAddress,
@@ -22,8 +25,10 @@ import type {
   PaymentBillDetail,
   PaymentBillOceanReceipt,
   PaymentBillRef,
+  PaymentBillSource,
 } from '@d4u/contracts'
 import { adminApi, AdminApiError } from '@/lib/api-client'
+import { withBasePath } from '@/lib/base-path'
 import { formatMoney } from '@/lib/format'
 import {
   generateLowercaseUuid,
@@ -32,13 +37,19 @@ import {
 } from '@/lib/shipping-bills-helpers'
 import {
   billStatusTone,
+  displayOrUnfilled,
   extractAuditDiffEntries,
   formatAddressLines,
   formatAuditEventTitle,
   formatAuditFieldValue,
   formatBillMoneyOrDash,
+  formatPaymentBillPdfError,
+  formatPaymentBillsError,
   formatShanghaiDateTime,
+  getBillPaymentMethodLabel,
+  getSafeReferenceImageUrl,
   hasAddressContent,
+  isBillPdfExportable,
   isInvoiceStatusChangeConflict,
   receiptEventTone,
   translateAuditFieldLabel,
@@ -46,6 +57,7 @@ import {
   translateBillGateway,
   translateBillOrigin,
   translateBillRiskReason,
+  translateBillSource,
   translateBillStatus,
   translateBillTimeBasis,
   translateReceiptEventState,
@@ -53,6 +65,7 @@ import {
   truncateId,
 } from '@/lib/payment-bills-helpers'
 import { useAdminI18n } from '@/lib/i18n'
+import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -71,6 +84,7 @@ import {
   Sheet,
   SheetContent,
   SheetDescription,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
@@ -82,6 +96,7 @@ import { StatusDotPill } from '@/components/orders/order-visuals'
 export interface PaymentBillDetailSheetProps {
   billRef: PaymentBillRef | null
   open: boolean
+  allowedSources?: readonly PaymentBillSource[]
   onOpenChange: (open: boolean) => void
   onMutated: () => void
 }
@@ -154,13 +169,64 @@ function OceanReceiptBlock({
   )
 }
 
+function ReferenceThumbnail({
+  url,
+  alt,
+  emptyLabel,
+}: {
+  url: string | null | undefined
+  alt: string
+  emptyLabel: string
+}) {
+  const safeUrl = React.useMemo(() => getSafeReferenceImageUrl(url), [url])
+  const [imgFailed, setImgFailed] = React.useState(false)
+
+  React.useEffect(() => {
+    setImgFailed(false)
+  }, [safeUrl])
+
+  if (!safeUrl || imgFailed) {
+    return (
+      <div
+        className="flex h-20 w-20 shrink-0 flex-col items-center justify-center rounded-lg border border-[#E5E2DC] dark:border-border bg-[#F7F6F3] dark:bg-muted text-muted-foreground"
+        data-testid="detail-reference-thumb-placeholder"
+      >
+        <Gem className="h-5 w-5 opacity-60" />
+        <span className="mt-1 text-[10px]">{emptyLabel}</span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="h-20 w-20 shrink-0 overflow-hidden rounded-lg border border-[#E5E2DC] dark:border-border bg-[#F7F6F3] dark:bg-muted">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={safeUrl}
+        alt={alt}
+        className="h-full w-full object-cover"
+        onError={() => setImgFailed(true)}
+        data-testid="detail-reference-thumb-img"
+      />
+    </div>
+  )
+}
+
 export function PaymentBillDetailSheet({
   billRef,
   open,
+  allowedSources,
   onOpenChange,
   onMutated,
 }: PaymentBillDetailSheetProps) {
   const { locale, t } = useAdminI18n()
+  const { permissions } = useStaffSession()
+  const allowedSourcesRef = React.useRef<readonly PaymentBillSource[] | undefined>(allowedSources)
+  allowedSourcesRef.current = allowedSources
+  const allowedSourcesKey = allowedSources ? allowedSources.join(',') : '__all__'
+  const isSourceAllowed = React.useCallback((src: PaymentBillSource): boolean => {
+    const allowed = allowedSourcesRef.current
+    return !allowed || allowed.includes(src)
+  }, [])
 
   const [detail, setDetail] = React.useState<PaymentBillDetail | null>(null)
   const [loading, setLoading] = React.useState(false)
@@ -202,6 +268,11 @@ export function PaymentBillDetailSheet({
   const getSeqRef = React.useRef(0)
   const activeTargetRef = React.useRef<PaymentBillRef | null>(null)
   const abortRef = React.useRef<AbortController | null>(null)
+  const pdfExportSeqRef = React.useRef(0)
+  const pdfExportRef = React.useRef<{
+    controller: AbortController
+    source: PaymentBillSource
+  } | null>(null)
   const resendIdempRef = React.useRef<{ sig: string; key: string } | null>(null)
   const voidedBillsRef = React.useRef<Set<string>>(new Set())
 
@@ -261,7 +332,7 @@ export function PaymentBillDetailSheet({
       }
     ): Promise<{ ok: boolean; aborted?: boolean; error?: string; detail?: PaymentBillDetail }> => {
       const token = opts?.expectedToken ?? sessionTokenRef.current
-      if (!isCurrentSession(token, target)) {
+      if (!isCurrentSession(token, target) || !isSourceAllowed(target.source)) {
         return { ok: false, aborted: true }
       }
 
@@ -291,7 +362,9 @@ export function PaymentBillDetailSheet({
         if (
           controller.signal.aborted ||
           getSeq !== getSeqRef.current ||
-          !isCurrentSession(token, target)
+          !isCurrentSession(token, target) ||
+          !isSourceAllowed(target.source) ||
+          !isSourceAllowed(res.source)
         ) {
           return { ok: false, aborted: true }
         }
@@ -337,12 +410,15 @@ export function PaymentBillDetailSheet({
         if (
           controller.signal.aborted ||
           getSeq !== getSeqRef.current ||
-          !isCurrentSession(token, target)
+          !isCurrentSession(token, target) ||
+          !isSourceAllowed(target.source)
         ) {
           return { ok: false, aborted: true }
         }
-        const msg =
-          err instanceof Error ? err.message : t('加载账单详情失败', 'Failed to load bill detail')
+        const msg = formatPaymentBillsError(err, locale, {
+          zh: '加载账单详情失败，请稍后重试。',
+          en: 'Failed to load bill details. Please try again.',
+        })
         if (opts?.preserveOnError) {
           setRefreshError(msg)
           setStaleAfterWrite(true)
@@ -357,7 +433,7 @@ export function PaymentBillDetailSheet({
         }
       }
     },
-    [isCurrentSession, t]
+    [isCurrentSession, isSourceAllowed, locale, t]
   )
 
   const billSource = billRef?.source ?? null
@@ -377,7 +453,7 @@ export function PaymentBillDetailSheet({
     setLoadingMoreAudit(false)
     resendIdempRef.current = null
 
-    if (open && billSource && billId) {
+    if (open && billSource && billId && isSourceAllowed(billSource)) {
       const nextTarget: PaymentBillRef = { source: billSource, ref: billId }
       activeTargetRef.current = nextTarget
       void loadDetail(nextTarget, { expectedToken: nextToken })
@@ -388,24 +464,47 @@ export function PaymentBillDetailSheet({
       setLoading(false)
       setRefreshing(false)
     }
-  }, [open, billSource, billId, loadDetail])
+  }, [open, billSource, billId, isSourceAllowed, loadDetail])
+
+  // P1-1 + P1 (R2): Immediately abort in-flight detail AND in-flight PDF export when server narrows allowedSources
+  React.useEffect(() => {
+    if (pdfExportRef.current && !isSourceAllowed(pdfExportRef.current.source)) {
+      pdfExportRef.current.controller.abort()
+      pdfExportRef.current = null
+      pdfExportSeqRef.current += 1
+      setExportingPdf(false)
+    }
+    if (!billSource || isSourceAllowed(billSource)) return
+    abortRef.current?.abort()
+    abortRef.current = null
+    sessionTokenRef.current += 1
+    activeTargetRef.current = null
+    setDetail(null)
+    setError(null)
+    setLoading(false)
+    setRefreshing(false)
+  }, [billSource, allowedSourcesKey, isSourceAllowed])
 
   React.useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
       abortRef.current?.abort()
+      pdfExportRef.current?.controller.abort()
+      pdfExportRef.current = null
+      pdfExportSeqRef.current += 1
       sessionTokenRef.current += 1
       activeTargetRef.current = null
     }
   }, [])
 
-  // P1-1: Always verify rendered detail strictly matches the active billRef!
+  // P1-1: Always verify rendered detail strictly matches the active billRef AND current allowedSources!
   const matchedDetail =
     detail &&
     billRef &&
     detail.source === billRef.source &&
-    detail.ref === billRef.ref
+    detail.ref === billRef.ref &&
+    (!allowedSources || allowedSources.includes(detail.source))
       ? detail
       : null
 
@@ -419,21 +518,56 @@ export function PaymentBillDetailSheet({
 
   const isPathA = matchedDetail?.source === 'medusa_invoice'
   const isPathB = matchedDetail?.source === 'woo_legacy'
+  const isPathC = matchedDetail?.source === 'self_serve_deposit'
   const actionsLockedByStale = staleAfterWrite
 
   const handleExportPdf = async () => {
-    if (!matchedDetail || exportingPdf) return
+    if (
+      !matchedDetail ||
+      exportingPdf ||
+      !isBillPdfExportable(matchedDetail) ||
+      !isSourceAllowed(matchedDetail.source)
+    ) {
+      return
+    }
+    pdfExportRef.current?.controller.abort()
+    const controller = new AbortController()
+    const seq = ++pdfExportSeqRef.current
+    const exportSource = matchedDetail.source
+    const exportRef = matchedDetail.ref
+    pdfExportRef.current = { controller, source: exportSource }
     setExportingPdf(true)
     try {
-      const blob = await adminApi.exportPaymentBillsPdf([
-        { source: matchedDetail.source, ref: matchedDetail.ref },
-      ])
+      const blob = await adminApi.exportPaymentBillsPdf(
+        [{ source: exportSource, ref: exportRef }],
+        controller.signal
+      )
+      // P1 (R2): Re-verify mount, non-aborted state, and live allowedSources before triggering download/toast
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        seq !== pdfExportSeqRef.current ||
+        !isSourceAllowed(exportSource)
+      ) {
+        return
+      }
       triggerPdfDownload(blob, '365d4u-payment-bills.pdf')
       toast.success(t('PDF 已导出', 'PDF exported'))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('PDF 导出失败', 'PDF export failed'))
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        seq !== pdfExportSeqRef.current ||
+        !isSourceAllowed(exportSource)
+      ) {
+        return
+      }
+      toast.error(formatPaymentBillPdfError(err, locale))
     } finally {
-      if (mountedRef.current) setExportingPdf(false)
+      if (mountedRef.current && seq === pdfExportSeqRef.current) {
+        pdfExportRef.current = null
+        setExportingPdf(false)
+      }
     }
   }
 
@@ -545,7 +679,12 @@ export function PaymentBillDetailSheet({
           preserveContactError: true,
         })
       } else if (isCurrentSession(opToken, opTarget)) {
-        setContactError(err instanceof Error ? err.message : t('保存失败', 'Update failed'))
+        setContactError(
+          formatPaymentBillsError(err, locale, {
+            zh: '保存邮箱与备注失败，请稍后重试。',
+            en: 'Failed to update email and note. Please try again.',
+          })
+        )
       }
     } finally {
       setBillOp(key, null)
@@ -592,7 +731,12 @@ export function PaymentBillDetailSheet({
       // P1-2: Resend status-change 409 immediately revokes copy/writes & refreshes!
       if (await handleStatusConflict409(err, opTarget, true)) return
       if (isCurrentSession(opToken, opTarget)) {
-        toast.error(err instanceof Error ? err.message : t('重发邮件失败', 'Resend failed'))
+        toast.error(
+          formatPaymentBillsError(err, locale, {
+            zh: '重发邮件失败，请稍后重试。',
+            en: 'Failed to resend email. Please try again.',
+          })
+        )
       }
     } finally {
       setBillOp(key, null)
@@ -648,7 +792,12 @@ export function PaymentBillDetailSheet({
       // P1-2: Void status-change 409 closes dialog, immediately revokes copy/writes, & refreshes!
       if (await handleStatusConflict409(err, opTarget, true)) return
       if (isCurrentSession(opToken, opTarget)) {
-        setVoidError(err instanceof Error ? err.message : t('作废失败', 'Void failed'))
+        setVoidError(
+          formatPaymentBillsError(err, locale, {
+            zh: '作废账单失败，请稍后重试。',
+            en: 'Failed to void bill. Please try again.',
+          })
+        )
       }
     } finally {
       setBillOp(key, null)
@@ -694,7 +843,12 @@ export function PaymentBillDetailSheet({
       // P1-2: Ocean limit status-change 409 immediately revokes copy/writes & refreshes!
       if (await handleStatusConflict409(err, opTarget, true)) return
       if (isCurrentSession(opToken, opTarget)) {
-        toast.error(err instanceof Error ? err.message : t('限额设置失败', 'Failed to update limit'))
+        toast.error(
+          formatPaymentBillsError(err, locale, {
+            zh: '更新支付限额设置失败，请稍后重试。',
+            en: 'Failed to update payment limit setting. Please try again.',
+          })
+        )
       }
     } finally {
       setBillOp(key, null)
@@ -731,7 +885,12 @@ export function PaymentBillDetailSheet({
       })
     } catch (err) {
       if (!isCurrentSession(opToken, opTarget)) return
-      toast.error(err instanceof Error ? err.message : t('加载更早记录失败', 'Failed to load earlier history'))
+      toast.error(
+        formatPaymentBillsError(err, locale, {
+          zh: '加载更早活动记录失败，请稍后重试。',
+          en: 'Failed to load earlier activity. Please try again.',
+        })
+      )
     } finally {
       if (mountedRef.current) setLoadingMoreAudit(false)
     }
@@ -907,14 +1066,35 @@ export function PaymentBillDetailSheet({
               <div className="min-w-0 flex items-center gap-2 flex-wrap">
                 <SheetTitle className="text-base font-semibold text-foreground tabular-nums">
                   {matchedDetail
-                    ? `#${matchedDetail.display_number}`
+                    ? isPathC
+                      ? matchedDetail.display_number
+                      : `#${matchedDetail.display_number}`
                     : billRef
-                      ? `#${billRef.ref}`
+                      ? billRef.source === 'self_serve_deposit'
+                        ? billRef.ref
+                        : `#${billRef.ref}`
                       : t('账单详情', 'Bill Detail')}
                 </SheetTitle>
-                {matchedDetail && (
+                {matchedDetail && isPathC ? (
+                  <Badge
+                    variant="outline"
+                    className="text-[11px] border-[#0B0B0B]/20 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+                    data-testid="detail-self-serve-badge"
+                  >
+                    {translateBillSource('self_serve_deposit', locale)}
+                  </Badge>
+                ) : matchedDetail ? (
                   <Badge variant="muted" className="text-[11px]">
                     {translateBillOrigin(matchedDetail.origin, locale)}
+                  </Badge>
+                ) : null}
+                {isPathC && (
+                  <Badge
+                    variant="muted"
+                    className="text-[11px]"
+                    data-testid="detail-self-serve-readonly-badge"
+                  >
+                    {t('只读详情', 'Read-Only')}
                   </Badge>
                 )}
                 {isPathB && (
@@ -923,7 +1103,7 @@ export function PaymentBillDetailSheet({
                     className="text-[11px] border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
                     data-testid="detail-woo-readonly-badge"
                   >
-                    {t('老 Woo 实付回执（只读）', 'Legacy Woo Receipt (Read-Only)')}
+                    {t('历史账单（只读）', 'Legacy Bill (Read-Only)')}
                   </Badge>
                 )}
               </div>
@@ -997,6 +1177,280 @@ export function PaymentBillDetailSheet({
                     </AlertDescription>
                   </Alert>
                 </div>
+              ) : matchedDetail && isPathC ? (
+                /* Path C: Self-Serve Deposit Structured Read-Only View */
+                (() => {
+                  const deposit = matchedDetail.self_serve_deposit
+                  const paymentMethodLabel = getBillPaymentMethodLabel(matchedDetail, locale)
+                  const txId = matchedDetail.transaction_id || matchedDetail.paypal_order_id
+                  const notesText = displayOrUnfilled(
+                    deposit?.customization_notes ?? matchedDetail.note,
+                    locale
+                  )
+                  return (
+                    <div className="space-y-4" data-testid="detail-self-serve-content">
+                      {/* Top Summary Card */}
+                      <div className="rounded-xl border border-[#E5E2DC] dark:border-border bg-[#F7F6F3] dark:bg-muted/30 p-4 space-y-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1.5">
+                            <div
+                              className="text-sm font-semibold text-foreground tabular-nums"
+                              data-testid="detail-self-serve-order-no"
+                            >
+                              {deposit?.custom_order_no || matchedDetail.display_number}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <StatusDotPill
+                                tone={billStatusTone(matchedDetail.payment_status)}
+                                label={translateBillStatus(matchedDetail.payment_status, locale)}
+                              />
+                              <Badge
+                                variant="outline"
+                                className="text-[11px] border-[#0B0B0B]/20 bg-white text-[#0B0B0B] dark:border-border dark:bg-background dark:text-foreground"
+                              >
+                                {translateBillSource('self_serve_deposit', locale)}
+                              </Badge>
+                            </div>
+                          </div>
+                          <div className="text-right tabular-nums">
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('实付定金', 'Deposit Paid')}
+                            </div>
+                            <div
+                              className="text-2xl font-bold tracking-tight text-foreground"
+                              data-testid="detail-self-serve-gross"
+                            >
+                              {formatMoney(matchedDetail.gross_cents, matchedDetail.currency_code)}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Deposit Monetary Breakdown */}
+                        <div className="grid grid-cols-3 gap-2.5 pt-3 border-t border-[#E5E2DC] dark:border-border text-xs tabular-nums">
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('实付定金', 'Deposit Paid')}
+                            </div>
+                            <div className="font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                              {formatMoney(matchedDetail.captured_cents, matchedDetail.currency_code)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('已退金额', 'Refunded')}
+                            </div>
+                            <div
+                              className={
+                                matchedDetail.refunded_cents > 0
+                                  ? 'font-semibold text-red-600 dark:text-red-400 mt-0.5'
+                                  : 'font-semibold text-foreground mt-0.5'
+                              }
+                              data-testid="detail-self-serve-refunded"
+                            >
+                              {formatMoney(matchedDetail.refunded_cents, matchedDetail.currency_code)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('净收金额', 'Net Received')}
+                            </div>
+                            <div
+                              className="font-semibold text-foreground mt-0.5"
+                              data-testid="detail-self-serve-net"
+                            >
+                              {formatMoney(matchedDetail.net_cents, matchedDetail.currency_code)}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Payment Method, Paid Time & Transaction ID */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 pt-3 border-t border-[#E5E2DC] dark:border-border text-xs">
+                          <div>
+                            <span className="text-muted-foreground">{t('支付方式', 'Payment Method')}: </span>
+                            <span
+                              className="font-medium text-foreground"
+                              data-testid="detail-self-serve-payment-method"
+                            >
+                              {paymentMethodLabel}
+                            </span>
+                          </div>
+                          <div className="tabular-nums">
+                            <span className="text-muted-foreground">{t('收款时间 (UTC+8)', 'Paid At (UTC+8)')}: </span>
+                            <span className="font-medium text-foreground" data-testid="detail-paid-at">
+                              {formatShanghaiDateTime(matchedDetail.paid_at, locale, { withSeconds: true })}
+                            </span>
+                          </div>
+                          {txId && (
+                            <div className="sm:col-span-2 flex items-center gap-1.5 min-w-0">
+                              <span className="text-muted-foreground shrink-0">
+                                {t('交易流水号', 'Transaction ID')}:
+                              </span>
+                              <span className="font-mono text-foreground truncate">{txId}</span>
+                              <button
+                                type="button"
+                                className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                                onClick={() =>
+                                  void copyText(
+                                    'self-serve-tx',
+                                    txId,
+                                    t('流水号已复制', 'Transaction ID copied')
+                                  )
+                                }
+                                aria-label={t('复制流水号', 'Copy transaction ID')}
+                              >
+                                {copiedKey === 'self-serve-tx' ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Reference Product Info Card */}
+                      <div
+                        className="rounded-xl border border-[#E5E2DC] dark:border-border bg-background p-4 space-y-3"
+                        data-testid="detail-self-serve-reference-card"
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                          <Gem className="h-3.5 w-3.5 text-muted-foreground" />
+                          <span>{t('参考款信息', 'Reference Design')}</span>
+                        </div>
+                        <div className="flex items-start gap-3.5">
+                          <ReferenceThumbnail
+                            url={deposit?.reference_product_thumbnail_url}
+                            alt={displayOrUnfilled(deposit?.reference_product_title || matchedDetail.title, locale)}
+                            emptyLabel={t('暂无参考图', 'No image')}
+                          />
+                          <div className="min-w-0 flex-1 space-y-2 text-xs">
+                            <div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {t('参考款标题', 'Reference Title')}
+                              </div>
+                              <div
+                                className="font-semibold text-foreground break-words mt-0.5"
+                                data-testid="detail-self-serve-ref-title"
+                              >
+                                {displayOrUnfilled(
+                                  deposit?.reference_product_title || matchedDetail.title,
+                                  locale
+                                )}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {t('参考款货号（SKU）', 'Reference SKU')}
+                              </div>
+                              <div
+                                className="font-mono text-foreground mt-0.5 break-all"
+                                data-testid="detail-self-serve-ref-sku"
+                              >
+                                {displayOrUnfilled(deposit?.reference_product_sku, locale)}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Customer & Customization Brief Card */}
+                      <div
+                        className="rounded-xl border border-[#E5E2DC] dark:border-border bg-background p-4 space-y-3.5"
+                        data-testid="detail-self-serve-brief-card"
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                          <User className="h-3.5 w-3.5 text-muted-foreground" />
+                          <span>{t('客户与定制需求', 'Customer & Customization Brief')}</span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('客户姓名', 'Customer Name')}
+                            </div>
+                            <div
+                              className="font-medium text-foreground mt-0.5 break-words"
+                              data-testid="detail-self-serve-customer-name"
+                            >
+                              {displayOrUnfilled(matchedDetail.customer_name, locale)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('客户邮箱', 'Email')}
+                            </div>
+                            <div
+                              className="font-medium text-foreground mt-0.5 break-all"
+                              data-testid="detail-self-serve-customer-email"
+                            >
+                              {displayOrUnfilled(
+                                deposit?.customer_email || matchedDetail.recipient_email,
+                                locale
+                              )}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('联系电话', 'Phone')}
+                            </div>
+                            <div
+                              className="font-medium text-foreground mt-0.5 break-words tabular-nums"
+                              data-testid="detail-self-serve-customer-phone"
+                            >
+                              {displayOrUnfilled(deposit?.customer_phone, locale)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('首选联系方式', 'Preferred Contact')}
+                            </div>
+                            <div
+                              className="font-medium text-foreground mt-0.5 break-words"
+                              data-testid="detail-self-serve-preferred-contact"
+                            >
+                              {displayOrUnfilled(deposit?.preferred_contact, locale)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('材质偏好', 'Metal Preference')}
+                            </div>
+                            <div
+                              className="font-medium text-foreground mt-0.5 break-words"
+                              data-testid="detail-self-serve-metal-preference"
+                            >
+                              {displayOrUnfilled(deposit?.metal_preference, locale)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('尺寸说明', 'Size Note')}
+                            </div>
+                            <div
+                              className="font-medium text-foreground mt-0.5 break-words"
+                              data-testid="detail-self-serve-size-note"
+                            >
+                              {displayOrUnfilled(deposit?.size_note, locale)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-[#E5E2DC] dark:border-border text-xs">
+                          <div className="text-[11px] text-muted-foreground">
+                            {t('客户定制备注', 'Customization Notes')}
+                          </div>
+                          <div
+                            className="mt-1 rounded-lg border border-[#E5E2DC] dark:border-border bg-[#F7F6F3]/70 dark:bg-muted/30 p-3 whitespace-pre-wrap break-words text-foreground leading-relaxed"
+                            data-testid="detail-self-serve-notes"
+                          >
+                            {notesText}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })()
               ) : matchedDetail ? (
                 <>
                   {/* P1-2: Post-write refresh failure alert (never swallowed when detail exists!) */}
@@ -1114,7 +1568,7 @@ export function PaymentBillDetailSheet({
                     {/* Timestamps & Identifiers */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 pt-2 border-t border-[#E5E2DC] dark:border-border text-xs">
                       <div className="tabular-nums">
-                        <span className="text-muted-foreground">{t('实付时间 (上海)', 'Paid (Shanghai)')}: </span>
+                        <span className="text-muted-foreground">{t('实付时间 (UTC+8)', 'Paid At (UTC+8)')}: </span>
                         <span className="font-medium text-foreground" data-testid="detail-paid-at">
                           {formatShanghaiDateTime(matchedDetail.paid_at, locale, { withSeconds: true })}
                         </span>
@@ -1138,13 +1592,13 @@ export function PaymentBillDetailSheet({
                       )}
                       {matchedDetail.medusa_order_id && (
                         <div className="truncate">
-                          <span className="text-muted-foreground">Medusa ID: </span>
+                          <span className="text-muted-foreground">{t('关联订单号', 'Order ID')}: </span>
                           <span className="font-mono text-foreground">{matchedDetail.medusa_order_id}</span>
                         </div>
                       )}
                       {matchedDetail.woo_order_number && (
                         <div>
-                          <span className="text-muted-foreground">Woo #: </span>
+                          <span className="text-muted-foreground">{t('历史单号', 'Legacy #')}: </span>
                           <span className="font-mono text-foreground">{matchedDetail.woo_order_number}</span>
                         </div>
                       )}
@@ -1159,7 +1613,7 @@ export function PaymentBillDetailSheet({
                       <ShieldAlert className="h-4 w-4" />
                       <AlertTitle>
                         {matchedDetail.legacy_receipt_review
-                          ? t('老 Woo 回执需人工复核', 'Legacy Woo Receipt Needs Review')
+                          ? t('历史账单需人工复核', 'Legacy Bill Needs Review')
                           : t('风险复核提示', 'Risk Review Flagged')}
                       </AlertTitle>
                       <AlertDescription>
@@ -1215,7 +1669,7 @@ export function PaymentBillDetailSheet({
                         </>
                       )}
 
-                    {matchedDetail.capabilities.can_export_pdf && (
+                    {isBillPdfExportable(matchedDetail) && (
                       <Button
                         type="button"
                         size="sm"
@@ -1327,7 +1781,7 @@ export function PaymentBillDetailSheet({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div>
                         <div className="text-[11px] text-muted-foreground">
-                          {isPathB ? t('Woo 账单邮箱', 'Woo Billing Email') : t('收件邮箱', 'Recipient Email')}
+                          {isPathB ? t('历史账单邮箱', 'Legacy Billing Email') : t('收件邮箱', 'Recipient Email')}
                         </div>
                         <div className="font-medium text-foreground break-all mt-0.5">
                           {matchedDetail.recipient_email || '—'}
@@ -1426,8 +1880,8 @@ export function PaymentBillDetailSheet({
                     <div className="space-y-2.5" data-testid="detail-woo-receipt-events">
                       <div className="text-xs font-semibold text-foreground">
                         {t(
-                          `老 Woo 实付回执时间线 (${matchedDetail.receipt_events.length})`,
-                          `Woo Receipt Timeline (${matchedDetail.receipt_events.length})`
+                          `历史回执时间线 (${matchedDetail.receipt_events.length})`,
+                          `Legacy Receipt Timeline (${matchedDetail.receipt_events.length})`
                         )}
                       </div>
                       {matchedDetail.receipt_events.length === 0 ? (
@@ -1766,6 +2220,41 @@ export function PaymentBillDetailSheet({
               ) : null}
             </div>
           </ScrollArea>
+
+          {matchedDetail && isPathC && (
+            <SheetFooter
+              className="px-6 py-4 border-t border-[#E5E2DC] dark:border-border bg-card"
+              data-testid="detail-self-serve-footer"
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onOpenChange(false)}
+                >
+                  {t('关闭', 'Close')}
+                </Button>
+                {matchedDetail.medusa_order_id && permissions.canAccessOrders && (
+                  <Button
+                    size="sm"
+                    asChild
+                    className="bg-primary text-primary-foreground hover:bg-primary/90"
+                    data-testid="detail-view-linked-order-btn"
+                  >
+                    <a
+                      href={withBasePath(
+                        `/orders/${encodeURIComponent(matchedDetail.medusa_order_id)}`
+                      )}
+                    >
+                      <span>{t('查看对应订单', 'View Linked Order')}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </a>
+                  </Button>
+                )}
+              </div>
+            </SheetFooter>
+          )}
         </SheetContent>
       </Sheet>
 

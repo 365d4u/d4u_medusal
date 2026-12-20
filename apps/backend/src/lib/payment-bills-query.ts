@@ -23,7 +23,9 @@ export async function billAccess(req: { auth_context?: { actor_type: string; act
     throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Administrator sign-in required.')
   const grant = req.staff_grant ?? await currentStaffGrant(actor.actor_id)
   if (!grant?.enabled) throw forbidden()
-  const sources = PAYMENT_BILL_SOURCES.filter(s => grant.super_admin || grant.pages.includes(s==='medusa_invoice'?'invoices':'orders'))
+  const sources = PAYMENT_BILL_SOURCES.filter(s => grant.super_admin ||
+    (s==='self_serve_deposit' ? grant.pages.some(page=>page==='custom-orders'||page==='invoices')
+      : grant.pages.includes(s==='medusa_invoice'?'invoices':'orders')))
   if (!sources.length) throw forbidden()
   return { sources, grant }
 }
@@ -51,9 +53,9 @@ export function parseBillQuery(input: Row, now = new Date()) {
     preset==='last_7d' ? new Date(Date.parse(today)-6*86400000).toISOString().slice(0,10) : ''
   const end = preset==='custom' ? to : preset==='all' ? '' : today
   return {
-    q: field('q').replace(/^(?:#|INV-)(?=\d+$)/i,''), today, start: start || null, end: end || null,
+    q: field('q').replace(/^(?:(?:#|INV-)(?=\d+$)|#(?=CO_))/i,''), today, start: start || null, end: end || null,
     status: field('status',PAYMENT_BILL_STATUSES), risk: field('risk',['clear','review']),
-    source: field('source',PAYMENT_BILL_SOURCES), origin: field('origin',PAYMENT_BILL_ORIGINS),
+    source: input.source==='woo_receipt' ? 'woo_legacy' : field('source',PAYMENT_BILL_SOURCES), origin: field('origin',PAYMENT_BILL_ORIGINS),
     gateway: field('gateway'), sort: field('sort',PAYMENT_BILL_SORTS) || 'paid_desc',
     limit: Math.min(100,Math.max(1,integer('limit',50))), offset: integer('offset',0),
   }
@@ -63,27 +65,32 @@ export function billRefs(input: unknown, access: BillAccess): PaymentBillRef[] {
   if (!Array.isArray(input) || !input.length || input.length>PAYMENT_BILL_PDF_LIMIT)
     throw invalid('Choose between 1 and 20 payment bills.')
   return input.map(item => {
+    if (item?.source==='woo_receipt') item={...item,source:'woo_legacy'}
     if (!item || !PAYMENT_BILL_SOURCES.includes(item.source) || typeof item.ref!=='string' || item.ref.length>1024 ||
-        !(item.source==='medusa_invoice' ? /^[1-9]\d{0,15}$/ : /^[1-9]\d{0,9}(?:~[a-f0-9]+~[a-f0-9]+)?$/).test(item.ref) ||
+        !(item.source==='self_serve_deposit' ? /^co_[a-zA-Z0-9_-]{1,125}$/ :
+          item.source==='medusa_invoice' ? /^[1-9]\d{0,15}$/ : /^[1-9]\d{0,9}(?:~[a-f0-9]+~[a-f0-9]+)?$/).test(item.ref) ||
         (item.source==='woo_legacy' && Number(item.ref.split('~')[0])>2147483647)) throw invalid('Invalid payment bill reference.')
     if (!access.sources.includes(item.source)) throw forbidden()
     return {source:item.source,ref:item.ref}
   })
 }
 
-async function projection(access: BillAccess, search: boolean, selected = false) {
-  const native = access.sources.includes('medusa_invoice')
+async function projection(access: BillAccess, search: boolean, selected?: PaymentBillRef[]) {
+  const deposits = access.sources.includes('self_serve_deposit') &&
+    (!selected || selected.some(r=>r.source==='self_serve_deposit'))
+  const invoices = !selected || selected.some(r=>r.source!=='self_serve_deposit')
+  const native = invoices && access.sources.includes('medusa_invoice')
   // Probe before parsing any statement that references an optional relation.
-  const legacy = access.sources.includes('woo_legacy') && (await db().query(`SELECT
+  const legacy = invoices && access.sources.includes('woo_legacy') && (await db().query(`SELECT
     to_regclass('public.d4u_woo_receipt') IS NOT NULL AND
     to_regclass('public.d4u_woo_payment_link') IS NOT NULL AS ready`)).rows[0].ready
-  return {legacy,sql:native || legacy ? billProjection(native,legacy,search,selected) : null}
+  return {legacy,sql:native || legacy || deposits ? billProjection(native,legacy,search,!!selected,deposits) : null}
 }
 
 // Restrict large JSON snapshots and line-item lookups to the requested page.
 // Snapshot contents stay private to the allowlisted DTO mapper.
 const hydrate = `LEFT JOIN d4u_content_record doc ON doc.deleted_at IS NULL AND doc.key=
-    (CASE WHEN p.source='medusa_invoice' THEN 'invoice:' ELSE 'order:' END)||p.number
+    (CASE WHEN p.source='medusa_invoice' THEN 'invoice:' WHEN p.source='woo_legacy' THEN 'order:' END)||p.number
   LEFT JOIN LATERAL (
     SELECT jsonb_agg(jsonb_build_object('title',l.title,'quantity',oi.quantity,'unit_price',coalesce(oi.unit_price,l.unit_price))
       ORDER BY oi.created_at,oi.id) AS items
@@ -96,7 +103,7 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
   const q = parseBillQuery(input)
   const {sql} = await projection(access,!!q.q)
   const order = (q.sort==='paid_desc' ? 'paid_at DESC NULLS LAST,' : q.sort==='amount_desc' ? 'gross DESC,' :
-    q.sort==='number_desc' ? 'number::bigint DESC,' : '')+'created_at DESC NULLS LAST,bill_key ASC'
+    q.sort==='number_desc' ? "CASE WHEN number ~ '^[0-9]{1,18}$' THEN number::bigint END DESC NULLS LAST,number DESC," : '')+'created_at DESC NULLS LAST,bill_key ASC'
   const result = sql ? await db().query(sql + `, scoped AS MATERIALIZED (
       SELECT *,paid_at >= ($4::date::timestamp AT TIME ZONE '${INVOICE_TIMEZONE}') AND
         paid_at < (($4::date+1)::timestamp AT TIME ZONE '${INVOICE_TIMEZONE}') AS today,
@@ -110,6 +117,8 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
         sum(gross) FILTER (WHERE today AND source='medusa_invoice') AS a_gross,
         count(*) FILTER (WHERE today AND source='woo_legacy') AS b_count,
         sum(gross) FILTER (WHERE today AND source='woo_legacy') AS b_gross,
+        count(*) FILTER (WHERE today AND source='self_serve_deposit') AS c_count,
+        sum(gross) FILTER (WHERE today AND source='self_serve_deposit') AS c_gross,
         count(*) FILTER (WHERE included) AS total,count(paid_at) FILTER (WHERE included) AS paid,
         sum(gross) FILTER (WHERE included AND paid_at IS NOT NULL) AS gross_paid,
         sum(refunded) FILTER (WHERE included) AS refund_total,count(*) FILTER (WHERE included AND risk='review') AS reviews
@@ -123,12 +132,13 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
   const t = result.rows[0] ?? {}
   const a = {count:Number(t.a_count ?? 0),gross_cents:cents(t.a_gross)}
   const b = {count:Number(t.b_count ?? 0),gross_cents:cents(t.b_gross)}
+  const c = {count:Number(t.c_count ?? 0),gross_cents:cents(t.c_gross)}
   const total = Number(t.total ?? 0)
   return {
     items:result.rows.filter(r=>r.bill_key).map(r=>billItem(r,access.grant)), total,limit:q.limit,offset:q.offset,
     visible_sources:access.sources,summary:{
-      shanghai_date:q.today,today_paid_count:a.count+b.count,today_paid_gross_cents:a.gross_cents+b.gross_cents,
-      today_by_source:{medusa_invoice:a,woo_legacy:b},filtered_count:total,filtered_paid_count:Number(t.paid ?? 0),
+      shanghai_date:q.today,today_paid_count:a.count+b.count+c.count,today_paid_gross_cents:a.gross_cents+b.gross_cents+c.gross_cents,
+      today_by_source:{medusa_invoice:a,woo_legacy:b,self_serve_deposit:c},filtered_count:total,filtered_paid_count:Number(t.paid ?? 0),
       filtered_paid_gross_cents:cents(t.gross_paid),filtered_refunded_cents:cents(t.refund_total),filtered_review_count:Number(t.reviews ?? 0),
     },
   }
@@ -160,7 +170,7 @@ async function selectedWooNumbers(refs: PaymentBillRef[]) {
 
 export async function selectedBills(access: BillAccess, input: unknown) {
   const refs = billRefs(input,access)
-  const {sql,legacy} = await projection(access,false,true)
+  const {sql,legacy} = await projection(access,false,refs)
   const woo = legacy ? await selectedWooNumbers(refs) : []
   const keys = refs.map(r=>r.source+':'+r.ref)
   const result = sql ? await db().query(sql + `

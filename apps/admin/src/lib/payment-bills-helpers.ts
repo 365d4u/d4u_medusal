@@ -1,9 +1,11 @@
 import {
   PAYMENT_BILL_PDF_LIMIT,
   PAYMENT_BILL_SOURCES,
+  SELF_SERVE_PDF_ERROR,
   type PaymentBillAddress,
   type PaymentBillAuditValue,
   type PaymentBillDetail,
+  type PaymentBillListItem,
   type PaymentBillOrigin,
   type PaymentBillReceiptEvent,
   type PaymentBillRef,
@@ -44,17 +46,33 @@ export function formatShanghaiDateTime(
   }).format(new Date(ts))
 }
 
+/**
+ * Formats the Today's Paid KPI date + timezone badge label.
+ * Clarifies that the daily paid stats are aggregated in Beijing Time (UTC+8).
+ */
+export function formatTodayPaidDateTzLabel(
+  shanghaiDate: string,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  return locale === 'en'
+    ? `${shanghaiDate} · Beijing Time (UTC+8)`
+    : `${shanghaiDate} · 北京时间 (UTC+8)`
+}
+
 export function translateBillSource(
   source: PaymentBillSource | string,
   locale: AdminLocale = 'zh-CN'
 ): string {
   if (source === 'medusa_invoice') {
-    return locale === 'en' ? 'New Bills' : '新账单'
+    return locale === 'en' ? 'Manual Bills' : '人工账单'
   }
-  if (source === 'woo_legacy') {
-    return locale === 'en' ? 'Legacy Woo' : '老 Woo 实付'
+  if (source === 'woo_legacy' || source === 'woo_receipt') {
+    return locale === 'en' ? 'Legacy Bills' : '历史账单'
   }
-  return source
+  if (source === 'self_serve_deposit') {
+    return locale === 'en' ? 'Self-Serve Deposit' : '高定自助定金'
+  }
+  return locale === 'en' ? 'Other Bill' : '其他账单'
 }
 
 export function translateBillOrigin(
@@ -62,20 +80,22 @@ export function translateBillOrigin(
   locale: AdminLocale = 'zh-CN'
 ): string {
   const zh: Record<string, string> = {
-    manual: '手工',
-    crm: 'CRM',
-    woo_migrated: '老Woo迁移',
-    woo_legacy: '老Woo回执',
-    woo_mobile: 'Woo Mobile',
+    manual: '人工账单',
+    crm: '客服账单',
+    woo_migrated: '历史迁移',
+    woo_legacy: '历史账单',
+    woo_mobile: '历史移动端',
+    self_serve_deposit: '高定自助定金',
   }
   const en: Record<string, string> = {
     manual: 'Manual',
     crm: 'CRM',
-    woo_migrated: 'Woo Migrated',
-    woo_legacy: 'Woo Receipt',
-    woo_mobile: 'Woo Mobile',
+    woo_migrated: 'Legacy Migrated',
+    woo_legacy: 'Legacy Bill',
+    woo_mobile: 'Legacy Mobile',
+    self_serve_deposit: 'Self-Serve Deposit',
   }
-  return (locale === 'en' ? en[origin] : zh[origin]) ?? origin
+  return (locale === 'en' ? en[origin] : zh[origin]) ?? (locale === 'en' ? 'Other' : '其他')
 }
 
 export function translateBillStatus(
@@ -131,7 +151,7 @@ export function translateBillTimeBasis(
   const zh: Record<string, string> = {
     capture_settled_at: '实收结清',
     payment_captured_at: '支付入账',
-    receipt_received_at: 'Woo 回执',
+    receipt_received_at: '历史回执',
     legacy_payment_date: '历史支付日',
     missing_review: '时间待复核',
     unpaid: '尚未实付',
@@ -139,7 +159,7 @@ export function translateBillTimeBasis(
   const en: Record<string, string> = {
     capture_settled_at: 'Settled',
     payment_captured_at: 'Captured',
-    receipt_received_at: 'Woo receipt',
+    receipt_received_at: 'Legacy receipt',
     legacy_payment_date: 'Legacy pay date',
     missing_review: 'Time missing',
     unpaid: 'Unpaid',
@@ -176,16 +196,49 @@ export function translateBillGateway(
 ): string {
   if (!gateway) return '—'
   const key = gateway.trim().toLowerCase()
-  if (key === 'pp_paypal_paypal' || key === 'ppcp-gateway' || key === 'paypal') {
+  if (key === 'pp_paypal_paypal' || key === 'ppcp-gateway' || key === 'paypal' || key === 'paypal_ppcp') {
     return 'PayPal'
+  }
+  if (key === 'paypal_pay_in_4') {
+    return 'PayPal Pay in 4'
   }
   if (key === 'pp_oceanpayment_oceanpayment' || key === 'oceancreditcard' || key === 'oceanpayment') {
     return locale === 'en' ? 'Oceanpayment Card' : 'Oceanpayment 银行卡'
   }
-  if (key === 'pp_oceanpayment-applepay_oceanpayment' || key === 'oceanapplepay') {
+  if (key === 'ocean_card') {
+    return locale === 'en' ? 'Card' : '银行卡'
+  }
+  if (key === 'pp_oceanpayment-applepay_oceanpayment' || key === 'oceanapplepay' || key === 'ocean_applepay') {
     return 'Apple Pay'
   }
-  return gateway
+  if (key === 'bank_wire') {
+    return locale === 'en' ? 'Bank Transfer' : '银行转账'
+  }
+  if (key === 'manual_recorded') {
+    return locale === 'en' ? 'Offline Payment' : '线下付款'
+  }
+  if (key === 'klarna') return 'Klarna'
+  if (key === 'affirm') return 'Affirm'
+  if (key === 'afterpay') return 'Afterpay'
+  return locale === 'en' ? 'Other Payment Method' : '其他付款方式'
+}
+
+const DEPOSIT_PAYMENT_LABEL_EN: Record<string, string> = {
+  银行卡: 'Card',
+  银行转账: 'Bank Transfer',
+  线下付款: 'Offline Payment',
+  其他付款方式: 'Other Payment Method',
+}
+
+export function getBillPaymentMethodLabel(
+  row: Pick<PaymentBillListItem, 'gateway' | 'self_serve_deposit'>,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const customLabel = row.self_serve_deposit?.payment_method_label?.trim()
+  if (customLabel) {
+    return locale === 'en' ? (DEPOSIT_PAYMENT_LABEL_EN[customLabel] ?? customLabel) : customLabel
+  }
+  return translateBillGateway(row.gateway, locale)
 }
 
 export function translateReceiptEventState(
@@ -237,7 +290,8 @@ export function parseBillQueryParam(raw: string | null | undefined): PaymentBill
   const trimmed = raw.trim()
   const idx = trimmed.indexOf(':')
   if (idx <= 0) return null
-  const source = trimmed.slice(0, idx)
+  const rawSource = trimmed.slice(0, idx)
+  const source = rawSource === 'woo_receipt' ? 'woo_legacy' : rawSource
   const ref = trimmed.slice(idx + 1).trim()
   if (!(PAYMENT_BILL_SOURCES as readonly string[]).includes(source) || !ref) {
     return null
@@ -245,9 +299,35 @@ export function parseBillQueryParam(raw: string | null | undefined): PaymentBill
   return { source: source as PaymentBillSource, ref }
 }
 
+export function parseBillSourceQueryParam(
+  raw: string | null | undefined,
+  allowedSources: readonly PaymentBillSource[]
+): 'all' | PaymentBillSource {
+  if (!raw || typeof raw !== 'string') return 'all'
+  const trimmed = raw.trim()
+  const normalized = trimmed === 'woo_receipt' ? 'woo_legacy' : trimmed
+  if (
+    (PAYMENT_BILL_SOURCES as readonly string[]).includes(normalized) &&
+    allowedSources.includes(normalized as PaymentBillSource)
+  ) {
+    return normalized as PaymentBillSource
+  }
+  return 'all'
+}
+
+export function isBillPdfExportable(
+  row: Pick<PaymentBillListItem, 'source' | 'pdf_available' | 'capabilities'>
+): boolean {
+  return (
+    row.source !== 'self_serve_deposit' &&
+    row.pdf_available !== false &&
+    row.capabilities?.can_export_pdf === true
+  )
+}
+
 /**
  * Toggles a bill in a cross-page selection map (keyed by `bill_key`),
- * strictly enforcing `PAYMENT_BILL_PDF_LIMIT` (20).
+ * strictly enforcing `PAYMENT_BILL_PDF_LIMIT` (20) and excluding self-serve deposits.
  */
 export function toggleBillSelection(
   current: ReadonlyMap<string, PaymentBillRef>,
@@ -260,11 +340,229 @@ export function toggleBillSelection(
     next.delete(billKey)
     return { next, limitReached: false }
   }
+  if (ref.source === 'self_serve_deposit') {
+    return { next, limitReached: false }
+  }
   if (next.size >= maxLimit) {
     return { next, limitReached: true }
   }
   next.set(billKey, { source: ref.source, ref: ref.ref })
   return { next, limitReached: false }
+}
+
+/**
+ * Selects or deselects all PDF-exportable bills on the current page, automatically
+ * skipping rows where `pdf_available === false` (such as self-serve deposits).
+ */
+export function selectPageExportableBills(
+  current: ReadonlyMap<string, PaymentBillRef>,
+  rows: ReadonlyArray<Pick<PaymentBillListItem, 'bill_key' | 'source' | 'ref' | 'pdf_available' | 'capabilities'>>,
+  checked: boolean,
+  maxLimit: number = PAYMENT_BILL_PDF_LIMIT
+): { next: Map<string, PaymentBillRef>; limitReached: boolean; skippedCount: number } {
+  const next = new Map(current)
+  if (!checked) {
+    for (const row of rows) next.delete(row.bill_key)
+    return { next, limitReached: false, skippedCount: 0 }
+  }
+  let limitReached = false
+  let skippedCount = 0
+  for (const row of rows) {
+    if (!isBillPdfExportable(row)) {
+      skippedCount += 1
+      continue
+    }
+    if (next.has(row.bill_key)) continue
+    if (next.size >= maxLimit) {
+      limitReached = true
+      break
+    }
+    next.set(row.bill_key, { source: row.source, ref: row.ref })
+  }
+  return { next, limitReached, skippedCount }
+}
+
+export function getSafeReferenceImageUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString()
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function displayOrUnfilled(
+  value: string | null | undefined,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return value.trim()
+  }
+  return locale === 'en' ? 'Not provided' : '未填写'
+}
+
+export function formatPaymentBillPdfError(
+  err: unknown,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  return formatPaymentBillsError(err, locale, {
+    zh: 'PDF 导出失败，请稍后重试',
+    en: 'PDF export failed. Please try again.',
+  })
+}
+
+const TECHNICAL_JARGON_RE =
+  /\b(?:Medusa|BFF|Cloudflare\s*R2|R2|tranche|Outbox|woo_legacy|self_serve_deposit|openId|custom_order_id|PostgreSQL|SQLSTATE|TypeError|SyntaxError|ECONNREFUSED|stack)\b/i
+
+export function formatPaymentBillsError(
+  err: unknown,
+  locale: AdminLocale = 'zh-CN',
+  fallback: { zh: string; en: string } = {
+    zh: '账单请求失败，请稍后重试',
+    en: 'Request failed. Please try again.',
+  }
+): string {
+  const isEn = locale === 'en'
+  const status =
+    err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : undefined
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined
+
+  if (code === SELF_SERVE_PDF_ERROR) {
+    return isEn
+      ? 'Self-serve deposits do not support legacy invoice PDF export.'
+      : '高定自助定金不支持导出老式发票 PDF'
+  }
+  if (code === 'UNAUTHORIZED' || status === 401) {
+    return isEn ? 'Session expired. Please sign in again.' : '登录会话已过期，请重新登录。'
+  }
+  if (code === 'FORBIDDEN' || status === 403) {
+    return isEn
+      ? 'You do not have permission to access this payment bill.'
+      : '当前账号无权访问该支付账单。'
+  }
+  if (code === 'NOT_FOUND' || status === 404) {
+    return isEn ? 'Payment bill not found.' : '未找到对应支付账单记录。'
+  }
+  if (code === 'CSRF_FORBIDDEN') {
+    return isEn ? 'Security check failed. Please refresh and try again.' : '安全校验未通过，请刷新页面后重试。'
+  }
+  if (code === 'INVALID_DATE_RANGE') {
+    return isEn
+      ? 'Invalid paid date range. Please check the selected dates.'
+      : '所选实付日期范围无效，请重新选择。'
+  }
+  if (code === 'NETWORK_ERROR') {
+    return isEn ? 'Network error. Please check your connection and retry.' : '网络连接异常，请稍后重试。'
+  }
+  if (code === 'RATE_LIMITED' || status === 429) {
+    return isEn ? 'Too many requests. Please try again shortly.' : '请求过于频繁，请稍后再试。'
+  }
+  if (
+    code === 'UPSTREAM_UNAVAILABLE' ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return isEn
+      ? 'Billing service is temporarily unavailable. Please try again shortly.'
+      : '账单服务暂时繁忙，请稍后重试。'
+  }
+  if (status !== undefined && status >= 500) {
+    return isEn ? fallback.en : fallback.zh
+  }
+
+  // Never forward raw error messages containing internal/technical jargon or unknown server strings
+  const raw = err instanceof Error ? err.message.trim() : ''
+  if (raw && !TECHNICAL_JARGON_RE.test(raw) && status !== undefined && status >= 400 && status < 500) {
+    return raw
+  }
+  return isEn ? fallback.en : fallback.zh
+}
+
+/**
+ * Verifies a fetched self-serve deposit bill strictly belongs to the active order
+ * (prevents mismatched payloads from rendering another customer's brief).
+ */
+export function isMatchingDepositBillForOrder(
+  bill: PaymentBillDetail | null | undefined,
+  expected: { orderId: string; customOrderId: string; orderNo?: string | null }
+): bill is PaymentBillDetail {
+  if (!bill) return false
+  if (bill.source !== 'self_serve_deposit') return false
+  if (bill.ref !== expected.customOrderId) return false
+  if (bill.medusa_order_id && bill.medusa_order_id !== expected.orderId) return false
+  if (
+    bill.self_serve_deposit?.custom_order_id &&
+    bill.self_serve_deposit.custom_order_id !== expected.customOrderId
+  ) {
+    return false
+  }
+  if (
+    expected.orderNo &&
+    bill.self_serve_deposit?.custom_order_no &&
+    bill.self_serve_deposit.custom_order_no !== expected.orderNo
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Verifies a fetched custom-order detail strictly matches the active order center record.
+ */
+export function isMatchingCustomDetailForOrder(
+  detail:
+    | { order?: { id?: string; medusa_order_id?: string | null; order_no?: string | null } }
+    | null
+    | undefined,
+  expected: { orderId: string; customOrderId: string; orderNo?: string | null }
+): boolean {
+  if (!detail?.order) return false
+  if (detail.order.id !== expected.customOrderId) return false
+  if (detail.order.medusa_order_id && detail.order.medusa_order_id !== expected.orderId) {
+    return false
+  }
+  if (expected.orderNo && detail.order.order_no && detail.order.order_no !== expected.orderNo) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Filters a bill selection map down to only sources still authorized by the server intersection
+ * and eligible for PDF export (excluding self-serve deposits).
+ */
+export function pruneSelectedBillsBySources(
+  current: ReadonlyMap<string, PaymentBillRef>,
+  allowedSources: readonly PaymentBillSource[]
+): Map<string, PaymentBillRef> {
+  const allowed = new Set(allowedSources)
+  let changed = false
+  for (const [, ref] of current) {
+    if (!allowed.has(ref.source) || ref.source === 'self_serve_deposit') {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return current instanceof Map ? current : new Map(current)
+  const next = new Map<string, PaymentBillRef>()
+  for (const [key, ref] of current) {
+    if (allowed.has(ref.source) && ref.source !== 'self_serve_deposit') {
+      next.set(key, ref)
+    }
+  }
+  return next
 }
 
 export function hasAddressContent(addr: PaymentBillAddress | null | undefined): boolean {
@@ -557,32 +855,38 @@ export function triggerPdfDownload(blob: Blob, filename = '365d4u-payment-bills.
 
 /**
  * Resolves the payment bill sources authorized for a staff member's page grants,
- * strictly aligned with backend `staff-access.ts`:
- * - `super_admin` -> both `medusa_invoice` and `woo_legacy`
- * - `invoices` page -> `medusa_invoice`
+ * strictly aligned with backend `staff-access.ts` & `payment-bills-query.ts`:
+ * - `super_admin` -> `medusa_invoice`, `woo_legacy`, `self_serve_deposit`
+ * - `invoices` page -> `medusa_invoice`, `self_serve_deposit`
  * - `orders` page -> `woo_legacy`
+ * - `custom-orders` page -> `self_serve_deposit`
  */
 export function getAuthorizedBillSources(perms: {
   isSuperAdmin: boolean
   canAccessManualInvoices: boolean
   canAccessNativeOrders: boolean
+  canAccessCustomOrders?: boolean
 }): PaymentBillSource[] {
-  if (perms.isSuperAdmin) return ['medusa_invoice', 'woo_legacy']
+  if (perms.isSuperAdmin) return ['medusa_invoice', 'woo_legacy', 'self_serve_deposit']
   const sources: PaymentBillSource[] = []
   if (perms.canAccessManualInvoices) sources.push('medusa_invoice')
   if (perms.canAccessNativeOrders) sources.push('woo_legacy')
+  if (perms.canAccessManualInvoices || perms.canAccessCustomOrders) {
+    sources.push('self_serve_deposit')
+  }
   return sources
 }
 
 /**
  * Intersects client-authorized sources with backend `visible_sources` when loaded,
- * preventing unauthorized sources from ever appearing as fake `0 · $0` subtotals or dropdown options.
+ * strictly respecting server `visible_sources` as the upper bound so unauthorized
+ * sources never appear as fake `0 · $0` subtotals or dropdown options.
  */
 export function resolveEffectiveVisibleSources(
   authorized: readonly PaymentBillSource[],
   serverVisible: readonly PaymentBillSource[] | null | undefined
 ): PaymentBillSource[] {
-  if (!serverVisible || serverVisible.length === 0) {
+  if (serverVisible === null || serverVisible === undefined) {
     return [...authorized]
   }
   const authSet = new Set(authorized)

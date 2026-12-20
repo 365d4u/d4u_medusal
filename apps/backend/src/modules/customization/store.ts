@@ -43,7 +43,7 @@ export interface Connection {
   query<T extends Row = Row>(sql: string, params?: any[]): Promise<{ rows: T[] }>
 }
 export interface Transaction extends Connection {
-  afterCommit?: (work: (db: Connection) => Promise<unknown>) => void
+  afterCommit?: (work: (db: Connection, runtime: CustomizationRuntime) => Promise<unknown>) => void
   /** Schedule the authoritative projection after the whole batch has posted. */
   observeOrder?: (id:string)=>void
   /** The production adapter verifies the native link and financial snapshot under the custom order lock. */

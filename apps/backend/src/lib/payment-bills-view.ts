@@ -1,3 +1,4 @@
+import { depositFields } from './deposit-bill'
 import type { Row } from '../modules/customization/store'
 import type { PaymentBillAddress, PaymentBillDetail, PaymentBillListItem } from '../shared/contracts'
 import type { StaffGrant } from './staff-access'
@@ -24,6 +25,10 @@ function address(input: Row | undefined): PaymentBillAddress | null {
 }
 
 export function billSnapshot(row: Row) {
+  if (row.source==='self_serve_deposit') return {
+    items:[{title:row.info.reference_product_title,quantity:1,unit_price_cents:cents(row.gross),total_cents:cents(row.gross)}],
+    billing_address:null,shipping_address:null,note:text(row.info.customization_notes),order_status:text(row.info.order_status),
+  }
   const doc = row.payload ?? {}
   const native = row.source==='medusa_invoice'
   function getAddress(type: 'billing'|'shipping') {
@@ -60,25 +65,27 @@ export function billItem(row: Row, grant: StaffGrant): PaymentBillListItem {
   const {items,billing_address:billing,shipping_address:shipping} = billSnapshot(row)
   const name = (a: PaymentBillAddress | null) => [a?.first_name,a?.last_name].filter(Boolean).join(' ')
   const captured = cents(row.captured), refunded = cents(row.refunded)
-  const recipient = native ? text(doc.email) ?? text(doc.invoice_email_recipient) : text(doc.billing_email) ?? text(billing?.email)
+  const deposit = row.source==='self_serve_deposit' ? depositFields(row) : null
+  const recipient = deposit ? deposit.customer_email : native ? text(doc.email) ?? text(doc.invoice_email_recipient) : text(doc.billing_email) ?? text(billing?.email)
   const mutable = native && !row.info?.authorized && row.risk==='clear' && ['unpaid','failed'].includes(row.status)
   const edit = mutable && (grant.super_admin || grant.create_invoices===true)
   const paypal = [...array(doc.meta_data),...array(doc.woo_rest?.meta_data)].find(m=>['_ppcp_paypal_order_id','_paypal_order_id'].includes(m.key))
   return {
+    self_serve_deposit:deposit,pdf_available:!deposit,
     source:row.source,ref:row.ref,bill_key:row.bill_key,origin:row.origin,display_number:row.number,
     title:items.map(i=>i.title).filter(Boolean).join(' + ').slice(0,250) || text(doc.title) || 'Invoice #'+row.number,
-    currency_code:(text(doc.currency_code ?? doc.currency ?? doc.woo_rest?.currency) ?? 'usd').toLowerCase(),
+    currency_code:(text(row.info?.currency_code ?? doc.currency_code ?? doc.currency ?? doc.woo_rest?.currency) ?? 'usd').toLowerCase(),
     gross_cents:cents(row.gross),captured_cents:captured,refunded_cents:refunded,net_cents:captured-refunded,
     payment_status:row.status,risk_status:row.risk,risk_reasons:[...new Set<string>(row.issues)],
     gateway:text(row.gateway),transaction_id:text(row.tx),paypal_order_id:text(row.paypal ?? doc.paypal_order_id ?? paypal?.value),
     recipient_email:recipient,payer_email:native ? text(row.info.payer) : null,
-    customer_name:name(billing) || name(shipping) || text(doc.customer_name),created_at:iso(row.created_at),
+    customer_name:text(row.info?.customer_name) || name(billing) || name(shipping) || text(doc.customer_name),created_at:iso(row.created_at),
     paid_at:iso(row.paid_at),time_basis:row.basis,created_by:text(doc.created_by),medusa_order_id:row.medusa_id,
     woo_order_number:row.woo_number,capabilities:{
       can_copy_payment_url:!!paymentUrl(row),can_edit_contact:edit,
       can_resend:edit && process.env.INVOICE_EMAIL_ENABLED==='true' && validInvoiceEmail(recipient ?? ''),
       can_void:edit && !row.info?.active,can_manage_payment_limit:mutable && (grant.super_admin || grant.manage_payment_limit===true),
-      can_export_pdf:true,
+      can_export_pdf:!deposit,
     },
   }
 }
