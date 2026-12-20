@@ -256,7 +256,7 @@ export function quotePricing(prices: Price[]) {
   }
   if (deposit && Math.min(...totals) < deposit) return {review:'total_below_deposit'} as const
   return {spec:{
-    pricing_mode:'custom_quote', currency_code:'usd', self_serve_deposit_enabled:false,
+    pricing_mode:'custom_quote', currency_code:'usd', self_serve_deposit_enabled:!!deposit,
     deposit_cents:deposit ?? null, estimated_price_note:null,
     estimated_total_min_cents:totals.size ? Math.min(...totals) : null,
     estimated_total_max_cents:totals.size ? Math.max(...totals) : null,

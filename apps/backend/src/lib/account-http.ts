@@ -1,7 +1,7 @@
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { accounts } from '../modules/customer-account/account'
 import { AccountError } from '../modules/customer-account/errors'
-import { limitPassword } from './account-rate-limit'
+import { limitPassword, requestLimiter } from './account-rate-limit'
 import { AccountInputError, accountInvalidCredentials, type AccountRateLimited } from '../shared/contracts'
 export { accountLimiter, limitAccountIp, limitPassword } from './account-rate-limit'
 
@@ -27,6 +27,18 @@ export function accountEndpoint(fn: (service: Service, req: Request) => Promise<
       req.scope.resolve('logger').error('Account request failed')
       return res.status(500).json({ code: 'ACCOUNT_UNAVAILABLE' })
     }
+  }
+}
+
+const depositLimit = requestLimiter()
+export async function limitSelfServeDeposits(req: MedusaRequest, res: MedusaResponse, next: (error?: unknown) => void) {
+  try {
+    const customer = accountActor(req as Request)
+    await depositLimit([['self-serve-deposit:' + customer, 30]])
+    next()
+  } catch (error) {
+    if (!(error instanceof AccountError)) return next(error)
+    accountError(res, error)
   }
 }
 

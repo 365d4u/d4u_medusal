@@ -9,6 +9,7 @@ export interface CustomOrder extends Row {
   customer_id: string
   customer_email: string
   order_no: string
+  title: string
   sku: string
   medusa_order_id: string | null
   current_stage: FulfillmentStageNo
@@ -92,6 +93,12 @@ export function requireFinance(actor: Actor) {
 }
 export function owned(order: CustomOrder, actor: Actor) {
   if (actor.type === 'customer' && order.customer_id !== actor.id) notFound()
+}
+// The first customer payment for a storefront Draft must use its fixed card.
+export function requireDirectPaymentAccess(order: CustomOrder, actor: Actor) {
+  owned(order, actor)
+  if (actor.type === 'customer' && order.status === 'draft' && order.source === 'storefront_self_serve')
+    conflict('Use the deposit payment card for this draft')
 }
 export function assertMutable(order: CustomOrder) {
   if (order.status === 'shipped' || order.status === 'completed' || order.status === 'cancelled') conflict('Order is closed')

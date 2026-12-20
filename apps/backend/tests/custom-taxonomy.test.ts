@@ -134,20 +134,20 @@ const base = {pricing_mode:'custom_quote',currency_code:'usd',self_serve_deposit
 test('USD major amounts preserve the explicit deposit and both limits for mixed variants',()=>{
   for (const deposit of [price(125,'First Deposit'),price(125,'A','SKU-DEPOSIT'),price(125,'A',null,['first-deposit'])]) {
     assert.deepEqual(quotePricing([price('875.99','Full Payment'),deposit,price(1125.50,'full-payment')]).spec,
-      {...base,deposit_cents:12500,estimated_total_min_cents:87599,estimated_total_max_cents:112550})
+      {...base,self_serve_deposit_enabled:true,deposit_cents:12500,estimated_total_min_cents:87599,estimated_total_max_cents:112550})
   }
   assert.deepEqual(quotePricing([price(50,'Deposit'),price(640),price(640)]).spec,
-    {...base,deposit_cents:5000,estimated_total_min_cents:64000,estimated_total_max_cents:64000})
+    {...base,self_serve_deposit_enabled:true,deposit_cents:5000,estimated_total_min_cents:64000,estimated_total_max_cents:64000})
 })
 test('an explicit deposit does not erase a full payment at the same amount',()=>{
   const prices = [price(100,'Deposit'),price(100,'Full Payment')]
   assert.deepEqual(quotePricing(prices).spec,
-    {...base,deposit_cents:10000,estimated_total_min_cents:10000,estimated_total_max_cents:10000})
+    {...base,self_serve_deposit_enabled:true,deposit_cents:10000,estimated_total_min_cents:10000,estimated_total_max_cents:10000})
 })
 test('a full payment matching the deposit remains the lower end of the estimate',()=>{
   const prices = [price(100,'First Deposit'),price(100,'Small / Full Payment'),price(250,'Large / Full Payment')]
   assert.deepEqual(quotePricing(prices).spec,
-    {...base,deposit_cents:10000,estimated_total_min_cents:10000,estimated_total_max_cents:25000})
+    {...base,self_serve_deposit_enabled:true,deposit_cents:10000,estimated_total_min_cents:10000,estimated_total_max_cents:25000})
 })
 test('negated deposit labels in titles, SKUs and options denote full payments',()=>{
   for (const full of [price(800,'Full Payment (No Deposit)'),price(800,'Full','SKU_WITHOUT_DEPOSIT_XL'),
@@ -218,9 +218,9 @@ test('legacy product filters and both trees share snapshot IDs and nested URLs w
 
 test('no price, only deposits, repeated low amount, single full amount and undecidable cases',()=>{
   assert.deepEqual(quotePricing([]).spec,base)
-  assert.deepEqual(quotePricing([price(100),price(100)]).spec,{...base,deposit_cents:10000})
-  assert.deepEqual(quotePricing([price(49.99)]).spec,{...base,deposit_cents:4999})
-  assert.deepEqual(quotePricing([price(150,'Deposit')]).spec,{...base,deposit_cents:15000})
+  assert.deepEqual(quotePricing([price(100),price(100)]).spec,{...base,self_serve_deposit_enabled:true,deposit_cents:10000})
+  assert.deepEqual(quotePricing([price(49.99)]).spec,{...base,self_serve_deposit_enabled:true,deposit_cents:4999})
+  assert.deepEqual(quotePricing([price(150,'Deposit')]).spec,{...base,self_serve_deposit_enabled:true,deposit_cents:15000})
   assert.deepEqual(quotePricing([price(100.01)]).spec,{...base,estimated_total_min_cents:10001,estimated_total_max_cents:10001})
   assert.deepEqual(quotePricing([price(30),price(750)]).spec,{...base,estimated_total_min_cents:3000,estimated_total_max_cents:75000})
   for (const prices of [[price(0)],[price(0.001)],[price('NaN')],[price(1000001)],

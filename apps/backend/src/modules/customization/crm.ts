@@ -34,6 +34,12 @@ export function crmAudit(body: Row, actor: Extract<Actor, { type: 'staff' }>) {
   }
 }
 
+// Required creator columns distinguish automated checkouts from staff actions.
+export const selfServeIssuer = {
+  creator: 'system:storefront_self_serve',
+  audit: { source: 'storefront_self_serve', crm_contact_id: null, crm_channel: null, crm_conversation_id: null, crm_agent_id: null },
+} as const
+
 function mismatch(): never {
   throw new CustomizationError(409, 'CRM_CONTACT_CUSTOMER_MISMATCH', 'CRM contact belongs to a different customer')
 }

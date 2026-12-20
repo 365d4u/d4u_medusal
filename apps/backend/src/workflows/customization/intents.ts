@@ -6,7 +6,7 @@ import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import { oceanHostedBillingFields } from '../../modules/oceanpayment/session'
 import { sha256, sameOriginReturnPath } from '../../modules/payment-shared/security'
 import { assertNonEmptyString, isSimpleEmail, type PaymentReturnResult, ContractErrorCode, ContractValidationError } from '../../shared/contracts'
-import { assertMutable, conflict, CustomizationError, forbidden, getCard, getOrder, insert, newId, notFound, owned, update,
+import { assertMutable, conflict, CustomizationError, forbidden, getCard, getOrder, insert, newId, notFound, requireDirectPaymentAccess, update,
   type Connection, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { requirePaidReceipt, progress } from '../../modules/customization/queries'
 import { paymentEvent } from '../../modules/customization/outbox'
@@ -102,7 +102,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   const gateway = intentGateway(rt)
   const card = actor.type === 'card' ? await getCard(rt.reader, id!, true) : null
   const order = card ? null : await getOrder(rt.reader, id!)
-  if (order) owned(order, actor)
+  if (order) requireDirectPaymentAccess(order, actor)
   const target = (card ?? order)!
   const provider = body.payment_provider
   if (!customProviders.includes(provider)) invalid('Unsupported payment provider')
@@ -153,7 +153,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
         versions = Object.fromEntries(prepared.orders.filter(o => selected.includes(o.id)).map(o => [o.id, o.version]))
       } else {
         const current = locked as NonNullable<typeof order>
-        owned(current, actor)
+        requireDirectPaymentAccess(current, actor)
         await tx.checkOrder?.(current,'pay',amount)
         if ((await tx.query('SELECT id FROM d4u_custom_payment_tranche WHERE custom_order_id=$1 AND idempotency_key=$2',[current.id,key])).rows.length)
           conflict('Idempotency key already used by a recorded payment')
@@ -268,7 +268,7 @@ async function prepareAllocation(rt: CustomizationRuntime, tx: Transaction, i: P
     return { kind: 'card' as const, card, req, prepared }
   }
   const order = await getOrder(tx, i.custom_order_id!, true)
-  owned(order, actor)
+  requireDirectPaymentAccess(order, actor)
   await tx.checkOrder?.(order,capturedAt?'post_capture':'capture',i.amount_cents,i.id)
   await validateSingle(rt, tx, order, fields, policy)
   return { kind: 'order' as const, order, actor, payment: paymentInput(order, { ...fields, paid_at: at }) }
