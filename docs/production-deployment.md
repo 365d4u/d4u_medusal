@@ -4,7 +4,9 @@
 
 “网站部署”默认指 [www.365d4u.com](https://www.365d4u.com) 和 [管理后台](https://madmin.365d4u.com/app/login)。正式机为 `165.154.134.51:2204`。先核对 `/var/www/d4u_medusa` 实际指向的 `/data/d4u_medusal/releases/` 版本。WooCommerce 已退役，仅供历史查询。保留历史订单和支付兼容入口。常规更新不发布 WordPress、不重导历史数据、不改域名、环境文件或 Redis。
 
-在装有 `d4u-medusa-prod-deploy` 的发布机上，从仓库根目录运行。使用已验证主机密钥的 SSH 连接。下列操作分步执行。
+在装有 `d4u-medusa-prod-deploy` 的发布机上，从仓库根目录运行。使用已验证主机密钥的 SSH 连接。
+
+日常更新先用 `python scripts/deploy-production.py plan --verbose` 核对差异。确认发布且没有迁移时，用 `python scripts/deploy-production.py publish` 自动完成增量暂存、切换和校验。没有变化就直接结束。若有数据库迁移或需要分步切换，使用下表。命令因网络中断退出时，先按已输出的发布 ID 查询状态。
 
 | 步骤 | 命令与检查 |
 |---|---|

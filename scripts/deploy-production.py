@@ -1,7 +1,7 @@
 """Plan a Medusa production update. With no arguments this is read-only.
 
-Use stage, status RELEASE, activate RELEASE or rollback RELEASE for the
-incremental workflow. The old offline bootstrap is opt-in via --stage-full.
+Use publish for a reviewed update without migrations, or stage, status RELEASE,
+activate RELEASE and rollback RELEASE. Offline bootstrap requires --stage-full.
 """
 import json, shlex, subprocess, sys, tempfile
 from pathlib import Path
@@ -139,13 +139,13 @@ def main(argv=None):
     action = args[0]
     if args == ['--stage-full']:
         return stage_full(release_commit())
-    if action not in ('plan', 'stage', 'status', 'activate', 'rollback', '--help', '-h'):
+    if action not in ('plan', 'publish', 'stage', 'status', 'activate', 'rollback', '--help', '-h'):
         raise SystemExit(__doc__)
     scripts = Path.home() / '.codex' / 'skills' / 'd4u-medusa-prod-deploy' / 'scripts'
     entry = scripts / 'deploy.py'
     if not entry.is_file():
         raise SystemExit('Install d4u-medusa-prod-deploy on the release workstation. No files uploaded.')
-    if action in ('stage', 'activate'):
+    if action in ('publish', 'stage', 'activate'):
         commit = release_commit()
         if action == 'activate' and (len(args) < 2 or args[1].split('-')[1:2] != [commit[:9]]):
             raise SystemExit('Release ID does not match the verified main commit.')

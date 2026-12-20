@@ -73,6 +73,8 @@ class ProductionRelease(unittest.TestCase):
         with patch.object(Path, 'is_file', return_value=True), patch('subprocess.call') as call:
             for args, results in [
                 (['stage'], ['feature']),
+                (['publish'], ['feature']),
+                (['publish'], ['main', '', commit, remote.replace(commit, 'b'*40)]),
                 (['stage'], ['main', ' M apps/web/package.json']),
                 (['--stage-full'], ['main', '', commit, remote.replace('main', 'master')]),
                 (['activate', '20261220180000-aaaaaaaaa-abcde'], ['main', '', commit, remote.replace(commit, 'b'*40)]),
@@ -82,9 +84,10 @@ class ProductionRelease(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         deploy['main'](args)
             call.assert_not_called()
-            with patch('subprocess.check_output', side_effect=['main', '', commit, remote]):
-                deploy['main'](['stage'])
-            self.assertEqual(call.call_args.args[0][-1], 'stage')
+            for action in ('stage', 'publish'):
+                with patch('subprocess.check_output', side_effect=['main', '', commit, remote]):
+                    deploy['main']([action])
+                self.assertEqual(call.call_args.args[0][-1], action)
 
     def test_status_and_rollback_do_not_require_a_working_git_server(self):
         with patch.object(Path, 'is_file', return_value=True), patch('subprocess.call') as call, \
