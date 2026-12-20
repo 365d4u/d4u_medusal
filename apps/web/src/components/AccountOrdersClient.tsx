@@ -5,6 +5,8 @@ import Link from 'next/link'
 import {
   describeAccountError,
   fetchBffCustomOrders,
+  fetchStudioOrders,
+  type StudioOrder,
 } from '@/lib/account-api'
 import { StoreApiError, type PublicCustomOrder } from '@/lib/store-api'
 import {
@@ -54,9 +56,63 @@ function statusBadge(order: PublicCustomOrder): {
   }
 }
 
+function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
+  const [visible, setVisible] = useState(PAGE_SIZE)
+  return (
+    <section className="space-y-4" aria-labelledby="advisor-orders">
+      <div>
+        <h2 id="advisor-orders" className="text-lg font-semibold text-[#0D0D0D]">
+          Orders placed with your advisor
+        </h2>
+        <p className="text-sm text-[#595959]">
+          Contact your advisor for design changes or payments on these orders.
+        </p>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        {orders.slice(0, visible).map(order => (
+          <article key={order.order_no} className="rounded-xl border border-[#E5E5E5] bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold tracking-wider text-[#595959] break-all">
+                Order #{order.order_no}
+              </span>
+              {order.status && <Badge variant="neutral">{order.status}</Badge>}
+            </div>
+            <div className="flex items-center gap-4">
+              {order.preview_url && (
+                <img src={order.preview_url} alt="" loading="lazy" referrerPolicy="no-referrer"
+                  className="h-20 w-20 shrink-0 rounded-lg object-cover" />
+              )}
+              <div className="min-w-0 space-y-1.5">
+                <h3 className="text-base font-semibold break-words">{order.title || 'Custom jewelry'}</h3>
+                {order.total_cents !== null && order.total_cents > 0 && (
+                  <p className="text-sm text-[#595959]">
+                    {order.paid_cents !== null ? (
+                      <>Paid <strong className="text-[#0D0D0D]"><MoneyText cents={order.paid_cents} /></strong> of{' '}</>
+                    ) : 'Total '}
+                    <MoneyText cents={order.total_cents} />
+                  </p>
+                )}
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
+      {visible < orders.length && (
+        <Button variant="secondary" size="sm" onClick={() => setVisible(n => n + PAGE_SIZE)}>
+          Show more orders
+        </Button>
+      )}
+    </section>
+  )
+}
+
 function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, redirectToLogin } = ctx
   const [orders, setOrders] = useState<PublicCustomOrder[]>([])
+  const [studioOrders, setStudioOrders] = useState<StudioOrder[]>([])
+  const [studioLoading, setStudioLoading] = useState(true)
+  const [studioError, setStudioError] = useState<string | null>(null)
+  const [studioRefresh, setStudioRefresh] = useState(0)
   const [totalCount, setTotalCount] = useState(0)
   const [offset, setOffset] = useState(0)
   const [filter, setFilter] = useState<OrderFilter>('all')
@@ -133,6 +189,34 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
     void loadOrders(0)
   }, [customer.id, loadOrders])
 
+  // Keep advisor orders independent of native pagination and payment actions.
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    setStudioLoading(true)
+    setStudioError(null)
+    setStudioOrders([])
+    fetchStudioOrders(signal).then(rows => {
+      if (!signal.aborted) setStudioOrders(rows)
+    }).catch(err => {
+      if (signal.aborted) return
+      if (err instanceof StoreApiError && err.status === 401) {
+        redirectToLogin('expired')
+        return
+      }
+      if (err instanceof StoreApiError && err.code === 'STUDIO_EMAIL_VERIFICATION_REQUIRED') {
+        setStudioError('Sign out and sign in with an email code to view orders placed with your advisor.')
+      } else if (err instanceof StoreApiError && err.status === 409) {
+        setStudioError('Please contact your advisor to confirm which orders belong to your account.')
+      } else {
+        setStudioError('We couldn’t load orders placed with your advisor. Select Refresh Orders to try again.')
+      }
+    }).finally(() => {
+      if (!signal.aborted) setStudioLoading(false)
+    })
+    return () => controller.abort()
+  }, [customer.id, redirectToLogin, studioRefresh])
+
   const filteredOrders = useMemo(() => {
     if (filter === 'all') return orders
     if (filter === 'active') return orders.filter((o) => o.status === 'active')
@@ -166,11 +250,14 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         <Button
           variant="secondary"
           size="sm"
-          loading={loading}
-          onClick={() => void loadOrders(offset)}
+          loading={loading || studioLoading}
+          onClick={() => {
+            void loadOrders(offset)
+            setStudioRefresh(n => n + 1)
+          }}
           className="shrink-0"
         >
-          {loading ? 'Refreshing…' : 'Refresh Orders'}
+          {loading || studioLoading ? 'Refreshing…' : 'Refresh Orders'}
         </Button>
       </div>
 
@@ -215,15 +302,16 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
       ) : null}
 
       {error ? <Alert variant="danger">{error}</Alert> : null}
+      {studioError ? <Alert variant="warning">{studioError}</Alert> : null}
 
-      {loading && orders.length === 0 ? (
+      {(loading || studioLoading) && orders.length === 0 && studioOrders.length === 0 ? (
         <Card padding="lg" className="text-center space-y-3">
           <div className="mx-auto h-8 w-8 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
           <p className="text-sm text-[#595959]">
             Retrieving your custom jewelry commissions…
           </p>
         </Card>
-      ) : orders.length === 0 ? (
+      ) : orders.length === 0 && studioOrders.length === 0 && !error && !studioError ? (
         <Card padding="lg" className="text-center space-y-4">
           <h2 className="font-serif-luxury text-2xl font-semibold text-[#0D0D0D]">
             No Custom Commissions Yet
@@ -235,7 +323,7 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
             Return to Studio Home
           </ButtonLink>
         </Card>
-      ) : (
+      ) : orders.length > 0 ? (
         <div className="space-y-6">
           {filteredOrders.length === 0 ? (
             <Card padding="lg" className="text-center space-y-3">
@@ -414,8 +502,9 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
             </div>
           ) : null}
         </div>
-      )}
+      ) : null}
 
+      {studioOrders.length > 0 && <StudioOrderList orders={studioOrders} />}
       <ComplianceAssurance />
     </div>
   )

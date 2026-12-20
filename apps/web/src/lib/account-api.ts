@@ -1303,6 +1303,21 @@ export async function fetchStandardOrders(
 
 // --- BFF Custom Orders & Single-Order Payment Proxies ---
 
+export interface StudioOrder {
+  order_no: string
+  title: string
+  status: string
+  preview_url: string | null
+  total_cents: number | null
+  paid_cents: number | null
+}
+
+export async function fetchStudioOrders(signal?: AbortSignal): Promise<StudioOrder[]> {
+  const result = await bffRequest<{ orders: StudioOrder[] }>('/account/api/studio-orders', { signal })
+  if (!Array.isArray(result.orders)) throw new Error('Invalid studio orders response')
+  return result.orders
+}
+
 export async function fetchBffCustomOrders(
   params?: { limit?: number; offset?: number },
   fetchImpl?: typeof fetch
