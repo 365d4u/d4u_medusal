@@ -5,6 +5,7 @@ import { Client } from 'pg'
 import { Modules } from '@medusajs/framework/utils'
 import type { ExecArgs, IOrderModuleService, IProductModuleService } from '@medusajs/framework/types'
 import { customizationRuntime } from '../src/adapters/medusa-customization-acl'
+import { guardNativeOperation } from '../src/lib/native-order-boundary'
 import { cancelCustomOrder, createCustomDraft } from '../src/workflows/customization/orders'
 import { recordCustomPayment } from '../src/workflows/customization/payments'
 import { createCombinedPaymentCard, settleCombinedPaymentCard } from '../src/workflows/customization/cards'
@@ -20,7 +21,7 @@ import { Migration20261209000001 } from '../src/modules/customization/migrations
 import { Migration20261209082011 } from '../src/modules/customization/migrations/Migration20261209082011'
 import { Migration20261209093345 } from '../src/modules/customization/migrations/Migration20261209093345'
 import { Migration20261210091500 } from '../src/modules/customization/migrations/Migration20261210091500'
-import { verifyCustomizationCatalog } from './customization-catalog'
+import { verifyCheckoutCatalog } from '../tests/checkout-catalog'
 import { verifyConcurrentCapture, verifyInterruptedRecovery } from '../tests/custom-recovery-cases'
 
 // Exercise all public migration methods in an isolated schema. Transactional
@@ -137,7 +138,8 @@ async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Clie
   probe = true
   const correction = await refundUnallocatedIntent(runtime,{id:unallocated.id,actor,body:{idempotency_key:'return',amount_cents:150000,reason:'Second capture'}})
   assert.equal(correction.status,'succeeded')
-  const command = { id:order.id,actor,body:{idempotency_key:'partial',amount_cents:100,tranche_id:outcome.receipts[0].tranche_id,reason:'Adjustment'}}
+  const command = { id:order.id,actor,body:{idempotency_key:'partial',amount_cents:100,
+    tranche_id:outcome.receipts[0].tranche_id,reason:'Adjustment',after_sales_reference:randomUUID()}}
   assert.equal((await refundOrder(runtime,command)).status,'succeeded')
   assert.equal((await sql.query('SELECT refunded_total_cents AS n FROM d4u_custom_order WHERE id=$1',[order.id])).rows[0].n,100)
 
@@ -208,8 +210,9 @@ export default async function verifyCustomization({ container }: ExecArgs) {
   const sql = new Client({ connectionString: process.env.DATABASE_URL })
   await sql.connect()
   try {
-    await verifyCustomizationCatalog(sql)
-    const email = `phase2a-${randomUUID()}@example.test`
+    await verifyCheckoutCatalog(sql)
+    // Oceanpayment limits billing_email to 50 characters.
+    const email = `${randomUUID()}@example.test`
     const actor: Actor = { type: 'staff', id: 'phase2a-finance', role: 'finance', is_superadmin: false }
     const draft = (sku?: string) => createCustomDraft(rt, { actor, body: { customer_email: email, product_total_cents: 150000, ...(sku && { sku }) } })
     const pay = (id: string, key: string, reference?: string) => recordCustomPayment(rt, { id, actor,
@@ -247,16 +250,21 @@ export default async function verifyCustomization({ container }: ExecArgs) {
     const readNative = () => sql.query(`SELECT id, metadata, status, deleted_at FROM "order" WHERE metadata->>'custom_order_id'=ANY($1)`, [[a.id, b.id]])
     const rolledBack = (await readNative()).rows
     assert.equal(rolledBack.length, 2)
-    assert.equal(rolledBack.filter(o => !o.deleted_at).length, 0)
+    // Native orders commit independently. They stay fenced until a retry binds the ledger.
+    for (const anchor of rolledBack) {
+      assert.equal(anchor.deleted_at, null)
+      await assert.rejects(guardNativeOperation(sql, '/admin/orders/' + anchor.id + '/cancel', {}), { httpStatus: 409 })
+    }
     assert.equal((await sql.query('SELECT id FROM d4u_custom_payment_tranche WHERE payment_card_id=$1', [card.id])).rowCount, 0)
     assert.equal((await sql.query("SELECT id FROM d4u_custom_order WHERE id=ANY($1) AND status='draft' AND medusa_order_id IS NULL AND paid_total_cents=0", [[a.id, b.id]])).rowCount, 2)
     assert.equal((await sql.query("SELECT id FROM d4u_custom_payment_card WHERE id=$1 AND status='open' AND receipt_json IS NULL", [card.id])).rowCount, 1)
-    console.log('Last-allocation rollback: 2 draft orders, 0 tranches, 1 open card, 2 compensated native creations, 0 live native orphans.')
+    console.log('Last-allocation rollback left 2 drafts, 0 tranches, 1 open card and 2 protected native orders.')
 
     await settle(rt)
     await settle(rt)
     const native = (await readNative()).rows.filter(o => !o.deleted_at)
     assert.equal(native.length, 2)
+    assert.deepEqual(native.map(o => o.id).sort(), rolledBack.map(o => o.id).sort())
     for (const order of native) {
       assert.equal(order.metadata.d4u_ledger_authority, 'customization_module')
       assert.equal(order.metadata.order_kind, 'custom_bespoke')
