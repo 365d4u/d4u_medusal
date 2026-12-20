@@ -131,36 +131,31 @@ export function PaymentMethodSelector({
   > = {
     paypal_ppcp: {
       logoProvider: 'pp_paypal_paypal',
-      title: 'PayPal & Pay in 4',
-      subtitle:
-        'Express mobile checkout · Pay in Full or Pay Later / Pay in 4 inside PayPal',
-      badge: oceanBlocked || oceanAdvisory ? 'Recommended' : 'Fastest Checkout',
+      title: 'PayPal',
+      subtitle: 'Pay in full or Pay in 4 with PayPal',
+      badge: oceanBlocked || oceanAdvisory ? 'Recommended' : undefined,
     },
     ocean_card: {
       logoProvider: 'pp_oceanpayment_oceanpayment',
       title: 'Credit or Debit Card',
-      subtitle:
-        'Visa, Mastercard, American Express · Encrypted hosted checkout',
+      subtitle: 'Visa, Mastercard, and American Express',
       unavailableLabel: oceanBlocked ? 'Over Card Limit' : undefined,
     },
     ocean_applepay: {
       logoProvider: 'pp_oceanpayment-applepay_oceanpayment',
       title: 'Apple Pay',
-      subtitle: applePayHosted
-        ? 'Express hosted Apple Pay checkout'
-        : 'Express biometric checkout on Safari & Apple devices',
-      badge: !oceanBlocked ? 'Express' : undefined,
+      subtitle: 'Pay securely with Apple Pay',
       unavailableLabel: oceanBlocked ? 'Over Card Limit' : undefined,
     },
     klarna: {
       logoProvider: 'pp_oceanpayment-klarna_oceanpayment',
       title: 'Klarna',
-      subtitle: 'Pay in 4 interest-free payments or flexible plans via Klarna',
+      subtitle: '4 interest-free payments or flexible monthly plans',
     },
     afterpay: {
       logoProvider: 'pp_oceanpayment-afterpay_oceanpayment',
       title: 'Afterpay',
-      subtitle: 'Split your payment into 4 interest-free installments via Afterpay',
+      subtitle: '4 interest-free payments over 6 weeks',
     },
   }
 

@@ -1733,6 +1733,29 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       'card-payment-method-afterpay',
     ])
 
+    // 1b. Polished English payment-method copy with no redundant Express / Fastest Checkout / hosted checkout copy
+    const expectedCopy: Array<[string, RegExp, RegExp]> = [
+      ['card-payment-method-paypal_ppcp', /\bPayPal\b/, /Pay in full or Pay in 4 with PayPal/],
+      ['card-payment-method-ocean_card', /Credit or Debit Card/, /Visa, Mastercard, and American Express/],
+      ['card-payment-method-ocean_applepay', /Apple Pay/, /Pay securely with Apple Pay/],
+      ['card-payment-method-klarna', /Klarna/, /4 interest-free payments or flexible monthly plans/],
+      ['card-payment-method-afterpay', /Afterpay/, /4 interest-free payments over 6 weeks/],
+    ]
+    for (const [testId, titlePattern, subtitlePattern] of expectedCopy) {
+      const text = await page.getByTestId(testId).innerText()
+      assert.match(text, titlePattern)
+      assert.match(text, subtitlePattern)
+      assert.doesNotMatch(text, /hosted checkout/i)
+      assert.doesNotMatch(text, /Fastest Checkout/i)
+      if (testId !== 'card-payment-method-ocean_card') {
+        assert.doesNotMatch(text, /\bExpress\b/i)
+      }
+    }
+    assert.equal(
+      await page.locator('[data-testid^="card-payment-method-"] span').filter({ hasText: /^(Express|Fastest Checkout)$/i }).count(),
+      0
+    )
+
     // 2. Hosted Apple Pay is enabled on desktop Chromium without Safari-only lock copy
     const applePayBtn = page.getByTestId('card-payment-method-ocean_applepay')
     assert.equal(await applePayBtn.isDisabled(), false)

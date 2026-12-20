@@ -628,13 +628,13 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await page.goto(`${origin}/pay/${CARD_TOKEN}`, { waitUntil: 'networkidle' })
     const selectorCard = page.getByRole('button', { name: /Credit or Debit Card/ })
     await selectorCard.waitFor()
-    assert.match(await selectorCard.innerText(), /Visa, Mastercard, American Express/)
+    assert.match(await selectorCard.innerText(), /Visa, Mastercard, and American Express/)
     assert.equal(await page.locator('text=Klarna').count(), 0)
     assert.equal(await page.locator('text=Afterpay').count(), 0)
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 900 })
       for (const [label, asset] of [
-        [/PayPal & Pay in 4/, '/brand/checkout/paypal.svg'],
+        [/PayPal.*Pay in full or Pay in 4 with PayPal/, '/brand/checkout/paypal.svg'],
         [/Credit or Debit Card/, '/brand/checkout/VISA.png'],
         [/Apple Pay/, '/brand/checkout/applepay.svg'],
       ] as const) {
@@ -688,7 +688,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await page.getByRole('button', { name: 'Refresh Status' }).click()
     await cardMethod.click()
     await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
-    await page.getByRole('button', { name: /PayPal & Pay in 4/ }).click()
+    await page.getByRole('button', { name: /PayPal.*Pay in full or Pay in 4 with PayPal/ }).click()
     await pay.click()
     await page.waitForURL(approvalPage)
     assert.equal(new Set(attempts).size, 2)
