@@ -138,7 +138,7 @@ test('Medusa invoice routes resolve both link formats without consulting custome
       assert.equal(data.ip_address,payment.ip_address)
       assert.equal(data.return_path,'/pay/' + token + '?payment_return=1')
       assert.equal(data.cancel_path,'/pay/' + token)
-      assert.equal(data.back_path,'/pay/' + token)
+      assert.equal(data.back_path,data.return_path)
     }
     assert.deepEqual(updates,[])
     assert.deepEqual((await db.query('SELECT payment_version FROM d4u_payment_contact ORDER BY session_id')).rows,

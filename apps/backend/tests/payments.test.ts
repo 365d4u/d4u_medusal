@@ -21,6 +21,62 @@ test('Shared PayPal app ignores WooCommerce captures only after verifying the si
   ;(provider as any).request=async()=>({verification_status:'FAILURE'})
   await assert.rejects(()=>provider.getWebhookActionAndData(payload),/signature/)
 })
+test('PayPal invoice eCheck stays pending until verified settlement or denial', async t => {
+  const binding = { session_id: 'payses_echeck', order_id: 'ORDER123', amount: '12.30', currency: 'USD' }
+  const data = { binding, seal: seal(binding, secret), invoice_number: 200028 }
+  const amount = { value: '12.30', currency_code: 'USD' }
+  const capture = { id: 'CAPTURE1', status: 'PENDING', status_details: { reason: 'ECHECK' }, amount }
+  const record = { id: binding.session_id, provider_id: 'pp_paypal_paypal', currency_code: 'usd', amount: '12.30', data }
+  const receipts: Record<string, string>[] = []
+  mock.method(database('postgres://invalid'), 'query', async (sql: string, params: string[]) => {
+    if (sql.startsWith('INSERT')) {
+      receipts.push(JSON.parse(params[2]))
+      return { rows: [] }
+    }
+    return { rows: [record] }
+  })
+  t.mock.method(database('postgres://invalid'), 'connect', async () => ({
+    release() {},
+    async query(sql: string, params: string[]) {
+      if (sql.includes('SELECT s.payment_collection_id'))
+        return { rows: [{ invoice_id: 'order_fixture', payment_collection_id: 'paycol_fixture' }] }
+      if (sql.includes('INSERT INTO d4u_payment_gateway_evidence')) {
+        const [, gateway, captureId, target_type, target_ref, session_id, amount_minor, currency_code, allocation_status] = params
+        assert.equal(gateway, 'paypal')
+        assert.equal(captureId, capture.id)
+        assert.equal(allocation_status, 'allocated')
+        return { rows: [{ target_type, target_ref, session_id, amount_minor, currency_code, allocation_status }] }
+      }
+      return { rows: [], command: sql }
+    },
+  }))
+  const provider = new PayPalProvider({}, { client_id: 'fixture', client_secret: secret, webhook_id: 'fixture', environment: 'sandbox', storefront_url: 'https://store.example.invalid', database_url: 'postgres://invalid', session_secret: secret })
+  let validSignature = true
+  ;(provider as any).request = async (path: string, method: string) => {
+    if (path.includes('verify-webhook-signature')) return { verification_status: validSignature ? 'SUCCESS' : 'FAILURE' }
+    assert.notEqual(method, 'POST', 'a pending capture must never be submitted a second time')
+    return { status: 'COMPLETED', purchase_units: [{ custom_id: binding.session_id, amount, payments: { captures: [capture] } }] }
+  }
+  const pending = await provider.authorizePayment({ data })
+  assert.equal(pending.status, 'pending_authorization')
+  assert.deepEqual(receipts.pop(), { status: 'pending', reason: 'ECHECK' })
+  await assert.rejects(provider.deletePayment({ data }), /awaiting confirmation/)
+
+  const event = (event_type: string) => ({ headers: {}, rawData: '', data: { event_type, resource: {
+    id: capture.id, amount, supplementary_data: { related_ids: { order_id: binding.order_id } },
+  } } })
+  capture.status = 'DECLINED'
+  validSignature = false
+  await assert.rejects(provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.DENIED')), /signature/)
+  assert.deepEqual(receipts, [])
+  validSignature = true
+  assert.equal((await provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.DENIED'))).action, 'not_supported')
+  assert.deepEqual(receipts.pop(), { status: 'failed' })
+
+  capture.status = 'COMPLETED'
+  assert.equal((await provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.COMPLETED'))).action, 'captured')
+  assert.deepEqual(receipts.pop(), { status: 'completed' })
+})
 test("Session signature survives PostgreSQL JSONB key reordering",()=>assert.equal(seal({session_id:"payses_test",amount:"1.00",currency:"USD"},secret),seal({amount:"1.00",currency:"USD",session_id:"payses_test"},secret)))
 const fields: Record<string,string> = { account:"123456",terminal:"12345601",order_number:"payses_fixture",order_currency:"USD",order_amount:"12.30",order_notes:"",card_number:"411111***1111",payment_id:"fixture-payment",payment_authType:"0",payment_status:"1",payment_details:"Successful test transaction",payment_risk:"" }
 fields.signValue=sha256(RESPONSE_FIELDS.map(key=>fields[key]).join("")+secret)

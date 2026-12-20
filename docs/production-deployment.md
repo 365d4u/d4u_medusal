@@ -1,6 +1,6 @@
 # 正式服务器部署
 
-**当前入口仍为 `https://medusa.365d4u.com`。2026-09-26 用户撤销了 custom365d 域名切换；下方切换章节仅为历史记录。飞书/SSO 接入也已停止，未发布。**
+**当前入口为 `https://medusa.365d4u.com`。管理后台支持飞书和邮箱密码登录。custom365d 域名切换章节仅为历史记录。**
 
 2026-09-23 已部署到 `165.154.134.51:2204` 的 `/data/d4u_medusal`，连接 `10.11.181.67:5432/d4u_medusa`。数据库初始为空，重新从正式 WordPress 只读导出并导入；没有复制测试站的 Medusa 测试订单。
 
@@ -63,13 +63,19 @@ SMTP 认证及生产 order_paid 队列只读连通性验证通过；新订单仍
 ## 运维位置
 
 - 私有环境：`apps/backend/.env`、`apps/storefront/.env`，文件权限 0600。
-- 管理员账号：`admin@365d4u.com`，随机密码在服务器 `shared/admin-bootstrap.json` 与本地 `.private/production-deployment.json`；未写入代码或文档。
+- 管理员账号：`support@365d4u.com`，随机密码在服务器 `shared/admin-bootstrap.json` 与本地 `.private/production-deployment.json`；未写入代码或文档。
 - 初始化日志：`bootstrap.log`、`bootstrap-resume.log`。
 - Redis 升级前备份：`shared/backups/redis-before-7.2.16.tar.gz`。
 - WordPress Nginx 原配置只读备份：本地 `.private/production-original-nginx.conf`。
 - 初始化部署脚本：`scripts/deploy-production.py`；初次对账脚本：`scripts/finalize-production.cjs`。初始化脚本用于新环境，不应当作正式运营后的常规更新脚本反复导入快照。
 
 查看运行状态：`systemctl status d4u-medusa-backend d4u-medusa-storefront d4u-medusa-redis`。业务日志用对应 unit 的 `journalctl` 查看。仅前端模板和静态资源更新时，更新指定文件并重启 storefront；后端修改需要构建后发布对应源码/编译文件并重启 backend。
+
+## 后台飞书登录（2026-12-08）
+
+[后台登录页](https://medusa.365d4u.com/app/login) 同时提供「使用飞书登录」和 Medusa 原生邮箱密码表单。正式站通过企业标识和 `FEISHU_ADMIN_BINDINGS` 中的飞书员工 ID 关联现有的 `support@365d4u.com` 管理员，授权成功后进入 `/app/orders`。独立账单页使用邮箱密码登录。
+
+正式回调为 `https://medusa.365d4u.com/api/staff/feishu/callback`。已验收飞书官方授权入口、PKCE、安全 cookie 和错误回调，正式管理员的真人授权仍待验收。飞书接入前的备份位于 `/data/d4u_medusal/shared/backups/feishu-admin-only-20261208030006-62a348`。双入口发布前的后台首页和配置备份位于 `/data/d4u_medusal/shared/backups/admin-dual-login-20261208054915-9887d2`。
 
 ## WooCommerce 兼容接口（2026-09-26）
 

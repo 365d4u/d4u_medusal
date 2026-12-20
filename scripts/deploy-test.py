@@ -78,6 +78,9 @@ def connect(args=None):
     check_target(args)
     client = paramiko.SSHClient()
     client.load_system_host_keys()
+    pinned_hosts = Path.home() / '.ssh' / 'feishu_task_177_3_43_115_known_hosts'
+    if pinned_hosts.is_file():
+        client.load_host_keys(str(pinned_hosts))
     client.set_missing_host_key_policy(paramiko.RejectPolicy())
     client.connect(HOST, port=PORT, username=args.ssh_user, timeout=20, look_for_keys=True,
                    key_filename=str(Path(args.ssh_key).expanduser()) if args.ssh_key else None,

@@ -2,6 +2,8 @@ type Credentials = { client_id: string; client_secret: string; environment: stri
 
 const refundDeclines = new Set(['REFUND_TIME_LIMIT_EXCEEDED', 'CAPTURE_FULLY_REFUNDED', 'TRANSACTION_REFUSED',
   'REFUND_AMOUNT_EXCEEDED', 'REFUND_NOT_ALLOWED', 'REFUND_FAILED_INSUFFICIENT_FUNDS'])
+const captureDeclines = new Set(['INSTRUMENT_DECLINED', 'PAYER_CANNOT_PAY', 'TRANSACTION_REFUSED',
+  'MAX_NUMBER_OF_PAYMENT_ATTEMPTS_EXCEEDED', 'REDIRECT_PAYER_FOR_ALTERNATE_FUNDING'])
 
 export class PayPalRequestError extends Error {
   constructor(readonly status: number) { super('PayPal request failed (' + status + ')') }
@@ -9,6 +11,10 @@ export class PayPalRequestError extends Error {
 
 export class PayPalRefundDeclined extends Error {
   constructor(readonly issue: string) { super(issue) }
+}
+
+export class PayPalCaptureDeclined extends PayPalRequestError {
+  constructor() { super(422) }
 }
 
 export class PayPalClient {
@@ -36,6 +42,11 @@ export class PayPalClient {
       ...(requestId ? { 'PayPal-Request-Id': requestId } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(this.requestTimeoutMs) })
     if (!response.ok) {
+      if (response.status === 422 && method === 'POST' && route.endsWith('/capture')) {
+        const error = await response.json().catch(() => null)
+        if (Array.isArray(error?.details) && error.details.some(detail => captureDeclines.has(detail?.issue)))
+          throw new PayPalCaptureDeclined()
+      }
       if (response.status >= 400 && response.status < 500 && method === 'POST' && route.endsWith('/refund')) {
         const error = await response.json().catch(() => null)
         const issues = Array.isArray(error?.details) ? error.details.map(d => d?.issue) : []

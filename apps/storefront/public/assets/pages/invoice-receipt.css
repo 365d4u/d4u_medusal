@@ -1,0 +1,58 @@
+.invoice-receipt {
+  box-sizing: content-box;
+  max-width: 900px;
+  margin-inline: auto;
+  padding: 22px 30px 52px;
+  color: #171717;
+  font-size: 18px;
+  line-height: 1.45;
+}
+
+.invoice-receipt h1 { margin: 0 0 20px; font-size: clamp(34px, 4vw, 44px); line-height: 1.18; }
+.invoice-receipt h2 { margin: 0 0 20px; font-size: 16px; font-weight: 650; }
+.site-layout > :is(.invoice-receipt,.invoice-paid-link) { margin-block-start: 0; }
+.receipt-thanks { max-width: 25ch; margin: 0 0 20px; }
+.receipt-summary { display: grid; gap: 14px; margin: 0 0 18px; }
+.receipt-summary dt, .receipt-summary dd { display: inline; margin: 0; }
+.receipt-summary dt { margin-inline-end: 4px; font-weight: 700; }
+.receipt-highlight { border-inline-start: 3px solid #222; background: #f3f3f3; padding: 10px 12px; }
+.receipt-highlight dt, .receipt-highlight dd { display: block; margin: 0; }
+.receipt-highlight dt { font-size: 14px; }
+.receipt-highlight dd { font-size: 24px; font-weight: 700; overflow-wrap: anywhere; line-height: 1.25; }
+.receipt-number dd { font-size: 30px; }
+
+.receipt-items { width: 100%; border: 1px solid #ddd; border-radius: 4px; border-spacing: 0; text-align: left; }
+.receipt-items th, .receipt-items td { padding: 16px; }
+.receipt-items :is(tbody,tfoot) tr > * { border-top: 1px solid #ddd; }
+.receipt-items tr > :last-child { text-align: right; white-space: nowrap; }
+.receipt-items tbody td { font-weight: 300; overflow-wrap: anywhere; }
+.receipt-note { margin-top: 5px; font-size: 14px; white-space: pre-wrap; }
+.receipt-quantity { white-space: nowrap; }
+.receipt-address { margin-top: 16px; }
+.receipt-address h2 { margin-bottom: 8px; }
+.receipt-address address { font-style: normal; font-size: 16px; }
+
+.invoice-paid-link { box-sizing: content-box; max-width: 1000px; margin-inline: auto; padding: 35px 30px 55px; }
+.invoice-paid-notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #d20d0d;
+  border-radius: 4px;
+  background: #fff1f1;
+  color: #272727;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.invoice-paid-notice h1 { margin: 0 0 10px; font-size: 25px; line-height: 1.35; }
+.invoice-paid-notice p { margin: 0; }
+.invoice-paid-notice p + p { margin-top: 5px; }
+.invoice-paid-notice a { font-weight: 700; text-decoration: underline; }
+.invoice-paid-icon { width: 28px; height: 28px; border-radius: 50%; color: #fff; background: #cf1010; text-align: center; font-weight: 700; line-height: 28px; }
+.invoice-paid-check { display: inline-block; width: 16px; border-radius: 2px; background: #619a41; color: #fff; text-align: center; font-size: 13px; line-height: 16px; }
+
+@media (max-width: 767px) {
+  .invoice-paid-notice p + p { text-indent: 1em; }
+}

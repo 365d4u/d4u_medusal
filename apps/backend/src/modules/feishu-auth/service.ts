@@ -11,6 +11,8 @@ export default class FeishuAuth extends AbstractAuthModuleProvider {
     try {
       if(process.env.STAFF_IAM_ENABLED==='true'||process.env.FEISHU_ENABLED!=='true')throw new Error('Feishu login is not configured')
       const actor=String((input as any).actor_type)
+      const adminOnly=process.env.FEISHU_ADMIN_ONLY==='true'
+      if(adminOnly&&actor!=='user')throw new Error('Feishu login is available only for the administrator account')
       const request=verifyFeishuBridge(input.body?.assertion,input.body?.signature,process.env.FEISHU_BRIDGE_SECRET||'',actor,process.env.STOREFRONT_URL!)
       // Feishu's authen/v1/authorize documentation currently pairs PKCE with
       // authen/v2/oauth/token. Keep the original verifier and browser state;
@@ -26,9 +28,11 @@ export default class FeishuAuth extends AbstractAuthModuleProvider {
       const data=result.data
       const user:FeishuUser={tenant_key:data.tenant_key,open_id:data.open_id,union_id:data.union_id,user_id:data.user_id,name:data.name}
       const id=feishuIdentity(user)
-      feishuPermissions(user)
-      await writeAccessRecord('feishu-seen:'+id,{identity:id,user,last_seen:new Date().toISOString()})
-      await ensureFeishuStaff(user)
+      if(!adminOnly){
+        feishuPermissions(user)
+        await writeAccessRecord('feishu-seen:'+id,{identity:id,user,last_seen:new Date().toISOString()})
+        await ensureFeishuStaff(user)
+      }
       const permissions=await currentFeishuPermissions(user)
       if(actor==='user'?!permissions.admin_id:!permissions.invoice)throw new Error('Your Feishu account has not been granted access. Contact the administrator.')
       const db=database(process.env.DATABASE_URL!)

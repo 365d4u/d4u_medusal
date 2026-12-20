@@ -18,7 +18,25 @@ const {chromium}=require('playwright'),fs=require('fs'),assert=require('node:ass
   await page.locator('input[name=email]').fill(credentials.admin_email||'admin@365d4u.com');await page.locator('input[name=password]').fill(credentials.admin_password);await page.locator('#staff-login button').click();await page.locator('#workspace').waitFor();
   assert.equal(await page.locator('#invoice-title').inputValue(),'Custom Piece');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.screenshot({path:'.private/production-invoice-mobile.png'});
   await page.locator('[data-tab=list]').click();await page.locator('#list-panel').waitFor();assert.equal(await page.locator('th').allTextContents().then(t=>t.includes('Customer')),false);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);report.mobile_invoice_builder_and_list=true;
-  await page.goto(base+'/app/',{waitUntil:'domcontentloaded'});await page.getByPlaceholder('Email', {exact:false}).waitFor({timeout:20000});report.admin_app_loaded=true;
+  await page.goto(base+'/app/login',{waitUntil:'domcontentloaded'});
+  const feishuLogin=page.getByRole('link',{name:'使用飞书登录'});
+  await feishuLogin.waitFor({timeout:20000});
+  assert.equal(await feishuLogin.getAttribute('href'),'/api/staff/feishu/start?target=admin');
+  await page.locator('input[name=email]').fill(credentials.admin_email||'admin@365d4u.com');
+  await page.locator('input[name=password]').fill(credentials.admin_password);
+  const dashboardReady=page.waitForResponse(response=>new URL(response.url()).pathname==='/admin/users/me'&&response.ok());
+  await page.locator('form button[type=submit]').click();
+  await Promise.all([page.waitForURL(url=>url.pathname==='/app/orders'),dashboardReady]);
+  report.admin_app_loaded=true;
+  await page.setViewportSize({width:1440,height:900});
+  await page.getByRole('button',{name:/365D4U Admin/i}).click();
+  const logoutResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/auth/session'&&response.request().method()==='DELETE');
+  await page.getByText('Log out',{exact:true}).click();
+  assert.equal((await logoutResponse).status(),200);
+  await page.waitForURL(url=>url.pathname==='/app/login');
+  await feishuLogin.waitFor({timeout:20000});
+  assert.equal((await context.request.get(base+'/admin/users/me')).status(),401);
+  report.admin_logout=true;
   assert.deepEqual(oldDomainRequests,[]);report.no_custom_domain_browser_requests=true;
   fs.writeFileSync('.private/production-domain-verification.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report));
  }finally{await browser.close()}

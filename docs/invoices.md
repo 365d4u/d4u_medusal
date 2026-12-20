@@ -25,7 +25,15 @@
 | `POST /payment` | 同上，另传 `email`、`shipping_address`、`ip_address`，若 `same_address=false` 还需 `billing_address` | `{ session: { id, provider_id, data } }` |
 | `POST /complete` | `{}` | `{ invoice }`，仅 `status=paid` 表示收款已确认 |
 
-Wave 2 负责旧链接跳转。对于 `/payit/:number/:key` 和 `/checkout/order-pay/:number/?key=...`，用 `x-invoice-key` 携带原密钥请求 `GET /store/invoices/:number`。成功后向返回的同站 `invoice.payment_path` 发送 302，保留 `payment_return=1`，清除旧密钥。响应设置 `Cache-Control: private, no-store` 与 `Referrer-Policy: no-referrer`。旧编号接口继续接受 `mo_`、`wc_order_`、64 位 hex 和统一令牌。无效链接返回 404。
+对于 `/payit/:number/:key` 和 `/checkout/order-pay/:number/?key=...`，用 `x-invoice-key` 携带原密钥请求 `GET /store/invoices/:number`。成功后向返回的同站 `invoice.payment_path` 发送 302，保留 `payment_return=1`，清除旧密钥。响应设置 `Cache-Control: private, no-store` 与 `Referrer-Policy: no-referrer`。旧编号接口继续接受 `mo_`、`wc_order_`、64 位 hex 和统一令牌。无效链接返回 404。
+
+### 支付状态和实时更新
+
+- `unpaid`（待支付）和 `failed`（支付失败）允许付款、切换支付方式。员工可修改联系方式、重发邮件或作废账单，作废前仍须确认没有未处理的支付尝试。
+- `on_hold`（付款审核中）表示渠道尚在确认，或已确认但尚未入账。仅在 `payment_reason=echeck` 时提示 PayPal 电子支票待清算。请勿重复付款。渠道明确拒付后可重试。
+- `paid`（已支付）包含部分退款的已付账单。全额退款显示 `refunded`（已退款），作废显示 `canceled`（已作废）。这三种状态和审核中的账单均禁止再次付款、编辑、重发和作废。
+- 支付渠道的 `return_path` 和 `back_path` 均为统一链接加 `?payment_return=1`，`cancel_path` 为原链接。回跳参数不代表收款成功，应以服务端状态为准。
+- 使用 SSE 的付款页通过 `GET /store/invoices/:number/events` 订阅状态，请求携带 `x-publishable-api-key` 和 `x-invoice-key`（可用统一令牌）。首次连接及重连均读取当前状态。事件名为 `payment-status`，数据包含 `status` 和可选的 `payment_reason`。仅 `unpaid` 和 `on_hold` 保持连接。代理需支持流式响应，服务端设置 `X-Accel-Buffering: no`，每 15 秒发送心跳。
 
 新建原生订单与账单共用递增序列，起点为 **200000**。旧原生订单和导入的 WordPress 历史订单号保持不变；数据库事务失败等情况可能导致正常的序列空号。`apps/backend/src/scripts/set-order-number-start.ts` 只提高序列、不回退现有号码。
 
@@ -33,7 +41,7 @@ Wave 2 负责旧链接跳转。对于 `/payit/:number/:key` 和 `/checkout/order
 
 客户付款页复用用户提供的 WordPress order-pay 页结构、样式、页头、保障图片、商品表格和地址区域。旧 WordPress nonce、订单密钥、支付脚本及 iframe 已清除，收款由本项目 Medusa 支付会话接管。信用卡数据进入 Oceanpayment 托管 iframe，不进入本项目后端。
 
-独立创建页面支持移动端，可在浏览器或飞书网页容器打开；允许飞书/Lark 域内的 iframe 嵌入。飞书应用主页 `/app/invoices` 跳转到独立账单页面并启动飞书登录；应用可见范围内的同企业员工自动拥有创建和查看账单权限，完整后台管理权限只授予配置的管理员身份。前台顾客登录与员工登录隔离。原生后台内打开账单则复用后台登录状态。详见 `feishu-sso.md`。Apple Pay 测试域名白名单由用户于 2026-09-23 确认已完成，随后启用入口。
+独立创建页面支持移动端，可在浏览器或飞书网页容器打开；允许飞书/Lark 域内的 iframe 嵌入。飞书应用主页 `/app/invoices` 跳转到独立账单页面并启动飞书登录；开启 `FEISHU_ADMIN_ONLY=true` 后仅允许已配置的管理员通过飞书登录，其他情况下按员工授权控制账单访问。前台顾客登录与员工登录隔离。原生后台内打开账单则复用后台登录状态。详见 `feishu-sso.md`。Apple Pay 测试域名白名单由用户于 2026-09-23 确认已完成，随后启用入口。
 
 ## 账单统计、详情与 Email / Note（2026-09-24）
 

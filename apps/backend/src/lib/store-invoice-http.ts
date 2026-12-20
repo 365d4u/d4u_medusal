@@ -1,5 +1,6 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { trackInvoiceAction } from './invoice-activity'
+import { invoiceReceiptPayment } from './invoice-receipt'
 import {
   beginInvoicePayment, changeInvoicePaymentMethod, completeInvoicePayment,
   invoiceOrder, invoiceRecord, invoiceRecordByToken, invoiceView,
@@ -15,7 +16,10 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
       : await invoiceRecord(req.params.number, String(req.headers['x-invoice-key'] || ''))
     const { scope } = req
     if (action === 'view') {
-      res.json({ invoice: invoiceView(record, await invoiceOrder(scope, record)) })
+      const order = await invoiceOrder(scope, record)
+      const invoice = invoiceView(record, order)
+      if (invoice.status === 'paid') invoice.receipt_payment = invoiceReceiptPayment(order.payment_collections ?? [], invoice.amount)
+      res.json({ invoice })
       return
     }
     const body = (action === 'complete' ? {} : req.body ?? {}) as Record<string, unknown>

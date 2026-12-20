@@ -37,7 +37,11 @@ module.exports = defineConfig({
       authCors: process.env.AUTH_CORS!,
       jwtSecret: process.env.JWT_SECRET!,
       cookieSecret: process.env.COOKIE_SECRET!,
-      authMethodsPerActor: { user: [...(passwordEnabled() ? ['emailpass'] : []), ...(iamEnabled() ? [] : ['feishu'])], customer: ['customer-emailpass','wordpress'], invoice_staff: ['feishu'] },
+      authMethodsPerActor: {
+        user: [...(passwordEnabled() ? ['emailpass'] : []), ...(iamEnabled() ? [] : ['feishu'])],
+        customer: ['customer-emailpass','wordpress'],
+        invoice_staff: process.env.FEISHU_ADMIN_ONLY === 'true' ? [] : ['feishu'],
+      },
     }
   },
   modules: [

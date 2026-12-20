@@ -69,7 +69,7 @@ export async function ensureFeishuStaff(user:FeishuUser){
 }
 export async function currentFeishuPermissions(user:FeishuUser){
   const permissions=feishuPermissions(user)
-  const binding=await readAccessRecord('feishu-binding:'+feishuIdentity(user))
+  const binding=process.env.FEISHU_ADMIN_ONLY==='true'?null:await readAccessRecord('feishu-binding:'+feishuIdentity(user))
   // DB assignments take precedence over legacy environment bindings, including revocations.
   const admin_id=binding?(binding.enabled?binding.user_id:null):permissions.admin_id
   if(!admin_id)return {...permissions,admin_id:null}

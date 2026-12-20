@@ -60,7 +60,8 @@ test('Persisted configuration changes preserve original sessions, provider isola
       if (String(url).endsWith('/v1/oauth2/token')) return new Response(JSON.stringify({ access_token: String(init.headers.Authorization).includes(Buffer.from('app-old:').toString('base64').slice(0,5)) ? 'token' : 'new-token', expires_in: 3600 }))
       if (String(url).includes('verify-webhook-signature')) return new Response(JSON.stringify({ verification_status: 'SUCCESS' }))
       if (init.method === 'POST') return new Response(JSON.stringify({ id: 'order_fixture', links: [{ rel: 'approve', href: 'https://paypal.invalid/approve' }] }))
-      return new Response(JSON.stringify({ id: 'order_fixture', status: 'COMPLETED', purchase_units: [{ custom_id: 'payses_fixture', amount: { value: '12.30', currency_code: 'USD' }, payments: { captures: [{ id: 'capture_fixture', status: 'COMPLETED', amount: {value:'12.30',currency_code:'USD'} }] } }] }))
+      const amount = { value: '12.30', currency_code: 'USD' }
+      return new Response(JSON.stringify({ id: 'order_fixture', status: 'COMPLETED', purchase_units: [{ custom_id: 'payses_fixture', amount, payments: { captures: [{ id: 'capture_fixture', status: 'COMPLETED', amount }] } }] }))
     })
     const oldPayPal = await paypal.initiatePayment(initiation)
     const oldCard = await ocean.initiatePayment(initiation)

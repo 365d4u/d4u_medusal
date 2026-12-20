@@ -186,9 +186,9 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
     const recreated = await beginInvoicePayment(scope, record, input, '192.0.2.10')
     assert.deepEqual(deletedSessions, ['payses_sd_1'])
     assert.equal(recreated.session.id, 'payses_sd_2')
-    assert.equal(recreated.session.data.back_path, invoicePayPath(record))
     assert.equal(recreated.session.data.cancel_path, invoicePayPath(record))
     assert.equal(recreated.session.data.return_path, invoicePayPath(record) + '?payment_return=1')
+    assert.equal(recreated.session.data.back_path, recreated.session.data.return_path)
   } finally {
     for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v
     await pg.close()

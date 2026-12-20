@@ -4,7 +4,7 @@ import { applyCheckoutReceipt } from '../storefront-checkout/receipts'
 import { database } from './security'
 import { minorUnits } from './money-amount'
 import { recordEvidence, type GatewayFamily } from './evidence'
-import { oceanCapturedSql, oceanFinality } from './ocean-finality'
+import { oceanCapturedSql, oceanDeclinedSql, oceanFinality } from './ocean-finality'
 
 type Binding = Record<string,string>
 
@@ -13,7 +13,9 @@ type Binding = Record<string,string>
 async function saveOcean(db: Connection, fields: Row) {
   const {rows:[saved]} = await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at)
     VALUES ($1,$2,$3,NOW(),NOW()) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET
-    payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload')} THEN d4u_content_record.payload
+    payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload')}
+      OR (${oceanDeclinedSql('d4u_content_record.payload')} AND EXCLUDED.payload->>'payment_status'='-1')
+      THEN d4u_content_record.payload
       ELSE EXCLUDED.payload END,updated_at=NOW() RETURNING payload`,
     ['ocean_'+fields.order_number,'ocean-receipt:'+fields.order_number,JSON.stringify(fields)])
   return saved.payload

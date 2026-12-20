@@ -52,17 +52,25 @@ export function paymentDetails(payment:any,receipt:any=null){
   refund_id:data.last_refund_id||null,
   receipt:receipt?{...pick(receipt,['payment_id','order_number','order_currency','order_amount','payment_status','payment_authType']),details:safeText(receipt.payment_details),risk:safeText(receipt.payment_risk),card_last_four:String(receipt.card_number||'').replace(/\D/g,'').slice(-4)||null}:null}
 }
-export async function invoiceHistory(number:string,before?:unknown){
+export async function invoiceHistory(number:string,before?:unknown,compact=false){
  if(before!==undefined&&!/^\d+$/.test(String(before)))throw new MedusaError(MedusaError.Types.INVALID_DATA,'Invalid history cursor.')
  // The optional operations audit sink is provisioned separately from Medusa.
  const {rows:[audit]}=await db().query(`SELECT to_regclass('d4u_invoice_audit') IS NOT NULL
    AND to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL AS ready`)
  if (!audit.ready) return {events:[],next_cursor:null}
  const {rows}=await db().query(`SELECT a.*,COALESCE(a.actor_name_snapshot,d4u_invoice_actor_name(a.actor)) AS actor_name FROM d4u_invoice_audit a
- WHERE a.invoice_number=$1 AND a.operation<>'BASELINE' AND ($2::bigint IS NULL OR (a.occurred_at,a.id)<(SELECT occurred_at,id FROM d4u_invoice_audit WHERE id=$2::bigint AND invoice_number=$1)) ORDER BY a.occurred_at DESC,a.id DESC LIMIT 51`,[number,before||null])
+ WHERE a.invoice_number=$1 AND a.operation<>'BASELINE'
+ AND ($2::bigint IS NULL OR (a.occurred_at,a.id)<(SELECT occurred_at,id FROM d4u_invoice_audit WHERE id=$2::bigint AND invoice_number=$1))
+ AND (NOT $3::boolean OR (
+  NOT (a.source IN ('invoice_email','payment_notification') AND COALESCE(a.after_value->>'state','') IN ('pending','sending'))
+  AND NOT (a.source='payment_collection' AND a.operation='UPDATE'
+   AND a.before_value->>'completed_at' IS NOT NULL AND a.after_value->>'completed_at' IS NOT NULL
+   AND (a.before_value - 'completed_at') = (a.after_value - 'completed_at'))
+ ))
+ ORDER BY a.occurred_at DESC,a.id DESC LIMIT 51`,[number,before||null,compact])
  return {events:rows.slice(0,50),next_cursor:rows.length>50?rows[49].id:null}
 }
-export async function invoiceStaffDetail(scope:any,number:string){
+export async function invoiceStaffDetail(scope:any,number:string,compactHistory=false){
  const record=await invoiceRecord(number),order=await invoiceOrder(scope,record)
  const [sessions,payments,receipts,refunds,notifications,history,paid,captures]=await Promise.all([
   db().query('SELECT * FROM payment_session WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
@@ -70,7 +78,7 @@ export async function invoiceStaffDetail(scope:any,number:string){
   db().query(`SELECT r.payload FROM d4u_content_record r JOIN payment_session s ON r.key='ocean-receipt:'||s.id WHERE s.payment_collection_id=$1 AND r.deleted_at IS NULL`,[record.payment_collection_id]),
   db().query('SELECT r.id,r.amount,r.created_at,r.note,r.payment_id FROM refund r JOIN payment p ON p.id=r.payment_id WHERE p.payment_collection_id=$1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC',[record.payment_collection_id]),
   db().query(`SELECT CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice email' WHEN payload->>'channel'='customer_email' THEN 'Customer payment confirmation' ELSE 'Payment notification' END AS type,payload->>'channel' AS channel,COALESCE(payload->>'recipient',payload->>'email') AS recipient,payload->>'state' AS state,payload->>'sent_at' AS sent_at,payload->>'attempts' AS attempts,payload->>'last_error' AS last_error FROM d4u_content_record WHERE (key LIKE 'paid-notification:%' OR key LIKE 'invoice-mail:%') AND payload->>'order_id'=$1 AND deleted_at IS NULL ORDER BY created_at DESC`,[record.order_id]),
-  invoiceHistory(number),db().query(invoiceReportCTE+' SELECT paid_at FROM invoice_report WHERE payload->>\'display_id\'=$1',[number]),
+  invoiceHistory(number,undefined,compactHistory),db().query(invoiceReportCTE+' SELECT paid_at FROM invoice_report WHERE payload->>\'display_id\'=$1',[number]),
   db().query('SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id WHERE p.payment_collection_id=$1 AND c.deleted_at IS NULL ORDER BY c.created_at',[record.payment_collection_id])
  ])
  const receiptMap=new Map(receipts.rows.map(r=>[r.payload.order_number,r.payload]))

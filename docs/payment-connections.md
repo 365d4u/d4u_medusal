@@ -13,7 +13,7 @@
 1. 登录 [PayPal Developer Dashboard](https://developer.paypal.com/dashboard/)，进入 Apps & Credentials。
 2. 选择 Live（正式）或 Sandbox（测试），点击 Create App；本站自营收款在出现类型选择时使用 Merchant。名称可填 `365D4U Medusa`。
 3. 从该 App 复制 Client ID 和 Client Secret。
-4. 在同一个 App、同一个环境中添加 Webhook，URL 使用本后台配置页展示的地址，订阅 `PAYMENT.CAPTURE.COMPLETED`，复制生成的 Webhook ID。
+4. 在同一个 App、同一个环境中添加 Webhook，URL 使用本后台配置页展示的地址，订阅 `PAYMENT.CAPTURE.COMPLETED`、`PAYMENT.CAPTURE.PENDING`、`PAYMENT.CAPTURE.DECLINED` 和 `PAYMENT.CAPTURE.DENIED`，复制生成的 Webhook ID。
 5. 将同一套环境、Client ID、Client Secret、Webhook ID 保存到 Medusa。当前仅支持一套用于新付款的 PayPal App，不提供多 App 分流。
 
 参考：[创建 REST 凭据](https://www.paypal.com/tm/cshelp/article/how-do-i-create-rest-api-credentials-ts1949)、[PayPal Webhooks](https://developer.paypal.com/api/rest/webhooks)。
