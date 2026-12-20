@@ -2211,7 +2211,7 @@ export function ProductEditorSheet({
                                   className="text-xs text-muted-foreground"
                                   data-testid="pricing-self-serve-hint"
                                 >
-                                  {t('设置启动定金后自动开启', 'Requires a deposit amount')}
+                                  {t('需先设置启动定金', 'Requires a deposit amount')}
                                 </p>
                               )}
                             </div>

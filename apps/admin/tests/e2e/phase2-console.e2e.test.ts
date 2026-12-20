@@ -1540,7 +1540,7 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       assert.equal(await switchLoc.isDisabled(), true, 'Clearing deposit MUST disable the switch')
       assert.equal(await switchLoc.getAttribute('aria-checked'), 'false', 'Clearing deposit MUST uncheck the switch')
       assert.ok(
-        (await page.locator('[data-testid="pricing-self-serve-hint"]').innerText()).includes('设置启动定金后自动开启')
+        (await page.locator('[data-testid="pricing-self-serve-hint"]').innerText()).includes('需先设置启动定金')
       )
       await Promise.all([
         page.waitForResponse(
@@ -1569,6 +1569,66 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       assert.equal(reEnabledPut.productId, 'prod_02')
       assert.equal(reEnabledPut.body.deposit_cents, 18000)
       assert.equal(reEnabledPut.body.self_serve_deposit_enabled, true)
+
+      // Well-formed non-positive deposits (`0` and `-1`) MUST save deposit_cents: null & self_serve_deposit_enabled: false via PUT and persist across reload
+      for (const nonPosVal of ['0', '-1']) {
+        await page.fill('[data-testid="pricing-deposit-input"]', nonPosVal)
+        assert.equal(await switchLoc.isDisabled(), true, `Deposit ${nonPosVal} MUST disable switch`)
+        assert.equal(await switchLoc.getAttribute('aria-checked'), 'false', `Deposit ${nonPosVal} MUST uncheck switch`)
+        assert.equal(
+          await page.locator('[data-testid="pricing-deposit-error"]').count(),
+          0,
+          `Deposit ${nonPosVal} MUST NOT show invalid-amount error`
+        )
+        await Promise.all([
+          page.waitForResponse(
+            res => res.url().includes('/product-specs/prod_02') && res.request().method() === 'PUT' && res.status() === 200
+          ),
+          page.click('[data-testid="save-product-pricing-btn"]'),
+        ])
+
+        const nonPosPut = state.capturedPricingPuts[state.capturedPricingPuts.length - 1]
+        assert.equal(nonPosPut.productId, 'prod_02')
+        assert.equal(nonPosPut.body.deposit_cents, null, `Deposit ${nonPosVal} MUST normalize deposit_cents to null`)
+        assert.equal(
+          nonPosPut.body.self_serve_deposit_enabled,
+          false,
+          `Deposit ${nonPosVal} MUST explicitly send self_serve_deposit_enabled: false`
+        )
+
+        await page.keyboard.press('Escape')
+        await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+        await page.reload({ waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="edit-product-btn-prod_02"]')
+        assert.equal(
+          await page.locator('[data-testid="pricing-self-serve-badge-prod_02"]').count(),
+          0,
+          `Cleared deposit (${nonPosVal}) MUST NOT render self-serve deposit badge after reload`
+        )
+
+        await page.click('[data-testid="edit-product-btn-prod_02"]')
+        await page.waitForSelector('[data-testid="product-editor-sheet"]')
+        await page.click('[data-testid="product-sheet-tab-pricing"]')
+        await page.waitForSelector('[data-testid="pricing-deposit-input"]')
+        assert.equal(
+          await page.locator('[data-testid="pricing-deposit-input"]').inputValue(),
+          '',
+          `Deposit ${nonPosVal} MUST persist as empty after reload`
+        )
+        assert.equal(await switchLoc.isDisabled(), true)
+        assert.equal(await switchLoc.getAttribute('aria-checked'), 'false')
+
+        // Restore $180 deposit + default-on self-serve before next check / later tests
+        await page.fill('[data-testid="pricing-deposit-input"]', '180')
+        assert.equal(await switchLoc.isDisabled(), false)
+        assert.equal(await switchLoc.getAttribute('aria-checked'), 'true')
+        await Promise.all([
+          page.waitForResponse(
+            res => res.url().includes('/product-specs/prod_02') && res.request().method() === 'PUT' && res.status() === 200
+          ),
+          page.click('[data-testid="save-product-pricing-btn"]'),
+        ])
+      }
 
       await page.keyboard.press('Escape')
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })

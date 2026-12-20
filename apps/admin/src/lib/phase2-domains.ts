@@ -209,6 +209,26 @@ function parseOptionalPositiveMajor(raw: string): { valid: boolean; cents: numbe
   return { valid: true, cents: parsed }
 }
 
+function parseOptionalDepositMajor(raw: string): { valid: boolean; cents: number | null } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { valid: true, cents: null }
+  const nonNegative = parseMajorToCents(trimmed, { allowZero: true, maxCents: MAX_ORDER_CENTS })
+  if (nonNegative !== null) {
+    return { valid: true, cents: nonNegative > 0 ? nonNegative : null }
+  }
+  const negMatch = /^(?:-\s*\$?\s*|\$\s*-\s*)(\S.*)$/.exec(trimmed)
+  if (negMatch && !negMatch[1].startsWith('$')) {
+    const magnitude = parseMajorToCents(negMatch[1], {
+      allowZero: true,
+      maxCents: MAX_ORDER_CENTS,
+    })
+    if (magnitude !== null) {
+      return { valid: true, cents: null }
+    }
+  }
+  return { valid: false, cents: null }
+}
+
 export function validateProductPricingForm(
   form: ProductPricingFormState,
   locale: 'zh-CN' | 'en' = 'zh-CN'
@@ -239,11 +259,11 @@ export function validateProductPricingForm(
   const errors: Partial<Record<ProductPricingFieldErrorKey, string>> = {}
   const maxFormatted = formatMoney(MAX_ORDER_CENTS, currencyCode)
 
-  const depositParsed = parseOptionalPositiveMajor(form.deposit_major)
+  const depositParsed = parseOptionalDepositMajor(form.deposit_major)
   if (!depositParsed.valid) {
     errors.deposit = isEn
-      ? `Deposit must be a positive amount (up to ${maxFormatted}, max 2 decimals).`
-      : `启动定金须为大于 0 的合法金额（上限 ${maxFormatted}，最多两位小数）。`
+      ? `Enter a valid deposit amount (up to ${maxFormatted}, max 2 decimals; 0 or empty clears deposit).`
+      : `请输入合法的启动定金金额（上限 ${maxFormatted}，最多两位小数；填 0 或留空则不设启动定金）。`
   }
 
   const minParsed = parseOptionalPositiveMajor(form.estimated_min_major)

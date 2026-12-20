@@ -386,11 +386,48 @@ test('Item 297: Self-serve deposit defaults on for newly configured deposits, pr
   assert.equal(staleTrueNoDeposit.valid, true)
   assert.equal(staleTrueNoDeposit.payload?.self_serve_deposit_enabled, false)
 
-  // Nonpositive deposit disables eligibility and fails validation
-  const zeroDeposit = updateProductPricingDeposit(quoteWithDeposit, '0')
-  assert.equal(isSelfServeDepositEligible(zeroDeposit), false)
-  assert.equal(zeroDeposit.self_serve_deposit_enabled, false)
-  assert.equal(validateProductPricingForm(zeroDeposit, 'en').valid, false)
+  // Well-formed nonpositive deposit values (0, 0.00, -1, -10.50, -$5, $-5) normalize cleanly to null / false
+  for (const rawNonPositive of ['0', '0.00', '$0', '-0', '-1', '-10.50', '-$5', '$-5']) {
+    const nonPosForm = updateProductPricingDeposit(quoteWithDeposit, rawNonPositive)
+    assert.equal(
+      isSelfServeDepositEligible(nonPosForm),
+      false,
+      `Expected ${rawNonPositive} to be ineligible`
+    )
+    assert.equal(nonPosForm.self_serve_deposit_enabled, false)
+    const res = validateProductPricingForm(nonPosForm, 'en')
+    assert.equal(res.valid, true, `Expected ${rawNonPositive} to normalize cleanly`)
+    assert.equal(res.payload?.deposit_cents, null)
+    assert.equal(res.payload?.self_serve_deposit_enabled, false)
+    assert.equal(Object.hasOwn(res.payload!, 'self_serve_deposit_enabled'), true)
+  }
+
+  // Malformed deposit strings, >2 decimal places, and bad commas MUST still fail validation
+  for (const rawInvalid of ['abc', '-abc', '1.234', '-1.234', '12,34', '-12,34', '--1', '-', '-$ $1']) {
+    const invalidForm = updateProductPricingDeposit(quoteWithDeposit, rawInvalid)
+    assert.equal(isSelfServeDepositEligible(invalidForm), false)
+    const res = validateProductPricingForm(invalidForm, 'en')
+    assert.equal(res.valid, false, `Expected malformed deposit ${rawInvalid} to be rejected`)
+    assert.ok(res.errors.deposit)
+  }
+
+  // Estimated min/max validation MUST remain strict (0 and negative values rejected)
+  const nonPosRange = validateProductPricingForm(
+    {
+      pricing_mode: 'custom_quote',
+      currency_code: 'usd',
+      deposit_major: '0',
+      estimated_min_major: '0',
+      estimated_max_major: '-1',
+      estimated_price_note: '',
+      self_serve_deposit_enabled: false,
+    },
+    'en'
+  )
+  assert.equal(nonPosRange.valid, false)
+  assert.equal(nonPosRange.errors.deposit, undefined)
+  assert.ok(nonPosRange.errors.estimated_min)
+  assert.ok(nonPosRange.errors.estimated_max)
 
   // 6. Switching to standard mode forces self_serve_deposit_enabled: false on form & serialized payload
   const switchedStandard = updateProductPricingMode(quoteWithDeposit, 'standard')
