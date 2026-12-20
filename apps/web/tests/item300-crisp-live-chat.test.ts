@@ -1172,6 +1172,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
 
   interface PageRoutingOptions {
     delayCrispGate?: () => Promise<void> | undefined
+    delayNavigationDocMs?: (pathname: string) => number
     failCrispScript?: () => boolean
     crispScriptBody?: () => string
     sessionHandler?: () => Promise<{
@@ -1282,6 +1283,12 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
             }),
           })
           return
+        }
+        if (options.delayNavigationDocMs && route.request().isNavigationRequest()) {
+          const delayMs = options.delayNavigationDocMs(parsed.pathname)
+          if (delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs))
+          }
         }
         await route.continue()
         return
@@ -1633,6 +1640,131 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
         hasWebsiteId: false,
         scriptCount: 0,
       })
+    }
+
+    assert.deepEqual(pageErrors, [])
+  })
+
+  it('R3-1 E2E: leaving /pay/TEST_PENDING or /payit/TEST_PENDING to /contact crosses a full-document boundary so browser Back with delayed l.js + 210ms doc delay NEVER executes l.js on payment URL', async (t) => {
+    const executedOnPaths: string[] = []
+    let releaseDelayedCrisp!: () => void
+    let crispRequestedResolve!: () => void
+    let delayGate: Promise<void> | undefined
+    let crispRequestedPromise: Promise<void>
+    let delayedBackPath: string | null = null
+
+    const INSTRUMENTED_LJS = `
+      console.info('[crisp-exec]', window.location.pathname, String(window.CRISP_WEBSITE_ID || ''));
+      ${MOCK_CRISP_LJS_SCRIPT}
+    `
+
+    const { page, pageErrors } = await openConfiguredPage(
+      t,
+      enabledApp.origin,
+      { width: 1440, height: 900 },
+      {
+        delayCrispGate: () => delayGate,
+        delayNavigationDocMs: (pathname) => (delayedBackPath && pathname === delayedBackPath ? 210 : 0),
+        crispScriptBody: () => INSTRUMENTED_LJS,
+        sessionHandler: () => ({ body: { authenticated: false, customer: null } }),
+        onCrispRequest: () => crispRequestedResolve?.(),
+      }
+    )
+
+    page.on('console', (msg) => {
+      const text = msg.text()
+      if (text.startsWith('[crisp-exec]')) {
+        executedOnPaths.push(text)
+      }
+    })
+
+    for (const payPath of ['/pay/TEST_PENDING', '/payit/TEST_PENDING']) {
+      executedOnPaths.length = 0
+      delayedBackPath = null
+      delayGate = new Promise<void>((r) => {
+        releaseDelayedCrisp = r
+      })
+      crispRequestedPromise = new Promise<void>((r) => {
+        crispRequestedResolve = r
+      })
+
+      // 1. Directly visit payment path -> 0 Crisp scripts, plant document identity sentinel
+      await page.goto(payPath, { waitUntil: 'load' })
+      await page.evaluate(() => {
+        ;(window as unknown as { __paymentDocMarker?: string }).__paymentDocMarker = 'pay_doc_1'
+      })
+      assert.equal(
+        await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
+        'undefined'
+      )
+
+      // 2. Click footer Contact link -> MUST cross full-document boundary into a fresh /contact document
+      //    (waitUntil: 'domcontentloaded' because l.js is intentionally held in-flight so window.load stays pending!)
+      const contactLink = page.locator('footer a[href="/contact"]').first()
+      await contactLink.waitFor({ state: 'visible' })
+      await Promise.all([
+        page.waitForURL((u) => u.pathname === '/contact', { waitUntil: 'domcontentloaded' }),
+        contactLink.click(),
+      ])
+      await crispRequestedPromise
+
+      // Confirm /contact is a fresh separate document (payment doc marker gone!)
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __paymentDocMarker?: string }).__paymentDocMarker
+        ),
+        undefined,
+        `Leaving ${payPath} via footer Contact link MUST perform a full-document navigation`
+      )
+
+      // 3. Delay Back target document response by 210ms, trigger browser Back, and release in-flight l.js during the 210ms window!
+      delayedBackPath = payPath
+      const backPromise = page.goBack({ waitUntil: 'load' })
+      await page.waitForTimeout(50)
+      releaseDelayedCrisp()
+      delayGate = undefined
+      await backPromise
+      delayedBackPath = null
+      await page.waitForTimeout(150)
+
+      assert.equal(
+        executedOnPaths.some((line) => line.includes(payPath)),
+        false,
+        `In-flight l.js MUST NEVER execute on ${payPath} during browser Back, saw: ${JSON.stringify(executedOnPaths)}`
+      )
+      const backDocState = await page.evaluate(() => ({
+        pathname: window.location.pathname,
+        hasCrisp: typeof (window as unknown as { $crisp?: unknown }).$crisp !== 'undefined',
+        hasWebsiteId:
+          typeof (window as unknown as { CRISP_WEBSITE_ID?: unknown }).CRISP_WEBSITE_ID !==
+          'undefined',
+        scriptCount: document.querySelectorAll('script[data-d4u-crisp]').length,
+      }))
+      assert.deepEqual(backDocState, {
+        pathname: payPath,
+        hasCrisp: false,
+        hasWebsiteId: false,
+        scriptCount: 0,
+      })
+
+      // 4. Also verify programmatic pushState / replaceState leaving payment path forces a full-document transition
+      await page.evaluate(() => {
+        ;(window as unknown as { __paymentDocMarker?: string }).__paymentDocMarker = 'pay_doc_push'
+      })
+      await Promise.all([
+        page.waitForURL((u) => u.pathname === '/contact'),
+        page.evaluate(() => {
+          window.history.pushState(null, '', '/contact')
+        }),
+      ])
+      await page.waitForLoadState('load')
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __paymentDocMarker?: string }).__paymentDocMarker
+        ),
+        undefined,
+        `history.pushState leaving ${payPath} MUST cross a full-document boundary`
+      )
     }
 
     assert.deepEqual(pageErrors, [])

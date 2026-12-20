@@ -51,6 +51,7 @@ const CRISP_NO_SESSION_PROBE_PREFIXES = ['/pay', '/payit'] as const
 
 const CRISP_RUNTIME_SYMBOL = Symbol.for('d4u.web.crisp.runtime.v1')
 const CRISP_HISTORY_GUARD_SYMBOL = Symbol.for('d4u.web.crisp.historyGuard.v1')
+const CRISP_BOUNDARY_NAV_SYMBOL = Symbol.for('d4u.web.crisp.boundaryNav.v1')
 const LEGACY_UNKNOWN_FINGERPRINT = '__legacy_authed__'
 const MAX_CRISP_EMAIL_LENGTH = 254
 const MAX_CRISP_NICKNAME_LENGTH = 80
@@ -86,6 +87,7 @@ export interface CrispBrowserWindow {
   localStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
   [CRISP_RUNTIME_SYMBOL]?: CrispRuntimeState
   [CRISP_HISTORY_GUARD_SYMBOL]?: boolean
+  [CRISP_BOUNDARY_NAV_SYMBOL]?: boolean
 }
 
 export interface CrispScriptElementLike {
@@ -974,25 +976,50 @@ export function hideCrispForExcludedRoute(
   teardownCrispForPaymentIsolation(overrides)
 }
 
-function resolveSameOriginExcludedTarget(
+function resolveBidirectionalBoundaryTarget(
   rawTarget: string | URL | null | undefined,
-  win: CrispBrowserWindow
-): URL | null {
+  win: CrispBrowserWindow,
+  overrides?: CrispRuntimeOverrides
+): { resolved: URL; teardownCrisp: boolean } | null {
   if (rawTarget == null) return null
   const str = typeof rawTarget === 'string' ? rawTarget.trim() : String(rawTarget).trim()
   if (!str) return null
   const origin = win.location?.origin
   if (!origin || !/^https?:\/\/[^/\s]+$/i.test(origin)) return null
+
+  const currentPath = win.location?.pathname || '/'
+  const currentlyExcluded = isCrispExcludedRoute(currentPath)
+  const crispActive = isCrispActiveInDocument(overrides)
+
+  if (!currentlyExcluded && !crispActive) {
+    return null
+  }
+
+  let resolved: URL
   try {
-    const basePath = win.location?.pathname || '/'
-    const resolved = new URL(str, `${origin}${basePath}`)
-    if (resolved.origin.toLowerCase() !== origin.toLowerCase()) {
-      return null
-    }
-    return isCrispExcludedRoute(resolved.pathname) ? resolved : null
+    resolved = new URL(str, `${origin}${currentPath}`)
   } catch {
     return null
   }
+  if (resolved.origin.toLowerCase() !== origin.toLowerCase()) {
+    return null
+  }
+
+  const targetExcluded = isCrispExcludedRoute(resolved.pathname)
+
+  // Direction 1: Entering an excluded payment route from a Crisp-bearing document.
+  if (targetExcluded && crispActive) {
+    return { resolved, teardownCrisp: true }
+  }
+
+  // Direction 2: Leaving an excluded payment route to any non-excluded route.
+  // Forces a clean full-document navigation so payment URLs and Crisp-bearing
+  // pages never share document history (preventing Back/popstate races with in-flight l.js).
+  if (currentlyExcluded && !targetExcluded) {
+    return { resolved, teardownCrisp: crispActive }
+  }
+
+  return null
 }
 
 /**
@@ -1006,11 +1033,20 @@ export function enforceCrispPaymentDocumentBoundary(
 ): boolean {
   const win = resolveWindow(overrides)
   if (!win) return false
+  // A hard full-document boundary navigation (assign/replace) is already underway;
+  // never abort it with a redundant reload of the unloading document.
+  if (win[CRISP_BOUNDARY_NAV_SYMBOL]) return true
   if (!isCrispExcludedRoute(pathname)) return false
   if (!isCrispActiveInDocument(overrides)) return false
 
   teardownCrispForPaymentIsolation(overrides)
-  if (typeof win.location?.reload === 'function') {
+  // Only reload when the browser URL itself has actually transitioned to an excluded
+  // payment route (e.g. via popstate); never reload while still on the source page.
+  if (
+    isCrispExcludedRoute(win.location?.pathname) &&
+    typeof win.location?.reload === 'function'
+  ) {
+    win[CRISP_BOUNDARY_NAV_SYMBOL] = true
     win.location.reload()
     return true
   }
@@ -1018,15 +1054,15 @@ export function enforceCrispPaymentDocumentBoundary(
 }
 
 /**
- * Installs full-document payment-route isolation guards whenever Crisp is enabled:
- * 1. Capture-phase click guard intercepting same-origin `<a href>` links to `/pay*`,
- *    `/payit*`, `/checkout/callback`, or `/checkout/return` while Crisp is active.
- * 2. `history.pushState` / `history.replaceState` boundary guard intercepting
- *    programmatic navigation into excluded payment routes BEFORE the URL mutates,
- *    removing pending `<script>` nodes, clearing `CRISP_WEBSITE_ID`, and performing
- *    a clean hard document navigation (`location.assign` / `location.replace`).
- * 3. `popstate` guard reloading into a clean Crisp-free document if Back/Forward
- *    re-enters a payment route from a Crisp-bearing document.
+ * Installs bidirectional full-document payment-route isolation guards whenever Crisp is enabled:
+ * 1. Capture-phase click guard intercepting same-origin `<a href>` links BOTH when
+ *    entering `/pay*`, `/payit*`, `/checkout/callback`, or `/checkout/return` from a
+ *    Crisp-bearing document AND when leaving an excluded payment route to any non-excluded route.
+ * 2. `history.pushState` / `history.replaceState` boundary guard enforcing the same
+ *    bidirectional full-document boundary BEFORE the URL mutates so payment URLs and
+ *    Crisp-bearing pages never share document history.
+ * 3. `popstate` guard reloading into a clean Crisp-free document if Back/Forward ever
+ *    re-enters an excluded payment route from a Crisp-bearing document.
  */
 export function installCrispPaymentNavigationGuard(
   overrides?: CrispRuntimeOverrides
@@ -1048,7 +1084,6 @@ export function installCrispPaymentNavigationGuard(
       ) {
         return
       }
-      if (!isCrispActiveInDocument(overrides)) return
 
       const target = event.target as Element | null
       const anchor =
@@ -1062,8 +1097,8 @@ export function installCrispPaymentNavigationGuard(
       if (anchor.hasAttribute('download')) return
 
       const rawHref = anchor.getAttribute('href')
-      const resolved = resolveSameOriginExcludedTarget(rawHref, win)
-      if (!resolved) return
+      const boundary = resolveBidirectionalBoundaryTarget(rawHref, win, overrides)
+      if (!boundary) return
 
       event.preventDefault()
       if (typeof event.stopImmediatePropagation === 'function') {
@@ -1071,9 +1106,12 @@ export function installCrispPaymentNavigationGuard(
       } else {
         event.stopPropagation()
       }
-      teardownCrispForPaymentIsolation(overrides)
+      if (boundary.teardownCrisp) {
+        teardownCrispForPaymentIsolation(overrides)
+      }
       if (typeof win.location?.assign === 'function') {
-        win.location.assign(resolved.href)
+        win[CRISP_BOUNDARY_NAV_SYMBOL] = true
+        win.location.assign(boundary.resolved.href)
       }
     } catch {
       // Never block normal clicks if URL resolution fails unexpectedly.
@@ -1108,12 +1146,15 @@ export function installCrispPaymentNavigationGuard(
       unused: string,
       url?: string | URL | null
     ) {
-      if (url != null && isCrispActiveInDocument(overrides)) {
-        const resolved = resolveSameOriginExcludedTarget(url, win)
-        if (resolved) {
-          teardownCrispForPaymentIsolation(overrides)
+      if (url != null) {
+        const boundary = resolveBidirectionalBoundaryTarget(url, win, overrides)
+        if (boundary) {
+          if (boundary.teardownCrisp) {
+            teardownCrispForPaymentIsolation(overrides)
+          }
           if (typeof win.location?.assign === 'function') {
-            win.location.assign(resolved.href)
+            win[CRISP_BOUNDARY_NAV_SYMBOL] = true
+            win.location.assign(boundary.resolved.href)
             return
           }
         }
@@ -1127,12 +1168,15 @@ export function installCrispPaymentNavigationGuard(
       unused: string,
       url?: string | URL | null
     ) {
-      if (url != null && isCrispActiveInDocument(overrides)) {
-        const resolved = resolveSameOriginExcludedTarget(url, win)
-        if (resolved) {
-          teardownCrispForPaymentIsolation(overrides)
+      if (url != null) {
+        const boundary = resolveBidirectionalBoundaryTarget(url, win, overrides)
+        if (boundary) {
+          if (boundary.teardownCrisp) {
+            teardownCrispForPaymentIsolation(overrides)
+          }
           if (typeof win.location?.replace === 'function') {
-            win.location.replace(resolved.href)
+            win[CRISP_BOUNDARY_NAV_SYMBOL] = true
+            win.location.replace(boundary.resolved.href)
             return
           }
         }
@@ -1466,6 +1510,7 @@ export function resetCrispRuntimeForTests(
   const win = resolveWindow(overrides)
   if (win) {
     delete win[CRISP_RUNTIME_SYMBOL]
+    delete win[CRISP_BOUNDARY_NAV_SYMBOL]
     delete win.$crisp
     delete win.CRISP_WEBSITE_ID
     writePersistedSessionState(win, { fp: null, pr: false })
