@@ -2,7 +2,8 @@ import {randomUUID} from 'node:crypto'
 import {database} from '../modules/payment-shared/security'
 
 // This records server actions, never raw requests, SDK payloads or payment tokens.
-const methods=['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment']
+import { plans } from '../modules/oceanpayment/installments'
+const methods=['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',...plans.map(p=>p.id)]
 const explanations:Record<string,string>={
  payment:'Payment submission received',method:'Payment method change requested',complete:'Payment confirmation requested'
 }

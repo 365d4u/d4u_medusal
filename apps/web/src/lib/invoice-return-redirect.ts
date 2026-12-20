@@ -24,7 +24,7 @@ export function isSafeInvoicePaymentPath(value: unknown): value is string {
 /**
  * Accepts the 4 legacy/unified invoice keys supported by Medusa Store Invoices:
  * - `mo_<7 lowercase base36>`
- * - `wc_order_<32 lowercase hex>`
+ * - Original WooCommerce keys or Medusa's Woo-compatible keys
  * - 64-char lowercase hex raw secret
  * - unified token `inv_<base36>.<24 base64url>`
  */
@@ -32,6 +32,8 @@ export function isValidLegacyInvoiceKey(key: unknown): key is string {
   if (typeof key !== 'string' || !key) return false
   if (isUnifiedInvoiceToken(key)) return true
   if (/^mo_[a-z0-9]{7}$/.test(key)) return true
+  // Syntax only. Medusa verifies the full ID/key pair, including any explicit historical alias.
+  if (/^wc_order_[A-Za-z0-9]{12,13}$/.test(key)) return true
   if (/^wc_order_[a-f0-9]{32}$/.test(key)) return true
   if (/^[a-f0-9]{64}$/.test(key)) return true
   return false

@@ -43,6 +43,7 @@ export type {
 }
 
 export interface CheckoutAddressPayload {
+  order_note?: string
   email: string
   shipping_address: {
     first_name: string
@@ -402,6 +403,7 @@ export async function saveCheckoutAddress(
 }> {
   const body: Record<string, unknown> = {
     email: payload.email.trim(),
+    ...(payload.order_note !== undefined && { order_note: payload.order_note }),
     shipping_address: payload.shipping_address,
     same_as_shipping: payload.same_as_shipping,
     ...(payload.same_as_shipping === false && payload.billing_address

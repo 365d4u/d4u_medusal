@@ -9,6 +9,7 @@ import {
   ProductShelfCarousel,
   type ShelfTabItem,
 } from '@/components/storefront/ProductShelfCarousel'
+import { StatementVideo } from '@/components/storefront/StatementVideo'
 import { VerifiedReviewsIsland } from '@/components/storefront/VerifiedReviewsIsland'
 import { VideoShowcaseSection } from '@/components/storefront/VideoShowcaseSection'
 import { WhatsHotShowcase } from '@/components/storefront/WhatsHotShowcase'
@@ -67,6 +68,9 @@ function ReviewsSkeleton() {
 export default async function StorefrontHomePage() {
   const data = await fetchHomepageData()
   const hasLiveSaleProducts = data.liveSaleProducts.length > 0
+  const heroSlides = hasLiveSaleProducts
+    ? data.slides.filter((slide) => slide.showDuringLiveSale)
+    : data.slides
 
   const hotTagTabs: ShelfTabItem[] = data.hotTags.map((tag) => ({
     id: tag.id,
@@ -84,8 +88,8 @@ export default async function StorefrontHomePage() {
 
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">
-      {/* 1. Full-Width Hero Carousel (hidden when live sale products take over, matching original home.js) */}
-      {!hasLiveSaleProducts ? <HeroBanner slides={data.slides} /> : null}
+      <HeroBanner slides={heroSlides} />
+      {data.statementVideo ? <StatementVideo {...data.statementVideo} /> : null}
 
       {/* 2. Scrolling Craftsmanship / Setting Styles Marquee */}
       {!hasLiveSaleProducts ? <BrandScrollMarquee /> : null}

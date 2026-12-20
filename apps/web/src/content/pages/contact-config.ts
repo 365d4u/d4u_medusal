@@ -25,9 +25,9 @@ export const SITE_CONTACT_CONFIG = {
     id: 'sms',
     label: 'iMessage / SMS',
     shortLabel: 'iMessage / SMS',
-    displayValue: '+1 (213) 929-9329',
-    e164: '+12139299329',
-    href: 'sms:+12139299329',
+    displayValue: '+1 (929) 872-7151',
+    e164: '+19298727151',
+    href: 'sms:+19298727151',
     external: false,
     helper:
       'Text our concierge via iMessage or SMS for custom quotes, sizing guidance, and order updates.',

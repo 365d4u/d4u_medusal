@@ -339,6 +339,15 @@ function LoginFormContent() {
               </div>
             ) : (
               <>
+                {iamConfig?.legacy_feishu_enabled && !iamConfig.enabled && (
+                  <Button asChild className="w-full h-11">
+                    <a href="/api/staff/feishu/start?target=admin" data-testid="login-feishu-admin">
+                      <FeishuIcon className="h-4 w-4 shrink-0" />
+                      <span>{t('使用飞书登录', 'Sign in with Feishu')}</span>
+                    </a>
+                  </Button>
+                )}
+
                 {showConsoleIamButton && (
                   <div data-testid="login-feishu-iam-section">
                     <Button

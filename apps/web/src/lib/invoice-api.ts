@@ -1,4 +1,5 @@
 import { formatMajorDecimalCurrency } from './format.ts'
+import { installmentIds, installmentMarket, installmentMethod } from './installments.ts'
 import {
   describeStoreError,
   parseRetryAfterSeconds,
@@ -6,6 +7,7 @@ import {
 } from './store-api.ts'
 
 export type InvoiceProviderId =
+  | (typeof installmentIds)[number]
   | 'pp_paypal_paypal'
   | 'pp_oceanpayment_oceanpayment'
   | 'pp_oceanpayment-applepay_oceanpayment'
@@ -72,6 +74,7 @@ export interface PublicInvoiceView {
   payment_config?: {
     ocean_sandbox?: boolean
     applepay_enabled?: boolean
+    applepay_hosted?: boolean
   }
   payment_path: string
 }
@@ -83,7 +86,7 @@ export interface InvoicePaymentSession {
     shipping_address?: InvoiceAddress
     approval_url?: string
     fields?: Record<string, string>
-    method?: 'Credit Card' | 'ApplePay'
+    method?: 'Credit Card' | 'ApplePay' | 'Klarna' | 'Afterpay'
     sandbox?: boolean
     [key: string]: unknown
   }
@@ -115,6 +118,7 @@ export const EMPTY_INVOICE_ADDRESS: InvoiceAddressFormState = {
 }
 
 const ALLOWED_INVOICE_PROVIDERS = new Set<string>([
+  ...installmentIds,
   'pp_paypal_paypal',
   'pp_oceanpayment_oceanpayment',
   'pp_oceanpayment-applepay_oceanpayment',
@@ -122,6 +126,7 @@ const ALLOWED_INVOICE_PROVIDERS = new Set<string>([
 
 export function isInvoiceOceanProvider(providerId: string): boolean {
   return (
+    !!installmentMethod(providerId) ||
     providerId === 'pp_oceanpayment_oceanpayment' ||
     providerId === 'pp_oceanpayment-applepay_oceanpayment'
   )
@@ -292,11 +297,12 @@ export interface ResolvedInvoiceMethodOption {
 /**
  * Resolves the selectable payment methods for an invoice strictly honoring
  * `payment_methods[].enabled`, `ocean_allowed`, `payment_config.applepay_enabled`,
- * and browser `ApplePaySession.canMakePayments()`.
+ * and browser support when the Apple Pay session runs in this page.
  */
 export function resolveInvoicePaymentMethods(
   invoice: PublicInvoiceView,
-  applePaySupported: boolean
+  applePaySupported: boolean,
+  billingCountry = invoice.billing_address?.country_code || invoice.shipping_address?.country_code || 'US'
 ): ResolvedInvoiceMethodOption[] {
   if (!Array.isArray(invoice.payment_methods) || typeof invoice.ocean_allowed !== 'boolean') {
     return []
@@ -311,12 +317,22 @@ export function resolveInvoicePaymentMethods(
     const id = m.id as InvoiceProviderId
     if (m.enabled !== true) continue
 
+    const plan = installmentMethod(id)
+    if (plan) {
+      if (!oceanAllowed || !installmentMarket(billingCountry, invoice.currency_code)) continue
+      out.push({ id, label: m.label || plan, available: true,
+        subtitle: 'Pay in installments · Subject to approval' })
+      continue
+    }
+
     if (id === 'pp_oceanpayment-applepay_oceanpayment') {
-      if (!appleEnabledByStore || !applePaySupported) continue
+      const hosted = invoice.payment_config?.applepay_hosted === true
+      if (!appleEnabledByStore || (!hosted && !applePaySupported)) continue
       out.push({
         id,
-        label: m.label || 'Apple Pay',
-        subtitle: 'Express biometric checkout on Safari & Apple devices',
+        label: hosted ? 'Apple Pay' : m.label || 'Apple Pay',
+        subtitle: hosted ? 'Continue to Oceanpayment · Requires a compatible Apple device'
+          : 'Express biometric checkout on Safari & Apple devices',
         available: oceanAllowed,
         badge: oceanAllowed ? 'Express' : undefined,
         unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',

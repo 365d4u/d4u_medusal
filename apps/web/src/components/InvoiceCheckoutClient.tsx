@@ -5,6 +5,9 @@ import Link from 'next/link'
 import { Lock } from 'lucide-react'
 import { ComplianceAssurance } from '@/components/ComplianceAssurance'
 import { OceanEmbeddedPanel } from '@/components/checkout/OceanEmbeddedPanel'
+import { submitHostedApplePay } from '@/lib/store-api'
+import { installmentMethod, installmentUrl } from '@/lib/installments'
+import { InstallmentBadge } from '@/components/checkout/InstallmentBadge'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
@@ -135,9 +138,10 @@ export function InvoiceCheckoutClient({
   const switchingMethod = operation === 'method'
   const verifyingReturn = operation === 'verify'
   const loading = !invoice && !loadError
+  const billingCountry = (sameAddress ? shipping : billing).country_code
   const availableMethods = useMemo(
-    () => invoice ? resolveInvoicePaymentMethods(invoice, applePaySupported) : [],
-    [invoice, applePaySupported]
+    () => invoice ? resolveInvoicePaymentMethods(invoice, applePaySupported, billingCountry) : [],
+    [invoice, applePaySupported, billingCountry]
   )
   const selectedProvider = invoice ? pickDefaultInvoiceProvider(invoice, availableMethods) : null
   const choice = invoice ? paymentChoiceKey(invoice) : null
@@ -373,7 +377,7 @@ export function InvoiceCheckoutClient({
         current = switched.invoice
         applySnapshot(owner, current)
         if (!canPayInvoice(current.status)) return
-        const methods = resolveInvoicePaymentMethods(current, applePaySupported)
+        const methods = resolveInvoicePaymentMethods(current, applePaySupported, billingCountry)
         if (current.payment_choice.provider_id !== selectedProvider ||
             !methods.some(method => method.id === selectedProvider && method.available)) {
           setSubmitError('Please review the available payment methods and choose again.')
@@ -410,7 +414,7 @@ export function InvoiceCheckoutClient({
         if (activeRef.current !== owner) return
         const changed = paymentChoiceKey(saved) !== sessionChoice ||
           invoiceAddressesDiffer(session.data?.shipping_address ?? saved.shipping_address, shipping) ||
-          !resolveInvoicePaymentMethods(saved, applePaySupported)
+          !resolveInvoicePaymentMethods(saved, applePaySupported, billingCountry)
             .some(method => method.id === selectedProvider && method.available)
         applySnapshot(owner, saved, changed)
         if (changed) {
@@ -432,10 +436,25 @@ export function InvoiceCheckoutClient({
         return
       }
 
+      const plan = installmentMethod(selectedProvider)
+      if (plan) {
+        const data = session.data
+        if (data?.mode !== 'installment' || data.method !== plan ||
+            data.sandbox !== current.payment_config?.ocean_sandbox ||
+            !installmentUrl(data.approval_url, data.sandbox)) throw new Error('Invalid installment session')
+        window.location.assign(data.approval_url)
+        return
+      }
       if (isInvoiceOceanProvider(selectedProvider)) {
         const fields = session.data?.fields
         if (!fields || typeof fields !== 'object') {
           setSubmitError('Unable to initialize secure card checkout right now. Please try again.')
+          return
+        }
+        if (session.data.mode === 'hosted') {
+          if (selectedProvider !== 'pp_oceanpayment-applepay_oceanpayment' ||
+              session.data.method !== 'ApplePay') throw new Error('Unexpected Apple Pay provider')
+          submitHostedApplePay(fields, session.data.sandbox)
           return
         }
         setActiveOceanSession({
@@ -478,6 +497,8 @@ export function InvoiceCheckoutClient({
         : 'Enter Card Details on Left'
     }
     if (!selectedProvider) return 'Payment Unavailable'
+    const plan = installmentMethod(selectedProvider)
+    if (plan) return `Continue with ${plan} · ${formattedTotal}`
     if (selectedProvider === 'pp_paypal_paypal') {
       return `Pay ${formattedTotal} with PayPal`
     }
@@ -1456,6 +1477,7 @@ export function InvoiceCheckoutClient({
                                 <span className="text-sm font-semibold text-[#0B0B0B]">
                                   {method.label}
                                 </span>
+                                <InstallmentBadge provider={method.id} />
                                 {method.badge ? (
                                   <Badge
                                     variant={

@@ -8,6 +8,7 @@ import {customizedMail} from './email-management'
 import { createHash, randomUUID } from "node:crypto"
 import { database, decimal } from "../modules/payment-shared/security"
 import { verifyNotification } from "../modules/oceanpayment/protocol"
+import { installmentProvider, planCredentials, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { configuredPaymentOptions } from "./payment-connections"
 import { invoiceOrder } from "./invoices"
 import { orderSource } from './woocommerce-contract'
@@ -25,7 +26,7 @@ export function notificationTargets(env: NodeJS.ProcessEnv = process.env) {
 export const chinaTime = (value: string | Date) => new Date(new Date(value).getTime()+8*3600000).toISOString().slice(0,19).replace('T',' ')
 export function paidPayload(order: any, payment: any) {
   const paypal = payment.provider_id === 'pp_paypal_paypal'
-  const method = paypal ? 'ppcp-gateway' : payment.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'oceanapplepay' : payment.provider_id === 'pp_oceanpayment_oceanpayment' ? 'oceancreditcardonepage' : null
+  const method = paypal ? 'ppcp-gateway' : payment.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'oceanapplepay' : payment.provider_id === 'pp_oceanpayment_oceanpayment' ? 'oceancreditcardonepage' : installmentProvider(payment.provider_id)?.woo
   if (!method) return null // The old manual "Paypal Direct" method never sent these notifications.
   const transaction = paypal ? payment.data?.capture_id : payment.data?.ocean_payment_id
   if (!transaction) throw new Error('Verified provider transaction ID is missing')
@@ -92,7 +93,12 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     const account=resolved.account||envBase.account
     const terminal=apple?(resolved.applepay_terminal||resolved.terminal||envBase.applepay_terminal):(resolved.terminal||envBase.terminal)
     const secureCode=apple?(resolved.applepay_secure_code||resolved.secure_code||envBase.applepay_secure_code):(resolved.secure_code||envBase.secure_code)
-    verifyNotification(receipt,account,terminal,secureCode)
+    const plan=installmentProvider(payment.provider_id)
+    if (plan) {
+      const creds=planCredentials(plan)
+      verifyNotification(receipt,creds.account,creds.terminal,creds.code)
+      verifyPlanIdentity(plan.method,payment.data.binding,receipt)
+    } else verifyNotification(receipt,account,terminal,secureCode)
     if(oceanFinality('notification',receipt)!=='captured'||receipt.order_number!==sessionId||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }

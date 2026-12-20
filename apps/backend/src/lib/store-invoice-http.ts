@@ -1,6 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { trackInvoiceAction } from './invoice-activity'
 import { invoiceReceiptPayment } from './invoice-receipt'
+import { resolveWooInvoice } from './woo-invoice-links'
 import {
   beginInvoicePayment, changeInvoicePaymentMethod, completeInvoicePayment,
   invoiceOrder, invoiceRecord, invoiceRecordByToken, invoiceView,
@@ -11,9 +12,15 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
   return async (req: MedusaRequest, res: MedusaResponse) => {
     res.setHeader('Cache-Control', 'private, no-store')
     res.setHeader('Referrer-Policy', 'no-referrer')
-    const record = link === 'token'
+    const legacy = await resolveWooInvoice(req.scope, link === 'number' ? req.params.number : undefined,
+      link === 'number' ? String(req.headers['x-invoice-key'] || '') : req.params.token, action)
+    if (legacy?.view) {
+      res.json({invoice:legacy.view})
+      return
+    }
+    const record = legacy?.record ?? (link === 'token'
       ? await invoiceRecordByToken(req.params.token)
-      : await invoiceRecord(req.params.number, String(req.headers['x-invoice-key'] || ''))
+      : await invoiceRecord(req.params.number, String(req.headers['x-invoice-key'] || '')))
     const { scope } = req
     if (action === 'view') {
       const order = await invoiceOrder(scope, record)

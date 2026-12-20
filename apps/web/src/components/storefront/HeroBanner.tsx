@@ -90,7 +90,7 @@ export function HeroBanner({ slides }: HeroBannerProps) {
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={desktopPoster}
-                  alt={`Slide ${idx + 1}`}
+                  alt={slide.alt ?? `Slide ${idx + 1}`}
                   fetchPriority={idx === 0 ? 'high' : 'auto'}
                   loading={idx === 0 ? 'eager' : 'lazy'}
                   decoding="async"
