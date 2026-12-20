@@ -38,12 +38,10 @@ export default async function TimelinePage({ searchParams }: TimelinePageProps) 
     filter: firstParam(sp.filter),
     q: firstParam(sp.q),
   })
-  const initialNowMs = Date.now()
 
   return (
     <TimelinePageClient
       initialItems={initialPayload.items}
-      initialNowMs={initialNowMs}
       initialPage={initialPayload.page}
       initialLimit={initialPayload.limit}
       initialTotal={initialPayload.total}

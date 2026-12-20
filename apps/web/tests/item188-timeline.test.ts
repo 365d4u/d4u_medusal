@@ -19,14 +19,10 @@ import {
   fetchDailyShipments,
   filterDailyShipments,
   findShipmentByHash,
-  formatShipmentRelativeTime,
-  formatShipmentShortDate,
+  formatShipmentMonth,
   getSafeBrowserStorage,
-  groupShipmentsByDate,
+  groupShipmentsByMonth,
   handleDailyShipmentsQuery,
-  isDailyShipmentsToastLiftedPath,
-  isDailyShipmentsToastListingPath,
-  isDailyShipmentsToastSilentPath,
   maskShipmentEmail,
   parseFeishuDailyShipments,
   readDailyShipmentsCollapsed,
@@ -456,61 +452,15 @@ describe('Item 188: Feishu multi-shape parsing, anchors & zero-plaintext API con
   })
 })
 
-describe('Item 188: Relative time, date grouping, filtering & search', () => {
-  const NOW = Date.UTC(2026, 11, 14, 15, 0, 0) // 2026-12-14T15:00:00Z
-
-  it('uses calendar dates for both Yesterday labels across midnight and short/long DST days', () => {
-    for (const [timeZone, now, when, label, relative] of [
-      ['UTC', '2026-12-14T00:30Z', '2026-12-12T23:30Z', 'Dec 12, 2026', '2 days ago'],
-      ['America/Los_Angeles', '2026-03-09T00:30-07:00', '2026-03-08T00:30-08:00',
-        'Yesterday · Mar 8, 2026', 'Yesterday'],
-      ['America/Los_Angeles', '2026-11-01T23:45-08:00', '2026-11-01T00:15-07:00',
-        'Today · Nov 1, 2026', '24 hours ago'],
-    ]) {
-      const options = { nowMs: Date.parse(now), timeZone }
-      const items = parseFeishuDailyShipments([{ 产品编号: 'DST', 时间: when }])
-      assert.equal(groupShipmentsByDate(items, options)[0].label, label)
-      assert.equal(formatShipmentRelativeTime(items[0].timestampMs, options), relative)
-    }
+describe('Item 188: Month grouping, filtering & search', () => {
+  it('shows only the shipment month in the viewer time zone', () => {
+    const instant = Date.UTC(2026, 9, 1, 0, 15)
+    assert.equal(formatShipmentMonth(instant, 'UTC'), 'October')
+    assert.equal(formatShipmentMonth(instant, 'America/Los_Angeles'), 'September')
+    assert.equal(formatShipmentMonth(0, 'UTC'), '')
   })
 
-  it('formats natural relative times without raw (UTC+8) suffixes', () => {
-    assert.equal(
-      formatShipmentRelativeTime(NOW - 20_000, { nowMs: NOW, timeZone: 'UTC' }),
-      'Just now'
-    )
-    assert.equal(
-      formatShipmentRelativeTime(NOW - 5 * 60_000, { nowMs: NOW, timeZone: 'UTC' }),
-      '5 mins ago'
-    )
-    assert.equal(
-      formatShipmentRelativeTime(NOW - 2 * 3_600_000, { nowMs: NOW, timeZone: 'UTC' }),
-      '2 hours ago'
-    )
-    assert.equal(
-      formatShipmentRelativeTime(NOW - 26 * 3_600_000, { nowMs: NOW, timeZone: 'UTC' }),
-      'Yesterday'
-    )
-    assert.equal(
-      formatShipmentRelativeTime(NOW - 4 * 86_400_000, { nowMs: NOW, timeZone: 'UTC' }),
-      '4 days ago'
-    )
-    const older = formatShipmentRelativeTime(NOW - 12 * 86_400_000, {
-      nowMs: NOW,
-      timeZone: 'UTC',
-    })
-    assert.equal(older, 'Dec 2')
-    assert.equal(older.includes('UTC'), false)
-    assert.equal(
-      formatShipmentShortDate(Date.UTC(2025, 11, 14, 10, 0, 0), {
-        nowMs: NOW,
-        timeZone: 'UTC',
-      }),
-      'Dec 14, 2025'
-    )
-  })
-
-  it('groups shipments into Today, Yesterday, and formatted calendar dates', () => {
+  it('groups shipments within a month in feed order without mixing years', () => {
     const items: DailyShipmentItem[] = [
       {
         id: 'D4U-1',
@@ -544,11 +494,11 @@ describe('Item 188: Relative time, date grouping, filtering & search', () => {
       },
     ]
 
-    const groups = groupShipmentsByDate(items, { nowMs: NOW, timeZone: 'UTC' })
-    assert.equal(groups.length, 3)
-    assert.equal(groups[0]?.label, 'Today · Dec 14, 2026')
-    assert.equal(groups[1]?.label, 'Yesterday · Dec 13, 2026')
-    assert.equal(groups[2]?.label, 'Dec 10, 2026')
+    const older = { ...items[0], timestampMs: Date.UTC(2025, 11, 14) }
+    const groups = groupShipmentsByMonth([...items, older], 'UTC')
+    assert.deepEqual(groups.map(g => g.label), ['December', 'December'])
+    assert.deepEqual(groups[0].items, items)
+    assert.deepEqual(groups[1].items, [older])
 
     // Filtering and order search
     assert.equal(
@@ -570,7 +520,7 @@ describe('Item 188: Relative time, date grouping, filtering & search', () => {
   })
 })
 
-describe('Item 188: Floating toast silent paths, 3h collapse memory & UI guardrails', () => {
+describe('Item 188: Floating toast 3h collapse memory & UI guardrails', () => {
   it('tolerates unavailable storage and failures in each storage method', () => {
     assert.equal(getSafeBrowserStorage(), null)
     const denied = (): never => { throw new DOMException('Denied', 'SecurityError') }
@@ -579,67 +529,6 @@ describe('Item 188: Floating toast silent paths, 3h collapse memory & UI guardra
     assert.equal(readDailyShipmentsCollapsed({ ...storage, getItem: () => '1' }), false)
     writeDailyShipmentsCollapsed(storage, true)
     writeDailyShipmentsCollapsed(storage, false)
-  })
-
-  it('enforces strict silent routes on PDP/checkout/payment/cart/account/timeline and mobile listing routes', () => {
-    const silentPaths = [
-      '/product',
-      '/product/custom-cuban-chain',
-      '/pay',
-      '/pay/',
-      '/pay/inv_4abp.secret',
-      '/pay/card-token-123',
-      '/payit/legacy-token',
-      '/checkout',
-      '/checkout/confirm',
-      '/cart',
-      '/cart/review',
-      '/account',
-      '/account/login',
-      '/account/orders/ord_1',
-      '/timeline',
-      '/timeline/',
-      '/TIMELINE',
-      null,
-      undefined,
-      '',
-    ]
-    for (const route of silentPaths) {
-      assert.equal(
-        isDailyShipmentsToastSilentPath(route),
-        true,
-        `Expected ${String(route)} to be silent on desktop`
-      )
-      assert.equal(
-        isDailyShipmentsToastSilentPath(route, { isMobile: true }),
-        true,
-        `Expected ${String(route)} to be silent on mobile`
-      )
-    }
-
-    const activePaths = [
-      '/',
-      '/shop',
-      '/product-category/chain',
-      '/customer-says',
-      '/about',
-      '/payment-guide', // must NOT falsely match /pay
-    ]
-    for (const route of activePaths) {
-      assert.equal(
-        isDailyShipmentsToastSilentPath(route),
-        false,
-        `Expected ${route} to allow toast on desktop`
-      )
-    }
-
-    assert.equal(isDailyShipmentsToastSilentPath('/shop', { isMobile: true }), true)
-    assert.equal(isDailyShipmentsToastSilentPath('/product-category/chain', { isMobile: true }), true)
-    assert.equal(isDailyShipmentsToastListingPath('/shop'), true)
-    assert.equal(isDailyShipmentsToastListingPath('/'), false)
-    assert.equal(isDailyShipmentsToastLiftedPath('/product/cuban-chain'), false)
-    assert.equal(isDailyShipmentsToastLiftedPath('/'), false)
-    assert.equal(isDailyShipmentsToastLiftedPath('/shop'), false)
   })
 
   it('remembers minimized state in localStorage for 3 hours and clears after expiry', () => {
@@ -946,7 +835,7 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
         if (url.pathname === '/account/api/cart') return route.fulfill({ json: { cart: null } })
         return route.continue()
       }
-      if (url.href === validVideo) return route.fulfill({ contentType: 'video/webm', body: clip })
+      if (url.href === validVideo || url.pathname.includes('official-account-update')) return route.fulfill({ contentType: 'video/webm', body: clip })
       return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>' })
     })
     await page.clock.install({ time: new Date(browserNow) })
@@ -1013,8 +902,8 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
       await page.waitForURL('**/timeline#PAIR')
       await page.locator('[data-shipment-anchor="PAIR"][data-highlighted="true"]').waitFor()
       await page.mouse.move(5, 5)
-      await page.clock.fastForward(10_000)
-      assert.equal(await card.count(), 0)
+      await page.waitForFunction(() => !document.activeElement?.matches('[data-testid="daily-shipments-toast-link"]'))
+      assert.equal(await card.count(), 1)
       assert.equal(calls.length, 2)
       await page.goBack()
       await page.waitForURL(origin + '/')
@@ -1101,11 +990,11 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
       await dialog.waitFor({ state: 'detached' })
       await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'timeline-media-thumb')
       assert.ok(await single.evaluate(el => el === document.activeElement))
-      assert.equal(calls.length, 0)
+      assert.equal(calls.length, 1)
     })
   }
 
-  it('retries a short-lived empty result and refreshes non-empty data on expiry only on public pages', async t => {
+  it('retries a short-lived empty result and refreshes non-empty data on expiry across pages', async t => {
     const { page, calls } = await openPage(t)
     const items = parseFeishuDailyShipments([{ 产品编号: 'RETURNED' }])
     await page.route('**' + DAILY_SHIPMENTS_API_PATH, route =>
@@ -1128,34 +1017,23 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
     assert.equal(calls.length, 3)
     await page.getByTestId('daily-shipments-toast-link').click()
     await page.waitForURL('**/timeline#RETURNED')
-    await page.clock.fastForward(300_000)
-    assert.equal(await card.count(), 0)
-    assert.equal(calls.length, 3)
+    const refreshed = page.waitForResponse(origin + DAILY_SHIPMENTS_API_PATH)
+    await page.clock.fastForward(61_000)
+    await refreshed
+    assert.equal(await card.count(), 1)
+    assert.equal(calls.length, 4)
   })
 
-  it('refreshes the clock after ten minutes and re-groups immediately when the tab becomes visible', async t => {
-    const { page, calls } = await openPage(t)
+  it('renders a single December label and no per-order dates', async t => {
+    const { page } = await openPage(t)
     await page.goto('/timeline')
-    const time = page.getByTestId('timeline-order-time').first()
-    const label = page.getByTestId('timeline-day-label').first()
-    await time.getByText('3 mins ago', { exact: false }).waitFor()
-    assert.match(await label.innerText(), /Today/i)
-    await page.clock.fastForward(600_000)
-    await time.getByText('13 mins ago', { exact: false }).waitFor()
-    await page.evaluate(() => {
-      Object.defineProperty(document, 'hidden', { value: true, configurable: true })
-      document.dispatchEvent(new Event('visibilitychange'))
-    })
-    await page.clock.setSystemTime(new Date('2026-12-15T08:01:00Z'))
-    await page.clock.fastForward(61_000)
-    assert.match(await time.innerText(), /13 mins ago/)
-    await page.evaluate(() => {
-      Reflect.deleteProperty(document, 'hidden')
-      document.dispatchEvent(new Event('visibilitychange'))
-    })
-    await time.getByText('Yesterday', { exact: false }).waitFor()
-    assert.match(await label.innerText(), /Yesterday/i)
-    assert.equal(calls.length, 0)
+    const months = await page.getByTestId('timeline-month-label').allTextContents()
+    assert.equal(months.filter(label => label === 'December').length, 1)
+    assert.equal(months.some(label => /\d/.test(label)), false)
+    assert.equal(await page.getByTestId('timeline-order-time').count(), 0)
+    await page.clock.fastForward(2600)
+    await page.getByTestId('daily-shipments-toast-link').click()
+    await page.locator('[data-shipment-anchor="PAIR"][data-highlighted="true"]').waitFor()
   })
 
   async function open65Page(
@@ -1170,14 +1048,8 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
       hasTouch: mobile,
     })
     page.setDefaultTimeout(7000)
-    const toastApiCalls: string[] = []
     const pageErrors: string[] = []
     page.on('pageerror', (err) => pageErrors.push(err.message))
-    page.on('request', (req) => {
-      if (new URL(req.url()).pathname === DAILY_SHIPMENTS_API_PATH) {
-        toastApiCalls.push(req.url())
-      }
-    })
     t.after(async () => {
       await page.close()
       assert.deepEqual(pageErrors, [])
@@ -1189,7 +1061,7 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
         return route.continue()
       }
       if (url.pathname.endsWith('.mp4')) {
-        return route.fulfill({ status: 200, contentType: 'video/mp4', body: Buffer.alloc(0) })
+        return route.fulfill({ contentType: 'video/webm', body: clip })
       }
       return route.fulfill({
         contentType: 'image/svg+xml',
@@ -1199,62 +1071,54 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
     if (options.useFakeClock) {
       await page.clock.install({ time: new Date(base65NowMs) })
     }
-    return { page, toastApiCalls }
+    return { page }
   }
 
-  it('Item 231: hides toast on mobile listing pages (zero Filter & Sort overlap), hides on PDP/private routes, and auto-collapses desktop listing toast after 6s', async t => {
-    const mobileSession = await open65Page(t, { mobile: true, useFakeClock: true })
-    const mPage = mobileSession.page
-
-    for (const route of ['/shop', '/search?q=cuban']) {
-      await mPage.goto(route)
-      await mPage.clock.fastForward(4000)
-      assert.ok(await mPage.locator('[data-waterfall-floating-filter="true"]').isVisible())
-      assert.equal(await mPage.getByTestId('daily-shipments-toast-root').count(), 0)
-    }
-    for (const route of ['/product/test-chain', '/cart', '/checkout', '/account/login']) {
-      await mPage.goto(route)
-      await mPage.clock.fastForward(4000)
-      assert.equal(await mPage.getByTestId('daily-shipments-toast-root').count(), 0)
-    }
-    assert.equal(mobileSession.toastApiCalls.length, 0)
-
-    const homeFetched = mPage.waitForResponse(origin65 + DAILY_SHIPMENTS_API_PATH)
-    await mPage.goto('/')
-    await homeFetched
-    await mPage.clock.fastForward(2600)
-    const mCard = mPage.getByTestId('daily-shipments-toast-card')
-    await mCard.waitFor()
-    const mBox = await mCard.boundingBox()
-    assert.ok(mBox && mBox.width <= 265 && mBox.x >= 0 && mBox.x + mBox.width <= 390)
-    await mPage.getByTestId('daily-shipments-toast-close').click()
-    await mPage.getByTestId('daily-shipments-toast-pill').waitFor()
-    assert.equal(new URL(mPage.url()).pathname, '/')
-    await checkLayout(mPage)
-
-    const desktopSession = await open65Page(t, { mobile: false, useFakeClock: true })
-    const dPage = desktopSession.page
-    for (const route of ['/product/test-chain', '/cart', '/checkout', '/account/login']) {
-      await dPage.goto(route)
-      await dPage.clock.fastForward(4000)
-      assert.equal(await dPage.getByTestId('daily-shipments-toast-root').count(), 0)
-    }
-    assert.equal(desktopSession.toastApiCalls.length, 0)
-
-    const shopFetched = dPage.waitForResponse(origin65 + DAILY_SHIPMENTS_API_PATH)
-    await dPage.goto('/shop')
-    await shopFetched
-    await dPage.clock.fastForward(2600)
-    await dPage.getByTestId('daily-shipments-toast-card').waitFor()
-    await dPage.clock.fastForward(DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS + 200)
-    const pill = dPage.getByTestId('daily-shipments-toast-pill')
-    await pill.waitFor()
-    assert.equal(await dPage.getByTestId('daily-shipments-toast-card').count(), 0)
-    const pillBox = await pill.boundingBox()
-    assert.ok(pillBox && pillBox.height <= 40)
-    await pill.click()
-    await dPage.getByTestId('daily-shipments-toast-card').waitFor()
-  })
+  for (const mobile of [false, true]) {
+    it((mobile ? 'mobile' : 'desktop') + ' shows the official video left and orders right across storefront routes', async t => {
+      const { page } = await open65Page(t, { mobile, useFakeClock: true })
+      const card = page.getByTestId('daily-shipments-toast-card')
+      const watch = page.getByRole('button', { name: 'Watch official update with sound' })
+      for (const route of ['/', '/product/test-chain', '/cart', '/checkout', '/account/login', '/shop']) {
+        const fetched = page.waitForResponse(origin65 + DAILY_SHIPMENTS_API_PATH)
+        await page.goto(route)
+        await fetched
+        await page.clock.fastForward(2600)
+        await card.waitFor()
+        await watch.waitFor()
+        const video = await watch.boundingBox()
+        const order = await card.boundingBox()
+        const width = page.viewportSize()!.width
+        assert.ok(order && video && video.x <= 24 && video.x + video.width < order.x, route)
+        assert.ok(width - order.x - order.width <= 24 && order.x + order.width <= width, route)
+        const contact = page.getByTestId('floating-contact-trigger')
+        if (await contact.count()) {
+          const circle = await contact.boundingBox()
+          assert.ok(circle && order.y + order.height < circle.y, route)
+        }
+        assert.match(await page.getByTestId('daily-shipments-toast-meta').innerText(), /December \u2192$/)
+        if (route === '/') {
+          await watch.click()
+          const modal = page.getByRole('dialog', { name: 'Official update' })
+          await modal.waitFor()
+          assert.match((await modal.locator('video').getAttribute('src'))!, /-web-.*\.mp4$/)
+          await page.waitForFunction(() => {
+            const full = document.querySelector<HTMLVideoElement>('dialog[open] video')
+            return full && !full.muted && !full.paused && full.readyState >= 2
+          })
+          await page.keyboard.press('Escape')
+          await modal.waitFor({ state: 'hidden' })
+          await card.waitFor()
+          await page.getByLabel('Minimize official update').click()
+          await page.getByLabel('Restore official update').click()
+          await watch.waitFor()
+        }
+      }
+      await page.clock.fastForward(DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS + 200)
+      await page.getByTestId('daily-shipments-toast-pill').click()
+      await card.waitFor()
+    })
+  }
 
   it('Item 231: uses strict sibling close button (never navigates to /timeline), supports Esc, and fades out over footer', async t => {
     const { page } = await open65Page(t, { mobile: false, useFakeClock: true })
@@ -1356,8 +1220,8 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
     await page.waitForFunction(
       () => document.querySelectorAll('[data-testid="timeline-entry"]').length === 48
     )
-    assert.equal(await page.locator('[data-order-id="ORDER-001"]').count(), 1)
-    assert.equal(await page.locator('[data-order-id="ORDER-048"]').count(), 1)
+    assert.equal(await page.locator('article[data-order-id="ORDER-001"]').count(), 1)
+    assert.equal(await page.locator('article[data-order-id="ORDER-048"]').count(), 1)
     assert.equal(
       await page.getByTestId('timeline-pagination-status').innerText(),
       'Showing 48 of 65 completed orders'
@@ -1386,8 +1250,8 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
     await page.goto('/timeline?page=2')
     await page.getByTestId('timeline-entry').first().waitFor()
     assert.equal(await page.getByTestId('timeline-entry').count(), 24)
-    assert.equal(await page.locator('[data-order-id="ORDER-025"]').count(), 1)
-    assert.equal(await page.locator('[data-order-id="ORDER-001"]').count(), 0)
+    assert.equal(await page.locator('article[data-order-id="ORDER-025"]').count(), 1)
+    assert.equal(await page.locator('article[data-order-id="ORDER-001"]').count(), 0)
     assert.equal(
       await page.getByTestId('timeline-pagination-status').innerText(),
       'Showing 25–48 of 65 completed orders'
@@ -1411,11 +1275,11 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
     await page.getByTestId('timeline-search-input').fill('ORDER-010')
     await slowQueryStarted
     await page.getByTestId('timeline-search-input').fill('ORDER-055')
-    await page.locator('[data-order-id="ORDER-055"]').waitFor()
+    await page.locator('article[data-order-id="ORDER-055"]').waitFor()
     releaseSlowQuery()
     await page.waitForTimeout(150)
-    assert.equal(await page.locator('[data-order-id="ORDER-055"]').count(), 1)
-    assert.equal(await page.locator('[data-order-id="ORDER-010"]').count(), 0)
+    assert.equal(await page.locator('article[data-order-id="ORDER-055"]').count(), 1)
+    assert.equal(await page.locator('article[data-order-id="ORDER-010"]').count(), 0)
     assert.equal(await page.getByTestId('timeline-entry').count(), 1)
     await page.unroute(`**${TIMELINE_API_PATH}*`)
 
@@ -1426,7 +1290,7 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
 
     // Global With Video filter spans all 65 orders (13 total videos including ORDER-055)
     await page.getByTestId('timeline-filter-video').click()
-    await page.locator('[data-order-id="ORDER-055"]').waitFor()
+    await page.locator('article[data-order-id="ORDER-055"]').waitFor()
     assert.equal(await page.getByTestId('timeline-entry').count(), 13)
     await page.getByTestId('timeline-filter-all').click()
     await page.waitForFunction(

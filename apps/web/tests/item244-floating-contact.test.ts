@@ -1369,14 +1369,10 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(computedVisuals.triggerBg, 'rgb(255, 255, 255)')
     assert.equal(computedVisuals.moreBg, 'rgb(255, 255, 255)')
 
-    // Zero coordinate overlap between expanded contact card & bottom-left DailyShipmentsToast
+    // Leave the contact panel unobstructed while open.
     const panelBox = await panel.boundingBox()
     assert.ok(panelBox)
-    assert.equal(
-      boxesIntersect(toastBox, panelBox),
-      false,
-      `Expanded contact panel ${JSON.stringify(panelBox)} must not overlap DailyShipmentsToast ${JSON.stringify(toastBox)}`
-    )
+    assert.equal(await toastCard.isVisible(), false)
     await assertZeroOverflow(page, 'desktop / expanded')
 
     if (process.env.ITEM244_LOG_COORDS === '1') {
@@ -1528,7 +1524,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
   })
 
-  it('P2-2: lifts mobile default-mode widget cleanly above DailyShipmentsToast on 320x568, 360x640, and 390x844 with zero overlap', async (t) => {
+  it('P2-2: keeps DailyShipmentsToast above the mobile contact widget on 320x568, 360x640, and 390x844 with zero overlap', async (t) => {
     for (const vp of [
       { width: 320, height: 568 },
       { width: 360, height: 640 },
@@ -1569,8 +1565,8 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         `Mobile ${vp.width}x${vp.height} collapsed trigger ${JSON.stringify(triggerBox)} overlapped toast ${JSON.stringify(toastBox)}`
       )
       assert.ok(
-        triggerBox.y + triggerBox.height <= toastBox.y,
-        `Mobile ${vp.width}x${vp.height} trigger bottom (${triggerBox.y + triggerBox.height}) must clear toast top (${toastBox.y})`
+        toastBox.y + toastBox.height < triggerBox.y,
+        'Order card must sit above the contact trigger'
       )
 
       await trigger.click()
@@ -1581,11 +1577,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       })
       const panelBox = await panel.boundingBox()
       assert.ok(panelBox)
-      assert.equal(
-        boxesIntersect(panelBox, toastBox),
-        false,
-        `Mobile ${vp.width}x${vp.height} expanded panel ${JSON.stringify(panelBox)} overlapped toast ${JSON.stringify(toastBox)}`
-      )
+      assert.equal(await toastCard.isVisible(), false)
       assert.ok(
         panelBox.y >= 0,
         `Mobile ${vp.width}x${vp.height} expanded panel top (${panelBox.y}) must remain inside viewport`
@@ -1857,9 +1849,18 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     // Wait for slide transition to settle
     await page.waitForTimeout(350)
 
+    const video = page.getByRole('button', { name: 'Watch official update with sound' })
+    const orders = page.getByTestId('daily-shipments-toast-card')
+    await orders.waitFor()
+    await video.waitFor()
+    const videoBox = await video.boundingBox()
+    const orderBox = await orders.boundingBox()
     const stickyBox = await stickyBar.boundingBox()
     const triggerBox = await trigger.boundingBox()
-    assert.ok(stickyBox && triggerBox)
+    assert.ok(stickyBox && triggerBox && videoBox && orderBox)
+    assert.ok(videoBox.y + videoBox.height < stickyBox.y)
+    assert.ok(orderBox.y + orderBox.height < triggerBox.y)
+    assert.ok(videoBox.x + videoBox.width < orderBox.x)
 
     assert.equal(
       boxesIntersect(triggerBox, stickyBox),
