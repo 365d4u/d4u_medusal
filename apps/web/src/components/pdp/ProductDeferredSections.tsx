@@ -461,6 +461,8 @@ export async function CustomProductCommunitySection({
     <CustomProductCommunityClient
       productId={product.id}
       productHandle={product.handle}
+      isCustomQuote={product.isCustomQuote}
+      customPricing={product.customPricing}
       specificationBlocks={product.specificationBlocks}
       initialPage={discussionResult.page}
       loadError={!discussionResult.ok}
