@@ -5,6 +5,7 @@ import { Modules } from '@medusajs/framework/utils'
 import { fixture } from './customization-fixture'
 import { nativeReadFixture } from './order-center-fixture'
 import { database } from '../src/modules/payment-shared/security'
+import PayPal from '../src/modules/paypal/service'
 import { freezeCartContact, receiptContact } from '../src/modules/payment-shared/payment-contact'
 import { beginInvoicePayment, changeInvoicePaymentMethod, invoiceOrder, invoiceRecord, invoiceView, updateInvoiceContact } from '../src/lib/invoices'
 import { drainPaidNotifications, enqueuePaidOrder, reconcilePaidNotifications } from '../src/lib/paid-notifications'
@@ -39,6 +40,7 @@ async function setup(t:TestContext) {
 test('old capture after a method and invitation change uses only the winning receipt and freezes before return',async t=>{
   const {pg,sent,logger}=await setup(t)
   const paypal='pp_paypal_paypal',ocean='pp_oceanpayment_oceanpayment'
+  const check = t.mock.method(PayPal.prototype,'checkoutEvidence',async ()=>'pending' as const)
   const email='payer@example.test'
   const record={...await invoiceRecord('17'),token:'a'.repeat(64),email,invoice_email_recipient:email,
     created_at:new Date().toISOString()}
@@ -52,7 +54,10 @@ test('old capture after a method and invitation change uses only the winning rec
     if (name===Modules.LOCKING) return {execute:async(_key:string,run:()=>Promise<any>)=>run()}
     if (name===Modules.PAYMENT) return {listPaymentSessions:async()=>sessions,
       createPaymentSession:async(_collection:string,data:Row)=>{
-        const session={...data,id:sessions.length?'new':'ip'}
+        const id=sessions.length?'new':'ip'
+        const session={...data,id,status:'pending',data:{...data.data,
+          binding:{session_id:id,amount:'150.00',currency:'USD',
+            ...(data.provider_id===paypal?{invoice_id:'17'}:{order_number:'17'})}}}
         sessions.push(session)
         return session
       }}
@@ -66,6 +71,7 @@ test('old capture after a method and invitation change uses only the winning rec
     billing_address:{...address,address_1:'New billing'},payment_version:1,provider_id:ocean}
   await beginInvoicePayment(scope,record,old,'127.0.0.1')
   await changeInvoicePaymentMethod(scope,record,{payment_version:0,provider_id:ocean})
+  assert.equal(check.mock.callCount(),1)
   await updateInvoiceContact(scope,record,{contact_version:0,email:next.email},'employee')
   await beginInvoicePayment(scope,record,next,'127.0.0.1')
   const latest=await invoiceRecord('17')

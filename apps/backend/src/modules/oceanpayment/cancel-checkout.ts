@@ -36,7 +36,7 @@ export async function cancelOceanCheckout(data: Record<string,unknown>, secret: 
   const credentials = {account:options.account,terminal:apple && options.applepay_terminal || options.terminal,
     code:apple && options.applepay_secure_code || options.secure_code}
   const production = options.environment === 'production'
-  const order = binding.session_id
+  const order = binding.order_number ?? binding.session_id
   if (receipt) {
     verifyNotification(receipt,credentials.account,credentials.terminal,credentials.code)
     if (receipt.order_number !== order || receipt.order_currency !== binding.currency ||

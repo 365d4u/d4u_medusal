@@ -259,7 +259,7 @@ export async function cancelCheckoutAttempt(db: AccountWork, native: CheckoutNat
     // PayPal capture requires beginStorefrontCapture on this same live row.
     // Retiring an unapproved order under the cart lock fences its old return.
     if (paypal) closed = !!binding.order_id && before.unapproved===true
-    else if (plan) closed = await closePendingInstallment(planCredentials(plan),binding.session_id,binding.trade_id)
+    else if (plan) closed = await closePendingInstallment(planCredentials(plan),binding.order_number ?? binding.session_id,binding.trade_id)
     else closed = await cancelOceanCheckout(session.data,secret,session.ocean_receipt)
   } catch { /* A timeout or invalid response leaves the original payment in place. */ }
   const result = paypal ? before : await observed(db,native,row)

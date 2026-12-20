@@ -79,13 +79,13 @@ export async function invoiceStaffDetail(scope:any,number:string,compactHistory=
  const [sessions,payments,receipts,refunds,notifications,history,paid,captures]=await Promise.all([
   db().query('SELECT * FROM payment_session WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
   db().query('SELECT * FROM payment WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
-  db().query(`SELECT r.payload FROM d4u_content_record r JOIN payment_session s ON r.key='ocean-receipt:'||s.id WHERE s.payment_collection_id=$1 AND r.deleted_at IS NULL`,[record.payment_collection_id]),
+  db().query(`SELECT s.id AS session_id,r.payload FROM d4u_content_record r JOIN payment_session s ON r.key='ocean-receipt:'||s.id WHERE s.payment_collection_id=$1 AND r.deleted_at IS NULL`,[record.payment_collection_id]),
   db().query('SELECT r.id,r.amount,r.created_at,r.note,r.payment_id FROM refund r JOIN payment p ON p.id=r.payment_id WHERE p.payment_collection_id=$1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC',[record.payment_collection_id]),
   invoiceNotifications(record.order_id),
   invoiceHistory(number,undefined,compactHistory),db().query(invoiceReportCTE+' SELECT paid_at FROM invoice_report WHERE payload->>\'display_id\'=$1',[number]),
   db().query('SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id WHERE p.payment_collection_id=$1 AND c.deleted_at IS NULL ORDER BY c.created_at',[record.payment_collection_id])
  ])
- const receiptMap=new Map(receipts.rows.map(r=>[r.payload.order_number,r.payload]))
+ const receiptMap=new Map(receipts.rows.map(r=>[r.session_id,r.payload]))
  const {rows:[names]}=await db().query("SELECT to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL AS ready")
  const creator=names.ready ? await db().query('SELECT d4u_invoice_actor_name($1) AS first_name',[record.created_by]) : {rows:[]}
  return {invoice:{...invoiceView(record,order,true),shipping_address:address(order.shipping_address),billing_address:address(order.billing_address),paid_at:paid.rows[0]?.paid_at||null,creator_name:creator.rows[0]?.first_name||record.created_by,order_status:order.status},
