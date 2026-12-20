@@ -8,6 +8,9 @@ const CONTRACTS_SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.ur
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === 'next/server') {
+      return nextResolve('next/server.js', context)
+    }
     if (specifier === '@d4u/contracts') {
       const candidate = path.join(CONTRACTS_SRC_DIR, 'index.ts')
       if (existsSync(candidate)) {

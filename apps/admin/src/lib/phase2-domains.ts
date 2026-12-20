@@ -12,6 +12,10 @@ import type {
   StoreReviewRecord,
 } from './admin-types'
 import { formatMinorAmount, formatMoney, MAX_AMOUNT_CENTS, parseMajorToCents } from './format'
+import {
+  validateClientAdminR2UploadUrl,
+  type AdminR2UploadKind,
+} from './r2-upload-url'
 
 export const MAX_ESTIMATED_PRICE_NOTE_LENGTH = 240
 export const MAX_ORDER_CENTS = MAX_AMOUNT_CENTS
@@ -871,26 +875,11 @@ export function buildModerationReviewPayload(
   }
 }
 
-export function validateR2PresignedPutUrl(rawUrl: string): boolean {
-  try {
-    const target = new URL(rawUrl)
-    if (
-      target.protocol === 'https:' &&
-      /^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/i.test(target.hostname)
-    ) {
-      return true
-    }
-    // Allow local loopback presigned PUT endpoint for local dev & E2E verification
-    if (
-      (target.protocol === 'http:' || target.protocol === 'https:') &&
-      (target.hostname === '127.0.0.1' || target.hostname === 'localhost')
-    ) {
-      return true
-    }
-    return false
-  } catch {
-    return false
-  }
+export function validateR2PresignedPutUrl(
+  rawUrl: string,
+  kind: AdminR2UploadKind = 'video'
+): boolean {
+  return validateClientAdminR2UploadUrl(rawUrl, kind) !== null
 }
 
 export function validateVideoFileForR2(

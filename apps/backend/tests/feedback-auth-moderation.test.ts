@@ -267,7 +267,9 @@ test('customer limits reject before writes and share binary/video preparation qu
   assert.equal(connects.mock.callCount(),5)
   assert.equal((await submit({...review,name:'Someone'},'c2')).code,200)
   const createFiles = t.mock.fn(async()=>({url:'image.jpg'}))
-  const req = {scope:{resolve:()=>({createFiles})},body:image,auth_context:customer('limited')}
+  process.env.MEDUSA_MEDIA_PROVIDER = 'local'
+  process.env.NODE_ENV = 'test'
+  const req = {scope:{resolve:()=>({createFiles})},headers:{},body:image,auth_context:customer('limited')}
   for (let i=0;i<25;i++) assert.equal((await call(upload,req)).code,200)
   for (const result of [await call(upload,req),await call(video,{...req,body:{action:'prepare',bytes:100}})]) {
     assert.equal(result.code,429)

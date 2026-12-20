@@ -6,6 +6,24 @@ import type {
   PaymentBillsQuery,
 } from '@d4u/contracts'
 import { stripBasePath, withBasePath } from './base-path'
+import {
+  ADMIN_IMAGE_MAX_EDGE_PX,
+  ImagePreprocessError,
+  preprocessImageForDirectUpload,
+  type PreprocessImageOptions,
+} from './browser-image-preprocess'
+import {
+  extractSingleR2ContentType,
+  validateClientAdminR2UploadUrl,
+  validatePublishedAdminCdnUrl,
+} from './r2-upload-url'
+import {
+  isImageUploadMimeType,
+  type DirectImageUploadCompleteRequest,
+  type DirectImageUploadCompleteResponse,
+  type DirectImageUploadPrepareRequest,
+  type DirectImageUploadPrepareResponse,
+} from '../../../../packages/contracts/src/media-upload.ts'
 import type {
   AdminCustomerSummary,
   AdminPaymentCard,
@@ -72,6 +90,11 @@ const CODE_MESSAGES: Record<string, string> = {
   SHIPPING_BILL_NOT_PAYABLE: '物流账单当前不可支付 / Shipping fee bill is not payable.',
   OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额 / Oceanpayment limit reached.',
   CONFLICT: '数据版本已更新，请刷新后重试 / Record version conflict, please refresh.',
+  DIRECT_UPLOAD_REQUIRED: '上传通道已更新，请刷新页面后重试 / Upload service updated, please refresh and try again.',
+  INVALID_MEDIA_FILE: '图片格式或文件大小不符合要求（仅支持 WebP/JPG/PNG/GIF，最大 10MB）/ Invalid image file.',
+  INVALID_UPLOAD_TICKET: '上传已过期，请重新上传 / Upload expired, please try again.',
+  UPLOAD_CONFLICT: '文件上传未完成或已变更，请重新上传 / Upload incomplete, please try again.',
+  RATE_LIMITED: '上传过于频繁，请稍后重试 / Too many upload requests.',
   UPSTREAM_UNAVAILABLE: '后端服务暂不可达，请稍后重试 / Backend service unavailable.',
 }
 
@@ -80,13 +103,15 @@ export class AdminApiError extends Error {
   readonly code?: string
   readonly conflicts?: CombinedPaymentConflict[]
   readonly data?: Record<string, unknown>
+  readonly retryAfter?: string | null
 
   constructor(
     status: number,
     message: string,
     code?: string,
     conflicts?: CombinedPaymentConflict[],
-    data?: Record<string, unknown>
+    data?: Record<string, unknown>,
+    retryAfter?: string | null
   ) {
     super(message)
     this.name = 'AdminApiError'
@@ -94,6 +119,7 @@ export class AdminApiError extends Error {
     this.code = code
     this.conflicts = conflicts
     this.data = data
+    this.retryAfter = retryAfter ?? null
   }
 }
 
@@ -154,36 +180,83 @@ async function requestJson<T>(
     headers?: Record<string, string>
     signal?: AbortSignal
     skipAuthRedirect?: boolean
+    fetchImpl?: typeof fetch
+    strictJson?: boolean
   } = {}
 ): Promise<T> {
-  const { method = 'GET', body, headers = {}, signal, skipAuthRedirect = false } = options
-  const requestUrl = withBasePath(url)
-  const res = await fetch(requestUrl, {
-    method,
-    credentials: 'same-origin',
-    cache: 'no-store',
+  const {
+    method = 'GET',
+    body,
+    headers = {},
     signal,
-    headers: {
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...headers,
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
-  const text = await res.text()
+    skipAuthRedirect = false,
+    fetchImpl = fetch,
+    strictJson = false,
+  } = options
+  const requestUrl = withBasePath(url)
+  let res: Response
+  try {
+    res = await fetchImpl(requestUrl, {
+      method,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...headers,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    })
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new AdminApiError(0, '请求已取消 / Request canceled.', 'UPLOAD_ABORTED')
+    }
+    throw new AdminApiError(
+      0,
+      '网络连接异常，请稍后重试 / Network request failed.',
+      'NETWORK_ERROR'
+    )
+  }
+
+  let text: string
+  try {
+    text = await res.text()
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new AdminApiError(0, '请求已取消 / Request canceled.', 'UPLOAD_ABORTED')
+    }
+    throw new AdminApiError(
+      0,
+      '网络连接中断，请重试 / Network connection interrupted.',
+      'NETWORK_ERROR'
+    )
+  }
+
   let parsed: Record<string, unknown> = {}
+  let jsonValid = true
   if (text) {
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>
+      const rawParsed: unknown = JSON.parse(text)
+      if (rawParsed && typeof rawParsed === 'object' && !Array.isArray(rawParsed)) {
+        parsed = rawParsed as Record<string, unknown>
+      } else {
+        jsonValid = false
+      }
     } catch {
+      jsonValid = false
       parsed = { message: text }
     }
+  } else if (strictJson) {
+    jsonValid = false
   }
+
   if (!res.ok) {
     const code = typeof parsed.code === 'string' ? parsed.code : undefined
     const rawMsg = typeof parsed.message === 'string' ? parsed.message : undefined
     const conflicts = Array.isArray(parsed.conflicts)
       ? (parsed.conflicts as CombinedPaymentConflict[])
       : undefined
+    const retryAfter = res.headers.get('retry-after')?.trim() || null
     if (res.status === 401 && !skipAuthRedirect && stripBasePath(url).startsWith('/api/admin/')) {
       unauthorizedHandler?.()
     }
@@ -192,7 +265,15 @@ async function requestJson<T>(
       formatErrorMessage(res.status, code, rawMsg, conflicts),
       code,
       conflicts,
-      parsed
+      parsed,
+      retryAfter
+    )
+  }
+  if (strictJson && !jsonValid) {
+    throw new AdminApiError(
+      502,
+      '上传服务响应异常，请重试 / Upload service returned an unexpected response.',
+      'INVALID_UPLOAD_RESPONSE'
     )
   }
   return parsed as T
@@ -812,36 +893,30 @@ export const adminApi = {
       body: { id: productId, attributes },
     })
   },
-  async uploadAdminImage(file: File, signal?: AbortSignal): Promise<{ url: string }> {
-    const formData = new FormData()
-    formData.append('files', file)
-    const res = await fetch(withBasePath('/api/admin-upload'), {
+  prepareR2ImageUpload(
+    body: DirectImageUploadPrepareRequest,
+    signal?: AbortSignal
+  ): Promise<DirectImageUploadPrepareResponse> {
+    return requestJson<DirectImageUploadPrepareResponse>('/api/admin/r2-media-upload/prepare', {
       method: 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      body: formData,
+      body: body as unknown as Record<string, unknown>,
       signal,
+      strictJson: true,
     })
-    const text = await res.text()
-    let parsed: Record<string, unknown> = {}
-    if (text) {
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>
-      } catch {
-        parsed = { message: text }
-      }
-    }
-    if (!res.ok) {
-      if (res.status === 401) unauthorizedHandler?.()
-      const msg = typeof parsed.message === 'string' ? parsed.message : `Upload failed (${res.status})`
-      throw new AdminApiError(res.status, msg, typeof parsed.code === 'string' ? parsed.code : undefined)
-    }
-    const files = Array.isArray(parsed.files) ? (parsed.files as Array<{ url?: string }>) : []
-    const url = files[0]?.url
-    if (typeof url !== 'string' || !url) {
-      throw new AdminApiError(502, 'Upload response missing file url', 'INVALID_UPLOAD_RESPONSE')
-    }
-    return { url }
+  },
+  completeR2ImageUpload(
+    body: DirectImageUploadCompleteRequest,
+    signal?: AbortSignal
+  ): Promise<DirectImageUploadCompleteResponse> {
+    return requestJson<DirectImageUploadCompleteResponse>('/api/admin/r2-media-upload/complete', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+      signal,
+      strictJson: true,
+    })
+  },
+  async uploadAdminImage(file: File, signal?: AbortSignal): Promise<{ url: string }> {
+    return uploadAdminImageDirect(file, { signal })
   },
   prepareR2VideoUpload(
     bytes: number,
@@ -851,6 +926,7 @@ export const adminApi = {
       method: 'POST',
       body: { action: 'prepare', bytes },
       signal,
+      strictJson: true,
     })
   },
   completeR2VideoUpload(
@@ -861,6 +937,7 @@ export const adminApi = {
       method: 'POST',
       body: { action: 'complete', receipt },
       signal,
+      strictJson: true,
     })
   },
 
@@ -1063,4 +1140,379 @@ export const adminApi = {
       body: {},
     })
   },
+}
+
+export interface PutBlobToR2Options {
+  signal?: AbortSignal
+  timeoutMs?: number
+  fetchImpl?: typeof fetch
+}
+
+/**
+ * Direct browser-to-R2 PUT via `fetch` with `redirect: 'error'`, `credentials: 'omit'`,
+ * `referrerPolicy: 'no-referrer'`, and strictly a single `Content-Type` header.
+ * Refuses HTTP 307/308 redirects so media binaries are never resent to a second origin.
+ */
+export async function putBlobToPresignedR2Url(
+  verifiedUrl: string,
+  blob: Blob,
+  contentType: string,
+  options: PutBlobToR2Options = {}
+): Promise<void> {
+  const fetchImpl = options.fetchImpl ?? fetch
+  const outerSignal = options.signal
+  if (outerSignal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const controller = new AbortController()
+  let timedOut = false
+  const onOuterAbort = () => controller.abort()
+  outerSignal?.addEventListener('abort', onOuterAbort, { once: true })
+
+  const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+
+  let putRes: Response
+  try {
+    putRes = await fetchImpl(verifiedUrl, {
+      method: 'PUT',
+      body: blob,
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: {
+        'Content-Type': contentType,
+      },
+      signal: controller.signal,
+    })
+  } catch (err) {
+    if (outerSignal?.aborted) {
+      throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+    }
+    if (timedOut) {
+      throw new AdminApiError(
+        408,
+        '上传超时，请重试 / Upload timed out, please try again.',
+        'STORAGE_UPLOAD_TIMEOUT'
+      )
+    }
+    if (err instanceof AdminApiError) throw err
+    throw new AdminApiError(
+      0,
+      '上传网络异常，请重试 / Network error during upload, please try again.',
+      'NETWORK_ERROR'
+    )
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    outerSignal?.removeEventListener('abort', onOuterAbort)
+  }
+
+  if (!putRes.ok) {
+    throw new AdminApiError(
+      putRes.status || 502,
+      `上传失败，请重试 (${putRes.status}) / Upload failed, please try again.`,
+      'STORAGE_UPLOAD_FAILED'
+    )
+  }
+}
+
+export type AdminMediaUploadStage = 'preprocess' | 'prepare' | 'upload' | 'complete'
+
+/**
+ * Maps any admin image/video upload failure strictly by stage, code, HTTP status,
+ * and Retry-After into clean business copy — never exposing backend vendor/storage jargon
+ * (such as "R2", "Cloudflare", "presigned", or raw signed URLs/tickets).
+ */
+export function mapAdminMediaUploadError(
+  err: unknown,
+  options: {
+    mediaKind: 'image' | 'video'
+    stage: AdminMediaUploadStage
+    locale?: 'zh-CN' | 'en'
+  }
+): string {
+  const isEn = options.locale === 'en'
+  const isVideo = options.mediaKind === 'video'
+  const mediaZh = isVideo ? '视频' : '图片'
+  const mediaEn = isVideo ? 'Video' : 'Image'
+  const mediaEnLower = mediaEn.toLowerCase()
+
+  const apiErr = err instanceof AdminApiError ? err : null
+  const code = apiErr?.code
+  const status = apiErr?.status
+  const retryAfter = apiErr?.retryAfter
+
+  if (code === 'UPLOAD_ABORTED') {
+    return isEn ? 'Upload canceled.' : '上传已取消。'
+  }
+  if (code === 'EMPTY_FILE') {
+    return isEn ? `Selected ${mediaEnLower} file is empty.` : `所选${mediaZh}文件为空。`
+  }
+  if (code === 'FILE_TOO_LARGE') {
+    return isVideo
+      ? isEn
+        ? 'Video file must be 50 MB or smaller.'
+        : '视频文件大小不能超过 50 MB。'
+      : isEn
+        ? 'Image file must be 10 MB or smaller.'
+        : '图片文件大小不能超过 10 MB。'
+  }
+  if (code === 'UNSUPPORTED_IMAGE_TYPE') {
+    return isEn
+      ? 'Unsupported format. Please choose WebP, JPG, PNG, or GIF (max 10 MB).'
+      : '不支持的图片格式，请选择 WebP、JPG、PNG 或 GIF（最大 10 MB）。'
+  }
+  if (code === 'IMAGE_PROCESS_FAILED') {
+    return isEn
+      ? 'Could not process this image. Please choose another photo (max 10 MB).'
+      : '无法处理该图片，请更换其他图片后重试（最大 10 MB）。'
+  }
+  if (status === 401 || code === 'UNAUTHORIZED') {
+    return isEn
+      ? 'Session expired. Please sign in again.'
+      : '登录会话已过期，请重新登录。'
+  }
+  if (status === 403 && code === 'INVALID_UPLOAD_TICKET') {
+    return isEn
+      ? 'Upload expired. Please upload again.'
+      : '上传已过期，请重新上传。'
+  }
+  if (status === 403 || code === 'FORBIDDEN') {
+    return isEn
+      ? `You do not have permission to upload ${mediaEnLower}s.`
+      : `当前账号无权上传${mediaZh}。`
+  }
+  if (status === 400 || status === 422 || code === 'INVALID_MEDIA_FILE') {
+    return isVideo
+      ? isEn
+        ? 'Please choose a valid MP4 video (max 50 MB).'
+        : '请选择有效的 MP4 视频文件（最大 50 MB）。'
+      : isEn
+        ? 'Please choose a valid WebP, JPG, PNG, or GIF image (max 10 MB).'
+        : '请选择有效的 WebP、JPG、PNG 或 GIF 图片（最大 10 MB）。'
+  }
+  if (status === 409 || code === 'UPLOAD_CONFLICT') {
+    return isEn
+      ? `${mediaEn} upload was incomplete or changed. Please upload again.`
+      : `${mediaZh}上传未完成或已变更，请重新上传。`
+  }
+  if (status === 410 || code === 'DIRECT_UPLOAD_REQUIRED') {
+    return isEn
+      ? 'Upload service updated. Please refresh the page and try again.'
+      : '上传服务已更新，请刷新页面后重试。'
+  }
+  if (status === 429 || code === 'RATE_LIMITED') {
+    const secs = retryAfter ? Number.parseInt(retryAfter, 10) : NaN
+    if (Number.isFinite(secs) && secs > 0) {
+      return isEn
+        ? `Too many uploads. Please wait ${secs}s and try again.`
+        : `上传过于频繁，请 ${secs} 秒后重试。`
+    }
+    return isEn
+      ? 'Too many uploads right now. Please wait a moment and try again.'
+      : '上传过于频繁，请稍后重试。'
+  }
+  if (status === 408 || code === 'STORAGE_UPLOAD_TIMEOUT') {
+    return isEn
+      ? `${mediaEn} upload timed out. Please try again.`
+      : `${mediaZh}上传超时，请重试。`
+  }
+  if (code === 'NETWORK_ERROR' || code === 'UPSTREAM_STREAM_INTERRUPTED') {
+    return isEn
+      ? `Network interrupted during ${mediaEnLower} upload. Please try again.`
+      : `${mediaZh}上传过程中网络连接中断，请重试。`
+  }
+  if (status === 503 || code === 'UPSTREAM_UNAVAILABLE') {
+    return isEn
+      ? `${mediaEn} upload service is temporarily unavailable. Please try again shortly.`
+      : `${mediaZh}上传服务暂时不可用，请稍后重试。`
+  }
+  if (options.stage === 'prepare') {
+    return isEn
+      ? `Unable to start ${mediaEnLower} upload. Please try again.`
+      : `${mediaZh}上传初始化失败，请重试。`
+  }
+  if (options.stage === 'complete') {
+    return isEn
+      ? `${mediaEn} upload could not be confirmed. Please try again.`
+      : `${mediaZh}上传确认失败，请重试。`
+  }
+  return isEn
+    ? `${mediaEn} upload failed. Please try again.`
+    : `${mediaZh}上传失败，请重试。`
+}
+
+function wrapAdminUploadStageError(
+  err: unknown,
+  mediaKind: 'image' | 'video',
+  stage: AdminMediaUploadStage
+): AdminApiError {
+  if (err instanceof AdminApiError) {
+    return new AdminApiError(
+      err.status,
+      mapAdminMediaUploadError(err, { mediaKind, stage }),
+      err.code,
+      err.conflicts,
+      undefined,
+      err.retryAfter
+    )
+  }
+  return new AdminApiError(
+    502,
+    mapAdminMediaUploadError(err, { mediaKind, stage }),
+    'UPLOAD_FAILED'
+  )
+}
+
+export interface UploadAdminImageDirectOptions {
+  signal?: AbortSignal
+  fetchImpl?: typeof fetch
+  preprocessOptions?: PreprocessImageOptions
+  r2UrlOverrides?: { origin?: string; prefix?: string; bucket?: string; requirePin?: boolean }
+}
+
+/**
+ * 3-layer browser image preprocessing (2048px) -> JSON prepare -> verified R2 direct PUT
+ * (single Content-Type header, omit credentials, error on redirect, no-referrer) -> JSON complete.
+ * Never falls back to server binary relay under any failure condition.
+ */
+export async function uploadAdminImageDirect(
+  file: File,
+  options: UploadAdminImageDirectOptions = {}
+): Promise<{ url: string }> {
+  const fetchImpl = options.fetchImpl ?? fetch
+  const signal = options.signal
+
+  let processed
+  try {
+    processed = await preprocessImageForDirectUpload(file, {
+      ...options.preprocessOptions,
+      maxEdgePx: options.preprocessOptions?.maxEdgePx ?? ADMIN_IMAGE_MAX_EDGE_PX,
+    })
+  } catch (err) {
+    if (err instanceof ImagePreprocessError) {
+      throw wrapAdminUploadStageError(
+        new AdminApiError(400, err.message, err.code),
+        'image',
+        'preprocess'
+      )
+    }
+    throw wrapAdminUploadStageError(err, 'image', 'preprocess')
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const prepareBody: DirectImageUploadPrepareRequest = {
+    filename: processed.filename,
+    content_type: processed.contentType,
+    content_length: processed.sizeBytes,
+  }
+
+  let prepared: DirectImageUploadPrepareResponse
+  try {
+    prepared = await requestJson<DirectImageUploadPrepareResponse>(
+      '/api/admin/r2-media-upload/prepare',
+      {
+        method: 'POST',
+        body: prepareBody as unknown as Record<string, unknown>,
+        signal,
+        fetchImpl,
+        strictJson: true,
+      }
+    )
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'image', 'prepare')
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const verifiedUrl = validateClientAdminR2UploadUrl(
+    prepared.upload_url,
+    'image',
+    options.r2UrlOverrides
+  )
+  const verifiedContentType = extractSingleR2ContentType(
+    prepared.headers,
+    processed.contentType
+  )
+  const uploadTicket =
+    typeof prepared.upload_ticket === 'string' ? prepared.upload_ticket.trim() : ''
+
+  if (
+    prepared.method !== 'PUT' ||
+    !verifiedUrl ||
+    !verifiedContentType ||
+    !isImageUploadMimeType(verifiedContentType) ||
+    !uploadTicket
+  ) {
+    throw new AdminApiError(
+      502,
+      '图片上传初始化失败，请重试 / Unable to start image upload, please try again.',
+      'INVALID_UPLOAD_RESPONSE'
+    )
+  }
+
+  try {
+    await putBlobToPresignedR2Url(verifiedUrl, processed.blob, verifiedContentType, {
+      signal,
+      timeoutMs: 2 * 60 * 1000,
+      fetchImpl,
+    })
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'image', 'upload')
+  }
+
+  if (signal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const completeBody: DirectImageUploadCompleteRequest = {
+    upload_ticket: uploadTicket,
+  }
+  let completed: DirectImageUploadCompleteResponse
+  try {
+    completed = await requestJson<DirectImageUploadCompleteResponse>(
+      '/api/admin/r2-media-upload/complete',
+      {
+        method: 'POST',
+        body: completeBody as unknown as Record<string, unknown>,
+        signal,
+        fetchImpl,
+        strictJson: true,
+      }
+    )
+  } catch (err) {
+    throw wrapAdminUploadStageError(err, 'image', 'complete')
+  }
+
+  const production = process.env.NODE_ENV === 'production'
+  const stagingPrefix =
+    (production ? undefined : options.r2UrlOverrides?.prefix) ??
+    process.env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX
+  const verifiedCdnUrl = validatePublishedAdminCdnUrl(completed?.url, 'image', {
+    stagingPrefix,
+    expectedKey: typeof completed?.key === 'string' ? completed.key : '',
+    expectedContentType:
+      typeof completed?.content_type === 'string' ? completed.content_type : processed.contentType,
+  })
+  if (!verifiedCdnUrl) {
+    throw new AdminApiError(
+      502,
+      '图片上传结果校验失败，请重试 / Could not verify uploaded image, please try again.',
+      'INVALID_UPLOAD_RESPONSE'
+    )
+  }
+
+  return { url: verifiedCdnUrl }
 }

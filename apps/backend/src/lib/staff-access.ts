@@ -139,6 +139,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if(method==='POST'&&/^\/admin\/invoices\/\d+(?:\/(?:resend|void))?$/.test(clean))return grant.pages.includes('invoices')&&grant.create_invoices===true
   if(method==='POST'&&/^\/admin\/invoices\/\d+\/payment-policy$/.test(clean))return grant.pages.includes('invoices')&&grant.manage_payment_limit===true
   if(method==='POST'&&(clean==='/admin/store-management/product-attributes'||clean==='/admin/r2-video-upload'))return grant.pages.includes('products')
+  if(method==='POST'&&/^\/admin\/r2-media-upload\/(prepare|complete)$/.test(clean))return grant.pages.includes('products')
   return false
 }
 export async function requireStaffAccess(req:any,_res:any,next:any){

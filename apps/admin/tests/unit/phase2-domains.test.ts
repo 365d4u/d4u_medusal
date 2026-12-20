@@ -722,11 +722,27 @@ test('P1-10: Streaming upload byte-limiter and real image Magic Bytes validator'
     assert.equal(svgVal.code, 'UNSUPPORTED_IMAGE_TYPE')
   }
 
-  // R2 video validators
+  // R2 video & image strict validators (rejects bare paths & localhost, requires valid R2 staging directory)
   assert.equal(
-    validateR2PresignedPutUrl('https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/b/k.mp4'),
+    validateR2PresignedPutUrl(
+      'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/video-11111111-2222-4333-8444-555555555555-01J00000000000000000000000.mp4?X-Amz-Signature=abc',
+      'video'
+    ),
     true
   )
+  assert.equal(
+    validateR2PresignedPutUrl(
+      'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-media/admin-product-11111111-2222-4333-8444-555555555555.webp?X-Amz-Signature=abc',
+      'image'
+    ),
+    true
+  )
+  assert.equal(
+    validateR2PresignedPutUrl('https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/b/k.mp4'),
+    false
+  )
+  assert.equal(validateR2PresignedPutUrl('http://127.0.0.1:9000/mock-r2-put'), false)
+  assert.equal(validateR2PresignedPutUrl('https://localhost/d4u-media/c365/medusa/pending-video/video-1.mp4'), false)
   assert.equal(validateR2PresignedPutUrl('https://evil.example.com/upload'), false)
   assert.equal(validateVideoFileForR2({ name: 'clip.mp4', type: 'video/mp4', size: 1024 }, 'zh-CN'), null)
   assert.ok(validateVideoFileForR2({ name: 'bad.jpg', type: 'image/jpeg', size: 1024 }, 'zh-CN'))

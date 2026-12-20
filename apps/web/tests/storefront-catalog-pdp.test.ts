@@ -569,7 +569,7 @@ describe('Step 2B-2b: Authenticated Feedback, Media Upload & Video Upload BFFs',
     assert.equal('email' in forwarded, false)
   })
 
-  it('validates POST /shop/api/review-media auth, magic bytes, 10 MiB limit, and response allowlist', async () => {
+  it('retires POST /account/api/review-media & /shop/api/review-media with 410 DIRECT_UPLOAD_REQUIRED before reading body', async () => {
     const pngHeader = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
     ])
@@ -580,36 +580,8 @@ describe('Step 2B-2b: Authenticated Feedback, Media Upload & Video Upload BFFs',
     )
     assert.equal(detectAllowedReviewMediaSignature(new Uint8Array(12).fill(0x41)), null)
 
-    const badSig = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/account/api/review-media', {
-        method: 'POST',
-        headers: {
-          Origin: 'https://www.365d4u.com',
-          'Content-Type': 'application/octet-stream',
-          Cookie: AUTH_COOKIE,
-        },
-        body: new Uint8Array(32).fill(0x41),
-      }),
-      { env: TEST_ENV }
-    )
-    assert.equal(badSig.status, 400)
-
-    const tooLarge = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/account/api/review-media', {
-        method: 'POST',
-        headers: {
-          Origin: 'https://www.365d4u.com',
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(11 * 1024 * 1024),
-          Cookie: AUTH_COOKIE,
-        },
-        body: pngHeader,
-      }),
-      { env: TEST_ENV }
-    )
-    assert.equal(tooLarge.status, 413)
-
-    const okUpload = await handleReviewMediaUpload(
+    let upstreamCalls = 0
+    const retiredRes = await handleReviewMediaUpload(
       new Request('https://www.365d4u.com/account/api/review-media', {
         method: 'POST',
         headers: {
@@ -621,21 +593,18 @@ describe('Step 2B-2b: Authenticated Feedback, Media Upload & Video Upload BFFs',
       }),
       {
         env: TEST_ENV,
-        fetchImpl: async () =>
-          new Response(
-            JSON.stringify({
-              url: 'https://img.3654u.top/review-media/review-1.png',
-              type: 'image',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          ),
+        fetchImpl: async () => {
+          upstreamCalls += 1
+          return new Response('{}', { status: 200 })
+        },
       }
     )
-    assert.equal(okUpload.status, 200)
-    assert.deepEqual(await okUpload.json(), {
-      url: 'https://img.3654u.top/review-media/review-1.png',
-      type: 'image',
-    })
+    assert.equal(retiredRes.status, 410)
+    assert.equal(retiredRes.headers.get('cache-control'), 'no-store')
+    assert.equal(retiredRes.headers.get('referrer-policy'), 'no-referrer')
+    const retiredJson = (await retiredRes.json()) as { code: string }
+    assert.equal(retiredJson.code, 'DIRECT_UPLOAD_REQUIRED')
+    assert.equal(upstreamCalls, 0, 'Retired binary relay must never contact upstream')
   })
 
   it('validates POST /shop/api/review-video-upload auth, prepare/complete, and <=4 KiB body limit', async () => {
