@@ -7,15 +7,16 @@
  *   `video-*.mp4` for videos). In production (`NODE_ENV === 'production'`), BOTH origin and
  *   staging path prefix pins are mandatory (fail closed when missing).
  * - Published CDN URLs: HTTPS-only allowlisted public CDN origin (`img.3654u.top`,
- *   `img.365d4u.com`, or configured `R2_PUBLIC_URL`/`NEXT_PUBLIC_R2_PUBLIC_URL`) and
- *   canonical published key path (`/(c365|test_c365)/medusa/...`, never `pending-*`).
+ *   `img.365d4u.com`, or configured `R2_PUBLIC_URL`/`NEXT_PUBLIC_R2_PUBLIC_URL`),
+ *   environment prefix derived from `R2_UPLOAD_PATH_PREFIX` (preventing `c365` <-> `test_c365`
+ *   cross-env mismatch), exact URL-path === `key` match, and extension matching `content_type`.
  */
 
 export type AdminR2UploadKind = 'image' | 'video'
 
 const R2_ACCOUNT_HOST_RE = /^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/i
 const PINNED_STAGING_PREFIX_RE =
-  /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)+pending-(?:media|video)\/$/
+  /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/((?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)+)pending-(?:media|video)\/$/
 const ADMIN_IMAGE_FILENAME_RE =
   /^admin-product-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.(?:webp|jpg|png|gif)$/
 const ADMIN_VIDEO_FILENAME_RE = /^video-[A-Za-z0-9._-]+\.mp4$/
@@ -33,6 +34,16 @@ const PUBLISHED_IMAGE_PATH_RE =
   /^\/(?:c365|test_c365)\/medusa\/(?!pending-(?:media|video)\/)[A-Za-z0-9._-]+\.(?:webp|jpg|png|gif)$/
 const PUBLISHED_VIDEO_PATH_RE =
   /^\/(?:c365|test_c365)\/medusa\/(?!pending-(?:media|video)\/)[A-Za-z0-9._-]+\.mp4$/
+const SAFE_PUBLISHED_LEAF_IMAGE_RE = /^[A-Za-z0-9._-]+\.(?:webp|jpg|png|gif)$/
+const SAFE_PUBLISHED_LEAF_VIDEO_RE = /^[A-Za-z0-9._-]+\.mp4$/
+
+const MIME_TO_EXPECTED_EXT: Record<string, string> = {
+  'image/webp': '.webp',
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/gif': '.gif',
+  'video/mp4': '.mp4',
+}
 
 export interface AdminR2UrlValidationConfig {
   kind: AdminR2UploadKind
@@ -42,6 +53,13 @@ export interface AdminR2UrlValidationConfig {
   bucket?: string
   /** When true (or when `production: true`), both `origin` and `prefix` must be configured. */
   requirePin?: boolean
+}
+
+export interface PublishedCdnUrlValidationConfig {
+  publicOrigin?: string
+  stagingPrefix?: string
+  expectedKey?: string
+  expectedContentType?: string
 }
 
 function isLoopbackOrLocalHost(hostname: string): boolean {
@@ -54,6 +72,18 @@ function isLoopbackOrLocalHost(hostname: string): boolean {
     hostLower === '::1' ||
     hostLower === '[::1]'
   )
+}
+
+/**
+ * Extracts the published key prefix (e.g. `c365/medusa/` or `test_c365/medusa/`)
+ * from a validated staging path prefix (`/bucket/<env>/medusa/pending-(video|media)/`).
+ */
+export function derivePublishedKeyPrefix(stagingPrefix?: string | null): string | null {
+  if (!stagingPrefix || typeof stagingPrefix !== 'string') return null
+  const clean = stagingPrefix.trim()
+  const m = PINNED_STAGING_PREFIX_RE.exec(clean)
+  if (!m) return null
+  return m[1]
 }
 
 export function validateAdminR2UploadUrl(
@@ -151,7 +181,7 @@ export function validateClientAdminR2UploadUrl(
 export function validatePublishedAdminCdnUrl(
   value: unknown,
   kind: AdminR2UploadKind,
-  config?: { publicOrigin?: string }
+  config?: PublishedCdnUrlValidationConfig
 ): string | null {
   if (typeof value !== 'string') return null
   const raw = value.trim()
@@ -199,8 +229,35 @@ export function validatePublishedAdminCdnUrl(
     }
     if (!originAllowed) return null
 
-    const pathRe = kind === 'image' ? PUBLISHED_IMAGE_PATH_RE : PUBLISHED_VIDEO_PATH_RE
-    if (!pathRe.test(url.pathname)) return null
+    // Enforce exact environment published prefix when stagingPrefix is configured
+    const configuredStagingPrefix = config?.stagingPrefix?.trim()
+    if (configuredStagingPrefix) {
+      const envKeyPrefix = derivePublishedKeyPrefix(configuredStagingPrefix)
+      if (!envKeyPrefix) return null
+      const expectedPathPrefix = `/${envKeyPrefix}`
+      if (!url.pathname.startsWith(expectedPathPrefix)) return null
+      const leaf = url.pathname.slice(expectedPathPrefix.length)
+      const leafRe =
+        kind === 'image' ? SAFE_PUBLISHED_LEAF_IMAGE_RE : SAFE_PUBLISHED_LEAF_VIDEO_RE
+      if (!leafRe.test(leaf)) return null
+    } else {
+      const pathRe = kind === 'image' ? PUBLISHED_IMAGE_PATH_RE : PUBLISHED_VIDEO_PATH_RE
+      if (!pathRe.test(url.pathname)) return null
+    }
+
+    // Verify exact URL path === `/${expectedKey}` when provided (image complete)
+    if (config?.expectedKey !== undefined) {
+      const cleanKey = config.expectedKey.trim()
+      if (!cleanKey || url.pathname !== `/${cleanKey}`) return null
+    }
+
+    // Verify extension matches declared content_type
+    if (config?.expectedContentType !== undefined) {
+      const expectedExt = MIME_TO_EXPECTED_EXT[config.expectedContentType.trim().toLowerCase()]
+      if (!expectedExt || !url.pathname.toLowerCase().endsWith(expectedExt)) {
+        return null
+      }
+    }
 
     return url.href
   } catch {

@@ -120,6 +120,8 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
     capturedR2CompleteBodies: [] as Array<Record<string, unknown>>,
     capturedR2VideoCalls: [] as Array<{ method: string; bytes: number; body: Record<string, unknown> }>,
     failNextR2Prepare429: false,
+    failNextR2Prepare503RawR2: false,
+    failNextR2VideoComplete502RawR2: false,
     delayNextR2Complete: false,
     releaseDelayedR2Complete: null as (() => void) | null,
     delayNextMediaSave: false,
@@ -632,6 +634,14 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
           { ...iamRefreshHeaders, 'Retry-After': '45' }
         )
       }
+      if (state.failNextR2Prepare503RawR2) {
+        state.failNextR2Prepare503RawR2 = false
+        return sendJson(
+          503,
+          { code: 'MEDIA_UPLOAD_UNAVAILABLE', message: 'R2 uploads are currently unavailable.' },
+          iamRefreshHeaders
+        )
+      }
       const mime = String(body.content_type || 'image/webp')
       const extMap: Record<string, string> = {
         'image/webp': 'webp',
@@ -692,6 +702,13 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
         })
       }
       if (body.action === 'complete') {
+        if (state.failNextR2VideoComplete502RawR2) {
+          state.failNextR2VideoComplete502RawR2 = false
+          return sendJson(502, {
+            code: 'VIDEO_CONFIRM_FAILED',
+            message: 'R2 video upload could not be confirmed. Please try again.',
+          })
+        }
         return sendJson(200, {
           url: 'https://img.3654u.top/c365/medusa/video-11111111-2222-4333-8444-555555555555-01J00000000000000000000000.mp4',
           type: 'video',
@@ -1359,7 +1376,7 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
     page.on('console', msg => {
       if (msg.type() === 'error') {
         const txt = msg.text()
-        if (/status of (409|429|503)/.test(txt)) return
+        if (/status of (409|429|502|503)/.test(txt)) return
         consoleErrors.push(txt)
       }
     })
@@ -1575,6 +1592,24 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.waitForTimeout(250)
       assert.equal(state.capturedUploadHeaders.length, 0, 'Prepare failure must NEVER fall back to server relay')
 
+      // P2-5: Raw backend 503 "R2 uploads are currently unavailable." MUST NOT leak "R2" in toast!
+      state.failNextR2Prepare503RawR2 = true
+      await page.setInputFiles('[data-testid="product-image-file-input"]', {
+        name: 'unavailable.png',
+        mimeType: 'image/png',
+        buffer: VALID_PNG_BYTES,
+      })
+      await page.waitForFunction(() => {
+        const toasts = Array.from(document.querySelectorAll('[data-sonner-toast]'))
+        return toasts.some(t => (t.textContent || '').includes('暂时不可用'))
+      })
+      const allToastTextAfterImg503 = await page.locator('[data-sonner-toast]').allInnerTexts()
+      assert.equal(
+        allToastTextAfterImg503.some(txt => /\bR2\b|cloudflare/i.test(txt)),
+        false,
+        `P2-5: Image upload error toast leaked R2 jargon: ${allToastTextAfterImg503.join(' | ')}`
+      )
+
       // P1-3 reverse order: while Save Media is in flight, Upload Image button MUST be disabled!
       state.delayNextMediaSave = true
       await page.click('[data-testid="save-product-media-btn"]')
@@ -1613,6 +1648,30 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       assert.equal(mediaTabText.includes('Cloudflare R2'), false)
       assert.equal(mediaTabText.includes('直传 R2'), false)
       assert.equal(mediaTabText.includes('R2 视频'), false)
+
+      // P2-5: Raw backend 502 "R2 video upload could not be confirmed." MUST NOT leak "R2" in inline alert OR toast!
+      state.failNextR2VideoComplete502RawR2 = true
+      await page.setInputFiles('[data-testid="r2-video-file-input"]', {
+        name: 'showcase.mp4',
+        mimeType: 'video/mp4',
+        buffer: Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0]),
+      })
+      await page.waitForSelector('[data-testid="product-editor-sheet"] [role="alert"]')
+      const inlineVideoAlertText = await page
+        .locator('[data-testid="product-editor-sheet"] [role="alert"]')
+        .innerText()
+      assert.ok(inlineVideoAlertText.includes('视频上传确认失败'), `Unexpected video alert: ${inlineVideoAlertText}`)
+      assert.equal(
+        /\bR2\b|cloudflare/i.test(inlineVideoAlertText),
+        false,
+        `P2-5: Inline video error leaked R2 jargon: ${inlineVideoAlertText}`
+      )
+      const allToastTextAfterVid502 = await page.locator('[data-sonner-toast]').allInnerTexts()
+      assert.equal(
+        allToastTextAfterVid502.some(txt => /\bR2\b|cloudflare/i.test(txt)),
+        false,
+        `P2-5: Video error toast leaked R2 jargon: ${allToastTextAfterVid502.join(' | ')}`
+      )
 
       await page.click('[data-testid="product-sheet-tab-pricing"]')
       await page.click('[data-testid="pricing-retry-btn"]')

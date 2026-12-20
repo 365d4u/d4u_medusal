@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -17,6 +18,7 @@ import {
 } from '../../src/lib/browser-image-preprocess.ts'
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
+  derivePublishedKeyPrefix,
   extractSingleR2ContentType,
   validateAdminR2UploadUrl,
   validateClientAdminR2UploadUrl,
@@ -24,6 +26,8 @@ import {
 } from '../../src/lib/r2-upload-url.ts'
 import {
   AdminApiError,
+  adminApi,
+  mapAdminMediaUploadError,
   putBlobToPresignedR2Url,
   uploadAdminImageDirect,
 } from '../../src/lib/api-client.ts'
@@ -823,4 +827,413 @@ test('P2-1 & P2-4: uploadAdminImageDirect & putBlobToPresignedR2Url enforce redi
   assert.equal(sheetSrc.includes('R2 视频'), false)
   assert.equal(sheetSrc.includes('R2 商品视频'), false)
   assert.equal(sheetSrc.includes('预签名'), false)
+})
+
+test('P2-5: Admin BFF & client error mapping strips raw R2 backend jargon while preserving code and Retry-After', async () => {
+  let upstreamResponder: (req: http.IncomingMessage, body: Buffer, res: http.ServerResponse) => void =
+    (_req, _body, res) => {
+      res.statusCode = 503
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ code: 'MEDIA_UNAVAILABLE', message: 'R2 uploads are currently unavailable.' }))
+    }
+
+  await withMockUpstream(
+    (req, body, res) => upstreamResponder(req, body, res),
+    async mockUrl => {
+      await withEnv(
+        {
+          MEDUSA_BACKEND_URL: mockUrl,
+          R2_UPLOAD_ORIGIN: VALID_R2_ORIGIN,
+          R2_UPLOAD_PATH_PREFIX: VALID_VIDEO_PREFIX,
+        },
+        async () => {
+          const authHeaders = {
+            Origin: 'http://localhost:3002',
+            Cookie: 'd4u_console_iam_sid=iam_sid_unit_test',
+            'Content-Type': 'application/json',
+          }
+
+          // 1) Image prepare 503 with raw "R2 uploads are currently unavailable."
+          const img503Res = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-media-upload/prepare', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ filename: 'a.webp', content_type: 'image/webp', content_length: 128 }),
+            }),
+            { params: Promise.resolve({ path: ['r2-media-upload', 'prepare'] }) }
+          )
+          assert.equal(img503Res.status, 503)
+          assert.equal(img503Res.headers.get('cache-control'), 'private, no-store')
+          assert.equal(img503Res.headers.get('referrer-policy'), 'no-referrer')
+          const img503Body = (await img503Res.json()) as { code?: string; message?: string }
+          assert.equal(img503Body.code, 'MEDIA_UNAVAILABLE')
+          assert.ok(img503Body.message && !/\bR2\b/i.test(img503Body.message))
+          assert.equal(/cloudflare|presigned/i.test(img503Body.message || ''), false)
+
+          // 2) Video complete 502 with raw "R2 video upload could not be confirmed. Please try again."
+          upstreamResponder = (_req, _body, res) => {
+            res.statusCode = 502
+            res.setHeader('Content-Type', 'application/json')
+            res.end(
+              JSON.stringify({
+                code: 'VIDEO_CONFIRM_FAILED',
+                message: 'R2 video upload could not be confirmed. Please try again.',
+              })
+            )
+          }
+          const vid502Res = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-video-upload', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ action: 'complete', receipt: VALID_VIDEO_RECEIPT }),
+            }),
+            { params: Promise.resolve({ path: ['r2-video-upload'] }) }
+          )
+          assert.equal(vid502Res.status, 502)
+          const vid502Body = (await vid502Res.json()) as { code?: string; message?: string }
+          assert.equal(vid502Body.code, 'VIDEO_CONFIRM_FAILED')
+          assert.ok(vid502Body.message && !/\bR2\b/i.test(vid502Body.message))
+
+          // 3) 429 preserves code and Retry-After while stripping any R2 text
+          upstreamResponder = (_req, _body, res) => {
+            res.statusCode = 429
+            res.setHeader('Content-Type', 'application/json')
+            res.setHeader('Retry-After', '30')
+            res.end(JSON.stringify({ code: 'RATE_LIMITED', message: 'Cloudflare R2 rate limit exceeded' }))
+          }
+          const img429Res = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-media-upload/prepare', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ filename: 'a.webp', content_type: 'image/webp', content_length: 128 }),
+            }),
+            { params: Promise.resolve({ path: ['r2-media-upload', 'prepare'] }) }
+          )
+          assert.equal(img429Res.status, 429)
+          assert.equal(img429Res.headers.get('retry-after'), '30')
+          const img429Body = (await img429Res.json()) as { code?: string; message?: string }
+          assert.equal(img429Body.code, 'RATE_LIMITED')
+          assert.ok(img429Body.message && !/\bR2\b|cloudflare/i.test(img429Body.message))
+        }
+      )
+    }
+  )
+
+  // Client mapper never leaks raw R2 errors across stages/locales and surfaces Retry-After countdown
+  const sampleErrors = [
+    new AdminApiError(503, 'R2 uploads are currently unavailable.', 'R2_UNAVAILABLE'),
+    new AdminApiError(502, 'R2 video upload could not be confirmed. Please try again.', 'VIDEO_CONFIRM_FAILED'),
+    new AdminApiError(429, 'Too many R2 requests', 'RATE_LIMITED', undefined, undefined, '45'),
+    new AdminApiError(0, 'Failed to fetch https://abc.r2.cloudflarestorage.com', 'NETWORK_ERROR'),
+    new AdminApiError(502, 'Invalid R2 presigned response', 'INVALID_UPLOAD_RESPONSE'),
+    new Error('R2 bucket error'),
+  ]
+  for (const mediaKind of ['image', 'video'] as const) {
+    for (const stage of ['prepare', 'upload', 'complete'] as const) {
+      for (const locale of ['zh-CN', 'en'] as const) {
+        for (const err of sampleErrors) {
+          const msg = mapAdminMediaUploadError(err, { mediaKind, stage, locale })
+          assert.ok(msg.length > 0)
+          assert.equal(/\bR2\b|cloudflare|presigned|预签名|直传|Canvas|BFF/i.test(msg), false, `Jargon leaked: ${msg}`)
+          if (err instanceof AdminApiError && err.status === 429) {
+            assert.ok(msg.includes('45'), `Expected 429 Retry-After countdown in "${msg}"`)
+          }
+        }
+      }
+    }
+  }
+})
+
+test('P2-3: Admin complete strictly enforces configured env prefix, URL===key equality, and MIME/extension match', async () => {
+  assert.equal(derivePublishedKeyPrefix('/d4u-media/c365/medusa/pending-video/'), 'c365/medusa/')
+  assert.equal(derivePublishedKeyPrefix('/d4u-media/test_c365/medusa/pending-media/'), 'test_c365/medusa/')
+  assert.equal(derivePublishedKeyPrefix('/bad-prefix/'), null)
+
+  // Unit validation of validatePublishedAdminCdnUrl
+  assert.equal(
+    validatePublishedAdminCdnUrl(VALID_CDN_IMAGE_URL, 'image', {
+      stagingPrefix: VALID_VIDEO_PREFIX,
+      expectedKey: 'c365/medusa/ring-01J00000000000000000000000.webp',
+      expectedContentType: 'image/webp',
+    }),
+    VALID_CDN_IMAGE_URL
+  )
+  // Cross-environment test_c365 rejected under c365 config
+  assert.equal(
+    validatePublishedAdminCdnUrl('https://img.3654u.top/test_c365/medusa/ring-01J00000000000000000000000.webp', 'image', {
+      stagingPrefix: VALID_VIDEO_PREFIX,
+      expectedKey: 'test_c365/medusa/ring-01J00000000000000000000000.webp',
+      expectedContentType: 'image/webp',
+    }),
+    null
+  )
+  assert.equal(
+    validatePublishedAdminCdnUrl('https://img.3654u.top/test_c365/medusa/video-1.mp4', 'video', {
+      stagingPrefix: VALID_VIDEO_PREFIX,
+      expectedContentType: 'video/mp4',
+    }),
+    null
+  )
+  // URL path !== /${expectedKey} rejected
+  assert.equal(
+    validatePublishedAdminCdnUrl(VALID_CDN_IMAGE_URL, 'image', {
+      stagingPrefix: VALID_VIDEO_PREFIX,
+      expectedKey: 'c365/medusa/different-01J00000000000000000000000.webp',
+      expectedContentType: 'image/webp',
+    }),
+    null
+  )
+  // Extension vs content_type mismatch rejected
+  assert.equal(
+    validatePublishedAdminCdnUrl(VALID_CDN_IMAGE_URL, 'image', {
+      stagingPrefix: VALID_VIDEO_PREFIX,
+      expectedKey: 'c365/medusa/ring-01J00000000000000000000000.webp',
+      expectedContentType: 'image/gif',
+    }),
+    null
+  )
+
+  // BFF complete enforcement
+  let completePayload: Record<string, unknown> = {}
+  await withMockUpstream(
+    (_req, _body, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify(completePayload))
+    },
+    async mockUrl => {
+      await withEnv(
+        {
+          MEDUSA_BACKEND_URL: mockUrl,
+          R2_UPLOAD_ORIGIN: VALID_R2_ORIGIN,
+          R2_UPLOAD_PATH_PREFIX: VALID_VIDEO_PREFIX,
+        },
+        async () => {
+          const authHeaders = {
+            Origin: 'http://localhost:3002',
+            Cookie: 'd4u_console_iam_sid=iam_sid_unit_test',
+            'Content-Type': 'application/json',
+          }
+
+          // Cross-env image complete -> 502
+          completePayload = {
+            url: 'https://img.3654u.top/test_c365/medusa/ring-1.webp',
+            key: 'test_c365/medusa/ring-1.webp',
+            content_type: 'image/webp',
+            size_bytes: 128,
+          }
+          const crossEnvImg = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-media-upload/complete', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ upload_ticket: VALID_TICKET }),
+            }),
+            { params: Promise.resolve({ path: ['r2-media-upload', 'complete'] }) }
+          )
+          assert.equal(crossEnvImg.status, 502)
+
+          // URL !== key image complete -> 502
+          completePayload = {
+            url: 'https://img.3654u.top/c365/medusa/ring-a.webp',
+            key: 'c365/medusa/ring-b.webp',
+            content_type: 'image/webp',
+            size_bytes: 128,
+          }
+          const keyMismatchImg = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-media-upload/complete', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ upload_ticket: VALID_TICKET }),
+            }),
+            { params: Promise.resolve({ path: ['r2-media-upload', 'complete'] }) }
+          )
+          assert.equal(keyMismatchImg.status, 502)
+
+          // MIME/extension mismatch image complete -> 502
+          completePayload = {
+            url: 'https://img.3654u.top/c365/medusa/ring-a.webp',
+            key: 'c365/medusa/ring-a.webp',
+            content_type: 'image/gif',
+            size_bytes: 128,
+          }
+          const extMismatchImg = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-media-upload/complete', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ upload_ticket: VALID_TICKET }),
+            }),
+            { params: Promise.resolve({ path: ['r2-media-upload', 'complete'] }) }
+          )
+          assert.equal(extMismatchImg.status, 502)
+
+          // Cross-env video complete -> 502
+          completePayload = {
+            url: 'https://img.3654u.top/test_c365/medusa/video-1.mp4',
+            type: 'video',
+          }
+          const crossEnvVid = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-video-upload', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ action: 'complete', receipt: VALID_VIDEO_RECEIPT }),
+            }),
+            { params: Promise.resolve({ path: ['r2-video-upload'] }) }
+          )
+          assert.equal(crossEnvVid.status, 502)
+
+          // Valid matching c365 image & video complete -> 200
+          completePayload = {
+            url: VALID_CDN_IMAGE_URL,
+            key: 'c365/medusa/ring-01J00000000000000000000000.webp',
+            content_type: 'image/webp',
+            size_bytes: 128,
+          }
+          const okImg = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-media-upload/complete', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ upload_ticket: VALID_TICKET }),
+            }),
+            { params: Promise.resolve({ path: ['r2-media-upload', 'complete'] }) }
+          )
+          assert.equal(okImg.status, 200)
+
+          completePayload = { url: VALID_CDN_VIDEO_URL, type: 'video' }
+          const okVid = await adminProxyPost(
+            new Request('http://localhost:3002/api/admin/r2-video-upload', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ action: 'complete', receipt: VALID_VIDEO_RECEIPT }),
+            }),
+            { params: Promise.resolve({ path: ['r2-video-upload'] }) }
+          )
+          assert.equal(okVid.status, 200)
+        }
+      )
+    }
+  )
+})
+
+test('P2-4: Mid-body stream drop after headers returns structured 502 on BFF and NETWORK_ERROR on client', async () => {
+  // 1) Raw TCP upstream sends 200 headers with Content-Length: 300, partial body, then destroys socket
+  const rawServer = net.createServer(socket => {
+    socket.once('data', () => {
+      socket.write(
+        'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 300\r\n\r\n{"upload_url":"https://partial'
+      )
+      setTimeout(() => socket.destroy(), 15)
+    })
+  })
+  await new Promise<void>(resolve => rawServer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = rawServer.address()
+  assert.ok(addr && typeof addr !== 'string')
+  const rawBaseUrl = `http://127.0.0.1:${addr.port}`
+
+  try {
+    await withEnv(
+      {
+        MEDUSA_BACKEND_URL: rawBaseUrl,
+        R2_UPLOAD_ORIGIN: VALID_R2_ORIGIN,
+        R2_UPLOAD_PATH_PREFIX: VALID_VIDEO_PREFIX,
+      },
+      async () => {
+        const res = await adminProxyPost(
+          new Request('http://localhost:3002/api/admin/r2-media-upload/prepare', {
+            method: 'POST',
+            headers: {
+              Origin: 'http://localhost:3002',
+              Cookie: 'd4u_console_iam_sid=iam_sid_unit_test',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ filename: 'a.webp', content_type: 'image/webp', content_length: 128 }),
+          }),
+          { params: Promise.resolve({ path: ['r2-media-upload', 'prepare'] }) }
+        )
+        assert.equal(res.status, 502)
+        const body = (await res.json()) as { code?: string; message?: string }
+        assert.equal(body.code, 'UPSTREAM_STREAM_INTERRUPTED')
+        assert.ok(body.message && !/\bR2\b/i.test(body.message))
+      }
+    )
+  } finally {
+    await new Promise<void>(resolve => rawServer.close(() => resolve()))
+  }
+
+  // 2) Client: Response whose body stream rejects mid-read -> AdminApiError(NETWORK_ERROR), never bare TypeError
+  const pngFile = new File([new Uint8Array(2048)], 'drop.png', { type: 'image/png' })
+  const mock = createMockRuntime({
+    width: 400,
+    height: 400,
+    toBlobImpl: type =>
+      type === 'image/webp' ? new Blob([new Uint8Array(512)], { type: 'image/webp' }) : null,
+  })
+  const makeDroppingResponse = () =>
+    ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      text: async () => {
+        throw new TypeError('terminated')
+      },
+    }) as unknown as Response
+
+  await assert.rejects(
+    () =>
+      uploadAdminImageDirect(pngFile, {
+        preprocessOptions: { runtime: mock.runtime },
+        fetchImpl: async () => makeDroppingResponse(),
+      }),
+    (err: unknown) => err instanceof AdminApiError && err.code === 'NETWORK_ERROR'
+  )
+
+  // Invalid JSON on 200 -> AdminApiError(502, INVALID_UPLOAD_RESPONSE), never misreported as destination failure
+  await assert.rejects(
+    () =>
+      uploadAdminImageDirect(pngFile, {
+        preprocessOptions: { runtime: mock.runtime },
+        fetchImpl: async () =>
+          new Response('{truncated', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      }),
+    (err: unknown) =>
+      err instanceof AdminApiError && err.status === 502 && err.code === 'INVALID_UPLOAD_RESPONSE'
+  )
+
+  // Aborted during body read -> AdminApiError(UPLOAD_ABORTED)
+  const abortCtrl = new AbortController()
+  await assert.rejects(
+    () =>
+      uploadAdminImageDirect(pngFile, {
+        preprocessOptions: { runtime: mock.runtime },
+        signal: abortCtrl.signal,
+        fetchImpl: async () =>
+          ({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'Content-Type': 'application/json' }),
+            text: async () => {
+              abortCtrl.abort()
+              throw new TypeError('aborted')
+            },
+          }) as unknown as Response,
+      }),
+    (err: unknown) => err instanceof AdminApiError && err.code === 'UPLOAD_ABORTED'
+  )
+
+  // Video control plane helper also wraps body-read interruption via global fetch
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async () => makeDroppingResponse()) as typeof fetch
+  try {
+    await assert.rejects(
+      () => adminApi.prepareR2VideoUpload(2048),
+      (err: unknown) => err instanceof AdminApiError && err.code === 'NETWORK_ERROR'
+    )
+    globalThis.fetch = (async () =>
+      new Response('{invalid', { status: 200, headers: { 'Content-Type': 'application/json' } })) as typeof fetch
+    await assert.rejects(
+      () => adminApi.prepareR2VideoUpload(2048),
+      (err: unknown) =>
+        err instanceof AdminApiError && err.status === 502 && err.code === 'INVALID_UPLOAD_RESPONSE'
+    )
+  } finally {
+    globalThis.fetch = origFetch
+  }
 })

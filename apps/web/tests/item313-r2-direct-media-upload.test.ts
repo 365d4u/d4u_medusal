@@ -666,5 +666,114 @@ describe('Item 313 Wave 2: Storefront 3-Layer Image Preprocess, BFF Controls, St
           !err.message.includes('rcpt_net_err')
       )
     }
+
+    // 6. P2-4: Mid-body stream drop after 200 headers -> NETWORK_ERROR (not raw TypeError or destination security failure);
+    // invalid 200 JSON -> 502 INVALID_UPSTREAM_RESPONSE; abort during body read -> UPLOAD_ABORTED
+    const makeBodyDropResponse = () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Type': 'application/json' }),
+        text: async () => {
+          throw new TypeError('terminated')
+        },
+      }) as unknown as Response
+
+    for (const stage of ['prepare', 'complete'] as const) {
+      await assert.rejects(
+        () =>
+          uploadReviewMediaFile(imgFile, {
+            preprocessOptions: { runtime: mock.runtime },
+            fetchImpl: async (input) => {
+              const url = String(input)
+              if (url === '/account/api/review-media-upload/prepare') {
+                if (stage === 'prepare') return makeBodyDropResponse()
+                return new Response(
+                  JSON.stringify({
+                    upload_url: VALID_IMAGE_URL,
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'image/webp' },
+                    upload_ticket: VALID_TICKET,
+                    expires_in_seconds: 300,
+                  }),
+                  { status: 200, headers: { 'Content-Type': 'application/json' } }
+                )
+              }
+              if (url === VALID_IMAGE_URL) return new Response(null, { status: 200 })
+              return makeBodyDropResponse()
+            },
+          }),
+        (err: unknown) =>
+          err instanceof ReviewMediaUploadError &&
+          err.code === 'NETWORK_ERROR' &&
+          !err.message.toLowerCase().includes('security verification')
+      )
+    }
+
+    for (const stage of ['prepare', 'complete'] as const) {
+      await assert.rejects(
+        () =>
+          uploadReviewMediaFile(videoFile, {
+            fetchImpl: async (input, init) => {
+              const url = String(input)
+              if (url === '/account/api/review-video-upload') {
+                const body = JSON.parse(String(init?.body)) as { action: string }
+                if (body.action === 'prepare') {
+                  if (stage === 'prepare') return makeBodyDropResponse()
+                  return new Response(
+                    JSON.stringify({
+                      url: VALID_VIDEO_URL,
+                      headers: { 'content-type': 'video/mp4' },
+                      receipt: 'rcpt_drop_test',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                  )
+                }
+                return makeBodyDropResponse()
+              }
+              return new Response(null, { status: 200 })
+            },
+          }),
+        (err: unknown) =>
+          err instanceof ReviewMediaUploadError &&
+          err.code === 'NETWORK_ERROR' &&
+          !err.message.toLowerCase().includes('security verification')
+      )
+    }
+
+    // Invalid JSON on 200 prepare -> 502 INVALID_UPSTREAM_RESPONSE (not misreported as destination failure)
+    await assert.rejects(
+      () =>
+        uploadReviewMediaFile(imgFile, {
+          preprocessOptions: { runtime: mock.runtime },
+          fetchImpl: async () =>
+            new Response('{broken-json', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+        }),
+      (err: unknown) =>
+        err instanceof ReviewMediaUploadError &&
+        err.status === 502 &&
+        err.code === 'INVALID_UPSTREAM_RESPONSE' &&
+        !err.message.toLowerCase().includes('security verification')
+    )
+
+    // Aborted while reading response body -> UPLOAD_ABORTED
+    const bodyAbortCtrl = new AbortController()
+    await assert.rejects(
+      () =>
+        uploadReviewMediaFile(videoFile, {
+          signal: bodyAbortCtrl.signal,
+          fetchImpl: async () =>
+            ({
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'Content-Type': 'application/json' }),
+              text: async () => {
+                bodyAbortCtrl.abort()
+                throw new TypeError('aborted')
+              },
+            }) as unknown as Response,
+        }),
+      (err: unknown) => err instanceof ReviewMediaUploadError && err.code === 'UPLOAD_ABORTED'
+    )
   })
 })

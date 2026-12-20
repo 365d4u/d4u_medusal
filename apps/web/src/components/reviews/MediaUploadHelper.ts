@@ -129,14 +129,57 @@ async function safeUploadFetch(
   }
 }
 
+async function readJsonResponseSafely<T>(
+  res: Response,
+  signal: AbortSignal | undefined,
+  networkMessage: string
+): Promise<T> {
+  let rawText: string
+  try {
+    rawText = await res.text()
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new ReviewMediaUploadError('Upload canceled.', { code: 'UPLOAD_ABORTED' })
+    }
+    throw new ReviewMediaUploadError(networkMessage, { code: 'NETWORK_ERROR' })
+  }
+
+  throwIfAborted(signal)
+
+  try {
+    const parsed: unknown = JSON.parse(rawText)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Expected JSON object')
+    }
+    return parsed as T
+  } catch {
+    throw new ReviewMediaUploadError(
+      'Upload service returned an unexpected response. Please try again.',
+      { status: 502, code: 'INVALID_UPSTREAM_RESPONSE' }
+    )
+  }
+}
+
 async function throwApiError(
   res: Response,
-  fallbackMessage: string
+  fallbackMessage: string,
+  signal?: AbortSignal
 ): Promise<never> {
-  const errBody = (await res.json().catch(() => null)) as {
-    code?: string
-    message?: string
-  } | null
+  let errBody: { code?: string; message?: string } | null = null
+  try {
+    const rawText = await res.text()
+    if (rawText) {
+      const parsed: unknown = JSON.parse(rawText)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        errBody = parsed as { code?: string; message?: string }
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new ReviewMediaUploadError('Upload canceled.', { code: 'UPLOAD_ABORTED' })
+    }
+    // Non-JSON or interrupted error body still preserves HTTP status & Retry-After below
+  }
   throw new ReviewMediaUploadError(
     errBody?.message ||
       (res.status === 401
@@ -232,15 +275,20 @@ export async function uploadReviewMediaFile(
     if (!prepareRes.ok) {
       await throwApiError(
         prepareRes,
-        'Video upload preparation failed. Please try again.'
+        'Video upload preparation failed. Please try again.',
+        signal
       )
     }
 
-    const prepared = (await prepareRes.json().catch(() => null)) as {
+    const prepared = await readJsonResponseSafely<{
       url?: string
       headers?: Record<string, string>
       receipt?: string
-    } | null
+    }>(
+      prepareRes,
+      signal,
+      'Connection interrupted while preparing video upload. Please try again.'
+    )
 
     const safePutUrl = validateClientR2UploadUrl(
       prepared?.url,
@@ -305,13 +353,18 @@ export async function uploadReviewMediaFile(
     if (!completeRes.ok) {
       await throwApiError(
         completeRes,
-        'Unable to finalize video upload. Please try again.'
+        'Unable to finalize video upload. Please try again.',
+        signal
       )
     }
-    const completeBody = (await completeRes.json().catch(() => null)) as {
+    const completeBody = await readJsonResponseSafely<{
       url?: string
       type?: 'video'
-    } | null
+    }>(
+      completeRes,
+      signal,
+      'Connection interrupted while confirming video upload. Please try again.'
+    )
 
     if (!completeBody?.url) {
       throw new ReviewMediaUploadError(
@@ -368,13 +421,16 @@ export async function uploadReviewMediaFile(
   if (!prepareRes.ok) {
     await throwApiError(
       prepareRes,
-      'Image upload preparation failed. Please try again.'
+      'Image upload preparation failed. Please try again.',
+      signal
     )
   }
 
-  const prepared = (await prepareRes.json().catch(() => null)) as
-    | Partial<DirectImageUploadPrepareResponse>
-    | null
+  const prepared = await readJsonResponseSafely<Partial<DirectImageUploadPrepareResponse>>(
+    prepareRes,
+    signal,
+    'Connection interrupted while preparing image upload. Please try again.'
+  )
 
   const safePutUrl = validateClientR2UploadUrl(
     prepared?.upload_url,
@@ -447,13 +503,16 @@ export async function uploadReviewMediaFile(
   if (!completeRes.ok) {
     await throwApiError(
       completeRes,
-      'Unable to finalize image upload. Please try again.'
+      'Unable to finalize image upload. Please try again.',
+      signal
     )
   }
 
-  const completeBody = (await completeRes.json().catch(() => null)) as
-    | Partial<DirectImageUploadCompleteResponse>
-    | null
+  const completeBody = await readJsonResponseSafely<Partial<DirectImageUploadCompleteResponse>>(
+    completeRes,
+    signal,
+    'Connection interrupted while confirming image upload. Please try again.'
+  )
 
   if (typeof completeBody?.url !== 'string' || !completeBody.url.trim()) {
     throw new ReviewMediaUploadError(

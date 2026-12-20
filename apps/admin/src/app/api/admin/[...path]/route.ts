@@ -10,6 +10,7 @@ import {
   resolveUpstreamStaffAuth,
 } from '@/lib/bff/upstream-auth'
 import {
+  derivePublishedKeyPrefix,
   extractSingleR2ContentType,
   validateAdminR2UploadUrl,
   validatePublishedAdminCdnUrl,
@@ -204,13 +205,16 @@ function validateAndRebuildR2ControlPayload(
 async function readBoundedResponseBytes(
   response: Response,
   maxBytes: number
-): Promise<{ ok: true; bytes: Uint8Array } | { ok: false }> {
+): Promise<
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; reason: 'too_large' | 'stream_error' }
+> {
   const declaredLen = response.headers.get('content-length')
   if (declaredLen !== null) {
     const parsedLen = Number.parseInt(declaredLen, 10)
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
       await response.body?.cancel().catch(() => undefined)
-      return { ok: false }
+      return { ok: false, reason: 'too_large' }
     }
   }
   if (!response.body) {
@@ -227,10 +231,13 @@ async function readBoundedResponseBytes(
       total += value.byteLength
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined)
-        return { ok: false }
+        return { ok: false, reason: 'too_large' }
       }
       chunks.push(value)
     }
+  } catch {
+    await reader.cancel().catch(() => undefined)
+    return { ok: false, reason: 'stream_error' }
   } finally {
     reader.releaseLock()
   }
@@ -241,6 +248,88 @@ async function readBoundedResponseBytes(
     offset += chunk.byteLength
   }
   return { ok: true, bytes: out }
+}
+
+function sanitizeControlPlaneUpstreamError(
+  kind: Extract<R2ControlValidationResult, { ok: true }>['kind'],
+  status: number,
+  rawBodyBytes: Uint8Array,
+  retryAfter: string | null
+): { code: string; message: string } {
+  let upstreamCode: string | undefined
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(rawBodyBytes)) as Record<string, unknown>
+    if (parsed && typeof parsed === 'object' && typeof parsed.code === 'string' && parsed.code.trim()) {
+      upstreamCode = parsed.code.trim()
+    }
+  } catch {
+    // ignore non-JSON upstream error body
+  }
+
+  const isVideo = kind === 'video_prepare' || kind === 'video_complete'
+  const isComplete = kind === 'image_complete' || kind === 'video_complete'
+  const mediaZh = isVideo ? '视频' : '图片'
+  const mediaEn = isVideo ? 'Video' : 'Image'
+
+  if (status === 401) {
+    return {
+      code: upstreamCode || 'UNAUTHORIZED',
+      message: '登录会话已过期，请重新登录 / Session expired, please sign in again.',
+    }
+  }
+  if (status === 403) {
+    if (upstreamCode === 'INVALID_UPLOAD_TICKET') {
+      return {
+        code: 'INVALID_UPLOAD_TICKET',
+        message: '上传已过期，请重新上传 / Upload expired, please try again.',
+      }
+    }
+    return {
+      code: upstreamCode || 'FORBIDDEN',
+      message: `当前账号无权上传${mediaZh} / You do not have permission to upload ${mediaEn.toLowerCase()}s.`,
+    }
+  }
+  if (status === 400 || status === 422) {
+    return {
+      code: upstreamCode || (isVideo ? 'INVALID_INPUT' : 'INVALID_MEDIA_FILE'),
+      message: isVideo
+        ? '视频格式或大小不符合要求（仅支持 MP4，最大 50MB）/ Invalid MP4 video file.'
+        : '图片格式或文件大小不符合要求（仅支持 WebP/JPG/PNG/GIF，最大 10MB）/ Invalid image file.',
+    }
+  }
+  if (status === 409) {
+    return {
+      code: upstreamCode || 'UPLOAD_CONFLICT',
+      message: `${mediaZh}上传未完成或已变更，请重新上传 / ${mediaEn} upload incomplete or changed, please try again.`,
+    }
+  }
+  if (status === 410) {
+    return {
+      code: upstreamCode || 'DIRECT_UPLOAD_REQUIRED',
+      message: '上传服务已更新，请刷新页面后重试 / Upload service updated, please refresh and try again.',
+    }
+  }
+  if (status === 429) {
+    const secs = retryAfter ? Number.parseInt(retryAfter, 10) : NaN
+    const suffixZh = Number.isFinite(secs) && secs > 0 ? `（请 ${secs} 秒后重试）` : ''
+    const suffixEn = Number.isFinite(secs) && secs > 0 ? ` Please wait ${secs}s and try again.` : ' Please try again shortly.'
+    return {
+      code: upstreamCode || 'RATE_LIMITED',
+      message: `上传过于频繁${suffixZh} / Too many upload requests.${suffixEn}`,
+    }
+  }
+  if (status === 503) {
+    return {
+      code: upstreamCode || 'UPSTREAM_UNAVAILABLE',
+      message: `${mediaZh}上传服务暂时不可用，请稍后重试 / ${mediaEn} upload service is temporarily unavailable, please try again shortly.`,
+    }
+  }
+  return {
+    code: upstreamCode || 'UPLOAD_FAILED',
+    message: isComplete
+      ? `${mediaZh}上传确认失败，请重试 / Could not confirm ${mediaEn.toLowerCase()} upload, please try again.`
+      : `${mediaZh}上传失败，请重试 / ${mediaEn} upload failed, please try again.`,
+  }
 }
 
 async function proxyRequest(
@@ -433,19 +522,28 @@ async function proxyRequest(
       responseHeaders.set('Content-Type', 'application/json')
       return NextResponse.json(
         {
-          code: 'INVALID_UPSTREAM_RESPONSE',
-          message: '上传服务响应异常，请重试 / Upload service response exceeded size limit.',
+          code:
+            bounded.reason === 'stream_error'
+              ? 'UPSTREAM_STREAM_INTERRUPTED'
+              : 'INVALID_UPSTREAM_RESPONSE',
+          message:
+            bounded.reason === 'stream_error'
+              ? '上传服务连接中断，请重试 / Upload service connection was interrupted, please try again.'
+              : '上传服务响应异常，请重试 / Upload service response exceeded size limit.',
         },
         { status: 502, headers: responseHeaders }
       )
     }
 
     if (!upstreamRes.ok) {
-      const bodyBuffer = bounded.bytes.buffer.slice(
-        bounded.bytes.byteOffset,
-        bounded.bytes.byteOffset + bounded.bytes.byteLength
-      ) as ArrayBuffer
-      return new NextResponse(bodyBuffer, {
+      const sanitized = sanitizeControlPlaneUpstreamError(
+        controlPlan.kind,
+        upstreamRes.status,
+        bounded.bytes,
+        retryAfter
+      )
+      responseHeaders.set('Content-Type', 'application/json')
+      return NextResponse.json(sanitized, {
         status: upstreamRes.status,
         headers: responseHeaders,
       })
@@ -524,16 +622,32 @@ async function proxyRequest(
     }
 
     if (controlPlan.kind === 'image_complete') {
-      const verifiedCdnUrl = validatePublishedAdminCdnUrl(parsed.url, 'image', { publicOrigin })
       const key = typeof parsed.key === 'string' ? parsed.key.trim() : ''
       const contentType = parsed.content_type
       const sizeBytes = parsed.size_bytes
-      if (
-        !verifiedCdnUrl ||
-        !PUBLISHED_KEY_RE.test(key) ||
-        !isImageUploadMimeType(contentType) ||
-        !isImageUploadSize(sizeBytes)
-      ) {
+      const envKeyPrefix = pinPrefix ? derivePublishedKeyPrefix(pinPrefix) : null
+      if (isProd && !envKeyPrefix) {
+        return NextResponse.json(
+          {
+            code: 'INVALID_UPSTREAM_RESPONSE',
+            message: '图片上传结果校验失败，请重试 / Could not verify uploaded image, please try again.',
+          },
+          { status: 502, headers: responseHeaders }
+        )
+      }
+      const keyMatchesEnv = envKeyPrefix
+        ? key.startsWith(envKeyPrefix) && !key.slice(envKeyPrefix.length).includes('/')
+        : PUBLISHED_KEY_RE.test(key)
+      const verifiedCdnUrl =
+        keyMatchesEnv && isImageUploadMimeType(contentType) && isImageUploadSize(sizeBytes)
+          ? validatePublishedAdminCdnUrl(parsed.url, 'image', {
+              publicOrigin,
+              stagingPrefix: pinPrefix,
+              expectedKey: key,
+              expectedContentType: contentType,
+            })
+          : null
+      if (!verifiedCdnUrl || !isImageUploadMimeType(contentType) || !isImageUploadSize(sizeBytes)) {
         return NextResponse.json(
           {
             code: 'INVALID_UPSTREAM_RESPONSE',
@@ -583,7 +697,20 @@ async function proxyRequest(
     }
 
     // video_complete
-    const verifiedVideoUrl = validatePublishedAdminCdnUrl(parsed.url, 'video', { publicOrigin })
+    if (isProd && (!pinPrefix || !derivePublishedKeyPrefix(pinPrefix))) {
+      return NextResponse.json(
+        {
+          code: 'INVALID_UPSTREAM_RESPONSE',
+          message: '视频上传结果校验失败，请重试 / Could not verify uploaded video, please try again.',
+        },
+        { status: 502, headers: responseHeaders }
+      )
+    }
+    const verifiedVideoUrl = validatePublishedAdminCdnUrl(parsed.url, 'video', {
+      publicOrigin,
+      stagingPrefix: pinPrefix,
+      expectedContentType: 'video/mp4',
+    })
     if (!verifiedVideoUrl || parsed.type !== 'video') {
       return NextResponse.json(
         {

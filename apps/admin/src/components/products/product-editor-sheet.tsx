@@ -20,7 +20,13 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { adminApi, AdminApiError, putBlobToPresignedR2Url } from '@/lib/api-client'
+import {
+  adminApi,
+  AdminApiError,
+  mapAdminMediaUploadError,
+  putBlobToPresignedR2Url,
+  type AdminMediaUploadStage,
+} from '@/lib/api-client'
 import type {
   AdminProductCategory,
   AdminProductImage,
@@ -1060,7 +1066,13 @@ export function ProductEditorSheet({
     } catch (err) {
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
       if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : t('图片上传失败', 'Image upload failed'))
+        toast.error(
+          mapAdminMediaUploadError(err, {
+            mediaKind: 'image',
+            stage: 'upload',
+            locale,
+          })
+        )
       }
     } finally {
       if (imageUploadAbortRef.current === controller) {
@@ -1159,13 +1171,15 @@ export function ProductEditorSheet({
     setVideoUploadError(null)
     setVideoUploadStatus(t('正在准备视频上传…', 'Preparing video upload…'))
 
+    let stage: AdminMediaUploadStage = 'prepare'
     try {
       const prep = await adminApi.prepareR2VideoUpload(file.size, controller.signal)
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
       if (!prep.url || !prep.receipt || !validateR2PresignedPutUrl(prep.url, 'video')) {
-        throw new Error(t('视频上传初始化失败，请重试', 'Unable to start video upload, please try again'))
+        throw new AdminApiError(502, '', 'INVALID_UPLOAD_RESPONSE')
       }
 
+      stage = 'upload'
       setVideoUploadStatus(t('视频上传中，请勿关闭窗口…', 'Uploading video…'))
       await putFileToPresignedUrl(
         prep.url,
@@ -1176,15 +1190,17 @@ export function ProductEditorSheet({
       )
 
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
+      stage = 'complete'
       setVideoUploadStatus(t('正在完成视频处理…', 'Finalizing video…'))
       const completed = await adminApi.completeR2VideoUpload(prep.receipt, controller.signal)
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
 
-      const verifiedVideoUrl = validatePublishedAdminCdnUrl(completed?.url, 'video')
+      const verifiedVideoUrl = validatePublishedAdminCdnUrl(completed?.url, 'video', {
+        stagingPrefix: process.env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX,
+        expectedContentType: 'video/mp4',
+      })
       if (!verifiedVideoUrl) {
-        throw new Error(
-          t('视频上传结果校验失败，请重试', 'Could not verify uploaded video, please try again')
-        )
+        throw new AdminApiError(502, '', 'INVALID_UPLOAD_RESPONSE')
       }
 
       setAttrs(prev => (prev ? { ...prev, video: verifiedVideoUrl } : prev))
@@ -1195,7 +1211,11 @@ export function ProductEditorSheet({
       )
     } catch (err) {
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      const msg = err instanceof Error ? err.message : t('视频上传失败，请重试', 'Video upload failed, please try again')
+      const msg = mapAdminMediaUploadError(err, {
+        mediaKind: 'video',
+        stage,
+        locale,
+      })
       setVideoUploadError(msg)
       setVideoUploadStatus(null)
       toast.error(msg)
