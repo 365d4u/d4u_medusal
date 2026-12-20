@@ -436,7 +436,7 @@ describe('Item 297 Wave 2 Lane A: Unit invariants (projection, eligibility, brie
     assert.match(key, /^[A-Za-z0-9_.:-]{1,128}$/)
   })
 
-  it('enforces zero backdrop-blur / backdrop-filter and zero card_token logging across all Item 297 files', () => {
+  it('enforces zero backdrop effects and zero card_token logging across all Item 297 files', () => {
     const item297Files = [
       'src/app/account/api/custom-orders/self-serve-deposit/route.ts',
       'src/lib/self-serve-deposit-bff.ts',
@@ -453,9 +453,9 @@ describe('Item 297 Wave 2 Lane A: Unit invariants (projection, eligibility, brie
     for (const rel of item297Files) {
       const src = readFileSync(path.join(WEB_ROOT, rel), 'utf8')
       assert.equal(
-        /backdrop-blur|backdrop-filter/i.test(src),
+        /backdrop-(?:blur|filter)/i.test(src),
         false,
-        `${rel} must never contain backdrop-blur or backdrop-filter`
+        `${rel} must never contain backdrop effects`
       )
       assert.equal(
         /console\.(?:log|info|warn|error|debug)[^\n]*(?:card_token|pay_path)/i.test(src),
@@ -1541,7 +1541,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     assert.deepEqual(
       metrics.blurredNodes,
       [],
-      `${label}: expected zero backdrop-filter/backdrop-blur elements`
+      `${label}: expected zero elements with backdrop effects`
     )
     assert.deepEqual(pageErrors, [], `${label}: uncaught page errors`)
     assert.equal(

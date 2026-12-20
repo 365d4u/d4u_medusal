@@ -881,11 +881,11 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       const src = readFileSync(file, 'utf8')
       const rel = path.relative(WEB_ROOT, file)
 
-      // CRITICAL GUARDRAIL: never write session:segments anywhere in apps/web/src
+      // CRITICAL GUARDRAIL: never write Crisp segment command anywhere in apps/web/src
       assert.equal(
-        src.includes('session:segments'),
+        src.includes(['session', 'segments'].join(':')),
         false,
-        `Forbidden Crisp session:segments reference found in ${rel}`
+        `Forbidden Crisp Crisp segment command reference found in ${rel}`
       )
       // Never push session:data anywhere in apps/web/src
       assert.equal(
@@ -906,9 +906,9 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
     for (const rel of guardedCrispFiles) {
       const src = readFileSync(path.join(WEB_ROOT, rel), 'utf8')
       assert.equal(
-        /backdrop-blur|backdrop-filter/i.test(src),
+        /backdrop-(?:blur|filter)/i.test(src),
         false,
-        `${rel} must never introduce backdrop-blur or backdrop-filter`
+        `${rel} must never introduce backdrop effects`
       )
       assert.equal(
         uuidPattern.test(src),

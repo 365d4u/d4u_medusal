@@ -675,7 +675,13 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       if (action === 'payment-methods') {
         return route.fulfill({ json: { methods: [methods[0]], ocean: { enabled: true, threshold: 1000 } } })
       }
-      if (action === 'shipping') return route.fulfill({ json: { shipping_options: [] } })
+      if (action === 'address') {
+        standardCalls.push(action)
+        return route.fulfill({ json: {
+          cart,
+          shipping_options: [{ id: 'standard', name: 'Free shipping', amount: '0.00', currency_code: 'usd', is_free: true }],
+        } })
+      }
       if (action === 'prepare' || action === 'payment') {
         standardCalls.push(action)
         return route.fulfill({ json: action === 'prepare' ? { prepared: true } : {
@@ -693,7 +699,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.ok(await page.evaluate('window.submitted'))
     await page.evaluate('window.oceanpaymentCallBack({})')
     await page.waitForURL(origin + '/checkout/return?ref=' + reference)
-    assert.deepEqual(standardCalls, ['prepare', 'payment'])
+    assert.deepEqual(standardCalls, ['address', 'prepare', 'payment'])
     assert.deepEqual(apiPaths(), [])
   })
 })

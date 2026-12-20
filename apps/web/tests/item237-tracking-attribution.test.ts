@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { setImmediate as tick } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import * as installments from '../src/lib/installments.ts'
 import * as contactConfig from '../src/content/pages/contact-config.ts'
 
 import {
@@ -1752,6 +1753,7 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
       const imports: Record<string, unknown> = {
         react: hooks,
         '@/content/pages/contact-config': contactConfig,
+        '@/lib/installments': installments,
         '@/lib/store-api': storeApi,
         '@/lib/format': formatUtil,
         '@/lib/countries': { COUNTRY_OPTIONS: [] },
@@ -1814,7 +1816,10 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
           '@/lib/cart-api': {
             ...cartApi,
             fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
-            fetchCheckoutShippingOptions: async () => ({ shipping_options: [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd' }] }),
+            saveCheckoutAddress: async () => ({
+              cart: localBag,
+              shipping_options: [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd', is_free: true }],
+            }),
             bindCartToAccount: opts.bindCartToAccount,
             prepareCheckoutPayment: async () => {},
             createCheckoutPayment: async () => ({ state: 'completed', order: { id: 'ord_1' } }),
@@ -1842,7 +1847,8 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
         if (opts.clickPayAfterMount) {
           const payBtn = findNode(renderCheckout(), (n) => n.props['data-testid'] === 'checkout-pay-button')
           assert.ok(payBtn, 'expected pay button')
-          payBtn.props.onClick()
+          const form = findNode(renderCheckout(), n => n.props.id === payBtn.props.form)
+          await form.props.onSubmit({ preventDefault() {}, nativeEvent: { submitter: payBtn.props } })
           await tick()
           renderCheckout()
           await tick()
@@ -2612,6 +2618,7 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
       const imports: Record<string, unknown> = {
         react: hooks,
         '@/content/pages/contact-config': contactConfig,
+        '@/lib/installments': installments,
         '@/lib/store-api': storeApi,
         '@/lib/format': formatUtil,
         '@/lib/countries': { COUNTRY_OPTIONS: [] },
