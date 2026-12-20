@@ -31,6 +31,37 @@ export interface ValidatedSelfServeDepositBrief {
   sanitized: Partial<SelfServeDepositBriefInput>
 }
 
+export interface SelfServeAttemptSnapshot {
+  productId: string
+  sanitizedBrief: Partial<SelfServeDepositBriefInput>
+}
+
+const BRIEF_FIELDS_ORDER: readonly SelfServeDepositBriefField[] = [
+  'metal_preference',
+  'size_note',
+  'preferred_contact',
+  'notes',
+]
+
+/**
+ * Compares two normalized self-serve checkout attempt snapshots (`productId` +
+ * sanitized optional brief fields). Returns `true` ONLY when both target the same
+ * product and every optional brief field matches identically after cleanup.
+ */
+export function areSelfServeAttemptSnapshotsEqual(
+  a: SelfServeAttemptSnapshot | null | undefined,
+  b: SelfServeAttemptSnapshot | null | undefined
+): boolean {
+  if (!a || !b) return false
+  if (a.productId !== b.productId) return false
+  for (const field of BRIEF_FIELDS_ORDER) {
+    if ((a.sanitizedBrief[field] ?? '') !== (b.sanitizedBrief[field] ?? '')) {
+      return false
+    }
+  }
+  return true
+}
+
 export const EMPTY_SELF_SERVE_BRIEF: SelfServeDepositBriefInput = {
   metal_preference: '',
   size_note: '',
@@ -276,12 +307,21 @@ export async function createSelfServeDepositCheckout(
     )
   }
 
+  if (response.status !== 201) {
+    throw new StoreApiError(
+      response.status,
+      'UNEXPECTED_STATUS',
+      'Unexpected deposit checkout response status.'
+    )
+  }
+
   return parsed as unknown as SelfServeDepositResponse
 }
 
 export type SelfServeDepositErrorKind =
   | 'unauthenticated'
   | 'unavailable_quote_fallback'
+  | 'recoverable_conflict'
   | 'rate_limited'
   | 'invalid_email'
   | 'validation'
@@ -330,12 +370,33 @@ export function classifySelfServeDepositError(
           preserveIdempotencyKey: false,
         }
       }
+      if (error.code === 'CARD_EXPIRED') {
+        return {
+          kind: 'recoverable_conflict',
+          message:
+            'Your previous checkout link expired. Your details are still saved below — select Continue to Payment to open a fresh checkout link.',
+          retryAfterSeconds: null,
+          shouldRefreshPricing: false,
+          preserveIdempotencyKey: false,
+        }
+      }
       return {
-        kind: 'unavailable_quote_fallback',
+        kind: 'recoverable_conflict',
         message:
-          'We couldn’t open online deposit checkout for this piece right now. Please request a custom quote and our concierge will help you get started.',
+          'Your previous checkout session could not be reused. Your details are still saved below — select Continue to Payment to open a fresh checkout link.',
         retryAfterSeconds: null,
-        shouldRefreshPricing: true,
+        shouldRefreshPricing: false,
+        preserveIdempotencyKey: false,
+      }
+    }
+
+    if (error.code === 'UNEXPECTED_STATUS') {
+      return {
+        kind: 'retryable',
+        message:
+          'We received an unexpected checkout response. No payment was charged — please try again in a moment.',
+        retryAfterSeconds: null,
+        shouldRefreshPricing: false,
         preserveIdempotencyKey: true,
       }
     }

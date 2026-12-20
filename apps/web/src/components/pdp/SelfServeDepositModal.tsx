@@ -14,6 +14,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { AlertCircle, ArrowRight, Loader2, ShieldCheck, X } from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import {
+  areSelfServeAttemptSnapshotsEqual,
   classifySelfServeDepositError,
   createSelfServeDepositCheckout,
   EMPTY_SELF_SERVE_BRIEF,
@@ -22,6 +23,7 @@ import {
   validateSelfServeDepositBrief,
   validateSelfServeDepositResponse,
   type ClassifiedSelfServeDepositError,
+  type SelfServeAttemptSnapshot,
   type SelfServeDepositBriefErrors,
   type SelfServeDepositBriefField,
   type SelfServeDepositBriefInput,
@@ -83,6 +85,7 @@ export function SelfServeDepositModal({
   const navigatingRef = useRef(false)
   const attemptKeyRef = useRef<string | null>(null)
   const attemptProductIdRef = useRef<string | null>(null)
+  const lastSubmittedSnapshotRef = useRef<SelfServeAttemptSnapshot | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
@@ -108,13 +111,14 @@ export function SelfServeDepositModal({
   }, [])
 
   // Manage attempt key lifecycle: generate once per modal open for this product,
-  // retain across double-clicks / network retries / 500s / 429s, and reset when
-  // deliberately closed or switching to a different product.
+  // retain across unchanged retries / 500s / 429s / double-clicks, rotate when the
+  // normalized brief changes or after recoverable conflicts, and reset on close.
   useEffect(() => {
     if (!open) {
       if (!submitInFlightRef.current && !navigatingRef.current) {
         attemptKeyRef.current = null
         attemptProductIdRef.current = null
+        lastSubmittedSnapshotRef.current = null
         setBrief(EMPTY_SELF_SERVE_BRIEF)
         setFieldErrors({})
         setSubmitError(null)
@@ -129,6 +133,7 @@ export function SelfServeDepositModal({
     ) {
       attemptKeyRef.current = generateSelfServeIdempotencyKey()
       attemptProductIdRef.current = productId
+      lastSubmittedSnapshotRef.current = null
       setBrief(EMPTY_SELF_SERVE_BRIEF)
       setFieldErrors({})
       setSubmitError(null)
@@ -136,14 +141,30 @@ export function SelfServeDepositModal({
     }
   }, [open, productId])
 
-  // Countdown timer for 429 Retry-After
+  // Countdown timer for 429 Retry-After; clears/updates stale wait copy when timer hits 0
+  const hasActiveRateLimitTimer = rateLimitSecondsLeft > 0
   useEffect(() => {
-    if (rateLimitSecondsLeft <= 0) return
+    if (!hasActiveRateLimitTimer) return
     const timer = window.setInterval(() => {
-      setRateLimitSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1))
+      setRateLimitSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setSubmitError((current) =>
+            current?.kind === 'rate_limited'
+              ? {
+                  ...current,
+                  retryAfterSeconds: null,
+                  message:
+                    'You can try again now. Select Continue to Payment to resume your checkout.',
+                }
+              : current
+          )
+          return 0
+        }
+        return prev - 1
+      })
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [rateLimitSecondsLeft])
+  }, [hasActiveRateLimitTimer])
 
   const isBusy = submitting || navigating
 
@@ -170,6 +191,7 @@ export function SelfServeDepositModal({
       abortRef.current = null
       attemptKeyRef.current = null
       attemptProductIdRef.current = null
+      lastSubmittedSnapshotRef.current = null
       setSubmitError(null)
       setFieldErrors({})
       setRateLimitSecondsLeft(0)
@@ -197,14 +219,24 @@ export function SelfServeDepositModal({
     setFieldErrors({})
     setSubmitError(null)
 
-    if (
+    const currentSnapshot: SelfServeAttemptSnapshot = {
+      productId,
+      sanitizedBrief: validation.sanitized,
+    }
+    const mustRotateKey =
       !attemptKeyRef.current ||
-      attemptProductIdRef.current !== productId
-    ) {
+      attemptProductIdRef.current !== productId ||
+      (lastSubmittedSnapshotRef.current !== null &&
+        !areSelfServeAttemptSnapshotsEqual(
+          lastSubmittedSnapshotRef.current,
+          currentSnapshot
+        ))
+    if (mustRotateKey) {
       attemptKeyRef.current = generateSelfServeIdempotencyKey()
       attemptProductIdRef.current = productId
     }
-    const idempotencyKey = attemptKeyRef.current
+    const idempotencyKey = attemptKeyRef.current!
+    lastSubmittedSnapshotRef.current = currentSnapshot
 
     submitInFlightRef.current = true
     setSubmitting(true)
@@ -259,6 +291,11 @@ export function SelfServeDepositModal({
         return
       }
 
+      if (!classified.preserveIdempotencyKey) {
+        attemptKeyRef.current = null
+        lastSubmittedSnapshotRef.current = null
+      }
+
       if (classified.shouldRefreshPricing) {
         router.refresh()
       }
@@ -285,8 +322,10 @@ export function SelfServeDepositModal({
     }
   }
 
+  const metalCodePointCount = Array.from(brief.metal_preference).length
+  const sizeCodePointCount = Array.from(brief.size_note).length
+  const contactCodePointCount = Array.from(brief.preferred_contact).length
   const notesCodePointCount = Array.from(brief.notes).length
-  const showNotesCounter = notesCodePointCount > 700
   const isQuoteFallback =
     submitError?.kind === 'unavailable_quote_fallback'
 
@@ -417,13 +456,214 @@ export function SelfServeDepositModal({
                 ))}
               </div>
 
-              {/* Error / Fallback Alert */}
+              {/* Optional Customization Brief */}
+              <div className="space-y-3 pt-0.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold text-[#0B0B0B]">
+                    Customization Brief
+                  </span>
+                  <span className="text-[11.5px] text-[#6B6862]">
+                    All fields optional
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={metalInputId}
+                        className="block text-[12px] font-medium text-[#333333]"
+                      >
+                        Metal preference
+                      </label>
+                      {metalCodePointCount >= 70 ? (
+                        <span
+                          data-testid="self-serve-count-metal_preference"
+                          className={`text-[11px] tabular-nums ${
+                            metalCodePointCount >
+                            SELF_SERVE_DEPOSIT_LIMITS.metal_preference
+                              ? 'font-semibold text-[#B42336]'
+                              : 'text-[#6B6862]'
+                          }`}
+                        >
+                          {metalCodePointCount} /{' '}
+                          {SELF_SERVE_DEPOSIT_LIMITS.metal_preference}
+                        </span>
+                      ) : null}
+                    </div>
+                    <input
+                      id={metalInputId}
+                      name="metal_preference"
+                      type="text"
+                      value={brief.metal_preference}
+                      disabled={isBusy}
+                      onChange={(e) =>
+                        handleFieldChange('metal_preference', e.target.value)
+                      }
+                      placeholder="e.g. 14K Yellow Gold, 925 Silver"
+                      aria-invalid={Boolean(fieldErrors.metal_preference)}
+                      className="w-full h-10 rounded-xl border border-[#DFDCD5] bg-white px-3 text-[13.5px] text-[#0B0B0B] placeholder:text-[#8A8680] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3] disabled:opacity-60"
+                    />
+                    {fieldErrors.metal_preference ? (
+                      <p
+                        role="alert"
+                        data-testid="self-serve-error-metal_preference"
+                        className="m-0 text-[11.5px] font-medium text-[#B42336]"
+                      >
+                        {fieldErrors.metal_preference}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={sizeInputId}
+                        className="block text-[12px] font-medium text-[#333333]"
+                      >
+                        Size / Length
+                      </label>
+                      {sizeCodePointCount >= 70 ? (
+                        <span
+                          data-testid="self-serve-count-size_note"
+                          className={`text-[11px] tabular-nums ${
+                            sizeCodePointCount >
+                            SELF_SERVE_DEPOSIT_LIMITS.size_note
+                              ? 'font-semibold text-[#B42336]'
+                              : 'text-[#6B6862]'
+                          }`}
+                        >
+                          {sizeCodePointCount} /{' '}
+                          {SELF_SERVE_DEPOSIT_LIMITS.size_note}
+                        </span>
+                      ) : null}
+                    </div>
+                    <input
+                      id={sizeInputId}
+                      name="size_note"
+                      type="text"
+                      value={brief.size_note}
+                      disabled={isBusy}
+                      onChange={(e) =>
+                        handleFieldChange('size_note', e.target.value)
+                      }
+                      placeholder="e.g. Ring size 9, 20 in chain"
+                      aria-invalid={Boolean(fieldErrors.size_note)}
+                      className="w-full h-10 rounded-xl border border-[#DFDCD5] bg-white px-3 text-[13.5px] text-[#0B0B0B] placeholder:text-[#8A8680] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3] disabled:opacity-60"
+                    />
+                    {fieldErrors.size_note ? (
+                      <p
+                        role="alert"
+                        data-testid="self-serve-error-size_note"
+                        className="m-0 text-[11.5px] font-medium text-[#B42336]"
+                      >
+                        {fieldErrors.size_note}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={contactInputId}
+                      className="block text-[12px] font-medium text-[#333333]"
+                    >
+                      Preferred contact
+                    </label>
+                    {contactCodePointCount >= 110 ? (
+                      <span
+                        data-testid="self-serve-count-preferred_contact"
+                        className={`text-[11px] tabular-nums ${
+                          contactCodePointCount >
+                          SELF_SERVE_DEPOSIT_LIMITS.preferred_contact
+                            ? 'font-semibold text-[#B42336]'
+                            : 'text-[#6B6862]'
+                        }`}
+                      >
+                        {contactCodePointCount} /{' '}
+                        {SELF_SERVE_DEPOSIT_LIMITS.preferred_contact}
+                      </span>
+                    ) : null}
+                  </div>
+                  <input
+                    id={contactInputId}
+                    name="preferred_contact"
+                    type="text"
+                    value={brief.preferred_contact}
+                    disabled={isBusy}
+                    onChange={(e) =>
+                      handleFieldChange('preferred_contact', e.target.value)
+                    }
+                    placeholder="e.g. Text message, WhatsApp, or Email"
+                    aria-invalid={Boolean(fieldErrors.preferred_contact)}
+                    className="w-full h-10 rounded-xl border border-[#DFDCD5] bg-white px-3 text-[13.5px] text-[#0B0B0B] placeholder:text-[#8A8680] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3] disabled:opacity-60"
+                  />
+                  {fieldErrors.preferred_contact ? (
+                    <p
+                      role="alert"
+                      data-testid="self-serve-error-preferred_contact"
+                      className="m-0 text-[11.5px] font-medium text-[#B42336]"
+                    >
+                      {fieldErrors.preferred_contact}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={notesInputId}
+                      className="block text-[12px] font-medium text-[#333333]"
+                    >
+                      Design notes
+                    </label>
+                    {notesCodePointCount >= 700 ? (
+                      <span
+                        data-testid="self-serve-count-notes"
+                        className={`text-[11px] tabular-nums ${
+                          notesCodePointCount > SELF_SERVE_DEPOSIT_LIMITS.notes
+                            ? 'font-semibold text-[#B42336]'
+                            : 'text-[#6B6862]'
+                        }`}
+                      >
+                        {notesCodePointCount} /{' '}
+                        {SELF_SERVE_DEPOSIT_LIMITS.notes}
+                      </span>
+                    ) : null}
+                  </div>
+                  <textarea
+                    id={notesInputId}
+                    name="notes"
+                    rows={3}
+                    value={brief.notes}
+                    disabled={isBusy}
+                    onChange={(e) => handleFieldChange('notes', e.target.value)}
+                    placeholder="Share custom letters, logo details, stone choices, or inspiration (optional)"
+                    aria-invalid={Boolean(fieldErrors.notes)}
+                    className="w-full rounded-xl border border-[#DFDCD5] bg-white px-3 py-2.5 text-[13.5px] leading-[1.45] text-[#0B0B0B] placeholder:text-[#8A8680] focus:border-[#0B0B0B] focus:outline-none resize-y disabled:bg-[#F7F6F3] disabled:opacity-60"
+                  />
+                  {fieldErrors.notes ? (
+                    <p
+                      role="alert"
+                      data-testid="self-serve-error-notes"
+                      className="m-0 text-[11.5px] font-medium text-[#B42336]"
+                    >
+                      {fieldErrors.notes}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            {/* Pinned Footer Feedback + Actions (always visible on 320x568 & 375x667) */}
+            <div className="shrink-0 border-t border-[#ECE9E2] bg-white px-5 py-3.5 sm:px-6 sm:py-4 space-y-3">
               {submitError && effectiveRateLimitMessage ? (
                 <div
                   role="alert"
                   data-testid="self-serve-deposit-error"
                   data-error-kind={submitError.kind}
-                  className="rounded-xl border border-[#0B0B0B] bg-[#F7F6F3] px-4 py-3.5 space-y-2.5"
+                  className="rounded-xl border border-[#0B0B0B] bg-[#F7F6F3] px-3.5 py-3 space-y-2.5"
                 >
                   <div className="flex items-start gap-2.5">
                     <AlertCircle
@@ -431,7 +671,7 @@ export function SelfServeDepositModal({
                       className="h-4 w-4 shrink-0 mt-0.5 text-[#0B0B0B]"
                       strokeWidth={1.9}
                     />
-                    <p className="m-0 text-[13px] leading-[1.5] font-medium text-[#0B0B0B]">
+                    <p className="m-0 text-[12.5px] sm:text-[13px] leading-[1.45] font-medium text-[#0B0B0B]">
                       {effectiveRateLimitMessage}
                     </p>
                   </div>
@@ -464,162 +704,12 @@ export function SelfServeDepositModal({
                 </div>
               ) : null}
 
-              {/* Optional Customization Brief */}
-              <div className="space-y-3 pt-0.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[12.5px] font-semibold text-[#0B0B0B]">
-                    Customization Brief
-                  </span>
-                  <span className="text-[11.5px] text-[#6B6862]">
-                    All fields optional
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor={metalInputId}
-                      className="block text-[12px] font-medium text-[#333333]"
-                    >
-                      Metal preference
-                    </label>
-                    <input
-                      id={metalInputId}
-                      name="metal_preference"
-                      type="text"
-                      value={brief.metal_preference}
-                      disabled={isBusy}
-                      maxLength={SELF_SERVE_DEPOSIT_LIMITS.metal_preference}
-                      onChange={(e) =>
-                        handleFieldChange('metal_preference', e.target.value)
-                      }
-                      placeholder="e.g. 14K Yellow Gold, 925 Silver"
-                      aria-invalid={Boolean(fieldErrors.metal_preference)}
-                      className="w-full h-10 rounded-xl border border-[#DFDCD5] bg-white px-3 text-[13.5px] text-[#0B0B0B] placeholder:text-[#8A8680] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3] disabled:opacity-60"
-                    />
-                    {fieldErrors.metal_preference ? (
-                      <p
-                        role="alert"
-                        data-testid="self-serve-error-metal_preference"
-                        className="m-0 text-[11.5px] font-medium text-[#B42336]"
-                      >
-                        {fieldErrors.metal_preference}
-                      </p>
-                    ) : null}
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor={sizeInputId}
-                      className="block text-[12px] font-medium text-[#333333]"
-                    >
-                      Size / Length
-                    </label>
-                    <input
-                      id={sizeInputId}
-                      name="size_note"
-                      type="text"
-                      value={brief.size_note}
-                      disabled={isBusy}
-                      maxLength={SELF_SERVE_DEPOSIT_LIMITS.size_note}
-                      onChange={(e) =>
-                        handleFieldChange('size_note', e.target.value)
-                      }
-                      placeholder="e.g. Ring size 9, 20 in chain"
-                      aria-invalid={Boolean(fieldErrors.size_note)}
-                      className="w-full h-10 rounded-xl border border-[#DFDCD5] bg-white px-3 text-[13.5px] text-[#0B0B0B] placeholder:text-[#8A8680] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3] disabled:opacity-60"
-                    />
-                    {fieldErrors.size_note ? (
-                      <p
-                        role="alert"
-                        data-testid="self-serve-error-size_note"
-                        className="m-0 text-[11.5px] font-medium text-[#B42336]"
-                      >
-                        {fieldErrors.size_note}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor={contactInputId}
-                    className="block text-[12px] font-medium text-[#333333]"
-                  >
-                    Preferred contact
-                  </label>
-                  <input
-                    id={contactInputId}
-                    name="preferred_contact"
-                    type="text"
-                    value={brief.preferred_contact}
-                    disabled={isBusy}
-                    maxLength={SELF_SERVE_DEPOSIT_LIMITS.preferred_contact}
-                    onChange={(e) =>
-                      handleFieldChange('preferred_contact', e.target.value)
-                    }
-                    placeholder="e.g. Text message, WhatsApp, or Email"
-                    aria-invalid={Boolean(fieldErrors.preferred_contact)}
-                    className="w-full h-10 rounded-xl border border-[#DFDCD5] bg-white px-3 text-[13.5px] text-[#0B0B0B] placeholder:text-[#8A8680] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3] disabled:opacity-60"
-                  />
-                  {fieldErrors.preferred_contact ? (
-                    <p
-                      role="alert"
-                      data-testid="self-serve-error-preferred_contact"
-                      className="m-0 text-[11.5px] font-medium text-[#B42336]"
-                    >
-                      {fieldErrors.preferred_contact}
-                    </p>
-                  ) : null}
-                </div>
-
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor={notesInputId}
-                      className="block text-[12px] font-medium text-[#333333]"
-                    >
-                      Design notes
-                    </label>
-                    {showNotesCounter ? (
-                      <span className="text-[11px] text-[#6B6862] tabular-nums">
-                        {notesCodePointCount} / {SELF_SERVE_DEPOSIT_LIMITS.notes}
-                      </span>
-                    ) : null}
-                  </div>
-                  <textarea
-                    id={notesInputId}
-                    name="notes"
-                    rows={3}
-                    value={brief.notes}
-                    disabled={isBusy}
-                    maxLength={SELF_SERVE_DEPOSIT_LIMITS.notes}
-                    onChange={(e) => handleFieldChange('notes', e.target.value)}
-                    placeholder="Share custom letters, logo details, stone choices, or inspiration (optional)"
-                    aria-invalid={Boolean(fieldErrors.notes)}
-                    className="w-full rounded-xl border border-[#DFDCD5] bg-white px-3 py-2.5 text-[13.5px] leading-[1.45] text-[#0B0B0B] placeholder:text-[#8A8680] focus:border-[#0B0B0B] focus:outline-none resize-y disabled:bg-[#F7F6F3] disabled:opacity-60"
-                  />
-                  {fieldErrors.notes ? (
-                    <p
-                      role="alert"
-                      data-testid="self-serve-error-notes"
-                      className="m-0 text-[11.5px] font-medium text-[#B42336]"
-                    >
-                      {fieldErrors.notes}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-
-            {/* Footer Actions */}
-            <div className="shrink-0 border-t border-[#ECE9E2] bg-white px-5 py-4 sm:px-6 space-y-2.5">
               <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2.5">
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => handleDialogOpenChange(false)}
-                  className="inline-flex h-11 sm:w-auto items-center justify-center rounded-full border border-[#DFDCD5] bg-white px-5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  className="inline-flex min-h-[44px] h-11 w-full sm:w-auto items-center justify-center rounded-full border border-[#DFDCD5] bg-white px-5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -627,7 +717,7 @@ export function SelfServeDepositModal({
                   type="submit"
                   disabled={isBusy || rateLimitSecondsLeft > 0 || isQuoteFallback}
                   data-testid="self-serve-deposit-submit"
-                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full border-0 bg-[#0B0B0B] px-6 text-[14px] font-semibold text-white hover:bg-[#262626] disabled:bg-[#737373] disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] focus-visible:ring-offset-2"
+                  className="inline-flex min-h-[44px] h-11 w-full sm:w-auto sm:flex-1 items-center justify-center gap-2 rounded-full border-0 bg-[#0B0B0B] px-6 text-[14px] font-semibold text-white hover:bg-[#262626] disabled:bg-[#737373] disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] focus-visible:ring-offset-2"
                 >
                   {isBusy ? (
                     <>

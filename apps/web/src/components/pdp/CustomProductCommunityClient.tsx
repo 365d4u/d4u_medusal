@@ -58,8 +58,11 @@ import {
   subscribeSessionChangesWithCache,
 } from '@/lib/feedback-auth-session'
 import {
+  ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX,
   notifyContactMenuOpened,
+  resolveAnchoredContactPopoverPlacement,
   subscribeContactMenuOpened,
+  type AnchoredContactPopoverPlacement,
 } from '@/lib/floating-contact-bus'
 import {
   buildFeedbackLoginHref,
@@ -344,14 +347,107 @@ export function CustomProductCommunityClient({
 
   const howToStartQuotePanelId = useId()
   const [howToStartQuoteOpen, setHowToStartQuoteOpen] = useState(false)
+  const [howToStartQuotePlacement, setHowToStartQuotePlacement] =
+    useState<AnchoredContactPopoverPlacement>('bottom')
+  const [howToStartQuoteMaxHeightPx, setHowToStartQuoteMaxHeightPx] = useState<
+    number | null
+  >(null)
   const howToStartQuoteTriggerRef = useRef<HTMLButtonElement | null>(null)
   const howToStartQuotePanelRef = useRef<HTMLDivElement | null>(null)
+  const howToStartQuoteBodyRef = useRef<HTMLDivElement | null>(null)
+
+  const syncHowToStartQuotePlacement = useCallback(() => {
+    const anchorEl = howToStartQuoteTriggerRef.current
+    if (typeof window === 'undefined' || !anchorEl) return
+    const anchorRect = anchorEl.getBoundingClientRect()
+    const headerEl = document.querySelector('header')
+    const measuredHeaderBottom = headerEl
+      ? headerEl.getBoundingClientRect().bottom
+      : 0
+    const safeHeaderBottom =
+      Number.isFinite(measuredHeaderBottom) && measuredHeaderBottom > 0
+        ? measuredHeaderBottom
+        : 0
+    const stickyBarEl = document.querySelector<HTMLElement>(
+      '[data-pdp-sticky-bar="true"][data-pdp-sticky-visible="true"]'
+    )
+    const measuredStickyTop = stickyBarEl
+      ? stickyBarEl.getBoundingClientRect().top
+      : window.innerHeight
+    const effectiveViewportBottom =
+      Number.isFinite(measuredStickyTop) &&
+      measuredStickyTop > 0 &&
+      measuredStickyTop < window.innerHeight
+        ? measuredStickyTop
+        : window.innerHeight
+    const measuredPanelHeight = howToStartQuotePanelRef.current
+      ? Math.min(
+          howToStartQuotePanelRef.current.scrollHeight ||
+            ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX,
+          ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX
+        )
+      : ANCHORED_CONTACT_PANEL_ESTIMATED_HEIGHT_PX
+    const next = resolveAnchoredContactPopoverPlacement({
+      anchorTop: anchorRect.top,
+      anchorBottom: anchorRect.bottom,
+      viewportHeight: effectiveViewportBottom,
+      headerBottom: safeHeaderBottom,
+      panelHeight: measuredPanelHeight,
+    })
+    setHowToStartQuotePlacement(next.placement)
+    setHowToStartQuoteMaxHeightPx(next.maxHeightPx)
+  }, [])
 
   useEffect(() => {
     return subscribeContactMenuOpened('pdp_how_to_start_quote_cta', () => {
       setHowToStartQuoteOpen(false)
     })
   }, [])
+
+  useEffect(() => {
+    if (!howToStartQuoteOpen) return
+    syncHowToStartQuotePlacement()
+    const frameId = requestAnimationFrame(() => {
+      syncHowToStartQuotePlacement()
+      if (howToStartQuoteBodyRef.current) {
+        howToStartQuoteBodyRef.current.scrollTop = 0
+      }
+      const firstChannel =
+        howToStartQuotePanelRef.current?.querySelector<HTMLElement>(
+          '[data-contact-channel-id="sms"]'
+        )
+      firstChannel?.focus({ preventScroll: true })
+    })
+
+    let syncRaf: number | null = null
+    const schedulePlacementSync = () => {
+      if (syncRaf !== null) return
+      syncRaf = window.requestAnimationFrame(() => {
+        syncRaf = null
+        if (howToStartQuoteTriggerRef.current) {
+          const rect = howToStartQuoteTriggerRef.current.getBoundingClientRect()
+          const headerEl = document.querySelector('header')
+          const headerBottom = headerEl
+            ? Math.max(0, headerEl.getBoundingClientRect().bottom)
+            : 0
+          if (rect.bottom <= headerBottom || rect.top >= window.innerHeight) {
+            setHowToStartQuoteOpen(false)
+            return
+          }
+        }
+        syncHowToStartQuotePlacement()
+      })
+    }
+
+    window.addEventListener('resize', schedulePlacementSync, { passive: true })
+    window.addEventListener('scroll', schedulePlacementSync, { passive: true })
+    return () => {
+      cancelAnimationFrame(frameId)
+      if (syncRaf !== null) cancelAnimationFrame(syncRaf)
+      window.removeEventListener('resize', schedulePlacementSync)
+      window.removeEventListener('scroll', schedulePlacementSync)
+    }
+  }, [howToStartQuoteOpen, syncHowToStartQuotePlacement])
 
   useEffect(() => {
     if (!howToStartQuoteOpen) return
@@ -1531,7 +1627,9 @@ export function CustomProductCommunityClient({
             <section
               aria-label="Ways to start your custom order"
               data-testid="how-to-start-deposit-card"
-              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-5 sm:p-6 space-y-4"
+              className={`rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-5 sm:p-6 space-y-4 ${
+                howToStartQuoteOpen ? 'relative z-[39]' : ''
+              }`}
             >
               <div>
                 <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6B6862]">
@@ -1616,6 +1714,7 @@ export function CustomProductCommunityClient({
                           productId,
                           pageType: 'pdp_custom',
                         })
+                        syncHowToStartQuotePlacement()
                         notifyContactMenuOpened('pdp_how_to_start_quote_cta')
                         setHowToStartQuoteOpen(true)
                       }}
@@ -1627,15 +1726,26 @@ export function CustomProductCommunityClient({
                     {howToStartQuoteOpen ? (
                       <div
                         data-testid="how-to-start-quote-popover-anchor"
-                        className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2.5 z-[39] w-full sm:w-[320px] max-w-[calc(100vw-32px)] text-left"
+                        data-placement={howToStartQuotePlacement}
+                        className={`absolute left-0 sm:left-auto sm:right-0 z-[39] w-full sm:w-[320px] max-w-[calc(100vw-32px)] text-left ${
+                          howToStartQuotePlacement === 'top'
+                            ? 'bottom-full mb-2.5'
+                            : 'top-full mt-2.5'
+                        }`}
                       >
                         <ContactChannelMenuPanel
                           id={howToStartQuotePanelId}
                           panelRef={howToStartQuotePanelRef}
+                          bodyRef={howToStartQuoteBodyRef}
                           pageType="pdp_custom"
                           productId={productId}
                           testIdPrefix="how-to-start-quote"
-                          placement="bottom"
+                          placement={howToStartQuotePlacement}
+                          style={
+                            howToStartQuoteMaxHeightPx
+                              ? { maxHeight: `${howToStartQuoteMaxHeightPx}px` }
+                              : undefined
+                          }
                           onChannelSelect={() => setHowToStartQuoteOpen(false)}
                           onNavigateLinkClick={() =>
                             setHowToStartQuoteOpen(false)
