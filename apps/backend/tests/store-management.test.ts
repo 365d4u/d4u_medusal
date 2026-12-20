@@ -207,9 +207,14 @@ test('Concurrent dual-tab video saves preserve independent slots, reject same-sl
  assert.equal(resDetailConflict.payload.code,'PRODUCT_VIDEO_CONFLICT')
  assert.equal((await service.retrieveProduct()).metadata.legacy.video,detailB)
 
- // Same-URL reuse rejected both in a single request and against existing cover/detail
+ // Same-URL reuse rejected both in a single request and against existing cover/detail (including RFC 3986 unreserved percent-encoding)
+ const encodedCoverA='https://img.3654u.top/test_c365/medusa/%63over-a.mp4'
  await assert.rejects(
   ()=>saveRaw({...baseNonVideo,video:coverA,expected_video:detailB}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ await assert.rejects(
+  ()=>saveRaw({...baseNonVideo,video:encodedCoverA,expected_video:detailB}),
   {message:SAME_PRODUCT_VIDEO_ERROR}
  )
  await assert.rejects(
@@ -220,29 +225,77 @@ test('Concurrent dual-tab video saves preserve independent slots, reject same-sl
   ()=>saveRaw({...baseNonVideo,catalog_cover_video:coverB,expected_catalog_cover_video:coverA,video:coverB,expected_video:detailB}),
   {message:SAME_PRODUCT_VIDEO_ERROR}
  )
+ // Case-sensitive path difference stays allowed (Cover-a.mp4 !== cover-a.mp4)
+ const distinctCaseDetail='https://img.3654u.top/test_c365/medusa/Cover-a.mp4'
+ const resDistinctCase=await saveRaw({...baseNonVideo,video:distinctCaseDetail,expected_video:detailB})
+ assert.equal(resDistinctCase.statusCode,200)
+ assert.equal(resDistinctCase.payload.product.metadata.legacy.video,distinctCaseDetail)
 })
 
-test('Native product metadata validates single and batch writes and clears only the requested cover',()=>{
+test('Native product metadata validates single and batch writes (including all 4 partial DB-merged combinations and RFC 3986 encoding)',async t=>{
+ const oldEnv=process.env
+ const url='postgres://native-video-fixture'
+ process.env={DATABASE_URL:url,BUSINESS_ENVIRONMENT:'test'}
+ t.after(()=>{process.env=oldEnv})
  const cover='https://img.365d4u.com/cover.mp4'
- const existing={catalog_cover_video:cover,legacy:{video:'https://img.365d4u.com/detail.mp4'},marker:true}
- const check=(originalUrl:string,body:unknown,validated=false)=>{
+ const encodedCover='https://img.365d4u.com/%63over.mp4'
+ const detail='https://img.365d4u.com/detail.mp4'
+ const encodedDetail='https://img.365d4u.com/%64etail.mp4'
+ const existing={catalog_cover_video:cover,legacy:{video:detail},marker:true}
+ await productFixture(t,url,'prod_Native1',existing)
+ const check=async(originalUrl:string,body:unknown,validated=false,params?:Record<string,string>)=>{
   let called=false
-  validateNativeProductVideos({originalUrl,[validated?'validatedBody':'body']:body} as any,{} as any,()=>{called=true})
+  await validateNativeProductVideos({originalUrl,params,[validated?'validatedBody':'body']:body} as any,{} as any,()=>{called=true})
   assert.ok(called)
  }
  const invalid={metadata:{catalog_cover_video:'https://img.365d4u.com/cover.jpg'}}
- for(const path of ['/admin/products','/admin/products/prod_1']){
-  assert.throws(()=>check(path,invalid),/HTTPS MP4/)
-  assert.throws(()=>check(path,{metadata:{legacy:{video:'http://img.365d4u.com/detail.mp4'}}}),/HTTPS MP4/)
-  assert.throws(()=>check(path,{metadata:{catalog_cover_video:cover,legacy:{video:cover}}}),{message:SAME_PRODUCT_VIDEO_ERROR})
+ for(const path of ['/admin/products','/admin/products/prod_Native1']){
+  await assert.rejects(()=>check(path,invalid),/HTTPS MP4/)
+  await assert.rejects(()=>check(path,{metadata:{legacy:{video:'http://img.365d4u.com/detail.mp4'}}}),/HTTPS MP4/)
+  await assert.rejects(()=>check(path,{metadata:{catalog_cover_video:cover,legacy:{video:cover}}}),{message:SAME_PRODUCT_VIDEO_ERROR})
+  await assert.rejects(()=>check(path,{metadata:{catalog_cover_video:cover,legacy:{video:encodedCover}}}),{message:SAME_PRODUCT_VIDEO_ERROR})
  }
- for(const key of ['create','update'])assert.throws(()=>check('/admin/products/batch',{[key]:[invalid]}),/HTTPS MP4/)
+ for(const key of ['create','update'])await assert.rejects(()=>check('/admin/products/batch',{[key]:[invalid]}),/HTTPS MP4/)
+
+ // All 4 partial update combinations merging with existing DB metadata (cover=A, detail=B) MUST be rejected:
+ // 1. Single update: catalog_cover_video=B (and encoded %64etail.mp4) when DB has legacy.video=B
+ await assert.rejects(
+  ()=>check('/admin/products/prod_Native1',{metadata:{catalog_cover_video:detail}},true,{id:'prod_Native1'}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ await assert.rejects(
+  ()=>check('/admin/products/prod_Native1',{metadata:{catalog_cover_video:encodedDetail}},true),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // 2. Single update: legacy.video=A (and encoded %63over.mp4) when DB has catalog_cover_video=A
+ await assert.rejects(
+  ()=>check('/admin/products/prod_Native1',{metadata:{legacy:{video:cover}}},true,{id:'prod_Native1'}),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ await assert.rejects(
+  ()=>check('/admin/products/prod_Native1',{metadata:{legacy:{video:encodedCover}}},true),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // 3. Batch update: catalog_cover_video=B when DB has legacy.video=B
+ await assert.rejects(
+  ()=>check('/admin/products/batch',{update:[{id:'prod_Native1',metadata:{catalog_cover_video:detail}}]},true),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // 4. Batch update: legacy.video=A when DB has catalog_cover_video=A
+ await assert.rejects(
+  ()=>check('/admin/products/batch',{update:[{id:'prod_Native1',metadata:{legacy:{video:encodedCover}}}]},true),
+  {message:SAME_PRODUCT_VIDEO_ERROR}
+ )
+ // Swapping both slots in one request (cover=B, detail=A) succeeds cleanly
+ await check('/admin/products/prod_Native1',{metadata:{catalog_cover_video:detail,legacy:{video:cover}}},true,{id:'prod_Native1'})
+ await check('/admin/products/batch',{update:[{id:'prod_Native1',metadata:{catalog_cover_video:detail,legacy:{video:cover}}}]},true)
+
  for(const clear of [null,'']){
   const update={metadata:{catalog_cover_video:clear}}
-  check('/admin/products/prod_1?fields=metadata',update,true)
+  await check('/admin/products/prod_Native1?fields=metadata',update,true)
   assert.deepEqual(mergeMetadata(existing,update.metadata),{legacy:existing.legacy,marker:true})
   const create={metadata:{catalog_cover_video:clear,source:'new'}}
-  check('/admin/products/batch',{create:[create],update:[{metadata:{catalog_cover_video:cover}}]})
+  await check('/admin/products/batch',{create:[create],update:[{metadata:{catalog_cover_video:cover}}]})
   assert.deepEqual(create.metadata,{source:'new'})
  }
 })

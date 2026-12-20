@@ -398,6 +398,21 @@ export interface ProductVideoBaseline {
   video: string
 }
 
+function normalizeUnreservedPercentEncoding(pathname: string): string {
+  return pathname.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => {
+    const code = Number.parseInt(hex, 16)
+    const isUnreserved =
+      (code >= 0x41 && code <= 0x5a) || // A-Z
+      (code >= 0x61 && code <= 0x7a) || // a-z
+      (code >= 0x30 && code <= 0x39) || // 0-9
+      code === 0x2d || // -
+      code === 0x2e || // .
+      code === 0x5f || // _
+      code === 0x7e // ~
+    return isUnreserved ? String.fromCharCode(code) : `%${hex.toUpperCase()}`
+  })
+}
+
 export function normalizeComparableVideoUrl(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
@@ -406,7 +421,7 @@ export function normalizeComparableVideoUrl(raw: string | null | undefined): str
     const parsed = new URL(trimmed)
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
     parsed.hash = ''
-    return parsed.href
+    return `${parsed.origin}${normalizeUnreservedPercentEncoding(parsed.pathname)}${parsed.search}`
   } catch {
     return null
   }

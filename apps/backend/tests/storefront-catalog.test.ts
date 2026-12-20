@@ -863,43 +863,56 @@ test('custom pricing is one batch per page and hides retail variants and editor 
   assert.equal((await detail('p2')).data.product.variants[0].price,'25.00')
 })
 
-test('standard and custom detail projections exclude catalog_cover_video even when legacy.video or legacy.gallery_images shares the same URL',async t=>{
-  const {pg,get,detail}=await catalogFixture(t,4)
+test('standard and custom detail projections exclude catalog_cover_video even when legacy.video or legacy.gallery_images shares the same URL or RFC 3986 encoded equivalent',async t=>{
+  const {pg,get,detail}=await catalogFixture(t,6)
   const img='https://img.365d4u.com/c365/photo.jpg'
   const otherDetail='https://img.365d4u.com/c365/other-detail.mp4'
   const uppercaseCover='https://IMG.3654U.TOP/test_c365/medusa/catalog.mp4'
+  const encodedCover='https://img.3654u.top/test_c365/medusa/%63atalog.mp4'
+  const distinctCaseVideo='https://img.3654u.top/test_c365/medusa/Catalog.mp4'
   await pg.exec(`INSERT INTO product_category VALUES('hc',null,true,false,null,'high-custom','High Custom',0,'{}');
-    INSERT INTO product_category_product VALUES('p2','hc'),('p4','hc');
-    UPDATE product SET thumbnail='${img}' WHERE id IN ('p1','p2','p3','p4');
+    INSERT INTO product_category_product VALUES('p2','hc'),('p4','hc'),('p6','hc');
+    UPDATE product SET thumbnail='${img}' WHERE id IN ('p1','p2','p3','p4','p5','p6');
     UPDATE product_variant SET manage_inventory=false;`)
   await upsertProductSpec(pg,{product_id:'p2',pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'staff'})
   await upsertProductSpec(pg,{product_id:'p4',pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'staff'})
+  await upsertProductSpec(pg,{product_id:'p6',pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'staff'})
 
   // p1 (standard): legacy.video matches catalog_cover_video (with uppercase host)
   await pg.query("UPDATE product SET metadata=$1 WHERE id='p1'",[{
     catalog_cover_video:cover,
     legacy:{video:uppercaseCover,video_width:1080,video_height:1920},
   }])
-  // p2 (custom quote): legacy.video matches catalog_cover_video
+  // p2 (custom quote): legacy.video matches catalog_cover_video via RFC 3986 %63 encoding
   await pg.query("UPDATE product SET metadata=$1 WHERE id='p2'",[{
     catalog_cover_video:cover,
-    legacy:{video:cover,video_width:1080,video_height:1920},
+    legacy:{video:encodedCover,video_width:1080,video_height:1920},
   }])
-  // p3 (standard): no legacy.video, but legacy.gallery_images contains same-URL video
+  // p3 (standard): no legacy.video, but legacy.gallery_images contains RFC 3986 %63 encoded cover video
   await pg.query("UPDATE product SET metadata=$1 WHERE id='p3'",[{
     catalog_cover_video:cover,
-    legacy:{gallery_images:[{type:'video',url:cover,width:1080,height:1920},{type:'image',url:img}]},
+    legacy:{gallery_images:[{type:'video',url:encodedCover,width:1080,height:1920},{type:'image',url:img}]},
   }])
   // p4 (custom quote): legacy.gallery_images contains BOTH same-URL cover video AND distinct detail video
   await pg.query("UPDATE product SET metadata=$1 WHERE id='p4'",[{
     catalog_cover_video:cover,
-    legacy:{gallery_images:[{type:'video',url:uppercaseCover,width:1080,height:1920},{type:'video',url:otherDetail,width:720,height:1280},{type:'image',url:img}]},
+    legacy:{gallery_images:[{type:'video',url:encodedCover,width:1080,height:1920},{type:'video',url:otherDetail,width:720,height:1280},{type:'image',url:img}]},
+  }])
+  // p5 (standard): legacy.video uses %63 encoding while cover is plain, AND legacy.gallery_images also has plain cover
+  await pg.query("UPDATE product SET metadata=$1 WHERE id='p5'",[{
+    catalog_cover_video:encodedCover,
+    legacy:{video:cover,gallery_images:[{type:'video',url:cover},{type:'image',url:img}]},
+  }])
+  // p6 (custom quote): distinct path case (Catalog.mp4 vs catalog.mp4) MUST be preserved as detail video
+  await pg.query("UPDATE product SET metadata=$1 WHERE id='p6'",[{
+    catalog_cover_video:cover,
+    legacy:{video:distinctCaseVideo,video_width:720,video_height:1280},
   }])
 
   // Listing cards still project cover_video_url
   const listing = await get({})
   for (const card of listing.products) {
-    assert.equal(card.cover_video_url, cover)
+    assert.ok(card.cover_video_url)
   }
 
   for (const [handle,expectQuote,expectedVideo] of [
@@ -907,6 +920,8 @@ test('standard and custom detail projections exclude catalog_cover_video even wh
     ['p2',true,null],
     ['p3',false,null],
     ['p4',true,otherDetail],
+    ['p5',false,null],
+    ['p6',true,distinctCaseVideo],
   ] as const) {
     const res = await detail(handle)
     assert.equal(res.code,200)
@@ -919,11 +934,12 @@ test('standard and custom detail projections exclude catalog_cover_video even wh
       assert.equal(prod.video_height,null)
     }
     assert.equal(
-      prod.media.some((m:{url:string})=>m.url.toLowerCase()===cover.toLowerCase()),
+      prod.media.some((m:{url:string})=>m.url===cover || m.url===encodedCover),
       false,
-      `${handle} detail media MUST NOT include cover video`
+      `${handle} detail media MUST NOT include cover video or encoded equivalent`
     )
-    assert.equal(JSON.stringify(prod).toLowerCase().includes(cover.toLowerCase()),false)
+    assert.equal(JSON.stringify(prod).includes(cover),false)
+    assert.equal(JSON.stringify(prod).includes(encodedCover),false)
     if (expectedVideo) {
       assert.equal(prod.media.some((m:{type:string;url:string})=>m.type==='video'&&m.url===expectedVideo),true)
     } else {

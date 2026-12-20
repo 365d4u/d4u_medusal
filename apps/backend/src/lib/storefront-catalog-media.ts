@@ -1,5 +1,6 @@
 import { catalogVideoDimensions, storefrontHttpsUrl, storefrontProductVideoUrl } from '../shared/contracts'
 import type { CatalogProductDetail } from '../shared/contracts'
+import { normalizeComparableVideoUrl } from './admin-product-video'
 
 type Media = CatalogProductDetail['media'][number]
 const publicOrigins = new Set(['https://img.365d4u.com','https://img.3654u.top'])
@@ -12,7 +13,12 @@ function publicMedia(raw: unknown): Media | null {
 }
 
 function excludedCoverVideo(raw: unknown): string | null {
-  return storefrontProductVideoUrl(raw)
+  const validCover = storefrontProductVideoUrl(raw)
+  return validCover ? normalizeComparableVideoUrl(validCover) : null
+}
+
+function matchesExcludedCover(mediaUrl: string, excluded: string | null): boolean {
+  return Boolean(excluded && normalizeComparableVideoUrl(mediaUrl) === excluded)
 }
 
 export function mediaGallery(values: unknown[], excludeCover?: unknown): Media[] {
@@ -20,7 +26,7 @@ export function mediaGallery(values: unknown[], excludeCover?: unknown): Media[]
   const gallery = new Map<string,Media>()
   for (const value of values) {
     const media = publicMedia(typeof value === 'object' && value ? (value as {url?:unknown}).url : value)
-    if (media && (!excluded || media.url !== excluded)) gallery.set(media.url,media)
+    if (media && !matchesExcludedCover(media.url,excluded)) gallery.set(media.url,media)
   }
   return [...gallery.values()]
 }
@@ -35,7 +41,7 @@ export function catalogCardVideo(
   const legacy = metadata?.legacy
   for (const source of [legacy,metadata]) {
     const media = publicMedia(source?.video)
-    if (media?.type === 'video' && (!excluded || media.url !== excluded)) {
+    if (media?.type === 'video' && !matchesExcludedCover(media.url,excluded)) {
       return {video_url:media.url,...catalogVideoDimensions(source?.video_width,source?.video_height)}
     }
   }
@@ -43,7 +49,7 @@ export function catalogCardVideo(
     for (const item of legacy.gallery_images) {
       if (item?.type !== 'video') continue
       const media = publicMedia(item.url)
-      if (media?.type !== 'video' || (excluded && media.url === excluded)) continue
+      if (media?.type !== 'video' || matchesExcludedCover(media.url,excluded)) continue
       // A rejected primary URL may describe a different clip than this gallery entry.
       const useLegacySize = item.width == null && item.height == null && !legacy.video
       const dimensions = useLegacySize ? catalogVideoDimensions(legacy.video_width,legacy.video_height)

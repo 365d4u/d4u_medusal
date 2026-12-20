@@ -588,11 +588,21 @@ test('Product metadata shallow merge preserves unrelated top-level and legacy ke
   assert.equal(Object.hasOwn(onlyCoverChanged, 'video'), false)
   assert.equal(Object.hasOwn(onlyCoverChanged, 'expected_video'), false)
 
-  // Duplicate URL detection normalizes host case & fragment
+  // Duplicate URL detection normalizes host case, fragment, and RFC 3986 unreserved percent-encoding while preserving path case & reserved %2F
   assert.equal(normalizeComparableVideoUrl('https://IMG.365D4U.COM/clip.mp4#t=1'), 'https://img.365d4u.com/clip.mp4')
+  assert.equal(normalizeComparableVideoUrl('https://img.3654u.top/test_c365/medusa/%63atalog.mp4'), 'https://img.3654u.top/test_c365/medusa/catalog.mp4')
+  assert.equal(normalizeComparableVideoUrl('https://img.3654u.top/test_c365/medusa/%2f%e5%9b%be.mp4'), 'https://img.3654u.top/test_c365/medusa/%2F%E5%9B%BE.mp4')
   assert.equal(
     areProductVideoUrlsDuplicate('https://img.365d4u.com/clip.mp4', 'https://IMG.365D4U.COM/clip.mp4'),
     true
+  )
+  assert.equal(
+    areProductVideoUrlsDuplicate('https://img.3654u.top/test_c365/medusa/catalog.mp4', 'https://img.3654u.top/test_c365/medusa/%63atalog.mp4'),
+    true
+  )
+  assert.equal(
+    areProductVideoUrlsDuplicate('https://img.3654u.top/test_c365/medusa/Catalog.mp4', 'https://img.3654u.top/test_c365/medusa/%63atalog.mp4'),
+    false
   )
   assert.equal(
     areProductVideoUrlsDuplicate('https://img.365d4u.com/cover.mp4', 'https://img.365d4u.com/detail.mp4'),
