@@ -237,19 +237,64 @@ function createMockMedusaForCoverVideo(mockPortRef: { port: number }) {
       const body = await readJsonBody(req)
       state.savedAttrPayloads.push(body)
       const nextAttrs = (body.attributes || {}) as Record<string, unknown>
-      const cover = typeof nextAttrs.catalog_cover_video === 'string' && nextAttrs.catalog_cover_video.trim()
-        ? nextAttrs.catalog_cover_video.trim()
-        : null
+      const normBaseline = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+      if (
+        nextAttrs.expected_catalog_cover_video !== undefined &&
+        normBaseline(nextAttrs.expected_catalog_cover_video) !== normBaseline(state.attrs.catalog_cover_video)
+      ) {
+        return sendJson(409, {
+          code: 'PRODUCT_VIDEO_CONFLICT',
+          message: 'Home & catalog cover video was updated by another session.',
+        })
+      }
+      if (
+        nextAttrs.expected_video !== undefined &&
+        normBaseline(nextAttrs.expected_video) !== normBaseline(state.attrs.video)
+      ) {
+        return sendJson(409, {
+          code: 'PRODUCT_VIDEO_CONFLICT',
+          message: 'Product detail showcase video was updated by another session.',
+        })
+      }
+
+      const nextCover =
+        nextAttrs.catalog_cover_video === undefined
+          ? state.attrs.catalog_cover_video
+          : typeof nextAttrs.catalog_cover_video === 'string' && nextAttrs.catalog_cover_video.trim()
+            ? nextAttrs.catalog_cover_video.trim()
+            : null
+      const nextDetail =
+        nextAttrs.video === undefined
+          ? state.attrs.video
+          : typeof nextAttrs.video === 'string'
+            ? nextAttrs.video.trim()
+            : ''
+
+      if (nextCover && nextDetail && nextCover.toLowerCase() === nextDetail.toLowerCase()) {
+        return sendJson(400, {
+          message: 'Home & catalog cover video and product detail showcase video cannot use the same video URL.',
+        })
+      }
+
+      const {
+        catalog_cover_video: _c,
+        video: _v,
+        expected_catalog_cover_video: _ec,
+        expected_video: _ev,
+        ...restAttrs
+      } = nextAttrs
+
       state.attrs = {
         ...state.attrs,
-        ...(nextAttrs as typeof state.attrs),
-        catalog_cover_video: cover,
+        ...(restAttrs as Partial<typeof state.attrs>),
+        catalog_cover_video: nextCover,
+        video: nextDetail,
       }
       return sendJson(200, {
         product: {
           ...product,
           metadata: {
-            ...(cover ? { catalog_cover_video: cover } : {}),
+            ...(nextCover ? { catalog_cover_video: nextCover } : {}),
             legacy: { video: state.attrs.video },
           },
         },
@@ -359,7 +404,10 @@ test('Item 319 Admin Product Videos Card: static guard + independent cover/detai
     const consoleErrors: string[] = []
     const pageErrors: string[] = []
     page.on('console', msg => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text())
+      if (msg.type() === 'error') {
+        if (/status of 409/.test(msg.text())) return
+        consoleErrors.push(msg.text())
+      }
     })
     page.on('pageerror', err => pageErrors.push(err.message))
 
@@ -440,7 +488,7 @@ test('Item 319 Admin Product Videos Card: static guard + independent cover/detai
       assert.equal(firstSavedAttrs.video, 'https://img.365d4u.com/new-detail-showcase.mp4')
       assert.equal(firstSavedAttrs.cd_no, 'CD-319')
 
-      // Clear cover video independently and save -> clears catalog_cover_video while preserving detail video
+      // Clear cover video independently and save -> clears catalog_cover_video while omitting unchanged detail video
       await page.click('[data-testid="cover-video-clear-btn"]')
       assert.equal(await page.inputValue('[data-testid="cover-video-url-input"]'), '')
       assert.equal(await page.locator('[data-testid="cover-video-preview"]').count(), 0)
@@ -450,7 +498,86 @@ test('Item 319 Admin Product Videos Card: static guard + independent cover/detai
       assert.equal(state.savedAttrPayloads.length, 2)
       const secondSavedAttrs = state.savedAttrPayloads[1].attributes as Record<string, unknown>
       assert.equal(secondSavedAttrs.catalog_cover_video, '')
-      assert.equal(secondSavedAttrs.video, 'https://img.365d4u.com/new-detail-showcase.mp4')
+      assert.equal(secondSavedAttrs.expected_catalog_cover_video, 'https://img.365d4u.com/uploaded-receipt_1.mp4')
+      assert.equal(Object.hasOwn(secondSavedAttrs, 'video'), false, 'Unchanged detail video must be omitted')
+      assert.equal(state.attrs.video, 'https://img.365d4u.com/new-detail-showcase.mp4')
+    })
+
+    await t.test('3. Dual-tab concurrent save: Tab A saves cover, Tab B saves ONLY detail -> both preserved + same-slot 409 + same-URL guard', async () => {
+      // Reset server product to blank video slots so both tabs load an identical empty baseline
+      state.attrs.catalog_cover_video = null
+      state.attrs.video = ''
+
+      const tabA = await context.newPage()
+      const tabB = await context.newPage()
+      for (const tab of [tabA, tabB]) {
+        tab.setDefaultTimeout(12_000)
+        await tab.route('https://img.365d4u.com/**', route =>
+          route.fulfill({ status: 200, contentType: 'video/mp4', body: Buffer.alloc(16) })
+        )
+        await tab.route('https://img.3654u.top/**', route =>
+          route.fulfill({ status: 200, contentType: 'video/mp4', body: Buffer.alloc(16) })
+        )
+        await tab.route('**/favicon.ico', route => route.fulfill({ status: 204, body: '' }))
+        await tab.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
+        await tab.click('[data-testid="edit-product-btn-prod_cover_319"]')
+        await tab.waitForSelector('[data-testid="product-editor-sheet"]')
+        await tab.click('[data-testid="product-sheet-tab-media"]')
+        await tab.waitForSelector('[data-testid="product-videos-card"]')
+      }
+
+      // Tab A sets ONLY cover video and saves
+      const coverA = 'https://img.365d4u.com/tab-a-cover.mp4'
+      const detailB = 'https://img.365d4u.com/tab-b-detail.mp4'
+      const payloadCountBeforeA = state.savedAttrPayloads.length
+      await tabA.fill('[data-testid="cover-video-url-input"]', coverA)
+      await tabA.click('[data-testid="save-product-videos-btn"]')
+      await tabA.waitForTimeout(300)
+      assert.equal(state.savedAttrPayloads.length, payloadCountBeforeA + 1)
+      const attrsA = state.savedAttrPayloads[payloadCountBeforeA].attributes as Record<string, unknown>
+      assert.equal(attrsA.catalog_cover_video, coverA)
+      assert.equal(attrsA.expected_catalog_cover_video, '')
+      assert.equal(Object.hasOwn(attrsA, 'video'), false)
+      assert.equal(state.attrs.catalog_cover_video, coverA)
+
+      // Tab B (still open from empty baseline!) edits ONLY detail video and saves -> MUST NOT clear coverA!
+      await tabB.fill('[data-testid="detail-video-url-input"]', detailB)
+      await tabB.click('[data-testid="save-product-videos-btn"]')
+      await tabB.waitForTimeout(300)
+      assert.equal(state.savedAttrPayloads.length, payloadCountBeforeA + 2)
+      const attrsB = state.savedAttrPayloads[payloadCountBeforeA + 1].attributes as Record<string, unknown>
+      assert.equal(Object.hasOwn(attrsB, 'catalog_cover_video'), false, 'Tab B MUST NOT send stale catalog_cover_video')
+      assert.equal(attrsB.video, detailB)
+      assert.equal(attrsB.expected_video, '')
+      assert.equal(state.attrs.catalog_cover_video, coverA, 'Cover A must survive Tab B detail-only save!')
+      assert.equal(state.attrs.video, detailB)
+      // Tab B immediately reflects Tab A's saved cover video from response
+      assert.equal(await tabB.inputValue('[data-testid="cover-video-url-input"]'), coverA)
+
+      // Same-slot concurrent conflict: Tab A (stale cover baseline = coverA) vs server mutated to coverServer
+      const coverServer = 'https://img.365d4u.com/server-updated-cover.mp4'
+      const coverDraft = 'https://img.365d4u.com/tab-a-conflict-draft.mp4'
+      state.attrs.catalog_cover_video = coverServer
+      await tabA.fill('[data-testid="cover-video-url-input"]', coverDraft)
+      await tabA.click('[data-testid="save-product-videos-btn"]')
+      await tabA.waitForSelector('[data-testid="videos-conflict-alert"]')
+      // Draft preserved until user clicks Refresh Latest
+      assert.equal(await tabA.inputValue('[data-testid="cover-video-url-input"]'), coverDraft)
+      await tabA.click('[data-testid="videos-conflict-refresh-btn"]')
+      await tabA.waitForTimeout(300)
+      assert.equal(await tabA.inputValue('[data-testid="cover-video-url-input"]'), coverServer)
+      assert.equal(await tabA.locator('[data-testid="videos-conflict-alert"]').count(), 0)
+
+      // Same-URL frontend validation: entering identical URL in both slots shows warning & sends 0 requests
+      const callsBeforeDup = state.savedAttrPayloads.length
+      await tabA.fill('[data-testid="detail-video-url-input"]', coverServer.replace('img.365d4u.com', 'IMG.365D4U.COM'))
+      await tabA.waitForSelector('[data-testid="videos-same-url-error"]')
+      await tabA.click('[data-testid="save-product-videos-btn"]')
+      await tabA.waitForTimeout(250)
+      assert.equal(state.savedAttrPayloads.length, callsBeforeDup, 'Duplicate URL must be blocked client-side')
+
+      await tabA.close()
+      await tabB.close()
     })
 
     await context.close()

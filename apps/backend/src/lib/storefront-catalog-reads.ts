@@ -78,6 +78,7 @@ export async function productDetail(db: Pool, channels: string[], handle: string
     p.description,coalesce(p.metadata->>'specifications',p.metadata#>>'{legacy,specifications}') AS specifications,
     p.metadata#>'{legacy,gallery_images}' AS gallery,p.metadata#>>'{legacy,image}' AS legacy_image,
     p.metadata#>>'{legacy,video}' AS video,
+    p.metadata->'catalog_cover_video' AS catalog_cover_video,
     ARRAY(SELECT i.url FROM image i WHERE i.product_id=p.id AND i.deleted_at IS NULL ORDER BY i.rank,i.id) AS images,
     ARRAY(SELECT jsonb_build_object('id',o.id,'title',o.title,'values',ARRAY(
       SELECT DISTINCT val.value FROM product_variant v JOIN product_variant_option vo ON vo.variant_id=v.id

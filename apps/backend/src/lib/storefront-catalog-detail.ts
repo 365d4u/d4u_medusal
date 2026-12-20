@@ -1,5 +1,5 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
-import type { CatalogContextResponse, CatalogProductDetailResponse } from '../shared/contracts'
+import { storefrontProductVideoUrl, type CatalogContextResponse, type CatalogProductDetailResponse } from '../shared/contracts'
 import { managementDb } from './store-management'
 import { allowedSalesChannels, catalogRegion, productDetail } from './storefront-catalog-reads'
 import { cachedDetailContext } from './storefront-context-cache'
@@ -44,8 +44,9 @@ export async function catalogDetail(scope: MedusaContainer, context: CatalogCont
     return {redirect_to:'/product/'+encodeURIComponent(alias.handle)}
   }
   // Both standard and custom details reuse card pricing, never the listing-only cover.
+  const excludedCover = storefrontProductVideoUrl(details.catalog_cover_video ?? details.metadata?.catalog_cover_video)
   const {cover_video_url: _cover, ...card} = await detailCard(scope,db,details,details.channel_ids,context.region)
   return {region:context.region,product:{...card,description:plainText(details.description),specifications:plainText(details.specifications),
-    media:mediaGallery([card.thumbnail,...details.images,details.legacy_image,...(Array.isArray(details.gallery) ? details.gallery : []),details.video,card.video_url]),
+    media:mediaGallery([card.thumbnail,...details.images,details.legacy_image,...(Array.isArray(details.gallery) ? details.gallery : []),details.video,card.video_url], excludedCover),
     options:details.options,categories:details.categories,tags:details.tags}}
 }

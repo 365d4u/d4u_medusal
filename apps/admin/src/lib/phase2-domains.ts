@@ -393,6 +393,122 @@ export function normalizeProductAttributes(
   }
 }
 
+export interface ProductVideoBaseline {
+  catalog_cover_video: string
+  video: string
+}
+
+export function normalizeComparableVideoUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+    parsed.hash = ''
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+export function areProductVideoUrlsDuplicate(
+  coverVideo: string | null | undefined,
+  detailVideo: string | null | undefined
+): boolean {
+  const normCover = normalizeComparableVideoUrl(coverVideo)
+  const normDetail = normalizeComparableVideoUrl(detailVideo)
+  return Boolean(normCover && normDetail && normCover === normDetail)
+}
+
+/**
+ * Builds a partial-video save payload for `POST /api/admin/store-management/product-attributes`:
+ * - Always submits non-video extended attributes.
+ * - Includes `catalog_cover_video` + `expected_catalog_cover_video` ONLY if the cover slot changed
+ *   relative to its loaded baseline (never silently clears another session's newly saved cover).
+ * - Includes `video` + `expected_video` ONLY if the detail showcase slot changed relative to baseline.
+ */
+export function buildProductAttributesSavePayload(
+  current: ProductAttributesRecord,
+  baseline: ProductVideoBaseline
+): Record<string, unknown> {
+  const normalized = normalizeProductAttributes(current)
+  const payload: Record<string, unknown> = {
+    specifications: normalized.specifications,
+    short_description: normalized.short_description,
+    personal_summary: normalized.personal_summary,
+    checkout_summary: normalized.checkout_summary,
+    cd_no: normalized.cd_no,
+    is_semi: normalized.is_semi,
+    is_ready_to_ship: normalized.is_ready_to_ship,
+    semi_deposit: normalized.semi_deposit,
+    full_payment_only: normalized.full_payment_only,
+    semi_full_payment_only: normalized.semi_full_payment_only,
+    show_on_checkout: normalized.show_on_checkout,
+    sort: normalized.sort,
+  }
+
+  const nextCover = normalized.catalog_cover_video.trim()
+  const baseCover = baseline.catalog_cover_video.trim()
+  if (nextCover !== baseCover) {
+    payload.catalog_cover_video = nextCover
+    payload.expected_catalog_cover_video = baseCover
+  }
+
+  const nextDetail =
+    normalized.video === baseline.video ? normalized.video : normalized.video.trim()
+  if (nextDetail !== baseline.video) {
+    payload.video = nextDetail
+    payload.expected_video = baseline.video
+  }
+
+  return payload
+}
+
+export function resolveSavedProductAttributesFromResponse(
+  submittedAttrs: ProductAttributesRecord,
+  previousBaseline: ProductVideoBaseline,
+  responseProduct: Pick<AdminProductSummary, 'metadata'> | undefined
+): { attrs: ProductAttributesRecord; baseline: ProductVideoBaseline } {
+  const normalized = normalizeProductAttributes(submittedAttrs)
+  const meta =
+    responseProduct?.metadata &&
+    typeof responseProduct.metadata === 'object' &&
+    !Array.isArray(responseProduct.metadata)
+      ? (responseProduct.metadata as Record<string, unknown>)
+      : null
+  const legacy =
+    meta?.legacy && typeof meta.legacy === 'object' && !Array.isArray(meta.legacy)
+      ? (meta.legacy as Record<string, unknown>)
+      : null
+
+  const coverVideo = meta
+    ? typeof meta.catalog_cover_video === 'string'
+      ? meta.catalog_cover_video
+      : ''
+    : normalized.catalog_cover_video.trim()
+
+  const detailVideo = legacy
+    ? typeof legacy.video === 'string'
+      ? legacy.video
+      : ''
+    : normalized.video === previousBaseline.video
+      ? previousBaseline.video
+      : normalized.video.trim()
+
+  return {
+    attrs: {
+      ...normalized,
+      catalog_cover_video: coverVideo,
+      video: detailVideo,
+    },
+    baseline: {
+      catalog_cover_video: coverVideo,
+      video: detailVideo,
+    },
+  }
+}
+
 /**
  * Safely shallow-merges a metadata patch (and nested `legacy` patch) into existing product metadata,
  * guaranteeing unrelated top-level keys and unknown `metadata.legacy.*` keys are NEVER wiped.

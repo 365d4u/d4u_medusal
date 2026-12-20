@@ -40,6 +40,8 @@ import {
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import {
+  areProductVideoUrlsDuplicate,
+  buildProductAttributesSavePayload,
   buildProductPricingFormState,
   buildVariantPriceUpdatePayload,
   formatVariantPriceSummary,
@@ -51,6 +53,7 @@ import {
   PRODUCT_ATTRIBUTE_TEXT_KEYS,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
+  resolveSavedProductAttributesFromResponse,
   updateProductPricingDeposit,
   updateProductPricingMode,
   updateProductPricingSelfServe,
@@ -58,6 +61,7 @@ import {
   validateR2PresignedPutUrl,
   validateVideoFileForR2,
   type ProductPricingFormState,
+  type ProductVideoBaseline,
 } from '@/lib/phase2-domains'
 import {
   buildCreateProductInitialVariants,
@@ -117,7 +121,7 @@ const inFlightPricingSaves = new Map<
   string,
   Promise<{ product_id: string; spec: CustomProductPricingSpec }>
 >()
-const inFlightAttrSaves = new Map<string, Promise<ProductAttributesRecord>>()
+const inFlightAttrSaves = new Map<string, Promise<unknown>>()
 const inFlightMediaSaves = new Map<string, Promise<AdminProductSummary>>()
 // P1-6: Track in-flight variant price saves across sheet close/reopen by `${productId}:${variantId}`
 const inFlightVariantSaves = new Map<string, Promise<AdminProductSummary | undefined>>()
@@ -273,7 +277,10 @@ export function ProductEditorSheet({
     catalog_cover_video: null,
     video: null,
   })
-  const loadedDetailVideoRef = React.useRef<string>('')
+  const attrsVideoBaselineRef = React.useRef<ProductVideoBaseline>({
+    catalog_cover_video: '',
+    video: '',
+  })
   const mountedRef = React.useRef(true)
 
   React.useEffect(() => {
@@ -356,10 +363,15 @@ export function ProductEditorSheet({
     catalog_cover_video: null,
     video: null,
   })
+  const [videoConflictMessage, setVideoConflictMessage] = React.useState<string | null>(null)
   const coverVideoFileInputRef = React.useRef<HTMLInputElement | null>(null)
   const detailVideoFileInputRef = React.useRef<HTMLInputElement | null>(null)
   const anyVideoUploading = Boolean(
     videoUploadStatusBySlot.catalog_cover_video || videoUploadStatusBySlot.video
+  )
+  const isDuplicateVideoUrl = React.useMemo(
+    () => Boolean(attrs && areProductVideoUrlsDuplicate(attrs.catalog_cover_video, attrs.video)),
+    [attrs]
   )
 
   const categoryTree = React.useMemo(() => projectCategoryTree(categories), [categories])
@@ -459,9 +471,13 @@ export function ProductEditorSheet({
       const res = await adminApi.getProductAttributes(targetId, signal)
       if (signal?.aborted || seq !== reqSeqRef.current) return
       const normalized = normalizeProductAttributes(res.attributes)
-      loadedDetailVideoRef.current = normalized.video
+      attrsVideoBaselineRef.current = {
+        catalog_cover_video: normalized.catalog_cover_video,
+        video: normalized.video,
+      }
       setAttrs(normalized)
       setAttrsDirty(false)
+      setVideoConflictMessage(null)
       setAttrsLoadState({ status: 'loaded', loadedProductId: targetId })
     } catch (err) {
       if (signal?.aborted || seq !== reqSeqRef.current) return
@@ -555,6 +571,7 @@ export function ProductEditorSheet({
     setActiveId(productId)
     setVideoUploadStatusBySlot({ catalog_cover_video: null, video: null })
     setVideoUploadErrorBySlot({ catalog_cover_video: null, video: null })
+    setVideoConflictMessage(null)
     if (!open) return
     if (productId) {
       void loadAll(productId)
@@ -589,7 +606,7 @@ export function ProductEditorSheet({
       setPricingDirty(false)
       setAttrsLoadState({ status: 'idle', loadedProductId: null })
       setAttrs(null)
-      loadedDetailVideoRef.current = ''
+      attrsVideoBaselineRef.current = { catalog_cover_video: '', video: '' }
       setAttrsDirty(false)
       setDrawerTab('basic')
     }
@@ -1205,6 +1222,7 @@ export function ProductEditorSheet({
   const updateVideoField = (slot: VideoSlotKey, value: string) => {
     if (!isAttrsLoaded || !canWriteAttrs) return
     setVideoUploadErrorBySlot(prev => (prev[slot] ? { ...prev, [slot]: null } : prev))
+    setVideoConflictMessage(null)
     setAttrs(prev => (prev ? { ...prev, [slot]: value } : prev))
     setAttrsDirty(true)
   }
@@ -1230,21 +1248,26 @@ export function ProductEditorSheet({
     if (!activeId || !isAttrsLoaded || !attrs) return
     if (!canWriteAttrs || savingAttrs || anyVideoUploading || inFlightAttrSaves.has(activeId)) return
 
-    const seq = reqSeqRef.current
-    const targetId = activeId
-    const baseNormalized = normalizeProductAttributes(attrs)
-    const normalized: ProductAttributesRecord = {
-      ...baseNormalized,
-      catalog_cover_video: baseNormalized.catalog_cover_video.trim(),
-      video:
-        baseNormalized.video === loadedDetailVideoRef.current
-          ? baseNormalized.video
-          : baseNormalized.video.trim(),
+    if (areProductVideoUrlsDuplicate(attrs.catalog_cover_video, attrs.video)) {
+      toast.error(
+        t(
+          '首页/目录封面视频不能与商品详情展示视频使用同一地址，请更换其中一个视频链接',
+          'Home & catalog cover video cannot use the same URL as the product detail showcase video.'
+        )
+      )
+      return
     }
 
+    const seq = reqSeqRef.current
+    const targetId = activeId
+    const previousBaseline = { ...attrsVideoBaselineRef.current }
+    const payload = buildProductAttributesSavePayload(attrs, previousBaseline)
+
     const savePromise = adminApi
-      .updateProductAttributes(targetId, normalized)
-      .then(() => normalized)
+      .updateProductAttributes(targetId, payload)
+      .then(res =>
+        resolveSavedProductAttributesFromResponse(attrs, previousBaseline, res.product)
+      )
       .finally(() => {
         if (inFlightAttrSaves.get(targetId) === savePromise) {
           inFlightAttrSaves.delete(targetId)
@@ -1253,20 +1276,30 @@ export function ProductEditorSheet({
 
     inFlightAttrSaves.set(targetId, savePromise)
     setSavingAttrs(true)
+    setVideoConflictMessage(null)
 
     try {
-      const saved = await savePromise
+      const resolved = await savePromise
       if (!mountedRef.current || seq !== reqSeqRef.current) return
-      loadedDetailVideoRef.current = saved.video
-      setAttrs(saved)
+      attrsVideoBaselineRef.current = resolved.baseline
+      setAttrs(resolved.attrs)
       setAttrsDirty(false)
+      setVideoConflictMessage(null)
       toast.success(
         source === 'videos'
           ? t('商品视频已保存', 'Product videos saved')
           : t('扩展属性与商品视频已保存', 'Extended attributes & videos saved')
       )
     } catch (err) {
-      if (mountedRef.current) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
+      if (err instanceof AdminApiError && err.status === 409) {
+        const conflictMsg = t(
+          '该商品的视频配置刚被其他页面更新，您的当前编辑已保留。请点击「刷新最新配置」确认最新内容后再重新保存。',
+          'This product’s video configuration was updated by another session. Your current draft has been kept — refresh to load the latest version before saving again.'
+        )
+        setVideoConflictMessage(conflictMsg)
+        toast.error(conflictMsg)
+      } else {
         toast.error(
           err instanceof Error
             ? err.message
@@ -2697,6 +2730,42 @@ export function ProductEditorSheet({
                       </Alert>
                     ) : (
                       <div className="space-y-4">
+                        {videoConflictMessage && (
+                          <Alert variant="warning" data-testid="videos-conflict-alert">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertTitle>
+                              {t('视频配置存在并发更新冲突', 'Concurrent Video Update Detected')}
+                            </AlertTitle>
+                            <AlertDescription className="mt-1.5 flex flex-col gap-2.5">
+                              <span>{videoConflictMessage}</span>
+                              {activeId && (
+                                <div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => void loadAttrsSection(activeId)}
+                                    data-testid="videos-conflict-refresh-btn"
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                    {t('刷新最新配置', 'Refresh Latest')}
+                                  </Button>
+                                </div>
+                              )}
+                            </AlertDescription>
+                          </Alert>
+                        )}
+                        {isDuplicateVideoUrl && (
+                          <Alert variant="destructive" data-testid="videos-same-url-error">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertDescription>
+                              {t(
+                                '首页/目录封面视频不能与商品详情展示视频使用同一地址，请更换其中一个视频链接。',
+                                'Home & catalog cover video cannot use the same URL as the product detail showcase video. Please use different video links.'
+                              )}
+                            </AlertDescription>
+                          </Alert>
+                        )}
                         {(
                           [
                             {

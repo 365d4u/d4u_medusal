@@ -107,11 +107,12 @@ function productCard(entry: Candidate, variants: any[], holds: any[], currency: 
     price:majorPrice.format(price),compare_at_price:original != null && original>price ? majorPrice.format(original) : null,
     in_stock:availableIn(channel),sale:saleView(offer),
   }))
+  const coverVideo = storefrontProductVideoUrl(p.catalog_cover_video ?? p.metadata?.catalog_cover_video)
   return {
     id:entry.id,sales_channel_id:channel,region_id:p.region_id,handle:p.handle, title:p.title, subtitle:p.subtitle ?? null, thumbnail,
     hover_image:p.images?.find(img=>img.url && img.url !== thumbnail)?.url ?? null,
-    ...(!detail && {cover_video_url:storefrontProductVideoUrl(p.catalog_cover_video ?? p.metadata?.catalog_cover_video)}),
-    ...catalogCardVideo(p.metadata),
+    ...(!detail && {cover_video_url:coverVideo}),
+    ...catalogCardVideo(p.metadata, detail ? {excludeCover:coverVideo} : undefined),
     currency_code:currency, from_price:first ? majorPrice.format(first.price) : null,
     compare_at_price:first?.original != null && first.original > first.price ? majorPrice.format(first.original) : null,
     has_price_range:new Set(pool.map(v=>v.price)).size > 1, is_ready_to_ship:entry.ready,
