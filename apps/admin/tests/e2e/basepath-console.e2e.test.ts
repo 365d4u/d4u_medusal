@@ -900,6 +900,19 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200),
         `Expected ${BASE_PATH}/api/admin/store-management/website 200`
       )
+      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForFunction(() => {
+        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
+        return /已开启|Enabled/.test(badge)
+      })
+      assert.ok(
+        seenApiRequests.some(
+          r => r.method === 'POST' && r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200
+        ),
+        `Expected POST ${BASE_PATH}/api/admin/store-management/website 200 for Crisp toggle`
+      )
 
       // 3e. Payment Bills workbench + PDF export under basePath
       await page.goto(`${subpathBaseUrl}/invoices`, { waitUntil: 'networkidle' })
@@ -919,19 +932,6 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
       assert.ok(
         seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/payment-bills/pdf` && r.status === 200),
         `Expected ${BASE_PATH}/api/admin/payment-bills/pdf 200`
-      )
-      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
-      await page.click('[data-testid="crisp-enabled-switch"]')
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForFunction(() => {
-        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
-        return /已开启|Enabled/.test(badge)
-      })
-      assert.ok(
-        seenApiRequests.some(
-          r => r.method === 'POST' && r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200
-        ),
-        'Expected POST /test-admin/api/admin/store-management/website 200 for Crisp toggle'
       )
 
       // Assert zero root /api/* leaks, zero API errors, zero pageerror, zero console.error
