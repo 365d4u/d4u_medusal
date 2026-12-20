@@ -1230,9 +1230,29 @@ export function translateNativeProviderId(
     return isEn ? 'Payment Gateway' : '支付通道'
   }
   const normalized = providerId.trim().toLowerCase()
-  if (normalized.includes('paypal')) return 'PayPal'
+  if (normalized === 'paypal_pay_in_4') return 'PayPal Pay in 4'
+  if (normalized.includes('paypal') || normalized === 'ppcp-gateway') return 'PayPal'
   if (normalized.includes('stripe')) return 'Stripe'
-  if (normalized.includes('oceanpayment') || normalized.includes('ocean')) return 'Oceanpayment'
+  if (
+    normalized.includes('applepay') ||
+    normalized.includes('apple pay') ||
+    normalized.includes('apple_pay')
+  ) {
+    return 'Apple Pay'
+  }
+  if (normalized.includes('klarna') || normalized.includes('klarana')) return 'Klarna'
+  if (normalized.includes('afterpay')) return 'Afterpay'
+  if (normalized.includes('affirm')) return 'Affirm'
+  if (normalized === 'ocean_card') return isEn ? 'Card' : '银行卡'
+  if (normalized === 'bank_wire') return isEn ? 'Bank Transfer' : '银行转账'
+  if (normalized === 'manual_recorded') return isEn ? 'Offline Payment' : '线下付款'
+  if (
+    normalized.includes('oceanpayment') ||
+    normalized.includes('ocean') ||
+    normalized === 'credit card'
+  ) {
+    return isEn ? 'Oceanpayment Card' : 'Oceanpayment 银行卡'
+  }
   if (normalized.includes('system_default') || normalized === 'manual') {
     return isEn ? 'System Default' : '系统默认通道'
   }

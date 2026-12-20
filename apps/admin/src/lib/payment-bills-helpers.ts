@@ -190,26 +190,76 @@ export function translateBillRiskReason(reason: string, locale: AdminLocale = 'z
   return (locale === 'en' ? en[reason] : zh[reason]) ?? reason
 }
 
+const PAYPAL_GATEWAYS = new Set([
+  'pp_paypal_paypal',
+  'ppcp-gateway',
+  'paypal',
+  'paypal_ppcp',
+])
+
+const OCEANPAYMENT_CARD_GATEWAYS = new Set([
+  'pp_oceanpayment_oceanpayment',
+  'oceancreditcard',
+  'oceancreditcardonepage',
+  'oceanpayment',
+  'credit card',
+])
+
+const APPLE_PAY_GATEWAYS = new Set([
+  'pp_oceanpayment-applepay_oceanpayment',
+  'oceanapplepay',
+  'ocean_applepay',
+  'oceanpayment_applepay',
+  'applepay',
+  'apple pay',
+])
+
+const KLARNA_GATEWAYS = new Set([
+  'klarna',
+  'pp_oceanpayment-klarna_oceanpayment',
+  'oceanpayment_klarana',
+  'oceanpayment_klarna',
+  'oceanklarna',
+])
+
+const AFTERPAY_GATEWAYS = new Set([
+  'afterpay',
+  'pp_oceanpayment-afterpay_oceanpayment',
+  'oceanpayment_afterpay',
+  'oceanafterpay',
+  'cash app afterpay',
+])
+
 export function translateBillGateway(
   gateway: string | null | undefined,
   locale: AdminLocale = 'zh-CN'
 ): string {
   if (!gateway) return '—'
   const key = gateway.trim().toLowerCase()
-  if (key === 'pp_paypal_paypal' || key === 'ppcp-gateway' || key === 'paypal' || key === 'paypal_ppcp') {
+  if (!key) return '—'
+  if (PAYPAL_GATEWAYS.has(key)) {
     return 'PayPal'
   }
   if (key === 'paypal_pay_in_4') {
     return 'PayPal Pay in 4'
   }
-  if (key === 'pp_oceanpayment_oceanpayment' || key === 'oceancreditcard' || key === 'oceanpayment') {
+  if (OCEANPAYMENT_CARD_GATEWAYS.has(key)) {
     return locale === 'en' ? 'Oceanpayment Card' : 'Oceanpayment 银行卡'
   }
   if (key === 'ocean_card') {
     return locale === 'en' ? 'Card' : '银行卡'
   }
-  if (key === 'pp_oceanpayment-applepay_oceanpayment' || key === 'oceanapplepay' || key === 'ocean_applepay') {
+  if (APPLE_PAY_GATEWAYS.has(key)) {
     return 'Apple Pay'
+  }
+  if (KLARNA_GATEWAYS.has(key)) {
+    return 'Klarna'
+  }
+  if (AFTERPAY_GATEWAYS.has(key)) {
+    return 'Afterpay'
+  }
+  if (key === 'affirm') {
+    return 'Affirm'
   }
   if (key === 'bank_wire') {
     return locale === 'en' ? 'Bank Transfer' : '银行转账'
@@ -217,9 +267,6 @@ export function translateBillGateway(
   if (key === 'manual_recorded') {
     return locale === 'en' ? 'Offline Payment' : '线下付款'
   }
-  if (key === 'klarna') return 'Klarna'
-  if (key === 'affirm') return 'Affirm'
-  if (key === 'afterpay') return 'Afterpay'
   return locale === 'en' ? 'Other Payment Method' : '其他付款方式'
 }
 

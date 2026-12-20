@@ -779,3 +779,67 @@ test('Codex P1-1, P1-3, P2-2, P2-3 regressions: selection pruning, 401 returnTo 
     'Operation failed.'
   )
 })
+
+test('Item 353: translateBillGateway maps all Medusa, Oceanpayment, and legacy WooCommerce gateway IDs without falling back to Other', () => {
+  const cases: Array<{ raw: string; zh: string; en: string }> = [
+    // PayPal
+    { raw: 'pp_paypal_paypal', zh: 'PayPal', en: 'PayPal' },
+    { raw: 'ppcp-gateway', zh: 'PayPal', en: 'PayPal' },
+    { raw: 'paypal', zh: 'PayPal', en: 'PayPal' },
+    { raw: 'paypal_ppcp', zh: 'PayPal', en: 'PayPal' },
+    { raw: 'paypal_pay_in_4', zh: 'PayPal Pay in 4', en: 'PayPal Pay in 4' },
+    // Oceanpayment Card
+    { raw: 'pp_oceanpayment_oceanpayment', zh: 'Oceanpayment 银行卡', en: 'Oceanpayment Card' },
+    { raw: 'oceancreditcard', zh: 'Oceanpayment 银行卡', en: 'Oceanpayment Card' },
+    { raw: 'oceancreditcardonepage', zh: 'Oceanpayment 银行卡', en: 'Oceanpayment Card' },
+    { raw: 'oceanpayment', zh: 'Oceanpayment 银行卡', en: 'Oceanpayment Card' },
+    { raw: 'credit card', zh: 'Oceanpayment 银行卡', en: 'Oceanpayment Card' },
+    { raw: 'ocean_card', zh: '银行卡', en: 'Card' },
+    // Apple Pay
+    { raw: 'pp_oceanpayment-applepay_oceanpayment', zh: 'Apple Pay', en: 'Apple Pay' },
+    { raw: 'oceanapplepay', zh: 'Apple Pay', en: 'Apple Pay' },
+    { raw: 'ocean_applepay', zh: 'Apple Pay', en: 'Apple Pay' },
+    { raw: 'oceanpayment_applepay', zh: 'Apple Pay', en: 'Apple Pay' },
+    { raw: 'applepay', zh: 'Apple Pay', en: 'Apple Pay' },
+    { raw: 'apple pay', zh: 'Apple Pay', en: 'Apple Pay' },
+    // Klarna (including legacy Woo typo klarana)
+    { raw: 'klarna', zh: 'Klarna', en: 'Klarna' },
+    { raw: 'pp_oceanpayment-klarna_oceanpayment', zh: 'Klarna', en: 'Klarna' },
+    { raw: 'oceanpayment_klarana', zh: 'Klarna', en: 'Klarna' },
+    { raw: 'oceanpayment_klarna', zh: 'Klarna', en: 'Klarna' },
+    { raw: 'oceanklarna', zh: 'Klarna', en: 'Klarna' },
+    // Afterpay
+    { raw: 'afterpay', zh: 'Afterpay', en: 'Afterpay' },
+    { raw: 'pp_oceanpayment-afterpay_oceanpayment', zh: 'Afterpay', en: 'Afterpay' },
+    { raw: 'oceanpayment_afterpay', zh: 'Afterpay', en: 'Afterpay' },
+    { raw: 'oceanafterpay', zh: 'Afterpay', en: 'Afterpay' },
+    { raw: 'cash app afterpay', zh: 'Afterpay', en: 'Afterpay' },
+    // Affirm
+    { raw: 'affirm', zh: 'Affirm', en: 'Affirm' },
+    // Offline / Bank Transfer
+    { raw: 'bank_wire', zh: '银行转账', en: 'Bank Transfer' },
+    { raw: 'manual_recorded', zh: '线下付款', en: 'Offline Payment' },
+  ]
+
+  for (const c of cases) {
+    const zh = translateBillGateway(c.raw, 'zh-CN')
+    const en = translateBillGateway(c.raw, 'en')
+    assert.equal(zh, c.zh, `Expected zh-CN "${c.zh}" for gateway "${c.raw}", got "${zh}"`)
+    assert.equal(en, c.en, `Expected en "${c.en}" for gateway "${c.raw}", got "${en}"`)
+    assert.notEqual(zh, '其他付款方式', `Gateway "${c.raw}" must not fall back to 其他付款方式`)
+    assert.notEqual(en, 'Other Payment Method', `Gateway "${c.raw}" must not fall back to Other Payment Method`)
+
+    // Case-insensitive & whitespace-trimmed
+    const paddedUpper = `  ${c.raw.toUpperCase()}  `
+    assert.equal(translateBillGateway(paddedUpper, 'zh-CN'), c.zh)
+    assert.equal(translateBillGateway(paddedUpper, 'en'), c.en)
+  }
+
+  // Empty / whitespace -> dash; genuinely unknown -> Other fallback
+  assert.equal(translateBillGateway(null, 'zh-CN'), '—')
+  assert.equal(translateBillGateway(undefined, 'en'), '—')
+  assert.equal(translateBillGateway('', 'zh-CN'), '—')
+  assert.equal(translateBillGateway('   ', 'en'), '—')
+  assert.equal(translateBillGateway('unknown_future_psp', 'zh-CN'), '其他付款方式')
+  assert.equal(translateBillGateway('unknown_future_psp', 'en'), 'Other Payment Method')
+})

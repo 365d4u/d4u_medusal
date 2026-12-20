@@ -22,6 +22,7 @@ import type {
   ManualInvoiceSummary,
 } from '@/lib/admin-types'
 import { formatDateTime, formatMajorMoney, formatMoney, parseMajorToCents } from '@/lib/format'
+import { translateBillGateway } from '@/lib/payment-bills-helpers'
 import {
   canChangeManualInvoice,
   generateLowercaseUuid,
@@ -1458,7 +1459,7 @@ export function ManualInvoicesTab() {
                         <div key={p.id} className="px-3 py-2 space-y-0.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-medium tabular-nums">
-                              {formatMajorMoney(p.amount, p.currency_code || detailInvoice.currency_code)} · {p.provider_id || '—'}
+                              {formatMajorMoney(p.amount, p.currency_code || detailInvoice.currency_code)} · {translateBillGateway(p.provider_id, locale)}
                             </span>
                             <Badge variant="outline" className="text-[10px]">
                               {p.status || (p.captured_at ? 'captured' : 'pending')}
@@ -1482,7 +1483,7 @@ export function ManualInvoicesTab() {
                       {detail.attempts.map(att => (
                         <div key={att.id} className="flex items-center justify-between px-3 py-2 gap-2">
                           <span className="font-mono text-[11px] truncate">
-                            {att.provider_id || att.id}
+                            {att.provider_id ? translateBillGateway(att.provider_id, locale) : att.id}
                           </span>
                           <span className="text-[11px] text-muted-foreground tabular-nums">
                             {att.status || '—'} · {formatDateTime(att.created_at, locale)}
