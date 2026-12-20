@@ -86,6 +86,8 @@ async function proxyRequest(
   if (upstreamContentType) responseHeaders.set('Content-Type', upstreamContentType)
   const contentDisposition = upstreamRes.headers.get('content-disposition')
   if (contentDisposition) responseHeaders.set('Content-Disposition', contentDisposition)
+  const retryAfter = upstreamRes.headers.get('retry-after')
+  if (retryAfter) responseHeaders.set('Retry-After', retryAfter)
 
   const secure = shouldSetSecureCookie(request.headers, request.url)
   appendCookiesToHeaders(
