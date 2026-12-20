@@ -935,6 +935,20 @@ export function isValidFeedbackEmail(raw: string): boolean {
   return FEEDBACK_EMAIL_PATTERN.test(normalized)
 }
 
+const STRICT_GUEST_REVIEW_EMAIL_PATTERN =
+  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/
+
+export function isValidGuestReviewEmail(raw: string): boolean {
+  if (typeof raw !== 'string' || /\p{Cc}/u.test(raw)) return false
+  const normalized = raw.trim().toLowerCase()
+  if (!normalized || normalized.length > 254) return false
+  if (!STRICT_GUEST_REVIEW_EMAIL_PATTERN.test(normalized)) return false
+  const [local, domain] = normalized.split('@')
+  if (!local || !domain || local.length > 64) return false
+  if (domain.split('.').some((label) => label.length > 63)) return false
+  return true
+}
+
 export function validateQaSubmission(input: {
   name?: string
   content: string
@@ -971,6 +985,49 @@ export function validateStoreReviewSubmission(input: {
   })
 }
 
+export function validateGuestStoreReviewSubmission(input: {
+  rating: number
+  name: string
+  email: string
+  content: string
+}): string | null {
+  if (!Number.isInteger(input.rating) || input.rating < 1 || input.rating > 5) {
+    return 'Please select a star rating from 1 to 5.'
+  }
+  const cleanName = input.name.trim()
+  if (!cleanName || cleanName.length > 100 || /[<>\p{Cc}\p{Cs}]/u.test(input.name)) {
+    return 'Please enter a valid name (1 to 100 characters).'
+  }
+  if (!isValidGuestReviewEmail(input.email)) {
+    return 'Please enter a valid email address.'
+  }
+  const cleanContent = input.content.trim()
+  if (cleanContent.length < 3 || cleanContent.length > 5000) {
+    return 'Please enter your review (3 to 5,000 characters).'
+  }
+  return null
+}
+
+export function formatRetryAfterWaitMessage(
+  retryAfter: string | null | undefined,
+  kind: 'submission' | 'upload'
+): string {
+  const parsed =
+    typeof retryAfter === 'string' && /^\d+$/.test(retryAfter.trim())
+      ? Number.parseInt(retryAfter.trim(), 10)
+      : 0
+  const prefix =
+    kind === 'upload' ? 'Too many uploads right now.' : 'Too many submissions right now.'
+  if (Number.isFinite(parsed) && parsed > 0) {
+    if (parsed < 60) {
+      return `${prefix} Please wait about ${parsed} ${parsed === 1 ? 'second' : 'seconds'} and try again.`
+    }
+    const minutes = Math.ceil(parsed / 60)
+    return `${prefix} Please wait about ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} and try again.`
+  }
+  return `${prefix} Please wait a moment and try again.`
+}
+
 /**
  * Maps BFF error codes / HTTP statuses to concise, customer-facing North American English copy.
  * Never echoes raw upstream or internal diagnostic strings to shoppers.
@@ -978,9 +1035,18 @@ export function validateStoreReviewSubmission(input: {
 export function mapFeedbackSubmissionError(
   code?: string | null,
   status?: number | null,
-  kind: 'qa' | 'review' = 'qa'
+  kind: 'qa' | 'review' = 'qa',
+  options?: { retryAfter?: string | null; serverMessage?: string | null }
 ): string {
   const normalizedCode = typeof code === 'string' ? code.trim().toUpperCase() : ''
+
+  if (
+    status === 400 &&
+    typeof options?.serverMessage === 'string' &&
+    options.serverMessage.trim() === 'Please revise your submission and try again.'
+  ) {
+    return 'Please revise your submission and try again.'
+  }
 
   switch (normalizedCode) {
     case 'AUTH_REQUIRED':
@@ -992,12 +1058,12 @@ export function mapFeedbackSubmissionError(
       return 'Please enter a valid email address.'
     case 'INVALID_INPUT':
       return kind === 'review'
-        ? 'Please review your display name, rating, and comment, then try again.'
+        ? 'Please review your name, rating, and comment, then try again.'
         : 'Please check your display name and message, then try again.'
     case 'INVALID_MEDIA':
       return 'One or more attachments could not be accepted. Please remove them and try again.'
     case 'RATE_LIMITED':
-      return 'Too many submissions right now. Please wait a moment and try again.'
+      return formatRetryAfterWaitMessage(options?.retryAfter, 'submission')
     case 'FORBIDDEN_ORIGIN':
     case 'CSRF_FAILED':
     case 'INVALID_CONTENT_TYPE':
@@ -1020,7 +1086,7 @@ export function mapFeedbackSubmissionError(
     return 'Your session has expired. Please sign in again to submit.'
   }
   if (status === 429) {
-    return 'Too many submissions right now. Please wait a moment and try again.'
+    return formatRetryAfterWaitMessage(options?.retryAfter, 'submission')
   }
   if (status === 403) {
     return 'Your session could not be verified. Please refresh the page and try again.'
@@ -1033,7 +1099,7 @@ export function mapFeedbackSubmissionError(
   }
   if (status === 400 || status === 422) {
     return kind === 'review'
-      ? 'Please review your display name, rating, and comment, then try again.'
+      ? 'Please review your name, rating, and comment, then try again.'
       : 'Please check your display name and message, then try again.'
   }
 
@@ -1051,11 +1117,18 @@ export function mapMediaUploadError(err: unknown): string {
     err && typeof err === 'object' && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : null
+  const retryAfter =
+    err && typeof err === 'object' && 'retryAfter' in err
+      ? ((err as { retryAfter?: string | null }).retryAfter ?? null)
+      : null
   if (status === 401) {
     return 'Your session has expired. Please sign in again to upload media.'
   }
   if (status === 429) {
-    return 'Too many uploads right now. Please wait a moment and try again.'
+    return formatRetryAfterWaitMessage(retryAfter, 'upload')
+  }
+  if (status === 403 || status === 409) {
+    return 'Upload expired or interrupted. Please select the file and try again.'
   }
   const msg = err instanceof Error ? err.message : ''
   if (/file is empty/i.test(msg)) {

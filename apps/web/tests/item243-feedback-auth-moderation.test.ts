@@ -93,7 +93,7 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
     }
 
     const resReview = await handleStoreReviewSubmit(
-      new Request('https://www.365d4u.com/shop/api/reviews', {
+      new Request('https://www.365d4u.com/account/api/reviews', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',

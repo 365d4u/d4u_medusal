@@ -40,6 +40,9 @@ export class ReviewMediaUploadError extends Error {
 export const MAX_CLIENT_MEDIA_BYTES = IMAGE_MAX_BYTES // 10 MiB
 
 const ALLOWED_IMAGE_MIME: ReadonlySet<string> = new Set(IMAGE_UPLOAD_ALLOWED_MIME_TYPES)
+const GUEST_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
+
+export type GuestReviewUploadScope = 'store_review'
 
 export function validateClientR2UploadUrl(
   rawUrl: unknown,
@@ -217,10 +220,17 @@ export async function uploadReviewMediaFile(
     allowedUploadPrefix?: string
     preprocessOptions?: PreprocessImageOptions
     signal?: AbortSignal
+    /**
+     * Explicit opt-in for unauthenticated Customer Says store-review uploads.
+     * Must NEVER be set globally or on PDP/product Q&A uploads.
+     */
+    scope?: GuestReviewUploadScope
   } = {}
 ): Promise<UploadedReviewMedia> {
   const fetchImpl = options.fetchImpl ?? fetch
   const signal = options.signal
+  const isGuestStoreReview = options.scope === 'store_review'
+  const apiBase = isGuestStoreReview ? '/shop/api' : '/account/api'
 
   throwIfAborted(signal)
 
@@ -253,7 +263,7 @@ export async function uploadReviewMediaFile(
 
     const prepareRes = await safeUploadFetch(
       fetchImpl,
-      '/account/api/review-video-upload',
+      `${apiBase}/review-video-upload`,
       {
         method: 'POST',
         credentials: 'same-origin',
@@ -261,10 +271,18 @@ export async function uploadReviewMediaFile(
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
-        body: JSON.stringify({
-          action: 'prepare',
-          bytes: file.size,
-        }),
+        body: JSON.stringify(
+          isGuestStoreReview
+            ? {
+                scope: 'store_review',
+                action: 'prepare',
+                bytes: file.size,
+              }
+            : {
+                action: 'prepare',
+                bytes: file.size,
+              }
+        ),
         signal,
       },
       'Unable to reach the video upload service. Please check your connection and try again.'
@@ -284,6 +302,7 @@ export async function uploadReviewMediaFile(
       url?: string
       headers?: Record<string, string>
       receipt?: string
+      guest_token?: string
     }>(
       prepareRes,
       signal,
@@ -296,7 +315,16 @@ export async function uploadReviewMediaFile(
       options.allowedUploadPrefix,
       'video'
     )
-    if (!safePutUrl || !prepared?.receipt) {
+    const videoReceipt =
+      typeof prepared?.receipt === 'string' ? prepared.receipt.trim() : ''
+    const videoGuestToken = isGuestStoreReview
+      ? typeof prepared?.guest_token === 'string' &&
+        GUEST_TOKEN_PATTERN.test(prepared.guest_token)
+        ? prepared.guest_token
+        : null
+      : null
+
+    if (!safePutUrl || !videoReceipt || (isGuestStoreReview && !videoGuestToken)) {
       throw new ReviewMediaUploadError(
         'Video upload destination failed security verification.'
       )
@@ -331,7 +359,7 @@ export async function uploadReviewMediaFile(
 
     const completeRes = await safeUploadFetch(
       fetchImpl,
-      '/account/api/review-video-upload',
+      `${apiBase}/review-video-upload`,
       {
         method: 'POST',
         credentials: 'same-origin',
@@ -339,10 +367,19 @@ export async function uploadReviewMediaFile(
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
-        body: JSON.stringify({
-          action: 'complete',
-          receipt: prepared.receipt,
-        }),
+        body: JSON.stringify(
+          isGuestStoreReview
+            ? {
+                scope: 'store_review',
+                action: 'complete',
+                receipt: videoReceipt,
+                guest_token: videoGuestToken!,
+              }
+            : {
+                action: 'complete',
+                receipt: videoReceipt,
+              }
+        ),
         signal,
       },
       'Unable to confirm video upload due to a network error. Please try again.'
@@ -376,7 +413,7 @@ export async function uploadReviewMediaFile(
     return { type: 'video', url: completeBody.url }
   }
 
-  // Image direct R2 upload flow (3-layer browser preprocessing -> prepare -> PUT -> complete)
+  // Image direct upload flow (3-layer browser preprocessing -> prepare -> PUT -> complete)
   let processed
   try {
     processed = await preprocessImageForDirectUpload(file, {
@@ -402,7 +439,7 @@ export async function uploadReviewMediaFile(
 
   const prepareRes = await safeUploadFetch(
     fetchImpl,
-    '/account/api/review-media-upload/prepare',
+    `${apiBase}/review-media-upload/prepare`,
     {
       method: 'POST',
       credentials: 'same-origin',
@@ -410,7 +447,11 @@ export async function uploadReviewMediaFile(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify(preparePayload),
+      body: JSON.stringify(
+        isGuestStoreReview
+          ? { scope: 'store_review', ...preparePayload }
+          : preparePayload
+      ),
       signal,
     },
     'Unable to reach the image upload service. Please check your connection and try again.'
@@ -426,7 +467,9 @@ export async function uploadReviewMediaFile(
     )
   }
 
-  const prepared = await readJsonResponseSafely<Partial<DirectImageUploadPrepareResponse>>(
+  const prepared = await readJsonResponseSafely<
+    Partial<DirectImageUploadPrepareResponse> & { guest_token?: string }
+  >(
     prepareRes,
     signal,
     'Connection interrupted while preparing image upload. Please try again.'
@@ -444,12 +487,19 @@ export async function uploadReviewMediaFile(
   )
   const uploadTicket =
     typeof prepared?.upload_ticket === 'string' ? prepared.upload_ticket.trim() : ''
+  const imageGuestToken = isGuestStoreReview
+    ? typeof prepared?.guest_token === 'string' &&
+      GUEST_TOKEN_PATTERN.test(prepared.guest_token)
+      ? prepared.guest_token
+      : null
+    : null
 
   if (
     prepared?.method !== 'PUT' ||
     !safePutUrl ||
     !putHeaders ||
-    !uploadTicket
+    !uploadTicket ||
+    (isGuestStoreReview && !imageGuestToken)
   ) {
     throw new ReviewMediaUploadError(
       'Image upload destination failed security verification.'
@@ -484,7 +534,7 @@ export async function uploadReviewMediaFile(
 
   const completeRes = await safeUploadFetch(
     fetchImpl,
-    '/account/api/review-media-upload/complete',
+    `${apiBase}/review-media-upload/complete`,
     {
       method: 'POST',
       credentials: 'same-origin',
@@ -492,7 +542,15 @@ export async function uploadReviewMediaFile(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ upload_ticket: uploadTicket }),
+      body: JSON.stringify(
+        isGuestStoreReview
+          ? {
+              scope: 'store_review',
+              upload_ticket: uploadTicket,
+              guest_token: imageGuestToken!,
+            }
+          : { upload_ticket: uploadTicket }
+      ),
       signal,
     },
     'Unable to confirm image upload due to a network error. Please try again.'
