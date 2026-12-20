@@ -24,7 +24,7 @@ const nativeSearch = match(`o.display_id,o.id,o.email,i.payload->>'email',i.payl
   (SELECT string_agg(l.title,' ') FROM order_item oi JOIN order_line_item l ON l.id=oi.item_id AND l.deleted_at IS NULL
     WHERE oi.order_id=o.id AND oi.version=o.version AND oi.deleted_at IS NULL)`)
 
-const wooSearch = match(`n.number,n.transaction_id,n.method,n.paypal_order,n.deferred_id,n.deferred_ref,w.transaction_id,w.legacy_capture_id,
+const wooSearch = match(`n.number,n.transaction_id,n.method,n.attempt_ids,n.paypal_order,n.deferred_id,n.deferred_ref,w.transaction_id,w.legacy_capture_id,
   w.medusa_invoice_id,b.payload->>'billing_email',b.payload->>'customer_note',b.payload->>'note',b.payload->>'title',
   b.payload->>'customer_name',b.payload->>'billing_phone',b.payload->>'crm_id',b.payload->>'_crm',
   b.payload->>'delivery_no',b.payload->>'cd_no',b.payload->>'cdNo',b.payload->>'tracking_number',
@@ -42,7 +42,9 @@ const wooSearch = match(`n.number,n.transaction_id,n.method,n.paypal_order,n.def
 // Extend the existing running-sum report with the winning payment and its
 // timestamp provenance. Never join raw refunds to raw captures (fan-out).
 function nativeSql(search: boolean) {
-  return invoiceCaptureCTE + `, settlements AS (
+  // A detail lookup still needs migration counterparts. Compute running
+  // totals once, even when PostgreSQL chooses a nested loop over invoices.
+  return invoiceCaptureCTE + `, settlements AS MATERIALIZED (
     SELECT c.payment_collection_id,sum(c.amount) AS captured,
       (array_agg(c.paid_at ORDER BY c.paid_at,c.id) FILTER (WHERE c.running_amount>=${decimal("r.payload->>'amount'")}))[1] AS paid_at,
       (array_agg(c.time_basis ORDER BY c.paid_at,c.id) FILTER (WHERE c.running_amount>=${decimal("r.payload->>'amount'")}))[1] AS basis,
@@ -173,20 +175,33 @@ function timestamp(field: string) {
     THEN (${utc})::timestamptz END`
 }
 
-function legacySql(search: boolean, both: boolean, wooOnlyLookup: boolean) {
-  const restricted = wooOnlyLookup ? 'WHERE order_number=ANY($3::int[])' : ''
+function legacySql(search: boolean, both: boolean, selected: boolean) {
+  const scope = selected ? 'order_number=ANY($3::int[])' : 'true'
+  // Only money movements split a bill. A failed retry must not take part
+  // in matching the original transaction to its archived payment date.
   return `receipts AS (
     SELECT order_number,method,transaction_id,min(created_at) FILTER (WHERE state='captured') AS received,
       bool_or(state='captured') AS has_capture,bool_or(state='refunded') AS has_refunded,
-      bool_or(state='declined') AS has_declined,bool_or(state='pending') AS has_pending,
       max(amount) FILTER (WHERE state='captured') AS debit,max(amount) FILTER (WHERE state='refunded') AS returned,
       max(amount) AS amount,min(created_at) AS first_event
-    FROM public.d4u_woo_receipt ${restricted} GROUP BY order_number,method,transaction_id
+    FROM public.d4u_woo_receipt WHERE ${scope} AND state IN ('captured','refunded')
+    GROUP BY order_number,method,transaction_id
+  ), order_attempts AS (
+    SELECT order_number,bool_or(state='declined') AS has_declined,bool_or(state='pending') AS has_pending,
+      min(created_at) AS first_event,max(amount) AS attempted,
+      (array_agg(method ORDER BY created_at DESC NULLS LAST,method,transaction_id))[1] AS attempt_method,
+      (array_agg(transaction_id ORDER BY created_at DESC NULLS LAST,method,transaction_id))[1] AS attempt_tx
+      ${search ? ",string_agg(concat_ws(' ',method,transaction_id),' ') AS attempt_ids" : ''}
+    FROM public.d4u_woo_receipt WHERE ${scope} AND state IN ('declined','pending')
+    GROUP BY order_number
   ), numbers AS (
-    SELECT coalesce(l.order_number,r.order_number)::text AS number,l.amount AS expected,l.paypal_order,${search ? 'l.deferred_id,l.deferred_ref,' : ''}
-      l.created_at AS issued,r.*
-    FROM (SELECT order_number,amount,paypal_order,created_at${search ? ',deferred_id,deferred_ref' : ''} FROM public.d4u_woo_payment_link ${restricted}) l
+    SELECT order_number::text AS number,l.amount AS expected,l.paypal_order,l.created_at AS issued,
+      ${search ? 'l.deferred_id,l.deferred_ref,t.attempt_ids,' : ''}
+      r.method,r.transaction_id,r.received,r.has_capture,r.has_refunded,r.debit,r.returned,r.amount,
+      t.has_declined,t.has_pending,t.attempted,t.attempt_method,t.attempt_tx,coalesce(r.first_event,t.first_event) AS first_event
+    FROM (SELECT order_number,amount,paypal_order,created_at${search ? ',deferred_id,deferred_ref' : ''} FROM public.d4u_woo_payment_link WHERE ${scope}) l
     FULL JOIN receipts r USING(order_number)
+    FULL JOIN order_attempts t USING(order_number)
   ), snapshots AS (
     SELECT n.*,w.status,w.payment_method,w.legacy_payment_hold,w.legacy_receipt_review,w.medusa_invoice_id,
       coalesce(nullif(w.transaction_id,''),w.legacy_capture_id) AS historical_tx,
@@ -194,6 +209,7 @@ function legacySql(search: boolean, both: boolean, wooOnlyLookup: boolean) {
       ${timestamp('w.payment_date')} AS historical_date,
       coalesce(${timestamp('w.date_created_gmt')},n.issued,n.first_event) AS created_at,
       ${decimal('w.total_amount')} AS total,
+      CASE WHEN b.key IS NULL THEN n.attempted END AS orphan_attempt_amount,
       ${search ? wooSearch : 'true'} AS matches
     FROM numbers n LEFT JOIN d4u_content_record b ON b.key='order:'||n.number AND b.deleted_at IS NULL
     LEFT JOIN LATERAL jsonb_to_record(b.payload) w(status text,payment_method text,legacy_payment_hold text,
@@ -206,14 +222,17 @@ function legacySql(search: boolean, both: boolean, wooOnlyLookup: boolean) {
     SELECT x.*,coalesce(received,CASE WHEN same_tx THEN historical_date END) AS paid_at,
       coalesce(has_capture OR has_refunded OR (same_tx AND (historical_date IS NOT NULL OR
         status IN ('wc-paid','wc-completed','wc-processing','wc-refunded'))),false) AS collected,
-      coalesce(debit,amount,expected,total,0) AS gross,
+      coalesce(debit,amount,expected,total,orphan_attempt_amount,0) AS gross,
       coalesce(returned,CASE WHEN same_tx AND status='wc-refunded' THEN coalesce(debit,amount,expected,total) END,0) AS refunded,
       coalesce(transaction_id,historical_tx) AS tx,coalesce(method,payment_method) AS gateway
     FROM snapshots x
   ), legacy AS MATERIALIZED (
     SELECT x.number,CASE WHEN x.transaction_id IS NULL THEN x.number ELSE x.number||'~'||
         encode(convert_to(x.method,'UTF8'),'hex')||'~'||encode(convert_to(x.transaction_id,'UTF8'),'hex') END AS ref,
-      x.created_at,x.paid_at,x.gross,x.refunded,x.tx,x.gateway,x.paypal_order AS paypal,x.collected,
+      x.created_at,x.paid_at,x.gross,x.refunded,
+      CASE WHEN x.collected THEN x.tx ELSE coalesce(x.attempt_tx,x.tx) END AS tx,
+      CASE WHEN x.collected THEN x.gateway ELSE coalesce(x.attempt_method,x.gateway) END AS gateway,
+      x.paypal_order AS paypal,x.collected,
       coalesce(x.has_capture OR x.has_refunded,false) AS receipt_debit,
       CASE WHEN x.received IS NOT NULL THEN 'receipt_received_at' WHEN x.paid_at IS NOT NULL THEN 'legacy_payment_date'
            WHEN x.collected THEN 'missing_review' ELSE 'unpaid' END AS basis,
@@ -227,7 +246,7 @@ function legacySql(search: boolean, both: boolean, wooOnlyLookup: boolean) {
         CASE WHEN x.expected<>x.gross OR x.total<>x.gross OR x.refunded>x.gross OR x.gross<=0 THEN 'INVOICE_MISMATCH' END
       ],NULL) AS issues,x.matches,
       ${both ? `coalesce(a.medusa_id,m.medusa_id) AS linked,
-        coalesce(a.paid_at,m.paid_at) IS NOT NULL AS native_paid,
+        (coalesce(a.paid_at,m.paid_at) IS NOT NULL OR coalesce(a.captured,m.captured,0)>0) AS native_paid,
         coalesce((CASE WHEN x.gateway IN ('ppcp-gateway','paypal') THEN 'paypal:' ELSE 'ocean:' END)||x.tx
           =ANY(coalesce(a.transactions,m.transactions)),false) AS same_capture,
         coalesce(a.matches,m.matches,false) AS native_matches` :
@@ -240,12 +259,12 @@ function legacySql(search: boolean, both: boolean, wooOnlyLookup: boolean) {
 
 // Migration decisions precede all filters, including source. A number alone is
 // never an association. An operator with just one grant only queries that source.
-export function billProjection(native: boolean, legacy: boolean, search: boolean, wooOnlyLookup: boolean) {
+export function billProjection(native: boolean, legacy: boolean, search: boolean, selected: boolean) {
   const both = native && legacy
   // Keep bind positions stable for both single-source variants.
   const args = 'args AS (SELECT $1::text AS env,$2::text AS term,$3::int[] AS numbers)'
   const ctes = [native ? nativeSql(search)+', '+args : 'WITH '+args]
-  if (legacy) ctes.push(legacySql(search,both,wooOnlyLookup))
+  if (legacy) ctes.push(legacySql(search,both,selected))
   if (both) ctes.push(`migration AS (
     SELECT linked,min(number) AS number,bool_or(collected) AS paid,bool_or(receipt_debit AND NOT same_capture) AS different,
       bool_or('LEGACY_RECEIPT_REVIEW'=ANY(issues)) AS review,bool_or(matches) AS matches,
@@ -260,7 +279,7 @@ export function billProjection(native: boolean, legacy: boolean, search: boolean
         a.issues||array_remove(ARRAY[CASE WHEN m.different THEN 'DUAL_PATH_CAPTURE' END,
           CASE WHEN m.review THEN 'LEGACY_RECEIPT_REVIEW' END],NULL) AS issues
         FROM native a LEFT JOIN migration m ON m.linked=a.medusa_id
-        WHERE a.paid_at IS NOT NULL OR NOT coalesce(m.paid,false)` :
+        WHERE a.paid_at IS NOT NULL OR a.captured>0 OR NOT coalesce(m.paid,false)` :
         `a.woo_number,a.origin,a.refunded,a.matches,a.issues FROM native a`}`)
   if (legacy) branches.push(`SELECT 'woo_legacy'::text AS source,number,ref,linked AS medusa_id,
       created_at,paid_at,basis,gross,CASE WHEN collected THEN gross ELSE 0 END AS captured,state,gateway,tx,paypal,NULL::jsonb AS info,

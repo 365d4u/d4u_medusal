@@ -90,6 +90,7 @@ medusaIntegrationTestRunner({
           ('notification','invoice-mail:1','{"order_id":"ord_1","recipient":"recipient1@example.test","state":"sent"}');
       `)
       expect((await list()).summary.today_paid_gross_cents).toBe(75000)
+      expect((await api.get(root+'/'+native+'/200029',admin)).status).toBe(200)
       const center = await readOrderCenter(db,{customerId:null,kinds:['invoice'],finance:false},parseOrderQuery({}),'ord_1')
       expect('order' in center && center.order).toMatchObject({payment_status:'settled',risk_status:'clear'})
       await db.query(`
@@ -175,6 +176,31 @@ medusaIntegrationTestRunner({
       const unpaid = (await api.get(root+'/'+native+'/200035',admin)).data
       expect(unpaid.payment_url).toMatch(/^https:\/\/localhost\/payit\/200035\/wc_order_[A-Za-z0-9]{13}$/)
       expect(unpaid.capabilities.can_edit_contact).toBe(true)
+      // Non-monetary attempts stay in the timeline without replacing a historical
+      // settlement or splitting a cross-gateway retry into two bills.
+      await db.query(`
+        INSERT INTO d4u_woo_receipt(order_number,method,transaction_id,state,amount,created_at) VALUES
+          (189776,'oceanpayment','LATE-DECLINE','declined',50,now()),
+          (189776,'oceanpayment','LATE-PENDING','pending',50,now()),
+          (189761,'oceanpayment','BEFORE-PAYPAL','declined',150,(${today})-interval '1 day')`)
+      const attempts = await list()
+      expect(attempts.summary).toEqual(initial.summary)
+      expect(attempts.items.find(i=>i.display_number==='189776')).toMatchObject({
+        ref:'189776',payment_status:'paid',paid_at:'2021-04-03T14:15:16.000Z',time_basis:'legacy_payment_date',
+        transaction_id:'WCAP-117',gross_cents:15000,captured_cents:15000,risk_status:'clear',
+      })
+      expect((await list({q:'BEFORE-PAYPAL'})).items.map(i=>i.transaction_id)).toEqual(['WCAP-102'])
+      const retry = await api.get(root+'/'+legacy+'/189761',admin)
+      expect(retry.status).toBe(200)
+      expect(retry.data).toMatchObject({payment_status:'paid',transaction_id:'WCAP-102',gateway:'ppcp-gateway',
+        receipt_events:[{state:'declined',transaction_id:'BEFORE-PAYPAL'},{state:'captured',transaction_id:'WCAP-102'}]})
+      expect((await api.get(root+'/'+legacy+'/189776',admin)).data.receipt_events).toHaveLength(2)
+      await db.query(`INSERT INTO d4u_woo_receipt(order_number,method,transaction_id,state,amount,created_at) VALUES
+        (189775,'oceanpayment','HOLD','pending',150,now()),
+        (111112,'ppcp-gateway','REJECT-1','declined',80,now()),
+        (111112,'ppcp-gateway','REJECT-2','declined',80,now())`)
+      expect((await list({q:'189775'})).items).toMatchObject([{payment_status:'on_hold',captured_cents:0,paid_at:null}])
+      expect((await list({q:'111112'})).items).toMatchObject([{payment_status:'failed',captured_cents:0,paid_at:null}])
       await db.query(`UPDATE d4u_woo_receipt SET seen_at=now()+interval '5 days';
         INSERT INTO d4u_woo_receipt(order_number,method,transaction_id,state,amount,created_at)
           SELECT 189760,'ppcp-gateway','WCAP-101',s,150,now() FROM unnest(ARRAY['pending','declined','refunded']) AS s;
@@ -201,8 +227,7 @@ medusaIntegrationTestRunner({
       await db.query(`UPDATE d4u_content_record SET payload=payload||'{"medusa_invoice_id":"ord_8"}' WHERE key='order:189761';
         INSERT INTO d4u_woo_payment_link VALUES (200027,100,null,now(),null);
         INSERT INTO d4u_woo_receipt(order_number,method,transaction_id,state,amount,created_at)
-          VALUES (200029,'ppcp-gateway','DUAL','captured',100,now()),(111111,'ppcp-gateway','ORPHAN','captured',88,now());
-        INSERT INTO d4u_content_record(id,key,payload) VALUES('missing','order:200029','{"legacy_receipt_review":true}')`)
+          VALUES (200029,'ppcp-gateway','DUAL','captured',100,now()),(111111,'ppcp-gateway','ORPHAN','captured',88,now())`)
       expect((await list({q:'200027'})).items.filter(r=>r.display_number==='200027')).toHaveLength(2)
       const migrated = (await list({q:'ord_8'})).items
       expect(migrated).toHaveLength(1)
@@ -211,7 +236,20 @@ medusaIntegrationTestRunner({
       expect(dual).toHaveLength(2)
       for (const row of dual) expect(row.risk_reasons).toContain('DUAL_PATH_CAPTURE')
       expect((await list({q:'ORPHAN'})).items[0]).toMatchObject({gross_cents:8800,payment_status:'paid'})
-      await db.query(`UPDATE d4u_woo_receipt SET transaction_id='PAY3' WHERE transaction_id='DUAL'`)
+      await db.query(`UPDATE capture SET amount=40 WHERE id='cap_3';
+        UPDATE payment_collection SET captured_amount=40 WHERE id='pc_3'`)
+      const partial = await list({q:'200029'})
+      expect(partial.summary).toMatchObject({filtered_count:2,filtered_review_count:2,filtered_paid_count:1,filtered_paid_gross_cents:10000})
+      expect(partial.items).toMatchObject([
+        {source:legacy,payment_status:'paid',captured_cents:10000,risk_status:'review'},
+        {source:native,payment_status:'pending_review',paid_at:null,captured_cents:4000,risk_status:'review'},
+      ])
+      for (const row of partial.items) expect(row.risk_reasons).toContain('DUAL_PATH_CAPTURE')
+      expect((await api.get(root+'/'+native+'/200029',admin)).data.risk_reasons).toContain('DUAL_PATH_CAPTURE')
+      await db.query(`UPDATE capture SET amount=100 WHERE id='cap_3';
+        UPDATE payment_collection SET captured_amount=100 WHERE id='pc_3';
+        UPDATE d4u_woo_receipt SET transaction_id='PAY3' WHERE transaction_id='DUAL';
+        INSERT INTO d4u_content_record(id,key,payload) VALUES('missing','order:200029','{"legacy_receipt_review":true}')`)
       expect((await list({q:'200029'})).items).toHaveLength(1)
       await db.query(`
         INSERT INTO d4u_woo_receipt(order_number,method,transaction_id,state,amount,created_at) VALUES
@@ -236,6 +274,19 @@ medusaIntegrationTestRunner({
       expect((await list({q:'ord_1'})).items[0]).toMatchObject({payer_email:null,risk_status:'review'})
       expect((await list({q:'payer@example.test'})).total).toBe(0)
       expect((await db.query('SELECT count(*)::int AS n FROM d4u_notification_review')).rows[0].n).toBe(0)
+      // A same-number but unrelated Woo snapshot cannot be unpacked by
+      // jsonb_to_record. Neither an empty candidate set nor a targeted lookup
+      // may expand it. The two verified migration paths must still apply.
+      await db.query(`INSERT INTO d4u_content_record(id,key,payload) VALUES('unrelated','order:200027','[]')`)
+      expect((await api.get(aUrl,admin)).status).toBe(200)
+      expect((await api.get(root+'/'+native+'/200029',admin)).data.legacy_receipt_review).toBe(true)
+      expect((await api.get(root+'/'+native+'/200034',admin)).status).toBe(404)
+      expect((await api.get(root+'/'+native+'/200034',invoices)).status).toBe(200)
+      const nativePdf = await api.post(root+'/pdf',{items:[items[0],{source:native,ref:'200029'}]},{...admin,responseType:'arraybuffer'})
+      expect(nativePdf.status).toBe(200)
+      expect(Buffer.from(nativePdf.data).subarray(0,5).toString()).toBe('%PDF-')
+      expect((await api.post(root+'/pdf',{items},{...admin,responseType:'arraybuffer'})).status).toBe(200)
+      expect((await api.post(root+'/pdf',{items:[{source:native,ref:'200034'}]},admin)).status).toBe(404)
     })
   },
 })

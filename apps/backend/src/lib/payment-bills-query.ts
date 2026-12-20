@@ -71,14 +71,13 @@ export function billRefs(input: unknown, access: BillAccess): PaymentBillRef[] {
   })
 }
 
-async function projection(access: BillAccess, search: boolean, wooOnlyLookup = false) {
+async function projection(access: BillAccess, search: boolean, selected = false) {
   const native = access.sources.includes('medusa_invoice')
   // Probe before parsing any statement that references an optional relation.
   const legacy = access.sources.includes('woo_legacy') && (await db().query(`SELECT
     to_regclass('public.d4u_woo_receipt') IS NOT NULL AND
     to_regclass('public.d4u_woo_payment_link') IS NOT NULL AS ready`)).rows[0].ready
-  if (!native && !legacy) return null
-  return billProjection(native,legacy,search,wooOnlyLookup)
+  return {legacy,sql:native || legacy ? billProjection(native,legacy,search,selected) : null}
 }
 
 // Restrict large JSON snapshots and line-item lookups to the requested page.
@@ -95,7 +94,7 @@ const hydrate = `LEFT JOIN d4u_content_record doc ON doc.deleted_at IS NULL AND 
 
 export async function listPaymentBills(access: BillAccess, input: Row): Promise<PaymentBillsListResponse> {
   const q = parseBillQuery(input)
-  const sql = await projection(access,!!q.q)
+  const {sql} = await projection(access,!!q.q)
   const order = (q.sort==='paid_desc' ? 'paid_at DESC NULLS LAST,' : q.sort==='amount_desc' ? 'gross DESC,' :
     q.sort==='number_desc' ? 'number::bigint DESC,' : '')+'created_at DESC NULLS LAST,bill_key ASC'
   const result = sql ? await db().query(sql + `, scoped AS MATERIALIZED (
@@ -135,10 +134,34 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
   }
 }
 
+// Resolve both migration directions once per batch. Only these candidates and
+// explicit Woo refs need receipt aggregation and snapshot expansion. An empty
+// array must stay restricted, even when the requested invoice has no migration.
+async function selectedWooNumbers(refs: PaymentBillRef[]) {
+  const woo = refs.filter(r=>r.source==='woo_legacy').map(r=>r.ref.split('~')[0])
+  const native = refs.filter(r=>r.source==='medusa_invoice').map(r=>r.ref)
+  if (!native.length) return woo
+  const {rows} = await db().query(`WITH targets AS MATERIALIZED (
+      SELECT o.id,CASE WHEN i.payload->>'created_by'='api:woo-bill' THEN o.metadata->>'woo_bill_number' END AS number
+      FROM "order" o JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
+        AND i.payload->>'order_id'=o.id
+      WHERE o.display_id=ANY($1::bigint[]) AND o.deleted_at IS NULL
+    )
+    SELECT number FROM targets WHERE number IS NOT NULL
+    UNION ALL
+    SELECT substr(b.key,7) FROM d4u_content_record b
+    WHERE b.deleted_at IS NULL AND b.key LIKE 'order:%'
+      AND b.payload->>'medusa_invoice_id' IN (SELECT id FROM targets)`,[native])
+  for (const {number} of rows) {
+    if (/^[1-9]\d{0,9}$/.test(number) && Number(number)<=2147483647) woo.push(number)
+  }
+  return [...new Set(woo)]
+}
+
 export async function selectedBills(access: BillAccess, input: unknown) {
   const refs = billRefs(input,access)
-  const woo = refs.filter(r=>r.source==='woo_legacy').map(r=>r.ref.split('~')[0])
-  const sql = await projection(access,false,woo.length===refs.length)
+  const {sql,legacy} = await projection(access,false,true)
+  const woo = legacy ? await selectedWooNumbers(refs) : []
   const keys = refs.map(r=>r.source+':'+r.ref)
   const result = sql ? await db().query(sql + `
     SELECT p.*,doc.payload,lines.items AS native_items FROM bills p ${hydrate}
