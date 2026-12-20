@@ -54,6 +54,21 @@ import { trackPaymentCardViewed } from '@/lib/tracking'
 interface InvoiceCheckoutClientProps {
   token: string
   initialPaymentReturn?: boolean
+  receiptMode?: boolean
+}
+
+function revealInvoiceControl(element: HTMLElement | null) {
+  if (!element) return
+  element.focus({ preventScroll: true })
+  element.scrollIntoView({ block: 'center', behavior: 'instant' })
+}
+
+function paidWith(provider: string) {
+  return installmentMethod(provider) ?? ({
+    pp_paypal_paypal: 'PayPal',
+    pp_oceanpayment_oceanpayment: 'Debit or credit card',
+    'pp_oceanpayment-applepay_oceanpayment': 'Apple Pay',
+  } as Record<string, string>)[provider]
 }
 
 type QueryKind = 'load' | 'refresh' | 'status' | 'details' | 'version' | 'verify'
@@ -106,6 +121,7 @@ function clearPaymentReturnQueryParam(paymentPath?: string) {
 export function InvoiceCheckoutClient({
   token,
   initialPaymentReturn = false,
+  receiptMode = false,
 }: InvoiceCheckoutClientProps) {
   const [invoice, setInvoice] = useState<PublicInvoiceView | null>(null)
   const [loadError, setLoadError] = useState<{
@@ -132,6 +148,8 @@ export function InvoiceCheckoutClient({
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [savedChoice, setSavedChoice] = useState<string | null>(null)
   const [oceanSession, setActiveOceanSession] = useState<ActiveOceanSession | null>(null)
+  const paymentPath = '/pay/' + encodeURIComponent(token)
+  const receiptPath = paymentPath + '/thank-you'
 
   const busy = operation !== null
   const submitting = operation === 'payment'
@@ -157,7 +175,17 @@ export function InvoiceCheckoutClient({
       : null
 
   useEffect(() => {
-    if (!invoice || !invoice.id) return
+    if (activeOceanSession) revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
+  }, [activeOceanSession])
+
+  useEffect(() => {
+    if (!submitError) return
+    if (!document.querySelector('[data-testid="invoice-unpaid-checkout"] [aria-invalid="true"]:not(:disabled)'))
+      revealInvoiceControl(document.getElementById('invoice-error-message'))
+  }, [submitError])
+
+  useEffect(() => {
+    if (receiptMode || !invoice || !invoice.id) return
     if (trackedInvoiceIdRef.current === invoice.id) return
     trackedInvoiceIdRef.current = invoice.id
 
@@ -173,7 +201,7 @@ export function InvoiceCheckoutClient({
         price_cents: Math.max(0, Math.round(item.unit_price * 100)),
       })),
     })
-  }, [invoice])
+  }, [invoice, receiptMode])
 
   // The ref acquires the lock synchronously, even before React paints disabled
   // controls. Only the owner can publish a snapshot or release the lock.
@@ -203,7 +231,9 @@ export function InvoiceCheckoutClient({
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
       setActiveOceanSession(null)
-      clearPaymentReturnQueryParam(loaded.payment_path)
+      if (loaded.status === 'paid' && owner.kind !== 'load' && !receiptMode) {
+        window.location.replace(receiptPath)
+      } else if (!receiptMode) clearPaymentReturnQueryParam(loaded.payment_path)
     }
     setInvoice(loaded)
     setLoadError(null)
@@ -217,7 +247,7 @@ export function InvoiceCheckoutClient({
     setEmailError(null)
     setShippingErrors({})
     setBillingErrors({})
-  }, [])
+  }, [receiptMode, receiptPath])
 
   // Recovery reads share the failing operation's lock. A closed-invoice error
   // cannot be undone by a stale unpaid read, even when the user retries.
@@ -232,7 +262,7 @@ export function InvoiceCheckoutClient({
       if (!canPayInvoice(latest.status)) return
       if (kind === 'verify' && latest.status === 'unpaid') {
         setPendingReturnNotice(
-          'Your payment has not been confirmed yet. Please check again before submitting a new payment.'
+          'We are checking your payment automatically. Please keep this page open and do not pay again.'
         )
       } else if (kind === 'details' && latest.status === 'unpaid') {
         setSavedChoice(paymentChoiceKey(latest))
@@ -271,11 +301,73 @@ export function InvoiceCheckoutClient({
 
   useEffect(() => {
     setApplePaySupported(detectApplePaySupport())
-    const returning = initialPaymentReturn ||
-      new URLSearchParams(window.location.search).get('payment_return') === '1'
+    const returning = !receiptMode && (initialPaymentReturn ||
+      new URLSearchParams(window.location.search).get('payment_return') === '1')
     void runQuery(returning ? 'verify' : 'load')
     return () => { activeRef.current = null }
-  }, [initialPaymentReturn, runQuery])
+  }, [initialPaymentReturn, receiptMode, runQuery])
+
+  const awaitingReturn = !!pendingReturnNotice ||
+    (loadError?.retry === 'verify' && loadError.status !== 404)
+  useEffect(() => {
+    const status = invoice?.status
+    if (!awaitingReturn && status !== 'on_hold' && status !== 'unpaid') return
+    let stopped = false
+    let reading = false
+    let readAgain = false
+    let retries = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let events: EventSource | undefined
+    // A gateway can notify Medusa after the browser returns. Events are only
+    // hints. Never replay capture or trust a browser event as evidence of payment.
+    const schedule = (ms: number) => {
+      clearTimeout(timer)
+      if (!stopped && !terminalRef.current) timer = setTimeout(check, ms)
+    }
+    async function check() {
+      if (stopped || terminalRef.current) return
+      if (reading) { readAgain = true; return }
+      if (activeRef.current && activeRef.current.kind !== 'ocean') return schedule(800)
+      reading = true
+      try {
+        const { invoice: next } = await fetchInvoiceByToken(token)
+        if (stopped || terminalRef.current) return
+        if (next.status === 'unpaid' || next.status === status) return
+        // A verified capture can precede the embedded SDK callback.
+        if (activeRef.current?.kind === 'ocean' && next.status === 'paid') finish(activeRef.current)
+        const owner = begin('refresh')
+        if (!owner) { readAgain = true; return }
+        try { applySnapshot(owner, next) } finally { finish(owner) }
+      } catch {
+        // A failed read must not clear the buyer's form or an active card iframe.
+      } finally {
+        reading = false
+        if (readAgain) { readAgain = false; schedule(800) }
+        else schedule(awaitingReturn ? Math.min(15000, 1500 * 2 ** ++retries) : 30000)
+      }
+    }
+    // Unopened Woo links have no Medusa payment collection to subscribe to.
+    if (!invoice?.id?.startsWith('woo_') && typeof EventSource === 'function') {
+      events = new EventSource('/pay/api/invoices/' + encodeURIComponent(token) + '/events')
+      events.addEventListener('payment-status', event => {
+        try {
+          const current = JSON.parse(event.data).status
+          if (current !== status && current !== 'unpaid') void check()
+        } catch { /* the fallback read still runs */ }
+      })
+    }
+    schedule(awaitingReturn ? 1200 : 30000)
+    const resume = () => { if (document.visibilityState === 'visible') void check() }
+    window.addEventListener('online', resume)
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      events?.close()
+      window.removeEventListener('online', resume)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [applySnapshot, awaitingReturn, begin, finish, invoice?.id, invoice?.status, token])
 
   useEffect(() => subscribeSessionChanges(() => {
     // No account lookup. An SDK submission owns its form until callback.
@@ -305,7 +397,9 @@ export function InvoiceCheckoutClient({
       if (isInvoiceTerminalError(err)) await query(owner, 'status')
       else if (isInvoiceOpenPaymentError(err)) await query(owner, 'details')
       else if (isInvoiceVersionConflictError(err)) await query(owner, 'version')
-      else setSubmitError(describeInvoiceError(err))
+      else setSubmitError(navigator.onLine === false
+        ? 'You are offline. Reconnect and check your payment status before continuing.'
+        : describeInvoiceError(err))
     } finally {
       finish(owner)
     }
@@ -341,8 +435,7 @@ export function InvoiceCheckoutClient({
   const handleSubmitPayment = async () => {
     if (!invoice || !canPayInvoice(invoice.status) || !selectedProvider || busy || loadError) return
     if (activeOceanSession) {
-      document.getElementById('invoice-ocean-panel')
-        ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
       return
     }
 
@@ -358,6 +451,10 @@ export function InvoiceCheckoutClient({
       Object.values(nextBillingErrors)[0]
     if (fieldError) {
       setSubmitError(fieldError)
+      // React can batch identical error messages on consecutive taps.
+      requestAnimationFrame(() => revealInvoiceControl(document.querySelector<HTMLElement>(
+        '[data-testid="invoice-unpaid-checkout"] [aria-invalid="true"]:not(:disabled)'
+      )))
       return
     }
     if (!termsAccepted) {
@@ -494,7 +591,7 @@ export function InvoiceCheckoutClient({
     if (activeOceanSession) {
       return activeOceanSession.method === 'ApplePay'
         ? 'Complete Apple Pay Above'
-        : 'Enter Card Details on Left'
+        : 'Go to Card Details'
     }
     if (!selectedProvider) return 'Payment Unavailable'
     const plan = installmentMethod(selectedProvider)
@@ -572,9 +669,21 @@ export function InvoiceCheckoutClient({
             ) : null}
           </div>
         </Card>
+      ) : invoice.status === 'paid' && !receiptMode ? (
+        <Card padding="lg" className="mx-auto max-w-xl space-y-4 text-center" data-testid="invoice-already-paid">
+          <Badge variant="success">✓ Paid</Badge>
+          <h1 className="text-2xl font-bold">This order has already been paid</h1>
+          <p>Order #{invoice.display_id} · {formattedTotal}</p>
+          <p className="text-sm">No further payment is needed. Questions?{' '}
+            <a className="underline" href="mailto:support@custom365d.com">Contact us</a>
+          </p>
+          <a className="inline-block underline" href={receiptPath}>View receipt</a>
+        </Card>
       ) : invoice.status === 'paid' ? (
         (() => {
           const maskedEmail = maskEmailForReceipt(invoice.email)
+          const receipt = invoice.receipt_payment
+          const method = receipt && paidWith(receipt.provider_id)
           return (
             <div
               className="mx-auto max-w-2xl space-y-6"
@@ -585,14 +694,13 @@ export function InvoiceCheckoutClient({
                   <div>
                     <Badge variant="success">✓ Paid · Payment Receipt</Badge>
                     <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-                      Payment Confirmed
+                      Thank you! Payment confirmed
                     </h1>
                     <p className="mt-1 text-xs text-[#595959] tabular-nums">
                       Order #{invoice.display_id}
-                      {invoice.created_at
-                        ? ` · Issued ${formatDateTime(invoice.created_at)}`
-                        : ''}
+                      {receipt?.paid_at ? ` · Paid ${formatDateTime(receipt.paid_at)}` : ''}
                     </p>
+                    {method && <p className="mt-1 text-sm">Paid with {method}</p>}
                     {maskedEmail ? (
                       <p className="mt-1 text-xs text-[#737373]">
                         Receipt for {maskedEmail}
@@ -705,6 +813,11 @@ export function InvoiceCheckoutClient({
             </div>
           )
         })()
+      ) : receiptMode && canPayInvoice(invoice.status) ? (
+        <Card padding="lg" className="mx-auto max-w-xl space-y-4 text-center">
+          <h1 className="text-2xl font-bold">Payment not confirmed</h1>
+          <a className="underline" href={paymentPath}>Check order status</a>
+        </Card>
       ) : invoice.status === 'on_hold' || invoice.status === 'refunded' ? (
         <Card
           padding="lg"
@@ -1509,7 +1622,7 @@ export function InvoiceCheckoutClient({
                 )}
 
                 {activeOceanSession ? (
-                  <div id="invoice-ocean-panel" className="pt-2">
+                  <div id="invoice-ocean-panel" tabIndex={-1} className="pt-2 outline-none">
                     <OceanEmbeddedPanel
                       attemptRef={activeOceanSession.id}
                       method={activeOceanSession.method}
@@ -1566,6 +1679,7 @@ export function InvoiceCheckoutClient({
                     <input
                       type="checkbox"
                       checked={termsAccepted}
+                      aria-invalid={termsError ? true : undefined}
                       disabled={busy}
                       onChange={(e) => {
                         setTermsAccepted(e.target.checked)
@@ -1598,7 +1712,9 @@ export function InvoiceCheckoutClient({
                 </div>
 
                 {submitError ? (
-                  <Alert variant="danger">{submitError}</Alert>
+                  <div id="invoice-error-message" tabIndex={-1} className="outline-none">
+                    <Alert variant="danger">{submitError}</Alert>
+                  </div>
                 ) : null}
 
                 <Button
@@ -1642,7 +1758,9 @@ export function InvoiceCheckoutClient({
                 onClick={() => void handleSubmitPayment()}
                 className="shrink-0 min-w-[170px]"
               >
-                {submitting ? 'Connecting…' : `Pay ${formattedTotal}`}
+                {submitting ? 'Connecting…' : selectedProvider === 'pp_oceanpayment_oceanpayment'
+                  ? activeOceanSession ? 'Go to Card Details' : 'Enter Card Details'
+                  : `Pay ${formattedTotal}`}
               </Button>
             </div>
           </div>

@@ -333,7 +333,7 @@ export function resolveInvoicePaymentMethods(
       out.push({
         id,
         label: hosted ? 'Apple Pay' : m.label || 'Apple Pay',
-        subtitle: hosted ? 'Continue to Oceanpayment · Requires a compatible Apple device'
+        subtitle: hosted ? 'Requires a compatible Apple device'
           : 'Express biometric checkout on Safari & Apple devices',
         available: oceanAllowed,
         badge: oceanAllowed ? 'Express' : undefined,

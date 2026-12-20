@@ -25,7 +25,18 @@ async function listen(server: Server) {
 type Reply = { body: unknown; status?: number; wait?: Promise<void> }
 const calls: { path: string; body: Record<string, unknown> }[] = []
 const replies: Reply[] = []
+let notifyStatus: ((status: string) => void) | undefined
 const medusa = createServer(async (req, res) => {
+  if (req.url === '/store/invoices/200005/events' && req.method === 'GET' &&
+      req.headers['x-invoice-key'] === token && req.headers['x-publishable-api-key'] === 'pk_invoice_test' &&
+      !req.headers.cookie && !req.headers.authorization) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('retry: 3000\n\n')
+    const notify = (status: string) => { res.write('event: payment-status\ndata: ' + JSON.stringify({status}) + '\n\n') }
+    notifyStatus = notify
+    res.on('close', () => { if (notifyStatus === notify) notifyStatus = undefined })
+    return
+  }
   res.setHeader('Content-Type', 'application/json')
   if (req.url === '/store/invoices/200005' && req.method === 'GET' &&
       req.headers['x-invoice-key'] === legacyKey &&
@@ -264,6 +275,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   before(async () => { browser = await chromium.launch() })
   after(async () => { await browser?.close() })
   beforeEach(async () => {
+    notifyStatus = undefined
     calls.length = replies.length = errors.length = 0
     page = await browser.newPage({
       baseURL: origin,
@@ -279,7 +291,10 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       if (url.origin !== origin) return route.abort()
       if (url.pathname.startsWith('/vendor/oceanpayment-')) {
         return route.fulfill({ contentType: 'application/javascript', body:
-          'window.onePageApplePay = window.Oceanpayment = { init() {}, checkout() { window.submitted = true } }' })
+          `window.onePageApplePay = window.Oceanpayment = { init() {
+             const node=document.getElementById('oceanpayment-element')
+             if (node) node.innerHTML='<iframe id="oceanpayment-iframe-card" srcdoc="test"></iframe>'
+          }, checkout() { window.submitted = true } }` })
       }
       return route.continue()
     })
@@ -312,6 +327,62 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(calls[1].body.ip_address, '203.0.113.45')
   }
   const returning = link + '?payment_return=1'
+  const thankYou = link + '/thank-you'
+
+  it('recovers an early return by verifying an event with GET, then locks the original link', async () => {
+    replies.push({ ...failure, status: 400 }, unpaid, paid, { body: { invoice: {
+      ...paid.body.invoice, receipt_payment: { provider_id: card, paid_at: '2026-12-01T15:15:25Z' },
+    } } }, paid)
+    await page.goto(returning)
+    await page.getByText('Payment Confirmation Pending').waitFor()
+    for (let i = 0; !notifyStatus && i < 40; i++) await page.waitForTimeout(20)
+    assert.ok(notifyStatus)
+    const read = page.waitForResponse(r => r.url().endsWith('/pay/api/invoices/' + token))
+    notifyStatus('paid')
+    await read
+    assert.equal(await receipt.count(), 0)
+    notifyStatus('paid')
+    await receipt.waitFor()
+    assert.equal(page.url(), origin + thankYou)
+    await page.getByText('Paid with Debit or credit card').waitFor()
+    await page.goto(link)
+    await page.getByTestId('invoice-already-paid').waitFor()
+    assert.equal(await pay.count(), 0)
+    assert.deepEqual(apiPaths(), ['/complete','GET','GET','GET','GET'])
+  })
+
+  it('rechecks a delayed return without replaying capture when events are offline', async () => {
+    await page.addInitScript('window.EventSource = undefined')
+    replies.push(unpaid, paid, paid)
+    await page.goto(returning)
+    await receipt.waitFor()
+    assert.equal(page.url(), origin + thankYou)
+    assert.deepEqual(apiPaths(), ['/complete','GET','GET'])
+  })
+
+  it('never accepts a thank-you path or a return parameter as proof of payment', async () => {
+    replies.push(unpaid)
+    await page.goto(thankYou + '?payment_return=1')
+    await page.getByText('Payment not confirmed').waitFor()
+    assert.equal(await receipt.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  it('reveals missing contact fields and brings the card frame into view on a small phone', async () => {
+    await page.setViewportSize({ width:375, height:667 })
+    replies.push({body:{invoice:{...invoice,email:''}}}, session)
+    await page.goto(link)
+    const enter = page.getByRole('button', { name:'Enter Card Details', exact:true })
+    await enter.click()
+    assert.equal(await email.evaluate(el=>document.activeElement===el), true)
+    await email.fill(invoice.email)
+    await enter.click()
+    await secure.waitFor()
+    const rect = await page.locator('#oceanpayment-iframe-card').boundingBox()
+    assert.ok(rect && rect.y > 70 && rect.y + rect.height < 600)
+    assert.doesNotMatch(await page.locator('main').innerText(), /oceanpayment/i)
+    assert.deepEqual(apiPaths(), ['GET','/payment'])
+  })
 
   it('checks a pending eCheck by GET and permits a retry after a confirmed failure', async () => {
     replies.push(
@@ -363,19 +434,19 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
 
   it('prevents payment and switching during a delayed recheck, then shows the receipt', async () => {
     const pending = gate()
-    replies.push(unpaid, { ...paid, wait: pending.wait })
+    replies.push(unpaid, { ...paid, wait: pending.wait }, paid)
     await page.goto(returning)
     await recheck.click()
     try { await blocked(pay, choosePaypal, refresh) } finally { pending.release() }
     await receipt.waitFor()
-    assert.deepEqual(apiPaths(), ['/complete', '/complete'])
-    assert.equal(page.url(), origin + link)
+    assert.deepEqual(apiPaths(), ['/complete', '/complete', 'GET'])
+    assert.equal(page.url(), origin + thankYou)
     assert.equal(await pay.count(), 0)
   })
 
   it('discards an earlier unpaid GET arriving after a new return has verified paid', async () => {
     const late = gate()
-    replies.push(unpaid, { ...unpaid, wait: late.wait }, unpaid, paid)
+    replies.push(unpaid, { ...unpaid, wait: late.wait }, unpaid, paid, paid)
     await page.goto(link)
     const outstanding = page.waitForResponse(res =>
       res.request().method() === 'GET' && res.url().endsWith('/pay/api/invoices/' + token))
@@ -391,7 +462,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     }
     await (await outstanding).finished()
     await page.waitForLoadState('networkidle')
-    assert.deepEqual(apiPaths(), ['GET', 'GET', '/complete', '/complete'])
+    assert.deepEqual(apiPaths(), ['GET', 'GET', '/complete', '/complete', 'GET'])
     assert.ok(await receipt.isVisible())
     assert.equal(await pay.count(), 0)
   })
@@ -461,7 +532,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
 
   it('locks controls during SDK processing, then hands off directly to verification', async () => {
     await openCard()
-    replies.push(paid)
+    replies.push(paid, paid)
     await secure.click()
     await page.getByRole('button', { name: 'Processing Secure Payment…' }).waitFor()
     await blocked(refresh, choosePaypal, pay, terms)
@@ -469,7 +540,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.ok(await page.getByTestId('ocean-embedded-panel').isVisible())
     await page.evaluate('window.oceanpaymentCallBack({})')
     await receipt.waitFor()
-    assert.deepEqual(apiPaths(), ['GET', '/payment', '/complete'])
+    assert.deepEqual(apiPaths(), ['GET', '/payment', '/complete', 'GET'])
   })
 
   it('keeps the same submission lock until Apple Pay closes', async () => {
@@ -494,7 +565,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
 
   it('keeps the mobile pay bar disabled during verification and preserves a draft on refresh', async () => {
     const pending = gate()
-    replies.push(unpaid, unpaid, { ...paid, wait: pending.wait })
+    replies.push(unpaid, unpaid, { ...paid, wait: pending.wait }, paid)
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(returning)
     await street.fill('Draft St')
@@ -503,10 +574,10 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(await street.inputValue(), 'Draft St')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await recheck.click()
-    try { await blocked(page.getByRole('button', { name: 'Pay $59.97', exact: true })) }
+    try { await blocked(page.getByRole('button', { name: 'Enter Card Details', exact: true })) }
     finally { pending.release() }
     await receipt.waitFor()
-    assert.deepEqual(apiPaths(), ['/complete', 'GET', '/complete'])
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', '/complete', 'GET'])
   })
 
   it('recovers payment controls after an SDK error', async () => {
@@ -521,7 +592,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
 
   it('freezes after a paid error through GET failure and stale unpaid until authoritative paid', async () => {
     replies.push(unpaid, { status: 400, body: { message: 'This invoice has already been paid.' } },
-      failure, unpaid, paid)
+      failure, unpaid, paid, paid)
     await page.goto(link)
     await pay.click()
     const retry = page.getByRole('button', { name: 'Retry Status Check' })
@@ -532,7 +603,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(await pay.count(), 0)
     await retry.click()
     await receipt.waitFor()
-    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET'])
+    assert.deepEqual(apiPaths(), ['GET', '/payment', 'GET', 'GET', 'GET', 'GET'])
   })
 
   it('resolves cancellation during method selection via a read with no more payment controls', async () => {
@@ -591,15 +662,15 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   })
 
   it('retries a failed return with complete only, keeping the return query until confirmed', async () => {
-    replies.push(failure, paid)
+    replies.push(failure, paid, paid)
     await page.goto(returning)
     await page.getByText('Payment Confirmation Pending').waitFor()
     assert.equal(page.url(), origin + returning)
     assert.doesNotMatch(await page.locator('body').innerText(), /publishable|api-key/i)
     await page.getByRole('button', { name: 'Try Again' }).click()
     await receipt.waitFor()
-    assert.deepEqual(apiPaths(), ['/complete', '/complete'])
-    assert.equal(page.url(), origin + link)
+    assert.deepEqual(apiPaths(), ['/complete', '/complete', 'GET'])
+    assert.equal(page.url(), origin + thankYou)
   })
 
   it('blocks malformed email and replaces configuration errors with customer guidance', async () => {
@@ -657,6 +728,55 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(calls.filter(c => c.path !== 'GET').map(c => c.body.payment_version), [1, 4, 5])
   })
 
+  it('restores a pending installment, rejects unconfirmed cancellation and unlocks after verified cancellation', async () => {
+    const plan = 'pp_oceanpayment-klarna_oceanpayment'
+    const plan2 = 'pp_oceanpayment-afterpay_oceanpayment'
+    const appleMethod = {id:apple,label:'Apple Pay',enabled:true}
+    const cart = {
+      id:'cart_pending', cart_revision:'rev1', currency_code:'usd', email:invoice.email,
+      shipping_address:address, billing_address:address,item_count:1,promotions:[],
+      items:[{id:'line',product_title:'Test ring',quantity:1,line_total:'59.97'}],
+      shipping_methods:[{shipping_option_id:'standard'}],item_subtotal:'59.97',total:'59.97',
+      shipping_total:'0.00',discount_total:'0.00',tax_total:'0.00',
+    }
+    const attempt = { cart_id:cart.id,cart_revision:cart.cart_revision,provider_id:plan,
+      attempt_ref:'chk_browser_test',safe_to_retry:false,state:'awaiting_provider',
+      action:{kind:'ocean_redirect',method:'Klarna',sandbox:false,approval_url:'https://secure.oceanpayment.com/test'},
+    }
+    let closed = false, cancelCalls = 0, payments = 0
+    await page.route('**/account/api/**',route=>{
+      const action = new URL(route.request().url()).pathname.split('/').at(-1)
+      if (action==='cart') return route.fulfill({json:{cart}})
+      if (action==='payment-methods') return route.fulfill({json:{
+        methods:[...methods,appleMethod,{id:plan,enabled:true,label:'Klarna'},{id:plan2,label:'Afterpay',enabled:true}],
+        applepay_enabled:true,applepay_hosted:true,ocean_sandbox:false,ocean:{enabled:true,threshold:1000},
+      }})
+      if (action==='status' && !closed) return route.fulfill({json:attempt})
+      if (action==='cancel') {
+        assert.deepEqual(route.request().postDataJSON(),{ref:attempt.attempt_ref})
+        if (++cancelCalls===1) return route.fulfill({status:409,json:{code:'CANCELLATION_UNCONFIRMED'}})
+        closed = true
+        return route.fulfill({json:{...attempt,state:'cancelled',safe_to_retry:true,action:undefined}})
+      }
+      if (action==='payment') payments++
+      return route.fulfill({status:404,json:{}})
+    })
+    await page.goto('/checkout')
+    await page.getByText('Continue with Klarna',{exact:true}).waitFor()
+    const cancel = page.getByRole('button',{name:/Cancel Klarna/})
+    assert.ok(await page.getByTestId('payment-method-'+plan2).isDisabled())
+    page.on('dialog',d=>void d.accept())
+    await cancel.click()
+    await page.getByText(/Cancellation has not been confirmed/).waitFor()
+    assert.ok(await page.getByTestId('payment-method-'+apple).isDisabled())
+    await cancel.click()
+    await page.getByTestId('payment-method-'+plan2).click()
+    assert.equal(await page.getByTestId('payment-method-'+plan2).getAttribute('aria-checked'),'true')
+    await page.getByTestId('payment-method-'+apple).click()
+    assert.doesNotMatch(await page.locator('main').innerText(),/oceanpayment/i)
+    assert.equal(payments,0)
+  })
+
   it('keeps standard checkout card submission and the original return reference', async () => {
     const reference = 'chk_browser_test'
     const standardCalls: string[] = []
@@ -673,13 +793,14 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       if (path === '/account/api/addresses') return route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
       const action = path.split('/').at(-1)!
       if (action === 'payment-methods') {
-        return route.fulfill({ json: { methods: [methods[0]], ocean: { enabled: true, threshold: 1000 } } })
+        return route.fulfill({ json: { methods: [methods[0]], ocean_sandbox:true, ocean: { enabled: true, threshold: 1000 } } })
       }
+      if (action === 'address') return route.fulfill({ json: { cart, shipping_options: [{ id:'standard', is_free:true, amount:'0.00' }] } })
       if (action === 'shipping') return route.fulfill({ json: { shipping_options: [] } })
       if (action === 'prepare' || action === 'payment') {
         standardCalls.push(action)
         return route.fulfill({ json: action === 'prepare' ? { prepared: true } : {
-          attempt_ref: reference, state: 'awaiting_provider', provider_id: card,
+          attempt_ref: reference, state: 'awaiting_provider', provider_id: card, cart_id:cart.id, cart_revision:cart.cart_revision,
           action: { kind: 'ocean_embedded', method: 'Credit Card', sandbox: true, fields: { order_number: 'test' } },
         } })
       }

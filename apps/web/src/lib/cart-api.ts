@@ -108,7 +108,9 @@ export function describeCheckoutError(error: unknown): string {
         return 'Please retry checkout preparation before submitting payment.'
       case 'CHECKOUT_ALREADY_IN_PROGRESS':
       case 'PAYMENT_SESSION_ALREADY_EXISTS':
-        return 'A payment attempt is already in progress for this bag. Please resume or verify your pending payment before starting another.'
+        return 'A payment is pending. Check its status before paying again.'
+      case 'CANCELLATION_UNCONFIRMED':
+        return 'Cancellation has not been confirmed. Please check the payment status or contact support@custom365d.com before paying again.'
       case 'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT':
         return 'One or more pieces in your bag are no longer eligible for standard online checkout (out of stock or custom-quote only). Please review your bag.'
       case 'SALE_EXPIRED':
@@ -496,6 +498,10 @@ export async function fetchCheckoutStatus(
     `/account/api/checkout/status${qs}`,
     { method: 'GET', fetchImpl }
   )
+}
+
+export async function cancelCheckoutInstallment(ref: string): Promise<PublicCheckoutAttemptView> {
+  return cartBffRequest('/account/api/checkout/cancel', { method: 'POST', body: { ref } })
 }
 
 export async function completeCheckoutAttempt(

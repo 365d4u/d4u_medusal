@@ -1,5 +1,5 @@
 import { BlockList, isIP } from 'node:net'
-import { isUnifiedInvoiceToken } from '../../../../packages/contracts/src/invoice-token.ts'
+import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId } from '../../../../packages/contracts/src/invoice-token.ts'
 import {
   isExactJsonContentType,
   MAX_BFF_JSON_BODY_BYTES,
@@ -403,6 +403,46 @@ export async function proxyInvoiceGet(
     status: upstream.status,
     retryAfter: upstream.status === 429 ? upstream.headers.get('retry-after') : null,
   })
+}
+
+// Only the server verifies the complete invoice key. Keep it out of the upstream URL.
+export async function proxyInvoiceEvents(request: Request, token: string, options: InvoiceBffOptions = {}) {
+  const number = parseUnifiedInvoiceDisplayId(token)
+  if (!number || request.method !== 'GET') return invalidTokenNotFoundResponse()
+  const config = resolveInvoiceUpstreamConfig(options.env)
+  if (!config.ok) return config.response
+  const unavailable = () => new Response(null, { status: 503, headers: INVOICE_PRIVACY_HEADERS })
+  const handshake = new AbortController()
+  const timer = setTimeout(() => handshake.abort(), options.timeoutMs ?? 15_000)
+  try {
+    const response = await (options.fetchImpl ?? fetch)(`${config.backendUrl}/store/invoices/${number}/events`, {
+      headers: {
+        Accept: 'text/event-stream',
+        'x-publishable-api-key': config.publishableKey,
+        'x-invoice-key': token,
+      },
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.any([request.signal, handshake.signal]),
+    })
+    if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      await response.body?.cancel()
+      return response.status === 404 ? invalidTokenNotFoundResponse() : unavailable()
+    }
+    return new Response(response.body, {
+      headers: {
+        ...INVOICE_PRIVACY_HEADERS,
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'private, no-store, no-transform',
+        'X-Accel-Buffering': 'no',
+      },
+    })
+  } catch {
+    return unavailable()
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /**

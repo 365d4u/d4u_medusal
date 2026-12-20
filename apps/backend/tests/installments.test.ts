@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import { availablePlans, installmentItems, installmentRequest, plans, sendTrade, verifyRedirect, verifyPlanIdentity } from '../src/modules/oceanpayment/installments'
+import { availablePlans, closePendingInstallment, installmentItems, installmentRequest, plans, sendTrade, verifyRedirect, verifyPlanIdentity } from '../src/modules/oceanpayment/installments'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { OceanAfterpayProvider, OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
 import { invoicePaymentState } from '../src/lib/invoice-payment-status'
@@ -11,6 +11,31 @@ import { assertOceanSessionAllowed, legacyInstallments } from '../src/lib/paymen
 import { beginInvoicePayment, changeInvoicePaymentMethod, invoiceView } from '../src/lib/invoices'
 
 const credentials = {account:'001',terminal:'002',code:'fixture'}
+test('only accepts a signed pending installment closure for the bound trade',async()=>{
+  const order='payses_order',trade='12345'
+  for(const [returnedOrder,returnedTrade,status,detail,badSignature,expected] of [
+    [order,trade,'1','80103:Order closed successfully',false,true],
+    ['',trade,'1','80103:Order closed successfully',false,true],
+    [order,trade,'1','80103:Order closed successfully',true,false],
+    [order,'56789','1','80103:Order closed successfully',false,false],
+    ['other',trade,'1','80103:Order closed successfully',false,false],
+    [order,trade,'0','40014:Cannot cancel',false,false],
+    [order,trade,'1','10000:Other transaction',false,false],
+  ] as const){
+    const ok=await closePendingInstallment(credentials,order,trade,async(url,options)=>{
+      assert.equal(url,'https://secure.oceanpayment.com/gateway/service/auth')
+      assert.equal(options?.redirect,'error')
+      const p=options?.body as URLSearchParams
+      assert.equal(p.get('payment_authType'),'4')
+      assert.equal(p.get('signValue'),sha256('001002'+trade+order+'4fixture'))
+      const sign=sha256('001002'+returnedTrade+returnedOrder+status+detail+(badSignature?'bad':'fixture'))
+      return new Response('<respon><account>001</account><terminal>002</terminal><order_number>'+returnedOrder+
+        '</order_number><payment_id>'+returnedTrade+'</payment_id><payment_status>'+status+'</payment_status>'+
+        '<payment_details>'+detail+'</payment_details><signValue>'+sign+'</signValue></respon>')
+    })
+    assert.equal(ok,expected)
+  }
+})
 const address = {first_name:'Test',last_name:'Buyer',address_1:'1 Test',city:'NY',phone:'2125550100',country_code:'us',province:'NY',postal_code:'10022'}
 const input = {id:'payses_fixture',address,email:'test@example.invalid',ip:'192.0.2.1',amount:'21.01',currency_code:'usd',
   storefront:'https://shop.example.test',backUrl:'https://shop.example.test/pay/inv_fixture',noticeUrl:'https://shop.example.test/webhooks/oceanpayment'}
@@ -183,10 +208,10 @@ for (const plan of plans) {
     assert(!JSON.stringify(result.data).includes('code=fixture'))
     assert(!Object.hasOwn(result.data!,'secure_code'))
   })
-  const request = (items=cart, country='us',currency='usd')=>installmentRequest(credentials,
+  const request = (items=cart, country='us',currency='usd'): Record<string,string> => installmentRequest(credentials,
     {...input,method,address:{...address,country_code:country},currency_code:currency},method,address,items)
   test(method+' binds the invoice and cart to a signed, exact, US/USD hosted checkout',async()=>{
-    const fields:any=request()
+    const fields=request()
     assert.equal(fields.methods,method)
     assert.equal(fields.signValue,sha256('001002'+input.backUrl+input.id+'USD21.01TestBuyertest@example.invalidfixture'))
     assert.equal(fields.ship_country,'US')

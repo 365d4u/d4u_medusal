@@ -62,8 +62,10 @@ function loadPinnedScript(src: string): Promise<void> {
       script.dataset.loaded = '1'
       resolve()
     }
-    const onError = () =>
+    const onError = () => {
+      script.remove()
       reject(new Error('Unable to load secure payment frame. Please retry.'))
+    }
     script.addEventListener('load', onLoad, { once: true })
     script.addEventListener('error', onError, { once: true })
     if (!existing) {
@@ -100,6 +102,7 @@ export function OceanEmbeddedPanel({
   const [ready, setReady] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [sdkError, setSdkError] = useState<string | null>(null)
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const fieldsRef = useRef(fields)
   fieldsRef.current = fields
@@ -132,6 +135,7 @@ export function OceanEmbeddedPanel({
   useEffect(() => {
     let cancelled = false
     const mountedAttemptRef = attemptRef
+    let timeout: ReturnType<typeof setTimeout> | undefined
     const mountToken = `${mountedAttemptRef}:${++oceanMountSequence}`
     setReady(false)
     setSdkError(null)
@@ -260,8 +264,20 @@ export function OceanEmbeddedPanel({
         } else {
           await loadPinnedScript(OCEAN_CARD_SCRIPT_SRC)
           if (isStale()) return
-          win.Oceanpayment?.init(sandbox, '', 'en_US', { showCardName: false })
-          setReady(true)
+          if (!win.Oceanpayment) throw new Error('Card form unavailable')
+          win.Oceanpayment.init(sandbox, '', 'en_US', { showCardName: false })
+          const frame = containerRef.current?.querySelector<HTMLIFrameElement>('#oceanpayment-iframe-card')
+          if (!frame) throw new Error('Card form unavailable')
+          frame.title = 'Secure card details'
+          frame.addEventListener('load', () => {
+            if (isStale()) return
+            clearTimeout(timeout)
+            setSdkError(null)
+            setReady(true)
+          }, { once: true })
+          timeout = setTimeout(() => {
+            if (!isStale()) setSdkError('The secure card form is taking longer than usual. Check your connection or reload the form.')
+          }, 20000)
         }
       } catch {
         if (isStale()) return
@@ -271,6 +287,7 @@ export function OceanEmbeddedPanel({
 
     return () => {
       cancelled = true
+      clearTimeout(timeout)
       setProcessing(false)
       guard.deactivate(mountToken)
       if (win.oceanpaymentCallBack === handleGatewayCallback) {
@@ -287,7 +304,7 @@ export function OceanEmbeddedPanel({
       const appleEl = document.getElementById('oceanpayment-applepayelement')
       if (appleEl) appleEl.replaceChildren()
     }
-  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit])
+  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit, loadAttempt])
 
   const handleCardSubmit = () => {
     const win = window as unknown as OceanWindow
@@ -313,9 +330,13 @@ export function OceanEmbeddedPanel({
         </span>
       </div>
 
+      {method === 'Credit Card' && !ready && !sdkError && (
+        <p role="status" className="text-sm">Loading secure card form…</p>
+      )}
       {sdkError ? (
         <p role="alert" className="m-0 text-xs text-[#b91c1c]">
-          {sdkError}
+          {sdkError}{' '}
+          <button type="button" className="underline" onClick={() => setLoadAttempt(n => n + 1)}>Reload form</button>
         </p>
       ) : null}
 
