@@ -1,5 +1,6 @@
 import type { OrderCommand, OrderCommandReceipt } from '../../shared/contracts'
 import type { Connection, Row } from './store'
+import { intentProviderSql } from './payment-provider'
 
 // A durable claim may outlive a process or a lost COMMIT reply. Recovery is
 // evidence-only: no payment, provider, publication or fulfillment call is made.
@@ -9,7 +10,7 @@ export async function recoverOrderEffect(db: Connection,row: Row,key: string,cmd
   switch (cmd.action) {
     case 'pay': {
       const {rows}=await db.query(`SELECT id FROM d4u_custom_payment_intent WHERE custom_order_id=$1 AND idempotency_key=$2
-        AND customer_id=$3 AND currency_code=$4 AND amount_cents=$5 AND payment_provider=$6
+        AND customer_id=$3 AND currency_code=$4 AND amount_cents=$5 AND ${intentProviderSql}=$6
         AND status IN ('pending_gateway','captured_pending_allocation','settled') AND deleted_at IS NULL`,
         [row.custom_id,key,row.customer_id,cmd.currency_code,cmd.amount_minor,cmd.payment_provider])
       if (rows.length===1) return {status:'applied',resource_id:rows[0].id}
@@ -21,7 +22,7 @@ export async function recoverOrderEffect(db: Connection,row: Row,key: string,cmd
         JOIN d4u_custom_payment_tranche t ON t.id=r.tranche_id AND t.custom_order_id=r.custom_order_id
         WHERE r.custom_order_id=$1 AND r.idempotency_key=$2 AND r.tranche_id=$3 AND r.amount_cents=$4
           AND r.currency_code=$5 AND r.deleted_at IS NULL AND t.deleted_at IS NULL AND t.status='captured'
-          AND t.currency_code=r.currency_code AND t.provider=r.provider`,
+          AND t.currency_code=r.currency_code AND t.provider=coalesce(r.metadata_json->>'payment_method',r.provider)`,
         [row.custom_id,key,cmd.allocation_id,cmd.amount_minor,cmd.currency_code])
       if (rows.length!==1) break
       const {id:resource_id,status}=rows[0]

@@ -25,15 +25,22 @@ import {
   formatShippingMethodTransition,
   getOrCreateCardPaymentAttempt,
   hashBillingAddress,
+  isAllowedOceanRedirectUrl,
   isAllowedPaypalEndpoint,
   isCapturedNeedsReviewIntent,
+  isInternalCustomOrderNo,
+  isOceanInstallmentProvider,
   isOceanProvider,
+  isPaymentCardOceanAllowed,
   isShippingFeeBillItem,
   isShippingUpgrade,
   paymentTargetId,
   readCapturedReviewLock,
   readCardPaymentHandoff,
   readShippingConflictLock,
+  resolveFallbackCardProvider,
+  resolveOceanCheckoutUrl,
+  resolvePaymentCardChannels,
   runStatelessReturnCheck,
   resolvePaymentCardItemReference,
   resolvePaymentCardItemTitle,
@@ -64,7 +71,10 @@ import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { ComplianceAssurance } from './ComplianceAssurance'
-import { PaymentMethodSelector } from './PaymentMethodSelector'
+import {
+  detectApplePaySupport,
+  PaymentMethodSelector,
+} from './PaymentMethodSelector'
 import { trackPaymentCardViewed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
@@ -108,6 +118,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const [billing, setBilling] = useState<BillingAddressInput>(DEFAULT_BILLING)
   const [billingErrors, setBillingErrors] = useState<BillingValidationErrors>({})
   const [serverOceanBlocked, setServerOceanBlocked] = useState(false)
+  const [applePaySupported, setApplePaySupported] = useState(false)
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -173,6 +184,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   useEffect(() => {
     mountedRef.current = true
+    setApplePaySupported(detectApplePaySupport())
     return () => {
       mountedRef.current = false
     }
@@ -190,9 +202,29 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       }
       setServerOceanBlocked(false)
       setBillingErrors({})
-      if (loaded.ocean_over_limit && !loaded.ocean_exempt) {
-        setProvider((prev) => (isOceanProvider(prev) ? 'paypal_ppcp' : prev))
-      }
+      const policyOceanBlocked = !isPaymentCardOceanAllowed({
+        amountCents: loaded.total_amount_cents,
+        currencyCode: loaded.currency_code,
+        oceanExempt: loaded.ocean_exempt,
+        policy: loaded.payment_policy,
+      })
+      const initialChannels = resolvePaymentCardChannels({
+        policy: loaded.payment_policy,
+        currencyCode: loaded.currency_code,
+        billingCountry: 'US',
+        oceanBlocked: policyOceanBlocked,
+        applePaySupported: detectApplePaySupport(),
+      })
+      const initialFallback = resolveFallbackCardProvider(initialChannels)
+      setProvider((prev) => {
+        if (
+          (loaded.ocean_over_limit && !loaded.ocean_exempt && isOceanProvider(prev)) ||
+          !initialChannels.some((c) => c.id === prev && !c.blocked)
+        ) {
+          return initialFallback ?? 'paypal_ppcp'
+        }
+        return prev
+      })
     },
     []
   )
@@ -384,12 +416,18 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     const hasCustom = items.length > shippingItems.length
     const allShippingUpgrades =
       hasShipping && shippingItems.every((item) => isShippingUpgrade(item))
+    const isSingleCustomDeposit =
+      items.length === 1 &&
+      !hasShipping &&
+      (items[0]?.item_kind === 'new_draft_deposit' ||
+        (items[0]?.item_kind as string | undefined) === 'draft_deposit')
     return {
       hasShipping,
       hasCustom,
       isShippingOnly: hasShipping && !hasCustom,
       isMixed: hasShipping && hasCustom,
       allShippingUpgrades,
+      isSingleCustomDeposit,
     }
   }, [card])
 
@@ -430,11 +468,52 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
   }, [card, selectedIds])
 
+  const policyOceanBlocked = useMemo(() => {
+    if (!card) return false
+    return !isPaymentCardOceanAllowed({
+      amountCents: computedSelection.totalCents,
+      currencyCode: card.currency_code,
+      oceanExempt: card.ocean_exempt,
+      policy: card.payment_policy,
+    })
+  }, [card, computedSelection.totalCents])
+
+  const effectiveOceanBlocked = serverOceanBlocked || policyOceanBlocked
+
+  const availableChannels = useMemo(
+    () =>
+      resolvePaymentCardChannels({
+        policy: card?.payment_policy,
+        currencyCode: card?.currency_code ?? 'usd',
+        billingCountry: billing.country_code,
+        oceanBlocked: effectiveOceanBlocked,
+        applePaySupported,
+      }),
+    [
+      card?.payment_policy,
+      card?.currency_code,
+      billing.country_code,
+      effectiveOceanBlocked,
+      applePaySupported,
+    ]
+  )
+
+  const hasSelectableProvider = useMemo(
+    () => availableChannels.some((channel) => !channel.blocked),
+    [availableChannels]
+  )
+
   const oceanAdvisory = useMemo(() => {
-    if (!card || serverOceanBlocked) return null
+    if (!card || effectiveOceanBlocked) return null
     if (!card.ocean_over_limit || card.ocean_exempt) return null
     return 'This payment card was prepared above the typical single-transaction limit for Credit Card and Apple Pay. PayPal is recommended; if you deselect an optional item, card eligibility is verified live at checkout.'
-  }, [card, serverOceanBlocked])
+  }, [card, effectiveOceanBlocked])
+
+  const handleSelectProvider = useCallback((next: CustomProvider) => {
+    setProvider(next)
+    setSubmitError(null)
+    setBillingErrors({})
+  }, [])
 
   const itemById = useMemo(() => {
     const map = new Map<string, PublicPaymentCardItem>()
@@ -534,15 +613,32 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       )
       return
     }
+    if (!hasSelectableProvider) {
+      setSubmitError(
+        'No online payment methods are currently available for this selection. Please adjust your selection or contact your jewelry advisor.'
+      )
+      return
+    }
+    if (
+      !availableChannels.some(
+        (channel) => channel.id === currentProvider && !channel.blocked
+      )
+    ) {
+      setSubmitError(
+        'This payment method is currently unavailable. Please choose another payment option.'
+      )
+      return
+    }
     if (isOceanProvider(currentProvider)) {
-      if (serverOceanBlocked) {
+      if (effectiveOceanBlocked) {
         setSubmitError(
-          'Credit Card and Apple Pay are unavailable for this total. Please select PayPal or adjust your selection.'
+          'Card, Apple Pay, and installment options are unavailable for this total. Please select PayPal or adjust your selection.'
         )
         return
       }
       const fieldErrors = validateBillingAddressFields(currentBilling, {
         requireEmail: true,
+        requireCityAndPostal: true,
       })
       if (Object.keys(fieldErrors).length > 0) {
         setBillingErrors(fieldErrors)
@@ -590,7 +686,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     try {
       const intent = await createCardPaymentIntent(currentToken, {
         payment_provider: currentProvider,
-        payment_mode: 'partial',
+        payment_mode: isOceanInstallmentProvider(currentProvider)
+          ? 'installment'
+          : 'partial',
         currency_code: currentCard.currency_code,
         selected_order_ids: sortedSelected,
         idempotency_key: idempotencyKey,
@@ -686,18 +784,37 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             throw error
           }
         }
+        const session = intent.session
+        if (session?.kind === 'ocean_redirect') {
+          const approvalUrl = session.approval_url
+          if (!isAllowedOceanRedirectUrl(approvalUrl)) {
+            throw new Error(
+              'Blocked unverified Oceanpayment redirect URL from payment session.'
+            )
+          }
+          openProviderCheckout(() => window.location.assign(approvalUrl))
+          return
+        }
         if (isOceanProvider(intent.payment_provider)) {
-          const session = intent.session
-          if (session?.mode === 'hosted' && session.action_url && session.fields) {
-            const { fields, action_url: actionUrl } = session
-            openProviderCheckout(() => submitOceanCheckoutForm(fields, {
-              mode: 'hosted',
-              actionUrl,
-            }))
-            return
+          if (session?.mode === 'hosted' && session.fields) {
+            const actionUrl =
+              session.action_url ||
+              (typeof session.sandbox === 'boolean'
+                ? resolveOceanCheckoutUrl(session.sandbox)
+                : '')
+            if (actionUrl) {
+              const { fields } = session
+              openProviderCheckout(() =>
+                submitOceanCheckoutForm(fields, {
+                  mode: 'hosted',
+                  actionUrl,
+                })
+              )
+              return
+            }
           }
         } else {
-          const approvalUrl = intent.session?.approval_url
+          const approvalUrl = session?.approval_url
           if (approvalUrl) {
             if (!isAllowedPaypalEndpoint(approvalUrl)) {
               throw new Error(
@@ -1146,17 +1263,16 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         <div className="space-y-8 pb-24 lg:pb-0">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E5E5] pb-6">
             <div>
-              <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#595959]">
-                Private Concierge Checkout · {card.card_no}
-              </p>
-              <h1 className="mt-2 text-3xl sm:text-4xl font-bold text-[#0B0B0B]">
+              <h1 className="text-3xl sm:text-4xl font-bold text-[#0B0B0B]">
                 {cardComposition.isShippingOnly
                   ? cardComposition.allShippingUpgrades
                     ? 'Review Your Logistics Upgrade'
                     : 'Review Your Shipping Fee'
                   : cardComposition.isMixed
                     ? 'Review Your Order & Shipping'
-                    : 'Review Your Custom Pieces'}
+                    : cardComposition.isSingleCustomDeposit
+                      ? 'Custom Deposit'
+                      : 'Review Your Order'}
               </h1>
               {card.masked_customer_email ? (
                 <p className="mt-2 text-xs font-medium text-[#111111]">
@@ -1166,13 +1282,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   </span>
                 </p>
               ) : null}
-              <p className="mt-2 text-sm text-[#595959]">
-                {cardComposition.isShippingOnly
-                  ? 'Complete your separate shipping fee payment below. This charge covers delivery arrangements only and is separate from your jewelry order total.'
-                  : cardComposition.isMixed
-                    ? 'Complete payment securely in one step. Handcrafted jewelry balances and separate shipping charges are itemized clearly below.'
-                    : 'Complete payment securely in one step. Funds apply directly toward your handcrafted fine jewelry commissions.'}
-              </p>
             </div>
             {countdown ? (
               <Badge variant="neutral" className="shrink-0 py-1 px-3">
@@ -1257,20 +1366,12 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
               <Card padding="md" className="space-y-4 min-w-0 overflow-hidden">
                 <div className="flex items-center justify-between">
                   <h2 className="text-lg font-bold text-[#0B0B0B]">
-                    {cardComposition.isShippingOnly
-                      ? `Shipping Fee Details (${selectedIds.length} of ${card.items.length})`
-                      : cardComposition.isMixed
-                        ? `Selected Items (${selectedIds.length} of ${card.items.length})`
-                        : `Selected Jewelry Pieces (${selectedIds.length} of ${card.items.length})`}
+                    {card.items.length <= 1
+                      ? cardComposition.isShippingOnly
+                        ? 'Shipping Fee'
+                        : 'Your Piece'
+                      : `Selected Items (${selectedIds.length} of ${card.items.length})`}
                   </h2>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleCheckCardStatus}
-                    className="text-xs font-medium text-[#595959] hover:text-[#0B0B0B] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
-                  >
-                    Refresh Status
-                  </button>
                 </div>
 
                 <div className="space-y-3.5">
@@ -1279,6 +1380,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     const isSelected = selectedIds.includes(targetId)
                     const itemConflict = conflictByOrderId.get(targetId)
                     const isShipping = isShippingFeeBillItem(item)
+                    const showCheckbox =
+                      card.items.length > 1 || item.allow_customer_deselect
                     const lockedAmountCents =
                       item.amount_cents ?? item.suggested_amount_cents
 
@@ -1305,14 +1408,16 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                           }`}
                         >
                           <div className="flex items-start gap-3.5">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              disabled={!item.allow_customer_deselect || submitting}
-                              onChange={() => toggleItem(item)}
-                              aria-label={`Select ${shippingBadge} ${item.bill_no} for Order #${item.source_order_no}`}
-                              className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
-                            />
+                            {showCheckbox ? (
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                disabled={!item.allow_customer_deselect || submitting}
+                                onChange={() => toggleItem(item)}
+                                aria-label={`Select ${shippingBadge} ${item.bill_no} for Order #${item.source_order_no}`}
+                                className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
+                              />
+                            ) : null}
 
                             <div className="flex-1 min-w-0 space-y-3">
                               <div className="flex items-start justify-between gap-3">
@@ -1357,16 +1462,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                                 <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
                                   Bill {item.bill_no}
                                 </span>
-                                {!item.allow_customer_deselect ? (
-                                  <>
-                                    <span aria-hidden="true" className="text-[#D4D4D4]">
-                                      ·
-                                    </span>
-                                    <span className="text-[11px] text-[#737373]">
-                                      Required in card
-                                    </span>
-                                  </>
-                                ) : null}
                               </div>
 
                               {itemConflict ? (
@@ -1397,24 +1492,31 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         }`}
                       >
                         <div className="flex items-start gap-3.5">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            disabled={!item.allow_customer_deselect || submitting}
-                            onChange={() => toggleItem(item)}
-                            aria-label={`Select ${item.custom_order_no}`}
-                            className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed"
-                          />
+                          {showCheckbox ? (
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              disabled={!item.allow_customer_deselect || submitting}
+                              onChange={() => toggleItem(item)}
+                              aria-label={`Select ${item.custom_order_no}`}
+                              className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
+                            />
+                          ) : null}
 
-                          <div className="flex-1 min-w-0 space-y-2.5">
+                          <div className="flex-1 min-w-0 space-y-2">
                             <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0 flex-1">
+                              <div className="min-w-0 flex-1 space-y-1">
                                 <p className="text-sm sm:text-base font-semibold text-[#0B0B0B]">
                                   {resolvePaymentCardItemTitle(item)}
                                 </p>
-                                <p className="text-xs text-[#737373] tabular-nums">
-                                  Order {item.custom_order_no}
+                                <p className="text-xs text-[#595959]">
+                                  {formatPaymentCardItemKind(item.item_kind)}
                                 </p>
+                                {!isInternalCustomOrderNo(item.custom_order_no) ? (
+                                  <p className="text-xs text-[#737373] tabular-nums">
+                                    Order {item.custom_order_no}
+                                  </p>
+                                ) : null}
                               </div>
                               <p className="text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
                                 <MoneyText
@@ -1422,20 +1524,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                                   currencyCode={card.currency_code}
                                 />
                               </p>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Badge variant="neutral">
-                                {formatPaymentCardItemKind(item.item_kind)}
-                              </Badge>
-                              <Badge variant="success">
-                                Insured Physical Delivery
-                              </Badge>
-                              {!item.allow_customer_deselect ? (
-                                <span className="text-[11px] text-[#737373]">
-                                  Required in card
-                                </span>
-                              ) : null}
                             </div>
 
                             {itemConflict ? (
@@ -1457,19 +1545,30 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
               <Card padding="md">
                 {pendingReturnMessage ? (
                   <div className="mb-4">
-                    <Alert variant="warning" title="Previous Payment">
+                    <Alert
+                      variant="warning"
+                      title="Previous Payment"
+                      action={
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={handleCheckCardStatus}
+                          disabled={submitting}
+                        >
+                          Refresh Status
+                        </Button>
+                      }
+                    >
                       {pendingReturnMessage}
                     </Alert>
                   </div>
                 ) : null}
                 <PaymentMethodSelector
                   selectedProvider={provider}
-                  onSelectProvider={(next) => {
-                    setProvider(next)
-                    setSubmitError(null)
-                    setBillingErrors({})
-                  }}
-                  oceanBlocked={serverOceanBlocked}
+                  onSelectProvider={handleSelectProvider}
+                  paymentPolicy={card.payment_policy}
+                  currencyCode={card.currency_code}
+                  oceanBlocked={effectiveOceanBlocked}
                   oceanAdvisory={oceanAdvisory}
                   billingAddress={billing}
                   onChangeBillingAddress={(next) => {
@@ -1480,6 +1579,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   }}
                   billingErrors={billingErrors}
                   requireBillingEmail
+                  requireCityAndPostal
                   disabled={submitting || Boolean(pendingReturnMessage)}
                 />
               </Card>
@@ -1541,21 +1641,14 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       />
                     </div>
                   )}
-                  {cardComposition.hasCustom ? (
-                    <div className="flex items-center justify-between text-[#595959]">
-                      <span>Design Sketches &amp; 3D Previews</span>
-                      <span className="text-[#15803D] font-medium">
-                        Complimentary
-                      </span>
-                    </div>
-                  ) : (
+                  {cardComposition.isShippingOnly ? (
                     <div className="flex items-center justify-between text-[#595959]">
                       <span>Applies To</span>
                       <span className="font-medium text-[#111111]">
                         Shipping &amp; Delivery Only
                       </span>
                     </div>
-                  )}
+                  ) : null}
                   <div className="border-t border-[#E5E5E5] pt-3 flex items-baseline justify-between">
                     <span className="font-semibold text-[#0B0B0B]">
                       Total Due Today
@@ -1601,7 +1694,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     Boolean(pendingReturnMessage) ||
                     selectedIds.length === 0 ||
                     computedSelection.totalCents <= 0 ||
-                    isShippingConflictBlockingCurrentSelection
+                    isShippingConflictBlockingCurrentSelection ||
+                    !hasSelectableProvider
                   }
                   onClick={handleSubmitPayment}
                   data-testid="card-pay-button"
@@ -1620,17 +1714,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
                 <p className="text-center text-[11px] text-[#737373] leading-relaxed">
                   {cardComposition.isShippingOnly
-                    ? 'Every payment is verified directly with your payment provider before updating your delivery arrangements.'
-                    : 'Every payment is verified directly with your payment provider before updating your studio milestones.'}
+                    ? 'Covers shipping & delivery arrangements only.'
+                    : '100% credited toward your custom piece · Insured worldwide delivery.'}
                 </p>
               </Card>
-
-              {cardComposition.hasCustom ? (
-                <ComplianceAssurance
-                  compact
-                  includesShippingFee={cardComposition.hasShipping}
-                />
-              ) : null}
             </aside>
           </div>
 
@@ -1656,7 +1743,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   Boolean(pendingReturnMessage) ||
                   selectedIds.length === 0 ||
                   computedSelection.totalCents <= 0 ||
-                  isShippingConflictBlockingCurrentSelection
+                  isShippingConflictBlockingCurrentSelection ||
+                  !hasSelectableProvider
                 }
                 onClick={handleSubmitPayment}
                 className="shrink-0 min-w-[170px]"

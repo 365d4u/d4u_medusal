@@ -10,7 +10,8 @@ import { progressInput, publicOrder } from '../../modules/customization/queries'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
 
 type OceanPolicy = Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>>
-export const isOcean = (provider: PaymentProviderCode) => provider === 'ocean_card' || provider === 'ocean_applepay'
+const oceanProviders: PaymentProviderCode[] = ['ocean_card','ocean_applepay','klarna','afterpay']
+export const isOcean = (provider: PaymentProviderCode) => oceanProviders.includes(provider)
 export function oceanOverLimit(amount: number, currency: string, policy?: OceanPolicy) {
   return !oceanAllowed(formatCentsToMajorString(amount), currency, false, policy)
 }
@@ -23,7 +24,7 @@ export async function claimCapture(tx: Transaction, provider: PaymentProviderCod
   if (!reference) return
   // Serialize claims across the two receipt indexes, including soft-deleted captures.
   const providers = provider.startsWith('paypal_') ? ['paypal_ppcp','paypal_pay_in_4']
-    : isOcean(provider) ? ['ocean_card','ocean_applepay'] : [provider]
+    : isOcean(provider) ? oceanProviders : [provider]
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([providers[0], reference])])
   const { rows } = await tx.query(`SELECT id FROM d4u_custom_payment_card WHERE provider=ANY($1::text[]) AND provider_payment_id=$2
     UNION ALL SELECT id FROM d4u_custom_payment_tranche WHERE provider=ANY($1::text[]) AND provider_payment_id=$2 AND payment_card_id IS NULL

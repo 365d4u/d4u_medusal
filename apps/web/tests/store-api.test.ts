@@ -24,9 +24,16 @@ import {
   getOrCreatePaymentAttempt,
   hashBillingAddress,
   isAllowedOceanEndpoint,
+  isAllowedOceanRedirectUrl,
   isAllowedPaypalEndpoint,
+  isInternalCustomOrderNo,
+  isOceanInstallmentProvider,
+  isOceanProvider,
+  isPaymentCardOceanAllowed,
   parseRetryAfterSeconds,
+  resolveFallbackCardProvider,
   resolveOceanCheckoutUrl,
+  resolvePaymentCardChannels,
   resolvePaymentCardItemTitle,
   resolvePaymentContext,
   resolveTimelineStageState,
@@ -41,6 +48,7 @@ import {
   validateBillingAddress,
   validateBillingAddressFields,
   type MemoryPaymentAttempt,
+  type PaymentCardPolicy,
   type StorageLike,
 } from '../src/lib/store-api.ts'
 import {
@@ -1002,8 +1010,16 @@ describe('Store API request contracts and honest error mapping', () => {
     )
     assert.equal(
       formatPaymentCardItemKind(card.items[0].item_kind),
-      'Draft Deposit'
+      'Design Deposit'
     )
+    assert.equal(formatPaymentCardItemKind('draft_deposit'), 'Design Deposit')
+    assert.equal(isInternalCustomOrderNo('CO_550e8400-e29b-41d4-a716-446655440000'), true)
+    assert.equal(isInternalCustomOrderNo('CO_0195a1b2c3d47e8f9a0b1c2d3e4f5a6b'), true)
+    assert.equal(isInternalCustomOrderNo('550e8400-e29b-41d4-a716-446655440000'), true)
+    assert.equal(isInternalCustomOrderNo(''), true)
+    assert.equal(isInternalCustomOrderNo('D4U-2026-297'), false)
+    assert.equal(isInternalCustomOrderNo('CO-2026-8841'), false)
+    assert.equal(isInternalCustomOrderNo('CO_2026_0101'), false)
 
     assert.equal(card.items[1].label, '18K Rose Gold Pavé Eternity Band')
     assert.equal(card.items[1].item_kind, 'active_order_installment')
@@ -1658,6 +1674,10 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
     assert.equal(formatPaymentMethodLabel('paypal_pay_in_4'), 'PayPal Pay in 4')
     assert.equal(formatPaymentMethodLabel('ocean_card'), 'Credit / Debit Card')
     assert.equal(formatPaymentMethodLabel('ocean_applepay'), 'Apple Pay')
+    assert.equal(formatPaymentMethodLabel('klarna'), 'Klarna')
+    assert.equal(formatPaymentMethodLabel('afterpay'), 'Afterpay')
+    assert.equal(formatPaymentMethodLabel('KLARNA'), 'Klarna')
+    assert.equal(formatPaymentMethodLabel('AFTERPAY'), 'Afterpay')
 
     // Receipt formatting renders clean human labels instead of raw snake_case strings
     const receiptFetch: typeof fetch = async () =>
@@ -1934,6 +1954,279 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
     )
     assert.notEqual(freshAfterConflict.idempotencyKey, first.idempotencyKey)
     assert.notEqual(freshAfterConflict.returnRef, first.returnRef)
+  })
+
+  it('Item 347 Wave 2: evaluates 5-channel payment_policy, hosted Apple Pay, Ocean limit, installment redirects, and required billing fields', async () => {
+    // Ocean provider & installment classification
+    assert.equal(isOceanProvider('ocean_card'), true)
+    assert.equal(isOceanProvider('ocean_applepay'), true)
+    assert.equal(isOceanProvider('klarna'), true)
+    assert.equal(isOceanProvider('afterpay'), true)
+    assert.equal(isOceanProvider('paypal_ppcp'), false)
+    assert.equal(isOceanProvider('paypal_pay_in_4'), false)
+    assert.equal(isOceanInstallmentProvider('klarna'), true)
+    assert.equal(isOceanInstallmentProvider('afterpay'), true)
+    assert.equal(isOceanInstallmentProvider('ocean_card'), false)
+    assert.equal(isOceanInstallmentProvider('ocean_applepay'), false)
+
+    // Strict ocean_redirect URL validation
+    assert.equal(
+      isAllowedOceanRedirectUrl(
+        'https://secure.oceanpayment.com/gateway/klarna?token=abc'
+      ),
+      true
+    )
+    assert.equal(
+      isAllowedOceanRedirectUrl(
+        'https://test-secure.oceanpayment.com/gateway/klarna?token=abc'
+      ),
+      false
+    )
+    assert.equal(
+      isAllowedOceanRedirectUrl('http://secure.oceanpayment.com/gateway/klarna'),
+      false
+    )
+    assert.equal(
+      isAllowedOceanRedirectUrl(
+        'https://user:pass@secure.oceanpayment.com/gateway/klarna'
+      ),
+      false
+    )
+    assert.equal(
+      isAllowedOceanRedirectUrl(
+        'https://user@secure.oceanpayment.com/gateway/klarna'
+      ),
+      false
+    )
+    assert.equal(
+      isAllowedOceanRedirectUrl(
+        'https://secure.oceanpayment.com:8443/gateway/klarna'
+      ),
+      false
+    )
+    assert.equal(
+      isAllowedOceanRedirectUrl(
+        'https://secure.oceanpayment.com.evil.example/gateway/klarna'
+      ),
+      false
+    )
+    assert.equal(isAllowedOceanRedirectUrl('javascript:alert(1)'), false)
+    assert.equal(isAllowedOceanRedirectUrl(undefined), false)
+
+    const fullPolicy: PaymentCardPolicy = {
+      methods: {
+        paypal_ppcp: { enabled: true },
+        ocean_card: { enabled: true },
+        ocean_applepay: { enabled: true },
+        klarna: { enabled: true },
+        afterpay: { enabled: true },
+      },
+      applepay_hosted: true,
+      ocean_sandbox: false,
+      ocean: { enabled: true, threshold: 1000, currency: 'usd' },
+      installment_currencies: ['USD'],
+      installment_countries: ['US'],
+    }
+
+    // Ocean threshold boundary: strictly < threshold * 100 when enabled & not exempt
+    assert.equal(
+      isPaymentCardOceanAllowed({
+        amountCents: 99999,
+        currencyCode: 'usd',
+        oceanExempt: false,
+        policy: fullPolicy,
+      }),
+      true
+    )
+    assert.equal(
+      isPaymentCardOceanAllowed({
+        amountCents: 100000,
+        currencyCode: 'usd',
+        oceanExempt: false,
+        policy: fullPolicy,
+      }),
+      false
+    )
+    assert.equal(
+      isPaymentCardOceanAllowed({
+        amountCents: 150000,
+        currencyCode: 'usd',
+        oceanExempt: true,
+        policy: fullPolicy,
+      }),
+      true
+    )
+    assert.equal(
+      isPaymentCardOceanAllowed({
+        amountCents: 50000,
+        currencyCode: 'eur',
+        oceanExempt: false,
+        policy: fullPolicy,
+      }),
+      false
+    )
+
+    // All 5 channels visible in canonical order on desktop Chrome (applePaySupported=false) when applepay_hosted=true
+    const allFive = resolvePaymentCardChannels({
+      policy: fullPolicy,
+      currencyCode: 'usd',
+      billingCountry: 'US',
+      oceanBlocked: false,
+      applePaySupported: false,
+    })
+    assert.deepEqual(
+      allFive.map((c) => c.id),
+      ['paypal_ppcp', 'ocean_card', 'ocean_applepay', 'klarna', 'afterpay']
+    )
+    assert.equal(
+      allFive.every((c) => c.blocked === false),
+      true
+    )
+
+    // applepay_hosted=false hides Apple Pay on unsupported browsers, shows on Safari
+    assert.equal(
+      resolvePaymentCardChannels({
+        policy: { ...fullPolicy, applepay_hosted: false },
+        currencyCode: 'usd',
+        billingCountry: 'US',
+        oceanBlocked: false,
+        applePaySupported: false,
+      }).some((c) => c.id === 'ocean_applepay'),
+      false
+    )
+    assert.equal(
+      resolvePaymentCardChannels({
+        policy: { ...fullPolicy, applepay_hosted: false },
+        currencyCode: 'usd',
+        billingCountry: 'US',
+        oceanBlocked: false,
+        applePaySupported: true,
+      }).some((c) => c.id === 'ocean_applepay'),
+      true
+    )
+
+    // Non-US country, non-USD currency, sandbox, or oceanBlocked hide Klarna & Afterpay
+    for (const restricted of [
+      { billingCountry: 'CA', currencyCode: 'usd', oceanBlocked: false, policy: fullPolicy },
+      { billingCountry: 'US', currencyCode: 'eur', oceanBlocked: false, policy: fullPolicy },
+      {
+        billingCountry: 'US',
+        currencyCode: 'usd',
+        oceanBlocked: false,
+        policy: { ...fullPolicy, ocean_sandbox: true },
+      },
+      { billingCountry: 'US', currencyCode: 'usd', oceanBlocked: true, policy: fullPolicy },
+    ]) {
+      const ids = resolvePaymentCardChannels(restricted).map((c) => c.id)
+      assert.equal(ids.includes('klarna'), false)
+      assert.equal(ids.includes('afterpay'), false)
+    }
+
+    // Fallback prefers paypal_ppcp, else first unblocked channel
+    assert.equal(
+      resolveFallbackCardProvider(
+        resolvePaymentCardChannels({
+          policy: {
+            ...fullPolicy,
+            methods: { ...fullPolicy.methods, paypal_ppcp: { enabled: false } },
+          },
+          currencyCode: 'usd',
+          billingCountry: 'US',
+        })
+      ),
+      'ocean_card'
+    )
+
+    // Graceful fallback when payment_policy is omitted
+    assert.deepEqual(
+      resolvePaymentCardChannels({
+        policy: undefined,
+        currencyCode: 'usd',
+        billingCountry: 'US',
+        applePaySupported: false,
+      }).map((c) => c.id),
+      ['paypal_ppcp', 'ocean_card', 'ocean_applepay']
+    )
+
+    // requireCityAndPostal enforces city and postal_code for card checkout
+    const missingCityPostal = validateBillingAddressFields(
+      {
+        first_name: 'Evelyn',
+        last_name: 'Sterling',
+        email: 'payer@example.com',
+        phone: '+12125550194',
+        country_code: 'US',
+        address_1: '725 Fifth Avenue',
+        province: 'NY',
+      },
+      { requireEmail: true, requireCityAndPostal: true }
+    )
+    assert.ok(missingCityPostal.city)
+    assert.ok(missingCityPostal.postal_code)
+
+    // createCardPaymentIntent attaches sanitized billing_address for klarna & afterpay
+    const sentBodies: Record<string, unknown>[] = []
+    await createCardPaymentIntent(
+      'tok_klarna_test_1',
+      {
+        payment_provider: 'klarna',
+        payment_mode: 'installment',
+        currency_code: 'usd',
+        selected_order_ids: ['co_1'],
+        idempotency_key: 'idem_klarna_1',
+        return_path: '/pay/callback?target=card',
+        billing_address: {
+          first_name: 'Evelyn',
+          last_name: 'Sterling',
+          email: 'Payer@Example.com',
+          phone: '+12125550194',
+          country_code: 'us',
+          address_1: '725 Fifth Avenue',
+          city: 'New York',
+          province: 'NY',
+          postal_code: '10022',
+        },
+      },
+      async (_input, init) => {
+        sentBodies.push(
+          JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        )
+        return new Response(
+          JSON.stringify({
+            id: 'pi_klarna_1',
+            intent_no: 'd4u_ci_klarna_1',
+            status: 'pending_gateway',
+            amount_cents: 45000,
+            currency_code: 'usd',
+            payment_provider: 'klarna',
+            expires_at: '2099-12-31T00:00:00.000Z',
+            return_ref: 'rt_item347klarna00000000000000000000000000001',
+            session: {
+              kind: 'ocean_redirect',
+              mode: 'installment',
+              method: 'Klarna',
+              sandbox: false,
+              approval_url: 'https://secure.oceanpayment.com/gateway/klarna?t=1',
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+    )
+    assert.equal(sentBodies.length, 1)
+    assert.equal(sentBodies[0].payment_provider, 'klarna')
+    assert.equal(sentBodies[0].payment_mode, 'installment')
+    assert.deepEqual(sentBodies[0].billing_address, {
+      first_name: 'Evelyn',
+      last_name: 'Sterling',
+      email: 'payer@example.com',
+      phone: '+12125550194',
+      country_code: 'US',
+      address_1: '725 Fifth Avenue',
+      city: 'New York',
+      province: 'NY',
+      postal_code: '10022',
+    })
   })
 })
 
