@@ -57,6 +57,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   PHASE4_PRODUCT_LIST_FIELDS,
   phase4CatalogApi,
@@ -758,11 +759,27 @@ export default function ProductsAndCategoriesPage() {
                         <TableCell>
                           <div className="flex items-center gap-3 min-w-[240px]">
                             {prod.thumbnail ? (
-                              <img
-                                src={prod.thumbnail}
-                                alt=""
-                                className="h-10 w-10 rounded-md border border-border object-cover shrink-0 bg-muted"
-                              />
+                              <Tooltip disableHoverableContent>
+                                <TooltipTrigger className="size-10 shrink-0 cursor-pointer rounded-md focus-visible:ring-2 focus-visible:ring-ring">
+                                  <img
+                                    src={prod.thumbnail}
+                                    alt={prod.title}
+                                    className="size-full rounded-md border border-border bg-muted object-cover"
+                                  />
+                                </TooltipTrigger>
+                                <TooltipContent
+                                  side="right"
+                                  sideOffset={12}
+                                  collisionPadding={12}
+                                  className="pointer-events-none size-[min(22rem,var(--radix-tooltip-content-available-width),var(--radix-tooltip-content-available-height))] rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+                                >
+                                  <img
+                                    src={prod.thumbnail}
+                                    alt={prod.title}
+                                    className="size-full rounded-lg object-contain"
+                                  />
+                                </TooltipContent>
+                              </Tooltip>
                             ) : (
                               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
                                 <Package className="h-4 w-4" />
