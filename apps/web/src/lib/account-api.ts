@@ -7,6 +7,7 @@ import {
   sanitizeBillingAddress,
   SESSION_SYNC_STORAGE_KEY,
   StoreApiError,
+  subscribeSessionChanges,
   type BillingAddressInput,
   type CaptureIntentResponse,
   type CustomerOrderDetailResponse,
@@ -27,6 +28,7 @@ import { normalizeFavoritesCount } from './format.ts'
 import {
   notifyCrispCustomerAuthenticated,
   notifyCrispCustomerLoggedOut,
+  runWithLocalCrispSessionNotification,
 } from './crisp.ts'
 
 export type AccountProvider = 'google' | 'apple'
@@ -708,17 +710,83 @@ function getClientDeviceLabel(): string | undefined {
   return `${browser} (${isMobile ? 'Mobile' : 'Desktop'})`.slice(0, 120)
 }
 
+// --- Monotonic Client Auth Epoch Guard (prevents stale PATCH from re-binding old customer) ---
+
+let accountAuthEpoch = 0
+let accountSessionActive: boolean | null = null
+let accountSessionCustomerId: string | null = null
+let unsubscribeAccountAuthEpoch: (() => void) | null = null
+let emittingLocalAccountSessionChange = false
+
+function bumpAccountAuthEpoch(
+  nextActive: boolean | null,
+  nextCustomerId: string | null
+): number {
+  accountAuthEpoch += 1
+  accountSessionActive = nextActive
+  accountSessionCustomerId = nextCustomerId
+  return accountAuthEpoch
+}
+
+function ensureAccountAuthEpochSubscription(): void {
+  if (
+    unsubscribeAccountAuthEpoch ||
+    typeof window === 'undefined' ||
+    typeof window.addEventListener !== 'function'
+  ) {
+    return
+  }
+  unsubscribeAccountAuthEpoch = subscribeSessionChanges(() => {
+    if (emittingLocalAccountSessionChange) return
+    bumpAccountAuthEpoch(null, null)
+  })
+}
+
+export function getAccountAuthEpochForTests(): number {
+  return accountAuthEpoch
+}
+
+export function resetAccountAuthEpochForTests(): void {
+  unsubscribeAccountAuthEpoch?.()
+  unsubscribeAccountAuthEpoch = null
+  accountAuthEpoch = 0
+  accountSessionActive = null
+  accountSessionCustomerId = null
+  emittingLocalAccountSessionChange = false
+}
+
 // --- BFF Auth Endpoints ---
 
 export async function fetchAccountSession(
   fetchImpl?: typeof fetch,
   options?: { signal?: AbortSignal }
 ): Promise<AccountSessionResponse> {
-  return bffRequest<AccountSessionResponse>('/account/api/auth/session', {
+  ensureAccountAuthEpochSubscription()
+  const reqEpoch = accountAuthEpoch
+  const res = await bffRequest<AccountSessionResponse>('/account/api/auth/session', {
     method: 'GET',
     fetchImpl,
     signal: options?.signal,
   })
+  if (reqEpoch === accountAuthEpoch) {
+    const resolvedId =
+      res.authenticated && typeof res.customer?.id === 'string' && res.customer.id.trim()
+        ? res.customer.id.trim()
+        : null
+    if (res.authenticated && resolvedId) {
+      if (accountSessionCustomerId && accountSessionCustomerId !== resolvedId) {
+        bumpAccountAuthEpoch(true, resolvedId)
+      } else {
+        accountSessionActive = true
+        accountSessionCustomerId = resolvedId
+      }
+    } else if (!res.authenticated) {
+      if (accountSessionActive !== false || accountSessionCustomerId !== null) {
+        bumpAccountAuthEpoch(false, null)
+      }
+    }
+  }
+  return res
 }
 
 export async function requestAccountOtp(
@@ -740,15 +808,26 @@ function onAccountAuthSuccess(
   result: AccountAuthSuccessResponse,
   fetchImpl?: typeof fetch
 ): void {
+  ensureAccountAuthEpochSubscription()
   clearLegacyCustomerSessionStorage()
   clearConfirmedWishlistState()
-  notifyCrispCustomerAuthenticated(result?.customer)
-  notifySessionChanged()
 
   const customerId =
     typeof result?.customer?.id === 'string' && result.customer.id.trim()
       ? result.customer.id.trim()
       : null
+  bumpAccountAuthEpoch(true, customerId)
+  notifyCrispCustomerAuthenticated(result?.customer)
+
+  emittingLocalAccountSessionChange = true
+  try {
+    runWithLocalCrispSessionNotification(() => {
+      notifySessionChanged()
+    })
+  } finally {
+    emittingLocalAccountSessionChange = false
+  }
+
   if (!customerId) return
 
   // P1-2: Deduplicate same-customer repeat logins, isolate prior customer's consumed
@@ -928,11 +1007,20 @@ export async function logoutAccount(
     typeof parsed.revoked_count === 'number' ? parsed.revoked_count : 0
 
   if (localCleared || ok) {
+    ensureAccountAuthEpochSubscription()
+    bumpAccountAuthEpoch(false, null)
     clearLegacyCustomerSessionStorage()
     clearConfirmedWishlistState()
     markCustomerAttributionLoggedOut()
     notifyCrispCustomerLoggedOut()
-    notifySessionChanged()
+    emittingLocalAccountSessionChange = true
+    try {
+      runWithLocalCrispSessionNotification(() => {
+        notifySessionChanged()
+      })
+    } finally {
+      emittingLocalAccountSessionChange = false
+    }
   }
 
   return {
@@ -966,6 +1054,9 @@ export async function updateAccountProfile(
   payload: { first_name?: string; last_name?: string; phone?: string },
   fetchImpl?: typeof fetch
 ): Promise<AccountCustomerProfile> {
+  ensureAccountAuthEpochSubscription()
+  const startEpoch = accountAuthEpoch
+  const startCustomerId = accountSessionCustomerId
   const body: Record<string, unknown> = {}
   if (payload.first_name?.trim()) body.first_name = payload.first_name.trim()
   if (payload.last_name?.trim()) body.last_name = payload.last_name.trim()
@@ -975,7 +1066,15 @@ export async function updateAccountProfile(
     body,
     fetchImpl,
   })
-  notifyCrispCustomerAuthenticated(updated)
+  const updatedId =
+    typeof updated?.id === 'string' && updated.id.trim() ? updated.id.trim() : null
+  if (
+    accountAuthEpoch === startEpoch &&
+    accountSessionActive !== false &&
+    (!startCustomerId || !updatedId || updatedId === startCustomerId)
+  ) {
+    notifyCrispCustomerAuthenticated(updated)
+  }
   return updated
 }
 

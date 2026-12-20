@@ -1,7 +1,9 @@
 export const CRISP_SCRIPT_URL = 'https://client.crisp.chat/l.js'
 export const CRISP_SCRIPT_ID = 'd4u-crisp-script'
 export const CRISP_SCRIPT_ATTR = 'data-d4u-crisp'
+export const CRISP_SESSION_STATE_STORAGE_KEY = 'd4u_crisp_session_v1'
 export const CRISP_AUTH_MARKER_STORAGE_KEY = 'd4u_crisp_authed_v1'
+export const CRISP_MAX_SCRIPT_LOAD_ATTEMPTS = 3
 
 /**
  * Strict 36-character UUID format for Crisp Website IDs.
@@ -28,13 +30,14 @@ export const CRISP_CSP_ALLOWLIST = {
 } as const
 
 /**
- * Payment gateway callback / return redirect routes where Crisp MUST NEVER
- * load or delay redirects. All other storefront routes (public pages,
- * `/checkout`, `/account/*`, `/pay/[token]`) are permitted.
+ * Bearer-token payment pages and gateway callback/return redirect routes where
+ * Crisp MUST NEVER load `client.crisp.chat/l.js` (protecting `/pay/[token]`
+ * URLs from third-party page-visit capture and avoiding redirect interference).
+ * All other storefront routes (public pages, `/shop`, `/product/*`, `/cart`,
+ * `/checkout`, `/account/*`, `/contact`, and policy pages) remain enabled.
  */
 export const CRISP_EXCLUDED_PATH_PREFIXES = [
-  '/pay/callback',
-  '/pay/return',
+  '/pay',
   '/payit',
   '/checkout/callback',
   '/checkout/return',
@@ -47,6 +50,7 @@ export const CRISP_EXCLUDED_PATH_PREFIXES = [
 const CRISP_NO_SESSION_PROBE_PREFIXES = ['/pay', '/payit'] as const
 
 const CRISP_RUNTIME_SYMBOL = Symbol.for('d4u.web.crisp.runtime.v1')
+const LEGACY_UNKNOWN_FINGERPRINT = '__legacy_authed__'
 const MAX_CRISP_EMAIL_LENGTH = 254
 const MAX_CRISP_NICKNAME_LENGTH = 80
 
@@ -77,7 +81,10 @@ export interface CrispScriptElementLike {
   src: string
   async: boolean
   referrerPolicy: string
+  onload?: ((this: unknown, ev?: unknown) => unknown) | null
+  onerror?: ((this: unknown, ev?: unknown) => unknown) | null
   setAttribute(name: string, value: string): void
+  remove?: () => void
 }
 
 export interface CrispDocumentLike {
@@ -95,6 +102,7 @@ export interface CrispRuntimeOverrides {
 }
 
 export interface CrispCustomerIdentityInput {
+  id?: string | null
   email?: string | null
   first_name?: string | null
   last_name?: string | null
@@ -103,18 +111,35 @@ export interface CrispCustomerIdentityInput {
 export interface CrispUiSnapshot {
   unreadCount: number
   chatOpen: boolean
+  loadFailed: boolean
+  canRetryLoad: boolean
 }
+
+export interface PersistedCrispSessionState {
+  fp: string | null
+  pr: boolean
+}
+
+export type CrispOwnershipStatus = 'verified' | 'pending'
 
 export interface CrispRuntimeState {
   websiteId: string | null
   bootstrapped: boolean
   scriptRequested: boolean
+  scriptLoadAttempts: number
+  sdkLoaded: boolean
+  loadFailed: boolean
   listenersBound: boolean
   sessionLoaded: boolean
   chatOpen: boolean
   pendingOpen: boolean
+  preLoadOpenQueued: boolean
+  deferredOpenRequested: boolean
+  ownershipStatus: CrispOwnershipStatus
+  resetQueuedForCurrentSdk: boolean
   unreadCount: number
   syncedEmail: string | null
+  syncedFingerprint: string | null
   syncedNickname: string | null
   snapshot: CrispUiSnapshot
 }
@@ -122,21 +147,182 @@ export interface CrispRuntimeState {
 const DEFAULT_SERVER_UI_SNAPSHOT: CrispUiSnapshot = Object.freeze({
   unreadCount: 0,
   chatOpen: false,
+  loadFailed: false,
+  canRetryLoad: true,
 })
 
 const uiListeners = new Set<() => void>()
+let localSessionNotificationDepth = 0
+
+/**
+ * Wraps same-tab `notifySessionChanged()` calls that immediately follow an
+ * authoritative synchronous `notifyCrispCustomerAuthenticated` or
+ * `notifyCrispCustomerLoggedOut` call so `CrispChatProvider`'s cross-tab
+ * invalidation listener does not undo the just-applied local auth state.
+ */
+export function runWithLocalCrispSessionNotification<T>(fn: () => T): T {
+  localSessionNotificationDepth += 1
+  try {
+    return fn()
+  } finally {
+    localSessionNotificationDepth -= 1
+  }
+}
+
+export function isInLocalCrispSessionNotification(): boolean {
+  return localSessionNotificationDepth > 0
+}
+
+// Standard FIPS 180-4 SHA-256 constants for synchronous non-PII client fingerprinting.
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+])
+
+function encodeUtf8Bytes(input: string): Uint8Array {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(input)
+  }
+  const bytes: number[] = []
+  for (let i = 0; i < input.length; i += 1) {
+    let code = input.charCodeAt(i)
+    if (code < 0x80) {
+      bytes.push(code)
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < input.length) {
+      const next = input.charCodeAt(++i)
+      code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00)
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f)
+      )
+    } else {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+    }
+  }
+  return new Uint8Array(bytes)
+}
+
+function sha256HexSync(input: string): string {
+  const bytes = encodeUtf8Bytes(input)
+  const bitLen = bytes.length * 8
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64
+  const buf = new Uint8Array(paddedLen)
+  buf.set(bytes)
+  buf[bytes.length] = 0x80
+  const view = new DataView(buf.buffer)
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false)
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false)
+
+  let h0 = 0x6a09e667
+  let h1 = 0xbb67ae85
+  let h2 = 0x3c6ef372
+  let h3 = 0xa54ff53a
+  let h4 = 0x510e527f
+  let h5 = 0x9b05688c
+  let h6 = 0x1f83d9ab
+  let h7 = 0x5be0cd19
+  const w = new Uint32Array(64)
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false)
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 =
+        ((w[i - 15]! >>> 7) | (w[i - 15]! << 25)) ^
+        ((w[i - 15]! >>> 18) | (w[i - 15]! << 14)) ^
+        (w[i - 15]! >>> 3)
+      const s1 =
+        ((w[i - 2]! >>> 17) | (w[i - 2]! << 15)) ^
+        ((w[i - 2]! >>> 19) | (w[i - 2]! << 13)) ^
+        (w[i - 2]! >>> 10)
+      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0
+    }
+
+    let a = h0
+    let b = h1
+    let c = h2
+    let d = h3
+    let e = h4
+    let f = h5
+    let g = h6
+    let h = h7
+
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+      const ch = (e & f) ^ (~e & g)
+      const temp1 = (h + S1 + ch + SHA256_K[i]! + w[i]!) >>> 0
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const temp2 = (S0 + maj) >>> 0
+
+      h = g
+      g = f
+      f = e
+      e = (d + temp1) >>> 0
+      d = c
+      c = b
+      b = a
+      a = (temp1 + temp2) >>> 0
+    }
+
+    h0 = (h0 + a) >>> 0
+    h1 = (h1 + b) >>> 0
+    h2 = (h2 + c) >>> 0
+    h3 = (h3 + d) >>> 0
+    h4 = (h4 + e) >>> 0
+    h5 = (h5 + f) >>> 0
+    h6 = (h6 + g) >>> 0
+    h7 = (h7 + h) >>> 0
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('')
+}
+
+/**
+ * Computes an opaque, non-PII customer fingerprint from a normalized email so
+ * cross-document account changes (A -> B or A -> anonymous) are detected reliably
+ * without ever writing plaintext email or raw customer IDs to `localStorage`.
+ */
+export function computeCrispAccountFingerprint(
+  rawEmail: string | null | undefined
+): string | null {
+  const email = formatCrispCustomerEmail(rawEmail)
+  if (!email) return null
+  return `fp_${sha256HexSync(`d4u:crisp:v1:${email}`).slice(0, 32)}`
+}
 
 function createFreshRuntimeState(): CrispRuntimeState {
   return {
     websiteId: null,
     bootstrapped: false,
     scriptRequested: false,
+    scriptLoadAttempts: 0,
+    sdkLoaded: false,
+    loadFailed: false,
     listenersBound: false,
     sessionLoaded: false,
     chatOpen: false,
     pendingOpen: false,
+    preLoadOpenQueued: false,
+    deferredOpenRequested: false,
+    ownershipStatus: 'verified',
+    resetQueuedForCurrentSdk: false,
     unreadCount: 0,
     syncedEmail: null,
+    syncedFingerprint: null,
     syncedNickname: null,
     snapshot: DEFAULT_SERVER_UI_SNAPSHOT,
   }
@@ -170,15 +356,21 @@ function getOrCreateRuntimeState(win: CrispBrowserWindow): CrispRuntimeState {
 }
 
 function emitUiStateChange(state: CrispRuntimeState): void {
+  const canRetryLoad =
+    state.sdkLoaded || state.scriptLoadAttempts < CRISP_MAX_SCRIPT_LOAD_ATTEMPTS
   if (
     state.snapshot.unreadCount === state.unreadCount &&
-    state.snapshot.chatOpen === state.chatOpen
+    state.snapshot.chatOpen === state.chatOpen &&
+    state.snapshot.loadFailed === state.loadFailed &&
+    state.snapshot.canRetryLoad === canRetryLoad
   ) {
     return
   }
   state.snapshot = Object.freeze({
     unreadCount: state.unreadCount,
     chatOpen: state.chatOpen,
+    loadFailed: state.loadFailed,
+    canRetryLoad,
   })
   for (const listener of Array.from(uiListeners)) {
     try {
@@ -208,24 +400,124 @@ function pushCrispCommand(
   }
 }
 
-function readAuthMarker(win: CrispBrowserWindow): boolean {
-  try {
-    return win.localStorage?.getItem(CRISP_AUTH_MARKER_STORAGE_KEY) === '1'
-  } catch {
-    return false
-  }
+export function readPersistedCrispSessionState(
+  overrides?: CrispRuntimeOverrides
+): PersistedCrispSessionState {
+  const win = resolveWindow(overrides)
+  if (!win) return { fp: null, pr: false }
+  return readPersistedSessionStateFromWindow(win)
 }
 
-function writeAuthMarker(win: CrispBrowserWindow, authenticated: boolean): void {
+function readPersistedSessionStateFromWindow(
+  win: CrispBrowserWindow
+): PersistedCrispSessionState {
   try {
-    if (authenticated) {
-      win.localStorage?.setItem(CRISP_AUTH_MARKER_STORAGE_KEY, '1')
+    const raw = win.localStorage?.getItem(CRISP_SESSION_STATE_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const fp =
+          typeof parsed.fp === 'string' && parsed.fp.trim()
+            ? parsed.fp.trim()
+            : null
+        const pr = parsed.pr === true
+        return { fp, pr }
+      }
+    }
+    if (win.localStorage?.getItem(CRISP_AUTH_MARKER_STORAGE_KEY) === '1') {
+      return { fp: LEGACY_UNKNOWN_FINGERPRINT, pr: false }
+    }
+  } catch {
+    // Ignore restricted storage or malformed entries.
+  }
+  return { fp: null, pr: false }
+}
+
+function writePersistedSessionState(
+  win: CrispBrowserWindow,
+  next: PersistedCrispSessionState
+): void {
+  try {
+    win.localStorage?.removeItem(CRISP_AUTH_MARKER_STORAGE_KEY)
+    if (next.fp === null && !next.pr) {
+      win.localStorage?.removeItem(CRISP_SESSION_STATE_STORAGE_KEY)
     } else {
-      win.localStorage?.removeItem(CRISP_AUTH_MARKER_STORAGE_KEY)
+      win.localStorage?.setItem(
+        CRISP_SESSION_STATE_STORAGE_KEY,
+        JSON.stringify({ fp: next.fp, pr: next.pr })
+      )
     }
   } catch {
     // Ignore restricted storage environments (private browsing / sandboxed iframes).
   }
+}
+
+function hasPriorPersistedSession(persisted: PersistedCrispSessionState): boolean {
+  return persisted.fp !== null || persisted.pr
+}
+
+function markCrispSdkLoaded(
+  win: CrispBrowserWindow,
+  state: CrispRuntimeState
+): void {
+  state.sdkLoaded = true
+  state.loadFailed = false
+  state.preLoadOpenQueued = false
+  if (state.resetQueuedForCurrentSdk) {
+    const persisted = readPersistedSessionStateFromWindow(win)
+    if (persisted.pr) {
+      writePersistedSessionState(win, { fp: persisted.fp, pr: false })
+    }
+  }
+  emitUiStateChange(state)
+}
+
+function executeCrispSessionReset(
+  win: CrispBrowserWindow,
+  state: CrispRuntimeState,
+  nextFingerprint: string | null
+): void {
+  state.syncedEmail = null
+  state.syncedFingerprint = null
+  state.syncedNickname = null
+  state.chatOpen = false
+  state.pendingOpen = false
+  state.preLoadOpenQueued = false
+  state.unreadCount = 0
+
+  if (state.bootstrapped) {
+    pushCrispCommand(win, ['do', 'session:reset', [false]])
+    pushCrispCommand(win, ['do', 'chat:hide'])
+    state.resetQueuedForCurrentSdk = true
+  }
+
+  // Only clear pendingReset if the live SDK is already loaded and consumed the reset;
+  // otherwise persist pr:true so a script-load failure or navigation still resets on next load.
+  const resetConsumedLive = state.bootstrapped && state.sdkLoaded
+  writePersistedSessionState(win, {
+    fp: nextFingerprint,
+    pr: !resetConsumedLive,
+  })
+  emitUiStateChange(state)
+}
+
+function flushDeferredOpenIfRequested(
+  win: CrispBrowserWindow,
+  state: CrispRuntimeState
+): void {
+  if (!state.deferredOpenRequested) return
+  state.deferredOpenRequested = false
+  if (state.loadFailed && !state.sdkLoaded) return
+  if (state.chatOpen) return
+  if (!state.sdkLoaded && state.preLoadOpenQueued) return
+
+  state.pendingOpen = true
+  if (!state.sdkLoaded) {
+    state.preLoadOpenQueued = true
+  }
+  pushCrispCommand(win, ['do', 'chat:show'])
+  pushCrispCommand(win, ['do', 'chat:open'])
+  emitUiStateChange(state)
 }
 
 /**
@@ -288,8 +580,9 @@ function matchesRoutePrefix(normalizedPath: string, prefix: string): boolean {
 }
 
 /**
- * Returns `true` on payment gateway callback / return redirect routes where
- * Crisp must be skipped and hidden so it never interferes with redirects.
+ * Returns `true` on bearer-token payment routes (`/pay`, `/pay/*`, `/payit/*`)
+ * and checkout gateway callback/return routes (`/checkout/callback`, `/checkout/return`)
+ * where Crisp MUST NEVER load or run.
  */
 export function isCrispExcludedRoute(
   pathname: string | null | undefined
@@ -303,8 +596,9 @@ export function isCrispExcludedRoute(
 
 /**
  * Returns `true` when Crisp Live Chat is configured with a valid UUID website ID
- * AND the current route is permitted (public storefront, `/checkout`, `/account/*`,
- * `/pay/[token]`, excluding payment callback/return redirect routes).
+ * AND the current route is permitted (public storefront, `/shop`, `/product/*`,
+ * `/cart`, `/checkout`, `/account/*`, `/contact`, and policy pages; never `/pay*`,
+ * `/payit*`, `/checkout/callback`, or `/checkout/return`).
  */
 export function isCrispEnabledForPath(
   pathname: string | null | undefined,
@@ -316,8 +610,8 @@ export function isCrispEnabledForPath(
 
 /**
  * Returns `true` when Crisp may probe `/account/api/auth/session` to sync
- * a signed-in customer's email/nickname. Always returns `false` on `/pay*`
- * and `/payit*` (preserving anonymous payment-link isolation) and excluded routes.
+ * a signed-in customer's email/nickname. Always returns `false` on `/pay*`,
+ * `/payit*`, and excluded routes.
  */
 export function shouldProbeCustomerSessionForCrisp(
   pathname: string | null | undefined
@@ -358,7 +652,8 @@ export function formatCrispCustomerNickname(
 
 /**
  * Bootstraps `window.$crisp` and `window.CRISP_WEBSITE_ID` BEFORE `l.js` loads,
- * enabling Scheme A native-bubble suppression (`chat:hide` + lifecycle handlers).
+ * enabling Scheme A native-bubble suppression (`chat:hide` + lifecycle handlers)
+ * and honoring any cross-document `pendingReset` flag from prior logout / failure.
  *
  * Strictly emits ONLY official UI controls (`safe`, `chat:hide`, `chat:show`,
  * `chat:open`, `chat:close`, `session:reset`, `on` listeners) and `user:email` /
@@ -380,8 +675,20 @@ export function bootstrapCrisp(
   if (!state.bootstrapped) {
     state.bootstrapped = true
     state.websiteId = validId
+
+    const persisted = readPersistedSessionStateFromWindow(win)
+    state.ownershipStatus = hasPriorPersistedSession(persisted)
+      ? 'pending'
+      : 'verified'
+
     pushCrispCommand(win, ['safe', true])
     pushCrispCommand(win, ['do', 'chat:hide'])
+
+    if (persisted.pr) {
+      pushCrispCommand(win, ['do', 'session:reset', [false]])
+      pushCrispCommand(win, ['do', 'chat:hide'])
+      state.resetQueuedForCurrentSdk = true
+    }
   }
 
   if (!state.listenersBound) {
@@ -392,6 +699,7 @@ export function bootstrapCrisp(
       'session:loaded',
       () => {
         state.sessionLoaded = true
+        markCrispSdkLoaded(win, state)
         if (!state.chatOpen && !state.pendingOpen) {
           pushCrispCommand(win, ['do', 'chat:hide'])
         }
@@ -404,8 +712,10 @@ export function bootstrapCrisp(
       () => {
         state.chatOpen = true
         state.pendingOpen = false
+        state.deferredOpenRequested = false
+        state.preLoadOpenQueued = false
         state.unreadCount = 0
-        emitUiStateChange(state)
+        markCrispSdkLoaded(win, state)
       },
     ])
 
@@ -439,8 +749,8 @@ export function bootstrapCrisp(
 }
 
 /**
- * Injects `https://client.crisp.chat/l.js` asynchronously at most once per document
- * (`id="d4u-crisp-script"`, `referrerPolicy="no-referrer"`).
+ * Injects `https://client.crisp.chat/l.js` asynchronously (`id="d4u-crisp-script"`,
+ * `referrerPolicy="no-referrer"`) with error recovery and bounded retry (max 3 attempts).
  */
 export function injectCrispScript(
   websiteId: string | null | undefined,
@@ -457,8 +767,14 @@ export function injectCrispScript(
   }
 
   const state = getOrCreateRuntimeState(win)
-  if (state.scriptRequested) {
+  if (state.sdkLoaded || state.scriptRequested) {
     return true
+  }
+
+  if (state.scriptLoadAttempts >= CRISP_MAX_SCRIPT_LOAD_ATTEMPTS) {
+    state.loadFailed = true
+    emitUiStateChange(state)
+    return false
   }
 
   const existing =
@@ -476,16 +792,38 @@ export function injectCrispScript(
   script.referrerPolicy = 'no-referrer'
   script.setAttribute(CRISP_SCRIPT_ATTR, 'true')
 
+  script.onload = () => {
+    markCrispSdkLoaded(win, state)
+  }
+
+  script.onerror = () => {
+    state.sdkLoaded = false
+    state.scriptRequested = false
+    state.loadFailed = true
+    state.pendingOpen = false
+    try {
+      script.remove?.()
+    } catch {
+      // Ignore removal errors on synthetic/detached DOM nodes.
+    }
+    emitUiStateChange(state)
+  }
+
   const container = doc.head ?? doc.documentElement
   if (!container) return false
-  container.appendChild(script)
+
+  state.scriptLoadAttempts += 1
   state.scriptRequested = true
+  state.loadFailed = false
+  container.appendChild(script)
+  emitUiStateChange(state)
   return true
 }
 
 /**
  * Hides any already-bootstrapped Crisp chat box when SPA-navigating onto an
- * excluded payment redirect/callback route. Never initializes Crisp on its own.
+ * excluded payment route (`/pay*`, `/payit*`, `/checkout/callback`, `/checkout/return`).
+ * Never initializes Crisp on its own.
  */
 export function hideCrispForExcludedRoute(
   overrides?: CrispRuntimeOverrides
@@ -496,6 +834,7 @@ export function hideCrispForExcludedRoute(
   if (!state?.bootstrapped) return
   state.chatOpen = false
   state.pendingOpen = false
+  state.deferredOpenRequested = false
   pushCrispCommand(win, ['do', 'chat:close'])
   pushCrispCommand(win, ['do', 'chat:hide'])
   emitUiStateChange(state)
@@ -503,8 +842,15 @@ export function hideCrispForExcludedRoute(
 
 /**
  * Reveals and opens the Crisp Live Chat box under Scheme A.
- * If `l.js` has not yet finished loading, queues `chat:show` + `chat:open`
- * onto `window.$crisp` immediately so Crisp opens as soon as it initializes.
+ *
+ * - On fresh never-signed-in guests: opens immediately (queueing `chat:show` +
+ *   `chat:open` even before `l.js` finishes loading, without stacking duplicates).
+ * - When a prior authenticated customer marker or `pendingReset` exists and session
+ *   ownership is still unverified: defers `chat:show` + `chat:open` until ownership
+ *   is verified and any required `session:reset` finishes.
+ * - Unread count is NOT cleared optimistically here; it clears upon `chat:opened`.
+ * - If `l.js` previously failed to load, retries up to `CRISP_MAX_SCRIPT_LOAD_ATTEMPTS`;
+ *   returns `false` once retries are exhausted so the UI stays on fallback channels.
  */
 export function openCrispChat(overrides?: CrispRuntimeOverrides): boolean {
   const websiteId = resolveCrispWebsiteId(overrides?.env)
@@ -522,25 +868,33 @@ export function openCrispChat(overrides?: CrispRuntimeOverrides): boolean {
   }
 
   const state = getOrCreateRuntimeState(win)
-  state.pendingOpen = true
-  state.unreadCount = 0
-  emitUiStateChange(state)
 
+  if (state.ownershipStatus === 'pending') {
+    state.deferredOpenRequested = true
+    emitUiStateChange(state)
+    return true
+  }
+
+  if (!state.sdkLoaded && state.preLoadOpenQueued) {
+    state.pendingOpen = true
+    emitUiStateChange(state)
+    return true
+  }
+
+  state.pendingOpen = true
+  if (!state.sdkLoaded) {
+    state.preLoadOpenQueued = true
+  }
   pushCrispCommand(win, ['do', 'chat:show'])
   pushCrispCommand(win, ['do', 'chat:open'])
+  emitUiStateChange(state)
   return true
 }
 
 /**
  * Synchronizes signed-in customer identity (`user:email` and optional `user:nickname`)
- * to Crisp with strict deduplication, account-switch reset, and logout session isolation.
- *
- * - Same customer re-renders: zero duplicate `$crisp.push` calls.
- * - Switching from Customer A to Customer B on a shared browser: resets Crisp session
- *   (`["do", "session:reset", [false]]` + `["do", "chat:hide"]`) before binding Customer B.
- * - Logging out after an authenticated session: resets Crisp session without reloading
- *   the page and re-applies `["do", "chat:hide"]`.
- * - Anonymous visitors who never signed in: untouched (never wipes anonymous chat).
+ * to Crisp with strict deduplication, cross-document account-switch reset,
+ * persistent `pendingReset` script-failure recovery, and deferred-open flushing.
  */
 export function syncCrispCustomerIdentity(
   customer: CrispCustomerIdentityInput | null,
@@ -549,30 +903,46 @@ export function syncCrispCustomerIdentity(
   const win = resolveWindow(overrides)
   if (!win) return false
 
+  const persisted = readPersistedSessionStateFromWindow(win)
   const state = win[CRISP_RUNTIME_SYMBOL]
+  const email = formatCrispCustomerEmail(customer?.email)
+
   if (!state?.bootstrapped) {
+    // Even if Crisp is not bootstrapped on the current document (e.g. excluded `/pay*`
+    // route or script load failure), still record `pendingReset` on sign-out so the
+    // next Crisp-enabled document resets prior customer history reliably.
+    if (!email && hasPriorPersistedSession(persisted)) {
+      writePersistedSessionState(win, { fp: null, pr: true })
+      return true
+    }
     return false
   }
 
-  const email = formatCrispCustomerEmail(customer?.email)
   if (email) {
+    const fingerprint = computeCrispAccountFingerprint(email)!
     const nickname = formatCrispCustomerNickname(customer)
 
-    if (state.syncedEmail !== null && state.syncedEmail !== email) {
-      state.syncedEmail = null
-      state.syncedNickname = null
-      state.chatOpen = false
-      state.pendingOpen = false
-      state.unreadCount = 0
-      pushCrispCommand(win, ['do', 'session:reset', [false]])
-      pushCrispCommand(win, ['do', 'chat:hide'])
-      emitUiStateChange(state)
-    }
+    const priorFingerprint = state.syncedFingerprint ?? persisted.fp
+    const switchedAccount =
+      priorFingerprint !== null && priorFingerprint !== fingerprint
+    const needsPendingReset = persisted.pr && !state.resetQueuedForCurrentSdk
 
     let changed = false
+
+    if (switchedAccount || needsPendingReset) {
+      executeCrispSessionReset(win, state, fingerprint)
+      changed = true
+    } else {
+      // Same customer across reload or fresh sign-in from anonymous guest:
+      // keep pr:true only if a boot-time reset is still awaiting l.js consumption.
+      const keepPendingReset = persisted.pr && !state.sdkLoaded
+      writePersistedSessionState(win, { fp: fingerprint, pr: keepPendingReset })
+    }
+
     if (state.syncedEmail !== email) {
       pushCrispCommand(win, ['set', 'user:email', [email]])
       state.syncedEmail = email
+      state.syncedFingerprint = fingerprint
       changed = true
     }
     if (nickname && state.syncedNickname !== nickname) {
@@ -581,31 +951,155 @@ export function syncCrispCustomerIdentity(
       changed = true
     }
 
-    writeAuthMarker(win, true)
+    state.ownershipStatus = 'verified'
+    flushDeferredOpenIfRequested(win, state)
     return changed
   }
 
   const hadAuthenticatedSession =
-    state.syncedEmail !== null || readAuthMarker(win)
+    state.syncedEmail !== null ||
+    state.syncedFingerprint !== null ||
+    hasPriorPersistedSession(persisted)
+
   if (!hadAuthenticatedSession) {
+    state.ownershipStatus = 'verified'
+    flushDeferredOpenIfRequested(win, state)
     return false
   }
 
-  state.syncedEmail = null
-  state.syncedNickname = null
-  state.chatOpen = false
-  state.pendingOpen = false
-  state.unreadCount = 0
-  writeAuthMarker(win, false)
-  pushCrispCommand(win, ['do', 'session:reset', [false]])
-  pushCrispCommand(win, ['do', 'chat:hide'])
-  emitUiStateChange(state)
+  // If boot already queued `session:reset` for `persisted.pr` and no new email was bound
+  // on this document, avoid pushing a duplicate reset; just ensure storage stays accurate.
+  if (
+    state.syncedEmail === null &&
+    state.syncedFingerprint === null &&
+    persisted.fp === null &&
+    persisted.pr &&
+    state.resetQueuedForCurrentSdk
+  ) {
+    if (state.sdkLoaded) {
+      writePersistedSessionState(win, { fp: null, pr: false })
+    }
+    state.ownershipStatus = 'verified'
+    flushDeferredOpenIfRequested(win, state)
+    return false
+  }
+
+  executeCrispSessionReset(win, state, null)
+  state.ownershipStatus = 'verified'
+  flushDeferredOpenIfRequested(win, state)
   return true
 }
 
 /**
- * Synchronous auth hook called by `account-api.ts` on sign-in / profile update.
- * Strict no-op when Crisp is disabled or not yet bootstrapped on the page.
+ * Fail-closed handler when `/account/api/auth/session` fails (5xx / network error):
+ * - If a prior authenticated customer marker or `pendingReset` exists: isolates the
+ *   prior session via `session:reset` + `chat:hide` so a stale authenticated chat
+ *   can never be exposed, then flushes any deferred open on a fresh anonymous session.
+ * - If the visitor is a genuinely fresh never-signed-in guest: preserves anonymous
+ *   chat with zero resets.
+ */
+export function handleCrispSessionProbeFailure(
+  overrides?: CrispRuntimeOverrides
+): boolean {
+  const win = resolveWindow(overrides)
+  if (!win) return false
+
+  const state = win[CRISP_RUNTIME_SYMBOL]
+  const persisted = readPersistedSessionStateFromWindow(win)
+  const hadPriorAuth =
+    Boolean(state?.syncedEmail) ||
+    Boolean(state?.syncedFingerprint) ||
+    hasPriorPersistedSession(persisted)
+
+  if (!hadPriorAuth) {
+    if (state) {
+      state.ownershipStatus = 'verified'
+      flushDeferredOpenIfRequested(win, state)
+    }
+    return false
+  }
+
+  if (!state?.bootstrapped) {
+    writePersistedSessionState(win, { fp: null, pr: true })
+    return true
+  }
+
+  if (
+    state.syncedEmail === null &&
+    state.syncedFingerprint === null &&
+    persisted.fp === null &&
+    persisted.pr &&
+    state.resetQueuedForCurrentSdk
+  ) {
+    if (state.sdkLoaded) {
+      writePersistedSessionState(win, { fp: null, pr: false })
+    }
+    state.ownershipStatus = 'verified'
+    flushDeferredOpenIfRequested(win, state)
+    return false
+  }
+
+  executeCrispSessionReset(win, state, null)
+  state.ownershipStatus = 'verified'
+  flushDeferredOpenIfRequested(win, state)
+  return true
+}
+
+/**
+ * Handles cross-tab or external session change notifications regardless of the
+ * current route (including `/pay/*` where network probes are forbidden).
+ *
+ * Immediately isolates any authenticated Crisp session in this tab, persists
+ * `pendingReset` if needed, and marks ownership `'pending'` so returning to any
+ * permitted route re-verifies identity cleanly before opening chat.
+ */
+export function handleCrispExternalSessionInvalidation(
+  overrides?: CrispRuntimeOverrides
+): void {
+  const win = resolveWindow(overrides)
+  if (!win) return
+
+  const persisted = readPersistedSessionStateFromWindow(win)
+  const state = win[CRISP_RUNTIME_SYMBOL]
+  const hadAuth =
+    Boolean(state?.syncedEmail) ||
+    Boolean(state?.syncedFingerprint) ||
+    hasPriorPersistedSession(persisted)
+
+  if (!state?.bootstrapped) {
+    if (hadAuth) {
+      writePersistedSessionState(win, { fp: null, pr: true })
+    }
+    return
+  }
+
+  state.deferredOpenRequested = false
+
+  if (hadAuth) {
+    // If another tab already switched to a different account (writing fpB to storage),
+    // preserve that newer fingerprint instead of clobbering it with null.
+    const preservedOtherAccountFp =
+      state.syncedFingerprint !== null &&
+      persisted.fp !== null &&
+      persisted.fp !== state.syncedFingerprint
+        ? persisted.fp
+        : null
+    state.ownershipStatus = 'pending'
+    executeCrispSessionReset(win, state, preservedOtherAccountFp)
+    return
+  }
+
+  // Previously anonymous tab receiving cross-tab login signal: mark ownership pending
+  // only if storage now holds another tab's authenticated fingerprint or pending reset.
+  const latest = readPersistedSessionStateFromWindow(win)
+  if (hasPriorPersistedSession(latest)) {
+    state.ownershipStatus = 'pending'
+  }
+}
+
+/**
+ * Synchronous auth hook called by `account-api.ts` on verified sign-in or
+ * non-stale profile update. Strict no-op when Crisp is disabled or unbootstrapped.
  */
 export function notifyCrispCustomerAuthenticated(
   customer: CrispCustomerIdentityInput | null | undefined,
@@ -617,8 +1111,7 @@ export function notifyCrispCustomerAuthenticated(
 
 /**
  * Synchronous auth hook called by `account-api.ts` on sign-out so Crisp resets
- * immediately before any client navigation to `/account/login`.
- * Strict no-op when Crisp is disabled or not bootstrapped on the page.
+ * immediately (and persists `pendingReset` if `l.js` failed or is not loaded).
  */
 export function notifyCrispCustomerLoggedOut(
   overrides?: CrispRuntimeOverrides
@@ -653,7 +1146,7 @@ export function resetCrispRuntimeForTests(
     delete win[CRISP_RUNTIME_SYMBOL]
     delete win.$crisp
     delete win.CRISP_WEBSITE_ID
-    writeAuthMarker(win, false)
+    writePersistedSessionState(win, { fp: null, pr: false })
   }
   uiListeners.clear()
 }

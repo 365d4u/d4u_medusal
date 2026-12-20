@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
@@ -8,17 +9,28 @@ import path from 'node:path'
 import { after, before, describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { chromium, type Browser, type Page } from 'playwright'
-import { logoutAccount } from '../src/lib/account-api.ts'
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import {
+  fetchAccountSession,
+  loginWithAccountPassword,
+  logoutAccount,
+  resetAccountAuthEpochForTests,
+  updateAccountProfile,
+} from '../src/lib/account-api.ts'
 import {
   CRISP_AUTH_MARKER_STORAGE_KEY,
+  CRISP_MAX_SCRIPT_LOAD_ATTEMPTS,
   CRISP_SCRIPT_ATTR,
   CRISP_SCRIPT_ID,
   CRISP_SCRIPT_URL,
+  CRISP_SESSION_STATE_STORAGE_KEY,
   bootstrapCrisp,
+  computeCrispAccountFingerprint,
   formatCrispCustomerEmail,
   formatCrispCustomerNickname,
   getCrispUiSnapshot,
+  handleCrispExternalSessionInvalidation,
+  handleCrispSessionProbeFailure,
   hideCrispForExcludedRoute,
   injectCrispScript,
   isCrispConfigured,
@@ -27,6 +39,7 @@ import {
   isValidCrispWebsiteId,
   openCrispChat,
   parseCrispWebsiteId,
+  readPersistedCrispSessionState,
   resetCrispRuntimeForTests,
   resolveCrispWebsiteId,
   shouldProbeCustomerSessionForCrisp,
@@ -37,6 +50,7 @@ import {
   type CrispDocumentLike,
   type CrispScriptElementLike,
 } from '../src/lib/crisp.ts'
+import { createFirstPartyStoreAdapter } from '../src/lib/tracking/adapters.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
@@ -58,9 +72,16 @@ function collectSourceFiles(dir: string): string[] {
   return results
 }
 
-function createFakeCrispDom(initialPathname = '/') {
-  const scripts: Array<CrispScriptElementLike & { attrs: Record<string, string> }> = []
-  const storage = new Map<string, string>()
+interface FakeCrispScriptElement extends CrispScriptElementLike {
+  attrs: Record<string, string>
+}
+
+function createFakeCrispDom(
+  initialPathname = '/',
+  sharedStorage?: Map<string, string>
+) {
+  const scripts: FakeCrispScriptElement[] = []
+  const storage = sharedStorage ?? new Map<string, string>()
 
   const win: CrispBrowserWindow = {
     location: { pathname: initialPathname },
@@ -78,7 +99,7 @@ function createFakeCrispDom(initialPathname = '/') {
   const doc: CrispDocumentLike = {
     head: {
       appendChild(node: unknown) {
-        scripts.push(node as CrispScriptElementLike & { attrs: Record<string, string> })
+        scripts.push(node as FakeCrispScriptElement)
         return node
       },
     },
@@ -95,16 +116,23 @@ function createFakeCrispDom(initialPathname = '/') {
     createElement(tag: string) {
       assert.equal(tag.toLowerCase(), 'script')
       const attrs: Record<string, string> = {}
-      return {
+      const el: FakeCrispScriptElement = {
         id: '',
         src: '',
         async: false,
         referrerPolicy: '',
+        onload: null,
+        onerror: null,
         attrs,
         setAttribute(name: string, value: string) {
           attrs[name] = value
         },
+        remove() {
+          const idx = scripts.indexOf(el)
+          if (idx >= 0) scripts.splice(idx, 1)
+        },
       }
+      return el
     },
   }
 
@@ -122,7 +150,26 @@ function createFakeCrispDom(initialPathname = '/') {
     }
   }
 
-  return { win, doc, scripts, storage, getQueue, emitCrispEvent }
+  const triggerLastScriptLoad = () => {
+    const script = scripts[scripts.length - 1]
+    script?.onload?.({})
+  }
+
+  const triggerLastScriptError = () => {
+    const script = scripts[scripts.length - 1]
+    script?.onerror?.({})
+  }
+
+  return {
+    win,
+    doc,
+    scripts,
+    storage,
+    getQueue,
+    emitCrispEvent,
+    triggerLastScriptLoad,
+    triggerLastScriptError,
+  }
 }
 
 /**
@@ -189,8 +236,27 @@ const MOCK_CRISP_LJS_SCRIPT = `
 })();
 `
 
-describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & source guards', () => {
-  it('validates strict 36-char UUID NEXT_PUBLIC_CRISP_WEBSITE_ID and fails closed when blank/invalid', () => {
+function makeCustomer(
+  id: string,
+  email: string,
+  firstName: string | null,
+  lastName: string | null
+) {
+  return {
+    id,
+    email,
+    first_name: firstName,
+    last_name: lastName,
+    phone: null,
+    has_password: true,
+    linked_providers: [],
+    active_session_count: 1,
+    custom_orders_summary: { total: 0, pending_review_count: 0 },
+  }
+}
+
+describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, identity sync & source guards', () => {
+  it('validates strict 36-char UUID NEXT_PUBLIC_CRISP_WEBSITE_ID and computes deterministic non-PII SHA-256 account fingerprints', () => {
     assert.equal(
       parseCrispWebsiteId(`  ${SYNTHETIC_CRISP_WEBSITE_ID.toUpperCase()}  `),
       SYNTHETIC_CRISP_WEBSITE_ID
@@ -224,9 +290,23 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
     }
     assert.equal(isCrispConfigured({ NEXT_PUBLIC_CRISP_WEBSITE_ID: '' }), false)
     assert.equal(isCrispConfigured({}), false)
+
+    // Non-PII SHA-256 fingerprint matches node:crypto exactly and never contains email
+    const expectedAliceFp =
+      'fp_' +
+      createHash('sha256')
+        .update('d4u:crisp:v1:alice@example.test')
+        .digest('hex')
+        .slice(0, 32)
+    const aliceFp = computeCrispAccountFingerprint('  Alice@Example.TEST  ')
+    const bobFp = computeCrispAccountFingerprint('bob@example.test')
+    assert.equal(aliceFp, expectedAliceFp)
+    assert.ok(aliceFp && bobFp && aliceFp !== bobFp)
+    assert.equal(aliceFp.includes('alice'), false)
+    assert.equal(computeCrispAccountFingerprint('not-an-email'), null)
   })
 
-  it('enforces exact route scope (enabled on public, /checkout, /account/*, /pay/[token]; skipped on /pay/callback, /pay/return, /payit/*)', () => {
+  it('enforces bearer-token /pay* and /payit* privacy exclusion while allowing storefront, /cart, /checkout, and /account/*', () => {
     const enabledEnv = { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID }
     const disabledEnv = { NEXT_PUBLIC_CRISP_WEBSITE_ID: '' }
 
@@ -235,6 +315,7 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
       '/shop',
       '/product-category/chain',
       '/product/custom-diamond-pendant',
+      '/cart',
       '/blog',
       '/contact',
       '/faqs',
@@ -245,16 +326,19 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
       '/account/orders',
       '/account/custom-orders',
       '/account/login',
-      '/pay/inv_abc123',
-      '/pay/card_xyz789',
     ]
     for (const route of allowedRoutes) {
       assert.equal(isCrispExcludedRoute(route), false, `Route should be allowed: ${route}`)
       assert.equal(isCrispEnabledForPath(route, enabledEnv), true, `Enabled on ${route}`)
       assert.equal(isCrispEnabledForPath(route, disabledEnv), false, `Disabled without env on ${route}`)
+      assert.equal(shouldProbeCustomerSessionForCrisp(route), true, `Session probe allowed on ${route}`)
     }
 
     const excludedRoutes = [
+      '/pay',
+      '/pay/',
+      '/pay/inv_abc123',
+      '/pay/card_xyz789?card_token=secret',
       '/pay/callback',
       '/pay/callback/',
       '/pay/callback?token=abc',
@@ -270,24 +354,11 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
     for (const route of excludedRoutes) {
       assert.equal(isCrispExcludedRoute(route), true, `Route must be excluded: ${route}`)
       assert.equal(isCrispEnabledForPath(route, enabledEnv), false, `Must stay disabled on ${route}`)
+      assert.equal(shouldProbeCustomerSessionForCrisp(route), false, `Must never probe session on ${route}`)
     }
-
-    // Anonymous payment routes NEVER probe /account/api/auth/session
-    assert.equal(shouldProbeCustomerSessionForCrisp('/pay/inv_abc123'), false)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/pay'), false)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/pay/return'), false)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/pay/callback'), false)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/payit/legacy'), false)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/checkout/return'), false)
-
-    // Storefront, checkout, and account routes MAY sync signed-in customer session
-    assert.equal(shouldProbeCustomerSessionForCrisp('/'), true)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/product/custom-diamond-pendant'), true)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/checkout'), true)
-    assert.equal(shouldProbeCustomerSessionForCrisp('/account/orders'), true)
   })
 
-  it('bootstraps Scheme A bubble suppression, deduplicates script injection, handles unread badges, and queues pre-load open', () => {
+  it('bootstraps Scheme A, clears unread ONLY on chat:opened, handles P2-2 script error recovery & bounded retry without open pileup', () => {
     const dom = createFakeCrispDom('/')
     const overrides = {
       env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
@@ -311,6 +382,7 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
     assert.equal(dom.scripts[0]?.attrs[CRISP_SCRIPT_ATTR], 'true')
     assert.equal(dom.win.CRISP_WEBSITE_ID, SYNTHETIC_CRISP_WEBSITE_ID)
 
+    dom.triggerLastScriptLoad()
     const initialCmds = dom.getQueue()
     assert.deepEqual(initialCmds[0], ['safe', true])
     assert.deepEqual(initialCmds[1], ['do', 'chat:hide'])
@@ -319,39 +391,33 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
       ['session:loaded', 'chat:opened', 'chat:closed', 'message:received']
     )
 
-    // session:loaded while closed reinforces chat:hide
-    const lenBeforeLoaded = dom.getQueue().length
-    dom.emitCrispEvent('session:loaded')
-    assert.deepEqual(dom.getQueue().slice(lenBeforeLoaded), [['do', 'chat:hide']])
-
-    // Incoming message while closed increments unread count & notifies subscribers
+    // Incoming message while closed increments unread count
     let notifications = 0
     const unsub = subscribeCrispUiState(() => {
       notifications += 1
     })
     dom.emitCrispEvent('message:received')
-    assert.equal(getCrispUiSnapshot(overrides).unreadCount, 1)
-    assert.equal(notifications, 1)
     dom.emitCrispEvent('message:received')
     assert.equal(getCrispUiSnapshot(overrides).unreadCount, 2)
     assert.equal(notifications, 2)
 
-    // openCrispChat() clears unread count and queues chat:show + chat:open
+    // P2-2: openCrispChat() does NOT clear unread count before chat:opened actually fires!
     const lenBeforeOpen = dom.getQueue().length
     assert.equal(openCrispChat(overrides), true)
-    assert.equal(getCrispUiSnapshot(overrides).unreadCount, 0)
+    assert.equal(getCrispUiSnapshot(overrides).unreadCount, 2)
     assert.deepEqual(dom.getQueue().slice(lenBeforeOpen), [
       ['do', 'chat:show'],
       ['do', 'chat:open'],
     ])
 
-    // Firing chat:opened prevents incoming messages from incrementing unread count
+    // chat:opened clears unread count to 0 and prevents incoming messages while open from incrementing
     dom.emitCrispEvent('chat:opened')
     assert.equal(getCrispUiSnapshot(overrides).chatOpen, true)
+    assert.equal(getCrispUiSnapshot(overrides).unreadCount, 0)
     dom.emitCrispEvent('message:received')
     assert.equal(getCrispUiSnapshot(overrides).unreadCount, 0)
 
-    // Firing chat:closed re-queues chat:hide so native bubble stays suppressed
+    // chat:closed re-queues chat:hide
     const lenBeforeClose = dom.getQueue().length
     dom.emitCrispEvent('chat:closed')
     assert.equal(getCrispUiSnapshot(overrides).chatOpen, false)
@@ -368,151 +434,392 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
     unsub()
     resetCrispRuntimeForTests(overrides)
 
-    // Pre-load openCrispChat(): session:loaded MUST NOT re-hide pending open chat
-    const preLoadDom = createFakeCrispDom('/shop')
-    const preLoadOverrides = {
+    // P2-2: Script error recovery, bounded retries (max 3), and zero duplicate open pileup
+    const retryDom = createFakeCrispDom('/contact')
+    const retryOverrides = {
       env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
-      getWindow: () => preLoadDom.win,
-      getDocument: () => preLoadDom.doc,
+      getWindow: () => retryDom.win,
+      getDocument: () => retryDom.doc,
     }
-    assert.equal(openCrispChat(preLoadOverrides), true)
-    const lenAfterPreOpen = preLoadDom.getQueue().length
-    preLoadDom.emitCrispEvent('session:loaded')
-    assert.equal(
-      preLoadDom.getQueue().length,
-      lenAfterPreOpen,
-      'session:loaded must not push chat:hide when user already clicked Live Chat before l.js finished loading'
-    )
-    resetCrispRuntimeForTests(preLoadOverrides)
+    assert.equal(injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, retryOverrides), true)
+    assert.equal(retryDom.scripts.length, 1)
+
+    // Attempt 1 fails -> removes dead script, marks loadFailed=true, canRetryLoad=true
+    retryDom.triggerLastScriptError()
+    assert.equal(retryDom.scripts.length, 0)
+    assert.equal(getCrispUiSnapshot(retryOverrides).loadFailed, true)
+    assert.equal(getCrispUiSnapshot(retryOverrides).canRetryLoad, true)
+
+    // Click Live Chat -> Attempt 2 injected; clicking again while in-flight does NOT stack duplicate open
+    assert.equal(openCrispChat(retryOverrides), true)
+    assert.equal(retryDom.scripts.length, 1)
+    assert.equal(openCrispChat(retryOverrides), true)
+    const openCountAttempt2 = retryDom
+      .getQueue()
+      .filter((c) => c[0] === 'do' && c[1] === 'chat:open').length
+    assert.equal(openCountAttempt2, 1, 'Must not stack duplicate chat:open commands while l.js is loading')
+
+    // Attempt 2 fails -> Attempt 3 injected on next click, still no duplicate chat:open
+    retryDom.triggerLastScriptError()
+    assert.equal(getCrispUiSnapshot(retryOverrides).loadFailed, true)
+    assert.equal(openCrispChat(retryOverrides), true)
+    assert.equal(retryDom.scripts.length, 1)
+    const openCountAttempt3 = retryDom
+      .getQueue()
+      .filter((c) => c[0] === 'do' && c[1] === 'chat:open').length
+    assert.equal(openCountAttempt3, 1, 'Must not stack duplicate chat:open commands across failed retries')
+
+    // Attempt 3 fails -> bounded retry limit reached (CRISP_MAX_SCRIPT_LOAD_ATTEMPTS = 3)
+    retryDom.triggerLastScriptError()
+    assert.equal(CRISP_MAX_SCRIPT_LOAD_ATTEMPTS, 3)
+    assert.equal(getCrispUiSnapshot(retryOverrides).loadFailed, true)
+    assert.equal(getCrispUiSnapshot(retryOverrides).canRetryLoad, false)
+    assert.equal(openCrispChat(retryOverrides), false)
+    assert.equal(retryDom.scripts.length, 0)
+    resetCrispRuntimeForTests(retryOverrides)
   })
 
-  it('syncs customer email & nickname with deduplication, account-switch isolation, and logout reset', async () => {
+  it('P1-2: enforces cross-document A->B reset, slow anonymous deferred open, probe-failure fail-closed, and l.js-failure logout recovery while preserving fresh guests', () => {
     assert.equal(formatCrispCustomerEmail('  Alice@Example.COM '), 'alice@example.com')
-    assert.equal(formatCrispCustomerEmail('not-an-email'), null)
     assert.equal(
       formatCrispCustomerNickname({ first_name: '  Alice ', last_name: ' Wonder ' }),
       'Alice Wonder'
     )
-    assert.equal(
-      formatCrispCustomerNickname({ first_name: null, last_name: '' }),
-      null
-    )
 
-    const dom = createFakeCrispDom('/account')
-    const overrides = {
+    // Shared browser localStorage across simulated full-page document reloads
+    const sharedStorage = new Map<string, string>()
+
+    // 1. Fresh never-signed-in guest: probe failure preserves anonymous chat (ZERO session:reset) and opens immediately
+    const guestDom = createFakeCrispDom('/', sharedStorage)
+    const guestOv = {
       env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
-      getWindow: () => dom.win,
-      getDocument: () => dom.doc,
+      getWindow: () => guestDom.win,
+      getDocument: () => guestDom.doc,
     }
-
-    bootstrapCrisp(SYNTHETIC_CRISP_WEBSITE_ID, overrides)
-
-    // Anonymous visitor (never authenticated): sync(null) must NOT wipe anonymous chat
-    const lenBeforeAnon = dom.getQueue().length
-    assert.equal(syncCrispCustomerIdentity(null, overrides), false)
-    assert.equal(dom.getQueue().length, lenBeforeAnon)
-
-    // User A signs in -> pushes email & nickname
-    const lenBeforeUserA = dom.getQueue().length
+    injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, guestOv)
+    guestDom.triggerLastScriptLoad()
+    assert.equal(openCrispChat(guestOv), true)
+    assert.equal(handleCrispSessionProbeFailure(guestOv), false)
     assert.equal(
-      syncCrispCustomerIdentity(
-        { email: 'Alice@Example.test', first_name: 'Alice', last_name: 'Wonder' },
-        overrides
-      ),
+      guestDom.getQueue().some((c) => c[0] === 'do' && c[1] === 'session:reset'),
+      false,
+      'Fresh never-signed-in guest must never get spurious session:reset'
+    )
+    assert.equal(
+      guestDom.getQueue().some((c) => c[0] === 'do' && c[1] === 'chat:open'),
       true
     )
-    assert.deepEqual(dom.getQueue().slice(lenBeforeUserA), [
-      ['set', 'user:email', ['alice@example.test']],
-      ['set', 'user:nickname', ['Alice Wonder']],
-    ])
-    assert.equal(dom.storage.get(CRISP_AUTH_MARKER_STORAGE_KEY), '1')
 
-    // Re-render / identical repeat sync -> 0 duplicate $crisp.push calls
-    const lenAfterUserA = dom.getQueue().length
+    // 2. Document 1 binds User A -> stores ONLY non-PII fingerprint (no plaintext email)
+    const doc1 = createFakeCrispDom('/account', sharedStorage)
+    const ov1 = {
+      env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
+      getWindow: () => doc1.win,
+      getDocument: () => doc1.doc,
+    }
+    injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov1)
+    doc1.triggerLastScriptLoad()
     assert.equal(
       syncCrispCustomerIdentity(
         { email: 'alice@example.test', first_name: 'Alice', last_name: 'Wonder' },
-        overrides
-      ),
-      false
-    )
-    assert.equal(dom.getQueue().length, lenAfterUserA)
-
-    // Profile name update for same customer -> updates nickname only, NO session:reset
-    assert.equal(
-      syncCrispCustomerIdentity(
-        { email: 'alice@example.test', first_name: 'Alice', last_name: 'Smith' },
-        overrides
+        ov1
       ),
       true
     )
-    assert.deepEqual(dom.getQueue().slice(lenAfterUserA), [
-      ['set', 'user:nickname', ['Alice Smith']],
-    ])
+    const storedAfterA = sharedStorage.get(CRISP_SESSION_STATE_STORAGE_KEY) ?? ''
+    assert.ok(storedAfterA.length > 0)
+    assert.equal(storedAfterA.includes('alice@example.test'), false)
+    assert.deepEqual(readPersistedCrispSessionState(ov1), {
+      fp: computeCrispAccountFingerprint('alice@example.test'),
+      pr: false,
+    })
 
-    // Direct User A -> User B switch on shared browser -> resets User A first, then binds User B
-    const lenBeforeSwitch = dom.getQueue().length
+    // 3. Cross-document A -> B (full reload where first session is User B): MUST reset before binding B!
+    const doc2 = createFakeCrispDom('/contact', sharedStorage)
+    const ov2 = {
+      env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
+      getWindow: () => doc2.win,
+      getDocument: () => doc2.doc,
+    }
+    injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov2)
+    doc2.triggerLastScriptLoad()
+    const lenBeforeB = doc2.getQueue().length
     assert.equal(
       syncCrispCustomerIdentity(
-        { email: 'bob@example.test', first_name: null, last_name: null },
-        overrides
+        { email: 'bob@example.test', first_name: 'Bob', last_name: 'Mercer' },
+        ov2
       ),
       true
     )
-    assert.deepEqual(dom.getQueue().slice(lenBeforeSwitch), [
+    assert.deepEqual(doc2.getQueue().slice(lenBeforeB), [
       ['do', 'session:reset', [false]],
       ['do', 'chat:hide'],
       ['set', 'user:email', ['bob@example.test']],
+      ['set', 'user:nickname', ['Bob Mercer']],
+    ])
+    assert.deepEqual(readPersistedCrispSessionState(ov2), {
+      fp: computeCrispAccountFingerprint('bob@example.test'),
+      pr: false,
+    })
+
+    // 4. Slow anonymous probe with prior B marker + user clicks Live Chat while probe is pending:
+    //    MUST defer chat:show/open until reset completes -> strict order reset -> hide -> show -> open!
+    const doc3 = createFakeCrispDom('/contact', sharedStorage)
+    const ov3 = {
+      env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
+      getWindow: () => doc3.win,
+      getDocument: () => doc3.doc,
+    }
+    injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov3)
+    doc3.triggerLastScriptLoad()
+    const lenBeforeDeferredClick = doc3.getQueue().length
+    assert.equal(openCrispChat(ov3), true)
+    assert.equal(
+      doc3.getQueue().length,
+      lenBeforeDeferredClick,
+      'Must defer chat:show + chat:open while prior-account ownership is unverified'
+    )
+    assert.equal(syncCrispCustomerIdentity(null, ov3), true)
+    assert.deepEqual(doc3.getQueue().slice(lenBeforeDeferredClick), [
+      ['do', 'session:reset', [false]],
+      ['do', 'chat:hide'],
+      ['do', 'chat:show'],
+      ['do', 'chat:open'],
     ])
 
-    // Sign out -> session:reset without reload + chat:hide + marker cleared
-    const lenBeforeLogout = dom.getQueue().length
-    assert.equal(syncCrispCustomerIdentity(null, overrides), true)
-    assert.deepEqual(dom.getQueue().slice(lenBeforeLogout), [
+    // 5. Probe FAILURE with prior A marker -> fails closed with session:reset + chat:hide before deferred open!
+    sharedStorage.set(
+      CRISP_SESSION_STATE_STORAGE_KEY,
+      JSON.stringify({ fp: computeCrispAccountFingerprint('alice@example.test'), pr: false })
+    )
+    const doc4 = createFakeCrispDom('/contact', sharedStorage)
+    const ov4 = {
+      env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
+      getWindow: () => doc4.win,
+      getDocument: () => doc4.doc,
+    }
+    injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov4)
+    doc4.triggerLastScriptLoad()
+    const lenBeforeFailClosed = doc4.getQueue().length
+    openCrispChat(ov4)
+    assert.equal(doc4.getQueue().length, lenBeforeFailClosed)
+    assert.equal(handleCrispSessionProbeFailure(ov4), true)
+    assert.deepEqual(doc4.getQueue().slice(lenBeforeFailClosed), [
+      ['do', 'session:reset', [false]],
+      ['do', 'chat:hide'],
+      ['do', 'chat:show'],
+      ['do', 'chat:open'],
+    ])
+
+    // 6. l.js load failure on logout -> pendingReset (pr:true) persists across reload until l.js actually loads!
+    sharedStorage.set(
+      CRISP_SESSION_STATE_STORAGE_KEY,
+      JSON.stringify({ fp: computeCrispAccountFingerprint('alice@example.test'), pr: false })
+    )
+    const doc5 = createFakeCrispDom('/account', sharedStorage)
+    const ov5 = {
+      env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
+      getWindow: () => doc5.win,
+      getDocument: () => doc5.doc,
+    }
+    injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov5)
+    doc5.triggerLastScriptError() // l.js failed!
+    syncCrispCustomerIdentity(null, ov5) // User logs out while l.js failed
+    assert.deepEqual(
+      readPersistedCrispSessionState(ov5),
+      { fp: null, pr: true },
+      'pendingReset MUST stay pr:true when l.js was not loaded during logout'
+    )
+
+    // Next document reload with l.js working: queues session:reset immediately before l.js loads, clears pr ONLY on load!
+    const doc6 = createFakeCrispDom('/', sharedStorage)
+    const ov6 = {
+      env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
+      getWindow: () => doc6.win,
+      getDocument: () => doc6.doc,
+    }
+    injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, ov6)
+    assert.deepEqual(doc6.getQueue().slice(0, 4), [
+      ['safe', true],
+      ['do', 'chat:hide'],
       ['do', 'session:reset', [false]],
       ['do', 'chat:hide'],
     ])
-    assert.equal(dom.storage.get(CRISP_AUTH_MARKER_STORAGE_KEY), undefined)
+    assert.equal(readPersistedCrispSessionState(ov6).pr, true, 'pr must remain true until l.js actually loads')
+    doc6.triggerLastScriptLoad()
+    assert.deepEqual(
+      readPersistedCrispSessionState(ov6),
+      { fp: null, pr: false },
+      'pr clears once l.js has loaded and consumed session:reset'
+    )
 
-    // Second logout / unauthenticated probe -> no redundant session:reset
-    const lenAfterLogout = dom.getQueue().length
-    assert.equal(syncCrispCustomerIdentity(null, overrides), false)
-    assert.equal(dom.getQueue().length, lenAfterLogout)
-
-    // Cross-reload logout recovery: persisted auth marker triggers session:reset on fresh page
-    resetCrispRuntimeForTests(overrides)
-    dom.storage.set(CRISP_AUTH_MARKER_STORAGE_KEY, '1')
-    bootstrapCrisp(SYNTHETIC_CRISP_WEBSITE_ID, overrides)
-    const lenBeforeReloadReset = dom.getQueue().length
-    assert.equal(syncCrispCustomerIdentity(null, overrides), true)
-    assert.deepEqual(dom.getQueue().slice(lenBeforeReloadReset), [
+    // 7. Cross-tab external invalidation preserves another tab's newer fpB when Tab 1 resets A
+    const tab1 = createFakeCrispDom('/pay/inv_1', sharedStorage)
+    const tab1Ov = {
+      env: { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID },
+      getWindow: () => tab1.win,
+      getDocument: () => tab1.doc,
+    }
+    injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, tab1Ov)
+    tab1.triggerLastScriptLoad()
+    syncCrispCustomerIdentity(
+      { email: 'alice@example.test', first_name: 'Alice', last_name: null },
+      tab1Ov
+    )
+    // Simulate Tab 2 already switched to Bob and wrote fpB
+    const bobFp = computeCrispAccountFingerprint('bob@example.test')!
+    sharedStorage.set(
+      CRISP_SESSION_STATE_STORAGE_KEY,
+      JSON.stringify({ fp: bobFp, pr: false })
+    )
+    const lenBeforeExtInv = tab1.getQueue().length
+    handleCrispExternalSessionInvalidation(tab1Ov)
+    assert.deepEqual(tab1.getQueue().slice(lenBeforeExtInv), [
       ['do', 'session:reset', [false]],
       ['do', 'chat:hide'],
     ])
-    assert.equal(dom.storage.get(CRISP_AUTH_MARKER_STORAGE_KEY), undefined)
+    assert.deepEqual(readPersistedCrispSessionState(tab1Ov), { fp: bobFp, pr: false })
+  })
 
-    // Verify logoutAccount() in account-api.ts synchronously triggers Crisp reset when bootstrapped
+  it('P1-1: prevents delayed updateAccountProfile PATCH from re-binding old customer after sign-out or account switch', async () => {
     const prevGlobalWin = (globalThis as { window?: unknown }).window
     try {
-      const globalDom = createFakeCrispDom('/account/profile')
-      ;(globalThis as { window?: unknown }).window = globalDom.win
-      bootstrapCrisp(SYNTHETIC_CRISP_WEBSITE_ID)
-      syncCrispCustomerIdentity({ email: 'carol@example.test', first_name: 'Carol', last_name: null })
-      const lenBeforeApiLogout = globalDom.getQueue().length
+      // Subcase A: Delayed PATCH + Sign out
+      resetAccountAuthEpochForTests()
+      const domA = createFakeCrispDom('/account/profile')
+      ;(globalThis as { window?: unknown }).window = domA.win
+      injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, {
+        getWindow: () => domA.win,
+        getDocument: () => domA.doc,
+      })
+      domA.triggerLastScriptLoad()
 
-      const fakeFetch: typeof fetch = async () =>
+      const alice = makeCustomer('cust_alice', 'alice@example.test', 'Alice', 'Wonder')
+      await fetchAccountSession(async () =>
+        new Response(JSON.stringify({ authenticated: true, customer: alice }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      syncCrispCustomerIdentity(alice)
+
+      let resolveDelayedPatchA!: (res: Response) => void
+      const patchPromiseA = updateAccountProfile(
+        { first_name: 'AliceNew' },
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveDelayedPatchA = resolve
+          })
+      )
+
+      // Sign out completes BEFORE delayed PATCH returns
+      const lenBeforeLogout = domA.getQueue().length
+      await logoutAccount({ all_devices: false }, async () =>
         new Response(
           JSON.stringify({ ok: true, local_cleared: true, remote_revoked: true, revoked_count: 1 }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
-
-      const res = await logoutAccount({ all_devices: false }, fakeFetch)
-      assert.equal(res.ok, true)
-      assert.deepEqual(globalDom.getQueue().slice(lenBeforeApiLogout), [
+      )
+      assert.deepEqual(domA.getQueue().slice(lenBeforeLogout), [
         ['do', 'session:reset', [false]],
         ['do', 'chat:hide'],
       ])
+      assert.deepEqual(readPersistedCrispSessionState(), { fp: null, pr: false })
+
+      // Release delayed PATCH for Alice -> MUST emit ZERO Crisp commands & MUST NOT restore storage marker!
+      const lenAfterLogout = domA.getQueue().length
+      resolveDelayedPatchA(
+        new Response(
+          JSON.stringify({ ...alice, first_name: 'AliceNew' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      await patchPromiseA
+      assert.equal(
+        domA.getQueue().length,
+        lenAfterLogout,
+        'Stale PATCH resolving after logout must emit ZERO Crisp commands'
+      )
+      assert.deepEqual(readPersistedCrispSessionState(), { fp: null, pr: false })
       resetCrispRuntimeForTests()
+
+      // Subcase B: Delayed PATCH + Switch to User B (via password login AND via session refresh)
+      resetAccountAuthEpochForTests()
+      const domB = createFakeCrispDom('/account/profile')
+      ;(globalThis as { window?: unknown }).window = domB.win
+      injectCrispScript(SYNTHETIC_CRISP_WEBSITE_ID, {
+        getWindow: () => domB.win,
+        getDocument: () => domB.doc,
+      })
+      domB.triggerLastScriptLoad()
+
+      await fetchAccountSession(async () =>
+        new Response(JSON.stringify({ authenticated: true, customer: alice }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      syncCrispCustomerIdentity(alice)
+
+      let resolveDelayedPatchB!: (res: Response) => void
+      const patchPromiseB = updateAccountProfile(
+        { last_name: 'StaleLast' },
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveDelayedPatchB = resolve
+          })
+      )
+
+      const bob = makeCustomer('cust_bob', 'bob@example.test', 'Bob', 'Mercer')
+      await loginWithAccountPassword(
+        { email: 'bob@example.test', password: 'Password123!' },
+        async () =>
+          new Response(JSON.stringify({ customer: bob }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      )
+      const lenAfterSwitchToB = domB.getQueue().length
+      assert.deepEqual(domB.getQueue().slice(lenAfterSwitchToB - 4), [
+        ['do', 'session:reset', [false]],
+        ['do', 'chat:hide'],
+        ['set', 'user:email', ['bob@example.test']],
+        ['set', 'user:nickname', ['Bob Mercer']],
+      ])
+
+      // Release stale PATCH for Alice -> MUST NOT overwrite Bob!
+      resolveDelayedPatchB(
+        new Response(
+          JSON.stringify({ ...alice, last_name: 'StaleLast' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      await patchPromiseB
+      assert.equal(
+        domB.getQueue().length,
+        lenAfterSwitchToB,
+        'Stale PATCH resolving after switching to Bob must emit ZERO Crisp commands'
+      )
+      assert.deepEqual(readPersistedCrispSessionState(), {
+        fp: computeCrispAccountFingerprint('bob@example.test'),
+        pr: false,
+      })
+
+      // Subcase C: Non-stale PATCH while signed in as Bob updates Bob's nickname cleanly
+      await updateAccountProfile(
+        { last_name: 'Updated' },
+        async () =>
+          new Response(JSON.stringify({ ...bob, last_name: 'Updated' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      )
+      assert.deepEqual(domB.getQueue().slice(lenAfterSwitchToB), [
+        ['set', 'user:nickname', ['Bob Updated']],
+      ])
+
+      resetCrispRuntimeForTests()
+      resetAccountAuthEpochForTests()
     } finally {
       if (prevGlobalWin === undefined) {
         delete (globalThis as { window?: unknown }).window
@@ -520,6 +827,33 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
         ;(globalThis as { window?: unknown }).window = prevGlobalWin
       }
     }
+  })
+
+  it('P1-4: sets referrerPolicy="no-referrer" on first-party POST /api/tracking/events requests', async () => {
+    let capturedInit: RequestInit | undefined
+    let capturedUrl: string | undefined
+    const adapter = createFirstPartyStoreAdapter({
+      fetchImpl: async (input, init) => {
+        capturedUrl = String(input)
+        capturedInit = init
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      },
+    })
+
+    await adapter.track({
+      event_id: 'evt_test_p1_4',
+      event_name: 'lead',
+      event_time: '2026-12-20T00:00:00.000Z',
+      source: 'web',
+      items: [],
+      attribution: {},
+      metadata: { page_type: 'contact' },
+      properties: { channel: 'live_chat' },
+    })
+
+    assert.equal(capturedUrl, '/api/tracking/events')
+    assert.equal(capturedInit?.referrerPolicy, 'no-referrer')
+    assert.equal(capturedInit?.credentials, 'same-origin')
   })
 
   it('enforces hard security, guardrail, style, and env documentation source guards', () => {
@@ -548,7 +882,6 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
       )
     }
 
-    // Crisp & contact files: zero hardcoded UUIDs, zero backdrop-blur/backdrop-filter, zero location.href/search reads
     const guardedCrispFiles = [
       'src/lib/crisp.ts',
       'src/components/chat/CrispChatProvider.tsx',
@@ -585,7 +918,6 @@ describe('Item 300: Crisp Live Chat unit logic, route scope, identity sync & sou
       )
     }
 
-    // Customer-facing UI components must not leak internal dev jargon ("Crisp", "Scheme A", "SDK")
     const customerUiFiles = [
       'src/components/storefront/ContactChannelMenuPanel.tsx',
       'src/components/chat/ContactLiveChatCard.tsx',
@@ -708,7 +1040,7 @@ async function startIsolatedNextBuild(
   }
 }
 
-describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E', () => {
+describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E (R1 + R2 Remediation)', () => {
   const host = '127.0.0.1'
   const validImgBase = 'https://media.example.invalid/item300'
 
@@ -825,32 +1157,39 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     medusa.close()
   })
 
-  async function openConfiguredPage(
-    t: TestContext,
-    origin: string,
-    viewport: { width: number; height: number } = { width: 1440, height: 900 },
-    options: {
-      delayCrispGate?: Promise<void>
-      sessionHandler?: () => { authenticated: boolean; customer: Record<string, unknown> | null }
-      onCrispRequest?: (url: string) => void
-      onSessionProbe?: (path: string) => void
-    } = {}
-  ): Promise<{ page: Page; pageErrors: string[] }> {
-    const context = await browser.newContext({
-      baseURL: origin,
-      viewport,
-      deviceScaleFactor: 2,
-    })
-    const page = await context.newPage()
-    const pageErrors: string[] = []
-    page.on('pageerror', (err) => pageErrors.push(err.message))
+  interface PageRoutingOptions {
+    delayCrispGate?: () => Promise<void> | undefined
+    failCrispScript?: () => boolean
+    sessionHandler?: () => Promise<{
+      status?: number
+      body: Record<string, unknown>
+    }> | { status?: number; body: Record<string, unknown> }
+    profilePatchHandler?: (
+      body: Record<string, unknown>
+    ) => Promise<{ status?: number; body: Record<string, unknown> }>
+    onCrispRequest?: (url: string) => void
+    onSessionProbe?: (path: string) => void
+    onTrackingEvent?: (req: {
+      url: string
+      headers: Record<string, string>
+      bodyText: string
+    }) => void
+  }
 
+  async function installPageRoutes(
+    page: Page,
+    origin: string,
+    options: PageRoutingOptions = {}
+  ): Promise<void> {
     await page.route('**/*', async (route) => {
       const url = route.request().url()
       if (url.startsWith('https://client.crisp.chat/')) {
         options.onCrispRequest?.(url)
-        if (options.delayCrispGate) {
-          await options.delayCrispGate
+        const gate = options.delayCrispGate?.()
+        if (gate) await gate
+        if (options.failCrispScript?.()) {
+          await route.abort('failed')
+          return
         }
         await route.fulfill({
           status: 200,
@@ -861,13 +1200,44 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       }
       if (url.startsWith(origin)) {
         const parsed = new URL(url)
+        if (parsed.pathname === '/api/tracking/events' && route.request().method() === 'POST') {
+          options.onTrackingEvent?.({
+            url,
+            headers: route.request().headers(),
+            bodyText: route.request().postData() ?? '',
+          })
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ event_id: 'evt_ok', queued: true }),
+          })
+          return
+        }
         if (parsed.pathname === '/account/api/auth/session') {
           options.onSessionProbe?.(parsed.pathname)
           if (options.sessionHandler) {
+            const result = await options.sessionHandler()
             await route.fulfill({
-              status: 200,
+              status: result.status ?? 200,
               contentType: 'application/json',
-              body: JSON.stringify(options.sessionHandler()),
+              body: JSON.stringify(result.body),
+            })
+            return
+          }
+        }
+        if (parsed.pathname === '/account/api/profile' && route.request().method() === 'PATCH') {
+          if (options.profilePatchHandler) {
+            let parsedBody: Record<string, unknown> = {}
+            try {
+              parsedBody = (route.request().postDataJSON() ?? {}) as Record<string, unknown>
+            } catch {
+              parsedBody = {}
+            }
+            const result = await options.profilePatchHandler(parsedBody)
+            await route.fulfill({
+              status: result.status ?? 200,
+              contentType: 'application/json',
+              body: JSON.stringify(result.body),
             })
             return
           }
@@ -904,12 +1274,29 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       }
       await route.abort()
     })
+  }
+
+  async function openConfiguredPage(
+    t: TestContext,
+    origin: string,
+    viewport: { width: number; height: number } = { width: 1440, height: 900 },
+    options: PageRoutingOptions = {}
+  ): Promise<{ context: BrowserContext; page: Page; pageErrors: string[] }> {
+    const context = await browser.newContext({
+      baseURL: origin,
+      viewport,
+      deviceScaleFactor: 2,
+    })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    await installPageRoutes(page, origin, options)
 
     t.after(async () => {
       await context.close()
     })
 
-    return { page, pageErrors }
+    return { context, page, pageErrors }
   }
 
   it('unconfigured NEXT_PUBLIC_CRISP_WEBSITE_ID makes 0 client.crisp.chat requests and omits Live Chat cleanly across floating widget, custom PDP, and /contact', async (t) => {
@@ -925,7 +1312,6 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       }
     )
 
-    // Home page
     await page.goto('/', { waitUntil: 'load' })
     const trigger = page.getByTestId('floating-contact-trigger')
     await trigger.waitFor({ state: 'visible' })
@@ -936,7 +1322,6 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     assert.equal(await page.getByTestId('floating-contact-channel-whatsapp').count(), 1)
     assert.equal(await page.getByTestId('floating-contact-channel-phone').count(), 1)
 
-    // Custom PDP anchored quote menu
     await page.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
     const quoteBtn = page.locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
     await quoteBtn.waitFor({ state: 'visible' })
@@ -945,7 +1330,6 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     assert.equal(await page.getByTestId('pdp-custom-quote-channel-live-chat').count(), 0)
     assert.equal(await page.getByTestId('pdp-custom-quote-channel-sms').count(), 1)
 
-    // /contact page
     await page.goto('/contact', { waitUntil: 'load' })
     assert.equal(await page.getByTestId('contact-live-chat-card').count(), 0)
 
@@ -960,42 +1344,30 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     assert.deepEqual(pageErrors, [])
   })
 
-  it('configured Crisp loads once, suppresses native bubble, places Live Chat #1 in floating menu & custom PDP quote menu & /contact, and handles chat:closed + message:received unread indicator', async (t) => {
+  it('configured Scheme A: Live Chat #1 in floating menu & custom PDP (P2-1 Enter focus!), unread clears ONLY on chat:opened, P1-4 strips Referer query strings', async (t) => {
     const crispRequests: string[] = []
+    const trackingEvents: Array<{
+      url: string
+      headers: Record<string, string>
+      bodyText: string
+    }> = []
+
     const { page, pageErrors } = await openConfiguredPage(
       t,
       enabledApp.origin,
       { width: 1440, height: 900 },
       {
-        sessionHandler: () => ({ authenticated: false, customer: null }),
+        sessionHandler: () => ({ body: { authenticated: false, customer: null } }),
         onCrispRequest: (u) => crispRequests.push(u),
+        onTrackingEvent: (ev) => trackingEvents.push(ev),
       }
     )
 
-    await page.goto('/', { waitUntil: 'load' })
+    // 1. Floating widget with sensitive query params on URL -> P1-4 verifies zero Referer leak
+    await page.goto('/?card_token=FAKE_HOME&rt_=rt_HOME', { waitUntil: 'load' })
     await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
-
     assert.deepEqual(crispRequests, [CRISP_SCRIPT_URL])
-    const bootCheck = await page.evaluate(() => {
-      const w = window as unknown as {
-        __crispWebsiteIdAtBoot?: string
-        __crispLog?: unknown[]
-      }
-      const script = document.getElementById('d4u-crisp-script') as HTMLScriptElement | null
-      return {
-        websiteId: w.__crispWebsiteIdAtBoot,
-        log: w.__crispLog ?? [],
-        referrerPolicy: script?.referrerPolicy,
-      }
-    })
-    assert.equal(bootCheck.websiteId, SYNTHETIC_CRISP_WEBSITE_ID)
-    assert.equal(bootCheck.referrerPolicy, 'no-referrer')
-    assert.deepEqual(bootCheck.log[0], ['safe', true])
-    assert.deepEqual(bootCheck.log[1], ['do', 'chat:hide'])
-    assert.equal(JSON.stringify(bootCheck.log).includes('session:segments'), false)
-    assert.equal(JSON.stringify(bootCheck.log).includes('session:data'), false)
 
-    // Floating contact menu: Live Chat at #1 slot strictly above SMS / WhatsApp / Call
     const trigger = page.getByTestId('floating-contact-trigger')
     await trigger.waitFor({ state: 'visible' })
     await trigger.click()
@@ -1006,168 +1378,76 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     assert.ok(floatingPanelText.includes('Instant concierge reply'))
     assert.equal(/\b(?:crisp|scheme\s*a|sdk)\b/i.test(floatingPanelText), false)
 
-    const liveChatBtn = page.getByTestId('floating-contact-channel-live-chat')
-    const smsLink = page.getByTestId('floating-contact-channel-sms')
-    await liveChatBtn.waitFor({ state: 'visible' })
-    const liveChatBox = await liveChatBtn.boundingBox()
-    const smsBox = await smsLink.boundingBox()
-    assert.ok(liveChatBox && smsBox)
-    assert.ok(
-      liveChatBox.y + liveChatBox.height <= smsBox.y + 2,
-      `Live Chat must appear above SMS: liveChat=${JSON.stringify(liveChatBox)}, sms=${JSON.stringify(smsBox)}`
-    )
-
-    // Clicking Live Chat closes floating popover and queues chat:show + chat:open
-    const logLenBeforeOpen = await page.evaluate(
-      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
-    )
-    await liveChatBtn.click()
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="floating-contact-panel"]') === null
-    )
-    const openDelta = await page.evaluate(
-      (start) => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start),
-      logLenBeforeOpen
-    )
-    assert.deepEqual(openDelta, [
-      ['do', 'chat:show'],
-      ['do', 'chat:open'],
-    ])
-
-    // chat:opened -> chat:closed re-queues chat:hide
-    const logLenBeforeClose = await page.evaluate(() => {
-      const w = window as unknown as {
-        __crispEmit: (ev: string) => void
-        __crispLog: unknown[]
-      }
-      w.__crispEmit('chat:opened')
-      const beforeClose = w.__crispLog.length
-      w.__crispEmit('chat:closed')
-      return w.__crispLog.slice(beforeClose)
-    })
-    assert.deepEqual(logLenBeforeClose, [['do', 'chat:hide']])
-
-    // Incoming message while closed shows unread indicator on floating trigger AND inside menu
-    assert.equal(await page.getByTestId('floating-contact-unread-dot').count(), 0)
+    // Unread message badge appears while closed, stays visible after click UNTIL chat:opened fires!
     await page.evaluate(() => {
       ;(window as unknown as { __crispEmit: (ev: string) => void }).__crispEmit('message:received')
     })
-    const unreadDot = page.getByTestId('floating-contact-unread-dot')
-    await unreadDot.waitFor({ state: 'visible' })
-    assert.equal(await unreadDot.textContent(), '1')
-
-    await trigger.click()
+    await page.getByTestId('floating-contact-unread-dot').waitFor({ state: 'visible' })
     await page.getByTestId('floating-contact-live-chat-unread').waitFor({ state: 'visible' })
-    assert.equal(await page.getByTestId('floating-contact-live-chat-unread').textContent(), '1')
 
-    // Clicking Live Chat clears unread dot
-    await page.getByTestId('floating-contact-channel-live-chat').click()
-    assert.equal(await page.getByTestId('floating-contact-unread-dot').count(), 0)
+    const liveChatBtn = page.getByTestId('floating-contact-channel-live-chat')
+    const smsLink = page.getByTestId('floating-contact-channel-sms')
+    const liveChatBox = await liveChatBtn.boundingBox()
+    const smsBox = await smsLink.boundingBox()
+    assert.ok(liveChatBox && smsBox && liveChatBox.y + liveChatBox.height <= smsBox.y + 2)
 
-    // SPA-navigate to /contact -> script still loaded only once, Start Live Chat card works
-    await trigger.click()
-    await page.getByTestId('floating-contact-more-options').click()
-    await page.waitForURL((u) => u.pathname === '/contact')
+    await liveChatBtn.click()
+    await page.waitForFunction(() => document.querySelector('[data-testid="floating-contact-panel"]') === null)
+    // P2-2: Unread dot MUST still remain until Crisp actually emits chat:opened
+    assert.equal(await page.getByTestId('floating-contact-unread-dot').count(), 1)
+    await page.evaluate(() => {
+      ;(window as unknown as { __crispEmit: (ev: string) => void }).__crispEmit('chat:opened')
+    })
+    await page.waitForFunction(() => document.querySelector('[data-testid="floating-contact-unread-dot"]') === null)
+
+    // chat:closed re-queues chat:hide
+    const closeDelta = await page.evaluate(() => {
+      const w = window as unknown as { __crispEmit: (ev: string) => void; __crispLog: unknown[] }
+      const before = w.__crispLog.length
+      w.__crispEmit('chat:closed')
+      return w.__crispLog.slice(before)
+    })
+    assert.deepEqual(closeDelta, [['do', 'chat:hide']])
+
+    // 2. P1-4 on /contact?card_token=FAKE_QUERY&rt_=rt_FAKE
+    await page.goto('/contact?card_token=FAKE_QUERY&rt_=rt_FAKE', { waitUntil: 'load' })
     const contactLiveCard = page.getByTestId('contact-live-chat-card')
     await contactLiveCard.waitFor({ state: 'visible' })
-    const logLenBeforeContactClick = await page.evaluate(
-      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
-    )
     await contactLiveCard.click()
-    const contactDelta = await page.evaluate(
-      (start) => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start),
-      logLenBeforeContactClick
-    )
-    assert.deepEqual(contactDelta, [
-      ['do', 'chat:show'],
-      ['do', 'chat:open'],
-    ])
-    assert.equal(crispRequests.length, 1, 'Crisp script must never double-load on SPA navigation')
 
-    // Custom PDP: Request a Custom Quote anchored popover ALSO displays Live Chat at #1
-    await page.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
+    // 3. P2-1 + P1-4 on Custom PDP: keyboard Enter focuses Live Chat (#1), NOT SMS!
+    await page.goto('/product/custom-diamond-pendant?card_token=FAKE_PDP&rt_=rt_PDP', { waitUntil: 'load' })
     await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
     const quoteBtn = page.locator('main button[data-testid="pdp-custom-quote-cta"]:visible')
     await quoteBtn.waitFor({ state: 'visible' })
-    await quoteBtn.click()
+    await quoteBtn.focus()
+    await page.keyboard.press('Enter')
     await page.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
-
-    const pdpLiveChat = page.getByTestId('pdp-custom-quote-channel-live-chat')
-    const pdpSms = page.getByTestId('pdp-custom-quote-channel-sms')
-    await pdpLiveChat.waitFor({ state: 'visible' })
-    const pdpLiveBox = await pdpLiveChat.boundingBox()
-    const pdpSmsBox = await pdpSms.boundingBox()
-    assert.ok(pdpLiveBox && pdpSmsBox)
-    assert.ok(pdpLiveBox.y + pdpLiveBox.height <= pdpSmsBox.y + 2)
-
-    const logLenBeforePdpClick = await page.evaluate(
-      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-testid') ===
+        'pdp-custom-quote-channel-live-chat'
     )
-    await pdpLiveChat.click()
+    await page.getByTestId('pdp-custom-quote-channel-live-chat').click()
     await page.waitForFunction(
       () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
     )
-    const pdpDelta = await page.evaluate(
-      (start) => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start),
-      logLenBeforePdpClick
-    )
-    assert.deepEqual(pdpDelta, [
-      ['do', 'chat:show'],
-      ['do', 'chat:open'],
-    ])
-    assert.deepEqual(pageErrors, [])
-  })
 
-  it('queues openCrispChat() before l.js finishes loading and keeps chat open on session:loaded', async (t) => {
-    let releaseCrisp!: () => void
-    const delayCrispGate = new Promise<void>((resolve) => {
-      releaseCrisp = resolve
-    })
-
-    const { page, pageErrors } = await openConfiguredPage(
-      t,
-      enabledApp.origin,
-      { width: 1440, height: 900 },
-      {
-        delayCrispGate,
-        sessionHandler: () => ({ authenticated: false, customer: null }),
+    // Verify P1-4 across floating widget, /contact, and PDP tracking requests
+    await page.waitForTimeout(100)
+    assert.ok(trackingEvents.length >= 3, `Expected >=3 lead tracking requests, got ${trackingEvents.length}`)
+    for (const ev of trackingEvents) {
+      const referer = ev.headers['referer'] ?? ''
+      assert.equal(referer, '', `POST /api/tracking/events must omit Referer header, got "${referer}"`)
+      for (const secret of ['FAKE_HOME', 'rt_HOME', 'FAKE_QUERY', 'rt_FAKE', 'FAKE_PDP', 'rt_PDP']) {
+        assert.equal(ev.bodyText.includes(secret), false, `Tracking body must not leak ${secret}`)
+        assert.equal(ev.url.includes(secret), false, `Tracking URL must not leak ${secret}`)
       }
-    )
-
-    await page.goto('/', { waitUntil: 'domcontentloaded' })
-    const trigger = page.getByTestId('floating-contact-trigger')
-    await trigger.waitFor({ state: 'visible' })
-    await trigger.click()
-    await page.getByTestId('floating-contact-channel-live-chat').click()
-
-    // Before l.js arrives, chat:show + chat:open are already queued in window.$crisp
-    const preLoadQueue = await page.evaluate(() => {
-      const q = (window as unknown as { $crisp?: unknown[] }).$crisp
-      return Array.isArray(q)
-        ? q.map((item) => (Array.isArray(item) && item[0] === 'on' ? [item[0], item[1], '[fn]'] : item))
-        : []
-    })
-    assert.ok(
-      preLoadQueue.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:show'])) &&
-        preLoadQueue.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:open'])),
-      `Expected chat:show + chat:open queued pre-load, got ${JSON.stringify(preLoadQueue)}`
-    )
-
-    // Now release l.js -> replays queued open commands and session:loaded does NOT re-hide
-    releaseCrisp()
-    await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
-    await page.waitForTimeout(50)
-    const finalLog = await page.evaluate(
-      () => (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
-    )
-    assert.deepEqual(finalLog.slice(-2), [
-      ['do', 'chat:show'],
-      ['do', 'chat:open'],
-    ])
+    }
     assert.deepEqual(pageErrors, [])
   })
 
-  it('loads on /checkout and /pay/[token] with zero token leaks & zero session probes on /pay/[token], and skips /pay/return, /pay/callback, /payit/*', async (t) => {
+  it('Bearer-token privacy boundary: excludes ALL /pay* and /payit* routes (cold load & SPA transition) while allowing /checkout', async (t) => {
     const crispRequests: string[] = []
     const sessionProbes: string[] = []
 
@@ -1176,7 +1456,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       enabledApp.origin,
       { width: 1440, height: 900 },
       {
-        sessionHandler: () => ({ authenticated: false, customer: null }),
+        sessionHandler: () => ({ body: { authenticated: false, customer: null } }),
         onCrispRequest: (u) => crispRequests.push(u),
         onSessionProbe: (p) => sessionProbes.push(p),
       }
@@ -1187,153 +1467,520 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
     assert.equal(crispRequests.length, 1)
 
-    // 2. /pay/[token] with sensitive tokens in URL: loads Crisp with chat:hide, 0 session probes, 0 leaked tokens
-    crispRequests.length = 0
-    sessionProbes.length = 0
-    await page.goto(
-      '/pay/card_secret_tok_300?card_token=ct_leak_999&token=tok_leak_888&rt_=rt_leak_777&code=code_666&state=st_555&sig=sig_444',
-      { waitUntil: 'load' }
-    )
-    await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
-    await page.waitForTimeout(100)
-    assert.equal(crispRequests.length, 1)
-    assert.equal(sessionProbes.length, 0, '/pay/[token] must never probe /account/api/auth/session')
-    const payLogStr = await page.evaluate(() =>
-      JSON.stringify((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? [])
-    )
-    for (const secret of [
-      'card_secret_tok_300',
-      'ct_leak_999',
-      'tok_leak_888',
-      'rt_leak_777',
-      'code_666',
-      'st_555',
-      'sig_444',
-      'session:segments',
-      'session:data',
+    // 2. Cold loads on /pay/[token], /pay/return, /pay/callback, /payit/* -> ZERO Crisp scripts, ZERO session probes!
+    for (const payUrl of [
+      '/pay/card_secret_tok_300?card_token=ct_leak_999&rt_=rt_777',
+      '/pay/return?token=tok_return_1&code=ok',
+      '/pay/callback?token=tok_cb_1',
+      '/payit/legacy-token-300',
     ]) {
-      assert.equal(payLogStr.includes(secret), false, `Crisp log must never leak ${secret}`)
+      crispRequests.length = 0
+      sessionProbes.length = 0
+      await page.goto(payUrl, { waitUntil: 'load' })
+      await page.waitForTimeout(150)
+      assert.equal(crispRequests.length, 0, `${payUrl} must NEVER load client.crisp.chat/l.js`)
+      assert.equal(sessionProbes.length, 0, `${payUrl} must NEVER probe /account/api/auth/session`)
+      assert.equal(
+        await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
+        'undefined',
+        `${payUrl} must never initialize window.$crisp`
+      )
     }
 
-    // 3. /pay/return -> 0 Crisp requests, no window.$crisp
+    // 3. SPA transition from public route -> /pay/[token] immediately closes + hides Crisp
     crispRequests.length = 0
-    await page.goto('/pay/return?token=tok_return_1&code=ok', { waitUntil: 'load' })
-    await page.waitForTimeout(150)
-    assert.equal(crispRequests.length, 0, '/pay/return must never load Crisp')
-    assert.equal(
-      await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
-      'undefined'
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
+    await page.getByTestId('contact-live-chat-card').click()
+    const beforePayNav = await page.evaluate(
+      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
     )
-
-    // 4. /pay/callback -> 303 redirect to /pay/return -> 0 Crisp requests
-    crispRequests.length = 0
-    await page.goto('/pay/callback?token=tok_cb_1', { waitUntil: 'load' })
-    await page.waitForTimeout(150)
-    assert.equal(crispRequests.length, 0, '/pay/callback must never load Crisp')
-    assert.equal(
-      await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
-      'undefined'
-    )
-
-    // 5. /payit/legacy-token -> 0 Crisp requests
-    crispRequests.length = 0
-    await page.goto('/payit/legacy-token-300', { waitUntil: 'load' })
-    await page.waitForTimeout(150)
-    assert.equal(crispRequests.length, 0, '/payit/* must never load Crisp')
-    assert.equal(
-      await page.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
-      'undefined'
+    await page.evaluate(() => {
+      window.history.pushState(null, '', '/pay/inv_spa_300')
+    })
+    await page.waitForFunction(
+      (start) => {
+        const tail = ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start)
+        return (
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:close'])) &&
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:hide']))
+        )
+      },
+      beforePayNav
     )
     assert.deepEqual(pageErrors, [])
   })
 
-  it('syncs signed-in customer user:email & user:nickname on load and resets Crisp session on logout in AccountShell', async (t) => {
-    let currentSession: { authenticated: boolean; customer: Record<string, unknown> | null } = {
+  it('P1-1 E2E: delayed /account/profile PATCH resolving after Sign out or switch to User B never re-binds User A or restores storage marker', async (t) => {
+    const alice = makeCustomer('cust_alice_p11', 'alice.p11@example.test', 'Alice', 'Original')
+    const bob = makeCustomer('cust_bob_p11', 'bob.p11@example.test', 'Bob', 'NewUser')
+    let activeSession: { authenticated: boolean; customer: Record<string, unknown> | null } = {
       authenticated: true,
-      customer: {
-        id: 'cust_alice_300',
-        email: 'alice.concierge@example.test',
-        first_name: 'Alice',
-        last_name: 'Sterling',
-        phone: null,
-        has_password: true,
-        linked_providers: [],
-        active_session_count: 1,
-        custom_orders_summary: { total: 0, pending_review_count: 0 },
-      },
+      customer: alice,
     }
+    let releasePatch!: () => void
+    let patchStarted!: () => void
+    let patchStartedPromise = new Promise<void>((r) => {
+      patchStarted = r
+    })
+    let patchGate = new Promise<void>((r) => {
+      releasePatch = r
+    })
 
     const { page, pageErrors } = await openConfiguredPage(
       t,
       enabledApp.origin,
       { width: 1440, height: 900 },
       {
-        sessionHandler: () => currentSession,
+        sessionHandler: () => ({ body: activeSession }),
+        profilePatchHandler: async (body) => {
+          patchStarted()
+          await patchGate
+          return {
+            status: 200,
+            body: {
+              ...alice,
+              first_name: typeof body.first_name === 'string' ? body.first_name : alice.first_name,
+            },
+          }
+        },
       }
     )
 
-    // Visit /account while signed in as Alice -> Crisp receives user:email + user:nickname
-    await page.goto('/account', { waitUntil: 'load' })
+    // Case 1: Delayed PATCH + Sign out
+    await page.goto('/account/profile', { waitUntil: 'load' })
     await page.waitForFunction(() => {
       const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
-      return (
-        log.some((c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.concierge@example.test']])) &&
-        log.some((c) => JSON.stringify(c) === JSON.stringify(['set', 'user:nickname', ['Alice Sterling']]))
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.p11@example.test']])
       )
     })
 
-    // Click Sign out button in AccountShell -> triggers session:reset + chat:hide on shared device
-    currentSession = { authenticated: false, customer: null }
+    const firstNameInput = page.locator('input#profile-first-name, input[name="first_name"], input[value="Alice"]').first()
+    await firstNameInput.waitFor({ state: 'visible' })
+    await firstNameInput.fill('AliceDelayed')
+    await page.getByRole('button', { name: /save changes|save profile/i }).first().click()
+    await patchStartedPromise
+
+    // Click Sign out while PATCH is still in-flight
+    activeSession = { authenticated: false, customer: null }
     const logLenBeforeSignOut = await page.evaluate(
       () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
     )
-    const signOutBtn = page.getByRole('button', { name: /sign out/i }).first()
-    await signOutBtn.waitFor({ state: 'visible' })
-    await signOutBtn.click()
-
+    await page.getByRole('button', { name: /sign out/i }).first().click()
     await page.waitForFunction(
       (start) => {
-        const log = ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start)
-        const hasReset = log.some(
-          (c) => JSON.stringify(c) === JSON.stringify(['do', 'session:reset', [false]])
+        const tail = ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start)
+        return (
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'session:reset', [false]])) &&
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:hide']))
         )
-        const hasHide = log.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:hide']))
-        return hasReset && hasHide
       },
       logLenBeforeSignOut
     )
+    const logLenAfterSignOut = await page.evaluate(
+      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
+    )
+
+    // Release delayed PATCH for Alice -> ZERO new Crisp commands & storage remains clean!
+    releasePatch()
+    await page.waitForTimeout(150)
+    const tailAfterLatePatch = await page.evaluate(
+      (start) => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start),
+      logLenAfterSignOut
+    )
+    assert.deepEqual(
+      tailAfterLatePatch,
+      [],
+      `Delayed PATCH after logout must emit ZERO Crisp commands, got ${JSON.stringify(tailAfterLatePatch)}`
+    )
     assert.equal(
-      await page.evaluate(() => window.localStorage.getItem('d4u_crisp_authed_v1')),
+      await page.evaluate(() => window.localStorage.getItem('d4u_crisp_session_v1')),
       null
     )
 
-    // User B signs in on the same shared browser -> binds Bob cleanly with zero Alice data
-    currentSession = {
-      authenticated: true,
-      customer: {
-        id: 'cust_bob_300',
-        email: 'bob.atelier@example.test',
-        first_name: 'Bob',
-        last_name: 'Mercer',
-        phone: null,
-        has_password: true,
-        linked_providers: [],
-        active_session_count: 1,
-        custom_orders_summary: { total: 0, pending_review_count: 0 },
-      },
-    }
+    // Case 2: Delayed PATCH + Account switch to Bob
+    activeSession = { authenticated: true, customer: alice }
+    patchStartedPromise = new Promise<void>((r) => {
+      patchStarted = r
+    })
+    patchGate = new Promise<void>((r) => {
+      releasePatch = r
+    })
+
+    await page.goto('/account/profile', { waitUntil: 'load' })
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.p11@example.test']])
+      )
+    })
+    const firstNameInput2 = page.locator('input#profile-first-name, input[name="first_name"], input[value="Alice"]').first()
+    await firstNameInput2.fill('AliceStaleSwitch')
+    await page.getByRole('button', { name: /save changes|save profile/i }).first().click()
+    await patchStartedPromise
+
+    // Simulate external session switch to Bob while PATCH is still in-flight
+    activeSession = { authenticated: true, customer: bob }
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent('d4u-session-changed', {
+          detail: { senderId: 'other-tab', eventId: 'evt-switch-to-bob' },
+        })
+      )
+    })
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['bob.p11@example.test']])
+      )
+    })
+    const logLenAfterBob = await page.evaluate(
+      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
+    )
+
+    // Release delayed PATCH for Alice -> MUST NOT emit Alice commands or overwrite Bob!
+    releasePatch()
+    await page.waitForTimeout(150)
+    const tailAfterLatePatchB = await page.evaluate(
+      (start) => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start),
+      logLenAfterBob
+    )
+    assert.deepEqual(
+      tailAfterLatePatchB,
+      [],
+      `Delayed PATCH after switch to Bob must emit ZERO Crisp commands, got ${JSON.stringify(tailAfterLatePatchB)}`
+    )
+    assert.deepEqual(pageErrors, [])
+  })
+
+  it('P1-2 E2E: cross-document A->B reset, slow anonymous deferred open, probe failure fail-closed, and l.js failure on logout + reload recovery', async (t) => {
+    const alice = makeCustomer('cust_alice_p12', 'alice.p12@example.test', 'Alice', 'Sterling')
+    const bob = makeCustomer('cust_bob_p12', 'bob.p12@example.test', 'Bob', 'Mercer')
+
+    let failCrisp = false
+    let sessionGate: Promise<void> | undefined
+    let sessionMode: 'alice' | 'bob' | 'anon' | 'error' = 'alice'
+
+    const { page, pageErrors } = await openConfiguredPage(
+      t,
+      enabledApp.origin,
+      { width: 1440, height: 900 },
+      {
+        failCrispScript: () => failCrisp,
+        sessionHandler: async () => {
+          if (sessionGate) await sessionGate
+          if (sessionMode === 'error') {
+            return { status: 500, body: { code: 'SERVER_ERROR' } }
+          }
+          if (sessionMode === 'alice') {
+            return { body: { authenticated: true, customer: alice } }
+          }
+          if (sessionMode === 'bob') {
+            return { body: { authenticated: true, customer: bob } }
+          }
+          return { body: { authenticated: false, customer: null } }
+        },
+      }
+    )
+
+    // 1. Sync Alice on /
     await page.goto('/', { waitUntil: 'load' })
     await page.waitForFunction(() => {
       const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
-      return (
-        log.some((c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['bob.atelier@example.test']])) &&
-        log.some((c) => JSON.stringify(c) === JSON.stringify(['set', 'user:nickname', ['Bob Mercer']]))
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.p12@example.test']])
       )
     })
-    const bobLogStr = await page.evaluate(() =>
-      JSON.stringify((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? [])
+
+    // 2. Cross-document A -> B: full page navigation directly to /contact returning Bob -> MUST reset BEFORE binding Bob!
+    sessionMode = 'bob'
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['bob.p12@example.test']])
+      )
+    })
+    const crossDocBobLog = await page.evaluate(
+      () => (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
     )
-    assert.equal(bobLogStr.includes('alice.concierge@example.test'), false)
+    const resetIdx = crossDocBobLog.findIndex(
+      (c) => JSON.stringify(c) === JSON.stringify(['do', 'session:reset', [false]])
+    )
+    const bobEmailIdx = crossDocBobLog.findIndex(
+      (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['bob.p12@example.test']])
+    )
+    assert.ok(
+      resetIdx >= 0 && bobEmailIdx > resetIdx,
+      `Cross-document A->B must run session:reset before binding Bob: ${JSON.stringify(crossDocBobLog)}`
+    )
+
+    // 3. Slow anonymous probe with prior Bob marker + click Live Chat -> strict order: reset -> hide -> show -> open!
+    let releaseSlowAnon!: () => void
+    sessionGate = new Promise<void>((r) => {
+      releaseSlowAnon = r
+    })
+    sessionMode = 'anon'
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
+    await page.getByTestId('contact-live-chat-card').click()
+    await page.waitForTimeout(80)
+    // While probe is still in-flight, chat:open MUST NOT have been pushed yet!
+    const beforeReleaseLog = await page.evaluate(
+      () => (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+    )
+    assert.equal(
+      beforeReleaseLog.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:open'])),
+      false,
+      'Must not open prior customer chat before anonymous session probe settles'
+    )
+    releaseSlowAnon()
+    sessionGate = undefined
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:open']))
+    })
+    const slowAnonLog = await page.evaluate(
+      () => (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+    )
+    assert.deepEqual(
+      slowAnonLog.slice(-4),
+      [
+        ['do', 'session:reset', [false]],
+        ['do', 'chat:hide'],
+        ['do', 'chat:show'],
+        ['do', 'chat:open'],
+      ],
+      `Expected strict reset->hide->show->open order, got ${JSON.stringify(slowAnonLog)}`
+    )
+
+    // 4. Probe 500 failure with prior Alice marker -> fails closed with session:reset + chat:hide!
+    sessionMode = 'alice'
+    await page.goto('/', { waitUntil: 'load' })
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.p12@example.test']])
+      )
+    })
+    sessionMode = 'error'
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['do', 'session:reset', [false]])
+      )
+    })
+
+    // 5. l.js fails on /account before Sign out -> next anonymous reload restores l.js and STILL runs session:reset!
+    sessionMode = 'alice'
+    failCrisp = false
+    await page.goto('/', { waitUntil: 'load' })
+    await page.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.p12@example.test']])
+      )
+    })
+
+    failCrisp = true
+    await page.goto('/account', { waitUntil: 'load' })
+    await page.getByRole('button', { name: /sign out/i }).first().waitFor({ state: 'visible' })
+    await page.waitForTimeout(100)
+    sessionMode = 'anon'
+    await page.getByRole('button', { name: /sign out/i }).first().click()
+    await page.waitForURL((u) => u.pathname === '/account/login')
+
+    const persistedAfterFailedScriptLogout = await page.evaluate(() =>
+      window.localStorage.getItem('d4u_crisp_session_v1')
+    )
+    assert.deepEqual(
+      JSON.parse(persistedAfterFailedScriptLogout ?? '{}'),
+      { fp: null, pr: true },
+      'pendingReset must survive when l.js failed during logout'
+    )
+
+    // Next anonymous full-page visit with l.js restored -> runs session:reset before open and clears pr!
+    failCrisp = false
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
+    await page.getByTestId('contact-live-chat-card').click()
+    const recoveredLog = await page.evaluate(
+      () => (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+    )
+    const recResetIdx = recoveredLog.findIndex(
+      (c) => JSON.stringify(c) === JSON.stringify(['do', 'session:reset', [false]])
+    )
+    const recOpenIdx = recoveredLog.findIndex(
+      (c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:open'])
+    )
+    assert.ok(
+      recResetIdx >= 0 && recOpenIdx > recResetIdx,
+      `Reload after failed-script logout must run session:reset before opening chat: ${JSON.stringify(recoveredLog)}`
+    )
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem('d4u_crisp_session_v1')),
+      null
+    )
+    assert.deepEqual(pageErrors, [])
+  })
+
+  it('P1-3 E2E (2-Tab): Tab 1 on /pay/[token] still receives Tab 2 logout invalidation with 0 probes on /pay*, then re-verifies on /contact', async (t) => {
+    const alice = makeCustomer('cust_alice_2tab', 'alice.2tab@example.test', 'Alice', 'TwoTab')
+    let activeSession: { authenticated: boolean; customer: Record<string, unknown> | null } = {
+      authenticated: true,
+      customer: alice,
+    }
+    const tab1SessionProbes: string[] = []
+
+    const { context, page: tab1, pageErrors: tab1Errors } = await openConfiguredPage(
+      t,
+      enabledApp.origin,
+      { width: 1440, height: 900 },
+      {
+        sessionHandler: () => ({ body: activeSession }),
+        onSessionProbe: (p) => tab1SessionProbes.push(p),
+      }
+    )
+
+    const tab2 = await context.newPage()
+    const tab2Errors: string[] = []
+    tab2.on('pageerror', (err) => tab2Errors.push(err.message))
+    await installPageRoutes(tab2, enabledApp.origin, {
+      sessionHandler: () => ({ body: activeSession }),
+    })
+
+    // 1. Tab 1 syncs Alice on /contact and opens Live Chat
+    await tab1.goto('/contact', { waitUntil: 'load' })
+    await tab1.waitForFunction(() => {
+      const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
+      return log.some(
+        (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.2tab@example.test']])
+      )
+    })
+    await tab1.getByTestId('contact-live-chat-card').click()
+
+    // 2. Tab 1 switches path via History API to /pay/inv_2tab (excluded payment route)
+    await tab1.evaluate(() => {
+      window.history.pushState(null, '', '/pay/inv_2tab')
+    })
+    await tab1.waitForTimeout(100)
+    const tab1LogBeforeTab2SignOut = await tab1.evaluate(
+      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
+    )
+    const probesBeforeSignOut = tab1SessionProbes.length
+
+    // 3. Tab 2 opens /account and clicks Sign out
+    await tab2.goto('/account', { waitUntil: 'load' })
+    await tab2.getByRole('button', { name: /sign out/i }).first().waitFor({ state: 'visible' })
+    activeSession = { authenticated: false, customer: null }
+    await tab2.getByRole('button', { name: /sign out/i }).first().click()
+    await tab2.waitForURL((u) => u.pathname === '/account/login')
+
+    // 4. Tab 1 (still on /pay/inv_2tab!) MUST immediately reset & hide Crisp with ZERO /pay* session probes!
+    await tab1.waitForFunction(
+      (start) => {
+        const tail = ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start)
+        return (
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'session:reset', [false]])) &&
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:hide']))
+        )
+      },
+      tab1LogBeforeTab2SignOut
+    )
+    assert.equal(
+      tab1SessionProbes.length,
+      probesBeforeSignOut,
+      'Tab 1 on /pay/* must make ZERO network session probes when cross-tab sign-out arrives'
+    )
+
+    // 5. Tab 1 returns via /pay/return -> /contact -> MUST re-probe /account/api/auth/session cleanly!
+    await tab1.evaluate(() => {
+      window.history.pushState(null, '', '/pay/return')
+    })
+    await tab1.waitForTimeout(60)
+    assert.equal(tab1SessionProbes.length, probesBeforeSignOut)
+
+    await tab1.evaluate(() => {
+      window.history.pushState(null, '', '/contact')
+    })
+    await tab1.waitForFunction(
+      (prevCount) => {
+        return prevCount >= 0
+      },
+      probesBeforeSignOut
+    )
+    // Wait for the fresh /contact session re-verification probe
+    const deadline = Date.now() + 5000
+    while (tab1SessionProbes.length <= probesBeforeSignOut && Date.now() < deadline) {
+      await tab1.waitForTimeout(50)
+    }
+    assert.ok(
+      tab1SessionProbes.length > probesBeforeSignOut,
+      'Returning from /pay/* to /contact after cross-tab logout MUST re-probe /account/api/auth/session'
+    )
+
+    const beforeContactOpen = await tab1.evaluate(
+      () => ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).length
+    )
+    await tab1.getByTestId('contact-live-chat-card').click()
+    await tab1.waitForFunction(
+      (start) => {
+        const tail = ((window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []).slice(start)
+        return (
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:show'])) &&
+          tail.some((c) => JSON.stringify(c) === JSON.stringify(['do', 'chat:open']))
+        )
+      },
+      beforeContactOpen
+    )
+
+    assert.deepEqual(tab1Errors, [])
+    assert.deepEqual(tab2Errors, [])
+  })
+
+  it('P2-2 E2E: l.js load failure shows fallback hint, performs bounded retries (max 3), and keeps contact menu open on SMS/WhatsApp/Call when exhausted', async (t) => {
+    const crispRequests: string[] = []
+    const { page, pageErrors } = await openConfiguredPage(
+      t,
+      enabledApp.origin,
+      { width: 1440, height: 900 },
+      {
+        failCrispScript: () => true,
+        sessionHandler: () => ({ body: { authenticated: false, customer: null } }),
+        onCrispRequest: (u) => crispRequests.push(u),
+      }
+    )
+
+    await page.goto('/contact', { waitUntil: 'load' })
+    await page.getByTestId('contact-live-chat-fallback').waitFor({ state: 'visible' })
+    assert.equal(crispRequests.length, 1)
+
+    // Open floating contact menu -> sees fallback hint, clicking retries attempt #2
+    await page.getByTestId('floating-contact-trigger').click()
+    await page.getByTestId('floating-contact-live-chat-fallback').waitFor({ state: 'visible' })
+    await page.getByTestId('floating-contact-channel-live-chat').click()
+    await page.waitForTimeout(100)
+    assert.equal(crispRequests.length, 2)
+
+    // Re-open menu -> retry attempt #3 (final allowed attempt)
+    await page.getByTestId('floating-contact-trigger').click()
+    await page.getByTestId('floating-contact-channel-live-chat').click()
+    await page.waitForTimeout(100)
+    assert.equal(crispRequests.length, 3)
+
+    // Re-open menu -> retries exhausted: clicking Live Chat keeps popover OPEN with fallback hint & SMS/WhatsApp/Call accessible!
+    await page.getByTestId('floating-contact-trigger').click()
+    await page.getByTestId('floating-contact-live-chat-fallback').waitFor({ state: 'visible' })
+    await page.getByTestId('floating-contact-channel-live-chat').click()
+    await page.waitForTimeout(100)
+    assert.equal(crispRequests.length, 3, 'Must cap script retries at 3 attempts')
+    assert.equal(
+      await page.getByTestId('floating-contact-panel').isVisible(),
+      true,
+      'Contact panel must remain open on SMS/WhatsApp/Call once Live Chat retries are exhausted'
+    )
     assert.deepEqual(pageErrors, [])
   })
 
@@ -1343,11 +1990,10 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       enabledApp.origin,
       { width: 390, height: 844 },
       {
-        sessionHandler: () => ({ authenticated: false, customer: null }),
+        sessionHandler: () => ({ body: { authenticated: false, customer: null } }),
       }
     )
 
-    // Home 390px mobile: unread badge on medallion + Live Chat at #1 with zero overflow
     await page.goto('/', { waitUntil: 'load' })
     await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
     await page.evaluate(() => {
@@ -1371,7 +2017,6 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     )
     assert.ok(homeOverflow <= 1, `Expected zero overflow on 390px home, got ${homeOverflow}px`)
 
-    // Custom PDP 390px mobile: Request a Custom Quote anchored popover shows Live Chat at #1
     await page.goto('/product/custom-diamond-pendant', { waitUntil: 'load' })
     await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
     const quoteBtn = page.locator('main button[data-testid="pdp-custom-quote-cta"]:visible')

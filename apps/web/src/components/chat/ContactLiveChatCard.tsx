@@ -15,7 +15,7 @@ import { trackLead } from '@/lib/tracking'
  */
 export function ContactLiveChatCard() {
   const isEnabled = useIsCrispEnabled()
-  const { unreadCount } = useCrispUiState()
+  const { unreadCount, loadFailed, canRetryLoad } = useCrispUiState()
 
   if (!isEnabled) {
     return null
@@ -26,12 +26,14 @@ export function ContactLiveChatCard() {
       type="button"
       data-testid="contact-live-chat-card"
       onClick={() => {
-        trackLead({
-          leadType: 'contact_channel',
-          channel: 'live_chat',
-          pageType: 'contact',
-        })
-        openCrispChat()
+        const opened = openCrispChat()
+        if (opened) {
+          trackLead({
+            leadType: 'contact_channel',
+            channel: 'live_chat',
+            pageType: 'contact',
+          })
+        }
       }}
       className="group flex flex-col rounded-2xl border border-[#E5E5E5] bg-white p-6 text-left hover:border-[#0B0B0B] hover:shadow-[0_6px_24px_rgba(0,0,0,0.05)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] focus-visible:ring-offset-2 transition-all cursor-pointer"
     >
@@ -63,6 +65,17 @@ export function ContactLiveChatCard() {
       <p className="mt-2.5 mb-0 text-[14px] leading-[1.6] text-[#595959]">
         Chat directly with our concierge for instant answers on custom quotes, sizing, and order updates.
       </p>
+      {loadFailed ? (
+        <p
+          role="status"
+          data-testid="contact-live-chat-fallback"
+          className="mt-3 mb-0 w-full rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-[12.5px] leading-[1.45] text-[#555555]"
+        >
+          {canRetryLoad
+            ? 'Unable to connect right now. Tap to retry, or reach us via SMS, WhatsApp, phone, or email.'
+            : 'Live chat is unavailable right now. Please reach us via SMS, WhatsApp, phone, or email.'}
+        </p>
+      ) : null}
     </button>
   )
 }
