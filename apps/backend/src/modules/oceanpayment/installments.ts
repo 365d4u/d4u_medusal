@@ -1,0 +1,130 @@
+import { oceanXml } from './protocol'
+import { decimal, equal, sha256 } from '../payment-shared/security'
+import { oceanHostedSessionFields } from './session'
+
+export const plans = [
+  { id:'pp_oceanpayment-klarna_oceanpayment', method:'Klarna', label:'Klarna', woo:'oceanpayment_klarana', prefix:'WOO_KLARNA' },
+  { id:'pp_oceanpayment-afterpay_oceanpayment', method:'Afterpay', label:'Cash App Afterpay', woo:'oceanpayment_afterpay', prefix:'WOO_AFTERPAY' },
+] as const
+type Plan = typeof plans[number]
+type Credentials = {account:string; terminal:string; code:string}
+export const installmentProvider = (id:string) => plans.find(p => p.id === id)
+
+// These are the original live terminals, also needed for pre-migration notices.
+// Turning off checkout must not disable verification of an outstanding payment.
+export function planCredentials(plan:Plan, env = process.env): Credentials {
+  const account = env[plan.prefix+'_ACCOUNT'], terminal = env[plan.prefix+'_TERMINAL'], code = env[plan.prefix+'_SECURE_CODE']
+  if (!account?.trim() || !terminal?.trim() || !code?.trim()) throw new Error('Missing installment terminal')
+  return {account, terminal, code}
+}
+export function availablePlans(ocean:{enabled:boolean; environment:string}, env = process.env) {
+  if (!ocean.enabled || ocean.environment !== 'production') return []
+  return plans.filter(p => {
+    if (env['OCEAN_'+p.method.toUpperCase()+'_ENABLED'] !== 'true') return false
+    try { planCredentials(p,env); return true } catch { return false }
+  }).map(({id,label}) => ({id,label,enabled:true}))
+}
+
+type Item = {type:'1'|'4'; title:string; sku:string; quantity:number; cents:number; tax:number}
+const amount = (cents:number) => (cents/100).toFixed(2)
+const minor = (value:unknown) => Math.round(Number(value)*100)
+
+// Medusa cart totals already include line discounts and tax. Invoices are
+// fixed-price items. Never take prices or shipping fees from the browser.
+export function installmentItems(order:any, cart = false): Item[] {
+  const items:Item[] = order.items.map((line:any) => ({
+    type:'1', title:String(line.title || line.product_title || '365D4U Jewelry'),
+    sku:String(line.variant?.sku || line.variant_sku || line.id), quantity:Number(line.quantity),
+    cents:cart ? minor(line.total) : minor(line.unit_price)*Number(line.quantity),
+    tax:cart ? minor(line.tax_total ?? 0) : 0,
+  }))
+  if (cart && minor(order.shipping_total)>0) items.push({type:'4',title:'Shipping',sku:'shipping',quantity:1,
+    cents:minor(order.shipping_total),tax:minor(order.shipping_tax_total ?? 0)})
+  return items
+}
+
+export function installmentLines(items:Item[], total:string, method:Plan['method']) {
+  const rows:Record<string,string>[] = [], products:string[][] = []
+  let sum = 0
+  if (!Array.isArray(items) || items.length > 100) throw new Error('Invalid installment items')
+  for (const {type,title,sku,quantity,cents,tax} of items) {
+    if (!['1','4'].includes(type) || !title || !sku || !Number.isSafeInteger(quantity) || quantity<1 ||
+        !Number.isSafeInteger(cents) || !Number.isSafeInteger(tax) || tax<0 || cents<tax)
+      throw new Error('Invalid installment item')
+    sum += cents
+    const unit = Math.floor(cents/quantity), extra = cents % quantity
+    const rate = cents>tax ? (tax*100/(cents-tax)).toFixed(2) : '0.00'
+    let remaining = tax
+    // Split a discounted line when one unit price cannot represent its exact total.
+    for (const [count,price] of [[quantity-extra,unit],[extra,unit+1]]) {
+      if (!count) continue
+      const groupTax = price===unit ? Math.round(tax*count/quantity) : remaining
+      remaining -= groupTax
+      rows.push({type,title,sku,quantity:String(count),price:amount(price),total_amount:amount(price*count),
+        taxRate:rate,taxPrice:amount(groupTax),
+        ...(method==='Klarna' ? {image_url:'',product_url:'',remark:''} : {})})
+      if (type==='1') products.push([title.replace(/,/g,' '),sku.replace(/,/g,' '),String(count),amount(price)])
+    }
+  }
+  if (!products.length || !Number.isSafeInteger(sum) || sum<=0 || amount(sum)!==total || total.length>10)
+    throw new Error('Installment totals do not match')
+  const fields:Record<string,string> = {itemList:JSON.stringify({...rows})}
+  for (const [i,key] of ['productName','productSku','productNum','productPrice'].entries()) {
+    fields[key] = products.map(p=>p[i]).join(',')
+    if (Array.from(fields[key]).length > (i===2 ? 50 : 500)) throw new Error('Installment order exceeds gateway limits')
+  }
+  return fields
+}
+
+export function installmentRequest(credentials:Credentials, input:Parameters<typeof oceanHostedSessionFields>[1],
+  method:Plan['method'], shipping:Record<string,string>, items:Item[]) {
+  const base = oceanHostedSessionFields(credentials, {...input,method})
+  if (base.billing_country!=='US' || base.order_currency!=='USD') throw new Error('Unsupported installment market')
+  const s = shipping?.country_code ? shipping : input.address
+  return {...base,...installmentLines(items,base.order_amount,method),pay_website:new URL(input.storefront).origin+'/',
+    pages:'0',ship_firstName:s.first_name,ship_lastName:s.last_name,ship_email:base.billing_email,
+    ship_phone:s.phone || base.billing_phone,ship_country:s.country_code.toUpperCase(),ship_state:s.province || '',
+    ship_city:s.city || '',ship_zip:s.postal_code || '',ship_addr:[s.address_1,s.address_2].filter(Boolean).join(' ')}
+}
+
+const redirectKeys = ['account','terminal','order_number','order_currency','order_amount','order_notes','payment_id','pay_url','pay_results','pay_details']
+const origin = 'https://secure.oceanpayment.com'
+export function verifyRedirect(xml:string, request:Record<string,string>, code:string) {
+  const reply = oceanXml(xml)
+  if (![...redirectKeys,'signValue'].every(k=>typeof reply[k]==='string') ||
+      !/^[a-f0-9]{64}$/i.test(reply.signValue) ||
+      !equal(sha256(redirectKeys.map(k=>reply[k]).join('')+code),reply.signValue.toLowerCase()))
+    throw new Error('Invalid installment signature')
+  for (const k of ['account','terminal','order_number','order_currency','order_notes'])
+    if (request[k]!==reply[k]) throw new Error('Installment session mismatch')
+  if (decimal(reply.order_amount)!==request.order_amount || reply.pay_results!=='1' || !reply.payment_id.trim())
+    throw new Error('Installment session unavailable')
+  const url = new URL(reply.pay_url)
+  if (url.protocol!=='https:' || url.origin!==origin || url.username || url.password)
+    throw new Error('Invalid installment destination')
+  return {paymentId:String(reply.payment_id),approval_url:String(reply.pay_url)}
+}
+
+export async function sendTrade(fields:Record<string,string>, code:string, send = fetch) {
+  const response = await send(origin+'/gateway/service/sendTrade', {method:'POST',redirect:'error',
+    body:new URLSearchParams(fields),signal:AbortSignal.timeout(20000)})
+  if (response.status!==200 || !response.body) throw new Error('Installment gateway unavailable')
+  const reader = response.body.getReader(), chunks:Buffer[] = []
+  let size = 0
+  for (;;) {
+    const {done,value} = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size>65536) { await reader.cancel(); throw new Error('Oversized installment response') }
+    chunks.push(Buffer.from(value))
+  }
+  return verifyRedirect(Buffer.concat(chunks).toString('utf8'),fields,code)
+}
+
+export function verifyPlanIdentity(method:string, binding:Record<string,string>, receipt:Record<string,string>) {
+  const plan = plans.find(p=>p.method===method)
+  if (plan && (binding.method!==plan.method || !binding.trade_id || receipt.payment_id!==binding.trade_id ||
+      receipt.response_type!=='1' || receipt.notice_type!=='transaction' ||
+      String(receipt.methods).toLowerCase()!==method.toLowerCase()))
+    throw new Error('Installment transaction mismatch')
+}

@@ -1,4 +1,5 @@
 import { oceanHostedBillingFields } from '../oceanpayment/session'
+import { installmentItems, installmentProvider } from '../oceanpayment/installments'
 import { storefrontCartRevisionPayload } from '../../shared/contracts'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { QueryContext, getVariantAvailability } from '@medusajs/framework/utils'
@@ -14,6 +15,7 @@ import { checkoutPricing } from '../../lib/storefront-categories'
 
 const fields = ['id','region_id','email','sales_channel_id','currency_code','customer_id','metadata','customer.has_account','customer.groups.id',
   'shipping_address.*','billing_address.*','total','completed_at','promotions.code','items.id','items.product_id','items.variant_id','items.quantity',
+  'items.title','items.total','items.tax_total','items.variant_sku','shipping_total','shipping_tax_total',
   'items.unit_price','items.variant.metadata','items.product.id','items.product.metadata','items.product.status','items.product.options.id','items.product.options.title',
   'shipping_methods.id','shipping_methods.shipping_option_id','shipping_methods.amount','payment_collection.id','payment_collection.amount',
   'payment_collection.payment_sessions.id','payment_collection.payment_sessions.provider_id']
@@ -63,6 +65,9 @@ export function checkoutNative(scope: MedusaContainer) {
       }
     },
     async policy(cart: any, provider: string, ip: string) {
+      if (installmentProvider(provider) && (cart.currency_code.toLowerCase()!=='usd' ||
+          (cart.billing_address ?? cart.shipping_address)?.country_code?.toUpperCase()!=='US'))
+        throw new CheckoutError(409,'PROVIDER_UNAVAILABLE')
       if (provider.startsWith('pp_oceanpayment') && !oceanHostedBillingFields(cart.billing_address ?? cart.shipping_address,cart.email,ip))
         throw new CheckoutError(409,'BILLING_DETAILS_REQUIRED')
       const policy = await checkoutPaymentSettings()
@@ -86,6 +91,7 @@ export function checkoutNative(scope: MedusaContainer) {
       await createPaymentSessionsWorkflow(scope).run({input:{provider_id:attempt.provider_id,payment_collection_id:attempt.payment_collection_id,
         ...(cart.customer?.has_account && {customer_id:cart.customer_id}),
         data:{...profile,return_profile:'next_storefront',profile_proof:seal(profile,secret),email:cart.email,
+          ...(installmentProvider(attempt.provider_id) && {installment_items:installmentItems(cart,true),shipping_address:cart.shipping_address}),
           ip_address:ip,billing_address:cart.billing_address ?? cart.shipping_address}}})
     },
     async finish(id: string) {

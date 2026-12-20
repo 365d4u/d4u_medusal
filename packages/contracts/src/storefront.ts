@@ -109,6 +109,7 @@ export interface StorefrontCheckoutAttemptInput {
 export type CheckoutState = 'initiating' | 'awaiting_provider' | 'verifying' | 'completed' |
   'captured_order_pending' | 'declined' | 'cancelled' | 'expired'
 export type CheckoutAction = { kind: 'paypal_redirect'; approval_url: string } |
+  { kind: 'ocean_redirect'; method: 'Klarna' | 'Afterpay'; sandbox: boolean; approval_url: string } |
   { kind: 'ocean_embedded' | 'ocean_hosted'; method: 'Credit Card' | 'ApplePay'; sandbox: boolean; fields: Record<string, string> }
 export interface StorefrontCheckoutAttemptView {
   safe_to_retry: boolean
@@ -345,6 +346,17 @@ function parseAction(value: unknown): CheckoutAction {
     if (url.protocol !== 'https:' || url.username || url.password ||
       !['paypal.com','www.paypal.com','sandbox.paypal.com','www.sandbox.paypal.com'].includes(url.host)) invalid('approval_url')
     return {kind,approval_url}
+  }
+  if (kind === 'ocean_redirect') {
+    const r = record(value,['kind','method','sandbox','approval_url'])
+    const sandbox = bool(r.sandbox,'sandbox')
+    const approval_url = responseText(r.approval_url,'approval_url')
+    let url: URL
+    try { url=new URL(approval_url) } catch { return invalid('approval_url') }
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        url.host !== (sandbox ? 'test-secure.oceanpayment.com' : 'secure.oceanpayment.com')) invalid('approval_url')
+    if (r.method !== 'Klarna' && r.method !== 'Afterpay') return invalid('method')
+    return {kind,method:r.method,sandbox,approval_url}
   }
   const r = record(value,['kind','method','sandbox','fields'])
   if ((kind !== 'ocean_embedded' && kind !== 'ocean_hosted') ||

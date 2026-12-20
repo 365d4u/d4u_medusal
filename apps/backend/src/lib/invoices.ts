@@ -1,4 +1,5 @@
 import { freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
+import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
 import type { Connection } from '../modules/customization/store'
 import { requireOrdinary } from './native-order-boundary'
 import { businessEnvironment } from '../modules/payment-shared/environment'
@@ -109,7 +110,8 @@ export function invoiceView(record:any,order:any,admin=false){
   view.payment_choice=invoicePaymentChoice(record,order)
   view.ocean_allowed=oceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
   view.payment_methods=order.payment_settings?.methods
-  view.payment_config={ocean_sandbox:order.payment_settings?.ocean_sandbox,applepay_enabled:order.payment_settings?.applepay_enabled}
+  view.payment_config={ocean_sandbox:order.payment_settings?.ocean_sandbox,applepay_enabled:order.payment_settings?.applepay_enabled,
+    applepay_hosted:order.payment_settings?.applepay_hosted}
   view.payment_path=invoicePayPath(record)
   view.customer_note=record.customer_note||''
   if(admin)Object.assign(view,{payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+view.payment_path,note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
@@ -176,9 +178,9 @@ export function invoicePaymentChoice(record:any,order:any){
   const active=(order.payment_collections||[]).flatMap((c:any)=>c.payment_sessions||[]).find((s:any)=>!['error','canceled'].includes(s.status))
   return {provider_id:record.payment_provider||active?.provider_id||'pp_paypal_paypal',version:Number(record.payment_version||0)}
 }
-export const OCEAN_INVOICE_PROVIDERS=['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment']
+export const OCEAN_INVOICE_PROVIDERS=['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',...plans.map(p=>p.id)]
 export function validateInvoiceProvider(provider:string,appleEnabled=process.env.APPLEPAY_ENABLED==='true'){
-  if(!['pp_paypal_paypal',...OCEAN_INVOICE_PROVIDERS].includes(provider))throw invalid('Choose PayPal, credit card or Apple Pay.')
+  if(!['pp_paypal_paypal',...OCEAN_INVOICE_PROVIDERS].includes(provider))throw invalid('Choose an available payment method.')
   if(provider==='pp_oceanpayment-applepay_oceanpayment'&&!appleEnabled)throw invalid('Apple Pay is not enabled on this store.')
 }
 function assertInvoicePayable(status:string){
@@ -239,7 +241,10 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     // Never publish the next payer on the invoice while another provider may still win.
     const path=invoicePayPath(record)
     const returnPath=path+'?payment_return=1'
-    const result=await service.createPaymentSession(record.payment_collection_id,{provider_id:provider,amount:record.amount,currency_code:record.currency_code,data:{shipping_address:shipping,billing_address:billing,email,ip_address:ip,invoice_number:record.display_id,invoice_payment_version:Number(record.payment_version||0),return_path:returnPath,cancel_path:path,back_path:returnPath}})
+    const result=await service.createPaymentSession(record.payment_collection_id,{provider_id:provider,amount:record.amount,currency_code:record.currency_code,
+      data:{shipping_address:shipping,billing_address:billing,email,ip_address:ip,invoice_number:record.display_id,
+        ...(installmentProvider(provider) && {installment_items:installmentItems(order)}),
+        invoice_payment_version:Number(record.payment_version||0),return_path:returnPath,cancel_path:path,back_path:returnPath}})
     await freeze(result.id)
     return {session:{id:result.id,provider_id:result.provider_id,data:result.data}}
   },{timeout:30})

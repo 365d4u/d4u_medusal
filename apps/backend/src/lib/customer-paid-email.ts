@@ -7,7 +7,8 @@ import { orderPdf } from './order-pdf'
 
 // WooCommerce's processing-order email excludes manual PayPal / Paypal Direct.
 // The current PayPal gateway maps to ppcp-gateway and is eligible.
-export const CUSTOMER_EMAIL_PROVIDERS = ['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment']
+import { plans } from '../modules/oceanpayment/installments'
+export const CUSTOMER_EMAIL_PROVIDERS = ['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',...plans.map(p=>p.id)]
 export function customerEmailCutoff(env:NodeJS.ProcessEnv=process.env) {
   const cutoff=Date.parse(env.CUSTOMER_PAID_EMAIL_START_AT||'')
   return Number.isFinite(cutoff)?cutoff:null
@@ -27,6 +28,8 @@ const paymentNames: Record<string, string> = {
   'ppcp-gateway': 'PayPal',
   oceancreditcardonepage: 'Credit or Debit Card',
   oceanapplepay: 'Apple Pay',
+  oceanpayment_klarana: 'Klarna',
+  oceanpayment_afterpay: 'Cash App Afterpay',
 }
 
 function formatAddress(address: any) {

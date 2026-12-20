@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { installmentIds, installmentUrl } from './installments.ts'
 import {
   buildAuthSetCookieHeaders,
   buildClearSessionAndCommerceCookieHeaders,
@@ -47,6 +48,7 @@ const SAFE_PRODUCT_HANDLE_PATTERN = /^[A-Za-z0-9._-]{1,160}$/
 export const FREE_INTL_SHIPPING_THRESHOLD_CENTS = 30_000 // USD 300.00
 
 export const ALLOWED_STOREFRONT_PROVIDERS = [
+  ...installmentIds,
   'pp_paypal_paypal',
   'pp_oceanpayment_oceanpayment',
   'pp_oceanpayment-applepay_oceanpayment',
@@ -65,6 +67,7 @@ export type CheckoutState =
   | 'expired'
 
 export type CheckoutAction =
+  | { kind: 'ocean_redirect'; method: 'Klarna' | 'Afterpay'; sandbox: boolean; approval_url: string }
   | { kind: 'paypal_redirect'; approval_url: string }
   | {
       kind: 'ocean_embedded' | 'ocean_hosted'
@@ -236,6 +239,7 @@ export interface StorefrontPaymentMethodsResponse {
   }
   ocean_sandbox: boolean
   applepay_enabled: boolean
+  applepay_hosted?: boolean
 }
 
 export class StorefrontContractError extends Error {
@@ -445,6 +449,14 @@ function parseCheckoutAction(value: unknown): CheckoutAction {
       throw new StorefrontContractError('Invalid approval_url')
     }
     return { kind: 'paypal_redirect', approval_url: approvalUrl }
+  }
+  if (kind === 'ocean_redirect') {
+    const r = assertRecordKeys(value, ['kind', 'method', 'sandbox', 'approval_url'])
+    if ((r.method !== 'Klarna' && r.method !== 'Afterpay') ||
+        typeof r.sandbox !== 'boolean' || !installmentUrl(r.approval_url, r.sandbox)) {
+      throw new StorefrontContractError('Invalid installment action')
+    }
+    return { kind, method: r.method, sandbox: r.sandbox, approval_url: r.approval_url }
   }
   const r = assertRecordKeys(value, ['kind', 'method', 'sandbox', 'fields'])
   if (
@@ -3002,6 +3014,7 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
     'shipping_address',
     'billing_address',
     'same_as_shipping',
+    'order_note',
     'attribution',
   ])
   if (!bodyResult.ok) return bodyResult.response
@@ -3080,13 +3093,18 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
     billingValue = billingCheck.value
   }
 
+  const orderNote = bodyResult.body.order_note
+  if (orderNote !== undefined && (typeof orderNote !== 'string' || orderNote.length > 500 || /[<>\u0000]/.test(orderNote))) {
+    return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Please check your order note.' }, { status: 400 })
+  }
   const updateBody: Record<string, unknown> = {
     email: rawEmail,
     shipping_address: shippingCheck.value,
     billing_address: billingValue,
-    ...(attrCheck.value
-      ? { metadata: { d4u_attribution_v1: attrCheck.value } }
-      : {}),
+    ...((attrCheck.value || orderNote !== undefined) && { metadata: {
+      ...(attrCheck.value && { d4u_attribution_v1: attrCheck.value }),
+      ...(typeof orderNote === 'string' && { checkout_note: orderNote.trim() }),
+    } }),
   }
 
   const updateRes = await callCartStore(request, options, cartId, {
@@ -3440,6 +3458,7 @@ export async function handleCheckoutPaymentMethodsGet(
     },
     ocean_sandbox: policyRes.body.ocean_sandbox === true,
     applepay_enabled: applepayEnabled,
+    ...(applepayEnabled && policyRes.body.applepay_hosted === true && { applepay_hosted: true }),
   }
 
   return jsonBffResponse(responsePayload, { status: 200 })

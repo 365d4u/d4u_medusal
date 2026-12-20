@@ -1,3 +1,4 @@
+import { installmentProvider } from '../modules/oceanpayment/installments'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { invoicePayPath } from './invoices'
 
@@ -109,10 +110,11 @@ export function nativeOrder(order:any,summary:any,invoice:any,payments:any[],key
   const result=orderBase(Number(order.display_id)),meta=order.metadata||{}
   const payment=payments.find(p=>p.captured_at)||payments.find(p=>!p.canceled_at)||payments[0]
   const provider=payment?.provider_id||'',data=payment?.data||{}
-  const method=provider==='pp_paypal_paypal'?'ppcp-gateway':provider==='pp_oceanpayment_oceanpayment'?'oceancreditcardonepage':provider==='pp_oceanpayment-applepay_oceanpayment'?'oceanapplepay':''
+  const plan=installmentProvider(provider)
+  const method=provider==='pp_paypal_paypal'?'ppcp-gateway':provider==='pp_oceanpayment_oceanpayment'?'oceancreditcardonepage':provider==='pp_oceanpayment-applepay_oceanpayment'?'oceanapplepay':plan?.woo||''
   const publicMeta=['is_respond_order','_respond','is_crm_order','_crm','_wc_order_attribution_source_type','source_type','cdNo','cd_no'].filter(k=>meta[k]!==undefined).map(key=>({key,value:meta[key]}))
   if(provider==='pp_paypal_paypal'&&data.binding?.order_id)publicMeta.push({key:'_ppcp_paypal_order_id',value:data.binding.order_id})
-  Object.assign(result,{status:summary.status,currency:String(order.currency_code).toUpperCase(),total:money(order.total??summary.amount),total_tax:money(order.tax_total),discount_total:money(order.discount_total),shipping_total:money(order.shipping_total),order_key:invoice?key:'',created_via:meta.woo_compat?'rest-api':meta.is_invoice?'admin':'checkout',billing:address(order.billing_address,order.email),shipping:address(order.shipping_address),customer_note:invoice?.customer_note||'',payment_method:method,payment_method_title:method==='ppcp-gateway'?'PayPal':method?'Credit Card':'',transaction_id:data.capture_id||data.ocean_payment_id||'',meta_data:publicMeta})
+  Object.assign(result,{status:summary.status,currency:String(order.currency_code).toUpperCase(),total:money(order.total??summary.amount),total_tax:money(order.tax_total),discount_total:money(order.discount_total),shipping_total:money(order.shipping_total),order_key:invoice?key:'',created_via:meta.woo_compat?'rest-api':meta.is_invoice?'admin':'checkout',billing:address(order.billing_address,order.email),shipping:address(order.shipping_address),customer_note:invoice?.customer_note||meta.checkout_note||'',payment_method:method,payment_method_title:plan?.label||(method==='ppcp-gateway'?'PayPal':method==='oceanapplepay'?'Apple Pay':method?'Credit Card':''),transaction_id:data.capture_id||data.ocean_payment_id||(plan && payment?.captured_at && data.binding?.trade_id)||'',meta_data:publicMeta})
   for(const [out,value] of [['created',order.created_at],['modified',order.updated_at],['paid',summary.paid_at],['completed',summary.status==='completed'?order.updated_at:null]]){result['date_'+out+'_gmt']=wpDate(value);result['date_'+out]=localDate(value,zone)}
   const lines=(order.items||[]).map((i:any,index:number)=>({id:index+1,name:i.title||'',product_id:0,variation_id:0,quantity:Number(i.quantity),subtotal:money(Number(i.unit_price)*Number(i.quantity)),total:money(i.total??Number(i.unit_price)*Number(i.quantity)),total_tax:money(i.tax_total),sku:i.variant_sku||'',price:Number(i.unit_price),meta_data:[]}))
   if (meta.woo_mobile_staff_id && Array.isArray(meta.woo_mobile_fees)) {
