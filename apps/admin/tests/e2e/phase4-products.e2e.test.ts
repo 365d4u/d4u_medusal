@@ -1442,12 +1442,12 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
-  const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
+  const nextBin = path.join(ADMIN_ROOT, 'node_modules/next/dist/bin/next')
   let nextProc: ChildProcess | null = null
   const browser = await chromium.launch({ headless: true })
 
   try {
-    nextProc = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(adminPort)], {
+    nextProc = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(adminPort)], {
       cwd: ADMIN_ROOT,
       env: {
         ...process.env,
@@ -1496,6 +1496,35 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
     }
 
     await loginWithPassword(page, 'wilson@365d4u.com')
+
+    await t.test('Product thumbnails preview the full image on hover without opening the editor', async () => {
+      const cover = 'https://img.3654u.top/tennis-cover.png'
+      await page.route(cover, route => route.fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="navy"/></svg>',
+      }))
+      await page.goto(`${baseUrl}/products`, { waitUntil: 'domcontentloaded' })
+      const thumbnail = page.getByTestId('product-row-prod_tennis').locator('img')
+      const preview = page.getByRole('tooltip').locator('img')
+      // Put the thumbnail near the bottom edge to exercise collision handling.
+      const viewport = page.viewportSize()!
+      const edge = await thumbnail.evaluate(img => Math.ceil(img.getBoundingClientRect().bottom))
+      await page.setViewportSize({ width: viewport.width, height: edge + 8 })
+      await thumbnail.hover()
+      await preview.waitFor({ state: 'visible' })
+      assert.equal(await preview.getAttribute('src'), cover)
+      assert.equal(await preview.evaluate(img => getComputedStyle(img).objectFit), 'contain')
+      const bounds = (await preview.boundingBox())!
+      assert.ok(bounds.width > 240 && bounds.y >= 0 && bounds.y + bounds.height <= edge + 8)
+      assert.equal(await page.getByTestId('product-editor-sheet').count(), 0)
+      await page.setViewportSize(viewport)
+      await page.getByTestId('product-row-prod_tennis_twin').hover()
+      await preview.waitFor({ state: 'detached' })
+      await thumbnail.click()
+      await page.getByTestId('product-editor-sheet').waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByTestId('product-editor-sheet').waitFor({ state: 'detached' })
+    })
 
     // 1. P1-4: Delayed stores GET blocks premature product creation until default channel resolves; 503 blocks until retry or explicit confirm
     await t.test('1. P1-4 Create product waits for default store sales channel resolution & handles 503 honestly', async () => {

@@ -53,12 +53,22 @@ test('six stable global sorts, stock, SKU search and native/legacy filters',()=>
   q.variants[0].manage_inventory=true
   assert.equal(page([q]).products[0].in_stock,false)
 })
-test('fresh caps at twelve and flash/live require a priced, available, unexpired offer',()=>{
-  const all=Array.from({length:16},(_,i)=>product(String(i).padStart(2,'0'),10))
-  all[15].metadata.is_ready_to_ship=true
-  all[14].categories=[{handle:'ready-to-ship',is_active:true}]
-  assert.equal(page(all,{feed:'fresh'}).count,12)
-  assert.equal(page(all,{feed:'fresh'}).products[0].id,'13')
+test('fresh shares a newest-first order across the homepage and all shop batches',()=>{
+  const all=Array.from({length:53},(_,i)=>product(String(i).padStart(2,'0'),10))
+  all[52].metadata.is_ready_to_ship=true
+  all[51].categories=[{handle:'ready-to-ship',is_active:true}]
+  all[50].metadata.legacy={category_slugs:['ready-to-ship']}
+  all[0].created_at='2026-02-01'
+  const expected=['00',...all.slice(1,50).reverse().map(p=>p.id)]
+  const home=page(all,{feed:'fresh',limit:12})
+  assert.equal(home.count,50)
+  assert.deepEqual(home.products.map(p=>p.id),expected.slice(0,12))
+  const batches=[0,24,48,50].map(offset=>page(all,{feed:'fresh',offset,limit:24}))
+  assert.deepEqual(batches.map(batch=>batch.products.length),[24,24,2,0])
+  assert.deepEqual(batches.flatMap(batch=>batch.products.map(p=>p.id)),expected)
+})
+test('flash/live require a priced, available, unexpired offer',()=>{
+  const all=Array.from({length:4},(_,i)=>product(String(i).padStart(2,'0'),10))
   for(let i=0;i<4;i++) {
     all[i].metadata.legacy={seckill:{enabled:true,price:10,total:i===3?0:1,for_live:i===1,end_ts:i===2?1:0}}
     all[i].variants[0].calculated_price.original_amount=20
@@ -577,7 +587,7 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 price sort re-reads bounds wh
   }
 })
 
-test('header filters, SKU search, fresh cap and global header sorts hydrate only the exact requested page',async t=>{
+test('header filters, SKU search, fresh pagination and global header sorts hydrate only the exact requested page',async t=>{
   const {pg,reads,get}=await catalogFixture(t,45)
   await pg.exec(`UPDATE product SET metadata='{"legacy":{"id":123,"brand_ids":[7],"tag_slugs":["gift"],"sort":20,"total_sales":50}}' WHERE id='p3';
     UPDATE product SET created_at='2026-02-01' WHERE id IN ('p4','p5','p6','p7');
@@ -595,14 +605,16 @@ test('header filters, SKU search, fresh cap and global header sorts hydrate only
   const ids = Array.from({length:45},(_,i)=>'p'+(i+1)).sort((a,b)=>b.localeCompare(a))
   const menu = ['p3',...ids.filter(id=>id!=='p3')]
   const byDate = ['p7','p6','p5','p4',...ids.filter(id=>!['p7','p6','p5','p4'].includes(id))]
-  const freshIds = byDate.filter(id=>!['p7','p6','p5'].includes(id)).slice(0,12)
+  const freshIds = byDate.filter(id=>!['p7','p6','p5'].includes(id))
   const cases: [object, string[], number][] = [
     [{},menu.slice(0,24),45],
     [{offset:2,limit:4},menu.slice(2,6),45],
     [{sort:'date',limit:3},byDate.slice(0,3),45],
-    [{feed:'fresh',limit:4,sort:'price'},freshIds.slice(0,4),12],
-    [{feed:'fresh',offset:10,limit:4},freshIds.slice(10),12],
-    [{feed:'fresh',offset:12},[],12],
+    [{feed:'fresh',limit:4,sort:'price'},freshIds.slice(0,4),42],
+    [{feed:'fresh',limit:12},freshIds.slice(0,12),42],
+    [{feed:'fresh'},freshIds.slice(0,24),42],
+    [{feed:'fresh',offset:24},freshIds.slice(24),42],
+    [{feed:'fresh',offset:42},[],42],
     [{tag:'gift'},['p3','p10'],2],
     [{legacy_collection:'7'},['p3'],1],
     [{q:'gOlD_%'},['p10'],1],

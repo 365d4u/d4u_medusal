@@ -137,8 +137,8 @@ function selectPage(entries: Candidate[], input: CatalogProductsQuery) {
     }
     return primary || b.id.localeCompare(a.id)
   })
-  const count = input.feed === 'fresh' ? Math.min(12,entries.length) : entries.length
-  return {count,page:entries.slice(input.offset,Math.min(count,input.offset+input.limit))}
+  // The homepage requests 12 fresh items. The shop needs the full filtered count to keep scrolling.
+  return {count:entries.length,page:entries.slice(input.offset,input.offset+input.limit)}
 }
 
 export function catalogPage(products: any[], reviews: any[], currency: string, input: CatalogProductsQuery, now = Date.now()): CatalogProductsResponse {
