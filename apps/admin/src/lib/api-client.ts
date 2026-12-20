@@ -1,9 +1,10 @@
-import type {
-  PaymentBillDetail,
-  PaymentBillRef,
-  PaymentBillSource,
-  PaymentBillsListResponse,
-  PaymentBillsQuery,
+import {
+  SELF_SERVE_PDF_ERROR,
+  type PaymentBillDetail,
+  type PaymentBillRef,
+  type PaymentBillSource,
+  type PaymentBillsListResponse,
+  type PaymentBillsQuery,
 } from '@d4u/contracts'
 import { stripBasePath, withBasePath } from './base-path'
 import {
@@ -96,6 +97,8 @@ const CODE_MESSAGES: Record<string, string> = {
   UPLOAD_CONFLICT: '文件上传未完成或已变更，请重新上传 / Upload incomplete, please try again.',
   RATE_LIMITED: '上传过于频繁，请稍后重试 / Too many upload requests.',
   UPSTREAM_UNAVAILABLE: '后端服务暂不可达，请稍后重试 / Backend service unavailable.',
+  [SELF_SERVE_PDF_ERROR]:
+    '高定自助定金不支持导出老式发票 PDF / Self-serve deposits do not support legacy invoice PDF export.',
 }
 
 export class AdminApiError extends Error {
@@ -444,6 +447,7 @@ export const adminApi = {
   listOrderCenterOrders(
     params: {
       order_kind?: 'standard' | 'custom' | 'invoice'
+      source?: string
       order_status?: string
       payment_status?: string
       fulfillment_status?: string
@@ -677,6 +681,15 @@ export const adminApi = {
       `/api/admin/payment-bills/${encodeURIComponent(source)}/${encodeURIComponent(ref)}${qs({
         audit_before: options.audit_before,
       })}`,
+      { signal: options.signal }
+    )
+  },
+  getPaymentBillDetailById(
+    idOrBillKey: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<PaymentBillDetail> {
+    return requestJson<PaymentBillDetail>(
+      `/api/admin/payment-bills/${encodeURIComponent(idOrBillKey)}`,
       { signal: options.signal }
     )
   },

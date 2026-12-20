@@ -109,7 +109,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const shippingBills = superAdmin || pages.has('orders') || pages.has('custom-orders')
   const legacyWp = superAdmin || pages.has('orders')
   const legacyInvoices = superAdmin || pages.has('invoices')
-  const paymentBills = superAdmin || pages.has('invoices') || pages.has('orders')
+  const paymentBills = superAdmin || pages.has('invoices') || pages.has('orders') || pages.has('custom-orders')
   const createManualInvoices = superAdmin || (pages.has('invoices') && grant.create_invoices === true)
   const paymentWorkbench = customOrders || shippingBills || legacyInvoices
   const orders = superAdmin || pages.has('orders') || pages.has('custom-orders') || pages.has('invoices')

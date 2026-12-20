@@ -145,13 +145,15 @@ function AllOrdersContent() {
       paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
         ? adminApi.listCustomOrders({ status: 'active', limit: 1 })
         : Promise.resolve(null),
-      adminApi.listOrderCenterOrders({
-        order_kind: 'standard',
-        order_status: 'active',
-        payment_status: 'settled',
-        fulfillment_status: 'unfulfilled',
-        limit: 1,
-      }),
+      permissions.canAccessNativeOrders
+        ? adminApi.listOrderCenterOrders({
+            order_kind: 'standard',
+            order_status: 'active',
+            payment_status: 'settled',
+            fulfillment_status: 'unfulfilled',
+            limit: 1,
+          })
+        : Promise.resolve(null),
       paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
         ? adminApi.listPaymentCards({ status: 'open', limit: 50 })
         : Promise.resolve(null),
@@ -166,9 +168,9 @@ function AllOrdersContent() {
     }
 
     let readyStandard: number | null = null
-    if (readyStdRes.status === 'fulfilled') {
+    if (readyStdRes.status === 'fulfilled' && readyStdRes.value) {
       readyStandard = readyStdRes.value.count
-    } else {
+    } else if (readyStdRes.status === 'rejected') {
       errors.push(readyStdRes.reason?.message || 'Standard KPI failed')
     }
 
@@ -195,7 +197,12 @@ function AllOrdersContent() {
       ...(activeCustom !== null ? { customOrders: activeCustom } : {}),
       ...(openCards !== null ? { openCards } : {}),
     }))
-  }, [paymentCardsWorkbenchEnabled, permissions.canAccessCustomOrders, setSidebarCounts])
+  }, [
+    paymentCardsWorkbenchEnabled,
+    permissions.canAccessCustomOrders,
+    permissions.canAccessNativeOrders,
+    setSidebarCounts,
+  ])
 
   const loadPage = React.useCallback(async () => {
     const seq = ++reqSeqRef.current

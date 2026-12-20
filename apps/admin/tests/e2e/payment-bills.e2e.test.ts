@@ -141,6 +141,8 @@ function createPaymentBillsMockMedusa() {
   }
 
   const billAUnpaid: PaymentBillDetail = {
+    pdf_available: true,
+    self_serve_deposit: null,
     source: 'medusa_invoice',
     ref: '200027',
     bill_key: 'medusa_invoice:200027',
@@ -271,6 +273,8 @@ function createPaymentBillsMockMedusa() {
   }
 
   const billAPaid: PaymentBillDetail = {
+    pdf_available: true,
+    self_serve_deposit: null,
     source: 'medusa_invoice',
     ref: '200025',
     bill_key: 'medusa_invoice:200025',
@@ -389,6 +393,8 @@ function createPaymentBillsMockMedusa() {
   }
 
   const billBWooLegacy: PaymentBillDetail = {
+    pdf_available: true,
+    self_serve_deposit: null,
     source: 'woo_legacy',
     ref: 'woo_189760_tx1',
     bill_key: 'woo_legacy:woo_189760_tx1',
@@ -508,6 +514,8 @@ function createPaymentBillsMockMedusa() {
   }
 
   const toListItem = (d: PaymentBillDetail): PaymentBillListItem => ({
+    pdf_available: d.pdf_available,
+    self_serve_deposit: d.self_serve_deposit,
     source: d.source,
     ref: d.ref,
     bill_key: d.bill_key,
@@ -663,7 +671,7 @@ function createPaymentBillsMockMedusa() {
         }
       }
 
-      const visibleSources: Array<'medusa_invoice' | 'woo_legacy'> =
+      const visibleSources: Array<'medusa_invoice' | 'woo_legacy' | 'self_serve_deposit'> =
         state.actorRole === 'invoices_only'
           ? ['medusa_invoice']
           : state.actorRole === 'orders_only'
@@ -738,6 +746,7 @@ function createPaymentBillsMockMedusa() {
           today_by_source: {
             medusa_invoice: medusaToday,
             woo_legacy: wooToday,
+            self_serve_deposit: { count: 0, gross_cents: 0 },
           },
           filtered_count: filtered.length,
           filtered_paid_count: paidItems.length,
@@ -854,6 +863,8 @@ function createPaymentBillsMockMedusa() {
       const note = typeof body.note === 'string' ? body.note : ''
       const legacyShareUrl = `https://365d4u.com/payit/${num}/share_${num}`
       const createdDetail: PaymentBillDetail = {
+        pdf_available: true,
+        self_serve_deposit: null,
         source: 'medusa_invoice',
         ref: String(num),
         bill_key: `medusa_invoice:${num}`,
@@ -1800,27 +1811,27 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       await page.waitForSelector('[data-testid="dashboard-today-breakdown"]')
       assert.equal(await page.locator('[data-testid="kpi-standard-orders"]').count(), 0, 'invoices-only staff must not see empty standard orders KPI card')
       const invOnlyDashBreak = await page.locator('[data-testid="dashboard-today-breakdown"]').textContent()
-      assert.ok(invOnlyDashBreak?.includes('新账单') && !invOnlyDashBreak.includes('老 Woo'), `Expected only 新账单 subtotal, got ${invOnlyDashBreak}`)
+      assert.ok(invOnlyDashBreak?.includes('人工账单') && !invOnlyDashBreak.includes('历史账单'), `Expected only 人工账单 subtotal, got ${invOnlyDashBreak}`)
 
       state.capturedDetailGets.length = 0
       await page.goto(`${defaultOrigin}/payment-bills?bill=woo_legacy:woo_189760_tx1`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="bill-deeplink-forbidden"]')
       assert.equal(await page.locator('[data-testid="bills-filter-source"]').count(), 0, 'Single-source staff must not see multi-source dropdown')
       const invOnlyBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()
-      assert.ok(invOnlyBreak?.includes('新账单') && !invOnlyBreak.includes('老 Woo'), `Expected only 新账单 on /payment-bills, got ${invOnlyBreak}`)
+      assert.ok(invOnlyBreak?.includes('人工账单') && !invOnlyBreak.includes('历史账单'), `Expected only 人工账单 on /payment-bills, got ${invOnlyBreak}`)
       assert.equal(
         state.capturedDetailGets.filter(k => k.startsWith('woo_legacy:')).length,
         0,
         'Unauthorized Woo deep link MUST NOT fire detail GET'
       )
 
-      // P1-5: Single-source orders_only staff: hides New Bills subtotal & blocks medusa_invoice deep link with 0 GETs!
+      // P1-5: Single-source orders_only staff: hides Manual Bills subtotal & blocks medusa_invoice deep link with 0 GETs!
       state.actorRole = 'orders_only'
       state.capturedDetailGets.length = 0
       await page.goto(`${defaultOrigin}/payment-bills?bill=medusa_invoice:200025`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="bill-deeplink-forbidden"]')
       const ordOnlyBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()
-      assert.ok(ordOnlyBreak?.includes('老 Woo') && !ordOnlyBreak.includes('新账单'), `Expected only 老 Woo on /payment-bills, got ${ordOnlyBreak}`)
+      assert.ok(ordOnlyBreak?.includes('历史账单') && !ordOnlyBreak.includes('人工账单'), `Expected only 历史账单 on /payment-bills, got ${ordOnlyBreak}`)
       assert.equal(
         state.capturedDetailGets.filter(k => k.startsWith('medusa_invoice:')).length,
         0,

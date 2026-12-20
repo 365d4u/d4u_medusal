@@ -15,7 +15,7 @@ import {
   Scale,
   ShoppingBag,
 } from 'lucide-react'
-import type { PaymentBillListItem, PaymentBillsListResponse } from '@d4u/contracts'
+import type { PaymentBillListItem, PaymentBillSource, PaymentBillsListResponse } from '@d4u/contracts'
 import { adminApi } from '@/lib/api-client'
 import {
   formatCurrencyBucketsSummary,
@@ -29,9 +29,10 @@ import {
   encodeBillQueryParam,
   formatShanghaiDateTime,
   getAuthorizedBillSources,
+  getBillPaymentMethodLabel,
   resolveEffectiveVisibleSources,
-  translateBillGateway,
   translateBillOrigin,
+  translateBillSource,
   translateBillStatus,
   translateBillTimeBasis,
   truncateId,
@@ -186,18 +187,28 @@ function PaymentBillsFocusedDashboard() {
         isSuperAdmin: permissions.isSuperAdmin,
         canAccessManualInvoices: permissions.canAccessManualInvoices,
         canAccessNativeOrders: permissions.canAccessNativeOrders,
+        canAccessCustomOrders: permissions.canAccessCustomOrders,
       }),
-    [permissions.isSuperAdmin, permissions.canAccessManualInvoices, permissions.canAccessNativeOrders]
+    [
+      permissions.isSuperAdmin,
+      permissions.canAccessManualInvoices,
+      permissions.canAccessNativeOrders,
+      permissions.canAccessCustomOrders,
+    ]
   )
-  const serverVisibleSourcesKey = (billsSlice.data?.visible_sources || []).join(',')
+  const hasServerVisibleSources =
+    billsSlice.data !== null && Array.isArray(billsSlice.data.visible_sources)
+  const serverVisibleSourcesKey = hasServerVisibleSources
+    ? billsSlice.data!.visible_sources.join(',')
+    : ''
   const effectiveSources = React.useMemo(() => {
-    const serverVisible = serverVisibleSourcesKey
-      ? (serverVisibleSourcesKey.split(',') as Array<'medusa_invoice' | 'woo_legacy'>)
+    const serverVisible = hasServerVisibleSources
+      ? serverVisibleSourcesKey
+        ? (serverVisibleSourcesKey.split(',') as PaymentBillSource[])
+        : []
       : null
     return resolveEffectiveVisibleSources(authorizedSources, serverVisible)
-  }, [authorizedSources, serverVisibleSourcesKey])
-  const showMedusaBreakdown = effectiveSources.includes('medusa_invoice')
-  const showWooBreakdown = effectiveSources.includes('woo_legacy')
+  }, [authorizedSources, hasServerVisibleSources, serverVisibleSourcesKey])
 
   const summary = billsSlice.data?.summary ?? null
   // P2-3: Strictly filter "Recent Paid Bills" to bills with a real paid_at timestamp (while keeping full-scope summary KPIs)
@@ -205,8 +216,11 @@ function PaymentBillsFocusedDashboard() {
     () => (billsSlice.data?.items || []).filter(bill => Boolean(bill.paid_at)),
     [billsSlice.data?.items]
   )
-  const medusaToday = summary?.today_by_source?.medusa_invoice ?? { count: 0, gross_cents: 0 }
-  const wooToday = summary?.today_by_source?.woo_legacy ?? { count: 0, gross_cents: 0 }
+  const breakdownEntries = effectiveSources.map(src => ({
+    source: src,
+    label: translateBillSource(src, locale),
+    stats: summary?.today_by_source?.[src] ?? { count: 0, gross_cents: 0 },
+  }))
 
   return (
     <div className="space-y-6" data-testid="dashboard-payment-bills-focus">
@@ -286,18 +300,12 @@ function PaymentBillsFocusedDashboard() {
                   </span>
                 </div>
                 <div className="text-[11px] text-muted-foreground tabular-nums space-y-0.5" data-testid="dashboard-today-breakdown">
-                  {showMedusaBreakdown && (
-                    <div>
-                      {t('新账单', 'New')}: {medusaToday.count} {t('笔', '')} ·{' '}
-                      {formatMoney(medusaToday.gross_cents, 'usd', { compactWhole: true })}
+                  {breakdownEntries.map(entry => (
+                    <div key={entry.source} data-testid={`dashboard-today-breakdown-${entry.source}`}>
+                      {entry.label}: {entry.stats.count} {t('笔', '')} ·{' '}
+                      {formatMoney(entry.stats.gross_cents, 'usd', { compactWhole: true })}
                     </div>
-                  )}
-                  {showWooBreakdown && (
-                    <div>
-                      {t('老 Woo', 'Woo')}: {wooToday.count} {t('笔', '')} ·{' '}
-                      {formatMoney(wooToday.gross_cents, 'usd', { compactWhole: true })}
-                    </div>
-                  )}
+                  ))}
                 </div>
               </>
             ) : (
@@ -432,13 +440,24 @@ function PaymentBillsFocusedDashboard() {
                       data-testid={`dashboard-bill-row-${bill.bill_key}`}
                     >
                       <TableCell className="min-w-[180px] max-w-[250px]">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-semibold text-foreground tabular-nums">
-                            #{bill.display_number}
+                            {bill.source === 'self_serve_deposit'
+                              ? bill.display_number
+                              : `#${bill.display_number}`}
                           </span>
-                          <Badge variant="muted" className="px-1.5 py-0 text-[10px] font-normal">
-                            {translateBillOrigin(bill.origin, locale)}
-                          </Badge>
+                          {bill.source === 'self_serve_deposit' ? (
+                            <Badge
+                              variant="outline"
+                              className="px-1.5 py-0 text-[10px] font-medium border-[#0B0B0B]/20 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground"
+                            >
+                              {translateBillSource('self_serve_deposit', locale)}
+                            </Badge>
+                          ) : (
+                            <Badge variant="muted" className="px-1.5 py-0 text-[10px] font-normal">
+                              {translateBillOrigin(bill.origin, locale)}
+                            </Badge>
+                          )}
                         </div>
                         <div className="text-xs text-muted-foreground truncate mt-0.5">
                           {bill.title || '—'}
@@ -464,7 +483,7 @@ function PaymentBillsFocusedDashboard() {
                       </TableCell>
                       <TableCell className="min-w-[130px] max-w-[180px]">
                         <div className="text-xs text-foreground truncate">
-                          {translateBillGateway(bill.gateway, locale)}
+                          {getBillPaymentMethodLabel(bill, locale)}
                         </div>
                         <div className="text-[11px] font-mono text-muted-foreground truncate">
                           {truncateId(txId, 7, 5)}

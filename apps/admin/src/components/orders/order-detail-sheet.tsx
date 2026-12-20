@@ -12,8 +12,10 @@ import {
   Package,
   ShieldAlert,
 } from 'lucide-react'
+import type { PaymentBillDetail } from '@d4u/contracts'
 import { adminApi, AdminApiError } from '@/lib/api-client'
 import type { CustomOrderDetailResponse } from '@/lib/admin-types'
+import { withBasePath } from '@/lib/base-path'
 import {
   acknowledgeNativeOrderReloadFailure,
   acknowledgeNativeOrderReloadSuccess,
@@ -55,6 +57,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { NativeOrderActions } from './native-order-actions'
 import { LinkedShippingBillsCard } from './linked-shipping-bills-card'
 import { PaymentPoolBar, StatusDotPill, type UnifiedOrderRow } from './order-visuals'
+import { SelfServeOrderReadOnlyPanel } from './self-serve-order-readonly-panel'
 import { normalizeNativeSourceOrderNo } from '@/lib/shipping-bills-helpers'
 
 export function OrderDetailSheet({
@@ -69,9 +72,10 @@ export function OrderDetailSheet({
   onOrderMutated?: (orderId: string) => void
 }) {
   const { locale, t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, paymentCardsWorkbenchEnabled } = useStaffSession()
   const [loading, setLoading] = React.useState(false)
   const [customDetail, setCustomDetail] = React.useState<CustomOrderDetailResponse | null>(null)
+  const [depositBill, setDepositBill] = React.useState<PaymentBillDetail | null>(null)
   const [orderCenterDetail, setOrderCenterDetail] =
     React.useState<OrderCenterDetailWithFinance | null>(null)
   const [nativeOrder, setNativeOrder] = React.useState<NativeMedusaOrderDetail | null>(null)
@@ -97,6 +101,7 @@ export function OrderDetailSheet({
 
   const orderId = order?.id ?? null
   const orderKindHint = order?.kind ?? null
+  const orderSourceHint = order?.source ?? null
   const orderNoHint = order?.orderNo ?? ''
   const knownCustomOrderIdHint = order?.customOrderId || order?.customRecord?.id || null
 
@@ -120,6 +125,7 @@ export function OrderDetailSheet({
       activeOrderIdRef.current = null
       setLoading(false)
       setCustomDetail(null)
+      setDepositBill(null)
       setOrderCenterDetail(null)
       setNativeOrder(null)
       setNativeStatus('idle')
@@ -146,6 +152,7 @@ export function OrderDetailSheet({
     setRefreshLockErrorObj(null)
     setCustomIdUnresolved(false)
     setCustomDetail(null)
+    setDepositBill(null)
     setOrderCenterDetail(null)
     setNativeOrder(null)
     setNativeStatus('idle')
@@ -172,7 +179,11 @@ export function OrderDetailSheet({
 
     const run = async () => {
       try {
-        if (orderKindHint === 'custom') {
+        if (
+          orderKindHint === 'custom' &&
+          orderSourceHint !== 'storefront_self_serve' &&
+          permissions.canAccessCustomOrders
+        ) {
           await loadCustomOrderFlow(knownCustomOrderIdHint)
           return
         }
@@ -189,10 +200,37 @@ export function OrderDetailSheet({
         }
         setOrderCenterDetail(oc)
 
-        // P1-3: Authoritative custom order isolation (covers ?openId= direct links where initial row guessed 'standard'!)
+        // P1-3 + Wave 2: Authoritative custom order isolation (covers ?openId= & storefront_self_serve read-only!)
         if (oc.order_kind === 'custom' || Boolean(oc.custom)) {
           const authCustomId =
             oc.custom?.custom_order_id || extractCustomOrderIdFromCenterDetail(oc)
+          if (oc.source === 'storefront_self_serve' || !permissions.canAccessCustomOrders) {
+            const [depRes, custRes, natRes] = await Promise.allSettled([
+              authCustomId &&
+              (permissions.canAccessManualInvoices || permissions.canAccessCustomOrders)
+                ? adminApi.getPaymentBillDetail('self_serve_deposit', authCustomId, {
+                    signal: controller.signal,
+                  })
+                : Promise.resolve(null),
+              permissions.canAccessCustomOrders && authCustomId
+                ? adminApi.getCustomOrderDetail(authCustomId, controller.signal)
+                : Promise.resolve(null),
+              !permissions.canAccessCustomOrders && permissions.canAccessNativeOrders
+                ? phase4OrdersApi.getNativeOrderDetail(orderId, controller.signal)
+                : Promise.resolve(null),
+            ])
+            if (!isStillValid()) return
+            if (depRes.status === 'fulfilled' && depRes.value) {
+              setDepositBill(depRes.value)
+            }
+            if (custRes.status === 'fulfilled' && custRes.value) {
+              setCustomDetail(custRes.value)
+            }
+            if (natRes.status === 'fulfilled' && natRes.value && natRes.value.id === orderId) {
+              setNativeOrder(natRes.value)
+            }
+            return
+          }
           await loadCustomOrderFlow(authCustomId)
           return
         }
@@ -264,7 +302,18 @@ export function OrderDetailSheet({
     return () => {
       controller.abort()
     }
-  }, [open, orderId, orderKindHint, orderNoHint, knownCustomOrderIdHint, permissions.canAccessNativeOrders, reloadNonce])
+  }, [
+    open,
+    orderId,
+    orderKindHint,
+    orderSourceHint,
+    orderNoHint,
+    knownCustomOrderIdHint,
+    permissions.canAccessNativeOrders,
+    permissions.canAccessCustomOrders,
+    permissions.canAccessManualInvoices,
+    reloadNonce,
+  ])
 
   const effectiveKind: 'standard' | 'custom' | 'invoice' | undefined =
     customDetail || orderCenterDetail?.order_kind === 'custom' || Boolean(orderCenterDetail?.custom)
@@ -439,6 +488,19 @@ export function OrderDetailSheet({
     orderCenterDetail?.custom?.custom_order_id ||
     order?.customOrderId ||
     null
+  const isSelfServeReadOnlyView =
+    Boolean(orderCenterDetail) &&
+    (orderCenterDetail?.source === 'storefront_self_serve' ||
+      (effectiveKind === 'custom' && !customDetail))
+  const hasAllowedActions = orderCenterDetail
+    ? orderCenterDetail.allowed_actions.length > 0
+    : permissions.canAccessCustomOrders
+  const canShowWorkbenchLinks =
+    paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders && hasAllowedActions
+  const canLinkDepositBill =
+    orderCenterDetail?.source === 'storefront_self_serve' &&
+    Boolean(resolvedCustomIdForLink) &&
+    (permissions.canAccessManualInvoices || permissions.canAccessCustomOrders)
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -465,12 +527,13 @@ export function OrderDetailSheet({
           <SheetDescription>
             {order
               ? `${
+                  depositBill?.self_serve_deposit?.customer_email ||
                   customDetail?.order.customer_email ||
                   nativeOrder?.email ||
                   nativeOrder?.customer?.email ||
                   order.customerEmail ||
-                  t('未留邮箱', 'No email on file')
-                } · ${formatDateTime(order.createdAt, locale)}`
+                  t('未填写', 'Not provided')
+                } · ${formatDateTime(orderCenterDetail?.created_at || order.createdAt, locale)}`
               : ''}
           </SheetDescription>
         </SheetHeader>
@@ -497,6 +560,15 @@ export function OrderDetailSheet({
                 {t('重试', 'Retry')}
               </Button>
             </div>
+          ) : isSelfServeReadOnlyView && orderCenterDetail ? (
+            <SelfServeOrderReadOnlyPanel
+              orderCenterDetail={orderCenterDetail}
+              depositBill={depositBill}
+              customDetail={customDetail}
+              nativeOrder={nativeOrder}
+              locale={locale}
+              t={t}
+            />
           ) : effectiveKind === 'custom' && customDetail ? (
             <div className="space-y-4">
               {/* Authoritative Payment Pool Card (Net of Refunds) */}
@@ -1001,7 +1073,7 @@ export function OrderDetailSheet({
         <SheetFooter>
           {effectiveKind === 'custom' ? (
             <div className="flex w-full items-center justify-between gap-2">
-              {customDetail?.order.customer_email && (
+              {canShowWorkbenchLinks && customDetail?.order.customer_email && (
                 <Button variant="outline" size="sm" asChild>
                   <Link
                     href={`/orders/payment-cards?email=${encodeURIComponent(customDetail.order.customer_email)}`}
@@ -1012,7 +1084,24 @@ export function OrderDetailSheet({
                   </Link>
                 </Button>
               )}
-              {resolvedCustomIdForLink && (
+              {canLinkDepositBill && resolvedCustomIdForLink && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  asChild
+                  data-testid="sheet-view-deposit-bill-link"
+                >
+                  <a
+                    href={withBasePath(
+                      `/payment-bills?bill=${encodeURIComponent(`self_serve_deposit:${resolvedCustomIdForLink}`)}`
+                    )}
+                  >
+                    <span>{t('查看定金账单', 'View Deposit Bill')}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </a>
+                </Button>
+              )}
+              {canShowWorkbenchLinks && resolvedCustomIdForLink ? (
                 <Button
                   size="sm"
                   asChild
@@ -1026,6 +1115,15 @@ export function OrderDetailSheet({
                     <span>{t('进入四阶段履约处置', 'Open 4-Stage Fulfillment')}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="ml-auto"
+                  onClick={() => onOpenChange(false)}
+                >
+                  {t('关闭', 'Close')}
                 </Button>
               )}
             </div>

@@ -133,39 +133,56 @@ export function resolveUnifiedOrderBadge(
   }
 
   // Custom orders
+  const isReadOnlyCustom =
+    row.orderCenterRecord?.allowed_actions !== undefined &&
+    row.orderCenterRecord.allowed_actions.length === 0
+  if (row.source === 'storefront_self_serve' && isReadOnlyCustom) {
+    return {
+      tone: row.paymentStatus === 'settled' ? 'emerald' : 'blue',
+      label:
+        row.paymentStatus === 'settled'
+          ? t('高定自助 · 已结清', 'Self-Serve · Settled')
+          : t('高定自助定金', 'Self-Serve Deposit'),
+      actionLabel: t('查看详情', 'View'),
+    }
+  }
   if (row.orderStatus === 'draft') {
     return {
       tone: 'zinc',
       label: t('定制草稿 · 待付首付', 'Draft · Awaiting Deposit'),
-      actionLabel: t('发收款卡', 'Send Card'),
+      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('发收款卡', 'Send Card'),
     }
   }
   if (!row.stageStarted) {
     return {
       tone: 'zinc',
       label: t('已激活 · 待启动阶段', 'Active · Stage Pending'),
-      actionLabel: t('查看履约', 'Fulfill'),
+      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('查看履约', 'Fulfill'),
     }
   }
   if (row.stage === 1) {
     return {
       tone: 'amber',
       label: t('平面概念进行中', '2D Concept'),
-      actionLabel: t('查看履约', 'Fulfill'),
+      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('查看履约', 'Fulfill'),
     }
   }
   if (row.stage === 2) {
     return {
       tone: 'amber',
       label: t('待客户确认 3D', 'Awaiting 3D Approval'),
-      actionLabel: t('查看履约', 'Fulfill'),
+      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('查看履约', 'Fulfill'),
     }
   }
   if (row.stage === 3) {
     return {
       tone: 'blue',
       label: t('工厂生产中', 'In Production'),
-      actionLabel: row.needsPayment ? t('发尾款卡', 'Balance Card') : t('查看履约', 'Fulfill'),
+      actionLabel: isReadOnlyCustom
+        ? t('查看详情', 'View')
+        : row.needsPayment
+          ? t('发尾款卡', 'Balance Card')
+          : t('查看履约', 'Fulfill'),
     }
   }
   if (row.stage === 4) {
@@ -173,18 +190,18 @@ export function resolveUnifiedOrderBadge(
       return {
         tone: 'amber',
         label: t('待结清尾款', 'Balance Due'),
-        actionLabel: t('发尾款卡', 'Balance Card'),
+        actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('发尾款卡', 'Balance Card'),
       }
     }
     return {
       tone: 'emerald',
       label: t('尾款结清 · 待发货', 'Paid · Ready to Ship'),
-      actionLabel: t('安排发货', 'Ship Order'),
+      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('安排发货', 'Ship Order'),
     }
   }
   return {
     tone: 'blue',
     label: t('履约进行中', 'In Progress'),
-    actionLabel: t('查看履约', 'Fulfill'),
+    actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('查看履约', 'Fulfill'),
   }
 }

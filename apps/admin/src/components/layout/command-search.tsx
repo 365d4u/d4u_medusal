@@ -96,9 +96,13 @@ export function CommandSearch({
     router.push(href)
   }
 
-  // P1-08: Resolve true custom_order_id for custom orders & exact display_id/order_id for invoices
+  // P1-08 + Wave 2: Respect paymentCardsWorkbenchEnabled & permissions before routing to hidden custom workbench
   const routeToOrder = async (order: OrderCenterSummary) => {
     if (order.order_kind === 'custom') {
+      if (!paymentCardsWorkbenchEnabled || !permissions.canAccessCustomOrders) {
+        go(`/orders/${encodeURIComponent(order.order_id)}`)
+        return
+      }
       setResolvingId(order.order_id)
       try {
         const customId = await resolveCustomOrderId({
@@ -106,12 +110,7 @@ export function CommandSearch({
           orderNo: order.order_no,
         })
         if (!customId) {
-          toast.error(
-            t(
-              `未能解析定制单 ${order.order_no} 的定制主键，请先在全部订单核查。`,
-              `Could not resolve custom_order_id for ${order.order_no}`
-            )
-          )
+          go(`/orders/${encodeURIComponent(order.order_id)}`)
           return
         }
         go(`/orders/custom?orderId=${encodeURIComponent(customId)}`)
@@ -257,7 +256,9 @@ export function CommandSearch({
                     {resolvingId === order.order_id
                       ? t('解析中...', 'Resolving...')
                       : order.order_kind === 'custom'
-                        ? t('定制单 → 履约看板', 'Custom → Kanban')
+                        ? paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
+                          ? t('定制单 → 履约看板', 'Custom → Kanban')
+                          : t('高定订单 → 订单详情', 'Custom → Detail')
                         : order.order_kind === 'invoice'
                           ? t('支付账单 → 账单详情', 'Payment Bill → Detail')
                           : t('现货单 → 订单详情', 'Standard → Detail')}
