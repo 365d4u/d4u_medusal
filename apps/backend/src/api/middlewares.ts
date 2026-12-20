@@ -13,6 +13,7 @@ import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integra
 import { authenticateStaffIam, guardPassword, legacyFeishu, logoutOnNativeSessionDelete } from '../modules/staff-iam/http'
 import { limitPaymentReturns } from '../lib/payment-return-limit'
 import { limitTrackingIp } from '../lib/tracking/store-http'
+import { readSmsConsent } from '../lib/sms-consent-http'
 
 const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
   res.setHeader('Cache-Control','private, no-store, max-age=0')
@@ -35,6 +36,8 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 
 export default defineMiddlewares({ routes: [
   { matcher: '/', middlewares: [crmIntegrationAccess] },
+  { matcher: '/store/sms-consent', method: 'POST', bodyParser: false, middlewares: [privateStoreHeaders, readSmsConsent] },
+  { matcher: '/admin/sms-consent-submissions', method: 'GET', middlewares: [privateStoreHeaders] },
   { matcher: '/store/tracking/*', method:'POST', bodyParser:{sizeLimit:'32kb'}, middlewares:[privateStoreHeaders,limitTrackingIp,validateCartBearer] },
   { matcher: '/store/carts', middlewares: [validateCartBearer] },
   { matcher: '/store/carts/:id', middlewares: [requireCartAccess('path')] },
