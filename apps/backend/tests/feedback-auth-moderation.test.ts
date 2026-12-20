@@ -47,10 +47,10 @@ test('optional feedback auth keeps product discussions, default videos and the b
     for (const authorization of [undefined,'Bearer invalid','Bearer '+sign({...actor,exp:1},jwtSecret),
       'Bearer '+sign({actor_type:'user',actor_id:'staff'},jwtSecret)]) {
       const res = response()
-      const req = {headers:{authorization},scope}
+      const req = {headers:{authorization},scope,body:review}
       let passed = false
       await authenticate(req,res,()=>{ passed=true })
-      if (path==='/store/feedback') {
+      if (path==='/store/feedback' && authorization === undefined) {
         assert.ok(passed)
         assert.equal((await call(feedback,{...req,body:review})).code,400)
         for (const body of [question,{...question,scope:'store_review',company:'bot'},{type:'invalid'},{}]) {

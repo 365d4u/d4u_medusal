@@ -266,6 +266,39 @@ test('default image routes require customer Bearer auth and keep unauthenticated
 const storeScope = { scope:'store_review' }
 const movie = { action:'prepare', bytes:64 }
 
+test('explicit invalid credentials never fall back to guest review or upload access', async () => {
+  const jwtSecret = 'synthetic-secret'
+  const scope = { resolve: () => ({ projectConfig: { http: { jwtSecret } }, debug() {} }) }
+  const expired = 'Bearer ' + sign({...customer('expired'),exp:1},jwtSecret)
+  for (const [path,index,body] of [['/store/feedback',0,{type:'review'}],
+    ['/store/review-media-upload/*',2,storeScope],['/store/review-video-upload',0,storeScope]] as const) {
+    const authenticate = middlewares.routes!.find(r => r.matcher === path)!.middlewares![index] as Function
+    for (const authorization of ['', 'Bearer invalid', expired, 'Bearer ' + sign(staff,jwtSecret)]) {
+      const res = response()
+      const session = authorization === expired ? {auth_context:customer('cookie')} : undefined
+      await authenticate({scope,body,headers:{authorization},session},res,()=>assert.fail('invalid credentials accepted'))
+      assert.equal(res.code,401)
+    }
+  }
+})
+
+test('scoped images cannot inherit a cookie identity while scoped videos keep session auth', async () => {
+  const scope = { resolve: () => ({projectConfig:{http:{jwtSecret:'synthetic-secret'}},debug(){}}) }
+  const actor = customer('cookie')
+  for (const [path,index] of [['/store/review-media-upload/*',2],['/store/review-video-upload',0]] as const) {
+    const authenticate = middlewares.routes!.find(r => r.matcher === path)!.middlewares![index] as Function
+    for (const inherited of [undefined,actor]) {
+      const req = {scope,body:storeScope,headers:{},session:{auth_context:actor},auth_context:inherited}
+      const res = response()
+      let passed = false
+      await authenticate(req,res,()=>{ passed=true })
+      if (path === '/store/review-video-upload') assert.ok(passed && req.auth_context === actor)
+      else if (inherited) assert.ok(!passed && res.code === 401)
+      else assert.ok(passed && !req.auth_context)
+    }
+  }
+})
+
 test('only explicit store review uploads admit guests and scoped requests still enforce customer MFA', async t => {
   fixture(t)
   const jwtSecret = 'synthetic-secret'

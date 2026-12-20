@@ -1511,7 +1511,14 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
     assert.deepEqual(metrics.blurredNodes, [], `${label}: expected zero backdrop-blur on feedback modal/overlay`)
   }
 
-  it('Item 247: unauthenticated clicks across /customer-says & PDP (Write a Review, Ask a Question, Reply) show button loading with 0 modals, redirect directly to /account/login?next=..., and direct ?open=... visits clean URL without loop', async () => {
+  async function expectGuestReview(page: Page, search = '') {
+    await page.locator('[data-review-submission-mode="guest"] #pdp-review-email').waitFor({ state: 'visible', timeout: 13000 })
+    assert.equal(page.url(), origin + '/customer-says' + search)
+    assert.equal(await page.locator('[role="dialog"]').count(), 1)
+    assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
+  }
+
+  it('Item 247: guests can write store reviews, PDP actions redirect to login and direct ?open=... visits clean URL without a loop', async () => {
     for (const [label, viewport] of [
       ['desktop', { width: 1440, height: 900 }],
       ['mobile', { width: 390, height: 844 }],
@@ -1520,7 +1527,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       try {
         const { page } = session
 
-        // 1. /customer-says?rating=5 -> delayed first session probe -> button shows loading/disabled with ZERO modal -> direct redirect
+        // 1. Keep the modal closed during the probe, then open the guest form in place.
         const firstProbeBarrier = { release: null as (() => void) | null }
         let firstProbeIntercepted = false
         await page.route('**/account/api/auth/session', async (route) => {
@@ -1551,14 +1558,8 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
 
         firstProbeBarrier.release?.()
-        await page.waitForURL(
-          (u) =>
-            u.pathname === '/account/login' &&
-            u.searchParams.get('next') === '/customer-says?rating=5&open=review'
-        )
-        assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
-        assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
-        await assertCleanVisualInvariants(page, `${label} /account/login after /customer-says click`)
+        await expectGuestReview(page, '?rating=5')
+        await assertCleanVisualInvariants(page, `${label} /customer-says guest form`)
 
         if (label === 'desktop') {
           await page.waitForTimeout(260)
@@ -1679,18 +1680,12 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
   })
 
   it('Item 247: signing in from direct-login redirects smoothly auto-opens the intended writable modal (/customer-says review, PDP review, PDP question, PDP reply target) and strips temporary URL params', async () => {
-    // Flow A: /customer-says?rating=5 Write a Review -> real login -> auto-opens WriteStoreReviewModal + cleans URL + reload stays closed
+    // Flow A: explicit sign-in with a store review return intent -> modal opens once.
     {
       const session = await createIsolatedPage({ width: 1440, height: 900 })
       try {
         const { page } = session
-        await page.goto('/customer-says?rating=5', { waitUntil: 'load' })
-        await page.locator('[data-customer-says-write-review-trigger="true"]').click()
-        await page.waitForURL(
-          (u) =>
-            u.pathname === '/account/login' &&
-            u.searchParams.get('next') === '/customer-says?rating=5&open=review'
-        )
+        await page.goto('/account/login?next=' + encodeURIComponent('/customer-says?rating=5&open=review'))
 
         await page.locator('#account-email').waitFor({ state: 'visible' })
         await page.locator('#account-email').fill('marcus@example.com')
@@ -1914,13 +1909,11 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       feedbackMode = 'expired_401'
       await page.locator('[data-pdp-write-review-modal="true"] button[type="submit"]').click()
       await page.locator('[data-feedback-reauth-alert="true"]').waitFor({ state: 'visible' })
-      assert.equal(
-        await page.locator('[data-feedback-reauth-cta="true"]').getAttribute('href'),
-        '/account/login?next=%2Fcustomer-says%3Frating%3D5%26open%3Dreview'
-      )
+      const reauthHref = await page.locator('[data-feedback-reauth-cta="true"]').getAttribute('href')
+      assert.equal(reauthHref, '/account/login?next=%2Fcustomer-says%3Frating%3D5%26open%3Dreview')
       assert.equal(await page.locator('#pdp-review-content').inputValue(), draftText)
 
-      // 3. P1-2 + Item 247: Closing & re-clicking after 401 MUST re-probe session (strictly 1 request from /customer-says) and redirect straight to /account/login (zero modal)
+      // 3. Reopening after 401 probes once. A new guest form must not inherit the account draft.
       let customerSaysSessionProbesAfter401 = 0
       await page.route('**/account/api/auth/session', async (route) => {
         const referer = route.request().headers()['referer'] ?? ''
@@ -1938,14 +1931,11 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
 
       feedbackMode = 'pending'
       await page.locator('[data-customer-says-write-review-trigger="true"]').click()
-      await page.waitForURL(
-        (u) =>
-          u.pathname === '/account/login' &&
-          u.searchParams.get('next') === '/customer-says?rating=5&open=review'
-      )
+      await expectGuestReview(page, '?rating=5')
       await page.unroute('**/account/api/auth/session')
-      assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
-      assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
+      assert.equal(await page.locator('#pdp-review-content').inputValue(), '')
+      assert.equal(await page.locator('#pdp-review-name').inputValue(), '')
+      assert.equal(await page.locator('button[aria-label="Remove attachment"]').count(), 0)
       assert.equal(
         customerSaysSessionProbesAfter401,
         1,
@@ -1953,6 +1943,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       )
 
       // 4. P1-1 + Item 247: Sign in as SAME account on real /account/login -> return to /customer-says?rating=5 -> modal AUTO-OPENS with draft restored & URL cleaned!
+      await page.goto(reauthHref)
       await page.locator('#account-email').waitFor({ state: 'visible' })
       await page.locator('#account-email').fill('marcus@example.com')
       await page.locator('button', { hasText: 'Sign in with password' }).click()
@@ -2309,12 +2300,12 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
     }
   })
 
-  it('Item 247 R2 (P2-1 + P2-2): deduplicates cached-guest double-clicks to 1 login request across all 4 entries and cleans temporary URL params when intent probe turns stale', async () => {
+  it('Item 247 R2 (P2-1 + P2-2): cached guest double-clicks open one store modal or one PDP login and stale intents clean URL params', async () => {
     const session = await createIsolatedPage({ width: 1440, height: 900 })
     try {
       const { page } = session
 
-      // --- Part A (P2-1): Cached guest double-click across all 4 entry points emits strictly 1 /account/login navigation request ---
+      // --- Part A (P2-1): Cached guest double-click across all 4 entry points ---
       // Seed shared cache as guest via direct ?open=review visit on /customer-says
       await page.goto('/customer-says?open=review', { waitUntil: 'load' })
       await page.waitForFunction(
@@ -2354,12 +2345,8 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         ;(el as HTMLButtonElement).click()
         ;(el as HTMLButtonElement).click()
       })
-      await page.waitForURL(
-        (u) =>
-          u.pathname === '/account/login' &&
-          u.searchParams.get('next') === '/customer-says?open=review'
-      )
-      assert.equal(loginNavRequests, 1, '/customer-says cached double-click must emit strictly 1 login nav request')
+      await expectGuestReview(page)
+      assert.equal(loginNavRequests, 0, 'A store review must not trigger login')
       assert.equal(sourceSessionProbes, 0)
 
       // 2. Navigate via SPA to PDP (use goBack + link or fresh seed on PDP)
@@ -2490,7 +2477,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
   })
 
   it('Item 247 R2 (P1-2): hung session probe aborts after overall timeout, unlocks button on both same-page and cross-page SPA navigation, and succeeds on retry', async () => {
-    // 1. Same-page hang on /customer-says -> real timeout unlocks button & shows inline retry -> retry redirects to /account/login
+    // 1. A timed-out probe unlocks the button and opens a guest form. Reopening probes again.
     {
       const session = await createIsolatedPage({ width: 1440, height: 900 })
       const releaseHangs: Array<() => void> = []
@@ -2521,20 +2508,12 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         assert.equal(await page.locator('[role="dialog"]').count(), 0)
 
         // Wait for the real 8000ms AbortController timeout to release the slot & button
-        await page
-          .locator('[data-feedback-auth-probe-error="true"]')
-          .waitFor({ state: 'visible', timeout: 13000 })
+        await expectGuestReview(page, '?rating=5')
         assert.equal(await btn.isDisabled(), false)
         assert.equal(await btn.getAttribute('aria-busy'), 'false')
-        assert.equal(await page.locator('[role="dialog"]').count(), 0)
-
-        // Retry succeeds immediately and redirects to /account/login?next=...
-        await page.locator('[data-feedback-auth-probe-retry="true"]').click()
-        await page.waitForURL(
-          (u) =>
-            u.pathname === '/account/login' &&
-            u.searchParams.get('next') === '/customer-says?rating=5&open=review'
-        )
+        await page.keyboard.press('Escape')
+        await btn.click()
+        await expectGuestReview(page, '?rating=5')
         assert.ok(attempt >= 2)
         assert.deepEqual(session.pageErrors, [])
       } finally {
@@ -2543,7 +2522,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       }
     }
 
-    // 2. Cross-page hang: PDP probe hangs -> SPA link to /customer-says -> click Write a Review -> timeout unlocks & retry redirects to /customer-says login target
+    // 2. Cross-page hang: share the PDP probe, then allow a guest review on /customer-says.
     {
       const session = await createIsolatedPage({ width: 1440, height: 900 })
       const releaseHangs: Array<() => void> = []
@@ -2587,22 +2566,16 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         )
 
         // Shared probe times out cleanly instead of hanging forever
-        await page
-          .locator('[data-feedback-auth-probe-error="true"]')
-          .waitFor({ state: 'visible', timeout: 13000 })
+        await expectGuestReview(page)
         assert.equal(await csBtn.isDisabled(), false)
         assert.equal(await csBtn.getAttribute('aria-busy'), 'false')
         assert.equal(sourceAttempts, 1)
 
-        // Retry on /customer-says initiates a fresh probe and redirects straight to /account/login?next=%2Fcustomer-says%3Fopen%3Dreview
+        // Retry on /customer-says initiates a fresh probe.
+        await page.keyboard.press('Escape')
         await csBtn.click()
-        await page.waitForURL(
-          (u) =>
-            u.pathname === '/account/login' &&
-            u.searchParams.get('next') === '/customer-says?open=review'
-        )
+        await expectGuestReview(page)
         assert.equal(sourceAttempts, 2)
-        assert.equal(await page.locator('[role="dialog"]').count(), 0)
         assert.deepEqual(session.pageErrors, [])
       } finally {
         for (const fn of releaseHangs) fn()

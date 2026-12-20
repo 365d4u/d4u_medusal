@@ -21,9 +21,17 @@ import { validateNativeProductVideos } from '../lib/admin-product-video'
 const reviewMediaBytes = express.raw({ type:'application/octet-stream', limit:'10mb', inflate:false })
 const imageUploadJson = express.json({ limit:'4kb', inflate:false })
 
-const optionalCustomer = authenticate('customer',['bearer','session'],{ allowUnauthenticated:true, requireMfa:true })
-function reviewUploadAuth(required: express.RequestHandler): express.RequestHandler {
-  return (req,res,next) => (storeReviewScope(req.body) ? optionalCustomer : required)(req,res,next)
+const customerBearer = authenticate('customer',['bearer'])
+function reviewAuth(methods: ('bearer'|'session')[], allowGuest: (body:unknown)=>boolean): express.RequestHandler {
+  const required = authenticate('customer',methods)
+  const optional = authenticate('customer',methods,{ allowUnauthenticated:true, requireMfa:true })
+  return (req,res,next) => {
+    // Explicit credentials must trigger a 401 on failure, even alongside a valid cookie.
+    if (req.headers?.authorization !== undefined) return customerBearer(req,res,next)
+    // Store-wide auth may already have populated a session identity. Recheck it against this route's methods.
+    if (('auth_context' in req && req.auth_context) || !allowGuest(req.body)) return required(req,res,next)
+    return optional(req,res,next)
+  }
 }
 
 const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
@@ -92,7 +100,7 @@ export default defineMiddlewares({ routes: [
   { matcher: '/admin/store-management/*', bodyParser: {sizeLimit:'10mb'} },
   { matcher: '/store/feedback', method: 'POST', middlewares: [
     // The handler permits guests only for newsletters and store reviews.
-    optionalCustomer, validateAccountAccess(),
+    reviewAuth(['bearer','session'],()=>true), validateAccountAccess(),
   ] },
   { matcher: '/store/review-media', method: 'POST', bodyParser: false, middlewares: [
     authenticate('customer',['bearer','session']), privateStoreHeaders, validateAccountAccess(),
@@ -100,10 +108,10 @@ export default defineMiddlewares({ routes: [
     (req,res,next) => allowReviewMediaRelay() ? reviewMediaBytes(req,res,next) : next(),
   ] },
   { matcher: '/store/review-media-upload/*', method: 'POST', bodyParser: false, middlewares: [
-    privateStoreHeaders, imageUploadJson, reviewUploadAuth(authenticate('customer',['bearer'])), validateAccountAccess(),
+    privateStoreHeaders, imageUploadJson, reviewAuth(['bearer'],storeReviewScope), validateAccountAccess(),
   ] },
   { matcher: '/store/review-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'}, middlewares: [
-    reviewUploadAuth(authenticate('customer',['bearer','session'])), validateAccountAccess(),
+    reviewAuth(['bearer','session'],storeReviewScope), validateAccountAccess(),
   ] },
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/admin/r2-media-upload/*', method: 'POST', bodyParser: false, middlewares: [
