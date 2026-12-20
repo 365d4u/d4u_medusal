@@ -134,10 +134,10 @@ export function CreatePaymentBillSheet({
     setError(null)
     setReceipt(null)
     setCopied(false)
+    setPendingRecovery(null)
     if (clearPendingIntent) {
       idempRef.current = null
       pendingIntentRef.current = null
-      setPendingRecovery(null)
     }
   }, [])
 
@@ -162,6 +162,7 @@ export function CreatePaymentBillSheet({
         setEmail('')
         setNote('')
         setError(null)
+        setPendingRecovery(null)
       }
       return
     }
@@ -345,12 +346,15 @@ export function CreatePaymentBillSheet({
     try {
       const { invoice } = await adminApi.createManualInvoice(check.payload, idempotencyKey)
 
-      // Confirmed creation: clear this intent's idempotency key so future independent creates allocate a fresh key
+      // Confirmed creation: clear this intent's idempotency key & recovery banner even if drawer is currently closed!
       if (idempRef.current?.key === idempotencyKey) {
         idempRef.current = null
       }
       if (pendingIntentRef.current?.key === idempotencyKey) {
         pendingIntentRef.current = null
+      }
+      if (mountedRef.current) {
+        setPendingRecovery(prev => (prev?.key === idempotencyKey ? null : prev))
       }
 
       toast.success(

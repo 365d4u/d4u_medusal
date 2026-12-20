@@ -164,6 +164,7 @@ export function PaymentBillDetailSheet({
 
   const [detail, setDetail] = React.useState<PaymentBillDetail | null>(null)
   const [loading, setLoading] = React.useState(false)
+  const [refreshing, setRefreshing] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   // P1-2: Explicit post-write refresh failure & stale-write lockout
   const [refreshError, setRefreshError] = React.useState<string | null>(null)
@@ -273,6 +274,7 @@ export function PaymentBillDetailSheet({
         setLoading(true)
         setDetail(null)
       }
+      setRefreshing(true)
       setError(null)
       setRefreshError(null)
       if (!opts?.preserveContactError) {
@@ -351,6 +353,7 @@ export function PaymentBillDetailSheet({
       } finally {
         if (getSeq === getSeqRef.current && isCurrentSession(token, target)) {
           setLoading(false)
+          setRefreshing(false)
         }
       }
     },
@@ -383,6 +386,7 @@ export function PaymentBillDetailSheet({
       setDetail(null)
       setError(null)
       setLoading(false)
+      setRefreshing(false)
     }
   }, [open, billSource, billId, loadDetail])
 
@@ -929,15 +933,17 @@ export function PaymentBillDetailSheet({
                   variant="ghost"
                   size="sm"
                   className="h-8 px-2"
+                  disabled={loading || refreshing || anyWriteInFlight}
                   onClick={() =>
                     void loadDetail(billRef, {
                       expectedToken: sessionTokenRef.current,
                       preserveOnError: true,
-                      preserveStatusConflict: Boolean(refreshError && statusConflictNotice),
-                      preserveContactError: Boolean(refreshError && contactError),
+                      preserveStatusConflict: Boolean(statusConflictNotice),
+                      preserveContactError: Boolean(contactError),
                     })
                   }
                   aria-label={t('刷新详情', 'Refresh detail')}
+                  data-testid="detail-header-refresh-btn"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                 </Button>
@@ -1013,6 +1019,7 @@ export function PaymentBillDetailSheet({
                             size="sm"
                             variant="outline"
                             className="bg-background"
+                            disabled={refreshing}
                             onClick={() =>
                               void loadDetail(billRef, {
                                 expectedToken: sessionTokenRef.current,

@@ -2036,6 +2036,138 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
         (document.querySelector('[data-testid="bills-pagination-summary"]')?.textContent || '').includes('1–')
       )
       state.extraSyntheticBillsCount = 0
+      await page.click('[data-testid="bills-date-all"]')
+      await page.waitForSelector('[data-testid="payment-bills-table"]')
+
+      // 7) R3 P1: Closed-sheet 201 completion MUST clear pendingRecovery so next New Bill shows NO stale draft/in-flight banner!
+      // 7a) 503 -> retry held -> Back closes sheet -> 201 resolves while closed -> click New Bill -> clean blank form, fresh key!
+      const createsBeforeR3A = state.capturedCreates.length
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
+      await page.fill('[data-testid="create-bill-amount"]', '180')
+      state.failNextCreateWith503 = true
+      await page.click('[data-testid="create-bill-submit"]')
+      await page.waitForSelector('[data-testid="create-bill-error"]')
+      const r3Key1 = state.capturedCreates[createsBeforeR3A].idempotencyKey
+      assert.ok(r3Key1, 'Expected initial key on 503 attempt')
+
+      state.armHoldNextCreate()
+      await page.click('[data-testid="create-bill-submit"]')
+      await state.createStartedPromise
+      assert.equal(
+        state.capturedCreates[createsBeforeR3A + 1].idempotencyKey,
+        r3Key1,
+        'Retry after 503 must reuse same key'
+      )
+      await page.goBack()
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+      const rowsBeforeR3ARelease = await page.locator('[data-testid^="bill-row-"]').count()
+      state.releaseHeldCreate?.()
+      await page.waitForFunction(
+        prevCount => document.querySelectorAll('[data-testid^="bill-row-"]').length > prevCount,
+        rowsBeforeR3ARelease
+      )
+
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
+      assert.equal(
+        await page.locator('[data-testid="create-bill-pending-recovery"]').count(),
+        0,
+        'Reopening New Bill after closed-sheet 201 MUST NOT show stale 503 recovery banner'
+      )
+      assert.equal(await page.inputValue('[data-testid="create-bill-amount"]'), '')
+      await page.fill('[data-testid="create-bill-amount"]', '185')
+      await page.click('[data-testid="create-bill-submit"]')
+      await page.waitForSelector('[data-testid="created-bill-payment-url"]')
+      assert.notEqual(
+        state.capturedCreates[createsBeforeR3A + 2].idempotencyKey,
+        r3Key1,
+        'Independent create after closed-sheet 201 MUST allocate a fresh Idempotency-Key'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+
+      // 7b) Held create -> Back -> Forward (shows in-flight banner) -> Back again -> 201 resolves while closed -> click New Bill -> NO stale in-flight banner!
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
+      await page.fill('[data-testid="create-bill-amount"]', '195')
+      state.armHoldNextCreate()
+      await page.click('[data-testid="create-bill-submit"]')
+      await state.createStartedPromise
+
+      await page.goBack()
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+      await page.goForward()
+      await page.waitForSelector('[data-testid="create-bill-pending-recovery"]')
+      await page.goBack()
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+
+      const rowsBeforeR3BRelease = await page.locator('[data-testid^="bill-row-"]').count()
+      state.releaseHeldCreate?.()
+      await page.waitForFunction(
+        prevCount => document.querySelectorAll('[data-testid^="bill-row-"]').length > prevCount,
+        rowsBeforeR3BRelease
+      )
+
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
+      await page.waitForURL(u => u.searchParams.get('action') === 'new')
+      assert.equal(
+        await page.locator('[data-testid="create-bill-pending-recovery"]').count(),
+        0,
+        'Reopening New Bill after Back->Forward->Back closed-sheet 201 MUST NOT show stale in-flight banner'
+      )
+      assert.equal(await page.inputValue('[data-testid="create-bill-amount"]'), '')
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+      await page.waitForURL(u => !u.searchParams.has('action'))
+
+      // 8) R3 P2: Header refresh button is disabled during slow 409 reload AND preserves status conflict notice across 200 / 503 / retry!
+      const headerRefresh409Num = await createFreshUnpaidBill('R3 Header Refresh 409 Bill', '140', 'hr409@example.com')
+      await page.click(`[data-testid="bill-row-medusa_invoice:${headerRefresh409Num}"]`)
+      await page.waitForSelector('[data-testid="detail-resend-email"]')
+      state.return409PaidOnResendOnceFor = headerRefresh409Num
+      state.armHoldNextDetailGetFor(`medusa_invoice:${headerRefresh409Num}`)
+      await page.click('[data-testid="detail-resend-email"]')
+      await state.detailGetStartedPromise
+
+      assert.equal(await page.locator('[data-testid="detail-status-conflict-notice"]').count(), 1)
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0)
+      assert.equal(
+        await page.locator('[data-testid="detail-header-refresh-btn"]').isDisabled(),
+        true,
+        'Header refresh button MUST be disabled while slow post-409 reload is in flight'
+      )
+
+      state.releaseHeldDetailGet?.()
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="detail-header-refresh-btn"]') as HTMLButtonElement | null
+        return Boolean(btn && !btn.disabled)
+      })
+      assert.equal(await page.locator('[data-testid="detail-status-conflict-notice"]').count(), 1)
+
+      // Manual header refresh returning 200 MUST keep status conflict notice
+      await page.click('[data-testid="detail-header-refresh-btn"]')
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('[data-testid="detail-header-refresh-btn"]') as HTMLButtonElement | null
+        return Boolean(btn && !btn.disabled)
+      })
+      assert.equal(
+        await page.locator('[data-testid="detail-status-conflict-notice"]').count(),
+        1,
+        'Manual header refresh after 409 MUST preserve status conflict notice'
+      )
+
+      // Manual header refresh returning 503 + Reload button MUST still preserve status conflict notice
+      state.failNextDetailGetFor = `medusa_invoice:${headerRefresh409Num}`
+      await page.click('[data-testid="detail-header-refresh-btn"]')
+      await page.waitForSelector('[data-testid="detail-refresh-error"]')
+      assert.equal(await page.locator('[data-testid="detail-status-conflict-notice"]').count(), 1)
+      await page.click('[data-testid="detail-reload-btn"]')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="detail-refresh-error"]').length === 0)
+      assert.equal(await page.locator('[data-testid="detail-status-conflict-notice"]').count(), 1)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
     })
 
     await context.close()

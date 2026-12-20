@@ -355,7 +355,7 @@ function PaymentBillsContent() {
 
   const handleCreateOpenChange = (nextOpen: boolean) => {
     setCreateOpen(nextOpen)
-    if (!nextOpen && searchParams.get('action') === 'new') {
+    if (!nextOpen) {
       updateUrlParams({ action: null }, 'replace')
     }
   }
