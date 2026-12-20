@@ -20,8 +20,10 @@ export function invoiceMailKey(environment:string,number:string|number,recipient
 }
 export function renderInvoiceEmail(invoice:any,origin:string){
  const link=new URL(invoice.payment_url)
- if(invoice.payment_url!==origin+link.pathname||!link.pathname.startsWith('/pay/')||
-    parseUnifiedInvoiceDisplayId(link.pathname.slice('/pay/'.length))!==Number(invoice.display_id))throw Error('Invalid invoice email payment URL')
+ const shared=/^\/payit\/([1-9]\d*)\/wc_order_[A-Za-z0-9]{13}$/.exec(link.pathname)
+ const valid=shared ? shared[1]===String(invoice.display_id) :
+   link.pathname.startsWith('/pay/') && parseUnifiedInvoiceDisplayId(link.pathname.slice('/pay/'.length))===Number(invoice.display_id)
+ if(invoice.payment_url!==origin+link.pathname||!valid)throw Error('Invalid invoice email payment URL')
  const price = '$' + Number(invoice.amount).toFixed(2)
  const products = invoice.items.map((i:any) => `${i.title} × ${i.quantity}`).join(', ')
  const note = String(invoice.customer_note || '').trim()

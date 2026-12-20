@@ -1,9 +1,12 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { Connection, Row } from '../customization/store'
+import { feishuIdentity, type FeishuUser } from '../../lib/feishu-access'
+import { currentFeishuPermissions } from '../../lib/staff-access'
 import { sha256 } from '../payment-shared/security'
 import { iamClient, type Identity } from './client'
 import type { IamConfig } from './config'
+import { LEGACY_SSO_ORIGIN } from './legacy-sso'
 import { eraseTokens, lockSession, pool, remember, safeAvatarUrl, transaction } from './store'
 
 export const randomToken = () => randomBytes(32).toString('base64url')
@@ -42,6 +45,17 @@ export async function login(scope: MedusaContainer, config: IamConfig, data: Ide
       JSON.stringify(data.scopes),data.expiresAt,Math.floor(tokens.expires_in*1000)])
     return sid
   })
+}
+
+export async function loginLegacySso(config: IamConfig, staff: FeishuUser, expiresAt: number) {
+  const { admin_id: userId } = await currentFeishuPermissions(staff)
+  if (!userId || expiresAt <= Date.now()) return null
+  const id = randomUUID(), sid = randomToken()
+  await pool().query(`INSERT INTO d4u_staff_iam_session
+    (id,session_token_hash,issuer,subject,iam_session_id,client_id,user_id,access_token_enc,scopes_json,expires_at)
+    VALUES ($1,$2,$3,$4,$1,$5,$6,$7,'[]',$8)`, [id,sha256(sid),LEGACY_SSO_ORIGIN,feishuIdentity(staff),
+    config.appOrigin,userId,seal(config.key,'access:'+id,JSON.stringify(staff)),new Date(expiresAt)])
+  return sid
 }
 
 const notRevoked = `s.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM d4u_staff_iam_revoked_session r
@@ -87,6 +101,23 @@ async function validateOnline(config: IamConfig, hash: string, apps: boolean) {
   const db = pool()
   let { rows: [s] } = await db.query(active,[hash])
   if (!s) return null
+  if (s.issuer === LEGACY_SSO_ORIGIN) {
+    if (!config.legacySsoSecret || s.client_id !== config.appOrigin || +new Date(s.expires_at) <= Date.now())
+      return invalidate(db,s.id)
+    const credential = openSessionToken(config.key,s,'access')
+    if (!credential) return invalidate(db,s.id)
+    const staff: FeishuUser = JSON.parse(credential)
+    const { admin_id: userId } = await currentFeishuPermissions(staff)
+    if (!userId || userId !== s.user_id || !(await db.query(active,[hash])).rows.length)
+      return invalidate(db,s.id)
+    return {
+      refreshed: false, localSessionExpiresAt: new Date(s.expires_at).toISOString(),
+      context: { actor_id: userId, actor_type: 'user', auth_identity_id: 'sso:'+s.subject,
+        auth_provider: 'staff-sso', app_metadata: { user_id: userId }, user_metadata: {} },
+      profile: { subject: s.subject, display_name: staff.name || 'Feishu staff', email: null, avatar_url: null },
+      applications: undefined,
+    }
+  }
   if (s.issuer !== config.issuer || s.client_id !== config.clientId) return invalidate(db,s.id)
   const client = iamClient(config)
   let data: Identity | null = null

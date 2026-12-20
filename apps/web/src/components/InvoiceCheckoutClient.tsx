@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { Lock } from 'lucide-react'
 import { ComplianceAssurance } from '@/components/ComplianceAssurance'
-import { OceanEmbeddedPanel } from '@/components/checkout/OceanEmbeddedPanel'
+import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
+import { InvoiceAddressFields, InvoiceHeader, InvoiceOrder } from '@/components/invoice/InvoiceOrder'
+import styles from '@/components/invoice/OrderPay.module.css'
 import { submitHostedApplePay } from '@/lib/store-api'
 import { installmentMethod, installmentUrl } from '@/lib/installments'
 import { InstallmentBadge } from '@/components/checkout/InstallmentBadge'
@@ -13,8 +14,6 @@ import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
-import { Input, Select } from '@/components/ui/Input'
-import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import { formatDateTime, toSafeHttpUrl } from '@/lib/format'
 import {
   beginInvoicePaymentSession,
@@ -52,9 +51,31 @@ import {
 import { trackPaymentCardViewed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
+const cardProvider = 'pp_oceanpayment_oceanpayment'
+const methodOrder = [
+  'pp_paypal_paypal', cardProvider, 'pp_oceanpayment-applepay_oceanpayment',
+  'pp_oceanpayment-klarna_oceanpayment', 'pp_oceanpayment-afterpay_oceanpayment',
+]
+const emptyFields: Record<string, string> = {}
+
 interface InvoiceCheckoutClientProps {
   token: string
   initialPaymentReturn?: boolean
+  receiptMode?: boolean
+}
+
+function revealInvoiceControl(element: HTMLElement | null) {
+  if (!element) return
+  element.focus({ preventScroll: true })
+  element.scrollIntoView({ block: 'center', behavior: 'instant' })
+}
+
+function paidWith(provider: string) {
+  return installmentMethod(provider) ?? ({
+    pp_paypal_paypal: 'PayPal',
+    pp_oceanpayment_oceanpayment: 'Debit or credit card',
+    'pp_oceanpayment-applepay_oceanpayment': 'Apple Pay',
+  } as Record<string, string>)[provider]
 }
 
 type QueryKind = 'load' | 'refresh' | 'status' | 'details' | 'version' | 'verify'
@@ -95,7 +116,7 @@ function clearPaymentReturnQueryParam(paymentPath?: string) {
     const current = new URL(window.location.href)
     if (!current.searchParams.has('payment_return')) return
     const target =
-      paymentPath && paymentPath.startsWith('/pay/')
+      !current.pathname.startsWith('/payit/') && paymentPath && paymentPath.startsWith('/pay/')
         ? paymentPath
         : current.pathname
     window.history.replaceState(null, '', target)
@@ -107,6 +128,7 @@ function clearPaymentReturnQueryParam(paymentPath?: string) {
 export function InvoiceCheckoutClient({
   token,
   initialPaymentReturn = false,
+  receiptMode = false,
 }: InvoiceCheckoutClientProps) {
   const [invoice, setInvoice] = useState<PublicInvoiceView | null>(null)
   const [loadError, setLoadError] = useState<{
@@ -133,6 +155,12 @@ export function InvoiceCheckoutClient({
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [savedChoice, setSavedChoice] = useState<string | null>(null)
   const [oceanSession, setActiveOceanSession] = useState<ActiveOceanSession | null>(null)
+  const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
+  const [pendingMethod, setPendingMethod] = useState<InvoiceProviderId | null>(null)
+  const [cardEpoch, setCardEpoch] = useState(0)
+  const lastChoice = useRef<string | null>(null)
+  const paymentPath = '/pay/' + encodeURIComponent(token)
+  const receiptPath = paymentPath + '/thank-you'
 
   const busy = operation !== null
   const submitting = operation === 'payment'
@@ -141,10 +169,15 @@ export function InvoiceCheckoutClient({
   const loading = !invoice && !loadError
   const billingCountry = (sameAddress ? shipping : billing).country_code
   const availableMethods = useMemo(
-    () => invoice ? resolveInvoicePaymentMethods(invoice, applePaySupported, billingCountry) : [],
+    () => invoice ? resolveInvoicePaymentMethods(invoice, applePaySupported, billingCountry)
+      .sort((a,b) => methodOrder.indexOf(a.id) - methodOrder.indexOf(b.id)) : [],
     [invoice, applePaySupported, billingCountry]
   )
-  const selectedProvider = invoice ? pickDefaultInvoiceProvider(invoice, availableMethods) : null
+  // Open the selected row immediately. Only enable checkout after the server confirms the method.
+  const selectedProvider = switchingMethod && pendingMethod ? pendingMethod
+    : invoice ? pickDefaultInvoiceProvider(invoice, availableMethods) : null
+  const cardSelected = selectedProvider === cardProvider
+  const cardSandbox = invoice?.payment_config?.ocean_sandbox !== false
   const choice = invoice ? paymentChoiceKey(invoice) : null
   const detailsLocked = savedChoice !== null && savedChoice === choice
   const fieldsDisabled = busy || detailsLocked
@@ -158,7 +191,17 @@ export function InvoiceCheckoutClient({
       : null
 
   useEffect(() => {
-    if (!invoice || !invoice.id) return
+    if (activeOceanSession?.method === 'ApplePay') revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
+  }, [activeOceanSession])
+
+  useEffect(() => {
+    if (!submitError) return
+    if (!document.querySelector('[data-testid="invoice-unpaid-checkout"] [aria-invalid="true"]:not(:disabled)'))
+      revealInvoiceControl(document.getElementById('invoice-error-message'))
+  }, [submitError])
+
+  useEffect(() => {
+    if (receiptMode || !invoice || !invoice.id) return
     if (trackedInvoiceIdRef.current === invoice.id) return
     trackedInvoiceIdRef.current = invoice.id
 
@@ -174,7 +217,7 @@ export function InvoiceCheckoutClient({
         price_cents: Math.max(0, Math.round(item.unit_price * 100)),
       })),
     })
-  }, [invoice])
+  }, [invoice, receiptMode])
 
   // The ref acquires the lock synchronously, even before React paints disabled
   // controls. Only the owner can publish a snapshot or release the lock.
@@ -204,8 +247,14 @@ export function InvoiceCheckoutClient({
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
       setActiveOceanSession(null)
-      clearPaymentReturnQueryParam(loaded.payment_path)
+      if (loaded.status === 'paid' && owner.kind !== 'load' && !receiptMode) {
+        window.location.replace(receiptPath)
+      } else if (!receiptMode) clearPaymentReturnQueryParam(loaded.payment_path)
     }
+    const nextChoice = paymentChoiceKey(loaded)
+    // Keep the preparing frame across our own method change. Invalidate it on external changes.
+    if (lastChoice.current !== nextChoice && owner.kind !== 'method') setCardEpoch(n => n + 1)
+    lastChoice.current = nextChoice
     setInvoice(loaded)
     setLoadError(null)
     setSavedChoice(previous => loaded.status !== 'failed' && previous === paymentChoiceKey(loaded) ? previous : null)
@@ -218,7 +267,7 @@ export function InvoiceCheckoutClient({
     setEmailError(null)
     setShippingErrors({})
     setBillingErrors({})
-  }, [])
+  }, [receiptMode, receiptPath])
 
   // Recovery reads share the failing operation's lock. A closed-invoice error
   // cannot be undone by a stale unpaid read, even when the user retries.
@@ -233,7 +282,7 @@ export function InvoiceCheckoutClient({
       if (!canPayInvoice(latest.status)) return
       if (kind === 'verify' && latest.status === 'unpaid') {
         setPendingReturnNotice(
-          'Your payment has not been confirmed yet. Please check again before submitting a new payment.'
+          'We are checking your payment automatically. Please keep this page open and do not pay again.'
         )
       } else if (kind === 'details' && latest.status === 'unpaid') {
         setSavedChoice(paymentChoiceKey(latest))
@@ -272,11 +321,73 @@ export function InvoiceCheckoutClient({
 
   useEffect(() => {
     setApplePaySupported(detectApplePaySupport())
-    const returning = initialPaymentReturn ||
-      new URLSearchParams(window.location.search).get('payment_return') === '1'
+    const returning = !receiptMode && (initialPaymentReturn ||
+      new URLSearchParams(window.location.search).get('payment_return') === '1')
     void runQuery(returning ? 'verify' : 'load')
     return () => { activeRef.current = null }
-  }, [initialPaymentReturn, runQuery])
+  }, [initialPaymentReturn, receiptMode, runQuery])
+
+  const awaitingReturn = !!pendingReturnNotice ||
+    (loadError?.retry === 'verify' && loadError.status !== 404)
+  useEffect(() => {
+    const status = invoice?.status
+    if (!awaitingReturn && status !== 'on_hold' && status !== 'unpaid') return
+    let stopped = false
+    let reading = false
+    let readAgain = false
+    let retries = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let events: EventSource | undefined
+    // A gateway can notify Medusa after the browser returns. Events are only
+    // hints. Never replay capture or trust a browser event as evidence of payment.
+    const schedule = (ms: number) => {
+      clearTimeout(timer)
+      if (!stopped && !terminalRef.current) timer = setTimeout(check, ms)
+    }
+    async function check() {
+      if (stopped || terminalRef.current) return
+      if (reading) { readAgain = true; return }
+      if (activeRef.current && activeRef.current.kind !== 'ocean') return schedule(800)
+      reading = true
+      try {
+        const { invoice: next } = await fetchInvoiceByToken(token)
+        if (stopped || terminalRef.current) return
+        if (next.status === 'unpaid' || next.status === status) return
+        // A verified capture can precede the embedded SDK callback.
+        if (activeRef.current?.kind === 'ocean' && next.status === 'paid') finish(activeRef.current)
+        const owner = begin('refresh')
+        if (!owner) { readAgain = true; return }
+        try { applySnapshot(owner, next) } finally { finish(owner) }
+      } catch {
+        // A failed read must not clear the buyer's form or an active card iframe.
+      } finally {
+        reading = false
+        if (readAgain) { readAgain = false; schedule(800) }
+        else schedule(awaitingReturn ? Math.min(15000, 1500 * 2 ** ++retries) : 30000)
+      }
+    }
+    // Unopened Woo links have no Medusa payment collection to subscribe to.
+    if (!invoice?.id?.startsWith('woo_') && typeof EventSource === 'function') {
+      events = new EventSource('/pay/api/invoices/' + encodeURIComponent(token) + '/events')
+      events.addEventListener('payment-status', event => {
+        try {
+          const current = JSON.parse(event.data).status
+          if (current !== status && current !== 'unpaid') void check()
+        } catch { /* the fallback read still runs */ }
+      })
+    }
+    schedule(awaitingReturn ? 1200 : 30000)
+    const resume = () => { if (document.visibilityState === 'visible') void check() }
+    window.addEventListener('online', resume)
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      events?.close()
+      window.removeEventListener('online', resume)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [applySnapshot, awaitingReturn, begin, finish, invoice?.id, invoice?.status, token])
 
   useEffect(() => subscribeSessionChanges(() => {
     // No account lookup. An SDK submission owns its form until callback.
@@ -306,7 +417,9 @@ export function InvoiceCheckoutClient({
       if (isInvoiceTerminalError(err)) await query(owner, 'status')
       else if (isInvoiceOpenPaymentError(err)) await query(owner, 'details')
       else if (isInvoiceVersionConflictError(err)) await query(owner, 'version')
-      else setSubmitError(describeInvoiceError(err))
+      else setSubmitError(navigator.onLine === false
+        ? 'You are offline. Reconnect and check your payment status before continuing.'
+        : describeInvoiceError(err))
     } finally {
       finish(owner)
     }
@@ -315,6 +428,7 @@ export function InvoiceCheckoutClient({
   const handleSelectMethod = async (nextProvider: InvoiceProviderId) => {
     if (!invoice || !canPayInvoice(invoice.status) || nextProvider === selectedProvider || loadError) return
     await runMutation('method', async owner => {
+      setPendingMethod(nextProvider)
       const result = await switchInvoicePaymentMethod(token, {
         provider_id: nextProvider,
         payment_version: invoice.payment_choice.version,
@@ -335,15 +449,18 @@ export function InvoiceCheckoutClient({
   )
 
   const handleOceanProcessing = useCallback((processing: boolean) => {
-    if (processing) begin('ocean')
+    // Hand the lock to the same card frame without briefly enabling a second submit.
+    if (processing && activeRef.current?.kind === 'payment') {
+      activeRef.current = { kind: 'ocean' }
+      setOperation('ocean')
+    } else if (processing) begin('ocean')
     else if (activeRef.current?.kind === 'ocean') finish(activeRef.current)
   }, [begin, finish])
 
   const handleSubmitPayment = async () => {
     if (!invoice || !canPayInvoice(invoice.status) || !selectedProvider || busy || loadError) return
-    if (activeOceanSession) {
-      document.getElementById('invoice-ocean-panel')
-        ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (activeOceanSession?.method === 'ApplePay') {
+      revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
       return
     }
 
@@ -359,11 +476,25 @@ export function InvoiceCheckoutClient({
       Object.values(nextBillingErrors)[0]
     if (fieldError) {
       setSubmitError(fieldError)
+      // React can batch identical error messages on consecutive taps.
+      requestAnimationFrame(() => revealInvoiceControl(document.querySelector<HTMLElement>(
+        '[data-testid="invoice-unpaid-checkout"] [aria-invalid="true"]:not(:disabled)'
+      )))
       return
     }
     if (!termsAccepted) {
       setTermsError('Please confirm your agreement to continue.')
       setSubmitError('Please confirm the terms and refund policy before paying.')
+      revealInvoiceControl(document.getElementById('invoice-terms'))
+      return
+    }
+    if (cardSelected && !inlineCard) {
+      revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
+      return
+    }
+    if (activeOceanSession?.method === 'Credit Card') {
+      if (!inlineCard?.submit(activeOceanSession.fields, activeOceanSession.sandbox))
+        setSubmitError('Please wait for the secure card form and try again.')
       return
     }
 
@@ -458,59 +589,47 @@ export function InvoiceCheckoutClient({
           submitHostedApplePay(fields, session.data.sandbox)
           return
         }
+        const sandbox = session.data.sandbox ?? (current.payment_config?.ocean_sandbox !== false)
+        if (selectedProvider === cardProvider) {
+          if (sandbox !== cardSandbox || !inlineCard?.submit(fields, sandbox)) {
+            setSubmitError('The secure card form changed. Please review your details and try again.')
+            return
+          }
+        }
         setActiveOceanSession({
           id: session.id,
           choice: sessionChoice,
           formSnapshot,
           providerId: selectedProvider,
           method: selectedProvider === 'pp_oceanpayment-applepay_oceanpayment' ? 'ApplePay' : 'Credit Card',
-          sandbox: session.data.sandbox ?? (current.payment_config?.ocean_sandbox !== false),
+          sandbox,
           fields,
         })
       }
     })
   }
 
-  const shippingStateRequired =
-    shipping.country_code.toUpperCase() === 'US' ||
-    shipping.country_code.toUpperCase() === 'CA'
-  const billingStateRequired =
-    billing.country_code.toUpperCase() === 'US' ||
-    billing.country_code.toUpperCase() === 'CA'
+  function editAddress(kind: 'shipping' | 'billing', key: keyof InvoiceAddressFormState, value: string) {
+    const update = kind === 'shipping' ? setShipping : setBilling
+    const clear = kind === 'shipping' ? setShippingErrors : setBillingErrors
+    update(prev => ({ ...prev, [key]: value, ...(key === 'country_code' && { province: '' }) }))
+    clear(prev => ({ ...prev, [key]: undefined, ...(key === 'country_code' && { province: undefined }) }))
+    setSubmitError(null)
+    setActiveOceanSession(null)
+  }
 
-  const formattedTotal = invoice
-    ? formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)
-    : '—'
-  const totalQuantity = useMemo(
-    () =>
-      (invoice?.items ?? []).reduce(
-        (sum, item) => sum + (Number.isFinite(item.quantity) ? item.quantity : 1),
-        0
-      ),
-    [invoice?.items]
-  )
-
-  const primaryButtonLabel = useMemo(() => {
-    if (submitting) return 'Connecting to Secure Gateway…'
-    if (activeOceanSession) {
-      return activeOceanSession.method === 'ApplePay'
-        ? 'Complete Apple Pay Above'
-        : 'Enter Card Details on Left'
-    }
-    if (!selectedProvider) return 'Payment Unavailable'
-    const plan = installmentMethod(selectedProvider)
-    if (plan) return `Continue with ${plan} · ${formattedTotal}`
-    if (selectedProvider === 'pp_paypal_paypal') {
-      return `Pay ${formattedTotal} with PayPal`
-    }
-    if (selectedProvider === 'pp_oceanpayment-applepay_oceanpayment') {
-      return `Continue with Apple Pay · ${formattedTotal}`
-    }
-    return `Continue to Card Payment · ${formattedTotal}`
-  }, [submitting, activeOceanSession, selectedProvider, formattedTotal])
+  const formattedTotal = invoice ? formatInvoiceMajorMoney(invoice.amount, invoice.currency_code) : '—'
+  const primaryButtonLabel = submitting || switchingMethod ? 'Please wait…'
+    : operation === 'ocean' ? 'Processing Secure Payment…'
+    : !selectedProvider ? 'Payment Unavailable'
+    : selectedProvider === 'pp_paypal_paypal' ? 'Pay with PayPal'
+    : cardSelected && !inlineCard ? 'Loading card form…'
+    : 'Pay for order'
 
   return (
-    <PageContainer maskSensitiveContent>
+    <>
+    <InvoiceHeader />
+    <PageContainer maskSensitiveContent className={styles.page}>
       {verifyingReturn && !invoice ? (
         <Card
           padding="lg"
@@ -573,9 +692,21 @@ export function InvoiceCheckoutClient({
             ) : null}
           </div>
         </Card>
+      ) : invoice.status === 'paid' && !receiptMode ? (
+        <Card padding="lg" className="mx-auto max-w-xl space-y-4 text-center" data-testid="invoice-already-paid">
+          <Badge variant="success">✓ Paid</Badge>
+          <h1 className="text-2xl font-bold">This order has already been paid</h1>
+          <p>Order #{invoice.display_id} · {formattedTotal}</p>
+          <p className="text-sm">No further payment is needed. Questions?{' '}
+            <a className="underline" href={SITE_CONTACT_CONFIG.email.href}>Contact us</a>
+          </p>
+          <a className="inline-block underline" href={receiptPath}>View receipt</a>
+        </Card>
       ) : invoice.status === 'paid' ? (
         (() => {
           const maskedEmail = maskEmailForReceipt(invoice.email)
+          const receipt = invoice.receipt_payment
+          const method = receipt && paidWith(receipt.provider_id)
           return (
             <div
               className="mx-auto max-w-2xl space-y-6"
@@ -586,14 +717,13 @@ export function InvoiceCheckoutClient({
                   <div>
                     <Badge variant="success">✓ Paid · Payment Receipt</Badge>
                     <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-                      Payment Confirmed
+                      Thank you! Payment confirmed
                     </h1>
                     <p className="mt-1 text-xs text-[#595959] tabular-nums">
                       Order #{invoice.display_id}
-                      {invoice.created_at
-                        ? ` · Issued ${formatDateTime(invoice.created_at)}`
-                        : ''}
+                      {receipt?.paid_at ? ` · Paid ${formatDateTime(receipt.paid_at)}` : ''}
                     </p>
+                    {method && <p className="mt-1 text-sm">Paid with {method}</p>}
                     {maskedEmail ? (
                       <p className="mt-1 text-xs text-[#737373]">
                         Receipt for {maskedEmail}
@@ -706,6 +836,11 @@ export function InvoiceCheckoutClient({
             </div>
           )
         })()
+      ) : receiptMode && canPayInvoice(invoice.status) ? (
+        <Card padding="lg" className="mx-auto max-w-xl space-y-4 text-center">
+          <h1 className="text-2xl font-bold">Payment not confirmed</h1>
+          <a className="underline" href={paymentPath}>Check order status</a>
+        </Card>
       ) : invoice.status === 'on_hold' || invoice.status === 'refunded' ? (
         <Card
           padding="lg"
@@ -763,29 +898,10 @@ export function InvoiceCheckoutClient({
           </div>
         </Card>
       ) : (
-        <div
-          className="space-y-8 pb-24 lg:pb-0"
-          data-testid="invoice-unpaid-checkout"
-        >
-          {/* Header */}
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E5E5] pb-6">
-            <div>
-              <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#595959]">
-                PRIVATE CONCIERGE CHECKOUT · ORDER #{invoice.display_id}
-              </p>
-              <h1 className="mt-2 text-3xl sm:text-4xl font-bold text-[#0B0B0B]">
-                Review &amp; Complete Your Payment
-              </h1>
-              <p className="mt-2 text-sm text-[#595959]">
-                Complete payment securely in one step. Every piece is crafted to
-                order and shipped with insured delivery.
-              </p>
-            </div>
-            <Badge variant="neutral" className="shrink-0 py-1 px-3 tabular-nums">
-              Order #{invoice.display_id}
-            </Badge>
-          </div>
-
+        <div className={styles.invoice} data-testid="invoice-unpaid-checkout">
+          {availableMethods.some(method => method.available && method.id === cardProvider) &&
+            <CardResources sandbox={cardSandbox} />}
+          <InvoiceOrder invoice={invoice} />
           {invoice.status === 'failed' && !activeOceanSession ? (
             <Alert variant="danger" title="Payment Failed">
               Your last payment was unsuccessful. Check your details and try again or choose another payment method.
@@ -812,841 +928,132 @@ export function InvoiceCheckoutClient({
             </Alert>
           ) : null}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Left Column: 1. Locked Items & Advisor Note, 2. Address Form, 3. Payment Method */}
-            <div className="lg:col-span-7 space-y-6">
-              {/* 1. Locked Items Card */}
-              <Card padding="md" className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-lg font-bold text-[#0B0B0B]">
-                    Order Details ({invoice.items.length}{' '}
-                    {invoice.items.length === 1 ? 'item' : 'items'})
-                  </h2>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}
-                    className="text-xs font-medium text-[#595959] hover:text-[#0B0B0B] underline underline-offset-4 disabled:opacity-45 cursor-pointer"
-                  >
-                    Refresh Status
-                  </button>
-                </div>
+          <form noValidate onSubmit={event => { event.preventDefault(); void handleSubmitPayment() }}>
+            {detailsLocked && (
+              <p role="status" className={styles.notice}>
+                A payment is open with these saved details. To change your email or address, choose a different method.
+              </p>
+            )}
+            <fieldset disabled={fieldsDisabled}>
+              <InvoiceAddressFields kind="shipping" address={shipping} errors={shippingErrors}
+                email={email} emailError={emailError} onEmail={value => {
+                  setEmail(value)
+                  setEmailError(null)
+                  setSubmitError(null)
+                  setActiveOceanSession(null)
+                }}
+                onChange={(key, value) => editAddress('shipping', key, value)} />
+              <label className={styles.same}>
+                <input type="checkbox" checked={sameAddress} onChange={event => {
+                  setSameAddress(event.target.checked)
+                  setBillingErrors({})
+                  setSubmitError(null)
+                  setActiveOceanSession(null)
+                }} />
+                Use Shipping Address as Billing Address
+              </label>
+              {!sameAddress && <InvoiceAddressFields kind="billing" address={billing} errors={billingErrors}
+                onChange={(key, value) => editAddress('billing', key, value)} />}
+            </fieldset>
 
-                <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5] bg-white">
-                  {invoice.items.map((item, idx) => {
-                    const safeThumb = toSafeHttpUrl(item.thumbnail)
+            <section className={styles.payment}>
+              <h2>Payment</h2>
+              {invoice.ocean_allowed === false && selectedProvider && (
+                <p className={styles.notice}>Credit Card and Apple Pay are unavailable for this order total.
+                  {availableMethods.some(m => m.available && installmentMethod(m.id))
+                    ? ' Choose PayPal or an installment option below. Installments are subject to approval.'
+                    : ' Please complete checkout securely with PayPal.'}</p>
+              )}
+              {!selectedProvider ? (
+                <Alert variant="warning" title="Payment Methods Unavailable">
+                  Please contact {SITE_CONTACT_CONFIG.email.displayValue} for assistance.
+                </Alert>
+              ) : (
+                <div className={styles.options} role="radiogroup" aria-label="Payment method">
+                  {availableMethods.map(method => {
+                    const selected = selectedProvider === method.id
+                    const plan = installmentMethod(method.id)
+                    const card = method.id === cardProvider
+                    const label = card ? 'Debit or Credit Card Payment' : plan === 'Klarna'
+                      ? 'Pay with Klarna' : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal' : 'Apple Pay')
                     return (
-                      <div
-                        key={`${item.title}-${idx}`}
-                        className="p-4 sm:p-5 flex items-start justify-between gap-4"
-                      >
-                        <div className="flex items-start gap-3.5 min-w-0">
-                          {safeThumb ? (
-                            <img
-                              src={safeThumb}
-                              alt={item.title}
-                              className="h-16 w-16 shrink-0 rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] object-cover"
-                            />
-                          ) : null}
-                          <div className="min-w-0 space-y-1.5">
-                            <p className="text-sm sm:text-base font-semibold text-[#0B0B0B] break-words">
-                              {item.title}
-                            </p>
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-[#595959] tabular-nums">
-                              <span>Qty {item.quantity}</span>
-                              {item.quantity > 1 ? (
-                                <span>
-                                  ·{' '}
-                                  {formatInvoiceMajorMoney(
-                                    item.unit_price,
-                                    invoice.currency_code
-                                  )}{' '}
-                                  each
-                                </span>
-                              ) : null}
-                            </div>
+                      <div key={method.id} className={styles.option} data-selected={selected}>
+                        <label>
+                          <input type="radio" name="payment_method" value={method.id}
+                            aria-checked={selected} checked={selected} disabled={busy || !method.available}
+                            data-testid={'invoice-method-' + method.id}
+                            onChange={() => void handleSelectMethod(method.id)} />
+                          {label}
+                          {!method.available && <small>{method.unavailableReason}</small>}
+                        </label>
+                        {selected && (
+                          <div className={styles.detail}>
+                            {card ? (
+                              <div id="invoice-ocean-panel" tabIndex={-1}>
+                                <div className={styles.brands}><InstallmentBadge provider={method.id} /></div>
+                                <OceanEmbeddedPanel key={cardEpoch}
+                                  attemptRef={'invoice-card-' + invoice.display_id + '-' + cardEpoch}
+                                  method="Credit Card" sandbox={cardSandbox} fields={emptyFields}
+                                  onInlineCardChange={setInlineCard}
+                                  onDeclinedOrError={handleOceanDeclinedOrError}
+                                  onProcessingChange={handleOceanProcessing}
+                                  onPaymentComplete={() => void runQuery('verify')} />
+                              </div>
+                            ) : activeOceanSession?.method === 'ApplePay' ? (
+                              <div id="invoice-ocean-panel" tabIndex={-1}>
+                                <OceanEmbeddedPanel attemptRef={activeOceanSession.id} method="ApplePay"
+                                  sandbox={activeOceanSession.sandbox} fields={activeOceanSession.fields}
+                                  onDeclinedOrError={handleOceanDeclinedOrError}
+                                  onProcessingChange={handleOceanProcessing}
+                                  onPaymentComplete={() => void runQuery('verify')} />
+                              </div>
+                            ) : (
+                              <p>{plan ? 'Continue with ' + plan + ' to view your payment options.'
+                                : method.id === 'pp_paypal_paypal' ? 'Pay via PayPal.'
+                                : 'Pay with Apple Pay on a compatible Apple device.'}</p>
+                            )}
                           </div>
-                        </div>
-                        <p className="text-base font-bold text-[#0B0B0B] shrink-0 tabular-nums">
-                          {formatInvoiceLineTotal(
-                            item.unit_price,
-                            item.quantity,
-                            invoice.currency_code
-                          )}
-                        </p>
+                        )}
                       </div>
                     )
                   })}
                 </div>
+              )}
+            </section>
 
-                {invoice.customer_note ? (
-                  <div className="rounded-xl border border-[#E5E5E5] bg-[#F7F6F3] p-4 space-y-1.5">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#595959]">
-                      Note from Your Jewelry Advisor
-                    </p>
-                    <p className="text-xs sm:text-sm text-[#111111] whitespace-pre-wrap break-words leading-relaxed">
-                      {invoice.customer_note}
-                    </p>
-                  </div>
-                ) : null}
-              </Card>
-
-              {/* 2. Shipping & Billing Address Card */}
-              <Card padding="md" className="space-y-5">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-lg font-bold text-[#0B0B0B]">
-                    Shipping &amp; Billing Details
-                  </h2>
-                  <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                    Insured Delivery
-                  </span>
-                </div>
-
-                {detailsLocked ? (
-                  <p className="text-xs text-[#595959]" role="status">
-                    A payment is open with these saved details. To change your email or
-                    address, select a different payment method or contact your advisor.
-                  </p>
-                ) : null}
-                <div className="space-y-4">
-                  <Input
-                    id="invoice-email"
-                    data-testid="invoice-email"
-                    label="Email Address *"
-                    type="email"
-                    inputMode="email"
-                    required
-                    maxLength={254}
-                    autoComplete="email"
-                    placeholder="you@example.com"
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value)
-                      if (emailError) setEmailError(null)
-                      if (submitError) setSubmitError(null)
-                      setActiveOceanSession(null)
-                    }}
-                    disabled={fieldsDisabled}
-                    hint="Payment receipt and insured delivery updates will be sent here."
-                    error={emailError}
-                  />
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <Input
-                      id="invoice-shipping-first-name"
-                      data-testid="invoice-shipping-first-name"
-                      label="First Name *"
-                      type="text"
-                      required
-                      maxLength={200}
-                      autoComplete="shipping given-name"
-                      placeholder="Evelyn"
-                      value={shipping.first_name}
-                      onChange={(e) => {
-                        setShipping((s) => ({
-                          ...s,
-                          first_name: e.target.value,
-                        }))
-                        setShippingErrors((prev) => ({
-                          ...prev,
-                          first_name: undefined,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.first_name}
-                    />
-                    <Input
-                      id="invoice-shipping-last-name"
-                      data-testid="invoice-shipping-last-name"
-                      label="Last Name *"
-                      type="text"
-                      required
-                      maxLength={200}
-                      autoComplete="shipping family-name"
-                      placeholder="Sterling"
-                      value={shipping.last_name}
-                      onChange={(e) => {
-                        setShipping((s) => ({
-                          ...s,
-                          last_name: e.target.value,
-                        }))
-                        setShippingErrors((prev) => ({
-                          ...prev,
-                          last_name: undefined,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.last_name}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <Input
-                      id="invoice-shipping-address-1"
-                      data-testid="invoice-shipping-address-1"
-                      label="Street Address *"
-                      type="text"
-                      required
-                      maxLength={200}
-                      autoComplete="shipping address-line1"
-                      placeholder="725 Fifth Avenue"
-                      value={shipping.address_1}
-                      onChange={(e) => {
-                        setShipping((s) => ({
-                          ...s,
-                          address_1: e.target.value,
-                        }))
-                        setShippingErrors((prev) => ({
-                          ...prev,
-                          address_1: undefined,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.address_1}
-                    />
-                    <Input
-                      id="invoice-shipping-address-2"
-                      data-testid="invoice-shipping-address-2"
-                      label="Apartment, Suite, Unit (Optional)"
-                      type="text"
-                      maxLength={200}
-                      autoComplete="shipping address-line2"
-                      placeholder="Suite 1400"
-                      value={shipping.address_2}
-                      onChange={(e) => {
-                        setShipping((s) => ({
-                          ...s,
-                          address_2: e.target.value,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.address_2}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <Select
-                      id="invoice-shipping-country"
-                      data-testid="invoice-shipping-country"
-                      label="Country / Region *"
-                      autoComplete="shipping country"
-                      value={shipping.country_code.toUpperCase()}
-                      onChange={(e) => {
-                        setShipping((s) => ({
-                          ...s,
-                          country_code: e.target.value.toUpperCase(),
-                        }))
-                        setShippingErrors((prev) => ({
-                          ...prev,
-                          country_code: undefined,
-                          province: undefined,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.country_code}
-                    >
-                      <optgroup label="Popular Markets">
-                        {PRIMARY_COUNTRIES.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.name} ({c.code})
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="All Countries & Regions">
-                        {OTHER_COUNTRIES.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.name} ({c.code})
-                          </option>
-                        ))}
-                      </optgroup>
-                    </Select>
-                    <Input
-                      id="invoice-shipping-province"
-                      data-testid="invoice-shipping-province"
-                      label={
-                        shippingStateRequired
-                          ? 'State / Province *'
-                          : 'State / Province'
-                      }
-                      type="text"
-                      required={shippingStateRequired}
-                      maxLength={200}
-                      autoComplete="shipping address-level1"
-                      placeholder={
-                        shipping.country_code.toUpperCase() === 'US'
-                          ? 'NY'
-                          : shipping.country_code.toUpperCase() === 'CA'
-                            ? 'ON'
-                            : 'Province / Region'
-                      }
-                      value={shipping.province}
-                      onChange={(e) => {
-                        setShipping((s) => ({
-                          ...s,
-                          province: e.target.value,
-                        }))
-                        setShippingErrors((prev) => ({
-                          ...prev,
-                          province: undefined,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.province}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                    <Input
-                      id="invoice-shipping-city"
-                      data-testid="invoice-shipping-city"
-                      label="City *"
-                      type="text"
-                      required
-                      maxLength={200}
-                      autoComplete="shipping address-level2"
-                      placeholder="New York"
-                      value={shipping.city}
-                      onChange={(e) => {
-                        setShipping((s) => ({ ...s, city: e.target.value }))
-                        setShippingErrors((prev) => ({
-                          ...prev,
-                          city: undefined,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.city}
-                    />
-                    <Input
-                      id="invoice-shipping-postal-code"
-                      data-testid="invoice-shipping-postal-code"
-                      label="ZIP / Postal Code"
-                      type="text"
-                      maxLength={200}
-                      autoComplete="shipping postal-code"
-                      placeholder="10022"
-                      value={shipping.postal_code}
-                      onChange={(e) => {
-                        setShipping((s) => ({
-                          ...s,
-                          postal_code: e.target.value,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.postal_code}
-                    />
-                    <Input
-                      id="invoice-shipping-phone"
-                      data-testid="invoice-shipping-phone"
-                      label="Phone Number *"
-                      type="tel"
-                      required
-                      maxLength={200}
-                      autoComplete="shipping tel"
-                      placeholder="+1 (212) 555-0194"
-                      value={shipping.phone}
-                      onChange={(e) => {
-                        setShipping((s) => ({ ...s, phone: e.target.value }))
-                        setShippingErrors((prev) => ({
-                          ...prev,
-                          phone: undefined,
-                        }))
-                        setActiveOceanSession(null)
-                      }}
-                      disabled={fieldsDisabled}
-                      error={shippingErrors.phone}
-                    />
-                  </div>
-
-                  {/* Billing Address Toggle */}
-                  <div className="pt-2 border-t border-[#E5E5E5]">
-                    <label className="flex items-center gap-2.5 text-sm text-[#111111] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={sameAddress}
-                        disabled={fieldsDisabled}
-                        onChange={(e) => {
-                          setSameAddress(e.target.checked)
-                          setBillingErrors({})
-                          setActiveOceanSession(null)
-                        }}
-                        className="h-4 w-4 rounded border-[#A3A3A3] accent-[#0B0B0B] cursor-pointer"
-                      />
-                      <span>Use Shipping Address as Billing Address</span>
-                    </label>
-                  </div>
-
-                  {!sameAddress ? (
-                    <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 sm:p-5 space-y-3.5">
-                      <h3 className="text-sm font-semibold text-[#0B0B0B]">
-                        Billing Address
-                      </h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Input
-                          id="invoice-billing-first-name"
-                          label="First Name *"
-                          type="text"
-                          required
-                          maxLength={200}
-                          autoComplete="billing given-name"
-                          value={billing.first_name}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              first_name: e.target.value,
-                            }))
-                            setBillingErrors((prev) => ({
-                              ...prev,
-                              first_name: undefined,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.first_name}
-                        />
-                        <Input
-                          id="invoice-billing-last-name"
-                          label="Last Name *"
-                          type="text"
-                          required
-                          maxLength={200}
-                          autoComplete="billing family-name"
-                          value={billing.last_name}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              last_name: e.target.value,
-                            }))
-                            setBillingErrors((prev) => ({
-                              ...prev,
-                              last_name: undefined,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.last_name}
-                        />
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Input
-                          id="invoice-billing-address-1"
-                          label="Street Address *"
-                          type="text"
-                          required
-                          maxLength={200}
-                          autoComplete="billing address-line1"
-                          value={billing.address_1}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              address_1: e.target.value,
-                            }))
-                            setBillingErrors((prev) => ({
-                              ...prev,
-                              address_1: undefined,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.address_1}
-                        />
-                        <Input
-                          id="invoice-billing-address-2"
-                          label="Apartment, Suite, Unit (Optional)"
-                          type="text"
-                          maxLength={200}
-                          autoComplete="billing address-line2"
-                          value={billing.address_2}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              address_2: e.target.value,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.address_2}
-                        />
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Select
-                          id="invoice-billing-country"
-                          label="Country / Region *"
-                          autoComplete="billing country"
-                          value={billing.country_code.toUpperCase()}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              country_code: e.target.value.toUpperCase(),
-                            }))
-                            setBillingErrors((prev) => ({
-                              ...prev,
-                              country_code: undefined,
-                              province: undefined,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.country_code}
-                        >
-                          <optgroup label="Popular Markets">
-                            {PRIMARY_COUNTRIES.map((c) => (
-                              <option key={c.code} value={c.code}>
-                                {c.name} ({c.code})
-                              </option>
-                            ))}
-                          </optgroup>
-                          <optgroup label="All Countries & Regions">
-                            {OTHER_COUNTRIES.map((c) => (
-                              <option key={c.code} value={c.code}>
-                                {c.name} ({c.code})
-                              </option>
-                            ))}
-                          </optgroup>
-                        </Select>
-                        <Input
-                          id="invoice-billing-province"
-                          label={
-                            billingStateRequired
-                              ? 'State / Province *'
-                              : 'State / Province'
-                          }
-                          type="text"
-                          required={billingStateRequired}
-                          maxLength={200}
-                          autoComplete="billing address-level1"
-                          value={billing.province}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              province: e.target.value,
-                            }))
-                            setBillingErrors((prev) => ({
-                              ...prev,
-                              province: undefined,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.province}
-                        />
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <Input
-                          id="invoice-billing-city"
-                          label="City *"
-                          type="text"
-                          required
-                          maxLength={200}
-                          autoComplete="billing address-level2"
-                          value={billing.city}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              city: e.target.value,
-                            }))
-                            setBillingErrors((prev) => ({
-                              ...prev,
-                              city: undefined,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.city}
-                        />
-                        <Input
-                          id="invoice-billing-postal-code"
-                          label="ZIP / Postal Code"
-                          type="text"
-                          maxLength={200}
-                          autoComplete="billing postal-code"
-                          value={billing.postal_code}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              postal_code: e.target.value,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.postal_code}
-                        />
-                        <Input
-                          id="invoice-billing-phone"
-                          label="Phone Number *"
-                          type="tel"
-                          required
-                          maxLength={200}
-                          autoComplete="billing tel"
-                          value={billing.phone}
-                          onChange={(e) => {
-                            setBilling((b) => ({
-                              ...b,
-                              phone: e.target.value,
-                            }))
-                            setBillingErrors((prev) => ({
-                              ...prev,
-                              phone: undefined,
-                            }))
-                            setActiveOceanSession(null)
-                          }}
-                          disabled={fieldsDisabled}
-                          error={billingErrors.phone}
-                        />
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              </Card>
-
-              {/* 3. Unified Payment Method Selector */}
-              <Card padding="md" className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-lg font-bold text-[#0B0B0B]">
-                    Select Payment Method
-                  </h2>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium tracking-[0.08em] uppercase text-[#737373]">
-                    <Lock className="h-3 w-3" strokeWidth={2} />
-                    <span>Encrypted Checkout</span>
-                  </span>
-                </div>
-
-                {invoice.ocean_allowed === false && selectedProvider ? (
-                  <Alert
-                    variant="warning"
-                    title="Single-Transaction Card Limit Reached"
-                  >
-                    Credit Card and Apple Pay are unavailable for this order
-                    total. Please complete checkout securely with PayPal.
-                  </Alert>
-                ) : null}
-
-                {!selectedProvider ? (
-                  <Alert variant="warning" title="Payment Methods Unavailable">
-                    No online payment methods are currently enabled for this
-                    order. Please contact {SITE_CONTACT_CONFIG.email.displayValue}.
-                  </Alert>
-                ) : (
-                  <div
-                    role="radiogroup"
-                    aria-label="Payment method"
-                    className="grid grid-cols-1 gap-2.5"
-                  >
-                    {availableMethods.map((method) => {
-                      const isSelected = selectedProvider === method.id
-                      const isDisabled =
-                        !method.available || busy
-
-                      return (
-                        <button
-                          key={method.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={isSelected}
-                          data-testid={`invoice-method-${method.id}`}
-                          disabled={isDisabled}
-                          onClick={() => void handleSelectMethod(method.id)}
-                          className={`w-full text-left rounded-xl border p-4 transition-all ${
-                            isSelected
-                              ? 'border-[#0B0B0B] bg-[#F6F6F6] ring-1 ring-[#0B0B0B]'
-                              : isDisabled
-                                ? 'border-[#E5E5E5] bg-[#F6F6F6] opacity-60 cursor-not-allowed'
-                                : 'border-[#E5E5E5] bg-white hover:border-[#0B0B0B] cursor-pointer'
-                          }`}
-                        >
-                          <div className="flex items-start gap-3">
-                            <span
-                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                                isSelected
-                                  ? 'border-[#0B0B0B] bg-[#0B0B0B]'
-                                  : 'border-[#A3A3A3] bg-white'
-                              }`}
-                            >
-                              {isSelected ? (
-                                <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                              ) : null}
-                            </span>
-                            <div className="flex-1 min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-sm font-semibold text-[#0B0B0B]">
-                                  {method.label}
-                                </span>
-                                <InstallmentBadge provider={method.id} />
-                                {method.badge ? (
-                                  <Badge
-                                    variant={
-                                      !invoice.ocean_allowed
-                                        ? 'dark'
-                                        : 'neutral'
-                                    }
-                                  >
-                                    {method.badge}
-                                  </Badge>
-                                ) : null}
-                                {method.unavailableReason ? (
-                                  <Badge variant="neutral">
-                                    {method.unavailableReason}
-                                  </Badge>
-                                ) : null}
-                              </div>
-                              <p className="mt-1 text-xs text-[#595959] leading-relaxed">
-                                {method.subtitle}
-                              </p>
-                            </div>
-                          </div>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-
-                {activeOceanSession ? (
-                  <div id="invoice-ocean-panel" className="pt-2">
-                    <OceanEmbeddedPanel
-                      attemptRef={activeOceanSession.id}
-                      method={activeOceanSession.method}
-                      sandbox={activeOceanSession.sandbox}
-                      fields={activeOceanSession.fields}
-                      onDeclinedOrError={handleOceanDeclinedOrError}
-                      onProcessingChange={handleOceanProcessing}
-                      onPaymentComplete={() => void runQuery('verify')}
-                      submitLabel={`Pay ${formattedTotal} Securely`}
-                    />
-                  </div>
-                ) : null}
-              </Card>
-            </div>
-
-            {/* Right Column: Sticky Order Summary */}
-            <aside className="lg:col-span-5 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5">
-              <Card padding="md" className="space-y-5">
-                <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-4">
-                  <h2 className="text-lg font-bold text-[#0B0B0B]">
-                    Order Summary
-                  </h2>
-                  <span className="text-xs text-[#737373] tabular-nums">
-                    {totalQuantity} {totalQuantity === 1 ? 'piece' : 'pieces'}
-                  </span>
-                </div>
-
-                <div className="space-y-2.5 text-sm">
-                  <div className="flex items-center justify-between text-[#595959]">
-                    <span>Order Total</span>
-                    <span className="font-medium text-[#111111] tabular-nums">
-                      {formattedTotal}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[#595959]">
-                    <span>Insured Physical Delivery</span>
-                    <span className="text-[#15803D] font-medium">Included</span>
-                  </div>
-                  <div className="border-t border-[#E5E5E5] pt-3 flex items-baseline justify-between">
-                    <span className="font-semibold text-[#0B0B0B]">
-                      Total Due Today
-                    </span>
-                    <span
-                      className="text-2xl sm:text-3xl font-bold text-[#0B0B0B] tabular-nums"
-                      data-testid="invoice-total-due"
-                    >
-                      {formattedTotal}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="flex items-start gap-2.5 text-xs text-[#595959] leading-relaxed cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={termsAccepted}
-                      disabled={busy}
-                      onChange={(e) => {
-                        setTermsAccepted(e.target.checked)
-                        if (!e.target.checked) setActiveOceanSession(null)
-                        if (termsError) setTermsError(null)
-                      }}
-                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-[#A3A3A3] accent-[#0B0B0B] cursor-pointer"
-                    />
-                    <span>
-                      I confirm the order details above and agree to the{' '}
-                      <Link
-                        href="/terms-conditions"
-                        className="font-medium text-[#111111] underline underline-offset-2"
-                      >
-                        Terms &amp; Conditions
-                      </Link>{' '}
-                      and{' '}
-                      <Link
-                        href="/refund_returns"
-                        className="font-medium text-[#111111] underline underline-offset-2"
-                      >
-                        Refund Policy
-                      </Link>
-                      .
-                    </span>
-                  </label>
-                  {termsError ? (
-                    <p className="text-xs text-[#B91C1C]">{termsError}</p>
-                  ) : null}
-                </div>
-
-                {submitError ? (
+            <div className={styles.submit}>
+              <label className={styles.terms}>
+                <input id="invoice-terms" type="checkbox" checked={termsAccepted} disabled={busy}
+                  aria-invalid={termsError ? true : undefined}
+                  onChange={event => {
+                    setTermsAccepted(event.target.checked)
+                    if (!event.target.checked) setActiveOceanSession(null)
+                    setTermsError(null)
+                    setSubmitError(null)
+                  }} />
+                <span>
+                  By proceeding with your purchase, you agree to our{' '}
+                  <Link href="/terms-conditions" target="_blank">Terms and Conditions</Link> ,{' '}
+                  <Link href="/privacy-policy" target="_blank">Privacy Policy</Link> and{' '}
+                  <Link href="/refund_returns" target="_blank">Refund &amp; Warranty</Link>
+                </span>
+              </label>
+              {submitError && (
+                <div id="invoice-error-message" tabIndex={-1} className="my-4 outline-none">
                   <Alert variant="danger">{submitError}</Alert>
-                ) : null}
-
-                <Button
-                  variant="primary"
-                  size="lg"
-                  fullWidth
-                  loading={submitting || switchingMethod}
-                  disabled={busy || !selectedProvider}
-                  data-testid="invoice-pay-button"
-                  onClick={() => void handleSubmitPayment()}
-                >
-                  {primaryButtonLabel}
-                </Button>
-
-                <p className="text-center text-[11px] text-[#737373] leading-relaxed">
-                  Every payment is verified directly with your payment provider
-                  before confirming your order.
-                </p>
-              </Card>
-
-              <ComplianceAssurance compact />
-            </aside>
-          </div>
-
-          {/* Mobile Sticky Bottom Pay Bar (Solid White Surface) */}
-          <div className="lg:hidden fixed inset-x-0 bottom-0 z-20 border-t border-[#E5E5E5] bg-white px-4 py-3 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
-            <div className="mx-auto max-w-6xl flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                  Total Due Today
-                </p>
-                <p className="text-lg font-bold text-[#0B0B0B] tabular-nums">
-                  {formattedTotal}
-                </p>
-              </div>
-              <Button
-                variant="primary"
-                size="md"
-                loading={submitting || switchingMethod}
-                disabled={busy || !selectedProvider}
-                onClick={() => void handleSubmitPayment()}
-                className="shrink-0 min-w-[170px]"
-              >
-                {submitting ? 'Connecting…' : `Pay ${formattedTotal}`}
-              </Button>
+                </div>
+              )}
+              <button className={styles.pay} type="submit" disabled={busy || !selectedProvider || (cardSelected && !inlineCard)}
+                data-testid="invoice-pay-button">
+                {primaryButtonLabel}
+              </button>
+              <button className={styles.refresh} type="button" disabled={busy}
+                onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}>Refresh Status</button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </PageContainer>
+    </>
   )
 }

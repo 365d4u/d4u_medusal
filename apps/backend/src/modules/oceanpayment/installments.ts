@@ -105,9 +105,9 @@ export function verifyRedirect(xml:string, request:Record<string,string>, code:s
   return {paymentId:String(reply.payment_id),approval_url:String(reply.pay_url)}
 }
 
-export async function sendTrade(fields:Record<string,string>, code:string, send = fetch) {
-  const response = await send(origin+'/gateway/service/sendTrade', {method:'POST',redirect:'error',
-    body:new URLSearchParams(fields),signal:AbortSignal.timeout(20000)})
+async function gatewayRequest(operation:'sendTrade'|'auth', fields:Record<string,string>, send:typeof fetch) {
+  const response = await send(origin+'/gateway/service/'+operation, {method:'POST',redirect:'error',
+    body:new URLSearchParams(fields),signal:AbortSignal.timeout(operation==='auth'?8000:20000)})
   if (response.status!==200 || !response.body) throw new Error('Installment gateway unavailable')
   const reader = response.body.getReader(), chunks:Buffer[] = []
   let size = 0
@@ -118,7 +118,29 @@ export async function sendTrade(fields:Record<string,string>, code:string, send 
     if (size>65536) { await reader.cancel(); throw new Error('Oversized installment response') }
     chunks.push(Buffer.from(value))
   }
-  return verifyRedirect(Buffer.concat(chunks).toString('utf8'),fields,code)
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+export async function sendTrade(fields:Record<string,string>, code:string, send = fetch) {
+  return verifyRedirect(await gatewayRequest('sendTrade',fields,send),fields,code)
+}
+
+// Only the exact pending trade from the signed checkout binding can be closed.
+// An expired local session or an HTTP 200 alone does not retire a payable trade.
+export async function closePendingInstallment(credentials:Credentials, order:string, trade:string, send = fetch) {
+  if (!order || !trade || order.length>50 || trade.length>50) return false
+  const {account,terminal,code} = credentials
+  const prefix = account+terminal+trade
+  const result = oceanXml(await gatewayRequest('auth', {
+    account, terminal, payment_id:trade, order_number:order, payment_authType:'4',
+    signValue:sha256(prefix+order+'4'+code),
+  },send))
+  // The gateway may send an empty order_number in the signed close response.
+  if (result.account!==account || result.terminal!==terminal || result.payment_id!==trade ||
+      (result.order_number!==order && result.order_number!=='') || result.payment_status!=='1' ||
+      !/^(80103|50009):/.test(result.payment_details) || !/^[a-f0-9]{64}$/i.test(result.signValue)) return false
+  return equal(result.signValue.toLowerCase(),
+    sha256(prefix+result.order_number+result.payment_status+result.payment_details+code))
 }
 
 export function verifyPlanIdentity(method:string, binding:Record<string,string>, receipt:Record<string,string>) {
