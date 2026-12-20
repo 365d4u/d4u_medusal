@@ -697,7 +697,7 @@ export const adminApi = {
   },
   updateProductPricingSpec(
     productId: string,
-    body: StoreCustomProductPricing
+    body: StoreCustomProductPricing & { self_serve_deposit_enabled: boolean }
   ): Promise<{
     product_id: string
     spec: StoreCustomProductPricing & { product_id?: string; updated_at?: string | null }

@@ -29,6 +29,7 @@ import { useStaffSession } from '@/lib/session-context'
 import {
   formatCustomProductPricingDisplay,
   formatNativeOrderMajorAmount,
+  isStoredSpecSelfServeEnabled,
   productHintsCustomQuote,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
@@ -815,10 +816,27 @@ export default function ProductsAndCategoriesPage() {
                             <Skeleton className="h-5 w-24" />
                           ) : isCustom && display ? (
                             <div className="flex flex-col gap-0.5">
-                              <Badge variant="default" className="w-fit text-[11px]">
-                                <Sparkles className="h-3 w-3" />
-                                {t('定制询价', 'Custom Quote')}
-                              </Badge>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant="default" className="w-fit text-[11px]">
+                                  <Sparkles className="h-3 w-3" />
+                                  {t('定制询价', 'Custom Quote')}
+                                </Badge>
+                                {spec &&
+                                  spec.deposit_cents !== null &&
+                                  spec.deposit_cents > 0 && (
+                                    <Badge
+                                      variant={
+                                        isStoredSpecSelfServeEnabled(spec) ? 'success' : 'muted'
+                                      }
+                                      className="w-fit text-[11px]"
+                                      data-testid={`pricing-self-serve-badge-${prod.id}`}
+                                    >
+                                      {isStoredSpecSelfServeEnabled(spec)
+                                        ? t('自助定金', 'Self-Serve')
+                                        : t('自助定金已关', 'Self-Serve Off')}
+                                    </Badge>
+                                  )}
+                              </div>
                               <div className="text-xs tabular-nums text-foreground font-medium">
                                 {display.range_label
                                   ? `${t('估价', 'Est.')} ${display.range_label}`
