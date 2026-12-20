@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -11,7 +10,7 @@ import { chromium } from 'playwright'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
-const BASE_PATH = '/test-admin'
+const BASE_PATH = process.env.ADMIN_E2E_BASE_PATH || '/test-admin'
 const EXPECTED_BFF_SECRET = 'e2e-basepath-bff-secret-264'
 const MEDUSA_ADMIN_EXTERNAL_URL = 'https://testmedusa.365d4u.com/app'
 
@@ -68,19 +67,10 @@ function sha256Hex(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value ?? {})).digest('hex')
 }
 
-function ensureSubpathProductionBuild(): void {
-  const routesManifestPath = path.join(ADMIN_ROOT, '.next', 'routes-manifest.json')
-  if (existsSync(routesManifestPath)) {
-    try {
-      const manifest = JSON.parse(readFileSync(routesManifestPath, 'utf8')) as { basePath?: string }
-      if (manifest.basePath === BASE_PATH) {
-        return
-      }
-    } catch {
-      // Fall through to build
-    }
-  }
+const R2_BP_ORIGIN = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com'
+const R2_BP_PREFIX = '/d4u-media/c365/medusa/pending-video/'
 
+function ensureSubpathProductionBuild(): void {
   const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
   const build = spawnSync(nextBin, ['build'], {
     cwd: ADMIN_ROOT,
@@ -90,6 +80,8 @@ function ensureSubpathProductionBuild(): void {
       NEXT_PUBLIC_MEDUSA_BACKEND_URL: 'http://127.0.0.1:19000',
       NEXT_PUBLIC_STOREFRONT_URL: 'http://127.0.0.1:13001',
       NEXT_PUBLIC_MEDUSA_ADMIN_URL: MEDUSA_ADMIN_EXTERNAL_URL,
+      NEXT_PUBLIC_R2_UPLOAD_ORIGIN: R2_BP_ORIGIN,
+      NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: R2_BP_PREFIX,
     },
     stdio: 'inherit',
   })
@@ -636,6 +628,10 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         NEXT_PUBLIC_STOREFRONT_URL: 'https://testmedusa.365d4u.com',
         STAFF_CONSOLE_ORIGIN: consoleOrigin,
         STAFF_CONSOLE_BFF_SECRET: EXPECTED_BFF_SECRET,
+        R2_UPLOAD_ORIGIN: R2_BP_ORIGIN,
+        NEXT_PUBLIC_R2_UPLOAD_ORIGIN: R2_BP_ORIGIN,
+        R2_UPLOAD_PATH_PREFIX: R2_BP_PREFIX,
+        NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: R2_BP_PREFIX,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -677,7 +673,8 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         `${consoleOrigin}${BASE_PATH}/login?iam_error=invalid_state`
       )
       const badCbSetCookie = badCbRes.headers.get('set-cookie') || ''
-      assert.match(badCbSetCookie, /d4u_console_iam_tx=;.*Path=\/test-admin;.*Max-Age=0/)
+      const escapedBasePath = BASE_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      assert.match(badCbSetCookie, new RegExp(`d4u_console_iam_tx=;.*Path=${escapedBasePath};.*Max-Age=0`))
     })
 
     // Create Playwright context with network telemetry for zero root /api/* leaks

@@ -121,6 +121,15 @@ export function validateAdminProxySegments(
     }
   }
 
+  if (prefix === 'r2-video-upload' && normalized.length !== 1) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'PROXY_PREFIX_FORBIDDEN',
+      message: 'Only exact POST r2-video-upload is allowlisted.',
+    }
+  }
+
   return {
     ok: true,
     adminPath: `/admin/${normalized.map(s => encodeURIComponent(s)).join('/')}`,

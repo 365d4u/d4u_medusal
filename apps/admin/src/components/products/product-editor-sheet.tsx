@@ -20,7 +20,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { adminApi, AdminApiError } from '@/lib/api-client'
+import { adminApi, AdminApiError, putBlobToPresignedR2Url } from '@/lib/api-client'
 import type {
   AdminProductCategory,
   AdminProductImage,
@@ -59,7 +59,7 @@ import {
   validateVideoFileForR2,
   type ProductPricingFormState,
 } from '@/lib/phase2-domains'
-import { extractSingleR2ContentType } from '@/lib/r2-upload-url'
+import { extractSingleR2ContentType, validatePublishedAdminCdnUrl } from '@/lib/r2-upload-url'
 import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
@@ -176,44 +176,18 @@ function putFileToPresignedUrl(
   file: Blob,
   headers: Record<string, string> | undefined,
   signal: AbortSignal,
-  onProgress: (percent: number) => void,
   expectedContentType?: string
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new Error('Upload aborted'))
-      return
-    }
-    const resolvedContentType =
-      extractSingleR2ContentType(headers, expectedContentType) ||
-      (expectedContentType ? expectedContentType.trim().toLowerCase() : null) ||
-      (file.type ? file.type.trim().toLowerCase() : null)
-    if (!resolvedContentType) {
-      reject(new Error('Missing verified Content-Type for direct R2 upload'))
-      return
-    }
-    const xhr = new XMLHttpRequest()
-    const abortHandler = () => xhr.abort()
-    xhr.open('PUT', url)
-    xhr.withCredentials = false
-    xhr.timeout = 5 * 60 * 1000
-    // Strictly single Content-Type header matching R2 CORS allowlist
-    xhr.setRequestHeader('Content-Type', resolvedContentType)
-    xhr.upload.onprogress = e => {
-      if (e.lengthComputable && e.total > 0) {
-        onProgress(Math.min(100, Math.floor((e.loaded * 100) / e.total)))
-      }
-    }
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve()
-      else reject(new Error(`Storage rejected upload (${xhr.status})`))
-    }
-    xhr.onerror = () => reject(new Error('Storage upload network error'))
-    xhr.ontimeout = () => reject(new Error('Storage upload timed out'))
-    xhr.onabort = () => reject(new Error('Upload canceled'))
-    signal.addEventListener('abort', abortHandler, { once: true })
-    xhr.onloadend = () => signal.removeEventListener('abort', abortHandler)
-    xhr.send(file)
+  const resolvedContentType =
+    extractSingleR2ContentType(headers, expectedContentType) ||
+    (expectedContentType ? expectedContentType.trim().toLowerCase() : null) ||
+    (file.type ? file.type.trim().toLowerCase() : null)
+  if (!resolvedContentType) {
+    return Promise.reject(new Error('Missing verified file format for upload'))
+  }
+  return putBlobToPresignedR2Url(url, file, resolvedContentType, {
+    signal,
+    timeoutMs: 5 * 60 * 1000,
   })
 }
 
@@ -281,6 +255,11 @@ export function ProductEditorSheet({
   const abortRef = React.useRef<AbortController | null>(null)
   const uploadAbortRef = React.useRef<AbortController | null>(null)
   const imageUploadAbortRef = React.useRef<AbortController | null>(null)
+  const uploadingImageRef = React.useRef(false)
+  const savingMediaRef = React.useRef(false)
+  const uploadingVideoRef = React.useRef(false)
+  const savingAttrsRef = React.useRef(false)
+  const mediaDraftVersionRef = React.useRef(0)
   const mountedRef = React.useRef(true)
 
   React.useEffect(() => {
@@ -585,6 +564,8 @@ export function ProductEditorSheet({
       abortRef.current?.abort()
       uploadAbortRef.current?.abort()
       imageUploadAbortRef.current?.abort()
+      uploadingImageRef.current = false
+      uploadingVideoRef.current = false
     }
   }, [productId, open, loadAll])
 
@@ -1038,12 +1019,13 @@ export function ProductEditorSheet({
   }
 
   const handleAddImageUrl = () => {
-    if (!canWriteNative) return
+    if (!canWriteNative || uploadingImageRef.current || savingMediaRef.current) return
     const clean = newImageUrl.trim()
     if (!clean || !/^https?:\/\//i.test(clean)) {
       toast.error(t('请输入以 http:// 或 https:// 开头的图片 URL', 'Enter a valid http(s) image URL'))
       return
     }
+    mediaDraftVersionRef.current += 1
     setImages(prev => (prev.some(i => i.url === clean) ? prev : [...prev, { url: clean }]))
     if (!thumbnail) setThumbnail(clean)
     setNewImageUrl('')
@@ -1052,16 +1034,26 @@ export function ProductEditorSheet({
   const handleUploadImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.currentTarget.files?.[0]
     e.currentTarget.value = ''
-    if (!file || !canWriteNative) return
+    if (
+      !file ||
+      !canWriteNative ||
+      uploadingImageRef.current ||
+      savingMediaRef.current ||
+      (activeId && inFlightMediaSaves.has(activeId))
+    ) {
+      return
+    }
     imageUploadAbortRef.current?.abort()
     const controller = new AbortController()
     imageUploadAbortRef.current = controller
     const seq = reqSeqRef.current
+    uploadingImageRef.current = true
     setUploadingImage(true)
     try {
       const { url } = await adminApi.uploadAdminImage(file, controller.signal)
       if (!mountedRef.current || controller.signal.aborted || seq !== reqSeqRef.current) return
       // New image omits id; existing images retain their id
+      mediaDraftVersionRef.current += 1
       setImages(prev => (prev.some(i => i.url === url) ? prev : [...prev, { url }]))
       setThumbnail(prev => prev || url)
       toast.success(t('图片已上传，请点击「保存图片」生效', 'Image uploaded — click Save Media to persist'))
@@ -1071,19 +1063,31 @@ export function ProductEditorSheet({
         toast.error(err instanceof Error ? err.message : t('图片上传失败', 'Image upload failed'))
       }
     } finally {
-      if (mountedRef.current && imageUploadAbortRef.current === controller) {
-        setUploadingImage(false)
+      if (imageUploadAbortRef.current === controller) {
+        uploadingImageRef.current = false
+        if (mountedRef.current) setUploadingImage(false)
       }
     }
   }
 
-  // P0-2: Preserve `{ id, url }` for all existing images when saving media!
+  // P0-2 + P1-3: Preserve `{ id, url }` for all existing images and enforce bidirectional mutex with image upload!
   const handleSaveMedia = async () => {
-    if (!activeId || !canWriteNative || !isProductLoaded || savingMedia) return
+    if (
+      !activeId ||
+      !canWriteNative ||
+      !isProductLoaded ||
+      savingMedia ||
+      savingMediaRef.current ||
+      uploadingImage ||
+      uploadingImageRef.current
+    ) {
+      return
+    }
     const targetId = activeId
     if (inFlightMediaSaves.has(targetId)) return
 
     const seq = reqSeqRef.current
+    const capturedDraftVersion = mediaDraftVersionRef.current
     const payload = {
       thumbnail: thumbnail.trim() || null,
       images: images.map(img => (img.id ? { id: img.id, url: img.url } : { url: img.url })),
@@ -1095,6 +1099,7 @@ export function ProductEditorSheet({
       }
     })
     inFlightMediaSaves.set(targetId, savePromise)
+    savingMediaRef.current = true
     setSavingMedia(true)
 
     try {
@@ -1107,15 +1112,19 @@ export function ProductEditorSheet({
         ) || (updated as Phase4ProductDetail)
       onProductSaved(merged, false, sheetInstanceId)
       if (!mountedRef.current || seq !== reqSeqRef.current) return
-      applyProductRecord(merged)
+      if (mediaDraftVersionRef.current === capturedDraftVersion) {
+        applyProductRecord(merged)
+      }
       toast.success(t('商品图片与主图已保存', 'Product images saved'))
     } catch (err) {
       if (mountedRef.current) {
         toast.error(err instanceof Error ? err.message : t('保存图片失败', 'Failed to save images'))
       }
     } finally {
+      const stillInFlight = inFlightMediaSaves.has(targetId)
+      savingMediaRef.current = stillInFlight
       if (mountedRef.current) {
-        setSavingMedia(inFlightMediaSaves.has(targetId))
+        setSavingMedia(stillInFlight)
       }
     }
   }
@@ -1123,7 +1132,16 @@ export function ProductEditorSheet({
   const handleUploadR2Video = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.currentTarget.files?.[0]
     e.currentTarget.value = ''
-    if (!file || !canWriteAttrs || !isAttrsLoaded) return
+    if (
+      !file ||
+      !canWriteAttrs ||
+      !isAttrsLoaded ||
+      uploadingVideoRef.current ||
+      savingAttrsRef.current ||
+      (activeId && inFlightAttrSaves.has(activeId))
+    ) {
+      return
+    }
 
     const fileErr = validateVideoFileForR2(file, locale)
     if (fileErr) {
@@ -1137,49 +1155,54 @@ export function ProductEditorSheet({
     uploadAbortRef.current = controller
     const seq = reqSeqRef.current
 
+    uploadingVideoRef.current = true
     setVideoUploadError(null)
-    setVideoUploadStatus(t('正在申请 R2 直传凭证...', 'Preparing R2 upload...'))
+    setVideoUploadStatus(t('正在准备视频上传…', 'Preparing video upload…'))
 
     try {
       const prep = await adminApi.prepareR2VideoUpload(file.size, controller.signal)
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
       if (!prep.url || !prep.receipt || !validateR2PresignedPutUrl(prep.url, 'video')) {
-        throw new Error(t('R2 上传地址校验失败，请重试', 'Invalid R2 presigned upload URL'))
+        throw new Error(t('视频上传初始化失败，请重试', 'Unable to start video upload, please try again'))
       }
 
-      setVideoUploadStatus(t('正在上传视频至 R2 (0%)...', 'Uploading video to R2 (0%)...'))
+      setVideoUploadStatus(t('视频上传中，请勿关闭窗口…', 'Uploading video…'))
       await putFileToPresignedUrl(
         prep.url,
         file,
         prep.headers,
         controller.signal,
-        pct => {
-          if (mountedRef.current && seq === reqSeqRef.current) {
-            setVideoUploadStatus(
-              t(`正在上传视频至 R2 (${pct}%)...`, `Uploading video to R2 (${pct}%)...`)
-            )
-          }
-        },
         'video/mp4'
       )
 
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      setVideoUploadStatus(t('正在确认 R2 视频发布...', 'Confirming R2 video publish...'))
+      setVideoUploadStatus(t('正在完成视频处理…', 'Finalizing video…'))
       const completed = await adminApi.completeR2VideoUpload(prep.receipt, controller.signal)
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
 
-      setAttrs(prev => (prev ? { ...prev, video: completed.url } : prev))
+      const verifiedVideoUrl = validatePublishedAdminCdnUrl(completed?.url, 'video')
+      if (!verifiedVideoUrl) {
+        throw new Error(
+          t('视频上传结果校验失败，请重试', 'Could not verify uploaded video, please try again')
+        )
+      }
+
+      setAttrs(prev => (prev ? { ...prev, video: verifiedVideoUrl } : prev))
       setAttrsDirty(true)
       setVideoUploadStatus(null)
       toast.success(
-        t('R2 视频直传成功，请点击「保存扩展属性与视频」生效', 'R2 video uploaded — save attributes to persist')
+        t('视频已上传，请点击「保存扩展属性与视频」生效', 'Video uploaded — click Save Attributes & Video to persist')
       )
     } catch (err) {
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      const msg = err instanceof Error ? err.message : t('R2 视频上传失败', 'R2 video upload failed')
+      const msg = err instanceof Error ? err.message : t('视频上传失败，请重试', 'Video upload failed, please try again')
       setVideoUploadError(msg)
       setVideoUploadStatus(null)
       toast.error(msg)
+    } finally {
+      if (uploadAbortRef.current === controller) {
+        uploadingVideoRef.current = false
+      }
     }
   }
 
@@ -1201,9 +1224,18 @@ export function ProductEditorSheet({
 
   const handleSaveAttributes = async (e: React.FormEvent) => {
     e.preventDefault()
-    // P0-3 HARD LOCK: Never submit attributes unless GET succeeded for the exact current activeId!
+    // P0-3 HARD LOCK + P1-3 mutex: Never submit attributes unless GET succeeded and no video upload is active!
     if (!activeId || !isAttrsLoaded || !attrs) return
-    if (!canWriteAttrs || savingAttrs || inFlightAttrSaves.has(activeId)) return
+    if (
+      !canWriteAttrs ||
+      savingAttrs ||
+      savingAttrsRef.current ||
+      Boolean(videoUploadStatus) ||
+      uploadingVideoRef.current ||
+      inFlightAttrSaves.has(activeId)
+    ) {
+      return
+    }
 
     const seq = reqSeqRef.current
     const targetId = activeId
@@ -1219,6 +1251,7 @@ export function ProductEditorSheet({
       })
 
     inFlightAttrSaves.set(targetId, savePromise)
+    savingAttrsRef.current = true
     setSavingAttrs(true)
 
     try {
@@ -1232,8 +1265,10 @@ export function ProductEditorSheet({
         toast.error(err instanceof Error ? err.message : t('保存扩展属性失败', 'Failed to save attributes'))
       }
     } finally {
+      const stillInFlight = inFlightAttrSaves.has(targetId)
+      savingAttrsRef.current = stillInFlight
       if (mountedRef.current) {
-        setSavingAttrs(inFlightAttrSaves.has(targetId))
+        setSavingAttrs(stillInFlight)
       }
     }
   }
@@ -2477,6 +2512,7 @@ export function ProductEditorSheet({
                             ref={imageFileInputRef}
                             type="file"
                             accept="image/jpeg,image/png,image/webp,image/gif"
+                            disabled={uploadingImage || savingMedia || !isProductLoaded}
                             className="sr-only"
                             onChange={e => void handleUploadImageFile(e)}
                             data-testid="product-image-file-input"
@@ -2485,20 +2521,23 @@ export function ProductEditorSheet({
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={uploadingImage || !isProductLoaded}
+                            disabled={uploadingImage || savingMedia || !isProductLoaded}
                             onClick={() => imageFileInputRef.current?.click()}
+                            data-testid="upload-product-image-btn"
                           >
                             {uploadingImage ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
                               <ImagePlus className="h-3.5 w-3.5" />
                             )}
-                            {t('上传图片', 'Upload Image')}
+                            {uploadingImage
+                              ? t('图片处理并上传中…', 'Uploading image…')
+                              : t('上传图片', 'Upload Image')}
                           </Button>
                           <Button
                             type="button"
                             size="sm"
-                            disabled={savingMedia || !isProductLoaded}
+                            disabled={savingMedia || uploadingImage || !isProductLoaded}
                             onClick={() => void handleSaveMedia()}
                             data-testid="save-product-media-btn"
                           >
@@ -2547,8 +2586,11 @@ export function ProductEditorSheet({
                               <div className="flex items-center justify-between gap-1 p-1.5 bg-card border-t border-border">
                                 <button
                                   type="button"
-                                  disabled={!canWriteNative}
-                                  onClick={() => setThumbnail(img.url)}
+                                  disabled={!canWriteNative || uploadingImage || savingMedia}
+                                  onClick={() => {
+                                    mediaDraftVersionRef.current += 1
+                                    setThumbnail(img.url)
+                                  }}
                                   className={
                                     isThumb
                                       ? 'inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 cursor-pointer disabled:cursor-default'
@@ -2561,12 +2603,14 @@ export function ProductEditorSheet({
                                 {canWriteNative && (
                                   <button
                                     type="button"
+                                    disabled={uploadingImage || savingMedia}
                                     aria-label={t('移除图片', 'Remove image')}
                                     onClick={() => {
+                                      mediaDraftVersionRef.current += 1
                                       setImages(prev => prev.filter((_, i) => i !== idx))
                                       if (isThumb) setThumbnail('')
                                     }}
-                                    className="text-muted-foreground hover:text-red-600 cursor-pointer"
+                                    className="text-muted-foreground hover:text-red-600 cursor-pointer disabled:opacity-50"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
@@ -2583,7 +2627,7 @@ export function ProductEditorSheet({
                   <div className="rounded-lg border border-border bg-card p-4 space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">
-                        {t('R2 商品视频与扩展属性', 'R2 Product Video & Extended Attributes')}
+                        {t('商品视频与扩展属性', 'Product Video & Extended Attributes')}
                       </h3>
                       {attrsDirty && isAttrsLoaded && (
                         <Badge variant="warning">{t('有未保存修改', 'Unsaved')}</Badge>
@@ -2630,7 +2674,7 @@ export function ProductEditorSheet({
                             <div className="flex items-center gap-2">
                               <Film className="h-4 w-4 text-muted-foreground" />
                               <Label htmlFor="attr-video-url">
-                                {t('Cloudflare R2 展示视频链接', 'R2 Video URL')}
+                                {t('展示视频链接', 'Showcase Video URL')}
                               </Label>
                             </div>
                             {canWriteAttrs && (
@@ -2639,6 +2683,7 @@ export function ProductEditorSheet({
                                   ref={videoFileInputRef}
                                   type="file"
                                   accept="video/mp4,video/quicktime,.mp4,.m4v,.mov"
+                                  disabled={Boolean(videoUploadStatus) || savingAttrs}
                                   className="sr-only"
                                   onChange={e => void handleUploadR2Video(e)}
                                   data-testid="r2-video-file-input"
@@ -2656,7 +2701,9 @@ export function ProductEditorSheet({
                                   ) : (
                                     <Upload className="h-3.5 w-3.5" />
                                   )}
-                                  {t('直传 R2 视频 (MP4)', 'Upload R2 Video')}
+                                  {videoUploadStatus
+                                    ? t('视频上传中…', 'Uploading video…')
+                                    : t('上传视频 (MP4)', 'Upload Video (MP4)')}
                                 </Button>
                                 {attrs.video && (
                                   <Button

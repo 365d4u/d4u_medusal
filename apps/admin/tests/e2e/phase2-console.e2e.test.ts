@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { chromium } from 'playwright'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
+
+const VALID_VIDEO_RECEIPT = `eyJmaWxlbmFtZSI6InZpZGVvLTEubXA0In0.${'V'.repeat(43)}`
+const R2_E2E_ORIGIN = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com'
+const R2_E2E_PREFIX = '/d4u-media/c365/medusa/pending-video/'
 
 const VALID_PNG_BYTES = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -112,7 +118,12 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
     capturedR2PrepareHeaders: [] as Array<Record<string, string | undefined>>,
     capturedR2PrepareBodies: [] as Array<Record<string, unknown>>,
     capturedR2CompleteBodies: [] as Array<Record<string, unknown>>,
+    capturedR2VideoCalls: [] as Array<{ method: string; bytes: number; body: Record<string, unknown> }>,
     failNextR2Prepare429: false,
+    delayNextR2Complete: false,
+    releaseDelayedR2Complete: null as (() => void) | null,
+    delayNextMediaSave: false,
+    releaseDelayedMediaSave: null as (() => void) | null,
     capturedReviewPosts: [] as Array<{ section: string; body: Record<string, unknown> }>,
     capturedSettingsPosts: [] as Array<{ section: string; body: Record<string, unknown> }>,
     r2PutReceived: 0,
@@ -645,6 +656,12 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
     if (pathname === '/admin/r2-media-upload/complete' && method === 'POST') {
       const body = await readJsonBody(req)
       state.capturedR2CompleteBodies.push(body)
+      if (state.delayNextR2Complete) {
+        state.delayNextR2Complete = false
+        await new Promise<void>(resolve => {
+          state.releaseDelayedR2Complete = resolve
+        })
+      }
       return sendJson(
         200,
         {
@@ -659,16 +676,26 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
 
     // R2 video upload
     if (pathname === '/admin/r2-video-upload' && method === 'POST') {
-      const body = await readJsonBody(req)
+      const raw = await readRawBody(req)
+      let body: Record<string, unknown> = {}
+      try {
+        body = JSON.parse(raw.toString('utf8')) as Record<string, unknown>
+      } catch {
+        // non-JSON
+      }
+      state.capturedR2VideoCalls.push({ method, bytes: raw.byteLength, body })
       if (body.action === 'prepare') {
         return sendJson(200, {
-          url: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-video/video-11111111-2222-4333-8444-555555555555-01J00000000000000000000000.mp4?X-Amz-Signature=phase2vid',
+          url: `${R2_E2E_ORIGIN}/d4u-media/c365/medusa/pending-video/video-11111111-2222-4333-8444-555555555555-01J00000000000000000000000.mp4?X-Amz-Signature=phase2vid`,
           headers: { 'content-type': 'video/mp4' },
-          receipt: 'rcpt_1.sig',
+          receipt: VALID_VIDEO_RECEIPT,
         })
       }
       if (body.action === 'complete') {
-        return sendJson(200, { url: 'https://img.3654u.top/video-r2-ok.mp4', type: 'video' })
+        return sendJson(200, {
+          url: 'https://img.3654u.top/c365/medusa/video-11111111-2222-4333-8444-555555555555-01J00000000000000000000000.mp4',
+          type: 'video',
+        })
       }
       return sendJson(400, { message: 'Invalid R2 action' })
     }
@@ -815,6 +842,12 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
     if (prodMatch && method === 'POST') {
       if (actor.role !== 'superadmin') return sendJson(403, { code: 'FORBIDDEN' })
       const body = await readJsonBody(req)
+      if (state.delayNextMediaSave && Array.isArray(body.images)) {
+        state.delayNextMediaSave = false
+        await new Promise<void>(resolve => {
+          state.releaseDelayedMediaSave = resolve
+        })
+      }
       state.capturedProductUpdates.push({ id: prodMatch[1], body })
       const idx = products.findIndex(p => p.id === prodMatch[1])
       if (idx < 0) return sendJson(404, { message: 'Not found' })
@@ -1121,28 +1154,46 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
 
   const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
   let nextProc: ChildProcess | null = null
+  let buildWorkspace: string | null = null
   const browser = await chromium.launch({ headless: true })
 
   try {
+    // Build isolated production instance with explicit P1-1 R2 origin & staging prefix pins
+    buildWorkspace = await mkdtemp(path.join(ADMIN_ROOT, '.phase2-e2e-'))
+    const isolatedCwd = path.join(buildWorkspace, 'apps/admin')
+    await mkdir(isolatedCwd, { recursive: true })
+    await symlink(path.resolve(ADMIN_ROOT, '../../packages'), path.join(buildWorkspace, 'packages'), 'dir')
+    await symlink(path.join(ADMIN_ROOT, 'node_modules'), path.join(isolatedCwd, 'node_modules'), 'dir')
+    for (const file of ['src', 'package.json', 'next.config.ts', 'postcss.config.mjs', 'tsconfig.json']) {
+      await cp(path.join(ADMIN_ROOT, file), path.join(isolatedCwd, file), { recursive: true })
+    }
+    const e2eEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_ENV: 'production',
+      MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
+      STAFF_CONSOLE_ORIGIN: `http://127.0.0.1:${adminPort}`,
+      STAFF_CONSOLE_BFF_SECRET: 'test-bff-secret-phase2',
+      NEXT_PUBLIC_MEDUSA_ADMIN_URL: 'http://127.0.0.1:19000/app',
+      NEXT_PUBLIC_STOREFRONT_URL: 'http://127.0.0.1:13001',
+      R2_UPLOAD_ORIGIN: R2_E2E_ORIGIN,
+      NEXT_PUBLIC_R2_UPLOAD_ORIGIN: R2_E2E_ORIGIN,
+      R2_UPLOAD_PATH_PREFIX: R2_E2E_PREFIX,
+      NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: R2_E2E_PREFIX,
+    }
+    delete e2eEnv.NEXT_PUBLIC_BASE_PATH
+    await promisify(execFile)(nextBin, ['build'], { cwd: isolatedCwd, env: e2eEnv })
+
     nextProc = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(adminPort)], {
-      cwd: ADMIN_ROOT,
-      env: {
-        ...process.env,
-        NODE_ENV: 'production',
-        MEDUSA_BACKEND_URL: `http://127.0.0.1:${mockPort}`,
-        STAFF_CONSOLE_ORIGIN: `http://127.0.0.1:${adminPort}`,
-        STAFF_CONSOLE_BFF_SECRET: 'test-bff-secret-phase2',
-        NEXT_PUBLIC_MEDUSA_ADMIN_URL: 'http://127.0.0.1:19000/app',
-        NEXT_PUBLIC_STOREFRONT_URL: 'http://127.0.0.1:13001',
-      },
+      cwd: isolatedCwd,
+      env: e2eEnv,
       stdio: 'pipe',
     })
 
     const baseUrl = `http://127.0.0.1:${adminPort}`
     await waitForHttp(`${baseUrl}/login`)
 
-    // 1. Direct R2 image upload BFF security + /api/admin-upload 410 retirement
-    await t.test('1. /api/admin-upload returns 410 DIRECT_UPLOAD_REQUIRED; /api/admin/r2-media-upload/* enforces CSRF, IAM cookie+secret, TTL refresh, JSON-only, and 4 KiB cap', async () => {
+    // 1. Direct R2 image & video upload BFF security + /api/admin-upload 410 retirement
+    await t.test('1. /api/admin-upload returns 410 DIRECT_UPLOAD_REQUIRED; /api/admin/r2-media-upload/* & /api/admin/r2-video-upload enforce CSRF, IAM, JSON-only, 4 KiB cap & schema', async () => {
       // Retired multipart relay returns 410 immediately without reading multipart or forwarding to /admin/uploads
       const retiredForm = new FormData()
       retiredForm.append('files', new File([VALID_PNG_BYTES], 'legacy.png', { type: 'image/png' }))
@@ -1221,6 +1272,65 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
         body: '{}',
       })
       assert.equal(bypassRes.status, 403)
+
+      // P0-1: /api/admin/r2-video-upload rejects video/mp4 binary (415), >4 KiB JSON (413), empty {} (400), and subpaths (403) with 0 upstream calls!
+      const vidMp4Res = await fetch(`${baseUrl}/api/admin/r2-video-upload`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          'Content-Type': 'video/mp4',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
+        },
+        body: new Uint8Array(8192),
+      })
+      assert.equal(vidMp4Res.status, 415)
+
+      const vidOver4kRes = await fetch(`${baseUrl}/api/admin/r2-video-upload`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          'Content-Type': 'application/json',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
+        },
+        body: JSON.stringify({ action: 'complete', receipt: 'x'.repeat(4100) }),
+      })
+      assert.equal(vidOver4kRes.status, 413)
+
+      const vidEmptyRes = await fetch(`${baseUrl}/api/admin/r2-video-upload`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          'Content-Type': 'application/json',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
+        },
+        body: '{}',
+      })
+      assert.equal(vidEmptyRes.status, 400)
+
+      const vidSubpathRes = await fetch(`${baseUrl}/api/admin/r2-video-upload/extra`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          'Content-Type': 'application/json',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
+        },
+        body: JSON.stringify({ action: 'prepare', bytes: 1024 }),
+      })
+      assert.equal(vidSubpathRes.status, 403)
+      assert.equal(state.capturedR2VideoCalls.length, 0, 'Invalid r2-video-upload requests MUST never reach upstream')
+
+      // Valid r2-video-upload prepare passes BFF pinned URL check
+      const vidOkRes = await fetch(`${baseUrl}/api/admin/r2-video-upload`, {
+        method: 'POST',
+        headers: {
+          Origin: baseUrl,
+          'Content-Type': 'application/json',
+          Cookie: 'd4u_console_iam_sid=iam_sid_superadmin',
+        },
+        body: JSON.stringify({ action: 'prepare', bytes: 2048 }),
+      })
+      assert.equal(vidOkRes.status, 200)
+      assert.equal(state.capturedR2VideoCalls.length, 1)
     })
 
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -1417,15 +1527,37 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.waitForSelector('[data-testid="attrs-load-error"]')
       assert.equal(await page.locator('[data-testid="save-product-attrs-btn"]').count(), 0)
 
-      // P0-2 + Direct R2 image upload: Upload a new PNG -> hits JSON prepare + direct R2 PUT (single Content-Type) + JSON complete,
-      // ZERO calls to /admin/uploads, AND preserves existing `{ id: 'img_bracelet_orig', url }` on Save Media!
+      // P0-2 + P1-3 + Direct R2 image upload:
+      // 1) While upload complete is in-flight, Save Media button MUST be disabled (prevents stale save clobbering new image!)
+      // 2) After complete resolves, Save Media saves both images preserving `{ id: 'img_bracelet_orig', url }`; while Save is in-flight, Upload Image button MUST be disabled!
+      // 3) Zero Cloudflare R2 / 直传 R2 technical jargon visible on Media tab!
       const putsBefore = capturedDirectR2Puts.length
+      state.delayNextR2Complete = true
       await page.setInputFiles('[data-testid="product-image-file-input"]', {
         name: 'extra.png',
         mimeType: 'image/png',
         buffer: VALID_PNG_BYTES,
       })
-      await page.waitForTimeout(300)
+      await page.waitForFunction(() => {
+        const btn = document.querySelector<HTMLButtonElement>('[data-testid="save-product-media-btn"]')
+        return Boolean(btn && btn.disabled)
+      })
+      const completeWaitDeadline = Date.now() + 8_000
+      while (!state.releaseDelayedR2Complete && Date.now() < completeWaitDeadline) {
+        await page.waitForTimeout(25)
+      }
+      assert.ok(state.releaseDelayedR2Complete, 'Expected R2 complete to be paused in mock backend')
+      assert.equal(
+        await page.locator('[data-testid="save-product-media-btn"]').isDisabled(),
+        true,
+        'P1-3: Save Media MUST be disabled while image upload is in flight'
+      )
+      state.releaseDelayedR2Complete()
+      state.releaseDelayedR2Complete = null
+      await page.waitForFunction(() => {
+        const btn = document.querySelector<HTMLButtonElement>('[data-testid="save-product-media-btn"]')
+        return Boolean(btn && !btn.disabled)
+      })
       assert.equal(capturedDirectR2Puts.length, putsBefore + 1, 'Expected browser to PUT image directly to R2')
       const lastPut = capturedDirectR2Puts[capturedDirectR2Puts.length - 1]
       assert.equal(lastPut.method, 'PUT')
@@ -1443,19 +1575,44 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.waitForTimeout(250)
       assert.equal(state.capturedUploadHeaders.length, 0, 'Prepare failure must NEVER fall back to server relay')
 
+      // P1-3 reverse order: while Save Media is in flight, Upload Image button MUST be disabled!
+      state.delayNextMediaSave = true
       await page.click('[data-testid="save-product-media-btn"]')
-      await page.waitForTimeout(250)
+      await page.waitForFunction(() => {
+        const btn = document.querySelector<HTMLButtonElement>('[data-testid="upload-product-image-btn"]')
+        return Boolean(btn && btn.disabled)
+      })
+      const saveWaitDeadline = Date.now() + 8_000
+      while (!state.releaseDelayedMediaSave && Date.now() < saveWaitDeadline) {
+        await page.waitForTimeout(25)
+      }
+      assert.ok(state.releaseDelayedMediaSave, 'Expected Save Media POST to be paused in mock backend')
+      assert.equal(
+        await page.locator('[data-testid="upload-product-image-btn"]').isDisabled(),
+        true,
+        'P1-3: Upload Image MUST be disabled while Save Media is in flight'
+      )
+      state.releaseDelayedMediaSave()
+      state.releaseDelayedMediaSave = null
+      await page.waitForFunction(() => {
+        const btn = document.querySelector<HTMLButtonElement>('[data-testid="upload-product-image-btn"]')
+        return Boolean(btn && !btn.disabled)
+      })
       const mediaUpd = state.capturedProductUpdates[state.capturedProductUpdates.length - 1]
       const sentImages = mediaUpd.body.images as Array<{ id?: string; url: string }>
       assert.equal(sentImages.length, 2)
       assert.equal(sentImages[0].id, 'img_bracelet_orig', 'Existing image ID must be preserved!')
       assert.equal(sentImages[1].id, undefined, 'New image must omit ID')
 
-      // Recover P0-3 via local retry
+      // Recover P0-3 via local retry & verify clean business copy (zero Cloudflare R2 / 直传 R2 jargon!)
       state.failSinglePricingSpec503ForId = null
       state.failSingleAttrs503ForId = null
       await page.click('[data-testid="attrs-retry-btn"]')
       await page.waitForSelector('[data-testid="save-product-attrs-btn"]')
+      const mediaTabText = await page.locator('[data-testid="product-editor-sheet"]').innerText()
+      assert.equal(mediaTabText.includes('Cloudflare R2'), false)
+      assert.equal(mediaTabText.includes('直传 R2'), false)
+      assert.equal(mediaTabText.includes('R2 视频'), false)
 
       await page.click('[data-testid="product-sheet-tab-pricing"]')
       await page.click('[data-testid="pricing-retry-btn"]')
@@ -2134,5 +2291,8 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       nextProc.kill('SIGTERM')
     }
     await new Promise<void>(resolve => mockServer.close(() => resolve()))
+    if (buildWorkspace) {
+      await rm(buildWorkspace, { recursive: true, force: true })
+    }
   }
 })

@@ -12,7 +12,7 @@ export async function POST() {
     {
       code: 'DIRECT_UPLOAD_REQUIRED',
       message:
-        '服务端图片中转已停用，请通过 /api/admin/r2-media-upload/prepare 直传 R2 / Direct R2 image upload is required.',
+        '旧上传通道已停用，请刷新页面后重试 / Legacy upload endpoint retired, please refresh and try again.',
     },
     {
       status: 410,

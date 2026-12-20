@@ -8,6 +8,7 @@ import {
 import {
   extractSingleR2ContentType,
   validateClientAdminR2UploadUrl,
+  validatePublishedAdminCdnUrl,
 } from './r2-upload-url'
 import {
   isImageUploadMimeType,
@@ -82,10 +83,10 @@ const CODE_MESSAGES: Record<string, string> = {
   SHIPPING_BILL_NOT_PAYABLE: '物流账单当前不可支付 / Shipping fee bill is not payable.',
   OCEAN_LIMIT_EXCEEDED: '金额达到或超过 Oceanpayment 限额 / Oceanpayment limit reached.',
   CONFLICT: '数据版本已更新，请刷新后重试 / Record version conflict, please refresh.',
-  DIRECT_UPLOAD_REQUIRED: '服务端图片中转已停用，请刷新页面使用 R2 直传 / Direct R2 upload is required.',
+  DIRECT_UPLOAD_REQUIRED: '上传通道已更新，请刷新页面后重试 / Upload service updated, please refresh and try again.',
   INVALID_MEDIA_FILE: '图片格式或文件大小不符合要求（仅支持 WebP/JPG/PNG/GIF，最大 10MB）/ Invalid image file.',
-  INVALID_UPLOAD_TICKET: '上传凭证已失效，请重新上传 / Upload ticket invalid or expired.',
-  UPLOAD_CONFLICT: '图片上传未完成或已变更，请重新上传 / Upload missing or modified.',
+  INVALID_UPLOAD_TICKET: '上传已过期，请重新上传 / Upload expired, please try again.',
+  UPLOAD_CONFLICT: '文件上传未完成或已变更，请重新上传 / Upload incomplete, please try again.',
   RATE_LIMITED: '上传过于频繁，请稍后重试 / Too many upload requests.',
   UPSTREAM_UNAVAILABLE: '后端服务暂不可达，请稍后重试 / Backend service unavailable.',
 }
@@ -95,13 +96,15 @@ export class AdminApiError extends Error {
   readonly code?: string
   readonly conflicts?: CombinedPaymentConflict[]
   readonly data?: Record<string, unknown>
+  readonly retryAfter?: string | null
 
   constructor(
     status: number,
     message: string,
     code?: string,
     conflicts?: CombinedPaymentConflict[],
-    data?: Record<string, unknown>
+    data?: Record<string, unknown>,
+    retryAfter?: string | null
   ) {
     super(message)
     this.name = 'AdminApiError'
@@ -109,6 +112,7 @@ export class AdminApiError extends Error {
     this.code = code
     this.conflicts = conflicts
     this.data = data
+    this.retryAfter = retryAfter ?? null
   }
 }
 
@@ -181,17 +185,29 @@ async function requestJson<T>(
     fetchImpl = fetch,
   } = options
   const requestUrl = withBasePath(url)
-  const res = await fetchImpl(requestUrl, {
-    method,
-    credentials: 'same-origin',
-    cache: 'no-store',
-    signal,
-    headers: {
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...headers,
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  let res: Response
+  try {
+    res = await fetchImpl(requestUrl, {
+      method,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...headers,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    })
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new AdminApiError(0, '请求已取消 / Request canceled.', 'UPLOAD_ABORTED')
+    }
+    throw new AdminApiError(
+      0,
+      '网络连接异常，请稍后重试 / Network request failed.',
+      'NETWORK_ERROR'
+    )
+  }
   const text = await res.text()
   let parsed: Record<string, unknown> = {}
   if (text) {
@@ -207,6 +223,7 @@ async function requestJson<T>(
     const conflicts = Array.isArray(parsed.conflicts)
       ? (parsed.conflicts as CombinedPaymentConflict[])
       : undefined
+    const retryAfter = res.headers.get('retry-after')?.trim() || null
     if (res.status === 401 && !skipAuthRedirect && stripBasePath(url).startsWith('/api/admin/')) {
       unauthorizedHandler?.()
     }
@@ -215,7 +232,8 @@ async function requestJson<T>(
       formatErrorMessage(res.status, code, rawMsg, conflicts),
       code,
       conflicts,
-      parsed
+      parsed,
+      retryAfter
     )
   }
   return parsed as T
@@ -1001,6 +1019,87 @@ export const adminApi = {
   },
 }
 
+export interface PutBlobToR2Options {
+  signal?: AbortSignal
+  timeoutMs?: number
+  fetchImpl?: typeof fetch
+}
+
+/**
+ * Direct browser-to-R2 PUT via `fetch` with `redirect: 'error'`, `credentials: 'omit'`,
+ * `referrerPolicy: 'no-referrer'`, and strictly a single `Content-Type` header.
+ * Refuses HTTP 307/308 redirects so media binaries are never resent to a second origin.
+ */
+export async function putBlobToPresignedR2Url(
+  verifiedUrl: string,
+  blob: Blob,
+  contentType: string,
+  options: PutBlobToR2Options = {}
+): Promise<void> {
+  const fetchImpl = options.fetchImpl ?? fetch
+  const outerSignal = options.signal
+  if (outerSignal?.aborted) {
+    throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+  }
+
+  const controller = new AbortController()
+  let timedOut = false
+  const onOuterAbort = () => controller.abort()
+  outerSignal?.addEventListener('abort', onOuterAbort, { once: true })
+
+  const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+
+  let putRes: Response
+  try {
+    putRes = await fetchImpl(verifiedUrl, {
+      method: 'PUT',
+      body: blob,
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: {
+        'Content-Type': contentType,
+      },
+      signal: controller.signal,
+    })
+  } catch (err) {
+    if (outerSignal?.aborted) {
+      throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
+    }
+    if (timedOut) {
+      throw new AdminApiError(
+        408,
+        '上传超时，请重试 / Upload timed out, please try again.',
+        'STORAGE_UPLOAD_TIMEOUT'
+      )
+    }
+    if (err instanceof AdminApiError) throw err
+    throw new AdminApiError(
+      0,
+      '上传网络异常，请重试 / Network error during upload, please try again.',
+      'NETWORK_ERROR'
+    )
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    outerSignal?.removeEventListener('abort', onOuterAbort)
+  }
+
+  if (!putRes.ok) {
+    throw new AdminApiError(
+      putRes.status || 502,
+      `上传失败，请重试 (${putRes.status}) / Upload failed, please try again.`,
+      'STORAGE_UPLOAD_FAILED'
+    )
+  }
+}
+
 export interface UploadAdminImageDirectOptions {
   signal?: AbortSignal
   fetchImpl?: typeof fetch
@@ -1078,30 +1177,16 @@ export async function uploadAdminImageDirect(
   ) {
     throw new AdminApiError(
       502,
-      '图片直传地址安全校验失败 / R2 presigned image upload URL failed security verification.',
+      '图片上传初始化失败，请重试 / Unable to start image upload, please try again.',
       'INVALID_UPLOAD_RESPONSE'
     )
   }
 
-  // Strictly single Content-Type header to match R2 bucket CORS allowlist
-  const putRes = await fetchImpl(verifiedUrl, {
-    method: 'PUT',
-    body: processed.blob,
-    credentials: 'omit',
-    redirect: 'error',
-    referrerPolicy: 'no-referrer',
-    headers: {
-      'Content-Type': verifiedContentType,
-    },
+  await putBlobToPresignedR2Url(verifiedUrl, processed.blob, verifiedContentType, {
     signal,
+    timeoutMs: 2 * 60 * 1000,
+    fetchImpl,
   })
-  if (!putRes.ok) {
-    throw new AdminApiError(
-      putRes.status || 502,
-      `图片直传存储失败 (${putRes.status}) / Direct R2 image upload failed.`,
-      'STORAGE_UPLOAD_FAILED'
-    )
-  }
 
   if (signal?.aborted) {
     throw new AdminApiError(0, '上传已取消 / Upload canceled.', 'UPLOAD_ABORTED')
@@ -1120,13 +1205,14 @@ export async function uploadAdminImageDirect(
     }
   )
 
-  if (typeof completed?.url !== 'string' || !/^https:\/\//i.test(completed.url.trim())) {
+  const verifiedCdnUrl = validatePublishedAdminCdnUrl(completed?.url, 'image')
+  if (!verifiedCdnUrl) {
     throw new AdminApiError(
       502,
-      '图片发布响应缺少有效地址 / Upload completion response missing valid image url.',
+      '图片上传结果校验失败，请重试 / Could not verify uploaded image, please try again.',
       'INVALID_UPLOAD_RESPONSE'
     )
   }
 
-  return { url: completed.url.trim() }
+  return { url: verifiedCdnUrl }
 }

@@ -239,7 +239,7 @@ async function decodeImageWithBrowser(file: File): Promise<DecodedImageSource> {
 
 function createBrowserCanvas(width: number, height: number): CanvasLike {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
-    throw new Error('Browser Canvas API is unavailable.')
+    throw new Error('Browser image processing is unavailable.')
   }
   const canvas = document.createElement('canvas')
   canvas.width = width
@@ -368,9 +368,11 @@ export async function preprocessImageForDirectUpload(
       throw new Error('Decoded image has invalid dimensions.')
     }
 
-    const { width: targetWidth, height: targetHeight, resized } = computeScaledDimensions(
-      decoded.width,
-      decoded.height,
+    const srcWidth = Math.max(1, Math.round(decoded.width))
+    const srcHeight = Math.max(1, Math.round(decoded.height))
+    const { width: targetWidth, height: targetHeight } = computeScaledDimensions(
+      srcWidth,
+      srcHeight,
       maxEdgePx
     )
 
@@ -443,9 +445,10 @@ export async function preprocessImageForDirectUpload(
       )
     }
 
-    // No-bloat protection: keep original when not resized, allowed MIME, <= 10 MiB, and encoded is not smaller
+    // No-bloat protection (applies whether resized or not):
+    // when original is already an allowed MIME <= 10 MiB and encoded output is >= original size,
+    // keep the original file directly with its authentic MIME, filename extension, dimensions, and bytes.
     if (
-      !resized &&
       originalAllowedMime &&
       isImageUploadSize(file.size) &&
       encodedBlob.size >= file.size
@@ -455,8 +458,8 @@ export async function preprocessImageForDirectUpload(
         contentType: originalAllowedMime,
         filename: buildSafeImageFilename(file.name, originalAllowedMime),
         sizeBytes: file.size,
-        width: targetWidth,
-        height: targetHeight,
+        width: srcWidth,
+        height: srcHeight,
         strategy: 'original_kept',
       }
     }

@@ -203,6 +203,50 @@ describe('Item 313 Wave 2: Storefront 3-Layer Image Preprocess, BFF Controls, St
     assert.equal(kept.strategy, 'original_kept')
     assert.equal(kept.blob, tiny)
     assert.equal(kept.contentType, 'image/jpeg')
+
+    // P1-2: Resized indexed PNG (2400x960, 6885 B) whose 1600px WebP output bloats to 15778 B -> MUST keep original!
+    const stripedPng = new File([new Uint8Array(6885)], 'striped.png', { type: 'image/png' })
+    const resizedBloatMock = createMockRuntime({
+      width: 2400,
+      height: 960,
+      toBlobImpl: () => new Blob([new Uint8Array(15778)], { type: 'image/webp' }),
+    })
+    const keptResized = await preprocessImageForDirectUpload(stripedPng, {
+      maxEdgePx: STOREFRONT_IMAGE_MAX_EDGE_PX,
+      runtime: resizedBloatMock.runtime,
+    })
+    assert.equal(keptResized.strategy, 'original_kept')
+    assert.equal(keptResized.blob, stripedPng)
+    assert.equal(keptResized.contentType, 'image/png')
+    assert.equal(keptResized.filename, 'striped.png')
+    assert.equal(keptResized.sizeBytes, 6885)
+    assert.equal(keptResized.width, 2400)
+    assert.equal(keptResized.height, 960)
+
+    // P1-2: Resized equal size & resized >10 MiB (while original <=10 MiB) -> keep original; both >10 MiB -> FILE_TOO_LARGE
+    const resizedEqualMock = createMockRuntime({
+      width: 2400,
+      height: 960,
+      toBlobImpl: () => new Blob([new Uint8Array(6885)], { type: 'image/webp' }),
+    })
+    assert.equal(
+      (await preprocessImageForDirectUpload(stripedPng, { runtime: resizedEqualMock.runtime })).strategy,
+      'original_kept'
+    )
+    const resizedOver10MbMock = createMockRuntime({
+      width: 3200,
+      height: 2400,
+      toBlobImpl: () => new Blob([new Uint8Array(IMAGE_MAX_BYTES + 1024)], { type: 'image/webp' }),
+    })
+    assert.equal(
+      (await preprocessImageForDirectUpload(stripedPng, { runtime: resizedOver10MbMock.runtime })).strategy,
+      'original_kept'
+    )
+    const hugeOrig = new File([new Uint8Array(IMAGE_MAX_BYTES + 2048)], 'huge.png', { type: 'image/png' })
+    await assert.rejects(
+      () => preprocessImageForDirectUpload(hugeOrig, { runtime: resizedOver10MbMock.runtime }),
+      (err: unknown) => err instanceof ImagePreprocessError && err.code === 'FILE_TOO_LARGE'
+    )
   })
 
   it('strictly validates pending-media vs pending-video R2 URLs and rejects cross-kind, cross-bucket, cross-env, localhost, and traversal', () => {
@@ -515,5 +559,112 @@ describe('Item 313 Wave 2: Storefront 3-Layer Image Preprocess, BFF Controls, St
         err.retryAfter === '45'
     )
     assert.deepEqual(imgFailUrls, ['/account/api/review-media-upload/prepare'])
+
+    // 4. P2-2: AbortSignal stops upload immediately after PUT and NEVER calls complete
+    const abortCtrl = new AbortController()
+    const abortedCalls: string[] = []
+    await assert.rejects(
+      () =>
+        uploadReviewMediaFile(imgFile, {
+          preprocessOptions: { runtime: mock.runtime },
+          signal: abortCtrl.signal,
+          fetchImpl: async (input) => {
+            const url = String(input)
+            abortedCalls.push(url)
+            if (url === '/account/api/review-media-upload/prepare') {
+              return new Response(
+                JSON.stringify({
+                  upload_url: VALID_IMAGE_URL,
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'image/webp' },
+                  upload_ticket: VALID_TICKET,
+                  expires_in_seconds: 300,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            }
+            if (url === VALID_IMAGE_URL) {
+              // Abort while PUT is finishing -> complete MUST NOT fire!
+              abortCtrl.abort()
+              return new Response(null, { status: 200 })
+            }
+            throw new Error(`Must never call next stage after abort: ${url}`)
+          },
+        }),
+      (err: unknown) => err instanceof ReviewMediaUploadError && err.code === 'UPLOAD_ABORTED'
+    )
+    assert.deepEqual(abortedCalls, ['/account/api/review-media-upload/prepare', VALID_IMAGE_URL])
+
+    // 5. P2-4: Non-abort fetch TypeError across image & video stages wraps cleanly in ReviewMediaUploadError without leaking signed URL/ticket
+    for (const stage of ['prepare', 'put', 'complete'] as const) {
+      await assert.rejects(
+        () =>
+          uploadReviewMediaFile(imgFile, {
+            preprocessOptions: { runtime: mock.runtime },
+            fetchImpl: async (input) => {
+              const url = String(input)
+              if (url === '/account/api/review-media-upload/prepare') {
+                if (stage === 'prepare') throw new TypeError('Failed to fetch')
+                return new Response(
+                  JSON.stringify({
+                    upload_url: VALID_IMAGE_URL,
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'image/webp' },
+                    upload_ticket: VALID_TICKET,
+                    expires_in_seconds: 300,
+                  }),
+                  { status: 200, headers: { 'Content-Type': 'application/json' } }
+                )
+              }
+              if (url === VALID_IMAGE_URL) {
+                if (stage === 'put') throw new TypeError('Failed to fetch')
+                return new Response(null, { status: 200 })
+              }
+              if (stage === 'complete') throw new TypeError('Failed to fetch')
+              return new Response('{}', { status: 200 })
+            },
+          }),
+        (err: unknown) =>
+          err instanceof ReviewMediaUploadError &&
+          err.code === 'NETWORK_ERROR' &&
+          !err.message.includes('X-Amz-Signature') &&
+          !err.message.includes(VALID_TICKET)
+      )
+    }
+
+    for (const stage of ['prepare', 'put', 'complete'] as const) {
+      await assert.rejects(
+        () =>
+          uploadReviewMediaFile(videoFile, {
+            fetchImpl: async (input, init) => {
+              const url = String(input)
+              if (url === '/account/api/review-video-upload') {
+                const body = JSON.parse(String(init?.body)) as { action: string }
+                if (body.action === 'prepare') {
+                  if (stage === 'prepare') throw new TypeError('Failed to fetch')
+                  return new Response(
+                    JSON.stringify({
+                      url: VALID_VIDEO_URL,
+                      headers: { 'content-type': 'video/mp4' },
+                      receipt: 'rcpt_net_err',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                  )
+                }
+                if (stage === 'complete') throw new TypeError('Failed to fetch')
+              }
+              if (url === VALID_VIDEO_URL && stage === 'put') {
+                throw new TypeError('Failed to fetch')
+              }
+              return new Response('{}', { status: 200 })
+            },
+          }),
+        (err: unknown) =>
+          err instanceof ReviewMediaUploadError &&
+          err.code === 'NETWORK_ERROR' &&
+          !err.message.includes('X-Amz-Signature') &&
+          !err.message.includes('rcpt_net_err')
+      )
+    }
   })
 })

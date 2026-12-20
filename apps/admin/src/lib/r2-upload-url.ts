@@ -1,11 +1,14 @@
 /**
- * Strict Cloudflare R2 presigned PUT URL validator for `apps/admin`.
+ * Strict Cloudflare R2 presigned PUT URL & published CDN URL validators for `apps/admin`.
  *
- * Enforces HTTPS-only Cloudflare R2 account endpoint (or explicitly pinned origin),
- * exact bucket + environment staging directory (`pending-media/` vs `pending-video/`),
- * and strict filename patterns (`admin-product-<uuid>.(webp|jpg|png|gif)` for images,
- * `video-*.mp4` for videos). Rejects localhost, loopback IPs, HTTP, credentials,
- * explicit ports, path traversal, dot segments, cross-bucket, and cross-env paths.
+ * - Presigned PUT URLs: HTTPS-only Cloudflare R2 account endpoint (or explicitly pinned origin),
+ *   exact bucket + environment staging directory (`pending-media/` vs `pending-video/`),
+ *   and strict filename patterns (`admin-product-<uuid>.(webp|jpg|png|gif)` for images,
+ *   `video-*.mp4` for videos). In production (`NODE_ENV === 'production'`), BOTH origin and
+ *   staging path prefix pins are mandatory (fail closed when missing).
+ * - Published CDN URLs: HTTPS-only allowlisted public CDN origin (`img.3654u.top`,
+ *   `img.365d4u.com`, or configured `R2_PUBLIC_URL`/`NEXT_PUBLIC_R2_PUBLIC_URL`) and
+ *   canonical published key path (`/(c365|test_c365)/medusa/...`, never `pending-*`).
  */
 
 export type AdminR2UploadKind = 'image' | 'video'
@@ -22,13 +25,35 @@ const DEFAULT_ADMIN_IMAGE_PATH_RE =
 const DEFAULT_ADMIN_VIDEO_PATH_RE =
   /^\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\/(?:c365|test_c365)\/medusa\/pending-video\/video-[A-Za-z0-9._-]+\.mp4$/
 
+const ALLOWED_PUBLISHED_CDN_HOSTS: ReadonlySet<string> = new Set([
+  'img.3654u.top',
+  'img.365d4u.com',
+])
+const PUBLISHED_IMAGE_PATH_RE =
+  /^\/(?:c365|test_c365)\/medusa\/(?!pending-(?:media|video)\/)[A-Za-z0-9._-]+\.(?:webp|jpg|png|gif)$/
+const PUBLISHED_VIDEO_PATH_RE =
+  /^\/(?:c365|test_c365)\/medusa\/(?!pending-(?:media|video)\/)[A-Za-z0-9._-]+\.mp4$/
+
 export interface AdminR2UrlValidationConfig {
   kind: AdminR2UploadKind
+  production?: boolean
   origin?: string
   prefix?: string
   bucket?: string
-  /** When true, both `origin` and `prefix` must be configured (fail-closed pinning). */
+  /** When true (or when `production: true`), both `origin` and `prefix` must be configured. */
   requirePin?: boolean
+}
+
+function isLoopbackOrLocalHost(hostname: string): boolean {
+  const hostLower = hostname.toLowerCase()
+  return (
+    hostLower === 'localhost' ||
+    hostLower.endsWith('.localhost') ||
+    hostLower === '127.0.0.1' ||
+    hostLower === '0.0.0.0' ||
+    hostLower === '::1' ||
+    hostLower === '[::1]'
+  )
 }
 
 export function validateAdminR2UploadUrl(
@@ -45,24 +70,15 @@ export function validateAdminR2UploadUrl(
   const origin = config.origin?.trim()
   const prefix = config.prefix?.trim()
   const bucket = config.bucket?.trim()
-  if (config.requirePin && (!origin || !prefix)) return null
+  const mustPin = Boolean(config.requirePin || config.production)
+  if (mustPin && (!origin || !prefix)) return null
 
   try {
     const url = new URL(raw)
     if (url.protocol !== 'https:' || url.username || url.password || url.port) {
       return null
     }
-
-    // Reject loopback/local hosts unconditionally
-    const hostLower = url.hostname.toLowerCase()
-    if (
-      hostLower === 'localhost' ||
-      hostLower.endsWith('.localhost') ||
-      hostLower === '127.0.0.1' ||
-      hostLower === '0.0.0.0' ||
-      hostLower === '::1' ||
-      hostLower === '[::1]'
-    ) {
+    if (isLoopbackOrLocalHost(url.hostname)) {
       return null
     }
 
@@ -74,7 +90,8 @@ export function validateAdminR2UploadUrl(
         pin.password ||
         pin.port ||
         pin.href !== `${pin.origin}/` ||
-        pin.origin !== url.origin
+        pin.origin !== url.origin ||
+        isLoopbackOrLocalHost(pin.hostname)
       ) {
         return null
       }
@@ -119,6 +136,7 @@ export function validateClientAdminR2UploadUrl(
   const production = process.env.NODE_ENV === 'production'
   return validateAdminR2UploadUrl(rawUrl, {
     kind,
+    production,
     origin:
       (production ? undefined : overrides?.origin) ??
       process.env.NEXT_PUBLIC_R2_UPLOAD_ORIGIN,
@@ -126,8 +144,68 @@ export function validateClientAdminR2UploadUrl(
       (production ? undefined : overrides?.prefix) ??
       process.env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX,
     bucket: production ? undefined : overrides?.bucket,
-    requirePin: overrides?.requirePin,
+    requirePin: production ? true : overrides?.requirePin,
   })
+}
+
+export function validatePublishedAdminCdnUrl(
+  value: unknown,
+  kind: AdminR2UploadKind,
+  config?: { publicOrigin?: string }
+): string | null {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (!/^https:\/\//i.test(raw) || /[\s\\\x00-\x1f\x7f#?]/.test(raw)) return null
+  if (/(?:\/\.{1,2}(?:\/|$)|%(?:2e|2f|5c))/i.test(raw)) return null
+
+  try {
+    const url = new URL(raw)
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.port ||
+      url.search !== '' ||
+      url.hash !== '' ||
+      isLoopbackOrLocalHost(url.hostname)
+    ) {
+      return null
+    }
+
+    const configuredOriginRaw = (
+      config?.publicOrigin ??
+      process.env.R2_PUBLIC_URL ??
+      process.env.NEXT_PUBLIC_R2_PUBLIC_URL ??
+      ''
+    ).trim()
+
+    let originAllowed = ALLOWED_PUBLISHED_CDN_HOSTS.has(url.hostname.toLowerCase())
+    if (configuredOriginRaw) {
+      try {
+        const pin = new URL(configuredOriginRaw)
+        if (
+          pin.protocol === 'https:' &&
+          !pin.username &&
+          !pin.password &&
+          !pin.port &&
+          !isLoopbackOrLocalHost(pin.hostname) &&
+          pin.origin === url.origin
+        ) {
+          originAllowed = true
+        }
+      } catch {
+        // ignore invalid configured origin
+      }
+    }
+    if (!originAllowed) return null
+
+    const pathRe = kind === 'image' ? PUBLISHED_IMAGE_PATH_RE : PUBLISHED_VIDEO_PATH_RE
+    if (!pathRe.test(url.pathname)) return null
+
+    return url.href
+  } catch {
+    return null
+  }
 }
 
 export function extractSingleR2ContentType(

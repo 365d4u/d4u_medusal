@@ -105,6 +105,30 @@ export function buildDirectImagePutHeaders(
   return { 'Content-Type': found }
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new ReviewMediaUploadError('Upload canceled.', { code: 'UPLOAD_ABORTED' })
+  }
+}
+
+async function safeUploadFetch(
+  fetchImpl: typeof fetch,
+  input: string,
+  init: RequestInit,
+  networkMessage: string
+): Promise<Response> {
+  throwIfAborted(init.signal ?? undefined)
+  try {
+    return await fetchImpl(input, init)
+  } catch (err) {
+    if (err instanceof ReviewMediaUploadError) throw err
+    if (init.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new ReviewMediaUploadError('Upload canceled.', { code: 'UPLOAD_ABORTED' })
+    }
+    throw new ReviewMediaUploadError(networkMessage, { code: 'NETWORK_ERROR' })
+  }
+}
+
 async function throwApiError(
   res: Response,
   fallbackMessage: string
@@ -139,7 +163,7 @@ async function throwApiError(
  * - MP4 videos (<=10 MiB): POST `/account/api/review-video-upload` (`prepare`) ->
  *   direct R2 PUT (single `Content-Type: video/mp4`) -> POST `/account/api/review-video-upload` (`complete`)
  *
- * ZERO server binary relay fallback: any prepare, PUT, or complete failure throws
+ * ZERO server binary relay fallback: any prepare, PUT, complete, or network failure throws
  * `ReviewMediaUploadError` without ever sending media bytes to Next.js BFF or Medusa backend.
  */
 export async function uploadReviewMediaFile(
@@ -149,9 +173,14 @@ export async function uploadReviewMediaFile(
     allowedUploadOrigin?: string
     allowedUploadPrefix?: string
     preprocessOptions?: PreprocessImageOptions
+    signal?: AbortSignal
   } = {}
 ): Promise<UploadedReviewMedia> {
   const fetchImpl = options.fetchImpl ?? fetch
+  const signal = options.signal
+
+  throwIfAborted(signal)
+
   if (!file || file.size <= 0) {
     throw new ReviewMediaUploadError('Selected file is empty.')
   }
@@ -179,18 +208,26 @@ export async function uploadReviewMediaFile(
       )
     }
 
-    const prepareRes = await fetchImpl('/account/api/review-video-upload', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
+    const prepareRes = await safeUploadFetch(
+      fetchImpl,
+      '/account/api/review-video-upload',
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'prepare',
+          bytes: file.size,
+        }),
+        signal,
       },
-      body: JSON.stringify({
-        action: 'prepare',
-        bytes: file.size,
-      }),
-    })
+      'Unable to reach the video upload service. Please check your connection and try again.'
+    )
+
+    throwIfAborted(signal)
 
     if (!prepareRes.ok) {
       await throwApiError(
@@ -217,15 +254,26 @@ export async function uploadReviewMediaFile(
       )
     }
 
+    throwIfAborted(signal)
+
     const putHeaders = buildDirectVideoPutHeaders(prepared.headers)
-    const putRes = await fetchImpl(safePutUrl, {
-      method: 'PUT',
-      headers: putHeaders,
-      body: file,
-      credentials: 'omit',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer',
-    })
+    const putRes = await safeUploadFetch(
+      fetchImpl,
+      safePutUrl,
+      {
+        method: 'PUT',
+        headers: putHeaders,
+        body: file,
+        credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+        signal,
+      },
+      'Video upload failed during storage transfer. Please check your connection and try again.'
+    )
+
+    throwIfAborted(signal)
+
     if (!putRes.ok) {
       throw new ReviewMediaUploadError(
         'Video upload failed during storage transfer. Please try again.',
@@ -233,18 +281,27 @@ export async function uploadReviewMediaFile(
       )
     }
 
-    const completeRes = await fetchImpl('/account/api/review-video-upload', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
+    const completeRes = await safeUploadFetch(
+      fetchImpl,
+      '/account/api/review-video-upload',
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'complete',
+          receipt: prepared.receipt,
+        }),
+        signal,
       },
-      body: JSON.stringify({
-        action: 'complete',
-        receipt: prepared.receipt,
-      }),
-    })
+      'Unable to confirm video upload due to a network error. Please try again.'
+    )
+
+    throwIfAborted(signal)
+
     if (!completeRes.ok) {
       await throwApiError(
         completeRes,
@@ -282,21 +339,31 @@ export async function uploadReviewMediaFile(
     )
   }
 
+  throwIfAborted(signal)
+
   const preparePayload: DirectImageUploadPrepareRequest = {
     filename: processed.filename,
     content_type: processed.contentType,
     content_length: processed.sizeBytes,
   }
 
-  const prepareRes = await fetchImpl('/account/api/review-media-upload/prepare', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
+  const prepareRes = await safeUploadFetch(
+    fetchImpl,
+    '/account/api/review-media-upload/prepare',
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(preparePayload),
+      signal,
     },
-    body: JSON.stringify(preparePayload),
-  })
+    'Unable to reach the image upload service. Please check your connection and try again.'
+  )
+
+  throwIfAborted(signal)
 
   if (!prepareRes.ok) {
     await throwApiError(
@@ -333,14 +400,24 @@ export async function uploadReviewMediaFile(
     )
   }
 
-  const putRes = await fetchImpl(safePutUrl, {
-    method: 'PUT',
-    body: processed.blob,
-    credentials: 'omit',
-    redirect: 'error',
-    referrerPolicy: 'no-referrer',
-    headers: putHeaders,
-  })
+  throwIfAborted(signal)
+
+  const putRes = await safeUploadFetch(
+    fetchImpl,
+    safePutUrl,
+    {
+      method: 'PUT',
+      body: processed.blob,
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: putHeaders,
+      signal,
+    },
+    'Image upload failed during storage transfer. Please check your connection and try again.'
+  )
+
+  throwIfAborted(signal)
 
   if (!putRes.ok) {
     throw new ReviewMediaUploadError(
@@ -349,15 +426,23 @@ export async function uploadReviewMediaFile(
     )
   }
 
-  const completeRes = await fetchImpl('/account/api/review-media-upload/complete', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
+  const completeRes = await safeUploadFetch(
+    fetchImpl,
+    '/account/api/review-media-upload/complete',
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ upload_ticket: uploadTicket }),
+      signal,
     },
-    body: JSON.stringify({ upload_ticket: uploadTicket }),
-  })
+    'Unable to confirm image upload due to a network error. Please try again.'
+  )
+
+  throwIfAborted(signal)
 
   if (!completeRes.ok) {
     await throwApiError(

@@ -669,7 +669,7 @@ export async function handleReviewMediaUpload(
     {
       code: 'DIRECT_UPLOAD_REQUIRED',
       message:
-        'Direct R2 upload is required. Use /account/api/review-media-upload/prepare for images or /account/api/review-video-upload for videos.',
+        'This upload endpoint has been retired. Please refresh the page and try uploading again.',
     },
     { status: 410 }
   )

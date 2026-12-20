@@ -2610,4 +2610,213 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       }
     }
   })
+
+  it('Item 313 P1-4 + P2-2: deleting an attachment during an in-flight upload never resurrects it (review & Q&A + 401 draft), and closing modal during R2 PUT aborts before complete', async () => {
+    const session = await createIsolatedPage({ width: 1440, height: 900 })
+    try {
+      const { page } = session
+
+      await page.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+      const loginStatus = await page.evaluate(async () => {
+        const res = await fetch('/account/api/auth/password/login', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ email: 'marcus@example.com', password: 'Password123' }),
+        })
+        return res.status
+      })
+      assert.equal(loginStatus, 200)
+
+      // Route overrides to deterministically control upload B's complete, 401, and PUT pause
+      let completeSeq = 0
+      const pauseGate: {
+        complete: (() => void) | null
+        put: (() => void) | null
+      } = {
+        complete: null,
+        put: null,
+      }
+      const releaseComplete = () => {
+        const fn = pauseGate.complete
+        pauseGate.complete = null
+        fn?.()
+      }
+      const releasePut = () => {
+        const fn = pauseGate.put
+        pauseGate.put = null
+        fn?.()
+      }
+      let pauseNextComplete = false
+      let failNextComplete401 = false
+      let completeCallCount = 0
+      let pauseNextR2Put = false
+
+      await page.route('**/account/api/review-media-upload/complete', async (route) => {
+        completeCallCount += 1
+        completeSeq += 1
+        const idx = completeSeq
+        if (pauseNextComplete) {
+          pauseNextComplete = false
+          await new Promise<void>((resolve) => {
+            pauseGate.complete = resolve
+          })
+        }
+        if (failNextComplete401) {
+          failNextComplete401 = false
+          await route.fulfill({
+            status: 401,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'AUTH_REQUIRED', message: 'Please sign in to continue.' }),
+          })
+          return
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            url: `https://img.365d4u.com/c365/medusa/review-p14-${idx}-01J00000000000000000000000.webp`,
+            key: `c365/medusa/review-p14-${idx}-01J00000000000000000000000.webp`,
+            content_type: 'image/webp',
+            size_bytes: 16,
+          }),
+        })
+      })
+
+      await page.route('https://acct123.r2.cloudflarestorage.com/**', async (route) => {
+        if (pauseNextR2Put) {
+          pauseNextR2Put = false
+          await new Promise<void>((resolve) => {
+            pauseGate.put = resolve
+          })
+        }
+        await route.fulfill({ status: 200, body: '' })
+      })
+
+      const section = page.locator('main [data-pdp-reviews-qa-section="true"]')
+      await section.waitFor({ state: 'visible' })
+
+      // 1) Review modal: upload A -> pause B complete -> delete A -> release B -> only B remains & submits!
+      await section.locator('[data-pdp-write-review-trigger="true"]').click()
+      const reviewModal = page.locator('[data-pdp-write-review-modal="true"]')
+      await reviewModal.locator('#pdp-review-content').waitFor({ state: 'visible' })
+      await reviewModal.locator('input[type="file"]').setInputFiles({
+        name: 'a.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await reviewModal.locator('button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
+
+      pauseNextComplete = true
+      await reviewModal.locator('input[type="file"]').setInputFiles({
+        name: 'b.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      // Wait until B reached complete and is paused
+      await page.waitForFunction(() => document.querySelector('[data-pdp-write-review-modal="true"] input[type="file"]')?.hasAttribute('disabled'))
+      const revCompleteDeadline = Date.now() + 5000
+      while (!pauseGate.complete && Date.now() < revCompleteDeadline) {
+        await page.waitForTimeout(25)
+      }
+      assert.ok(pauseGate.complete, 'Expected review upload B complete to be paused')
+      // Delete A while B is still uploading!
+      await reviewModal.locator('button[aria-label="Remove attachment"]').click()
+      assert.equal(await reviewModal.locator('button[aria-label="Remove attachment"]').count(), 0)
+      // Release B -> ONLY B should appear (A MUST NOT resurrect!)
+      releaseComplete()
+      await reviewModal.locator('button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
+      assert.equal(
+        await reviewModal.locator('button[aria-label="Remove attachment"]').count(),
+        1,
+        'Deleted attachment A MUST NOT reappear when upload B finishes'
+      )
+
+      await reviewModal.locator('#pdp-review-content').fill('Review keeping only attachment B.')
+      await reviewModal.locator('button[type="submit"]').click()
+      await reviewModal.locator('[data-feedback-moderation-receipt="pending"]').waitFor({ state: 'visible' })
+      const submittedReviewMedia = (recordedFeedbackCalls[recordedFeedbackCalls.length - 1]?.body.media ?? []) as Array<{ url: string }>
+      assert.equal(submittedReviewMedia.length, 1)
+      assert.ok(submittedReviewMedia[0].url.includes('review-p14-2'), `Expected only B, got ${submittedReviewMedia[0].url}`)
+      await page.locator('[data-feedback-receipt-done="true"]').click()
+      await reviewModal.waitFor({ state: 'hidden' })
+
+      // 2) Q&A modal: upload A -> pause B complete (will 401) -> delete A -> release B -> saved draft MUST have 0 attachments!
+      await section.locator('[data-pdp-tab="qa"]').click()
+      await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+      const qaModal = page.locator('[data-pdp-qa-modal="true"]')
+      await qaModal.locator('#pdp-qa-content').waitFor({ state: 'visible' })
+      await qaModal.locator('#pdp-qa-content').fill('QA draft after deleting attachment A')
+      await qaModal.locator('input[type="file"]').setInputFiles({
+        name: 'qa-a.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await qaModal.locator('button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
+
+      pauseNextComplete = true
+      failNextComplete401 = true
+      await qaModal.locator('input[type="file"]').setInputFiles({
+        name: 'qa-b.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await page.waitForFunction(() => document.querySelector('[data-pdp-qa-modal="true"] input[type="file"]')?.hasAttribute('disabled'))
+      const qaCompleteDeadline = Date.now() + 5000
+      while (!pauseGate.complete && Date.now() < qaCompleteDeadline) {
+        await page.waitForTimeout(25)
+      }
+      assert.ok(pauseGate.complete, 'Expected QA upload B complete to be paused')
+      await qaModal.locator('button[aria-label="Remove attachment"]').click()
+      assert.equal(await qaModal.locator('button[aria-label="Remove attachment"]').count(), 0)
+      releaseComplete()
+      await qaModal.locator('[data-feedback-reauth-alert="true"]').waitFor({ state: 'visible' })
+      const savedDraftAttachments = await page.evaluate(() => {
+        for (let i = 0; i < sessionStorage.length; i += 1) {
+          const k = sessionStorage.key(i)
+          if (k && k.includes('draft')) {
+            const raw = sessionStorage.getItem(k)
+            if (raw && raw.includes('QA draft after deleting attachment A')) {
+              return (JSON.parse(raw) as { attachments?: unknown[] }).attachments ?? []
+            }
+          }
+        }
+        return null
+      })
+      assert.deepEqual(savedDraftAttachments, [], '401 draft MUST NOT contain attachment A deleted during upload B')
+      await page.keyboard.press('Escape')
+      await qaModal.waitFor({ state: 'hidden' })
+
+      // 3) P2-2: Pause R2 PUT -> press Escape to close modal -> release PUT -> complete MUST NOT be called!
+      await section.locator('[data-pdp-tab="reviews"]').click()
+      await section.locator('[data-pdp-write-review-trigger="true"]').click()
+      await reviewModal.locator('#pdp-review-content').waitFor({ state: 'visible' })
+      const completesBeforeClose = completeCallCount
+      pauseNextR2Put = true
+      await reviewModal.locator('input[type="file"]').setInputFiles({
+        name: 'cancel-put.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      // Wait until PUT is paused in flight
+      const putWaitDeadline = Date.now() + 5000
+      while (!pauseGate.put && Date.now() < putWaitDeadline) {
+        await page.waitForTimeout(25)
+      }
+      assert.ok(pauseGate.put, 'Expected R2 PUT to be intercepted and paused')
+      await page.keyboard.press('Escape')
+      await reviewModal.waitFor({ state: 'hidden' })
+      releasePut()
+      await page.waitForTimeout(250)
+      assert.equal(
+        completeCallCount,
+        completesBeforeClose,
+        'P2-2: Closing modal during in-flight R2 PUT MUST abort and NEVER call /complete'
+      )
+
+      assert.deepEqual(session.pageErrors, [])
+    } finally {
+      await session.close()
+    }
+  })
 })
