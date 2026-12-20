@@ -362,6 +362,7 @@ export function createFirstPartyStoreAdapter(
           method: 'POST',
           credentials: 'same-origin',
           keepalive: true,
+          referrerPolicy: 'no-referrer',
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json',

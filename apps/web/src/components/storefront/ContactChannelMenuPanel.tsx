@@ -1,20 +1,28 @@
 'use client'
 
 import {
+  useCallback,
+  useEffect,
   useId,
+  useRef,
   type CSSProperties,
   type MouseEventHandler,
   type Ref,
 } from 'react'
 import Link from 'next/link'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, MessageSquare } from 'lucide-react'
+import {
+  useCrispUiState,
+  useIsCrispEnabled,
+} from '@/components/chat/CrispChatProvider'
 import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
 import {
   FLOATING_CONTACT_CHANNELS,
   SITE_CONTACT_CONFIG,
   type ContactChannelDefinition,
 } from '@/content/pages/contact-config'
-import type { LeadEventType } from '@/lib/tracking'
+import { openCrispChat } from '@/lib/crisp'
+import { trackLead, type LeadEventType } from '@/lib/tracking'
 
 export function ChatBubbleDotsGlyph({
   className,
@@ -140,10 +148,72 @@ export function ContactChannelMenuPanel({
 }: ContactChannelMenuPanelProps) {
   const titleId = useId()
   const optInUrl = SITE_CONTACT_CONFIG.smsConsent.href || '/sms-consent'
+  const showLiveChat = useIsCrispEnabled()
+  const { unreadCount, loadFailed, canRetryLoad } = useCrispUiState()
+  const localPanelRef = useRef<HTMLDivElement | null>(null)
+  const liveChatButtonRef = useRef<HTMLButtonElement | null>(null)
+
+  const setMergedPanelRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      localPanelRef.current = node
+      if (typeof panelRef === 'function') {
+        panelRef(node)
+      } else if (panelRef && 'current' in panelRef) {
+        ;(panelRef as { current: HTMLDivElement | null }).current = node
+      }
+    },
+    [panelRef]
+  )
+
+  useEffect(() => {
+    if (!showLiveChat) return
+    let userMovedFocus = false
+    let raf1: number | null = null
+    let raf2: number | null = null
+
+    const markInteracted = () => {
+      userMovedFocus = true
+    }
+
+    const focusLiveChat = () => {
+      if (userMovedFocus) return
+      const btn = liveChatButtonRef.current
+      if (!btn || !btn.isConnected || btn.disabled || btn.tabIndex < 0) return
+      btn.focus({ preventScroll: true })
+    }
+
+    window.addEventListener('keydown', markInteracted, true)
+    window.addEventListener('pointerdown', markInteracted, true)
+
+    raf1 = window.requestAnimationFrame(() => {
+      focusLiveChat()
+      raf2 = window.requestAnimationFrame(() => {
+        const panel = localPanelRef.current
+        const active = document.activeElement
+        if (
+          !userMovedFocus &&
+          (!active ||
+            active === document.body ||
+            (panel &&
+              panel.contains(active) &&
+              active !== liveChatButtonRef.current))
+        ) {
+          focusLiveChat()
+        }
+      })
+    })
+
+    return () => {
+      if (raf1 !== null) window.cancelAnimationFrame(raf1)
+      if (raf2 !== null) window.cancelAnimationFrame(raf2)
+      window.removeEventListener('keydown', markInteracted, true)
+      window.removeEventListener('pointerdown', markInteracted, true)
+    }
+  }, [showLiveChat])
 
   return (
     <div
-      ref={panelRef}
+      ref={setMergedPanelRef}
       id={id}
       role="dialog"
       aria-modal="false"
@@ -172,9 +242,76 @@ export function ContactChannelMenuPanel({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
       >
         <div className="flex flex-col">
+          {showLiveChat ? (
+            <div>
+              <button
+                ref={liveChatButtonRef}
+                type="button"
+                tabIndex={tabIndex}
+                onClick={() => {
+                  const opened = openCrispChat()
+                  if (opened) {
+                    trackLead({
+                      leadType,
+                      channel: 'live_chat',
+                      productId,
+                      pageType,
+                    })
+                    onNavigateLinkClick?.()
+                  }
+                }}
+                data-contact-channel-id="live_chat"
+                data-testid={`${testIdPrefix}-channel-live-chat`}
+                className="group flex w-full items-center gap-3.5 bg-white px-5 py-3.5 text-left transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111] cursor-pointer"
+              >
+                <span className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white">
+                  <MessageSquare
+                    aria-hidden="true"
+                    className="h-[20px] w-[20px]"
+                    strokeWidth={1.9}
+                  />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
+                      Live Chat
+                    </span>
+                    {unreadCount > 0 ? (
+                      <span
+                        data-testid={`${testIdPrefix}-live-chat-unread`}
+                        aria-label={`${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'}`}
+                        className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#111111] px-1.5 text-[10.5px] font-semibold leading-none text-white tabular-nums"
+                      >
+                        {unreadCount > 9 ? '9+' : unreadCount}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.35] text-[#555555]">
+                    Instant concierge reply
+                  </span>
+                </span>
+                <ChevronRight
+                  aria-hidden="true"
+                  className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
+                  strokeWidth={2}
+                />
+              </button>
+              {loadFailed ? (
+                <p
+                  role="status"
+                  data-testid={`${testIdPrefix}-live-chat-fallback`}
+                  className="m-0 mx-5 mb-2.5 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-[12px] leading-[1.45] text-[#555555]"
+                >
+                  {canRetryLoad
+                    ? 'Unable to connect. Tap Live Chat to retry, or reach us via SMS, WhatsApp, or phone below.'
+                    : 'Live chat is unavailable right now. Please reach us via SMS, WhatsApp, or phone below.'}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {FLOATING_CONTACT_CHANNELS.map((channel, index) => (
             <div key={channel.id}>
-              {index > 0 ? (
+              {index > 0 || showLiveChat ? (
                 <div
                   aria-hidden="true"
                   className="mx-5 h-px bg-[#EFECE6]"

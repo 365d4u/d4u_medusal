@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronUp } from 'lucide-react'
+import { useCrispUiState } from '@/components/chat/CrispChatProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import {
   ChatBubbleDotsGlyph,
@@ -156,6 +157,7 @@ function isElementFocusableAndVisible(
  */
 export function FloatingContactWidget() {
   const pathname = usePathname()
+  const { unreadCount } = useCrispUiState()
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
@@ -270,7 +272,7 @@ export function FloatingContactWidget() {
         bodyRef.current.scrollTop = 0
       }
       const firstChannel = panelRef.current?.querySelector<HTMLElement>(
-        '[data-testid="floating-contact-channel-sms"]'
+        '[data-testid="floating-contact-channel-live-chat"], [data-testid="floating-contact-channel-sms"]'
       )
       firstChannel?.focus({ preventScroll: true })
     })
@@ -280,7 +282,7 @@ export function FloatingContactWidget() {
   const handlePanelClickCapture = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null
-      if (!target?.closest('a')) return
+      if (!target?.closest('a, button')) return
       const pointerType =
         typeof (event.nativeEvent as PointerEvent).pointerType === 'string'
           ? (event.nativeEvent as PointerEvent).pointerType
@@ -579,12 +581,18 @@ export function FloatingContactWidget() {
             setOpen(true)
           }
         }}
-        aria-label={open ? 'Close contact concierge' : 'Contact us'}
+        aria-label={
+          open
+            ? 'Close contact concierge'
+            : unreadCount > 0
+              ? `Contact us (${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'})`
+              : 'Contact us'
+        }
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"
-        className="inline-flex h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer"
+        className="relative inline-flex h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer"
       >
         <MobileMedallionGlyph open={open} />
         <BrandBadgeGlyph />
@@ -599,6 +607,15 @@ export function FloatingContactWidget() {
           }`}
           strokeWidth={2.2}
         />
+        {unreadCount > 0 ? (
+          <span
+            data-testid="floating-contact-unread-dot"
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-white bg-[#111111] px-1 text-[10px] font-bold leading-none text-white tabular-nums"
+          >
+            {unreadCount > 9 ? '9+' : unreadCount}
+          </span>
+        ) : null}
       </button>
     </aside>
   )

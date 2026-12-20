@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { CartProvider } from '@/components/cart/CartProvider'
+import { CrispChatProvider } from '@/components/chat/CrispChatProvider'
 import { StorefrontChrome } from '@/components/layout/StorefrontChrome'
 import { TrackingProvider } from '@/components/tracking/TrackingProvider'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
@@ -41,6 +42,7 @@ export default async function RootLayout({
       <body className="min-h-screen flex flex-col bg-white text-[#111111] antialiased">
         <CartProvider>
           <TrackingProvider />
+          <CrispChatProvider />
           <StorefrontChrome
             announcement={announcements[0]}
             announcements={announcements}
