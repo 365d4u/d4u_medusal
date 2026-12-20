@@ -856,7 +856,27 @@ function createStrictContractMockMedusa(mockPortRef: { port: number }) {
         })
       }
       state.capturedPricingPuts.push({ productId: pid, body })
-      const saved = { ...body, product_id: pid, updated_at: '2026-12-16T15:00:00.000Z' }
+      const depositCents =
+        body.pricing_mode === 'custom_quote' &&
+        typeof body.deposit_cents === 'number' &&
+        Number.isSafeInteger(body.deposit_cents) &&
+        body.deposit_cents > 0
+          ? body.deposit_cents
+          : null
+      // Mirror real Wave 1 backend default-on semantics: omitted flag defaults to true when deposit > 0
+      const selfServeEnabled =
+        body.pricing_mode === 'custom_quote' && depositCents !== null
+          ? typeof body.self_serve_deposit_enabled === 'boolean'
+            ? body.self_serve_deposit_enabled
+            : true
+          : false
+      const saved = {
+        ...body,
+        deposit_cents: depositCents,
+        self_serve_deposit_enabled: selfServeEnabled,
+        product_id: pid,
+        updated_at: '2026-12-16T15:00:00.000Z',
+      }
       pricingSpecs[pid] = saved
       return sendJson(200, { product_id: pid, spec: saved })
     }
@@ -1434,6 +1454,190 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
     })
 
+    // 2b. Item 297: Self-serve deposit toggle (default-on, explicit opt-out across reload, empty deposit disables switch)
+    await t.test('2b. Products: Self-serve deposit toggle default-on, explicit opt-out persistence across reload, and empty deposit disable', async () => {
+      // prod_01 started with explicit self_serve_deposit_enabled: false and had its deposit updated from 100 -> 235;
+      // editing deposit MUST preserve explicit opt-out false!
+      const prod01Put = [...state.capturedPricingPuts].reverse().find(p => p.productId === 'prod_01')
+      assert.ok(prod01Put, 'Expected pricing PUT for prod_01')
+      assert.equal(
+        prod01Put.body.self_serve_deposit_enabled,
+        false,
+        'Editing deposit on an opted-out spec MUST send explicit self_serve_deposit_enabled: false'
+      )
+      assert.ok(
+        (await page.locator('[data-testid="pricing-self-serve-badge-prod_01"]').innerText()).includes('自助定金已关')
+      )
+
+      // prod_02 started as standard and gained a new $230 deposit -> MUST have defaulted self_serve_deposit_enabled to true!
+      const prod02FirstCustomPut = [...state.capturedPricingPuts]
+        .reverse()
+        .find(p => p.productId === 'prod_02' && p.body.pricing_mode === 'custom_quote')
+      assert.ok(prod02FirstCustomPut, 'Expected custom_quote pricing PUT for prod_02')
+      assert.equal(
+        prod02FirstCustomPut.body.self_serve_deposit_enabled,
+        true,
+        'Newly configured custom_quote deposit MUST default self_serve_deposit_enabled to true'
+      )
+      assert.ok(
+        (await page.locator('[data-testid="pricing-self-serve-badge-prod_02"]').innerText()).includes('自助定金')
+      )
+
+      // Open prod_02 -> Pricing tab: switch is enabled & checked, zero obsolete disabled-feature copy
+      await page.click('[data-testid="edit-product-btn-prod_02"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-pricing"]')
+      await page.waitForSelector('[data-testid="pricing-self-serve-switch"]')
+
+      const selfServeCardText = await page.locator('[data-testid="pricing-self-serve-card"]').innerText()
+      assert.ok(selfServeCardText.includes('允许客户自助支付启动定金'), `Unexpected card text: ${selfServeCardText}`)
+      assert.ok(selfServeCardText.includes('已开启'), `Expected enabled status badge, got: ${selfServeCardText}`)
+      assert.equal(selfServeCardText.includes('暂未开放'), false, 'Obsolete disabled-feature copy must be removed')
+
+      const switchLoc = page.locator('[data-testid="pricing-self-serve-switch"]')
+      assert.equal(await switchLoc.isDisabled(), false, 'Switch must be enabled when deposit is positive')
+      assert.equal(await switchLoc.getAttribute('aria-checked'), 'true', 'Switch must be checked by default')
+
+      // Toggle OFF -> save -> sends explicit self_serve_deposit_enabled: false -> persists across full page reload
+      await switchLoc.click()
+      assert.equal(await switchLoc.getAttribute('aria-checked'), 'false')
+      assert.ok((await page.locator('[data-testid="pricing-self-serve-status"]').innerText()).includes('已关闭'))
+      await Promise.all([
+        page.waitForResponse(
+          res => res.url().includes('/product-specs/prod_02') && res.request().method() === 'PUT' && res.status() === 200
+        ),
+        page.click('[data-testid="save-product-pricing-btn"]'),
+      ])
+
+      const optOutPut = state.capturedPricingPuts[state.capturedPricingPuts.length - 1]
+      assert.equal(optOutPut.productId, 'prod_02')
+      assert.equal(optOutPut.body.deposit_cents, 23000)
+      assert.equal(
+        optOutPut.body.self_serve_deposit_enabled,
+        false,
+        'Toggling off MUST send explicit self_serve_deposit_enabled: false'
+      )
+
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
+      // Reload /products and verify opt-out persisted in both list badge and editor switch
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="pricing-self-serve-badge-prod_02"]')
+      assert.ok(
+        (await page.locator('[data-testid="pricing-self-serve-badge-prod_02"]').innerText()).includes('自助定金已关')
+      )
+
+      await page.click('[data-testid="edit-product-btn-prod_02"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-pricing"]')
+      await page.waitForSelector('[data-testid="pricing-self-serve-switch"]')
+      assert.equal(await switchLoc.isDisabled(), false)
+      assert.equal(await switchLoc.getAttribute('aria-checked'), 'false', 'Opt-out MUST persist across reload')
+
+      // Clearing deposit disables the switch, shows concise hint, and saves self_serve_deposit_enabled: false
+      await page.fill('[data-testid="pricing-deposit-input"]', '')
+      assert.equal(await switchLoc.isDisabled(), true, 'Clearing deposit MUST disable the switch')
+      assert.equal(await switchLoc.getAttribute('aria-checked'), 'false', 'Clearing deposit MUST uncheck the switch')
+      assert.ok(
+        (await page.locator('[data-testid="pricing-self-serve-hint"]').innerText()).includes('需先设置启动定金')
+      )
+      await Promise.all([
+        page.waitForResponse(
+          res => res.url().includes('/product-specs/prod_02') && res.request().method() === 'PUT' && res.status() === 200
+        ),
+        page.click('[data-testid="save-product-pricing-btn"]'),
+      ])
+
+      const clearedPut = state.capturedPricingPuts[state.capturedPricingPuts.length - 1]
+      assert.equal(clearedPut.productId, 'prod_02')
+      assert.equal(clearedPut.body.deposit_cents, null)
+      assert.equal(clearedPut.body.self_serve_deposit_enabled, false)
+
+      // Entering a fresh positive deposit on a product with no saved deposit defaults self-serve back to ON
+      await page.fill('[data-testid="pricing-deposit-input"]', '180')
+      assert.equal(await switchLoc.isDisabled(), false)
+      assert.equal(await switchLoc.getAttribute('aria-checked'), 'true', 'Fresh deposit MUST auto-enable switch')
+      await Promise.all([
+        page.waitForResponse(
+          res => res.url().includes('/product-specs/prod_02') && res.request().method() === 'PUT' && res.status() === 200
+        ),
+        page.click('[data-testid="save-product-pricing-btn"]'),
+      ])
+
+      const reEnabledPut = state.capturedPricingPuts[state.capturedPricingPuts.length - 1]
+      assert.equal(reEnabledPut.productId, 'prod_02')
+      assert.equal(reEnabledPut.body.deposit_cents, 18000)
+      assert.equal(reEnabledPut.body.self_serve_deposit_enabled, true)
+
+      // Well-formed non-positive deposits (`0` and `-1`) MUST save deposit_cents: null & self_serve_deposit_enabled: false via PUT and persist across reload
+      for (const nonPosVal of ['0', '-1']) {
+        await page.fill('[data-testid="pricing-deposit-input"]', nonPosVal)
+        assert.equal(await switchLoc.isDisabled(), true, `Deposit ${nonPosVal} MUST disable switch`)
+        assert.equal(await switchLoc.getAttribute('aria-checked'), 'false', `Deposit ${nonPosVal} MUST uncheck switch`)
+        assert.equal(
+          await page.locator('[data-testid="pricing-deposit-error"]').count(),
+          0,
+          `Deposit ${nonPosVal} MUST NOT show invalid-amount error`
+        )
+        await Promise.all([
+          page.waitForResponse(
+            res => res.url().includes('/product-specs/prod_02') && res.request().method() === 'PUT' && res.status() === 200
+          ),
+          page.click('[data-testid="save-product-pricing-btn"]'),
+        ])
+
+        const nonPosPut = state.capturedPricingPuts[state.capturedPricingPuts.length - 1]
+        assert.equal(nonPosPut.productId, 'prod_02')
+        assert.equal(nonPosPut.body.deposit_cents, null, `Deposit ${nonPosVal} MUST normalize deposit_cents to null`)
+        assert.equal(
+          nonPosPut.body.self_serve_deposit_enabled,
+          false,
+          `Deposit ${nonPosVal} MUST explicitly send self_serve_deposit_enabled: false`
+        )
+
+        await page.keyboard.press('Escape')
+        await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+        await page.reload({ waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="edit-product-btn-prod_02"]')
+        assert.equal(
+          await page.locator('[data-testid="pricing-self-serve-badge-prod_02"]').count(),
+          0,
+          `Cleared deposit (${nonPosVal}) MUST NOT render self-serve deposit badge after reload`
+        )
+
+        await page.click('[data-testid="edit-product-btn-prod_02"]')
+        await page.waitForSelector('[data-testid="product-editor-sheet"]')
+        await page.click('[data-testid="product-sheet-tab-pricing"]')
+        await page.waitForSelector('[data-testid="pricing-deposit-input"]')
+        assert.equal(
+          await page.locator('[data-testid="pricing-deposit-input"]').inputValue(),
+          '',
+          `Deposit ${nonPosVal} MUST persist as empty after reload`
+        )
+        assert.equal(await switchLoc.isDisabled(), true)
+        assert.equal(await switchLoc.getAttribute('aria-checked'), 'false')
+
+        // Restore $180 deposit + default-on self-serve before next check / later tests
+        await page.fill('[data-testid="pricing-deposit-input"]', '180')
+        assert.equal(await switchLoc.isDisabled(), false)
+        assert.equal(await switchLoc.getAttribute('aria-checked'), 'true')
+        await Promise.all([
+          page.waitForResponse(
+            res => res.url().includes('/product-specs/prod_02') && res.request().method() === 'PUT' && res.status() === 200
+          ),
+          page.click('[data-testid="save-product-pricing-btn"]'),
+        ])
+      }
+
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+      await page.waitForSelector('[data-testid="pricing-self-serve-badge-prod_02"]')
+      assert.ok(
+        (await page.locator('[data-testid="pricing-self-serve-badge-prod_02"]').innerText()).includes('自助定金')
+      )
+    })
+
     // 3. Module 2 (/customers): P1-4 currency_code & missing currency, P1-6 reopen, P2-1 503 retry, P2-3 statuses
     await t.test('3. Customers: P1-4 explicit currency_code (JPY/KWD/USD/missing), P1-6 reopen, P2-1 cards 503 retry', async () => {
       state.failCustomerCards503ForId = 'cus_marcus'
@@ -1707,10 +1911,32 @@ test('Admin Console Phase 2 R2 Strict-Contract E2E Suite (All P0/P1/P2 + IAM Upl
       )
       assert.equal(mainEnText.includes('author_role'), false, 'English UI MUST NOT leak internal field name author_role')
 
+      // Item 297: Verify concise English self-serve deposit toggle copy without jargon or obsolete text
+      await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="pricing-self-serve-badge-prod_02"]')
+      assert.ok(
+        (await page.locator('[data-testid="pricing-self-serve-badge-prod_02"]').innerText()).includes('Self-Serve')
+      )
+      await page.click('[data-testid="edit-product-btn-prod_02"]')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.click('[data-testid="product-sheet-tab-pricing"]')
+      await page.waitForSelector('[data-testid="pricing-self-serve-card"]')
+      const enCardText = await page.locator('[data-testid="pricing-self-serve-card"]').innerText()
+      assert.ok(enCardText.includes('Allow self-serve deposit checkout'), `Unexpected EN toggle copy: ${enCardText}`)
+      assert.ok(enCardText.includes('Enabled'), `Expected EN Enabled badge, got: ${enCardText}`)
+      assert.equal(enCardText.includes('not enabled yet'), false, 'Obsolete EN disabled-feature copy must be removed')
+      assert.equal(enCardText.includes('self_serve_deposit_enabled'), false, 'Internal key must not appear in UI')
+      await page.fill('[data-testid="pricing-deposit-input"]', '')
+      assert.ok(
+        (await page.locator('[data-testid="pricing-self-serve-hint"]').innerText()).includes('Requires a deposit amount')
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[data-testid="product-editor-sheet"]', { state: 'detached' })
+
       await page.click('[data-testid="staff-menu-trigger"]')
       await page.click('[data-testid="pref-lang-zh"]')
       await page.waitForFunction(() =>
-        document.querySelector('main')?.textContent?.includes('评价与问答审核')
+        document.querySelector('main')?.textContent?.includes('商品')
       )
 
       for (const route of ['/products', '/customers', '/reviews']) {
