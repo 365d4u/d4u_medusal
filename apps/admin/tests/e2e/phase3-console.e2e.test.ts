@@ -881,7 +881,43 @@ function createStrictPhase3MockMedusa() {
       if (body.revision !== sha256Hex(current)) {
         return sendJson(400, { message: 'This section changed. Reload it first.' })
       }
-      websiteStore[key] = (body.value as Record<string, unknown>) || {}
+      const incoming = (body.value as Record<string, unknown>) || {}
+      if (key === 'homepage_settings') {
+        const curData =
+          current.data && typeof current.data === 'object' && !Array.isArray(current.data)
+            ? (current.data as Record<string, unknown>)
+            : null
+        const incData =
+          incoming.data && typeof incoming.data === 'object' && !Array.isArray(incoming.data)
+            ? (incoming.data as Record<string, unknown>)
+            : null
+        const sourceForFlag = incData ?? incoming
+        if (
+          Object.prototype.hasOwnProperty.call(sourceForFlag, 'crisp_enabled') &&
+          typeof sourceForFlag.crisp_enabled !== 'boolean'
+        ) {
+          return sendJson(400, { message: 'crisp_enabled must be a boolean.' })
+        }
+        if (curData) {
+          const { data: _curD, crisp_enabled: _curRoot, ...curEnv } = current
+          const { data: _incD, ...incEnv } = incoming
+          websiteStore[key] = {
+            ...curEnv,
+            ...(incData ? incEnv : {}),
+            data: {
+              ...curData,
+              ...(incData ?? incoming),
+            },
+          }
+        } else {
+          websiteStore[key] = {
+            ...current,
+            ...incoming,
+          }
+        }
+      } else {
+        websiteStore[key] = incoming
+      }
       return sendJson(200, { value: websiteStore[key] })
     }
 
@@ -1303,6 +1339,14 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await signIn('sam@365d4u.com')
       await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="store-website-readonly-alert"]')
+      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
+      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').isDisabled(), true)
+      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'false')
+      assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
+      assert.match(
+        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
+        /已关闭|Disabled/
+      )
       assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
       await page.click('[data-testid="store-subtab-moderation"]')
       await page.waitForSelector('[data-testid="store-moderation-readonly-alert"]')
@@ -1389,6 +1433,78 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       assert.equal(await page.locator('[data-testid="top-ad-text-0"]').inputValue(), 'UNSAVED draft banner')
       await page.click('[data-testid="website-conflict-accept-remote-btn"]')
       assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'remote-updated@365d4u.com')
+
+      // Item 314: Crisp Live Chat toggle (default OFF -> ON + save preserves unsaved top_ad draft -> reload persists -> OFF + save -> 400 conflict + reload!)
+      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'false')
+      assert.match(
+        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
+        /已关闭|Disabled/
+      )
+      // Edit an unsaved top_ad draft first to verify Crisp save preserves it!
+      await page.fill('[data-testid="top-ad-text-0"]', 'Draft preserved across Crisp toggle')
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'true')
+      const postsBeforeCrispOn = state.capturedWebsitePosts.length
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForFunction(() => {
+        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
+        return /已开启|Enabled/.test(badge)
+      })
+      assert.equal(state.capturedWebsitePosts.length, postsBeforeCrispOn + 1)
+      assert.deepEqual(state.capturedWebsitePosts[postsBeforeCrispOn].value, {
+        data: { crisp_enabled: true },
+      })
+      // Unsaved top_ad draft MUST remain intact after saving Crisp toggle!
+      assert.equal(
+        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
+        'Draft preserved across Crisp toggle',
+        'Item 314: saving Crisp toggle must preserve unsaved top_ads draft'
+      )
+
+      // Reload page -> Crisp toggle persists ON!
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
+      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'true')
+      assert.match(
+        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
+        /已开启|Enabled/
+      )
+
+      // Toggle OFF -> save with latest revision -> persists OFF!
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      const postsBeforeCrispOff = state.capturedWebsitePosts.length
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForFunction(() => {
+        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
+        return /已关闭|Disabled/.test(badge)
+      })
+      assert.equal(state.capturedWebsitePosts.length, postsBeforeCrispOff + 1)
+      assert.deepEqual(state.capturedWebsitePosts[postsBeforeCrispOff].value, {
+        data: { crisp_enabled: false },
+      })
+
+      // Version conflict (HTTP 400): mutate homepage_settings remotely -> attempt toggle save -> clear conflict alert + reload button!
+      websiteStore.homepage_settings = {
+        ...websiteStore.homepage_settings,
+        data: {
+          ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
+          crisp_enabled: true,
+          contact_email: 'conflict-remote@365d4u.com',
+        },
+      }
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForSelector('[data-testid="crisp-toggle-error"]')
+      await page.waitForSelector('[data-testid="crisp-toggle-conflict-reload-btn"]')
+      await page.click('[data-testid="crisp-toggle-conflict-reload-btn"]')
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="crisp-toggle-error"]') === null
+      )
+      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'true')
+      assert.match(
+        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
+        /已开启|Enabled/
+      )
 
       // P2: Payment label 80 'A's + trailing space trims consistently in validation & POST (accepted 200!)
       await page.click('[data-testid="store-subtab-payments"]')

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { AdminApiError } from '../../src/lib/api-client'
 import {
   CUSTOM_ORDER_ROLES,
   EMAIL_LOG_STATES,
@@ -13,11 +17,14 @@ import {
   TRACKING_ORDER_TYPES,
   TRACKING_PAYMENT_STAGES,
   TRACKING_STATUSES,
+  applyCrispEnabledToHomepage,
   applyTopAdsToHomepage,
+  buildCrispToggleSavePayload,
   buildStaffAccessSubmitPayload,
   checkSelfLockoutGuard,
   collectAttributionClickIds,
   evaluateTrackingReadiness,
+  extractCrispEnabledFromHomepage,
   extractTopAdsFromHomepage,
   filterByTimeWindow,
   formatLocaleNumber,
@@ -25,6 +32,7 @@ import {
   getAttributionLockState,
   isSafeStorefrontInternalHref,
   isTrackingEventReplayable,
+  isWebsiteVersionConflictError,
   looksLikeMaskedSecret,
   normalizeBlockedWords,
   normalizeStorePaymentSettings,
@@ -476,4 +484,92 @@ test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra fi
   }
   assert.equal(translateEmailType('Invoice', 'zh-CN'), '发票与收款链接')
   assert.equal(translateEmailType('Payment received - customer', 'en'), 'Payment Received (Customer)')
+})
+
+test('Item 314: Crisp runtime toggle helpers in Store Settings (enveloped, flat, conflict, no-backdrop guard)', () => {
+  // 1. Strict boolean extraction across enveloped & flat records
+  assert.equal(
+    extractCrispEnabledFromHomepage({ status: 200, msg: 'success', data: { crisp_enabled: true } }),
+    true
+  )
+  assert.equal(
+    extractCrispEnabledFromHomepage({ status: 200, msg: 'success', data: { crisp_enabled: false } }),
+    false
+  )
+  assert.equal(extractCrispEnabledFromHomepage({ crisp_enabled: true }), true)
+  assert.equal(extractCrispEnabledFromHomepage({ crisp_enabled: false }), false)
+  // `data` takes precedence over root
+  assert.equal(
+    extractCrispEnabledFromHomepage({ data: { crisp_enabled: false }, crisp_enabled: true }),
+    false
+  )
+  for (const invalid of [
+    null,
+    undefined,
+    {},
+    { data: {} },
+    { data: { crisp_enabled: 'true' } },
+    { data: { crisp_enabled: 1 } },
+    { data: { crisp_enabled: null } },
+    { crisp_enabled: 'true' },
+  ]) {
+    assert.equal(
+      extractCrispEnabledFromHomepage(invalid as Record<string, unknown> | null | undefined),
+      false
+    )
+  }
+
+  // 2. Minimal Wave 1 contract payload builder (enveloped, empty, legacy flat)
+  assert.deepEqual(
+    buildCrispToggleSavePayload({ status: 200, data: { top_ads: [], crisp_enabled: false } }, true),
+    { data: { crisp_enabled: true } }
+  )
+  assert.deepEqual(buildCrispToggleSavePayload({}, true), { data: { crisp_enabled: true } })
+  assert.deepEqual(
+    buildCrispToggleSavePayload({ hero_title: '365D4U', crisp_enabled: false }, true),
+    { crisp_enabled: true }
+  )
+  assert.deepEqual(
+    buildCrispToggleSavePayload({ hero_title: '365D4U', crisp_enabled: true }, false),
+    { crisp_enabled: false }
+  )
+
+  // 3. applyCrispEnabledToHomepage preserves sibling fields and stores crisp_enabled in one place
+  const envelopedUpdated = applyCrispEnabledToHomepage(
+    { status: 200, crisp_enabled: false, data: { top_ads: [{ text: 'Hi' }], crisp_enabled: false } },
+    true
+  )
+  assert.equal(Object.prototype.hasOwnProperty.call(envelopedUpdated, 'crisp_enabled'), false)
+  assert.deepEqual(envelopedUpdated.data, { top_ads: [{ text: 'Hi' }], crisp_enabled: true })
+
+  const flatUpdated = applyCrispEnabledToHomepage({ hero_title: '365D4U', crisp_enabled: false }, true)
+  assert.deepEqual(flatUpdated, { hero_title: '365D4U', crisp_enabled: true })
+
+  // 4. Version conflict classifier
+  assert.equal(
+    isWebsiteVersionConflictError(new AdminApiError(400, 'This section changed. Reload it first.')),
+    true
+  )
+  assert.equal(
+    isWebsiteVersionConflictError(new AdminApiError(400, 'crisp_enabled must be a boolean.')),
+    false
+  )
+  assert.equal(
+    isWebsiteVersionConflictError(new AdminApiError(500, 'This section changed. Reload it first.')),
+    false
+  )
+
+  // 5. Solid surface / zero backdrop-blur guardrail
+  const adminRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+  for (const rel of [
+    'src/components/settings/store-settings-panel.tsx',
+    'src/components/ui/switch.tsx',
+  ]) {
+    const src = readFileSync(path.join(adminRoot, rel), 'utf8')
+    assert.equal(
+      /backdrop-(?:blur|filter)/i.test(src),
+      false,
+      `${rel} must not contain backdrop-blur or backdrop-filter`
+    )
+  }
 })

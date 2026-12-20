@@ -24,10 +24,14 @@ import {
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import {
+  applyCrispEnabledToHomepage,
   applyTopAdsToHomepage,
+  buildCrispToggleSavePayload,
+  extractCrispEnabledFromHomepage,
   extractTopAdsFromHomepage,
   formatLocaleNumber,
   formatPhase3Error,
+  isWebsiteVersionConflictError,
   looksLikeMaskedSecret,
   phase3Api,
   reorderTopAds,
@@ -59,6 +63,7 @@ import {
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import {
   Table,
   TableBody,
@@ -94,7 +99,7 @@ function extractScalarFields(value: Record<string, unknown> | null | undefined):
       : value
   const entries: Array<[string, string]> = []
   for (const [k, v] of Object.entries(dataNode)) {
-    if (k.startsWith('_') || k === 'top_ads') continue
+    if (k.startsWith('_') || k === 'top_ads' || k === 'crisp_enabled') continue
     if (typeof v === 'string') {
       entries.push([k, v])
     }
@@ -175,6 +180,10 @@ export function StoreSettingsPanel() {
   const [websiteKeyOrder, setWebsiteKeyOrder] = React.useState<string[]>([])
   const [selectedWebsiteKey, setSelectedWebsiteKey] = React.useState<string>('homepage_settings')
   const [websiteSaving, setWebsiteSaving] = React.useState(false)
+  const [crispDraftEnabled, setCrispDraftEnabled] = React.useState(false)
+  const [crispSaving, setCrispSaving] = React.useState(false)
+  const [crispActionError, setCrispActionError] = React.useState<string | null>(null)
+  const [crispConflict, setCrispConflict] = React.useState(false)
 
   // ---- 2. Payments independent state machine (P1-5) ----
   const [paymentsStatus, setPaymentsStatus] = React.useState<SectionLoadStatus>('idle')
@@ -228,10 +237,18 @@ export function StoreSettingsPanel() {
   // When `preserveDirtyExceptKey` is supplied (e.g. after saving one section), ONLY that saved section
   // and all clean (non-dirty) sections are replaced; dirty sections keep their local drafts & baseVersion,
   // and surface an explicit remote conflict notice if the server version changed in the meantime.
+  // When `syncHomepageCrispAfterSave` is true, homepage_settings' `savedRecord` (including new revision
+  // and crisp_enabled) is updated while preserving any unsaved top_ads / scalar drafts on the page.
   const loadWebsite = React.useCallback(
-    async (options?: { preserveDirtyExceptKey?: string }) => {
+    async (options?: {
+      preserveDirtyExceptKey?: string
+      syncHomepageCrispAfterSave?: boolean
+    }) => {
       const seq = ++websiteSeqRef.current
-      setWebsiteStatus('loading')
+      const silent = options?.syncHomepageCrispAfterSave === true
+      if (!silent) {
+        setWebsiteStatus('loading')
+      }
       setWebsiteLoadErrorObj(null)
       setWebsiteActionError(null)
       try {
@@ -244,6 +261,7 @@ export function StoreSettingsPanel() {
           return
         }
         const preserveExcept = options?.preserveDirtyExceptKey
+        const syncCrispAfterSave = options?.syncHomepageCrispAfterSave === true
         const freshMap: Record<string, WebsiteSectionEntry> = {}
         const keys: string[] = []
         rawList.forEach((raw, idx) => {
@@ -251,14 +269,32 @@ export function StoreSettingsPanel() {
           freshMap[entry.key] = entry
           keys.push(entry.key)
         })
+        const freshHomepage = freshMap['homepage_settings']
+        const nextCrispSaved =
+          freshHomepage?.valid && freshHomepage.savedRecord
+            ? extractCrispEnabledFromHomepage(freshHomepage.savedRecord.value)
+            : false
         setWebsiteEntries(prev => {
-          if (!preserveExcept) {
+          if (!preserveExcept && !syncCrispAfterSave) {
             return freshMap
           }
           const merged: Record<string, WebsiteSectionEntry> = {}
           for (const key of keys) {
             const fresh = freshMap[key]
             const existing = prev[key]
+            if (syncCrispAfterSave && key === 'homepage_settings') {
+              if (fresh.valid && fresh.savedRecord && existing?.valid && existing.dirty) {
+                merged[key] = {
+                  ...existing,
+                  savedRecord: structuredClone(fresh.savedRecord),
+                  remoteConflictRecord: undefined,
+                  workingValue: applyCrispEnabledToHomepage(existing.workingValue, nextCrispSaved),
+                }
+              } else {
+                merged[key] = fresh
+              }
+              continue
+            }
             if (key !== preserveExcept && existing?.valid && existing.dirty) {
               if (!fresh.valid) {
                 merged[key] = fresh
@@ -279,6 +315,11 @@ export function StoreSettingsPanel() {
           }
           return merged
         })
+        if (!preserveExcept || preserveExcept === 'homepage_settings' || syncCrispAfterSave) {
+          setCrispDraftEnabled(nextCrispSaved)
+          setCrispActionError(null)
+          setCrispConflict(false)
+        }
         setWebsiteKeyOrder(keys)
         setSelectedWebsiteKey(prev =>
           keys.includes(prev) ? prev : keys.includes('homepage_settings') ? 'homepage_settings' : keys[0] || 'homepage_settings'
@@ -420,6 +461,63 @@ export function StoreSettingsPanel() {
   ])
 
   const activeEntry = websiteEntries[selectedWebsiteKey] || null
+  const homepageEntry = websiteEntries['homepage_settings'] || null
+  const homepageCrispReady =
+    websiteStatus === 'loaded' && Boolean(homepageEntry?.valid && homepageEntry.savedRecord)
+  const crispSavedEnabled =
+    homepageCrispReady && homepageEntry?.savedRecord
+      ? extractCrispEnabledFromHomepage(homepageEntry.savedRecord.value)
+      : false
+  const crispDirty = homepageCrispReady && crispDraftEnabled !== crispSavedEnabled
+  const canWriteCrisp = canWriteWebsite && homepageCrispReady && !crispSaving && !websiteSaving
+
+  const handleSaveCrispToggle = async () => {
+    if (
+      !canWriteWebsite ||
+      websiteStatus !== 'loaded' ||
+      !homepageEntry?.valid ||
+      !homepageEntry.savedRecord ||
+      crispSaving ||
+      websiteSaving
+    ) {
+      return
+    }
+    setCrispActionError(null)
+    setCrispConflict(false)
+    setCrispSaving(true)
+    try {
+      const payloadValue = buildCrispToggleSavePayload(
+        homepageEntry.savedRecord.value,
+        crispDraftEnabled
+      )
+      await phase3Api.saveWebsiteContent({
+        key: 'homepage_settings',
+        revision: homepageEntry.savedRecord.version,
+        value: payloadValue,
+      })
+      await loadWebsite({ syncHomepageCrispAfterSave: true })
+      toast.success(
+        crispDraftEnabled
+          ? t('Crisp 在线聊天已开启', 'Crisp Live Chat enabled')
+          : t('Crisp 在线聊天已关闭', 'Crisp Live Chat disabled')
+      )
+    } catch (err) {
+      if (isWebsiteVersionConflictError(err)) {
+        setCrispConflict(true)
+        setCrispActionError(
+          t(
+            '配置版本已变更，请先刷新最新配置后再保存。',
+            'This section changed. Reload the latest settings before saving.'
+          )
+        )
+      } else {
+        setCrispConflict(false)
+        setCrispActionError(formatPhase3Error(err, localeRef.current))
+      }
+    } finally {
+      setCrispSaving(false)
+    }
+  }
 
   const updateActiveWebsiteEntry = (updater: (entry: WebsiteSectionEntry) => WebsiteSectionEntry) => {
     setWebsiteEntries(prev => {
@@ -441,7 +539,8 @@ export function StoreSettingsPanel() {
       !activeEntry ||
       !activeEntry.valid ||
       !activeEntry.savedRecord ||
-      websiteSaving
+      websiteSaving ||
+      crispSaving
     ) {
       return
     }
@@ -498,6 +597,11 @@ export function StoreSettingsPanel() {
       rawJsonDraft: JSON.stringify(targetRecord.value, null, 2),
       dirty: false,
     }))
+    if (targetRecord.key === 'homepage_settings') {
+      setCrispDraftEnabled(extractCrispEnabledFromHomepage(targetRecord.value))
+      setCrispActionError(null)
+      setCrispConflict(false)
+    }
     toast.info(t('已还原当前分区为最新已保存配置', 'Reset section to latest saved settings'))
   }
 
@@ -771,7 +875,93 @@ export function StoreSettingsPanel() {
               </CardContent>
             </Card>
           ) : websiteStatus === 'loaded' ? (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-[230px_minmax(0,1fr)]">
+            <div className="space-y-4">
+              {homepageCrispReady && (
+                <Card data-testid="crisp-toggle-card">
+                  <CardContent className="pt-5 pb-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                        <MessageSquare className="h-4 w-4 shrink-0 text-foreground" />
+                        <Label
+                          htmlFor="crisp-enabled-switch"
+                          className="text-sm font-semibold text-foreground cursor-pointer"
+                        >
+                          {t('Crisp 在线聊天', 'Crisp Live Chat')}
+                        </Label>
+                        <Badge
+                          variant={crispSavedEnabled ? 'success' : 'muted'}
+                          data-testid="crisp-toggle-status-badge"
+                        >
+                          {crispSavedEnabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled')}
+                        </Badge>
+                        {crispDirty && (
+                          <Badge variant="warning" data-testid="crisp-toggle-dirty-badge">
+                            {t('未保存', 'Unsaved')}
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <Switch
+                          id="crisp-enabled-switch"
+                          checked={crispDraftEnabled}
+                          disabled={!canWriteCrisp}
+                          aria-label={t('Crisp 在线聊天开关', 'Toggle Crisp Live Chat')}
+                          onCheckedChange={next => {
+                            setCrispDraftEnabled(next)
+                            setCrispActionError(null)
+                            setCrispConflict(false)
+                          }}
+                          data-testid="crisp-enabled-switch"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!canWriteCrisp || !crispDirty}
+                          onClick={() => void handleSaveCrispToggle()}
+                          data-testid="crisp-toggle-save-btn"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          {crispSaving ? t('保存中...', 'Saving...') : t('保存开关', 'Save Toggle')}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {(crispConflict || crispActionError) && (
+                      <Alert variant="destructive" data-testid="crisp-toggle-error">
+                        <AlertTriangle className="h-4 w-4" />
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                          <AlertDescription>
+                            {crispConflict
+                              ? t(
+                                  '配置版本已变更，请先刷新最新配置后再保存。',
+                                  'This section changed. Reload the latest settings before saving.'
+                                )
+                              : crispActionError}
+                          </AlertDescription>
+                          {crispConflict && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="bg-background shrink-0"
+                              onClick={() =>
+                                void loadWebsite({ preserveDirtyExceptKey: 'homepage_settings' })
+                              }
+                              data-testid="crisp-toggle-conflict-reload-btn"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              {t('刷新最新配置', 'Reload Latest')}
+                            </Button>
+                          )}
+                        </div>
+                      </Alert>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-[230px_minmax(0,1fr)]">
               {/* Website Section Picker */}
               <Card className="h-fit">
                 <CardHeader className="pb-2">
@@ -1192,6 +1382,7 @@ export function StoreSettingsPanel() {
                   </Card>
                 ) : null}
               </div>
+            </div>
             </div>
           ) : null}
         </div>

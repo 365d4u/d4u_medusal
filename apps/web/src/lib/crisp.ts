@@ -148,8 +148,15 @@ export interface PersistedCrispSessionState {
 
 export type CrispOwnershipStatus = 'verified' | 'pending'
 
+export interface CrispRuntimeConfig {
+  enabled: boolean
+  websiteId: string | null
+}
+
 export interface CrispRuntimeState {
   websiteId: string | null
+  runtimeEnabled: boolean
+  runtimeWebsiteId: string | null
   bootstrapped: boolean
   scriptRequested: boolean
   scriptLoaded: boolean
@@ -334,6 +341,8 @@ export function computeCrispAccountFingerprint(
 function createFreshRuntimeState(): CrispRuntimeState {
   return {
     websiteId: null,
+    runtimeEnabled: false,
+    runtimeWebsiteId: null,
     bootstrapped: false,
     scriptRequested: false,
     scriptLoaded: false,
@@ -597,6 +606,64 @@ export function isCrispConfigured(
   env?: Record<string, string | undefined>
 ): boolean {
   return resolveCrispWebsiteId(env) !== null
+}
+
+/**
+ * Strictly parses the JSON body returned by `GET /shop/api/runtime-config`.
+ * Only enables Crisp when `crisp_enabled === true` AND `crisp_website_id`
+ * is a valid 36-char UUID; any other payload fails closed to disabled.
+ */
+export function parseCrispRuntimeConfig(raw: unknown): CrispRuntimeConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { enabled: false, websiteId: null }
+  }
+  const record = raw as Record<string, unknown>
+  if (record.crisp_enabled !== true) {
+    return { enabled: false, websiteId: null }
+  }
+  const websiteId = parseCrispWebsiteId(record.crisp_website_id)
+  if (!websiteId) {
+    return { enabled: false, websiteId: null }
+  }
+  return { enabled: true, websiteId }
+}
+
+/**
+ * Stores the active runtime Crisp toggle config on the current browser document.
+ * Defaults to disabled until `GET /shop/api/runtime-config` explicitly enables it.
+ */
+export function setCrispRuntimeConfig(
+  config: CrispRuntimeConfig,
+  overrides?: CrispRuntimeOverrides
+): CrispRuntimeConfig {
+  const validId =
+    config.enabled === true ? parseCrispWebsiteId(config.websiteId) : null
+  const normalized: CrispRuntimeConfig = validId
+    ? { enabled: true, websiteId: validId }
+    : { enabled: false, websiteId: null }
+  const win = resolveWindow(overrides)
+  if (!win) return normalized
+  const state = getOrCreateRuntimeState(win)
+  state.runtimeEnabled = normalized.enabled
+  state.runtimeWebsiteId = normalized.websiteId
+  emitUiStateChange(state)
+  return normalized
+}
+
+export function getActiveCrispRuntimeConfig(
+  overrides?: CrispRuntimeOverrides
+): CrispRuntimeConfig {
+  const win = resolveWindow(overrides)
+  if (!win) return { enabled: false, websiteId: null }
+  const state = win[CRISP_RUNTIME_SYMBOL]
+  if (!state?.runtimeEnabled) {
+    return { enabled: false, websiteId: null }
+  }
+  const validId = parseCrispWebsiteId(state.runtimeWebsiteId)
+  if (!validId) {
+    return { enabled: false, websiteId: null }
+  }
+  return { enabled: true, websiteId: validId }
 }
 
 export function normalizeCrispPathname(
@@ -946,6 +1013,10 @@ export function teardownCrispForPaymentIsolation(
 
   const wasActive = isCrispActiveInDocument(overrides)
   const state = win[CRISP_RUNTIME_SYMBOL]
+  if (state) {
+    state.runtimeEnabled = false
+    state.runtimeWebsiteId = null
+  }
   if (state?.bootstrapped) {
     state.chatOpen = false
     state.pendingOpen = false
@@ -1219,10 +1290,16 @@ export function installCrispPaymentNavigationGuard(
  *   returns `false` once retries are exhausted so the UI stays on fallback channels.
  */
 export function openCrispChat(overrides?: CrispRuntimeOverrides): boolean {
-  const websiteId = resolveCrispWebsiteId(overrides?.env)
-  if (!websiteId) return false
   const win = resolveWindow(overrides)
   if (!win) return false
+
+  const state = getOrCreateRuntimeState(win)
+  const websiteId = overrides?.env
+    ? resolveCrispWebsiteId(overrides.env)
+    : state.runtimeEnabled
+      ? parseCrispWebsiteId(state.runtimeWebsiteId)
+      : null
+  if (!websiteId) return false
 
   const currentPath = win.location?.pathname ?? '/'
   if (isCrispExcludedRoute(currentPath)) {
@@ -1232,8 +1309,6 @@ export function openCrispChat(overrides?: CrispRuntimeOverrides): boolean {
   if (!injectCrispScript(websiteId, overrides)) {
     return false
   }
-
-  const state = getOrCreateRuntimeState(win)
 
   if (state.ownershipStatus === 'pending') {
     state.deferredOpenRequested = true

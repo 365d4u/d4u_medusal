@@ -1574,6 +1574,89 @@ export function isSafeStorefrontInternalHref(raw: string): boolean {
 }
 
 /**
+ * Extracts `crisp_enabled` strictly from `homepage_settings` value.
+ * - Enveloped records (`{ data: { ... } }`): reads ONLY `data.crisp_enabled`.
+ * - Legacy flat records (no `data` key): reads root `crisp_enabled`.
+ * - Only strict boolean `true` evaluates to enabled; missing/non-boolean fail closed to `false`.
+ */
+export function extractCrispEnabledFromHomepage(
+  value: Record<string, unknown> | null | undefined
+): boolean {
+  if (!isPlainObject(value)) return false
+  if (Object.prototype.hasOwnProperty.call(value, 'data')) {
+    if (!isPlainObject(value.data)) return false
+    return value.data.crisp_enabled === true
+  }
+  return value.crisp_enabled === true
+}
+
+/**
+ * Builds the minimal `value` payload for `POST /admin/store-management/website`
+ * (`key: "homepage_settings"`) per Wave 1 contract:
+ * - Standard enveloped records (or empty `{}`): `{ data: { crisp_enabled: boolean } }`
+ * - Legacy flat records (non-empty object without `data` key): `{ crisp_enabled: boolean }`
+ * Never specifies `crisp_enabled` in more than one location.
+ */
+export function buildCrispToggleSavePayload(
+  currentValue: Record<string, unknown> | null | undefined,
+  enabled: boolean
+): Record<string, unknown> {
+  const nextFlag = enabled === true
+  if (
+    isPlainObject(currentValue) &&
+    !Object.prototype.hasOwnProperty.call(currentValue, 'data') &&
+    Object.keys(currentValue).length > 0
+  ) {
+    return { crisp_enabled: nextFlag }
+  }
+  return { data: { crisp_enabled: nextFlag } }
+}
+
+/**
+ * Applies `crisp_enabled` onto an existing `homepage_settings` working object while
+ * preserving all sibling fields and ensuring `crisp_enabled` is only stored in one location.
+ */
+export function applyCrispEnabledToHomepage(
+  value: Record<string, unknown> | null | undefined,
+  enabled: boolean
+): Record<string, unknown> {
+  const nextFlag = enabled === true
+  if (isPlainObject(value) && isPlainObject(value.data)) {
+    const next = { ...value }
+    delete next.crisp_enabled
+    return {
+      ...next,
+      data: {
+        ...value.data,
+        crisp_enabled: nextFlag,
+      },
+    }
+  }
+  if (
+    isPlainObject(value) &&
+    !Object.prototype.hasOwnProperty.call(value, 'data') &&
+    Object.keys(value).length > 0
+  ) {
+    return {
+      ...value,
+      crisp_enabled: nextFlag,
+    }
+  }
+  return {
+    data: {
+      crisp_enabled: nextFlag,
+    },
+  }
+}
+
+export function isWebsiteVersionConflictError(err: unknown): boolean {
+  if (!(err instanceof AdminApiError) || err.status !== 400) {
+    return false
+  }
+  return /section changed|reload it first|revision|version|冲突/i.test(err.message)
+}
+
+/**
  * Extracts `top_ads` items from `homepage_settings`, preserving all unknown extra fields
  * (e.g. `id`, `color`, `badge`) so edits and reordering never drop CMS attributes (P1-8).
  */
