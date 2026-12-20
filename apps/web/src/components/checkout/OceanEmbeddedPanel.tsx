@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { isAllowedOceanRedirectUrl } from '@/lib/cart-api'
-import { getOceanMessageGuardForWindow } from '@/lib/ocean-message-guard'
+import { getOceanMessageGuardForWindow, OCEAN_PROD_ORIGIN, OCEAN_SANDBOX_ORIGIN } from '@/lib/ocean-message-guard'
 
 const OCEAN_CARD_SCRIPT_SRC = '/vendor/oceanpayment-0e7a4e5cebd8.js'
 const OCEAN_APPLEPAY_SCRIPT_SRC = '/vendor/oceanpayment-applepay-b57c3ce46ca9.js'
@@ -56,8 +56,10 @@ function loadPinnedScript(src: string): Promise<void> {
   }
   return new Promise((resolve, reject) => {
     const script = existing ?? document.createElement('script')
-    script.src = src
-    script.async = true
+    if (!existing) {
+      script.src = src
+      script.async = true
+    }
     const onLoad = () => {
       script.dataset.loaded = '1'
       resolve()
@@ -74,6 +76,22 @@ function loadPinnedScript(src: string): Promise<void> {
   })
 }
 
+export interface InlineCardControl {
+  submit: (fields: Record<string, string>, sandbox: boolean) => boolean
+}
+
+// Prepare the connection and local SDK while the customer fills out the address.
+// The processor receives no invoice details until the customer selects the card row.
+export function CardResources({ sandbox }: { sandbox: boolean }) {
+  useEffect(() => {
+    getOceanMessageGuardForWindow(window)
+    void loadPinnedScript(OCEAN_CARD_SCRIPT_SRC).catch(() => {
+      // The visible card panel retries the script and offers a reload action on failure.
+    })
+  }, [])
+  return <link rel="preconnect" href={sandbox ? OCEAN_SANDBOX_ORIGIN : OCEAN_PROD_ORIGIN} />
+}
+
 export interface OceanEmbeddedPanelProps {
   attemptRef: string
   method: 'Credit Card' | 'ApplePay'
@@ -83,11 +101,12 @@ export interface OceanEmbeddedPanelProps {
   onPaymentComplete?: () => void
   onProcessingChange?: (processing: boolean) => void
   submitLabel?: string
+  onInlineCardChange?: (control: InlineCardControl | null) => void
 }
 
 /**
- * Dynamically mounts the pinned Oceanpayment Embedded SDK ONLY while an attempt is
- * in `awaiting_provider`. Never caches or logs server-signed `fields`.
+ * Invoice cards can mount the provider's empty frame before creating a session.
+ * The merchant form never reads card details. Only submit receives signed fields.
  */
 export function OceanEmbeddedPanel({
   attemptRef,
@@ -98,6 +117,7 @@ export function OceanEmbeddedPanel({
   onPaymentComplete,
   onProcessingChange,
   submitLabel,
+  onInlineCardChange,
 }: OceanEmbeddedPanelProps) {
   const [ready, setReady] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -170,7 +190,7 @@ export function OceanEmbeddedPanel({
       !guard.isActive(mountToken)
 
     const handleGatewayCallback = (result: unknown) => {
-      if (isStale()) return
+      if (isStale() || (onInlineCardChange && !processingRef.current)) return
       setProcessing(false)
       const rec =
         result && typeof result === 'object'
@@ -274,6 +294,15 @@ export function OceanEmbeddedPanel({
             clearTimeout(timeout)
             setSdkError(null)
             setReady(true)
+            onInlineCardChange?.({
+              submit: (signed, environment) => {
+                const sdk = win.Oceanpayment
+                if (!sdk || environment !== sandbox || !signed.order_number || isStale() ||
+                    processingRef.current || !containerRef.current?.contains(frame)) return false
+                submit(() => sdk.checkout(signed))
+                return true
+              },
+            })
           }, { once: true })
           timeout = setTimeout(() => {
             if (!isStale()) setSdkError('The secure card form is taking longer than usual. Check your connection or reload the form.')
@@ -288,6 +317,7 @@ export function OceanEmbeddedPanel({
     return () => {
       cancelled = true
       clearTimeout(timeout)
+      onInlineCardChange?.(null)
       setProcessing(false)
       guard.deactivate(mountToken)
       if (win.oceanpaymentCallBack === handleGatewayCallback) {
@@ -304,7 +334,7 @@ export function OceanEmbeddedPanel({
       const appleEl = document.getElementById('oceanpayment-applepayelement')
       if (appleEl) appleEl.replaceChildren()
     }
-  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit, loadAttempt])
+  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit, loadAttempt, onInlineCardChange])
 
   const handleCardSubmit = () => {
     const win = window as unknown as OceanWindow
@@ -316,9 +346,9 @@ export function OceanEmbeddedPanel({
     <div
       ref={containerRef}
       data-testid="ocean-embedded-panel"
-      className="rounded-xl border border-[#111111]/20 bg-[#fafafa] p-4 sm:p-5 space-y-4"
+      className={onInlineCardChange ? 'min-w-0' : 'rounded-xl border border-[#111111]/20 bg-[#fafafa] p-4 sm:p-5 space-y-4'}
     >
-      <div className="flex items-center justify-between gap-2">
+      {!onInlineCardChange && <div className="flex items-center justify-between gap-2">
         <p className="m-0 text-sm font-semibold text-[#111111]">
           {method === 'ApplePay'
             ? 'Authorize with Apple Pay'
@@ -328,7 +358,7 @@ export function OceanEmbeddedPanel({
           <Lock className="h-3 w-3" strokeWidth={2} />
           <span>PCI Encrypted</span>
         </span>
-      </div>
+      </div>}
 
       {method === 'Credit Card' && !ready && !sdkError && (
         <p role="status" className="text-sm">Loading secure card form…</p>
@@ -349,9 +379,11 @@ export function OceanEmbeddedPanel({
         <>
           <div
             id="oceanpayment-element"
-            className="min-h-[135px] w-full rounded-lg bg-white p-2 border border-[#e5e5e5]"
+            className={onInlineCardChange
+              ? 'min-h-[150px] w-full border border-[#aaa] bg-white p-2 [&_iframe]:block [&_iframe]:w-full'
+              : 'min-h-[135px] w-full rounded-lg bg-white p-2 border border-[#e5e5e5]'}
           />
-          <Button
+          {!onInlineCardChange && <Button
             type="button"
             variant="primary"
             size="lg"
@@ -361,7 +393,7 @@ export function OceanEmbeddedPanel({
             onClick={handleCardSubmit}
           >
             {submitting ? 'Processing Secure Payment…' : submitLabel || 'Pay Securely'}
-          </Button>
+          </Button>}
         </>
       )}
     </div>
