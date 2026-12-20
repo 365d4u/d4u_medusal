@@ -1,26 +1,28 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { listProductSpecsByProductIds } from '../modules/customization/product-specs'
 import type { CatalogProductCard } from '../shared/contracts'
+import { storefrontProductVideoUrl } from '../shared/contracts'
 import type { Connection, Row } from '../modules/customization/store'
 import { favoriteCounts, legacyFavorites } from '../modules/legacy-content/product-favorites'
 import { managementDb } from './store-management'
 import { productQuoteContexts } from './storefront-categories'
 import { publicQuotePricing, quoteOnlyProduct } from './storefront-pricing'
 
-export async function storeProductDataById(db: Connection, ids: string[], variant = false) {
+export async function storeProductDataById(db: Connection, ids: string[], view: 'card' | 'detail' | 'variant' = 'card') {
   const [contexts,specs,counts] = await Promise.all([
-    productQuoteContexts(db,ids),listProductSpecsByProductIds(db,ids),variant ? undefined : favoriteCounts(db,ids),
+    productQuoteContexts(db,ids),listProductSpecsByProductIds(db,ids),view === 'variant' ? undefined : favoriteCounts(db,ids),
   ])
   return new Map(ids.map(id=>{
     const product_spec = specs.get(id)
     const requires_quote = quoteOnlyProduct({...contexts.get(id),product_spec})
     const data: StoreProductData = {requires_quote,custom_pricing:requires_quote ? publicQuotePricing(product_spec) : null}
+    if (view === 'card') data.cover_video_url = storefrontProductVideoUrl(contexts.get(id)?.catalog_cover_video)
     if (counts) data.favorites_count = counts.get(id) ?? legacyFavorites(contexts.get(id)?.legacy_favorites)
     return [id,data]
   }))
 }
 
-type StoreProductData = Pick<CatalogProductCard,'requires_quote' | 'custom_pricing'> & {favorites_count?:number}
+type StoreProductData = Pick<CatalogProductCard,'requires_quote' | 'custom_pricing' | 'cover_video_url'> & {favorites_count?:number}
 
 // Historical Woo prices also live in metadata, independently of native price sets.
 function withoutPrices(row: Row) {
@@ -29,6 +31,11 @@ function withoutPrices(row: Row) {
 }
 
 export function projectStoreProduct(row: Row, data: StoreProductData): Row {
+  // Native responses may include raw metadata. Expose the validated card field only.
+  if (row.metadata && Object.hasOwn(row.metadata,'catalog_cover_video')) {
+    const {catalog_cover_video: _cover, ...metadata} = row.metadata
+    row = {...row,metadata}
+  }
   if (!data.requires_quote) return {...row,...data}
   const result = withoutPrices(row)
   if (row.metadata) {
@@ -67,7 +74,7 @@ export function pricedStoreRoute<Req extends MedusaRequest<any,any>, Res extends
     const one = variant ? 'variant' : 'product'
     const many = one+'s'
     const rows: Row[] = body[many] ?? [body[one]]
-    const data = await storeProductDataById(managementDb(),rows.map(row=>row[key]),variant)
+    const data = await storeProductDataById(managementDb(),rows.map(row=>row[key]),variant ? 'variant' : body[many] ? 'card' : 'detail')
     const projected = rows.map(row=>projectStoreProduct(row,data.get(row[key])!))
     return res.json({...body,...(body[many] ? {[many]:projected} : {[one]:projected[0]})})
   }

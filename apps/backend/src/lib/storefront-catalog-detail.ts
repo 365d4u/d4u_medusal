@@ -43,7 +43,8 @@ export async function catalogDetail(scope: MedusaContainer, context: CatalogCont
     if (!alias.handle || /^[.]{1,2}$|[\\\/?#\x00-\x1f\x7f]/.test(alias.handle)) return null
     return {redirect_to:'/product/'+encodeURIComponent(alias.handle)}
   }
-  const card = await detailCard(scope,db,details,details.channel_ids,context.region)
+  // Both standard and custom details reuse card pricing, never the listing-only cover.
+  const {cover_video_url: _cover, ...card} = await detailCard(scope,db,details,details.channel_ids,context.region)
   return {region:context.region,product:{...card,description:plainText(details.description),specifications:plainText(details.specifications),
     media:mediaGallery([card.thumbnail,...details.images,details.legacy_image,...(Array.isArray(details.gallery) ? details.gallery : []),details.video,card.video_url]),
     options:details.options,categories:details.categories,tags:details.tags}}

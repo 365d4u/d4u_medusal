@@ -14,6 +14,7 @@ import { authenticateStaffIam, guardPassword, legacyFeishu, logoutOnNativeSessio
 import { limitPaymentReturns } from '../lib/payment-return-limit'
 import { limitTrackingIp } from '../lib/tracking/store-http'
 import { readSmsConsent } from '../lib/sms-consent-http'
+import { validateNativeProductVideos } from '../lib/admin-product-video'
 
 const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
   res.setHeader('Cache-Control','private, no-store, max-age=0')
@@ -93,6 +94,7 @@ export default defineMiddlewares({ routes: [
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/*', middlewares: [authenticateStaffIam, adminIntegrationAccess] },
+  { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [validateNativeProductVideos] },
   { matcher: '/auth/staff/iam/console/exchange', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/user/emailpass', method: ['GET','POST'], middlewares: [guardPassword] },
   { matcher: '/api/staff/feishu/*', middlewares: [legacyFeishu] },

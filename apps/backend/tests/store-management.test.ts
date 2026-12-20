@@ -1,6 +1,8 @@
 import {test,type TestContext} from 'node:test'
 import assert from 'node:assert/strict'
 import {PGlite} from '@electric-sql/pglite'
+import {mergeMetadata} from '@medusajs/framework/utils'
+import {validateNativeProductVideos} from '../src/lib/admin-product-video'
 import {database} from '../src/modules/payment-shared/security'
 import {PAYMENT_METHODS,validatePaymentSettings,assertMethodEnabled,publicReviews,validateReview,reviewImport,validateCommentThreads,validateWebsiteContent,validAdminMediaUrl} from '../src/lib/store-management'
 import {GET as getManagement,POST as saveManagement} from '../src/api/admin/store-management/[section]/route'
@@ -117,6 +119,72 @@ test('Admin media saves accept only the configured R2 namespace and keep histori
  const website={slides:[{pc_video_url:r2,poster_url:legacy,link_url:'https://www.365d4u.com/catalog'}]}
  assert.deepEqual(validateWebsiteContent(website),website)
  assert.throws(()=>validateWebsiteContent({slides:[{pc_video_url:'javascript:alert(1)'}]}),/Active scripts/)
+})
+
+test('Catalog covers round-trip independently, preserve other keys and support explicit deletion',async t=>{
+ const oldEnv=process.env
+ const url='postgres://catalog-cover-fixture',id='prod_cover'
+ process.env={DATABASE_URL:url,BUSINESS_ENVIRONMENT:'test'}
+ t.after(()=>{process.env=oldEnv})
+ const video='https://img.365d4u.com/detail.mp4'
+ const cover='https://img.3654u.top/test_c365/medusa/cover.MP4'
+ const {service,pg}=await productFixture(t,url,id,{source:'import',nullable:null,legacy:{id:9,video}},async db=>{
+  await db.query("UPDATE product SET metadata=metadata || '{\"parallel\":true}'::jsonb")
+ })
+ const req={params:{section:'product-attributes'},auth_context:{actor_id:'admin_1'},scope:{resolve:()=>service}} as any
+ const res={setHeader(){},json:(value:any)=>value} as any
+ const load=async()=> (await getManagement({...req,query:{id}},res) as any).attributes
+ const save=async(changes:Record<string,unknown>)=> (await saveManagement({...req,body:{id,
+  attributes:{...productAttributes,video,...changes}}},res) as any).product.metadata
+ assert.equal((await load()).catalog_cover_video,null)
+ const first=await save({catalog_cover_video:cover,video:undefined})
+ assert.equal(first.catalog_cover_video,cover)
+ assert.equal(first.legacy.video,video)
+ assert.equal(Object.hasOwn(first.legacy,'catalog_cover_video'),false)
+ assert.equal((await load()).catalog_cover_video,cover)
+ assert.equal((await load()).video,video)
+ assert.equal((await save({})).catalog_cover_video,cover)
+ const history=await pg.query<{payload:any}>('SELECT payload FROM d4u_content_record WHERE key=$1',['product-attribute-history:'+id])
+ assert.equal(history.rows[0].payload.attributes.catalog_cover_video,cover)
+ const invalid=['http://img.365d4u.com/x.mp4','https://img.365d4u.com/x.jpg',video+'?download',video+'#hash',
+  'https://img.365d4u.com@evil.test/x.mp4','https://img.3654u.top/c365/medusa/x.mp4',cover+' ',42,false,{},[video]]
+ for(const value of invalid)for(const field of ['video','catalog_cover_video']){
+  await assert.rejects(()=>save({[field]:value}),{message:'Use a valid HTTPS MP4 video link from the store media library.'})
+ }
+ assert.deepEqual((await service.retrieveProduct()).metadata,first)
+ for(const clear of [null,'']){
+  const updated=await save({catalog_cover_video:video,video:cover})
+  assert.equal(updated.legacy.video,cover)
+  assert.equal(updated.catalog_cover_video,video)
+  const result=await save({catalog_cover_video:clear})
+  assert.equal(Object.hasOwn(result,'catalog_cover_video'),false)
+  assert.equal((await load()).catalog_cover_video,null)
+  assert.deepEqual(result,{source:'import',nullable:null,parallel:true,legacy:{id:9,...productAttributes,video,semi_full_payment_only:true}})
+ }
+})
+
+test('Native product metadata validates single and batch writes and clears only the requested cover',()=>{
+ const cover='https://img.365d4u.com/cover.mp4'
+ const existing={catalog_cover_video:cover,legacy:{video:'https://img.365d4u.com/detail.mp4'},marker:true}
+ const check=(originalUrl:string,body:unknown,validated=false)=>{
+  let called=false
+  validateNativeProductVideos({originalUrl,[validated?'validatedBody':'body']:body} as any,{} as any,()=>{called=true})
+  assert.ok(called)
+ }
+ const invalid={metadata:{catalog_cover_video:'https://img.365d4u.com/cover.jpg'}}
+ for(const path of ['/admin/products','/admin/products/prod_1']){
+  assert.throws(()=>check(path,invalid),/HTTPS MP4/)
+  assert.throws(()=>check(path,{metadata:{legacy:{video:'http://img.365d4u.com/detail.mp4'}}}),/HTTPS MP4/)
+ }
+ for(const key of ['create','update'])assert.throws(()=>check('/admin/products/batch',{[key]:[invalid]}),/HTTPS MP4/)
+ for(const clear of [null,'']){
+  const update={metadata:{catalog_cover_video:clear}}
+  check('/admin/products/prod_1?fields=metadata',update,true)
+  assert.deepEqual(mergeMetadata(existing,update.metadata),{legacy:existing.legacy,marker:true})
+  const create={metadata:{catalog_cover_video:clear,source:'new'}}
+  check('/admin/products/batch',{create:[create],update:[{metadata:{catalog_cover_video:cover}}]})
+  assert.deepEqual(create.metadata,{source:'new'})
+ }
 })
 
 test('Product video saves use scoped R2 uploads and stored review media can be retained',async t=>{
@@ -256,7 +324,7 @@ for(const metadata of [null,{legacy:[]},{legacy:''}]){
    const res={setHeader(){},json:(value:any)=>value} as any
    await saveManagement({...req,body:{id,attributes:productAttributes}},res)
    const loaded=await getManagement({...req,query:{id}},res) as any
-   assert.deepEqual(loaded.attributes,{...productAttributes,semi_full_payment_only:true})
+   assert.deepEqual(loaded.attributes,{...productAttributes,catalog_cover_video:null,semi_full_payment_only:true})
   }finally{
    if(prevDb===undefined)delete process.env.DATABASE_URL
    else process.env.DATABASE_URL=prevDb

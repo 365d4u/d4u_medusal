@@ -65,7 +65,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     try {cachedCatalog=await pendingCatalog;cachedAt=Date.now()} finally {pendingCatalog=undefined}
   }
   const [data,taxonomy] = await Promise.all([
-    storeProductDataById(db,cachedCatalog!.map(p=>p.medusa_id)),getCategories(),
+    storeProductDataById(db,cachedCatalog!.map(p=>p.medusa_id),action==='product' ? 'detail' : 'card'),getCategories(),
   ])
   let catalog: any[] = cachedCatalog!.map(p=>projectStoreProduct(catalogPresentation(taxonomy.project(p)),data.get(p.medusa_id)!))
   if(action==="wishlist")return res.json({products:catalog.filter(p=>String(req.query.ids||"").split(',').includes(p.medusa_id))})

@@ -4,12 +4,14 @@ import { test } from 'node:test'
 import { catalogPage, storefrontCatalog } from '../src/lib/storefront-catalog'
 import { clearStorefrontContextCache } from '../src/lib/storefront-context-cache'
 import { database } from '../src/modules/payment-shared/security'
-import { parseCatalogProductsQuery, parseCatalogProductsResponse } from '../src/shared/contracts'
+import { parseCatalogProductsQuery, parseCatalogProductsResponse, type CatalogProductCard } from '../src/shared/contracts'
 import { PGlite } from '@electric-sql/pglite'
 import { GET } from '../src/api/store/catalog/products/route'
 import { saleVersion } from '../src/lib/storefront-pricing'
 import { GET as contextRoute } from '../src/api/store/catalog/context/route'
 import { GET as detailRoute } from '../src/api/store/catalog/products/[handle]/route'
+import { GET as nativeProducts } from '../src/api/store/products/route'
+import { GET as nativeProduct } from '../src/api/store/products/[id]/route'
 import { GET as collections } from '../src/api/store/collections/route'
 import { GET as collection } from '../src/api/store/collections/[id]/route'
 import { GET as categories } from '../src/api/store/product-categories/route'
@@ -24,6 +26,12 @@ const variant = (id: string,price: number | null,original=price) => ({id,title:'
 const product = (id:string,price:number) => ({id,title:id,handle:id,metadata:{},created_at:'2026-01-01',categories:[],
   variants:[variant(id+'v',price)],images:[],options:[],tags:[]}) as any
 const page = (p:any[],input:any={},reviews:any[]=[])=>catalogPage(p,reviews,'usd',parseCatalogProductsQuery(input))
+const cover = 'https://img.3654u.top/test_c365/medusa/catalog.mp4'
+
+function assertSharedFields(detail, {cover_video_url,...fields}: CatalogProductCard) {
+  assert.equal('cover_video_url' in detail,false)
+  for (const [field,value] of Object.entries(fields)) assert.deepEqual(detail[field],value,field)
+}
 test('full-price pool excludes Payment options and Deposit segments, missing prices and quote SKUs',()=>{
   assert.equal(catalogPage([product('fraction',1.234)],[],'kwd',parseCatalogProductsQuery({})).products[0].from_price,'1.234')
   const p = product('mixed',50)
@@ -199,6 +207,7 @@ test('favorites use one live batch for search, feeds and popularity with the sam
 
 test('Store groups batch expanded products and redact quoted rows without changing the native payload',async t=>{
   const {pg,queries} = await catalogFixture(t,3)
+  await pg.query("UPDATE product SET metadata=$1 WHERE id='p1'",[{catalog_cover_video:cover}])
   await pg.exec("INSERT INTO d4u_product_favorite_stat(product_id,historical_offset,wishlist_count) VALUES ('p1',21,227)")
   await upsertProductSpec(pg,{product_id:'p1',pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'staff'})
   const native = (id:string)=>({
@@ -233,6 +242,8 @@ test('Store groups batch expanded products and redact quoted rows without changi
     const rows = list ? res.body[key] : [res.body[key]]
     for (const row of rows) {
       const [quote,standard] = row.products
+      assert.equal(quote.cover_video_url,cover)
+      assert.equal('cover_video_url' in quote.variants[0],false)
       assert.equal(quote.favorites_count,248)
       assert.equal(quote.variants[0].favorites_count,undefined)
       assert.equal(quote.requires_quote,true)
@@ -241,7 +252,7 @@ test('Store groups batch expanded products and redact quoted rows without changi
       assert.deepEqual(quote.metadata,{color:'gold'})
       assert.deepEqual(quote.variants[0].metadata,{size:7})
       assert.doesNotMatch(JSON.stringify(quote),/100|prices|price_set|calculated_price|catalog_pricing|legacy/)
-      assert.deepEqual(standard,{...native('p2'),requires_quote:false,custom_pricing:null,favorites_count:0})
+      assert.deepEqual(standard,{...native('p2'),requires_quote:false,custom_pricing:null,favorites_count:0,cover_video_url:null})
       if (row.category_children) assert.deepEqual(row.category_children[0].products,[quote])
     }
     assert.deepEqual(products,[native('p1'),native('p2')])
@@ -256,6 +267,29 @@ test('Store groups batch expanded products and redact quoted rows without changi
   assert.equal(queries.callCount(),before)
 })
 
+test('native Store lists project covers with sparse fields and detail removes the raw metadata key',async t=>{
+  const {pg} = await catalogFixture(t,1)
+  const legacy = {video:'https://img.365d4u.com/detail.mp4'}
+  const metadata = {catalog_cover_video:cover,legacy}
+  await pg.query('UPDATE product SET metadata=$1',[metadata])
+  const scope = {resolve:()=>({graph:async ({fields})=>({
+    data:[{id:'p1',...(fields.includes('metadata') && {metadata})}],metadata:{count:1,skip:0,take:1},
+  })})}
+  for (const fields of [['id'],['metadata']]) {
+    const req:any = {scope,params:{id:'p1'},queryConfig:{fields}}
+    const res:any = {json:body=>{res.body=body}}
+    await nativeProducts(req,res)
+    const [item] = res.body.products
+    assert.equal(item.cover_video_url,cover)
+    assert.deepEqual(item.metadata,fields.includes('metadata') ? {legacy} : undefined)
+    await nativeProduct(req,res)
+    assert.equal('cover_video_url' in res.body.product,false)
+    assert.equal(JSON.stringify(res.body).includes(cover),false)
+    assert.deepEqual(res.body.product.metadata,item.metadata)
+  }
+  assert.equal(metadata.catalog_cover_video,cover)
+})
+
 test('legacy price sorting keeps quote and invalid prices stable at the end in both directions',async t=>{
   const {pg} = await catalogFixture(t,9)
   await upsertProductSpec(pg,{product_id:'p2',pricing_mode:'custom_quote',updated_by:'staff'})
@@ -263,13 +297,21 @@ test('legacy price sorting keeps quote and invalid prices stable at the end in b
     id:'p'+(i+1),variants:[],metadata:{total_sales:i===0 ? 7 : 0,legacy:{id:i+1,price}},
   }))
   const scope = {resolve:()=>({listProducts:async()=>items,listContentRecords:async()=>[]})}
+  await pg.query("UPDATE product SET metadata=$1 WHERE id='p2'",[{catalog_cover_video:cover}])
   for (const [orderby,priced] of [['price',[4,6,1]],['price-desc',[1,6,4]]] as const) {
     const res:any = {json:payload=>{res.body=payload}}
     await legacyRoute({scope,query:{action:'products',orderby}} as any,res)
     assert.deepEqual(res.body.products.map(p=>p.id),[...priced,2,3,5,7,8,9])
     assert.equal(res.body.products[3].requires_quote,true)
+    assert.equal(res.body.products[3].cover_video_url,cover)
     assert.equal(res.body.products[3].price,undefined)
   }
+  const result:any = {json:body=>{result.body=body}}
+  await legacyRoute({scope,query:{action:'wishlist',ids:'p2'}} as any,result)
+  assert.equal(result.body.products[0].cover_video_url,cover)
+  await legacyRoute({scope,query:{action:'product',id:'2'}} as any,result)
+  assert.equal('cover_video_url' in result.body,false)
+  assert.equal(JSON.stringify(result.body).includes(cover),false)
   // Cached imported products must still reflect clicks in the compatibility feeds.
   for (const id of ['p2','p3']) {
     await pg.query('INSERT INTO d4u_product_favorite_stat(product_id,wishlist_count) VALUES ($1,$2)',[id,id==='p2'?8:11])
@@ -304,7 +346,7 @@ test('detail derives the exact listing hover URL in its one product read and kee
     // Cold context adds two SQL reads to product, custom pricing, reviews and variants.
     assert.equal(sql,index===0 ? 6 : 4)
     assert.equal(product.hover_image,expected)
-    for (const [field,value] of Object.entries(products.find(p=>p.handle===handle)!)) assert.deepEqual(product[field],value,field)
+    assertSharedFields(product,products.find(p=>p.handle===handle)!)
     if (index===0) assert.deepEqual(product.variants.map(v=>[v.id,v.price,v.compare_at_price]),
       [['vp1','20.00','35.00'],['extra','65.00',null]])
   }
@@ -434,6 +476,44 @@ test('listing and detail keep a legacy high-custom Default SKU quote-only until 
   }
 })
 
+test('standard and custom galleries never receive the catalog cover, alone or with a distinct detail video',async t=>{
+  const {pg,get,detail} = await catalogFixture(t,4)
+  const video = 'https://img.365d4u.com/detail.mp4'
+  const image = 'https://img.365d4u.com/photo.jpg'
+  await pg.query('UPDATE product SET thumbnail=$1',[image])
+  for (const id of ['p2','p4']) await upsertProductSpec(pg,{product_id:id,pricing_mode:'custom_quote',updated_by:'staff'})
+  await pg.query("UPDATE product SET metadata=$1 WHERE id IN ('p1','p2')",[{catalog_cover_video:cover}])
+  await pg.query("UPDATE product SET metadata=$1 WHERE id IN ('p3','p4')",[
+    {catalog_cover_video:cover,legacy:{video,video_width:720,video_height:1280}},
+  ])
+  for (const input of [{},{feed:'fresh'},{q:'Product'},{collection_id:'c'},{sort:'price'}]) {
+    const result = parseCatalogProductsResponse(await get(input))
+    assert.equal(result.count,4)
+    for (const card of result.products) assert.equal(card.cover_video_url,cover)
+  }
+  for (const card of (await get()).products) {
+    const hasVideo = ['p3','p4'].includes(card.id)
+    const {code,data} = await detail(card.handle)
+    assert.equal(code,200)
+    assert.equal(data.product.requires_quote,['p2','p4'].includes(card.id))
+    assertSharedFields(data.product,card)
+    assert.deepEqual([card.video_url,card.video_width,card.video_height],hasVideo ? [video,720,1280] : [null,null,null])
+    assert.equal(data.product.video_url,hasVideo ? video : null)
+    assert.deepEqual(data.product.media,[{type:'image',url:image},...(hasVideo ? [{type:'video',url:video}] : [])])
+    assert.equal(JSON.stringify(data).includes(cover),false)
+  }
+})
+
+test('invalid or missing covers leave legacy card media and dimensions intact',()=>{
+  const video = 'https://img.365d4u.com/detail.webm'
+  for (const value of [undefined,null,'',false,[cover],cover+'?query','https://evil.test/x.mp4',video,cover]) {
+    const metadata = {catalog_cover_video:value,legacy:{video,video_width:800,video_height:600}}
+    const [card] = page([{...product('ring',25),metadata}]).products
+    assert.equal(card.cover_video_url,value === cover ? cover : null)
+    assert.deepEqual([card.video_url,card.video_width,card.video_height],[video,800,600])
+  }
+})
+
 test('list and detail return the same trusted video and its complete dimensions',async t=>{
   const primary = 'https://img.3654u.top/ring.mp4'
   const gallery = 'https://img.365d4u.com/turntable.WEBM'
@@ -507,6 +587,7 @@ test('context, detail, alias and ID batch use the same active classification, st
     INSERT INTO product_variant_option VALUES ('v_leaf','gold');
     INSERT INTO product_tag VALUES ('tag','Rings',null);
     INSERT INTO product_tags VALUES ('prod_leaf','tag')`)
+  await pg.query("UPDATE product SET metadata=metadata || $1::jsonb WHERE id='prod_leaf'",[{catalog_cover_video:cover}])
   async function call(route,handle='leaf',query={},channels=['A','sc_second']) {
     const res:any = {code:200,status(code){this.code=code;return this},json(value){this.value=value}}
     await route({scope,params:{handle},query,publishable_key_context:{sales_channel_ids:channels}},res)
@@ -523,7 +604,9 @@ test('context, detail, alias and ID batch use the same active classification, st
     const {product,region}=(await call(detailRoute)).value
     const card=(await call(GET,'',{ids:'prod_leaf'})).value.products[0]
     assert.deepEqual(region,ctx.region)
-    for (const [field,value] of Object.entries(card)) assert.deepEqual(product[field],value,field)
+    assert.equal(card.cover_video_url,cover)
+    assert.equal((await call(GET,'',{category_id:'tennis'})).value.products[0].cover_video_url,cover)
+    assertSharedFields(product,card)
     assert.equal(card.favorites_count,248)
     assert.equal(card.sales_channel_id,'sc_second')
     assert.equal(card.region_id,'r')
@@ -674,12 +757,14 @@ test('flash and live hydrate metadata-eligible products and recheck price, stock
     UPDATE product_variant SET metadata='{"sale":{"enabled":true,"price":25,"for_live":true,"total":3}}' WHERE product_id='p2';
     UPDATE product SET metadata='{"legacy":{"seckill":{"enabled":true,"price":25,"end_ts":1}}}' WHERE id='p3';
     UPDATE product_variant SET metadata='{"sale":{"enabled":true,"price":1}}' WHERE product_id='p4'`)
+  await pg.query("UPDATE product SET metadata=metadata || $1::jsonb WHERE id IN ('p1','p2')",[{catalog_cover_video:cover}])
   const first=await get({feed:'flash'})
+  assert.equal(first.products[0].cover_video_url,cover)
   assert.deepEqual(first.products.map(p=>[p.id,p.sale?.remaining]),[['p1',2]])
   assert.deepEqual(reads.variants.sort(),['p1','p4'])
   assert.deepEqual(reads.images,['p1'])
   assert.deepEqual(reads.holds,['p1'])
-  assert.deepEqual((await get({feed:'live'})).products.map(p=>[p.id,p.sale?.remaining]),[['p2',3]])
+  assert.deepEqual((await get({feed:'live'})).products.map(p=>[p.id,p.sale?.remaining,p.cover_video_url]),[['p2',3,cover]])
   assert.deepEqual(reads.variants,['p2'])
   await pg.query(`INSERT INTO d4u_catalog_sale_hold VALUES('a','p1','vp1','cart',$1,1,'held',now()+interval '1 hour',null)`,
     [saleVersion({sale_price_list_id:'list'},sale)])

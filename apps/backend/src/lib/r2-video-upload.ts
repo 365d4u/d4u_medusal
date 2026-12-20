@@ -53,11 +53,11 @@ function readReceipt(value: unknown, owner: UploadOwner): Receipt {
 
 function openStorage() {
   if ((process.env.MEDUSA_MEDIA_PROVIDER || 'r2') !== 'r2') {
-    throw new UploadError(503, 'R2 video uploads are currently unavailable.')
+    throw new UploadError(503, 'Video uploads are currently unavailable. Please try again later.')
   }
   const { publicFiles: config } = r2FileOptions()
   if (!config.endpoint || !config.access_key_id || !config.secret_access_key || !config.prefix) {
-    throw new UploadError(503, 'R2 video uploads are currently unavailable.')
+    throw new UploadError(503, 'Video uploads are currently unavailable. Please try again later.')
   }
   const client = new S3Client({
     endpoint: config.endpoint,
@@ -119,7 +119,7 @@ async function complete(storage: Storage, receipt: Receipt) {
     Key: staging,
     Range: 'bytes=0-11',
   }), options).catch(error => {
-    if (missing(error)) throw new UploadError(409, 'R2 has not received this video. Please upload it again.')
+    if (missing(error)) throw new UploadError(409, 'The video was not received. Please upload it again.')
     throw error
   })
   if (!object.Body || !object.ETag || object.ContentLength !== 12 ||
@@ -163,7 +163,7 @@ export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res
     throw new UploadError(400, 'Please select an MP4 within the upload size limit.')
   } catch (error) {
     if (error instanceof UploadError) return res.status(error.status).json({ message: error.message })
-    return res.status(502).json({ message: 'R2 video upload could not be confirmed. Please try again.' })
+    return res.status(502).json({ message: 'Video upload could not be confirmed. Please try again.' })
   } finally {
     storage?.client.destroy()
   }

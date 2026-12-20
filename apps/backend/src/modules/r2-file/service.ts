@@ -16,7 +16,7 @@ class ScopedR2Client extends S3FileService {
 
   private checkFilename(filename?: string) {
     if (!filename || !this.owns((this.config_.prefix ?? '') + filename)) {
-      throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Invalid R2 upload filename')
+      throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Invalid upload filename. Rename the file and try again.')
     }
   }
 
@@ -76,7 +76,7 @@ export default class R2FileProvider extends AbstractFileProviderService {
       return this.existingLocalFiles
     }
     if (file?.access === 'public') {
-      throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Public R2 uploads require an image or video')
+      throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Select an image or video for public upload.')
     }
     if (!this.privateFiles) {
       throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'Private Medusa storage is not configured')
@@ -88,7 +88,7 @@ export default class R2FileProvider extends AbstractFileProviderService {
     if (this.publicFiles.owns(key)) return this.publicFiles
     if (this.privateFiles?.owns(key)) return this.privateFiles
     if (this.existingLocalFiles && isExistingLocalKey(key)) return this.existingLocalFiles
-    throw new MedusaError(MedusaError.Types.INVALID_DATA, 'File is outside this R2 deployment')
+    throw new MedusaError(MedusaError.Types.INVALID_DATA, 'This file is outside the store media library.')
   }
 
   async upload(file: FileTypes.ProviderUploadFileDTO) {

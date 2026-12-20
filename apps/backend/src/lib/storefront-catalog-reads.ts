@@ -42,7 +42,8 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
     WHERE sc.sales_channel_id=ANY($1::text[]) AND sc.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT c.is_disabled
     GROUP BY sc.product_id
   )
-  SELECT ${cardColumns},visible.channel_ids[1] AS sales_channel_id
+  SELECT ${cardColumns},visible.channel_ids[1] AS sales_channel_id,
+    p.metadata->'catalog_cover_video' AS catalog_cover_video
   FROM visible JOIN product p ON p.id=visible.product_id
     LEFT JOIN LATERAL (SELECT array_agg(c.handle) FILTER (WHERE c.is_active AND NOT c.is_internal) AS handles,
       bool_or(c.id IN (SELECT id FROM high_custom)) AS is_high_custom FROM product_category_product pc

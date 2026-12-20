@@ -4,7 +4,8 @@ import {MedusaError,Modules} from '@medusajs/framework/utils'
 import {randomUUID,createHash} from 'node:crypto'
 import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
 import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
-import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,validAdminMediaUrl,WEBSITE_CONTENT} from '../../../../lib/store-management'
+import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
+import {adminProductVideo} from '../../../../lib/admin-product-video'
 const actor=(req:any)=>req.auth_context.actor_id
 export async function GET(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section
@@ -31,7 +32,8 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
   const p=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(String(req.query.id),{select:['id','title','metadata']})
   const legacy:any=p.metadata?.legacy||{}
   const fullPaymentOnly=isSemiFullPaymentOnly(legacy)
-  return res.json({product:p,attributes:{...legacy,full_payment_only:fullPaymentOnly,semi_full_payment_only:fullPaymentOnly}})
+  return res.json({product:p,attributes:{...legacy,catalog_cover_video:p.metadata?.catalog_cover_video ?? null,
+   full_payment_only:fullPaymentOnly,semi_full_payment_only:fullPaymentOnly}})
  }
  return res.status(404).json({message:'Page not found'})
 }
@@ -96,19 +98,25 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
   patch.full_payment_only=fullPaymentOnly
   patch.semi_full_payment_only=fullPaymentOnly
   if(!Number.isFinite(Number(input.sort)))throw bad('Invalid sort order.');patch.sort=Number(input.sort)
-  const video=String(input.video||'')
-  patch.video=video
+  const cover=input.catalog_cover_video===undefined ? undefined : adminProductVideo(input.catalog_cover_video)
   await editContent('product-attribute-history:'+body.id,actor(req),async(history,client)=>{
    const {rows}=await client.query('SELECT metadata FROM product WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[body.id])
    if(!rows.length)throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found.')
-   const retainsSavedVideo=video===rows[0].metadata?.legacy?.video&&/^https?:\/\//.test(video)
-   if(video&&!retainsSavedVideo&&!validAdminMediaUrl(video))throw bad('Upload videos to the store media library.')
+   // Editing a cover must not force a re-upload of an unchanged imported detail video.
+   const current=rows[0].metadata
+   if(input.video!==undefined){
+    const retained=typeof input.video==='string'&&input.video===current?.legacy?.video&&/^https?:\/\//.test(input.video)
+    patch.video=retained ? input.video : adminProductVideo(input.video) ?? ''
+   }
+   // Omitted covers survive older clients. Only an explicit clear removes the top-level key.
    await client.query(`UPDATE product SET metadata=jsonb_set(
      CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END, '{legacy}',
-     CASE WHEN jsonb_typeof(metadata->'legacy') = 'object' THEN metadata->'legacy' ELSE '{}'::jsonb END || $2::jsonb),
+     CASE WHEN jsonb_typeof(metadata->'legacy') = 'object' THEN metadata->'legacy' ELSE '{}'::jsonb END || $2::jsonb)
+     - $3::text[] || $4::jsonb,
      updated_at=now() WHERE id=$1`,
-    [body.id,JSON.stringify(patch)])
-   return {revision:(history?.revision||0)+1,attributes:patch}
+    [body.id,JSON.stringify(patch),cover===null ? ['catalog_cover_video'] : [],JSON.stringify(cover ? {catalog_cover_video:cover} : {})])
+   return {revision:(history?.revision||0)+1,attributes:{...patch,
+    catalog_cover_video:cover===undefined ? current?.catalog_cover_video ?? null : cover}}
   })
   const product=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(body.id,{relations:['options','options.values','tags']})
   return res.json({product})
