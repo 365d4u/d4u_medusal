@@ -63,7 +63,36 @@ function createPaymentBillsMockMedusa() {
   let contactConflictOnce = true
 
   const state = {
+    actorRole: 'superadmin' as 'superadmin' | 'invoices_only' | 'orders_only',
+    anomaliesMode: 'empty' as 'empty' | 'full_page_50' | 'error_503',
+    failNextCreateWith503: false,
+    replayPaidNextCreate: false,
+    failNextDetailGetFor: null as string | null,
+    returnStatusConflictPaidOnceFor: null as string | null,
+    holdPolicyOnce: false,
+    policyStartedPromise: Promise.resolve(),
+    releaseHeldPolicy: null as (() => void) | null,
+    armHoldNextPolicy() {
+      this.holdPolicyOnce = true
+      let notifyStarted!: () => void
+      this.policyStartedPromise = new Promise<void>(r => {
+        notifyStarted = r
+      })
+      ;(this as unknown as { _notifyPolicyStarted: () => void })._notifyPolicyStarted = notifyStarted
+    },
+    holdCreateOnce: false,
+    createStartedPromise: Promise.resolve(),
+    releaseHeldCreate: null as (() => void) | null,
+    armHoldNextCreate() {
+      this.holdCreateOnce = true
+      let notifyStarted!: () => void
+      this.createStartedPromise = new Promise<void>(r => {
+        notifyStarted = r
+      })
+      ;(this as unknown as { _notifyCreateStarted: () => void })._notifyCreateStarted = notifyStarted
+    },
     capturedQueries: [] as Array<Record<string, string>>,
+    capturedDetailGets: [] as string[],
     capturedCreates: [] as Array<{ idempotencyKey: string | null; body: Record<string, unknown> }>,
     capturedContactSaves: [] as Array<{ number: string; body: Record<string, unknown> }>,
     capturedResends: [] as Array<{ number: string; idempotencyKey: string | null }>,
@@ -496,8 +525,28 @@ function createPaymentBillsMockMedusa() {
     }
 
     if (pathname === '/admin/staff-access/me' && method === 'GET') {
+      const grant =
+        state.actorRole === 'invoices_only'
+          ? {
+              enabled: true,
+              super_admin: false,
+              pages: ['invoices'],
+              create_invoices: true,
+              manage_payment_limit: true,
+              custom_order_role: 'staff',
+            }
+          : state.actorRole === 'orders_only'
+            ? {
+                enabled: true,
+                super_admin: false,
+                pages: ['orders'],
+                create_invoices: false,
+                manage_payment_limit: false,
+                custom_order_role: 'staff',
+              }
+            : superGrant
       return sendJson(200, {
-        grant: superGrant,
+        grant,
         auth_provider: 'emailpass',
         iam_profile: null,
         pages: staffPages,
@@ -555,14 +604,41 @@ function createPaymentBillsMockMedusa() {
       const source = qParams.source || ''
       const risk = qParams.risk || ''
       const datePreset = qParams.date_preset || 'all'
+      const paidFrom = qParams.paid_from || ''
+      const paidTo = qParams.paid_to || ''
       const limit = Number(qParams.limit || 50)
       const offset = Number(qParams.offset || 0)
 
+      // Mirror real backend validation: date_preset=custom requires at least one date and paid_from <= paid_to
+      if (datePreset === 'custom') {
+        if (!paidFrom && !paidTo) {
+          return sendJson(400, {
+            code: 'INVALID_DATE_RANGE',
+            message: 'paid_from or paid_to is required when date_preset is custom',
+          })
+        }
+        if (paidFrom && paidTo && paidFrom > paidTo) {
+          return sendJson(400, {
+            code: 'INVALID_DATE_RANGE',
+            message: 'paid_from cannot be later than paid_to',
+          })
+        }
+      }
+
+      const visibleSources: Array<'medusa_invoice' | 'woo_legacy'> =
+        state.actorRole === 'invoices_only'
+          ? ['medusa_invoice']
+          : state.actorRole === 'orders_only'
+            ? ['woo_legacy']
+            : ['medusa_invoice', 'woo_legacy']
+
       let filtered = bills.filter(b => {
+        if (!visibleSources.includes(b.source)) return false
         if (source && b.source !== source) return false
         if (status && b.payment_status !== status) return false
         if (risk && b.risk_status !== risk) return false
         if (datePreset === 'today_shanghai' && !b.paid_at) return false
+        if (datePreset === 'custom' && !b.paid_at) return false
         if (q) {
           const hay = [
             `#${b.display_number}`,
@@ -590,19 +666,25 @@ function createPaymentBillsMockMedusa() {
       }
 
       const paidItems = filtered.filter(b => Boolean(b.paid_at))
+      const medusaToday = visibleSources.includes('medusa_invoice')
+        ? { count: 7, gross_cents: 75000 }
+        : { count: 0, gross_cents: 0 }
+      const wooToday = visibleSources.includes('woo_legacy')
+        ? { count: 15, gross_cents: 230900 }
+        : { count: 0, gross_cents: 0 }
       return sendJson(200, {
         items: filtered.slice(offset, offset + limit).map(toListItem),
         total: filtered.length,
         limit,
         offset,
-        visible_sources: ['medusa_invoice', 'woo_legacy'],
+        visible_sources: visibleSources,
         summary: {
           shanghai_date: '2026-12-20',
-          today_paid_count: 22,
-          today_paid_gross_cents: 305900,
+          today_paid_count: medusaToday.count + wooToday.count,
+          today_paid_gross_cents: medusaToday.gross_cents + wooToday.gross_cents,
           today_by_source: {
-            medusa_invoice: { count: 7, gross_cents: 75000 },
-            woo_legacy: { count: 15, gross_cents: 230900 },
+            medusa_invoice: medusaToday,
+            woo_legacy: wooToday,
           },
           filtered_count: filtered.length,
           filtered_paid_count: paidItems.length,
@@ -632,6 +714,21 @@ function createPaymentBillsMockMedusa() {
     if (detailMatch && method === 'GET') {
       const [, src, ref] = detailMatch
       const decodedRef = decodeURIComponent(ref)
+      const fullKey = `${src}:${decodedRef}`
+      state.capturedDetailGets.push(fullKey)
+
+      if (
+        (state.actorRole === 'invoices_only' && src !== 'medusa_invoice') ||
+        (state.actorRole === 'orders_only' && src !== 'woo_legacy')
+      ) {
+        return sendJson(403, { code: 'FORBIDDEN', message: 'Source not authorized' })
+      }
+
+      if (state.failNextDetailGetFor === fullKey || state.failNextDetailGetFor === decodedRef) {
+        state.failNextDetailGetFor = null
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Temporary detail read error' })
+      }
+
       const found = bills.find(b => b.source === src && b.ref === decodedRef)
       if (!found) return sendJson(404, { code: 'NOT_FOUND', message: 'Bill not found' })
 
@@ -666,6 +763,23 @@ function createPaymentBillsMockMedusa() {
       const idemp = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']) : null
       state.capturedCreates.push({ idempotencyKey: idemp, body })
 
+      if (state.holdCreateOnce) {
+        state.holdCreateOnce = false
+        ;(state as unknown as { _notifyCreateStarted?: () => void })._notifyCreateStarted?.()
+        await new Promise<void>(resolve => {
+          state.releaseHeldCreate = resolve
+        })
+        state.releaseHeldCreate = null
+      }
+
+      if (state.failNextCreateWith503) {
+        state.failNextCreateWith503 = false
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Temporary invoice service timeout' })
+      }
+
+      const isReplayPaid = state.replayPaidNextCreate
+      state.replayPaidNextCreate = false
+
       const num = nextInvoiceNo++
       const rawItems = Array.isArray(body.items)
         ? (body.items as Array<{ title: string; unit_price: number; quantity: number }>)
@@ -676,6 +790,7 @@ function createPaymentBillsMockMedusa() {
       )
       const email = typeof body.email === 'string' ? body.email : ''
       const note = typeof body.note === 'string' ? body.note : ''
+      const legacyShareUrl = `https://365d4u.com/payit/${num}/share_${num}`
       const createdDetail: PaymentBillDetail = {
         source: 'medusa_invoice',
         ref: String(num),
@@ -685,35 +800,35 @@ function createPaymentBillsMockMedusa() {
         title: rawItems.map(x => x.title).join(', '),
         currency_code: 'usd',
         gross_cents: grossCents,
-        captured_cents: 0,
+        captured_cents: isReplayPaid ? grossCents : 0,
         refunded_cents: 0,
-        net_cents: 0,
-        payment_status: 'unpaid',
+        net_cents: isReplayPaid ? grossCents : 0,
+        payment_status: isReplayPaid ? 'paid' : 'unpaid',
         risk_status: 'clear',
         risk_reasons: [],
-        gateway: null,
-        transaction_id: null,
+        gateway: isReplayPaid ? 'pp_paypal_paypal' : null,
+        transaction_id: isReplayPaid ? `PP-REPLAY-${num}` : null,
         paypal_order_id: null,
         recipient_email: email || null,
-        payer_email: null,
+        payer_email: isReplayPaid ? email || null : null,
         customer_name: null,
         created_at: '2026-12-20T04:00:00.000Z',
-        paid_at: null,
-        time_basis: 'unpaid',
+        paid_at: isReplayPaid ? '2026-12-20T04:01:00.000Z' : null,
+        time_basis: isReplayPaid ? 'capture_settled_at' : 'unpaid',
         created_by: 'usr_super',
         medusa_order_id: `order_inv_${num}`,
         woo_order_number: null,
         capabilities: {
-          can_copy_payment_url: true,
-          can_edit_contact: true,
-          can_resend: true,
-          can_void: true,
-          can_manage_payment_limit: true,
+          can_copy_payment_url: !isReplayPaid,
+          can_edit_contact: !isReplayPaid,
+          can_resend: !isReplayPaid,
+          can_void: !isReplayPaid,
+          can_manage_payment_limit: !isReplayPaid,
           can_export_pdf: true,
         },
         note: note || null,
         creator_name: 'Wilson',
-        order_status: 'pending',
+        order_status: isReplayPaid ? 'completed' : 'pending',
         items: rawItems.map(x => ({
           title: x.title,
           quantity: x.quantity,
@@ -722,7 +837,7 @@ function createPaymentBillsMockMedusa() {
         })),
         billing_address: null,
         shipping_address: null,
-        payment_url: `https://365d4u.com/payit/${num}/share_${num}`,
+        payment_url: isReplayPaid ? null : legacyShareUrl,
         contact_version: 1,
         no_ocean_limit: false,
         attempts: [],
@@ -745,12 +860,13 @@ function createPaymentBillsMockMedusa() {
           created_at: createdDetail.created_at,
           amount: grossCents / 100,
           currency_code: 'usd',
-          status: 'unpaid',
+          status: isReplayPaid ? 'paid' : 'unpaid',
           email,
           invoice_email: email,
           note,
           contact_version: 1,
-          payment_url: createdDetail.payment_url,
+          // Even on paid replay, legacy endpoint may still include a URL; UI MUST gate strictly via authoritative detail!
+          payment_url: legacyShareUrl,
         },
       })
     }
@@ -760,6 +876,14 @@ function createPaymentBillsMockMedusa() {
       const num = policyMatch[1]
       const body = await readJsonBody(req)
       state.capturedPolicies.push({ number: num, noOceanLimit: body.no_ocean_limit })
+      if (state.holdPolicyOnce) {
+        state.holdPolicyOnce = false
+        ;(state as unknown as { _notifyPolicyStarted?: () => void })._notifyPolicyStarted?.()
+        await new Promise<void>(resolve => {
+          state.releaseHeldPolicy = resolve
+        })
+        state.releaseHeldPolicy = null
+      }
       const target = bills.find(b => b.source === 'medusa_invoice' && b.ref === num)
       if (!target) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
       target.no_ocean_limit = body.no_ocean_limit === true
@@ -803,6 +927,22 @@ function createPaymentBillsMockMedusa() {
       state.capturedContactSaves.push({ number: num, body })
       const target = bills.find(b => b.source === 'medusa_invoice' && b.ref === num)
       if (!target) return sendJson(404, { code: 'NOT_FOUND', message: 'Not found' })
+      if (state.returnStatusConflictPaidOnceFor === num) {
+        state.returnStatusConflictPaidOnceFor = null
+        target.payment_status = 'paid'
+        target.paid_at = '2026-12-20T05:00:00.000Z'
+        target.time_basis = 'capture_settled_at'
+        target.payment_url = null
+        target.capabilities.can_copy_payment_url = false
+        target.capabilities.can_edit_contact = false
+        target.capabilities.can_resend = false
+        target.capabilities.can_void = false
+        target.capabilities.can_manage_payment_limit = false
+        return sendJson(409, {
+          code: 'INVOICE_PAID',
+          message: 'This invoice has already been paid and cannot be edited.',
+        })
+      }
       if (num === '200027' && contactConflictOnce) {
         contactConflictOnce = false
         target.contact_version = 3
@@ -888,6 +1028,27 @@ function createPaymentBillsMockMedusa() {
     }
 
     if (pathname === '/admin/payment-reconciliation/anomalies' && method === 'GET') {
+      if (state.anomaliesMode === 'error_503') {
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Anomalies backend offline' })
+      }
+      if (state.anomaliesMode === 'full_page_50') {
+        return sendJson(200, {
+          anomalies: Array.from({ length: 50 }, (_, idx) => ({
+            kind: 'capture',
+            gateway_family: 'paypal',
+            psp_transaction_id: `ANOM-${idx + 1}`,
+            target_type: 'invoice',
+            target_ref: String(200000 + idx),
+            session_id: null,
+            amount_minor: 1000,
+            currency_code: 'usd',
+            status: 'needs_review',
+            note: null,
+            psp_refund_id: null,
+            updated_at: '2026-12-20T02:00:00.000Z',
+          })),
+        })
+      }
       return sendJson(200, { anomalies: [] })
     }
 
@@ -1008,6 +1169,11 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       assert.ok(breakdown?.includes('7') && breakdown.includes('$750'), `Expected A 7/$750 in ${breakdown}`)
       assert.ok(breakdown?.includes('15') && breakdown.includes('$2,309'), `Expected B 15/$2,309 in ${breakdown}`)
 
+      // P2-3: Dashboard "最近实付账单" MUST exclude unpaid bills (#200027) while keeping paid bills (#189760, #200025)
+      assert.equal(await page.locator('[data-testid="dashboard-bill-row-woo_legacy:woo_189760_tx1"]').count(), 1)
+      assert.equal(await page.locator('[data-testid="dashboard-bill-row-medusa_invoice:200025"]').count(), 1)
+      assert.equal(await page.locator('[data-testid="dashboard-bill-row-medusa_invoice:200027"]').count(), 0)
+
       await assertZeroBackdropBlur('Dashboard default mode')
       await page.screenshot({ path: SHOT_DASHBOARD, fullPage: true })
     })
@@ -1119,12 +1285,20 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       await page.fill('[data-testid="detail-edit-note"]', 'Updated engraving')
       await page.click('[data-testid="detail-save-contact"]')
       await page.waitForSelector('[data-testid="detail-contact-error"]')
+      // Wait for post-409 auto-refresh to complete & unlock inputs
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="detail-edit-email"]') as HTMLInputElement | null
+        return Boolean(el && !el.disabled && el.value === 'alex.chen@example.com')
+      })
       await page.fill('[data-testid="detail-edit-email"]', 'alex.new@example.com')
       await page.fill('[data-testid="detail-edit-note"]', 'Updated engraving')
       await page.click('[data-testid="detail-save-contact"]')
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="detail-contact-error"]').length === 0
+      )
       await page.waitForFunction(() => {
-        const input = document.querySelector('[data-testid="detail-edit-email"]') as HTMLInputElement | null
-        return input?.value === 'alex.new@example.com'
+        const el = document.querySelector('[data-testid="detail-edit-email"]') as HTMLInputElement | null
+        return Boolean(el && !el.disabled && el.value === 'alex.new@example.com')
       })
       assert.equal(state.capturedContactSaves.length, 2)
       assert.equal(state.capturedContactSaves[1].body.contact_version, 3)
@@ -1162,8 +1336,13 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       assert.equal(await page.locator('[data-testid="create-bill-live-total"]').textContent(), '$235.00')
       await page.click('[data-testid="create-bill-submit"]')
       await page.waitForSelector('[data-testid="created-bill-receipt"]')
+      await page.waitForSelector('[data-testid="created-bill-payment-url"]')
       const createdUrl = await page.inputValue('[data-testid="created-bill-payment-url"]')
-      assert.ok(createdUrl.includes('/payit/200030/'), `Expected share payment URL, got ${createdUrl}`)
+      assert.equal(createdUrl.includes('/payit/200030/'), true, 'Expected authoritative share payment URL')
+      // P2-4: Receipt email note MUST NOT claim "已排队" without queue confirmation
+      const receiptEmailText = await page.locator('[data-testid="created-bill-email-info"]').textContent()
+      assert.ok(receiptEmailText?.includes('vip@example.com'), 'Expected recipient email on receipt')
+      assert.ok(!receiptEmailText?.includes('已排队'), `Must not claim email queued without confirmation: ${receiptEmailText}`)
       assert.equal(state.capturedCreates.length, 1)
       assert.match(
         state.capturedCreates[0].idempotencyKey || '',
@@ -1214,6 +1393,269 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       assert.ok(enPageLabel?.includes('Payment Bills'), `Expected Payment Bills, got ${enPageLabel}`)
       const sheetEn = await page.locator('[data-testid="staff-toggle-create-invoices"]').locator('..').textContent()
       assert.ok(sheetEn?.includes('Create & Manage Payment Bills'), `Expected Create & Manage Payment Bills, got ${sheetEn}`)
+      // Restore ZH locale for subsequent regression subtests
+      await page.keyboard.press('Escape')
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.click('[data-testid="pref-lang-zh"]')
+    })
+
+    await t.test('5b. Codex P1-1..P1-6 & P2-1..P2-5 Regressions: cross-bill delayed write, void+503, create idempotency/replay, single-source scope, refreshTick, URL back/forward, custom dates & anomalies', async () => {
+      // Navigate to /invoices?action=new to test P1-3, P1-4, P2-1, P2-4
+      await page.goto(`${defaultOrigin}/invoices?action=new`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="create-payment-bill-sheet"]')
+
+      // P1-3: First create returns 503 -> close sheet -> reopen -> draft & Idempotency-Key MUST be preserved!
+      state.failNextCreateWith503 = true
+      const createsBefore503 = state.capturedCreates.length
+      await page.fill('[data-testid="create-bill-title"]', 'Idempotent Ring')
+      await page.fill('[data-testid="create-bill-amount"]', '180')
+      await page.click('[data-testid="create-bill-submit"]')
+      await page.waitForSelector('[data-testid="create-bill-error"]')
+      const firstKey = state.capturedCreates[createsBefore503].idempotencyKey
+
+      // Close sheet and reopen: pending recovery banner & draft restored
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="create-payment-bill-sheet"]').length === 0)
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.waitForSelector('[data-testid="create-bill-pending-recovery"]')
+      assert.equal(await page.inputValue('[data-testid="create-bill-title"]'), 'Idempotent Ring')
+      assert.equal(await page.inputValue('[data-testid="create-bill-amount"]'), '180')
+
+      // Retry unchanged while holding POST in flight -> verify Esc CANNOT close while submitting (P1-3)
+      state.armHoldNextCreate()
+      await page.click('[data-testid="create-bill-submit"]')
+      await state.createStartedPromise
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(150)
+      assert.equal(await page.locator('[data-testid="create-payment-bill-sheet"]').count(), 1, 'Esc must not close create sheet while submitting')
+
+      // Release held create POST -> verify EXACT SAME Idempotency-Key reused!
+      state.releaseHeldCreate?.()
+      await page.waitForSelector('[data-testid="created-bill-receipt"]')
+      await page.waitForSelector('[data-testid="created-bill-payment-url"]')
+      const secondKey = state.capturedCreates[createsBefore503 + 1].idempotencyKey
+      assert.equal(secondKey, firstKey, 'Retry after close/reopen on unconfirmed 503 MUST reuse exact same Idempotency-Key')
+
+      // P2-1: Click "查看账单详情" from ?action=new -> atomically removes action=new and sets bill=...
+      await page.click('[data-testid="created-bill-view-detail"]')
+      await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
+      await page.waitForURL(
+        u => !u.searchParams.has('action') && u.searchParams.get('bill') === 'medusa_invoice:200031'
+      )
+      const urlAfterView = new URL(page.url())
+      assert.equal(urlAfterView.searchParams.has('action'), false, 'action=new MUST be removed when navigating to bill detail')
+      assert.equal(urlAfterView.searchParams.get('bill'), 'medusa_invoice:200031')
+
+      // Reload page -> ONLY detail sheet opens, NOT create sheet!
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
+      assert.equal(await page.locator('[data-testid="create-payment-bill-sheet"]').count(), 0)
+
+      // P1-1 & P1-6: Hold Ocean limit POST on #200031 -> Esc -> open Woo #189760 -> search #189760 -> release POST!
+      state.armHoldNextPolicy()
+      await page.click('[data-testid="detail-ocean-limit-switch"]')
+      await state.policyStartedPromise
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // Search #189760 so list has 1 row, then open Woo #189760
+      await page.fill('[data-testid="bills-search-input"]', '#189760')
+      await page.click('[data-testid="bills-search-submit"]')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid^="bill-row-"]').length === 1)
+      await page.click('[data-testid="bill-row-woo_legacy:woo_189760_tx1"]')
+      await page.waitForSelector('[data-testid="detail-woo-readonly-badge"]')
+
+      const detailGetsBeforeRelease = state.capturedDetailGets.length
+      state.releaseHeldPolicy?.()
+      await page.waitForTimeout(350)
+
+      // P1-1: Woo #189760 drawer MUST NOT be overwritten by #200031, and NO GET fired for #200031!
+      assert.equal(await page.locator('[data-testid="detail-woo-readonly-badge"]').count(), 1)
+      assert.equal(await page.locator('[data-testid="detail-void-btn"]').count(), 0)
+      const postReleaseDetailGets = state.capturedDetailGets.slice(detailGetsBeforeRelease)
+      assert.equal(postReleaseDetailGets.includes('medusa_invoice:200031'), false, 'Delayed write on closed bill MUST NOT re-GET old bill')
+
+      // P1-6: Active search #189760 MUST NOT be overwritten by delayed write refresh!
+      assert.equal(await page.locator('[data-testid^="bill-row-"]').count(), 1, 'Delayed write refresh MUST preserve active search #189760')
+      assert.equal(await page.locator('[data-testid="bill-row-woo_legacy:woo_189760_tx1"]').count(), 1)
+
+      // P2-1: Browser Back removes ?bill= and closes detail drawer; Forward reopens it!
+      await page.goBack()
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+      await page.goForward()
+      await page.waitForSelector('[data-testid="detail-woo-readonly-badge"]')
+      await page.keyboard.press('Escape')
+      await page.click('[data-testid="bills-search-clear"]')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid^="bill-row-"]').length >= 4)
+
+      // P1-1 (A -> another A & same-bill close/reopen):
+      // Hold Ocean limit POST on #200031 -> Esc -> open another A (#200025) -> release -> stays #200025 with 0 GETs for #200031
+      await page.click('[data-testid="bill-row-medusa_invoice:200031"]')
+      await page.waitForSelector('[data-testid="detail-ocean-limit-switch"]')
+      state.armHoldNextPolicy()
+      await page.click('[data-testid="detail-ocean-limit-switch"]')
+      await state.policyStartedPromise
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+      await page.click('[data-testid="bill-row-medusa_invoice:200025"]')
+      await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
+      const getsBeforeOtherA = state.capturedDetailGets.length
+      state.releaseHeldPolicy?.()
+      await page.waitForTimeout(300)
+      const otherASheetText = await page.locator('[data-testid="payment-bill-detail-sheet"]').textContent()
+      assert.ok(otherASheetText?.includes('#200025'), `Expected sheet to remain on #200025, got ${otherASheetText}`)
+      assert.equal(state.capturedDetailGets.slice(getsBeforeOtherA).includes('medusa_invoice:200031'), false)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // Same-bill close/reopen while Ocean POST in flight: old session callback MUST NOT issue a second GET after reopen!
+      await page.click('[data-testid="bill-row-medusa_invoice:200031"]')
+      await page.waitForSelector('[data-testid="detail-ocean-limit-switch"]')
+      state.armHoldNextPolicy()
+      await page.click('[data-testid="detail-ocean-limit-switch"]')
+      await state.policyStartedPromise
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+      await page.click('[data-testid="bill-row-medusa_invoice:200031"]')
+      await page.waitForSelector('[data-testid="payment-bill-detail-sheet"]')
+      const getsBeforeSameReopenRelease = state.capturedDetailGets.length
+      state.releaseHeldPolicy?.()
+      await page.waitForTimeout(300)
+      assert.equal(
+        state.capturedDetailGets.slice(getsBeforeSameReopenRelease).includes('medusa_invoice:200031'),
+        false,
+        'Stale write from prior open instance of same bill MUST NOT re-GET into reopened sheet'
+      )
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
+
+      // P1-2: Void #200031 while next detail GET returns 503 -> links/writes removed IMMEDIATELY + refresh error & reload button visible!
+      await page.click('[data-testid="bill-row-medusa_invoice:200031"]')
+      await page.waitForSelector('[data-testid="detail-copy-payment-url"]')
+      state.failNextDetailGetFor = 'medusa_invoice:200031'
+      await page.click('[data-testid="detail-void-btn"]')
+      await page.waitForSelector('[data-testid="void-bill-dialog"]')
+      await page.click('[data-testid="void-bill-confirm"]')
+      await page.waitForSelector('[data-testid="detail-refresh-error"]')
+      assert.equal(await page.locator('[data-testid="detail-copy-payment-url"]').count(), 0, 'Voided bill MUST immediately hide payment link even if refresh GET 503s')
+      assert.equal(await page.locator('[data-testid="detail-void-btn"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="detail-edit-email"]').count(), 0)
+      await page.click('[data-testid="detail-reload-btn"]')
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="detail-refresh-error"]').length === 0)
+      await page.keyboard.press('Escape')
+
+      // P1-2 (409 status change) & P1-3 (fresh Idempotency-Key after confirmed create):
+      const createsBeforeStatus409 = state.capturedCreates.length
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.fill('[data-testid="create-bill-title"]', 'Status 409 Bill')
+      await page.fill('[data-testid="create-bill-amount"]', '99')
+      await page.click('[data-testid="create-bill-submit"]')
+      await page.waitForSelector('[data-testid="created-bill-payment-url"]')
+      assert.notEqual(
+        state.capturedCreates[createsBeforeStatus409].idempotencyKey,
+        secondKey,
+        'Independent creation after confirmed success MUST use a brand-new Idempotency-Key'
+      )
+      await page.click('[data-testid="created-bill-view-detail"]')
+      await page.waitForSelector('[data-testid="detail-edit-email"]')
+      state.returnStatusConflictPaidOnceFor = '200032'
+      await page.fill('[data-testid="detail-edit-email"]', 'late@example.com')
+      await page.click('[data-testid="detail-save-contact"]')
+      await page.waitForSelector('[data-testid="detail-status-conflict-notice"]')
+      assert.equal(await page.locator('[data-testid="detail-edit-email"]').count(), 0, 'Paid bill must hide edit form after 409 refresh')
+      await page.keyboard.press('Escape')
+
+      // P1-4: Authoritative detail 503 after create hides payment URL / copy / open & shows error + retry!
+      state.failNextDetailGetFor = 'medusa_invoice:200033'
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.fill('[data-testid="create-bill-title"]', 'Detail 503 Piece')
+      await page.fill('[data-testid="create-bill-amount"]', '75')
+      await page.click('[data-testid="create-bill-submit"]')
+      await page.waitForSelector('[data-testid="created-bill-detail-error"]')
+      assert.equal(await page.locator('[data-testid="created-bill-payment-url"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="created-bill-copy-url"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="created-bill-open-url"]').count(), 0)
+      await page.click('[data-testid="created-bill-retry-detail"]')
+      await page.waitForSelector('[data-testid="created-bill-payment-url"]')
+      await page.keyboard.press('Escape')
+
+      // P1-4: Idempotent replay returns paid bill with legacy URL -> authoritative detail forbids copy & displays 已实付!
+      state.replayPaidNextCreate = true
+      await page.click('[data-testid="payment-bills-new-btn"]')
+      await page.fill('[data-testid="create-bill-title"]', 'Replay Paid Piece')
+      await page.fill('[data-testid="create-bill-amount"]', '150')
+      await page.click('[data-testid="create-bill-submit"]')
+      await page.waitForSelector('[data-testid="created-bill-no-link-notice"]')
+      const replayText = await page.locator('[data-testid="created-bill-receipt"]').textContent()
+      assert.ok(replayText?.includes('已实付'), `Expected 已实付 on paid replay receipt, got ${replayText}`)
+      assert.equal(await page.locator('[data-testid="created-bill-copy-url"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="created-bill-open-url"]').count(), 0)
+      await page.keyboard.press('Escape')
+
+      // P2-2: Clicking "自定义" does NOT fire empty custom request; inverted range hides stale table!
+      const queriesBeforeCustom = state.capturedQueries.length
+      await page.click('[data-testid="bills-date-custom"]')
+      await page.waitForSelector('[data-testid="bills-custom-date-hint"]')
+      await page.waitForTimeout(200)
+      assert.equal(state.capturedQueries.length, queriesBeforeCustom, 'Clicking Custom with empty dates MUST NOT fire 400 GET')
+
+      await page.fill('[data-testid="bills-paid-from"]', '2026-12-20')
+      await page.fill('[data-testid="bills-paid-to"]', '2026-12-10')
+      await page.waitForSelector('[data-testid="bills-custom-date-error"]')
+      assert.equal(await page.locator('[data-testid="payment-bills-table"]').count(), 0, 'Stale table must be hidden on invalid date range')
+      assert.equal(state.capturedQueries.filter(q => q.paid_from === '2026-12-20' && q.paid_to === '2026-12-10').length, 0)
+
+      await page.fill('[data-testid="bills-paid-from"]', '2026-12-19')
+      await page.fill('[data-testid="bills-paid-to"]', '2026-12-20')
+      await page.waitForSelector('[data-testid="payment-bills-table"]')
+      assert.ok(state.capturedQueries.some(q => q.date_preset === 'custom' && q.paid_from === '2026-12-19' && q.paid_to === '2026-12-20'))
+
+      // P2-5: Dashboard anomalies >= 50 shows "至少有 50 笔", and 503 shows explicit error banner!
+      state.anomaliesMode = 'full_page_50'
+      await page.goto(`${defaultOrigin}/`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="dashboard-alerts-banner"]')
+      const anom50Text = await page.locator('[data-testid="dashboard-alerts-banner"]').textContent()
+      assert.ok(anom50Text?.includes('至少有 50 笔'), `Expected 至少有 50 笔 for full 50-item page, got ${anom50Text}`)
+
+      state.anomaliesMode = 'error_503'
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="dashboard-anomalies-error-banner"]')
+      state.anomaliesMode = 'empty'
+
+      // P1-5: Single-source invoices_only staff: hides Woo subtotal, hides source dropdown, hides standard orders KPI, blocks Woo deep link with 0 GETs!
+      state.actorRole = 'invoices_only'
+      await page.goto(`${defaultOrigin}/`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="dashboard-today-breakdown"]')
+      assert.equal(await page.locator('[data-testid="kpi-standard-orders"]').count(), 0, 'invoices-only staff must not see empty standard orders KPI card')
+      const invOnlyDashBreak = await page.locator('[data-testid="dashboard-today-breakdown"]').textContent()
+      assert.ok(invOnlyDashBreak?.includes('新账单') && !invOnlyDashBreak.includes('老 Woo'), `Expected only 新账单 subtotal, got ${invOnlyDashBreak}`)
+
+      state.capturedDetailGets.length = 0
+      await page.goto(`${defaultOrigin}/invoices?bill=woo_legacy:woo_189760_tx1`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="bill-deeplink-forbidden"]')
+      assert.equal(await page.locator('[data-testid="bills-filter-source"]').count(), 0, 'Single-source staff must not see multi-source dropdown')
+      const invOnlyBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()
+      assert.ok(invOnlyBreak?.includes('新账单') && !invOnlyBreak.includes('老 Woo'), `Expected only 新账单 on /invoices, got ${invOnlyBreak}`)
+      assert.equal(
+        state.capturedDetailGets.filter(k => k.startsWith('woo_legacy:')).length,
+        0,
+        'Unauthorized Woo deep link MUST NOT fire detail GET'
+      )
+
+      // P1-5: Single-source orders_only staff: hides New Bills subtotal & blocks medusa_invoice deep link with 0 GETs!
+      state.actorRole = 'orders_only'
+      state.capturedDetailGets.length = 0
+      await page.goto(`${defaultOrigin}/invoices?bill=medusa_invoice:200025`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="bill-deeplink-forbidden"]')
+      const ordOnlyBreak = await page.locator('[data-testid="bills-today-breakdown"]').textContent()
+      assert.ok(ordOnlyBreak?.includes('老 Woo') && !ordOnlyBreak.includes('新账单'), `Expected only 老 Woo on /invoices, got ${ordOnlyBreak}`)
+      assert.equal(
+        state.capturedDetailGets.filter(k => k.startsWith('medusa_invoice:')).length,
+        0,
+        'Unauthorized medusa_invoice deep link MUST NOT fire detail GET'
+      )
+
+      state.actorRole = 'superadmin'
     })
 
     await context.close()

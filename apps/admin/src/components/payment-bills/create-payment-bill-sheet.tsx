@@ -3,13 +3,17 @@
 import * as React from 'react'
 import { toast } from 'sonner'
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Trash2,
 } from 'lucide-react'
+import type { PaymentBillDetail } from '@d4u/contracts'
 import { adminApi } from '@/lib/api-client'
 import type { LegacyInvoiceRecord } from '@/lib/admin-types'
 import { formatMajorMoney, formatMoney, parseMajorToCents } from '@/lib/format'
@@ -21,9 +25,12 @@ import {
   validateManualInvoiceDraft,
   type ManualInvoiceDraftItem,
 } from '@/lib/shipping-bills-helpers'
+import {
+  billStatusTone,
+  translateBillStatus,
+} from '@/lib/payment-bills-helpers'
 import { useAdminI18n } from '@/lib/i18n'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -36,7 +43,9 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
+import { StatusDotPill } from '@/components/orders/order-visuals'
 
 function makeDefaultItem(): ManualInvoiceDraftItem {
   return {
@@ -54,6 +63,27 @@ function makeEmptyExtraItem(): ManualInvoiceDraftItem {
     quantity: '1',
     thumbnail: '',
   }
+}
+
+interface PendingCreateIntent {
+  fingerprint: string
+  key: string
+  items: ManualInvoiceDraftItem[]
+  multiLineMode: boolean
+  email: string
+  note: string
+  lastError: string
+}
+
+interface ReceiptState {
+  displayId: string
+  fallbackAmountMajor: number
+  fallbackCurrency: string
+  fallbackStatus: string
+  fallbackEmail: string | null
+  detailLoading: boolean
+  detailError: string | null
+  authoritativeDetail: PaymentBillDetail | null
 }
 
 export interface CreatePaymentBillSheetProps {
@@ -77,28 +107,161 @@ export function CreatePaymentBillSheet({
   const [note, setNote] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [createdInvoice, setCreatedInvoice] = React.useState<LegacyInvoiceRecord | null>(null)
+  const [pendingRecovery, setPendingRecovery] = React.useState<PendingCreateIntent | null>(null)
+  const [receipt, setReceipt] = React.useState<ReceiptState | null>(null)
   const [copied, setCopied] = React.useState(false)
 
-  // Stable Idempotency-Key reused when retrying an identical draft payload
+  // P1-3: Decouple unconfirmed Idempotency-Key & submission generation from sheet open/close
+  const mountedRef = React.useRef(true)
+  const openRef = React.useRef(open)
+  openRef.current = open
+  const formGenRef = React.useRef(1)
   const idempRef = React.useRef<{ fingerprint: string; key: string } | null>(null)
+  const pendingIntentRef = React.useRef<PendingCreateIntent | null>(null)
+  const detailAbortRef = React.useRef<AbortController | null>(null)
 
-  const resetForm = React.useCallback(() => {
+  const resetToFreshForm = React.useCallback((clearPendingIntent: boolean) => {
+    detailAbortRef.current?.abort()
+    detailAbortRef.current = null
+    formGenRef.current += 1
     setItems([makeDefaultItem()])
     setMultiLineMode(false)
     setEmail('')
     setNote('')
     setError(null)
-    setCreatedInvoice(null)
+    setReceipt(null)
     setCopied(false)
-    idempRef.current = null
+    if (clearPendingIntent) {
+      idempRef.current = null
+      pendingIntentRef.current = null
+      setPendingRecovery(null)
+    }
   }, [])
 
+  // Handle open/close transitions without losing unconfirmed pending intents or leaking late receipts
+  const prevOpenRef = React.useRef(open)
   React.useEffect(() => {
-    if (!open) {
-      resetForm()
+    const wasOpen = prevOpenRef.current
+    prevOpenRef.current = open
+
+    if (wasOpen && !open) {
+      // Closing the sheet: abort any receipt detail fetch & bump generation so late completions cannot hijack next open
+      detailAbortRef.current?.abort()
+      detailAbortRef.current = null
+      formGenRef.current += 1
+      setReceipt(null)
+      setCopied(false)
+      // Preserve pendingIntentRef & idempRef when an unconfirmed submission failed so reopening can retry with the SAME key!
+      if (!pendingIntentRef.current) {
+        setItems([makeDefaultItem()])
+        setMultiLineMode(false)
+        setEmail('')
+        setNote('')
+        setError(null)
+      }
+      return
     }
-  }, [open, resetForm])
+
+    if (!wasOpen && open) {
+      // Opening the sheet: restore unconfirmed pending intent if any; otherwise guarantee a fresh clean form
+      const pending = pendingIntentRef.current
+      if (pending) {
+        setItems(pending.items.map(row => ({ ...row })))
+        setMultiLineMode(pending.multiLineMode)
+        setEmail(pending.email)
+        setNote(pending.note)
+        setError(pending.lastError)
+        setPendingRecovery(pending)
+        setReceipt(null)
+        idempRef.current = { fingerprint: pending.fingerprint, key: pending.key }
+      } else {
+        resetToFreshForm(false)
+      }
+    }
+  }, [open, resetToFreshForm])
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      detailAbortRef.current?.abort()
+      formGenRef.current += 1
+    }
+  }, [])
+
+  const loadAuthoritativeReceiptDetail = React.useCallback(
+    async (displayId: string, expectedGen: number) => {
+      detailAbortRef.current?.abort()
+      const controller = new AbortController()
+      detailAbortRef.current = controller
+
+      setReceipt(prev =>
+        prev && prev.displayId === displayId
+          ? { ...prev, detailLoading: true, detailError: null }
+          : prev
+      )
+
+      try {
+        const detail = await adminApi.getPaymentBillDetail('medusa_invoice', displayId, {
+          signal: controller.signal,
+        })
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          !openRef.current ||
+          expectedGen !== formGenRef.current
+        ) {
+          return
+        }
+        if (detail.source !== 'medusa_invoice' || detail.ref !== displayId) {
+          setReceipt(prev =>
+            prev && prev.displayId === displayId
+              ? {
+                  ...prev,
+                  detailLoading: false,
+                  detailError: t('权威详情编号不匹配，已隐藏支付链接入口', 'Authoritative detail mismatch'),
+                  authoritativeDetail: null,
+                }
+              : prev
+          )
+          return
+        }
+        setReceipt(prev =>
+          prev && prev.displayId === displayId
+            ? {
+                ...prev,
+                detailLoading: false,
+                detailError: null,
+                authoritativeDetail: detail,
+              }
+            : prev
+        )
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          !openRef.current ||
+          expectedGen !== formGenRef.current
+        ) {
+          return
+        }
+        setReceipt(prev =>
+          prev && prev.displayId === displayId
+            ? {
+                ...prev,
+                detailLoading: false,
+                detailError:
+                  err instanceof Error
+                    ? err.message
+                    : t('无法读取权威账单详情，已隐藏复制与打开入口', 'Unable to verify authoritative bill details'),
+                authoritativeDetail: null,
+              }
+            : prev
+        )
+      }
+    },
+    [t]
+  )
 
   const updateItem = (idx: number, field: keyof ManualInvoiceDraftItem, value: string) => {
     setItems(prev => prev.map((row, i) => (i === idx ? { ...row, [field]: value } : row)))
@@ -154,20 +317,74 @@ export function CreatePaymentBillSheet({
       idempRef.current = { fingerprint, key: idempotencyKey }
     }
 
+    const submitGen = formGenRef.current
+    const draftSnapshot: Omit<PendingCreateIntent, 'lastError'> = {
+      fingerprint,
+      key: idempotencyKey,
+      items: items.map(row => ({ ...row })),
+      multiLineMode,
+      email,
+      note,
+    }
+
+    // Record unconfirmed intent BEFORE awaiting network so even a forced close preserves the key
+    pendingIntentRef.current = {
+      ...draftSnapshot,
+      lastError: '',
+    }
+
     setSubmitting(true)
     setError(null)
     try {
       const { invoice } = await adminApi.createManualInvoice(check.payload, idempotencyKey)
+
+      // Confirmed creation: immediately clear pending intent & idempotency key so future independent creates get a fresh key
       idempRef.current = null
-      setCreatedInvoice(invoice)
+      pendingIntentRef.current = null
+      if (mountedRef.current) {
+        setPendingRecovery(null)
+      }
+
       toast.success(
         t(`已创建支付账单 #${invoice.display_id}`, `Created payment bill #${invoice.display_id}`)
       )
       onCreated(invoice)
+
+      // P1-3: Isolate late receipts — NEVER pollute a closed or newly opened form session!
+      if (!mountedRef.current || !openRef.current || submitGen !== formGenRef.current) {
+        return
+      }
+
+      const displayId = String(invoice.display_id)
+      // P1-4: Do NOT hardcode status='unpaid' or expose invoice.payment_url before verifying authoritative detail
+      setReceipt({
+        displayId,
+        fallbackAmountMajor: invoice.amount,
+        fallbackCurrency: invoice.currency_code || 'usd',
+        fallbackStatus: invoice.status || 'unpaid',
+        fallbackEmail: invoice.invoice_email || null,
+        detailLoading: true,
+        detailError: null,
+        authoritativeDetail: null,
+      })
+
+      void loadAuthoritativeReceiptDetail(displayId, submitGen)
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('创建账单失败', 'Failed to create bill'))
+      const errMsg = err instanceof Error ? err.message : t('创建账单失败', 'Failed to create bill')
+      // Preserve pending intent with the EXACT same Idempotency-Key across sheet close/reopen
+      const preserved: PendingCreateIntent = {
+        ...draftSnapshot,
+        lastError: errMsg,
+      }
+      pendingIntentRef.current = preserved
+      if (mountedRef.current && openRef.current && submitGen === formGenRef.current) {
+        setError(errMsg)
+        setPendingRecovery(preserved)
+      }
     } finally {
-      setSubmitting(false)
+      if (mountedRef.current) {
+        setSubmitting(false)
+      }
     }
   }
 
@@ -182,12 +399,35 @@ export function CreatePaymentBillSheet({
     }
   }
 
-  const createdPaymentUrl = createdInvoice?.payment_url || null
+  const handleSheetOpenChange = (nextOpen: boolean) => {
+    // P1-3: Prevent accidental Esc/overlay/close while POST is in flight
+    if (!nextOpen && submitting) return
+    onOpenChange(nextOpen)
+  }
+
+  const authDetail = receipt?.authoritativeDetail ?? null
+  const canShowAuthoritativeLink = Boolean(
+    authDetail &&
+      authDetail.source === 'medusa_invoice' &&
+      authDetail.capabilities.can_copy_payment_url &&
+      authDetail.payment_url
+  )
+  const receiptStatus = authDetail?.payment_status ?? receipt?.fallbackStatus ?? 'unpaid'
+  const receiptEmail = authDetail?.recipient_email ?? receipt?.fallbackEmail ?? null
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={handleSheetOpenChange}>
       <SheetContent
         side="right"
+        onEscapeKeyDown={e => {
+          if (submitting) e.preventDefault()
+        }}
+        onPointerDownOutside={e => {
+          if (submitting) e.preventDefault()
+        }}
+        onInteractOutside={e => {
+          if (submitting) e.preventDefault()
+        }}
         className="w-full sm:max-w-lg p-0 flex flex-col bg-card border-l border-[#E5E2DC] dark:border-border"
         data-testid="create-payment-bill-sheet"
       >
@@ -202,9 +442,9 @@ export function CreatePaymentBillSheet({
 
         <ScrollArea className="flex-1">
           <div className="p-6">
-            {createdInvoice ? (
+            {receipt ? (
               <div
-                className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/40 dark:border-emerald-900/60 dark:bg-emerald-950/20 p-5"
+                className="space-y-4 rounded-xl border border-[#E5E2DC] dark:border-border bg-[#F7F6F3]/50 dark:bg-muted/20 p-5"
                 data-testid="created-bill-receipt"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -212,33 +452,70 @@ export function CreatePaymentBillSheet({
                     <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                     <div>
                       <div className="text-sm font-semibold text-foreground tabular-nums">
-                        {t(`账单 #${createdInvoice.display_id} 已创建`, `Bill #${createdInvoice.display_id} Created`)}
+                        {t(`账单 #${receipt.displayId}`, `Bill #${receipt.displayId}`)}
                       </div>
                       <div className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                        {formatMajorMoney(createdInvoice.amount, createdInvoice.currency_code)}
+                        {authDetail
+                          ? formatMoney(authDetail.gross_cents, authDetail.currency_code)
+                          : formatMajorMoney(receipt.fallbackAmountMajor, receipt.fallbackCurrency)}
                       </div>
                     </div>
                   </div>
-                  <Badge variant="warning">{t('待支付', 'Unpaid')}</Badge>
+                  <StatusDotPill
+                    tone={billStatusTone(receiptStatus)}
+                    label={translateBillStatus(receiptStatus, locale)}
+                  />
                 </div>
 
-                {createdInvoice.invoice_email && (
-                  <div className="text-xs text-muted-foreground">
+                {/* P2-4: Show factual recipient email only; never assume email was queued without confirmation */}
+                {receiptEmail && (
+                  <div className="text-xs text-muted-foreground" data-testid="created-bill-email-info">
                     {t(
-                      `账单邮件已排队发送至 ${createdInvoice.invoice_email}`,
-                      `Invoice email queued for ${createdInvoice.invoice_email}`
+                      `收件邮箱：${receiptEmail}（实际投递状态请查看账单详情中的邮件通知记录）`,
+                      `Recipient email: ${receiptEmail} (check Email Notifications in bill details for delivery status)`
                     )}
                   </div>
                 )}
 
-                {createdPaymentUrl && (
+                {receipt.detailLoading ? (
+                  <div className="space-y-2 py-1" data-testid="created-bill-receipt-loading">
+                    <Skeleton className="h-9 w-full" />
+                    <Skeleton className="h-8 w-40" />
+                  </div>
+                ) : receipt.detailError ? (
+                  <Alert variant="warning" data-testid="created-bill-detail-error">
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>{t('无法校验权威账单状态', 'Unable to Verify Authoritative Details')}</AlertTitle>
+                    <AlertDescription className="space-y-2 text-xs">
+                      <div>
+                        {t(
+                          `读取权威详情失败（${receipt.detailError}），已关闭支付链接复制与打开入口。`,
+                          `Failed to verify authoritative details (${receipt.detailError}). Payment link actions are hidden.`
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="bg-background h-7 text-xs"
+                        onClick={() =>
+                          void loadAuthoritativeReceiptDetail(receipt.displayId, formGenRef.current)
+                        }
+                        data-testid="created-bill-retry-detail"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>{t('重试获取详情', 'Retry Verification')}</span>
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : canShowAuthoritativeLink && authDetail?.payment_url ? (
                   <div className="space-y-2">
                     <Label className="text-xs text-muted-foreground">
                       {t('客户支付链接', 'Payment Link')}
                     </Label>
                     <Input
                       readOnly
-                      value={createdPaymentUrl}
+                      value={authDetail.payment_url}
                       onFocus={e => e.currentTarget.select()}
                       className="font-mono text-xs bg-background"
                       data-testid="created-bill-payment-url"
@@ -248,19 +525,35 @@ export function CreatePaymentBillSheet({
                         type="button"
                         size="sm"
                         className="bg-primary text-primary-foreground hover:bg-primary/90"
-                        onClick={() => void handleCopyUrl(createdPaymentUrl)}
+                        onClick={() => void handleCopyUrl(authDetail.payment_url!)}
                         data-testid="created-bill-copy-url"
                       >
                         {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                         <span>{copied ? t('已复制', 'Copied') : t('复制支付链接', 'Copy Link')}</span>
                       </Button>
-                      <Button type="button" size="sm" variant="outline" asChild>
-                        <a href={createdPaymentUrl} target="_blank" rel="noreferrer">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        asChild
+                        data-testid="created-bill-open-url"
+                      >
+                        <a href={authDetail.payment_url} target="_blank" rel="noreferrer">
                           <ExternalLink className="h-3.5 w-3.5" />
                           <span>{t('打开支付页', 'Open Page')}</span>
                         </a>
                       </Button>
                     </div>
+                  </div>
+                ) : (
+                  <div
+                    className="rounded-md border border-[#E5E2DC] dark:border-border bg-background px-3 py-2 text-xs text-muted-foreground"
+                    data-testid="created-bill-no-link-notice"
+                  >
+                    {t(
+                      '当前账单状态不支持复制支付链接。',
+                      'Payment link copying is not available for this bill status.'
+                    )}
                   </div>
                 )}
 
@@ -272,8 +565,8 @@ export function CreatePaymentBillSheet({
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      const num = String(createdInvoice.display_id)
-                      onOpenChange(false)
+                      const num = receipt.displayId
+                      resetToFreshForm(true)
                       onViewCreatedBill(num)
                     }}
                     data-testid="created-bill-view-detail"
@@ -284,7 +577,7 @@ export function CreatePaymentBillSheet({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    onClick={resetForm}
+                    onClick={() => resetToFreshForm(true)}
                     data-testid="created-bill-create-another"
                   >
                     {t('继续新建', 'Create Another')}
@@ -293,6 +586,35 @@ export function CreatePaymentBillSheet({
               </div>
             ) : (
               <form id="create-payment-bill-form" onSubmit={handleSubmit} className="space-y-5">
+                {pendingRecovery && (
+                  <Alert variant="warning" data-testid="create-bill-pending-recovery">
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>
+                      {t('检测到未确认的提交草稿', 'Unconfirmed Draft Restored')}
+                    </AlertTitle>
+                    <AlertDescription className="space-y-2 text-xs">
+                      <div>
+                        {t(
+                          '上次创建未收到明确结果。保持原内容重试将复用同一请求键以防重复建单；如需重新开新单请点击下方换键。',
+                          'Previous submission was not confirmed. Retrying unchanged reuses the same Idempotency-Key to prevent duplicates, or start a fresh bill with a new key.'
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 bg-background text-xs"
+                        disabled={submitting}
+                        onClick={() => resetToFreshForm(true)}
+                        data-testid="create-bill-start-fresh"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>{t('放弃并新建另一笔', 'Start Fresh Bill')}</span>
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                )}
+
                 {error && (
                   <Alert variant="destructive" data-testid="create-bill-error">
                     <AlertDescription>{error}</AlertDescription>
@@ -351,7 +673,12 @@ export function CreatePaymentBillSheet({
                 ) : (
                   <div className="space-y-3" data-testid="create-bill-multiline">
                     <div className="flex items-center justify-between">
-                      <Label>{t(`账单明细 (${items.length}/${MAX_MANUAL_INVOICE_ITEMS})`, `Line Items (${items.length}/${MAX_MANUAL_INVOICE_ITEMS})`)}</Label>
+                      <Label>
+                        {t(
+                          `账单明细 (${items.length}/${MAX_MANUAL_INVOICE_ITEMS})`,
+                          `Line Items (${items.length}/${MAX_MANUAL_INVOICE_ITEMS})`
+                        )}
+                      </Label>
                       <Button
                         type="button"
                         variant="outline"
@@ -503,12 +830,12 @@ export function CreatePaymentBillSheet({
           </div>
         </ScrollArea>
 
-        {!createdInvoice && (
+        {!receipt && (
           <div className="flex items-center justify-end gap-2 border-t border-[#E5E2DC] dark:border-border bg-card px-6 py-4">
             <Button
               type="button"
               variant="outline"
-              onClick={() => onOpenChange(false)}
+              onClick={() => handleSheetOpenChange(false)}
               disabled={submitting}
             >
               {t('取消', 'Cancel')}

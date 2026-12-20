@@ -13,13 +13,17 @@ import {
   formatAuditFieldValue,
   formatBillMoneyOrDash,
   formatShanghaiDateTime,
+  getAuthorizedBillSources,
+  isInvoiceStatusChangeConflict,
   parseBillQueryParam,
+  resolveEffectiveVisibleSources,
   toggleBillSelection,
   translateBillGateway,
   translateBillOrigin,
   translateBillRiskReason,
   translateBillStatus,
   translateBillTimeBasis,
+  validateCustomDateRange,
 } from '../../src/lib/payment-bills-helpers.ts'
 import {
   resolveOrderPaymentBadge,
@@ -244,4 +248,60 @@ test('Settled manual invoice with risk_status clear NEVER displays Needs Review 
 test('Staff page permission label for invoices uses Payment Bills / 支付账单', () => {
   assert.equal(translateStaffPage('invoices', 'zh-CN'), '支付账单')
   assert.equal(translateStaffPage('invoices', 'en'), 'Payment Bills')
+})
+
+test('P1-5, P2-2, P1-2 helpers: source authorization intersection, custom date validation, and status conflict classification', () => {
+  assert.deepEqual(
+    getAuthorizedBillSources({ isSuperAdmin: true, canAccessManualInvoices: false, canAccessNativeOrders: false }),
+    ['medusa_invoice', 'woo_legacy']
+  )
+  assert.deepEqual(
+    getAuthorizedBillSources({ isSuperAdmin: false, canAccessManualInvoices: true, canAccessNativeOrders: false }),
+    ['medusa_invoice']
+  )
+  assert.deepEqual(
+    getAuthorizedBillSources({ isSuperAdmin: false, canAccessManualInvoices: false, canAccessNativeOrders: true }),
+    ['woo_legacy']
+  )
+  assert.deepEqual(
+    resolveEffectiveVisibleSources(['medusa_invoice'], ['medusa_invoice', 'woo_legacy']),
+    ['medusa_invoice']
+  )
+  assert.deepEqual(
+    resolveEffectiveVisibleSources(['medusa_invoice', 'woo_legacy'], ['medusa_invoice']),
+    ['medusa_invoice']
+  )
+
+  // Custom date range validation
+  assert.deepEqual(validateCustomDateRange('', '', 'zh-CN'), {
+    ready: false,
+    error: null,
+    needsInput: true,
+  })
+  assert.deepEqual(validateCustomDateRange('2026-12-20', '', 'zh-CN'), {
+    ready: true,
+    error: null,
+    needsInput: false,
+  })
+  assert.deepEqual(validateCustomDateRange('', '2026-12-20', 'zh-CN'), {
+    ready: true,
+    error: null,
+    needsInput: false,
+  })
+  const inverted = validateCustomDateRange('2026-12-21', '2026-12-20', 'zh-CN')
+  assert.equal(inverted.ready, false)
+  assert.ok(inverted.error?.includes('不能晚于'))
+  assert.deepEqual(validateCustomDateRange('2026-12-19', '2026-12-20', 'en'), {
+    ready: true,
+    error: null,
+    needsInput: false,
+  })
+
+  // Status-change conflict codes vs version conflict
+  assert.equal(isInvoiceStatusChangeConflict('INVOICE_PAID'), true)
+  assert.equal(isInvoiceStatusChangeConflict('INVOICE_ON_HOLD'), true)
+  assert.equal(isInvoiceStatusChangeConflict('INVOICE_REFUNDED'), true)
+  assert.equal(isInvoiceStatusChangeConflict('INVOICE_CANCELED'), true)
+  assert.equal(isInvoiceStatusChangeConflict('INVOICE_VERSION_CONFLICT'), false)
+  assert.equal(isInvoiceStatusChangeConflict(undefined), false)
 })

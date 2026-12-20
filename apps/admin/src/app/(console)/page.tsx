@@ -28,6 +28,8 @@ import {
   billStatusTone,
   encodeBillQueryParam,
   formatShanghaiDateTime,
+  getAuthorizedBillSources,
+  resolveEffectiveVisibleSources,
   translateBillGateway,
   translateBillOrigin,
   translateBillStatus,
@@ -178,8 +180,31 @@ function PaymentBillsFocusedDashboard() {
     void loadAll()
   }, [loadAll])
 
+  const authorizedSources = React.useMemo(
+    () =>
+      getAuthorizedBillSources({
+        isSuperAdmin: permissions.isSuperAdmin,
+        canAccessManualInvoices: permissions.canAccessManualInvoices,
+        canAccessNativeOrders: permissions.canAccessNativeOrders,
+      }),
+    [permissions.isSuperAdmin, permissions.canAccessManualInvoices, permissions.canAccessNativeOrders]
+  )
+  const serverVisibleSourcesKey = (billsSlice.data?.visible_sources || []).join(',')
+  const effectiveSources = React.useMemo(() => {
+    const serverVisible = serverVisibleSourcesKey
+      ? (serverVisibleSourcesKey.split(',') as Array<'medusa_invoice' | 'woo_legacy'>)
+      : null
+    return resolveEffectiveVisibleSources(authorizedSources, serverVisible)
+  }, [authorizedSources, serverVisibleSourcesKey])
+  const showMedusaBreakdown = effectiveSources.includes('medusa_invoice')
+  const showWooBreakdown = effectiveSources.includes('woo_legacy')
+
   const summary = billsSlice.data?.summary ?? null
-  const recentBills: PaymentBillListItem[] = billsSlice.data?.items || []
+  // P2-3: Strictly filter "Recent Paid Bills" to bills with a real paid_at timestamp (while keeping full-scope summary KPIs)
+  const recentPaidBills: PaymentBillListItem[] = React.useMemo(
+    () => (billsSlice.data?.items || []).filter(bill => Boolean(bill.paid_at)),
+    [billsSlice.data?.items]
+  )
   const medusaToday = summary?.today_by_source?.medusa_invoice ?? { count: 0, gross_cents: 0 }
   const wooToday = summary?.today_by_source?.woo_legacy ?? { count: 0, gross_cents: 0 }
 
@@ -225,9 +250,15 @@ function PaymentBillsFocusedDashboard() {
         </div>
       </div>
 
-      {/* 4 Real-Data Operational KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card className="border-[#E5E2DC] dark:border-border sm:col-span-2 xl:col-span-1" data-testid="kpi-today-paid">
+      {/* Real-Data Operational KPI Cards (P1-5: hide standard orders card when user lacks orders page access) */}
+      <div
+        className={
+          permissions.canAccessNativeOrders
+            ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4'
+            : 'grid grid-cols-1 gap-4 sm:grid-cols-3'
+        }
+      >
+        <Card className="border-[#E5E2DC] dark:border-border" data-testid="kpi-today-paid">
           <CardContent className="p-5 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -255,14 +286,18 @@ function PaymentBillsFocusedDashboard() {
                   </span>
                 </div>
                 <div className="text-[11px] text-muted-foreground tabular-nums space-y-0.5" data-testid="dashboard-today-breakdown">
-                  <div>
-                    {t('新账单', 'New')}: {medusaToday.count} {t('笔', '')} ·{' '}
-                    {formatMoney(medusaToday.gross_cents, 'usd', { compactWhole: true })}
-                  </div>
-                  <div>
-                    {t('老 Woo', 'Woo')}: {wooToday.count} {t('笔', '')} ·{' '}
-                    {formatMoney(wooToday.gross_cents, 'usd', { compactWhole: true })}
-                  </div>
+                  {showMedusaBreakdown && (
+                    <div>
+                      {t('新账单', 'New')}: {medusaToday.count} {t('笔', '')} ·{' '}
+                      {formatMoney(medusaToday.gross_cents, 'usd', { compactWhole: true })}
+                    </div>
+                  )}
+                  {showWooBreakdown && (
+                    <div>
+                      {t('老 Woo', 'Woo')}: {wooToday.count} {t('笔', '')} ·{' '}
+                      {formatMoney(wooToday.gross_cents, 'usd', { compactWhole: true })}
+                    </div>
+                  )}
                 </div>
               </>
             ) : (
@@ -321,22 +356,24 @@ function PaymentBillsFocusedDashboard() {
           </CardContent>
         </Card>
 
-        <Card className="border-[#E5E2DC] dark:border-border" data-testid="kpi-standard-orders">
-          <CardContent className="p-5 space-y-2">
-            <div className="text-xs text-muted-foreground">
-              {t('待发货现货单', 'Paid Unfulfilled')}
-            </div>
-            {standardKpi.loading ? (
-              <Skeleton className="h-9 w-16" />
-            ) : standardKpi.error ? (
-              <div className="text-xs text-red-700 py-1">{standardKpi.error}</div>
-            ) : (
-              <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
-                {standardKpi.data?.pendingCount ?? '—'}
+        {permissions.canAccessNativeOrders && (
+          <Card className="border-[#E5E2DC] dark:border-border" data-testid="kpi-standard-orders">
+            <CardContent className="p-5 space-y-2">
+              <div className="text-xs text-muted-foreground">
+                {t('待发货现货单', 'Paid Unfulfilled')}
               </div>
-            )}
-          </CardContent>
-        </Card>
+              {standardKpi.loading ? (
+                <Skeleton className="h-9 w-16" />
+              ) : standardKpi.error ? (
+                <div className="text-xs text-red-700 py-1">{standardKpi.error}</div>
+              ) : (
+                <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
+                  {standardKpi.data?.pendingCount ?? '—'}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
       </div>
 
       {/* Main List: Recent Paid Bills */}
@@ -363,9 +400,9 @@ function PaymentBillsFocusedDashboard() {
                 {t('重试', 'Retry')}
               </Button>
             </div>
-          ) : recentBills.length === 0 ? (
+          ) : recentPaidBills.length === 0 ? (
             <div className="p-8 text-center text-xs text-muted-foreground">
-              {t('暂无支付账单记录', 'No payment bills found')}
+              {t('暂无已实付账单记录', 'No paid bills found')}
             </div>
           ) : (
             <Table data-testid="dashboard-recent-bills-table">
@@ -381,7 +418,7 @@ function PaymentBillsFocusedDashboard() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {recentBills.map(bill => {
+                {recentPaidBills.map(bill => {
                   const txId = bill.transaction_id || bill.paypal_order_id
                   const email = bill.payer_email || bill.recipient_email
                   const href = `/invoices?bill=${encodeURIComponent(
@@ -465,7 +502,33 @@ function PaymentBillsFocusedDashboard() {
         </CardContent>
       </Card>
 
+      {permissions.canAccessFinance && anomaliesKpi.error && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+          data-testid="dashboard-anomalies-error-banner"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+            <span>
+              {t(
+                `收款对账异常暂无法加载（${anomaliesKpi.error}），请重试或前往对账页核查。`,
+                `Unable to load payment anomalies (${anomaliesKpi.error}). Retry or check Reconciliation.`
+              )}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" className="bg-background" onClick={() => void loadAll()}>
+              {t('重试', 'Retry')}
+            </Button>
+            <Button variant="outline" size="sm" asChild className="bg-background">
+              <Link href="/finance/reconciliation">{t('前往对账页', 'Reconciliation')}</Link>
+            </Button>
+          </div>
+        </div>
+      )}
+
       {permissions.canAccessFinance &&
+        !anomaliesKpi.error &&
         anomaliesKpi.data &&
         anomaliesKpi.data.count > 0 && (
           <div
@@ -475,10 +538,15 @@ function PaymentBillsFocusedDashboard() {
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
               <span>
-                {t(
-                  `当前有 ${anomaliesKpi.data.count} 笔收款对账异常待处理`,
-                  `${anomaliesKpi.data.count} payment anomalies require review`
-                )}
+                {anomaliesKpi.data.count >= 50
+                  ? t(
+                      '当前至少有 50 笔收款对账异常待处理',
+                      'At least 50 payment anomalies require review'
+                    )
+                  : t(
+                      `当前有 ${anomaliesKpi.data.count} 笔收款对账异常待处理`,
+                      `${anomaliesKpi.data.count} payment anomalies require review`
+                    )}
               </span>
             </div>
             <Button variant="outline" size="sm" asChild className="bg-background">

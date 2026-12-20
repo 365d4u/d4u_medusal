@@ -554,3 +554,90 @@ export function triggerPdfDownload(blob: Blob, filename = '365d4u-payment-bills.
   link.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+/**
+ * Resolves the payment bill sources authorized for a staff member's page grants,
+ * strictly aligned with backend `staff-access.ts`:
+ * - `super_admin` -> both `medusa_invoice` and `woo_legacy`
+ * - `invoices` page -> `medusa_invoice`
+ * - `orders` page -> `woo_legacy`
+ */
+export function getAuthorizedBillSources(perms: {
+  isSuperAdmin: boolean
+  canAccessManualInvoices: boolean
+  canAccessNativeOrders: boolean
+}): PaymentBillSource[] {
+  if (perms.isSuperAdmin) return ['medusa_invoice', 'woo_legacy']
+  const sources: PaymentBillSource[] = []
+  if (perms.canAccessManualInvoices) sources.push('medusa_invoice')
+  if (perms.canAccessNativeOrders) sources.push('woo_legacy')
+  return sources
+}
+
+/**
+ * Intersects client-authorized sources with backend `visible_sources` when loaded,
+ * preventing unauthorized sources from ever appearing as fake `0 · $0` subtotals or dropdown options.
+ */
+export function resolveEffectiveVisibleSources(
+  authorized: readonly PaymentBillSource[],
+  serverVisible: readonly PaymentBillSource[] | null | undefined
+): PaymentBillSource[] {
+  if (!serverVisible || serverVisible.length === 0) {
+    return [...authorized]
+  }
+  const authSet = new Set(authorized)
+  return serverVisible.filter(s => authSet.has(s))
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+export interface CustomDateRangeValidation {
+  ready: boolean
+  error: string | null
+  needsInput: boolean
+}
+
+/**
+ * Validates custom Shanghai paid date range before issuing `date_preset=custom` queries.
+ * Backend rejects `date_preset=custom` with neither `paid_from` nor `paid_to`, or with `paid_from > paid_to`.
+ */
+export function validateCustomDateRange(
+  paidFrom: string,
+  paidTo: string,
+  locale: AdminLocale = 'zh-CN'
+): CustomDateRangeValidation {
+  const from = paidFrom.trim()
+  const to = paidTo.trim()
+  if (!from && !to) {
+    return { ready: false, error: null, needsInput: true }
+  }
+  if ((from && !ISO_DATE_RE.test(from)) || (to && !ISO_DATE_RE.test(to))) {
+    return {
+      ready: false,
+      error: locale === 'en' ? 'Enter a valid YYYY-MM-DD date.' : '请输入有效的 YYYY-MM-DD 日期格式。',
+      needsInput: false,
+    }
+  }
+  if (from && to && from > to) {
+    return {
+      ready: false,
+      error:
+        locale === 'en'
+          ? 'Start date cannot be later than end date.'
+          : '开始日期不能晚于结束日期。',
+      needsInput: false,
+    }
+  }
+  return { ready: true, error: null, needsInput: false }
+}
+
+const STATUS_CONFLICT_CODES = new Set([
+  'INVOICE_ON_HOLD',
+  'INVOICE_PAID',
+  'INVOICE_REFUNDED',
+  'INVOICE_CANCELED',
+])
+
+export function isInvoiceStatusChangeConflict(code: string | undefined): boolean {
+  return typeof code === 'string' && STATUS_CONFLICT_CODES.has(code)
+}

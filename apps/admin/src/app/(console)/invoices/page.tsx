@@ -32,7 +32,9 @@ import {
   billStatusTone,
   encodeBillQueryParam,
   formatShanghaiDateTime,
+  getAuthorizedBillSources,
   parseBillQueryParam,
+  resolveEffectiveVisibleSources,
   toggleBillSelection,
   translateBillGateway,
   translateBillOrigin,
@@ -41,6 +43,7 @@ import {
   translateBillTimeBasis,
   triggerPdfDownload,
   truncateId,
+  validateCustomDateRange,
 } from '@/lib/payment-bills-helpers'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
@@ -81,6 +84,17 @@ function PaymentBillsContent() {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
 
+  // P1-5: Client-side authorized sources aligned with backend staff-access (memoized on primitive booleans)
+  const authorizedSources = React.useMemo(
+    () =>
+      getAuthorizedBillSources({
+        isSuperAdmin: permissions.isSuperAdmin,
+        canAccessManualInvoices: permissions.canAccessManualInvoices,
+        canAccessNativeOrders: permissions.canAccessNativeOrders,
+      }),
+    [permissions.isSuperAdmin, permissions.canAccessManualInvoices, permissions.canAccessNativeOrders]
+  )
+
   // Filter & query state
   const [searchInput, setSearchInput] = React.useState(() => searchParams.get('q') || '')
   const [submittedQ, setSubmittedQ] = React.useState(() => searchParams.get('q') || '')
@@ -92,6 +106,8 @@ function PaymentBillsContent() {
   const [riskFilter, setRiskFilter] = React.useState<'all' | PaymentBillRiskStatus>('all')
   const [sortBy, setSortBy] = React.useState<SortOption>('paid_desc')
   const [offset, setOffset] = React.useState(0)
+  // P1-6: Reactive refresh signal so delayed write callbacks ALWAYS re-query with current filters
+  const [refreshTick, setRefreshTick] = React.useState(0)
 
   // Data state
   const [loading, setLoading] = React.useState(true)
@@ -106,15 +122,38 @@ function PaymentBillsContent() {
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
   const [copyingUrlKey, setCopyingUrlKey] = React.useState<string | null>(null)
 
-  // Drawers
+  // Drawers & deep-link scope guard
   const [createOpen, setCreateOpen] = React.useState(false)
   const [activeBill, setActiveBill] = React.useState<PaymentBillRef | null>(null)
   const [detailOpen, setDetailOpen] = React.useState(false)
+  const [forbiddenDeepLink, setForbiddenDeepLink] = React.useState<PaymentBillRef | null>(null)
 
   const reqSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
 
-  // Sync URL query params (?bill=..., ?action=new, ?q=...)
+  // Stabilize on primitive key so repeated identical list responses NEVER re-trigger fetch loop
+  const serverVisibleSourcesKey = (data?.visible_sources || []).join(',')
+  const effectiveSources = React.useMemo(() => {
+    const serverVisible = serverVisibleSourcesKey
+      ? (serverVisibleSourcesKey.split(',') as PaymentBillSource[])
+      : null
+    return resolveEffectiveVisibleSources(authorizedSources, serverVisible)
+  }, [authorizedSources, serverVisibleSourcesKey])
+
+  // Ensure sourceFilter stays within authorized/visible sources
+  React.useEffect(() => {
+    if (sourceFilter !== 'all' && !effectiveSources.includes(sourceFilter)) {
+      setSourceFilter('all')
+    }
+  }, [sourceFilter, effectiveSources])
+
+  // P2-2: Validate custom date preset before querying
+  const customDateValidation = React.useMemo(
+    () => validateCustomDateRange(paidFrom, paidTo, locale),
+    [paidFrom, paidTo, locale]
+  )
+
+  // P2-1: Sync URL query params (?bill=..., ?action=new, ?q=...) bidirectionally including Browser Back/Forward
   const billParam = searchParams.get('bill')
   const actionParam = searchParams.get('action')
   const qParam = searchParams.get('q')
@@ -130,16 +169,51 @@ function PaymentBillsContent() {
   React.useEffect(() => {
     const parsed = parseBillQueryParam(billParam)
     if (parsed) {
+      // P1-5: Gate unauthorized deep-link sources BEFORE issuing any detail GET request!
+      if (!authorizedSources.includes(parsed.source)) {
+        setForbiddenDeepLink(parsed)
+        setActiveBill(null)
+        setDetailOpen(false)
+        setCreateOpen(false)
+        return
+      }
+      setForbiddenDeepLink(null)
       setActiveBill(parsed)
       setDetailOpen(true)
+      setCreateOpen(false)
+      return
     }
-  }, [billParam])
 
-  React.useEffect(() => {
+    // URL no longer has ?bill= (e.g. Browser Back) -> close detail drawer cleanly
+    setForbiddenDeepLink(null)
+    setDetailOpen(false)
+    setActiveBill(null)
+
     if (actionParam === 'new' && permissions.canCreateManualInvoices) {
       setCreateOpen(true)
+    } else {
+      // URL no longer has ?action=new (e.g. Browser Back) -> close create drawer cleanly
+      setCreateOpen(false)
     }
-  }, [actionParam, permissions.canCreateManualInvoices])
+  }, [billParam, actionParam, authorizedSources, permissions.canCreateManualInvoices])
+
+  const updateUrlParams = React.useCallback(
+    (patch: { bill?: string | null; action?: string | null }, mode: 'push' | 'replace' = 'replace') => {
+      const next = new URLSearchParams(searchParams.toString())
+      if (patch.bill === null) next.delete('bill')
+      else if (patch.bill) next.set('bill', patch.bill)
+      if (patch.action === null) next.delete('action')
+      else if (patch.action) next.set('action', patch.action)
+      const qs = next.toString()
+      const href = qs ? `/invoices?${qs}` : '/invoices'
+      if (mode === 'push') {
+        router.push(href, { scroll: false })
+      } else {
+        router.replace(href, { scroll: false })
+      }
+    },
+    [router, searchParams]
+  )
 
   const buildQuery = React.useCallback((): PaymentBillsQuery => {
     const q: PaymentBillsQuery = {
@@ -150,77 +224,123 @@ function PaymentBillsContent() {
     }
     if (submittedQ.trim()) q.q = submittedQ.trim()
     if (statusFilter !== 'all') q.status = statusFilter
-    if (sourceFilter !== 'all') q.source = sourceFilter
+    if (sourceFilter !== 'all' && effectiveSources.includes(sourceFilter)) {
+      q.source = sourceFilter
+    }
     if (riskFilter !== 'all') q.risk = riskFilter
     if (datePreset === 'custom') {
-      if (paidFrom) q.paid_from = paidFrom
-      if (paidTo) q.paid_to = paidTo
+      if (paidFrom.trim()) q.paid_from = paidFrom.trim()
+      if (paidTo.trim()) q.paid_to = paidTo.trim()
     }
     return q
-  }, [sortBy, offset, datePreset, submittedQ, statusFilter, sourceFilter, riskFilter, paidFrom, paidTo])
+  }, [
+    sortBy,
+    offset,
+    datePreset,
+    submittedQ,
+    statusFilter,
+    sourceFilter,
+    effectiveSources,
+    riskFilter,
+    paidFrom,
+    paidTo,
+  ])
 
-  const loadBills = React.useCallback(async () => {
+  React.useEffect(() => {
     if (!permissions.canAccessPaymentBills) return
+    // P2-2: Never fire date_preset=custom until at least one valid date is provided and paid_from <= paid_to
+    if (datePreset === 'custom' && !customDateValidation.ready) {
+      listAbortRef.current?.abort()
+      setLoading(false)
+      return
+    }
+
     listAbortRef.current?.abort()
     const controller = new AbortController()
     listAbortRef.current = controller
     const seq = ++reqSeqRef.current
     setLoading(true)
     setError(null)
-    try {
-      const res = await adminApi.listPaymentBills(buildQuery(), controller.signal)
-      if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      setData(res)
-    } catch (err) {
-      if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      setError(err instanceof Error ? err.message : t('加载支付账单失败', 'Failed to load payment bills'))
-    } finally {
-      if (seq === reqSeqRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [permissions.canAccessPaymentBills, buildQuery, t])
 
-  React.useEffect(() => {
-    void loadBills()
+    void adminApi
+      .listPaymentBills(buildQuery(), controller.signal)
+      .then(res => {
+        if (controller.signal.aborted || seq !== reqSeqRef.current) return
+        setData(res)
+      })
+      .catch(err => {
+        if (controller.signal.aborted || seq !== reqSeqRef.current) return
+        setError(
+          err instanceof Error ? err.message : t('加载支付账单失败', 'Failed to load payment bills')
+        )
+      })
+      .finally(() => {
+        if (seq === reqSeqRef.current) {
+          setLoading(false)
+        }
+      })
+
     return () => {
-      listAbortRef.current?.abort()
+      controller.abort()
     }
-  }, [loadBills])
+  }, [
+    permissions.canAccessPaymentBills,
+    datePreset,
+    customDateValidation.ready,
+    buildQuery,
+    refreshTick,
+    t,
+  ])
+
+  const triggerRefresh = React.useCallback(() => {
+    setRefreshTick(n => n + 1)
+  }, [])
+
+  // P1-6: Stable callbacks never close over stale filters
+  const handleBillCreated = React.useCallback(() => {
+    setOffset(0)
+    setRefreshTick(n => n + 1)
+  }, [])
+
+  const handleBillMutated = React.useCallback(() => {
+    setRefreshTick(n => n + 1)
+  }, [])
 
   const items = React.useMemo(() => data?.items || [], [data?.items])
   const total = data?.total ?? 0
   const summary = data?.summary ?? null
-  const visibleSources = data?.visible_sources || []
-
-  const syncUrlWithoutActionOrBill = React.useCallback(
-    (patch: { bill?: string | null; action?: string | null }) => {
-      const next = new URLSearchParams(searchParams.toString())
-      if (patch.bill === null) next.delete('bill')
-      else if (patch.bill) next.set('bill', patch.bill)
-      if (patch.action === null) next.delete('action')
-      else if (patch.action) next.set('action', patch.action)
-      const qs = next.toString()
-      router.replace(qs ? `/invoices?${qs}` : '/invoices', { scroll: false })
-    },
-    [router, searchParams]
-  )
 
   const openBillDetail = React.useCallback(
-    (ref: PaymentBillRef) => {
+    (ref: PaymentBillRef, mode: 'push' | 'replace' = 'push') => {
+      if (!authorizedSources.includes(ref.source)) {
+        setForbiddenDeepLink(ref)
+        return
+      }
+      setForbiddenDeepLink(null)
+      setCreateOpen(false)
       setActiveBill(ref)
       setDetailOpen(true)
-      syncUrlWithoutActionOrBill({ bill: encodeBillQueryParam(ref.source, ref.ref) })
+      // P2-1: Atomically clear action=new when setting bill=...
+      updateUrlParams({ bill: encodeBillQueryParam(ref.source, ref.ref), action: null }, mode)
     },
-    [syncUrlWithoutActionOrBill]
+    [authorizedSources, updateUrlParams]
   )
+
+  const openCreateSheet = React.useCallback(() => {
+    if (!permissions.canCreateManualInvoices) return
+    setForbiddenDeepLink(null)
+    setDetailOpen(false)
+    setActiveBill(null)
+    setCreateOpen(true)
+    updateUrlParams({ action: 'new', bill: null }, 'push')
+  }, [permissions.canCreateManualInvoices, updateUrlParams])
 
   const handleDetailOpenChange = (nextOpen: boolean) => {
     setDetailOpen(nextOpen)
     if (!nextOpen) {
       setActiveBill(null)
       if (searchParams.has('bill')) {
-        syncUrlWithoutActionOrBill({ bill: null })
+        updateUrlParams({ bill: null }, 'replace')
       }
     }
   }
@@ -228,7 +348,7 @@ function PaymentBillsContent() {
   const handleCreateOpenChange = (nextOpen: boolean) => {
     setCreateOpen(nextOpen)
     if (!nextOpen && searchParams.get('action') === 'new') {
-      syncUrlWithoutActionOrBill({ action: null })
+      updateUrlParams({ action: null }, 'replace')
     }
   }
 
@@ -317,7 +437,11 @@ function PaymentBillsContent() {
         toast.warning(t('当前账单无可用支付链接', 'No payment link available'))
         return
       }
-      await handleCopyText(`url-${row.bill_key}`, detail.payment_url, t('支付链接已复制', 'Payment link copied'))
+      await handleCopyText(
+        `url-${row.bill_key}`,
+        detail.payment_url,
+        t('支付链接已复制', 'Payment link copied')
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('获取支付链接失败', 'Failed to fetch link'))
     } finally {
@@ -336,6 +460,7 @@ function PaymentBillsContent() {
     setRiskFilter('all')
     setSortBy('paid_desc')
     setOffset(0)
+    setError(null)
   }
 
   const hasActiveFilters =
@@ -368,8 +493,14 @@ function PaymentBillsContent() {
   const hasPrev = offset > 0
   const hasNext = offset + PAGE_SIZE < total
 
+  const showMedusaBreakdown = effectiveSources.includes('medusa_invoice')
+  const showWooBreakdown = effectiveSources.includes('woo_legacy')
   const medusaToday = summary?.today_by_source?.medusa_invoice ?? { count: 0, gross_cents: 0 }
   const wooToday = summary?.today_by_source?.woo_legacy ?? { count: 0, gross_cents: 0 }
+
+  // P2-2: Hide/suspend stale table while an active list request error or invalid custom date error exists
+  const isCustomDateInvalid = datePreset === 'custom' && Boolean(customDateValidation.error)
+  const isListBlockedByError = Boolean(error) || isCustomDateInvalid
 
   return (
     <div className="space-y-5" data-testid="payment-bills-page">
@@ -379,9 +510,9 @@ function PaymentBillsContent() {
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
             {t('支付账单', 'Payment Bills')}
           </h1>
-          {visibleSources.length === 1 && (
+          {effectiveSources.length === 1 && (
             <Badge variant="muted" className="text-[11px]" data-testid="visible-source-scope-badge">
-              {visibleSources[0] === 'medusa_invoice'
+              {effectiveSources[0] === 'medusa_invoice'
                 ? t('当前可见范围：新账单', 'Scope: New Bills')
                 : t('当前可见范围：老 Woo 实付', 'Scope: Legacy Woo')}
             </Badge>
@@ -393,7 +524,7 @@ function PaymentBillsContent() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void loadBills()}
+            onClick={triggerRefresh}
             disabled={loading}
             data-testid="payment-bills-refresh"
           >
@@ -405,7 +536,7 @@ function PaymentBillsContent() {
               type="button"
               size="sm"
               className="h-9 bg-primary text-primary-foreground hover:bg-primary/90 px-3.5"
-              onClick={() => setCreateOpen(true)}
+              onClick={openCreateSheet}
               data-testid="payment-bills-new-btn"
             >
               <Plus className="h-4 w-4" />
@@ -414,6 +545,35 @@ function PaymentBillsContent() {
           )}
         </div>
       </div>
+
+      {/* P1-5: Scope-restricted deep link banner (no unauthorized GET fired!) */}
+      {forbiddenDeepLink && (
+        <Alert variant="warning" data-testid="bill-deeplink-forbidden">
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>{t('账单超出当前可见范围', 'Bill Outside Your Authorized Scope')}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>
+              {t(
+                `当前账号无权查看来源为「${translateBillSource(forbiddenDeepLink.source, locale)}」的账单（#${forbiddenDeepLink.ref}）。`,
+                `Your account is not authorized to view ${translateBillSource(forbiddenDeepLink.source, locale)} bills (#${forbiddenDeepLink.ref}).`
+              )}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 bg-background text-xs"
+              onClick={() => {
+                setForbiddenDeepLink(null)
+                updateUrlParams({ bill: null }, 'replace')
+              }}
+              data-testid="bill-deeplink-forbidden-dismiss"
+            >
+              {t('关闭提示', 'Dismiss')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Compact Top KPI Strip */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -442,7 +602,10 @@ function PaymentBillsContent() {
                   >
                     {formatMoney(summary.today_paid_gross_cents, 'usd', { compactWhole: true })}
                   </span>
-                  <span className="text-sm font-medium text-emerald-700 dark:text-emerald-400" data-testid="bills-today-count">
+                  <span
+                    className="text-sm font-medium text-emerald-700 dark:text-emerald-400"
+                    data-testid="bills-today-count"
+                  >
                     {t(`${summary.today_paid_count} 笔`, `${summary.today_paid_count} bills`)}
                   </span>
                 </div>
@@ -450,17 +613,23 @@ function PaymentBillsContent() {
                   className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums"
                   data-testid="bills-today-breakdown"
                 >
-                  <span>
-                    {t('新账单', 'New Bills')}{' '}
-                    <strong className="font-medium text-foreground">{medusaToday.count}</strong>{' '}
-                    {t('笔', '')} · {formatMoney(medusaToday.gross_cents, 'usd', { compactWhole: true })}
-                  </span>
-                  <span className="text-[#E5E2DC] dark:text-border">|</span>
-                  <span>
-                    {t('老 Woo', 'Legacy Woo')}{' '}
-                    <strong className="font-medium text-foreground">{wooToday.count}</strong>{' '}
-                    {t('笔', '')} · {formatMoney(wooToday.gross_cents, 'usd', { compactWhole: true })}
-                  </span>
+                  {showMedusaBreakdown && (
+                    <span>
+                      {t('新账单', 'New Bills')}{' '}
+                      <strong className="font-medium text-foreground">{medusaToday.count}</strong>{' '}
+                      {t('笔', '')} · {formatMoney(medusaToday.gross_cents, 'usd', { compactWhole: true })}
+                    </span>
+                  )}
+                  {showMedusaBreakdown && showWooBreakdown && (
+                    <span className="text-[#E5E2DC] dark:text-border">|</span>
+                  )}
+                  {showWooBreakdown && (
+                    <span>
+                      {t('老 Woo', 'Legacy Woo')}{' '}
+                      <strong className="font-medium text-foreground">{wooToday.count}</strong>{' '}
+                      {t('笔', '')} · {formatMoney(wooToday.gross_cents, 'usd', { compactWhole: true })}
+                    </span>
+                  )}
                 </div>
               </>
             ) : (
@@ -481,7 +650,7 @@ function PaymentBillsContent() {
                 <Skeleton className="h-10 w-full" />
                 <Skeleton className="h-10 w-full" />
               </div>
-            ) : summary ? (
+            ) : summary && !isListBlockedByError ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
                 <div>
                   <div className="text-[11px] text-muted-foreground">{t('总笔数', 'Total')}</div>
@@ -571,7 +740,13 @@ function PaymentBillsContent() {
                   </button>
                 )}
               </div>
-              <Button type="submit" variant="outline" size="sm" className="h-9 bg-background" data-testid="bills-search-submit">
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                className="h-9 bg-background"
+                data-testid="bills-search-submit"
+              >
                 {t('搜索', 'Search')}
               </Button>
             </form>
@@ -592,6 +767,9 @@ function PaymentBillsContent() {
                   onClick={() => {
                     setDatePreset(preset.id)
                     setOffset(0)
+                    if (preset.id !== 'custom') {
+                      setError(null)
+                    }
                   }}
                   data-testid={`bills-date-${preset.id}`}
                   className={
@@ -606,7 +784,7 @@ function PaymentBillsContent() {
             </div>
           </div>
 
-          {/* Custom Date Inputs */}
+          {/* Custom Date Inputs (P2-2: validate before querying) */}
           {datePreset === 'custom' && (
             <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="bills-custom-date-range">
               <span className="text-muted-foreground">{t('实付日期 (上海)', 'Paid Date (Shanghai)')}:</span>
@@ -631,6 +809,16 @@ function PaymentBillsContent() {
                 className="w-[148px] h-8 text-xs bg-background tabular-nums"
                 data-testid="bills-paid-to"
               />
+              {customDateValidation.needsInput && (
+                <span className="text-muted-foreground" data-testid="bills-custom-date-hint">
+                  {t('请选择起止日期（至少填写一项）后自动筛选', 'Choose at least one date to apply filter')}
+                </span>
+              )}
+              {customDateValidation.error && (
+                <span className="text-red-600 dark:text-red-400 font-medium" data-testid="bills-custom-date-error">
+                  {customDateValidation.error}
+                </span>
+              )}
             </div>
           )}
 
@@ -656,22 +844,28 @@ function PaymentBillsContent() {
               </SelectContent>
             </Select>
 
-            <Select
-              value={sourceFilter}
-              onValueChange={v => {
-                setSourceFilter(v as 'all' | PaymentBillSource)
-                setOffset(0)
-              }}
-            >
-              <SelectTrigger className="w-[136px] h-8 text-xs bg-background" data-testid="bills-filter-source">
-                <SelectValue placeholder={t('账单来源', 'Source')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t('全部来源', 'All Sources')}</SelectItem>
-                <SelectItem value="medusa_invoice">{translateBillSource('medusa_invoice', locale)}</SelectItem>
-                <SelectItem value="woo_legacy">{translateBillSource('woo_legacy', locale)}</SelectItem>
-              </SelectContent>
-            </Select>
+            {/* P1-5: Only render Source dropdown when staff can view more than 1 source */}
+            {effectiveSources.length > 1 && (
+              <Select
+                value={sourceFilter}
+                onValueChange={v => {
+                  setSourceFilter(v as 'all' | PaymentBillSource)
+                  setOffset(0)
+                }}
+              >
+                <SelectTrigger className="w-[136px] h-8 text-xs bg-background" data-testid="bills-filter-source">
+                  <SelectValue placeholder={t('账单来源', 'Source')} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t('全部来源', 'All Sources')}</SelectItem>
+                  {effectiveSources.map(src => (
+                    <SelectItem key={src} value={src}>
+                      {translateBillSource(src, locale)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
 
             <Select
               value={riskFilter}
@@ -723,8 +917,8 @@ function PaymentBillsContent() {
           </div>
         </div>
 
-        {/* Cross-page Bulk Selection Bar */}
-        {selectedMap.size > 0 && (
+        {/* Cross-page Bulk Selection Bar (hidden when list is in error state) */}
+        {selectedMap.size > 0 && !isListBlockedByError && (
           <div
             className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E2DC] dark:border-border bg-[#F7F6F3] dark:bg-muted/40 px-4 py-2.5 text-xs"
             data-testid="bills-bulk-bar"
@@ -765,37 +959,53 @@ function PaymentBillsContent() {
           </div>
         )}
 
-        {/* Error Banner */}
-        {error && (
-          <div className="p-4">
+        {/* Error / Invalid Date State (P2-2: never leave stale actionable table visible under an error!) */}
+        {isListBlockedByError ? (
+          <div className="p-5" data-testid="bills-stale-suspended">
             <Alert variant="destructive" data-testid="bills-load-error">
               <AlertTriangle className="h-4 w-4" />
-              <AlertTitle>{t('加载失败', 'Failed to Load')}</AlertTitle>
-              <AlertDescription className="flex items-center justify-between gap-2">
-                <span>{error}</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="bg-background"
-                  onClick={() => void loadBills()}
-                >
-                  {t('重试', 'Retry')}
-                </Button>
+              <AlertTitle>
+                {isCustomDateInvalid
+                  ? t('日期筛选无效', 'Invalid Date Range')
+                  : t('加载失败，旧列表已暂停展示', 'Failed to Load — Stale Results Hidden')}
+              </AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>{isCustomDateInvalid ? customDateValidation.error : error}</span>
+                <div className="flex items-center gap-2">
+                  {hasActiveFilters && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="bg-background"
+                      onClick={resetFilters}
+                    >
+                      {t('重置筛选', 'Reset Filters')}
+                    </Button>
+                  )}
+                  {!isCustomDateInvalid && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="bg-background"
+                      onClick={triggerRefresh}
+                    >
+                      {t('重试', 'Retry')}
+                    </Button>
+                  )}
+                </div>
               </AlertDescription>
             </Alert>
           </div>
-        )}
-
-        {/* Table (Desktop) & Card List (Mobile) */}
-        {loading && !data ? (
+        ) : loading && !data ? (
           <div className="p-6 space-y-3">
             <Skeleton className="h-11 w-full" />
             <Skeleton className="h-11 w-full" />
             <Skeleton className="h-11 w-full" />
             <Skeleton className="h-11 w-full" />
           </div>
-        ) : !error && items.length === 0 ? (
+        ) : items.length === 0 ? (
           <div className="p-12 text-center text-sm text-muted-foreground" data-testid="bills-empty">
             {t('当前筛选条件下无支付账单。', 'No payment bills match the current filters.')}
           </div>
@@ -832,7 +1042,7 @@ function PaymentBillsContent() {
                     return (
                       <TableRow
                         key={row.bill_key}
-                        onClick={() => openBillDetail({ source: row.source, ref: row.ref })}
+                        onClick={() => openBillDetail({ source: row.source, ref: row.ref }, 'push')}
                         className="cursor-pointer border-b border-[#E5E2DC]/70 dark:border-border hover:bg-[#F7F6F3]/60 dark:hover:bg-muted/30"
                         data-testid={`bill-row-${row.bill_key}`}
                       >
@@ -965,7 +1175,7 @@ function PaymentBillsContent() {
                               variant="outline"
                               size="sm"
                               className="h-7 px-2 text-xs"
-                              onClick={() => openBillDetail({ source: row.source, ref: row.ref })}
+                              onClick={() => openBillDetail({ source: row.source, ref: row.ref }, 'push')}
                               data-testid={`bill-view-${row.bill_key}`}
                             >
                               {t('详情', 'View')}
@@ -987,7 +1197,7 @@ function PaymentBillsContent() {
                 return (
                   <div
                     key={row.bill_key}
-                    onClick={() => openBillDetail({ source: row.source, ref: row.ref })}
+                    onClick={() => openBillDetail({ source: row.source, ref: row.ref }, 'push')}
                     className="p-4 space-y-2.5 bg-card cursor-pointer"
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -1052,48 +1262,47 @@ function PaymentBillsContent() {
         )}
 
         {/* Pagination Footer */}
-        <div className="flex flex-col gap-2 border-t border-[#E5E2DC] dark:border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between text-xs text-muted-foreground">
-          <div className="tabular-nums" data-testid="bills-pagination-summary">
-            {t(
-              `显示第 ${visibleStart}–${visibleEnd} 条，共 ${total} 条（每页 ${PAGE_SIZE} 条）`,
-              `Showing ${visibleStart}–${visibleEnd} of ${total} (${PAGE_SIZE} / page)`
-            )}
+        {!isListBlockedByError && (
+          <div className="flex flex-col gap-2 border-t border-[#E5E2DC] dark:border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between text-xs text-muted-foreground">
+            <div className="tabular-nums" data-testid="bills-pagination-summary">
+              {t(
+                `显示第 ${visibleStart}–${visibleEnd} 条，共 ${total} 条（每页 ${PAGE_SIZE} 条）`,
+                `Showing ${visibleStart}–${visibleEnd} of ${total} (${PAGE_SIZE} / page)`
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!hasPrev || loading}
+                onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                data-testid="bills-prev-page"
+              >
+                {t('上一页', 'Previous')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!hasNext || loading}
+                onClick={() => setOffset(offset + PAGE_SIZE)}
+                data-testid="bills-next-page"
+              >
+                {t('下一页', 'Next')}
+              </Button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!hasPrev || loading}
-              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-              data-testid="bills-prev-page"
-            >
-              {t('上一页', 'Previous')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!hasNext || loading}
-              onClick={() => setOffset(offset + PAGE_SIZE)}
-              data-testid="bills-next-page"
-            >
-              {t('下一页', 'Next')}
-            </Button>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Create Payment Bill Sheet */}
       <CreatePaymentBillSheet
         open={createOpen}
         onOpenChange={handleCreateOpenChange}
-        onCreated={() => {
-          setOffset(0)
-          void loadBills()
-        }}
+        onCreated={handleBillCreated}
         onViewCreatedBill={displayId => {
-          openBillDetail({ source: 'medusa_invoice', ref: displayId })
+          openBillDetail({ source: 'medusa_invoice', ref: displayId }, 'replace')
         }}
       />
 
@@ -1102,7 +1311,7 @@ function PaymentBillsContent() {
         billRef={activeBill}
         open={detailOpen}
         onOpenChange={handleDetailOpenChange}
-        onMutated={() => void loadBills()}
+        onMutated={handleBillMutated}
       />
     </div>
   )
