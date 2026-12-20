@@ -101,7 +101,7 @@ export default defineMiddlewares({ routes: [
     privateAccountHeaders, privateStoreHeaders, authenticate('customer',['bearer']), validateAccountAccess(),
   ] },
   { matcher: /^\/store\/(?!(?:custom-orders|payment-cards|account)(?:\/|$)).*$/i, middlewares: [protectCustomOrderFields] },
-  { matcher: /^\/store\/(?:custom-orders|payment-cards)(?:\/|$)/, middlewares: [privateStoreHeaders] },
+  { matcher: /^\/store\/(?:custom-orders|payment-cards)(?:\/.*)?$/i, middlewares: [privateStoreHeaders] },
   { matcher: /^\/store\/(?:carts|payment-collections|orders)(?:\/.*)?$/i, middlewares:[protectSessionProjection] },
   { matcher: '/store/payment-collections/:id/payment-sessions', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection')] },
   { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection')] },
@@ -128,7 +128,7 @@ export default defineMiddlewares({ routes: [
     validateAccountAccess(),
   ] },
   { matcher: '/store/custom-orders/payment-intents/:id/capture', method: 'POST', middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
-  { matcher: /^\/store\/custom-orders(?:\/[^/]+(?:\/(?:payments|payment-intents|artifacts\/[^/]+\/review))?)?\/?$/, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
+  { matcher: /^\/store\/custom-orders(?:\/[^/]+(?:\/(?:payments|payment-intents|artifacts\/[^/]+\/review))?)?\/?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
   // The custom-orders matcher above authenticates the customer and checks session revocation first.
   { matcher: '/store/custom-orders/self-serve-deposit', method: 'POST', bodyParser: { sizeLimit: '8kb' },
     middlewares: [limitSelfServeDeposits] },

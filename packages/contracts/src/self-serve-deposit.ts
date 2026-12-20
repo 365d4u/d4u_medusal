@@ -26,7 +26,8 @@ export interface SelfServeDepositResponse {
   reused: boolean
 }
 
-export const SELF_SERVE_DEPOSIT_FIELDS = ['product_id', 'idempotency_key', ...Object.keys(briefLimits)]
+export const SELF_SERVE_DEPOSIT_BRIEF_FIELDS = Object.keys(briefLimits) as (keyof Brief)[]
+export const SELF_SERVE_DEPOSIT_FIELDS = ['product_id', 'idempotency_key', ...SELF_SERVE_DEPOSIT_BRIEF_FIELDS]
 
 function invalid(message: string): never {
   throw new ContractValidationError('INVALID_DRAFT_REQUEST', message)
@@ -44,7 +45,7 @@ export function assertSelfServeDepositRequest(input: unknown, header?: unknown):
   if (typeof key !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(key))
     throw new ContractValidationError('IDEMPOTENCY_KEY_REQUIRED', 'A valid idempotency key is required')
   const brief: Brief = {}
-  for (const field of Object.keys(briefLimits) as (keyof Brief)[]) {
+  for (const field of SELF_SERVE_DEPOSIT_BRIEF_FIELDS) {
     const value = raw[field]
     if (value === undefined) continue
     if (typeof value !== 'string' || /[<>]/.test(value) || Array.from(value).length > briefLimits[field])

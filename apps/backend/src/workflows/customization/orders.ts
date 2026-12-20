@@ -10,7 +10,10 @@ import { domainStatus, progress, progressInput } from '../../modules/customizati
 import { recordArtifactDecision } from './fulfillment'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
 
-export interface Command { actor: Actor; id?: string; artifactId?: string; body: Row; ip?: string; cardToken?: string; idempotencyKey?: string | string[] }
+export interface Command {
+  actor: Actor; id?: string; artifactId?: string; body: Row; ip?: string; cardToken?: string
+  idempotencyKey?: string | string[]; salesChannelIds?: string[]
+}
 function skuInput(b: Row) {
   if (b.physical_anchor !== undefined) assertPhysicalJewelryAnchor(b.physical_anchor)
   return { sku: b.sku ?? b.physical_anchor?.physical_sku, variant_id: b.variant_id ?? b.physical_anchor?.physical_variant_id,
