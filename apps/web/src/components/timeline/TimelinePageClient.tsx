@@ -716,19 +716,19 @@ export function TimelinePageClient({
             >
               All
             </button>
-            <button
-              type="button"
-              data-testid="timeline-filter-video"
-              aria-pressed={filter === 'video'}
-              onClick={() => handleFilterChange('video')}
-              className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors cursor-pointer ${
-                filter === 'video'
-                  ? 'border-[#111111] bg-[#111111] text-white'
-                  : 'border-[#E5E2DC] bg-white text-[#333333] hover:border-[#111111]'
-              }`}
-            >
-              With Video
-              {videoOrderCount > 0 ? (
+            {videoOrderCount > 0 ? (
+              <button
+                type="button"
+                data-testid="timeline-filter-video"
+                aria-pressed={filter === 'video'}
+                onClick={() => handleFilterChange('video')}
+                className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors cursor-pointer ${
+                  filter === 'video'
+                    ? 'border-[#111111] bg-[#111111] text-white'
+                    : 'border-[#E5E2DC] bg-white text-[#333333] hover:border-[#111111]'
+                }`}
+              >
+                With Video
                 <span
                   className={`ml-1.5 text-[11px] tabular-nums ${
                     filter === 'video' ? 'text-white/75' : 'text-[#737373]'
@@ -736,8 +736,8 @@ export function TimelinePageClient({
                 >
                   ({videoOrderCount})
                 </span>
-              ) : null}
-            </button>
+              </button>
+            ) : null}
 
             <div className="relative flex-1 sm:flex-none min-w-[160px] sm:w-[184px]">
               <Search
