@@ -103,6 +103,12 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     return method==='PUT' && clean.startsWith('/admin/custom-orders/product-specs/') &&
       (products || (custom && grant.custom_order_role==='admin'))
   }
+  if (clean==='/admin/payment-bills' || clean.startsWith('/admin/payment-bills/')) {
+    if (method==='GET' && /^\/admin\/payment-bills\/medusa_invoice\/[^/]+$/.test(clean)) return grant.pages.includes('invoices')
+    if (method==='GET' && /^\/admin\/payment-bills\/woo_legacy\/[^/]+$/.test(clean)) return grant.pages.includes('orders')
+    return ((method==='GET' && clean==='/admin/payment-bills') || (method==='POST' && clean==='/admin/payment-bills/pdf'))
+      && grant.pages.some(page=>page==='invoices'||page==='orders')
+  }
   if (method==='GET' && /^\/admin\/order-center\/orders(?:\/[^/]+)?$/.test(clean))
     return grant.pages.some(page=>['orders','custom-orders','invoices'].includes(page))
   if (method==='POST' && /^\/admin\/order-center\/orders\/[^/]+\/actions$/.test(clean))
