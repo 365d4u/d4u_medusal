@@ -76,31 +76,46 @@ export function resolveUnifiedOrderBadge(
   t: (zh: string, en: string) => string,
   options?: { paymentCardsWorkbenchEnabled?: boolean }
 ): { tone: 'amber' | 'blue' | 'emerald' | 'zinc' | 'red'; label: string; actionLabel: string } {
+  const isSelfServeCustom = row.kind === 'custom' && row.source === 'storefront_self_serve'
+  const workbenchDisabled = options?.paymentCardsWorkbenchEnabled === false
+  const isReadOnlyCustom =
+    row.kind === 'custom' &&
+    (isSelfServeCustom ||
+      workbenchDisabled ||
+      (row.orderCenterRecord?.allowed_actions !== undefined &&
+        row.orderCenterRecord.allowed_actions.length === 0))
+
+  const finalize = (result: {
+    tone: 'amber' | 'blue' | 'emerald' | 'zinc' | 'red'
+    label: string
+    actionLabel: string
+  }) => (isReadOnlyCustom ? { ...result, actionLabel: t('查看详情', 'View') } : result)
+
   // Always honor order_status terminal states first
   if (row.orderStatus === 'cancelled') {
-    return { tone: 'red', label: t('已取消', 'Cancelled'), actionLabel: t('查看详情', 'View') }
+    return finalize({ tone: 'red', label: t('已取消', 'Cancelled'), actionLabel: t('查看详情', 'View') })
   }
   // Settled manual invoices with clear risk_status must never display "Needs Review"
   if (row.kind === 'invoice' && row.paymentStatus === 'settled' && row.riskStatus === 'clear') {
-    return { tone: 'emerald', label: t('账单已结清', 'Bill Settled'), actionLabel: t('查看详情', 'View') }
+    return finalize({ tone: 'emerald', label: t('账单已结清', 'Bill Settled'), actionLabel: t('查看详情', 'View') })
   }
   if (row.orderStatus === 'review' || row.riskStatus === 'review' || row.paymentStatus === 'review') {
-    return { tone: 'amber', label: t('待人工复核', 'Needs Review'), actionLabel: t('核查详情', 'Inspect') }
+    return finalize({ tone: 'amber', label: t('待人工复核', 'Needs Review'), actionLabel: t('核查详情', 'Inspect') })
   }
   if (row.orderStatus === 'completed' || row.fulfillmentStatus === 'delivered') {
-    return { tone: 'emerald', label: t('已完成', 'Completed'), actionLabel: t('查看详情', 'View') }
+    return finalize({ tone: 'emerald', label: t('已完成', 'Completed'), actionLabel: t('查看详情', 'View') })
   }
   if (row.orderStatus === 'shipped' || row.fulfillmentStatus === 'shipped') {
-    return { tone: 'emerald', label: t('已发货', 'Shipped'), actionLabel: t('查看物流', 'Tracking') }
+    return finalize({ tone: 'emerald', label: t('已发货', 'Shipped'), actionLabel: t('查看物流', 'Tracking') })
   }
 
   // Unpriced / unknown amounts must NEVER be treated as paid
   if (row.totalMinor === null || row.netMinor === null) {
-    return {
+    return finalize({
       tone: 'amber',
       label: t('金额待核对', 'Amount Unpriced'),
       actionLabel: t('核查详情', 'Inspect'),
-    }
+    })
   }
 
   if (row.kind === 'invoice') {
@@ -134,13 +149,6 @@ export function resolveUnifiedOrderBadge(
   }
 
   // Custom orders
-  const isSelfServeCustom = row.source === 'storefront_self_serve'
-  const workbenchDisabled = options?.paymentCardsWorkbenchEnabled === false
-  const isReadOnlyCustom =
-    isSelfServeCustom ||
-    workbenchDisabled ||
-    (row.orderCenterRecord?.allowed_actions !== undefined &&
-      row.orderCenterRecord.allowed_actions.length === 0)
   if (isSelfServeCustom) {
     return {
       tone: row.paymentStatus === 'settled' ? 'emerald' : 'blue',
@@ -152,61 +160,57 @@ export function resolveUnifiedOrderBadge(
     }
   }
   if (row.orderStatus === 'draft') {
-    return {
+    return finalize({
       tone: 'zinc',
       label: t('定制草稿 · 待付首付', 'Draft · Awaiting Deposit'),
-      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('发收款卡', 'Send Card'),
-    }
+      actionLabel: t('发收款卡', 'Send Card'),
+    })
   }
   if (!row.stageStarted) {
-    return {
+    return finalize({
       tone: 'zinc',
       label: t('已激活 · 待启动阶段', 'Active · Stage Pending'),
-      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('查看履约', 'Fulfill'),
-    }
+      actionLabel: t('查看履约', 'Fulfill'),
+    })
   }
   if (row.stage === 1) {
-    return {
+    return finalize({
       tone: 'amber',
       label: t('平面概念进行中', '2D Concept'),
-      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('查看履约', 'Fulfill'),
-    }
+      actionLabel: t('查看履约', 'Fulfill'),
+    })
   }
   if (row.stage === 2) {
-    return {
+    return finalize({
       tone: 'amber',
       label: t('待客户确认 3D', 'Awaiting 3D Approval'),
-      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('查看履约', 'Fulfill'),
-    }
+      actionLabel: t('查看履约', 'Fulfill'),
+    })
   }
   if (row.stage === 3) {
-    return {
+    return finalize({
       tone: 'blue',
       label: t('工厂生产中', 'In Production'),
-      actionLabel: isReadOnlyCustom
-        ? t('查看详情', 'View')
-        : row.needsPayment
-          ? t('发尾款卡', 'Balance Card')
-          : t('查看履约', 'Fulfill'),
-    }
+      actionLabel: row.needsPayment ? t('发尾款卡', 'Balance Card') : t('查看履约', 'Fulfill'),
+    })
   }
   if (row.stage === 4) {
     if (row.needsPayment) {
-      return {
+      return finalize({
         tone: 'amber',
         label: t('待结清尾款', 'Balance Due'),
-        actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('发尾款卡', 'Balance Card'),
-      }
+        actionLabel: t('发尾款卡', 'Balance Card'),
+      })
     }
-    return {
+    return finalize({
       tone: 'emerald',
       label: t('尾款结清 · 待发货', 'Paid · Ready to Ship'),
-      actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('安排发货', 'Ship Order'),
-    }
+      actionLabel: t('安排发货', 'Ship Order'),
+    })
   }
-  return {
+  return finalize({
     tone: 'blue',
     label: t('履约进行中', 'In Progress'),
-    actionLabel: isReadOnlyCustom ? t('查看详情', 'View') : t('查看履约', 'Fulfill'),
-  }
+    actionLabel: t('查看履约', 'Fulfill'),
+  })
 }

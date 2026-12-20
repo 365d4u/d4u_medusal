@@ -2124,18 +2124,22 @@ export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-C
         ? 'Order state conflict (409). Reload order details before retrying.'
         : '订单状态或库存/金额校验冲突（409），请刷新详情后核对。'
     }
+    if (err.status === 404 || err.code === 'ORDER_NOT_FOUND' || err.code === 'NOT_FOUND') {
+      return isEn ? 'Order record not found.' : '未找到对应订单记录。'
+    }
+    if (err.code === 'INVALID_ORDER_QUERY') {
+      return isEn
+        ? 'Invalid order query parameters. Please check your filters.'
+        : '订单查询参数无效，请检查筛选条件。'
+    }
     if (err.status >= 500) {
       return isEn
         ? 'Order service encountered a temporary error. Please try again shortly.'
         : '订单服务暂时异常，请稍后重试。'
     }
-    if (err.message && err.message.trim()) {
-      return err.message.trim()
-    }
-    return isEn ? `Request failed (${err.status}).` : `请求失败（${err.status}）。`
-  }
-  if (err instanceof Error && err.message) {
-    return err.message
+    return isEn
+      ? 'Order request could not be completed. Please refresh and try again.'
+      : '订单请求失败，请刷新后重试。'
   }
   return isEn ? 'Network request failed.' : '网络请求失败，请检查服务连接。'
 }

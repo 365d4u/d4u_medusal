@@ -96,7 +96,21 @@ function createWave2MockMedusa(mockPort: number) {
     dashboardBillsOverride: null as { count: number; grossCents: number } | null,
     delayNextBillsListMs: 0,
     billsListError500Message: null as string | null,
+    ordersListError500Message: null as string | null,
+    orderDetailError400Id: null as string | null,
+    includeExtraSelfServeStatusRows: false,
     depositDetailMode: 'normal' as 'normal' | 'mismatch' | 'error_503',
+    holdNextPdfOnce: false,
+    pdfStartedPromise: Promise.resolve(),
+    releaseHeldPdf: null as (() => void) | null,
+    armHoldNextPdf() {
+      this.holdNextPdfOnce = true
+      let notifyStarted!: () => void
+      this.pdfStartedPromise = new Promise<void>(r => {
+        notifyStarted = r
+      })
+      ;(this as unknown as { _notifyPdfStarted: () => void })._notifyPdfStarted = notifyStarted
+    },
     capturedListQueries: [] as Array<Record<string, string>>,
     capturedDetailGets: [] as string[],
     capturedPdfBodies: [] as unknown[],
@@ -727,6 +741,14 @@ function createWave2MockMedusa(mockPort: number) {
     if (pathname === '/admin/payment-bills/pdf' && method === 'POST') {
       const body = await readJsonBody(req)
       state.capturedPdfBodies.push(body.items)
+      if (state.holdNextPdfOnce) {
+        state.holdNextPdfOnce = false
+        ;(state as unknown as { _notifyPdfStarted?: () => void })._notifyPdfStarted?.()
+        await new Promise<void>(resolve => {
+          state.releaseHeldPdf = resolve
+        })
+        state.releaseHeldPdf = null
+      }
       const items = Array.isArray(body.items) ? (body.items as Array<{ source?: string }>) : []
       if (items.some(i => i.source === 'self_serve_deposit')) {
         return sendJson(400, {
@@ -770,21 +792,45 @@ function createWave2MockMedusa(mockPort: number) {
 
     // Order Center list
     if (pathname === '/admin/order-center/orders' && method === 'GET') {
+      if (state.ordersListError500Message) {
+        return sendJson(500, { code: 'INTERNAL_ERROR', message: state.ordersListError500Message })
+      }
       const kind = url.searchParams.get('order_kind')
       if (kind === 'standard') {
         const std = standardOrderSummary()
         return sendJson(200, { orders: [std], count: 1, limit: 20, offset: 0, totals: [], unpriced_count: 0 })
       }
+      const extraSelfServeRows = state.includeExtraSelfServeStatusRows
+        ? [
+            {
+              ...selfServeOrderCenterSummary('orders_only'),
+              order_id: 'order_ss_ship',
+              order_no: 'CO_20261220_SHIP',
+              order_status: 'shipped',
+              fulfillment_status: 'shipped',
+              payment_status: 'settled',
+              allowed_actions: [],
+            },
+            {
+              ...selfServeOrderCenterSummary('orders_only'),
+              order_id: 'order_ss_rev',
+              order_no: 'CO_20261220_REV',
+              risk_status: 'review',
+              allowed_actions: [],
+            },
+          ]
+        : []
       const ordersList =
         state.actorRole === 'superadmin'
           ? [
               selfServeOrderCenterSummary(state.actorRole),
               workbenchCustomOrderSummary(state.actorRole),
               standardOrderSummary(),
+              ...extraSelfServeRows,
             ]
           : state.actorRole === 'orders_only'
-            ? [selfServeOrderCenterSummary(state.actorRole), standardOrderSummary()]
-            : [selfServeOrderCenterSummary(state.actorRole)]
+            ? [selfServeOrderCenterSummary(state.actorRole), standardOrderSummary(), ...extraSelfServeRows]
+            : [selfServeOrderCenterSummary(state.actorRole), ...extraSelfServeRows]
       return sendJson(200, {
         orders: ordersList,
         count: ordersList.length,
@@ -812,6 +858,12 @@ function createWave2MockMedusa(mockPort: number) {
     if (ocDetailMatch && method === 'GET') {
       const id = decodeURIComponent(ocDetailMatch[1])
       state.capturedOrderCenterGets.push(id)
+      if (state.orderDetailError400Id && id === state.orderDetailError400Id) {
+        return sendJson(400, {
+          code: 'UNRECOGNIZED_400',
+          message: 'Medusa BFF error: unexpected detail failure',
+        })
+      }
       if (id === 'order_ss_001') {
         const base = selfServeOrderCenterSummary(state.actorRole)
         return sendJson(200, {
@@ -1667,6 +1719,132 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
       assert.ok(errText.includes('加载支付账单失败'), `Expected friendly error copy, got: ${errText}`)
       await assertVisualAndCopyGuardrails(page, 'Payment Bills 500 Sanitized Error')
       state.billsListError500Message = null
+    })
+
+    await t.test('11. Codex R2 Regressions: in-flight batch/single PDF aborted on scope narrow, Escape+search+Back history, shipped/review button copy, and order 500/400 error copy', async () => {
+      let downloadEvents = 0
+      const onDownload = () => {
+        downloadEvents += 1
+      }
+      page.on('download', onDownload)
+
+      try {
+        // R2-1a: Batch PDF export in flight -> server narrows visible_sources to ['woo_legacy'] -> release old PDF -> ZERO download & ZERO success toast!
+        state.actorRole = 'superadmin'
+        state.visibleSourcesOverride = null
+        await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="bill-checkbox-medusa_invoice:200025"]')
+        await page.click('[data-testid="bill-checkbox-medusa_invoice:200025"]')
+        await page.waitForSelector('[data-testid="bills-bulk-bar"]')
+
+        state.armHoldNextPdf()
+        await page.click('[data-testid="bills-export-pdf-btn"]')
+        await state.pdfStartedPromise
+
+        state.visibleSourcesOverride = ['woo_legacy']
+        await page.click('[data-testid="payment-bills-refresh"]')
+        await page.waitForSelector('[data-testid="visible-source-scope-badge"]')
+        assert.equal(await page.locator('[data-testid="bills-bulk-bar"]').count(), 0)
+
+        state.releaseHeldPdf?.()
+        await page.waitForTimeout(300)
+        assert.equal(downloadEvents, 0, 'R2-1a: Narrowed batch PDF export MUST NOT trigger download')
+        const toastTexts = await page.locator('[data-sonner-toast]').allTextContents()
+        assert.equal(
+          toastTexts.some(txt => txt.includes('已导出')),
+          false,
+          `R2-1a: Narrowed batch PDF export MUST NOT show success toast, got ${JSON.stringify(toastTexts)}`
+        )
+
+        // R2-1b: Single-bill drawer PDF export in flight -> press Escape -> refresh to narrowed ['woo_legacy'] -> release old PDF -> ZERO download!
+        state.visibleSourcesOverride = null
+        await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="bill-row-medusa_invoice:200025"]')
+        await page.click('[data-testid="bill-row-medusa_invoice:200025"]')
+        await page.waitForSelector('[data-testid="detail-export-pdf"]')
+
+        state.armHoldNextPdf()
+        await page.click('[data-testid="detail-export-pdf"]')
+        await state.pdfStartedPromise
+
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(
+          () => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0
+        )
+
+        state.visibleSourcesOverride = ['woo_legacy']
+        await page.click('[data-testid="payment-bills-refresh"]')
+        await page.waitForSelector('[data-testid="visible-source-scope-badge"]')
+
+        state.releaseHeldPdf?.()
+        await page.waitForTimeout(300)
+        assert.equal(downloadEvents, 0, 'R2-1b: Narrowed drawer single-bill PDF export MUST NOT trigger download')
+
+        // R2-2: Full list (4 bills) -> open drawer -> URL settles -> Escape -> search Sophia -> immediate Back MUST restore unfiltered full list (4 bills)!
+        state.visibleSourcesOverride = null
+        await page.goto(`${origin}${p('/payment-bills')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+        assert.equal(await page.locator('tbody tr').count(), 4)
+
+        await page.click('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
+        await page.waitForSelector('[data-testid="detail-self-serve-content"]')
+        await page.waitForFunction(() => new URL(window.location.href).searchParams.get('bill') === 'self_serve_deposit:co_ss_001')
+
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(
+          () =>
+            document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0 &&
+            new URL(window.location.href).searchParams.get('bill') === null
+        )
+
+        await page.fill('[data-testid="bills-search-input"]', 'Sophia')
+        await page.click('[data-testid="bills-search-submit"]')
+        await page.waitForFunction(() => new URL(window.location.href).searchParams.get('q') === 'Sophia')
+        assert.equal(await page.locator('tbody tr').count(), 1)
+
+        await page.goBack()
+        await page.waitForTimeout(450)
+        assert.equal(
+          new URL(page.url()).searchParams.get('q'),
+          null,
+          `R2-2: Browser Back after Escape+Search must return to unfiltered list, got ${page.url()}`
+        )
+        assert.equal(await page.locator('tbody tr').count(), 4, 'R2-2: Unfiltered 4 rows must be restored on Back')
+
+        // R2-3: Shipped & review self-serve deposit rows in /orders show unified 查看详情 button
+        state.includeExtraSelfServeStatusRows = true
+        await page.goto(`${origin}${p('/orders')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="order-action-CO_20261220_SHIP"]')
+        assert.equal(
+          (await page.locator('[data-testid="order-action-CO_20261220_SHIP"]').textContent())?.trim(),
+          '查看详情'
+        )
+        assert.equal(
+          (await page.locator('[data-testid="order-action-CO_20261220_REV"]').textContent())?.trim(),
+          '查看详情'
+        )
+        state.includeExtraSelfServeStatusRows = false
+
+        // R2-4: Orders list 500 & /orders/[id] unrecognized 400 with "Medusa BFF error" MUST NOT leak jargon
+        state.ordersListError500Message = 'Medusa BFF error: list query exploded'
+        await page.goto(`${origin}${p('/orders')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="orders-load-error"]')
+        await assertVisualAndCopyGuardrails(page, 'Orders List 500 Sanitized Error')
+        state.ordersListError500Message = null
+
+        state.orderDetailError400Id = 'order_err_400'
+        await page.goto(`${origin}${p('/orders/order_err_400')}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="order-detail-error"]')
+        await assertVisualAndCopyGuardrails(page, 'Order Detail 400 Sanitized Error')
+        state.orderDetailError400Id = null
+      } finally {
+        page.off('download', onDownload)
+        state.releaseHeldPdf?.()
+        state.visibleSourcesOverride = null
+        state.includeExtraSelfServeStatusRows = false
+        state.ordersListError500Message = null
+        state.orderDetailError400Id = null
+      }
     })
   } finally {
     if (browser) await browser.close()

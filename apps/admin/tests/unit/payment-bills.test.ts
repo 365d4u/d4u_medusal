@@ -44,6 +44,8 @@ import {
   resolveUnifiedOrderBadge,
   type UnifiedOrderRow,
 } from '../../src/lib/order-badge-helpers.ts'
+import { AdminApiError } from '../../src/lib/api-client.ts'
+import { formatPhase4OrderError } from '../../src/lib/phase4-orders-api.ts'
 import {
   PAYMENT_BILL_PDF_LIMIT,
   SELF_SERVE_PDF_ERROR,
@@ -629,6 +631,43 @@ test('Wave 2 self-serve deposit guards: PDF exclusion, page select-all skipping,
     resolveUnifiedOrderBadge(ordinaryCustom, tZh, { paymentCardsWorkbenchEnabled: false }).actionLabel,
     '查看详情'
   )
+
+  // R2 P2: Shipped, review, and unpriced self-serve deposit rows keep status badge but unify button to 查看详情
+  const shippedSelfServe: UnifiedOrderRow = {
+    ...readOnlySelfServeOrder,
+    orderStatus: 'shipped',
+    fulfillmentStatus: 'shipped',
+  }
+  const shippedBadge = resolveUnifiedOrderBadge(shippedSelfServe, tZh)
+  assert.equal(shippedBadge.label, '已发货')
+  assert.equal(shippedBadge.actionLabel, '查看详情')
+
+  const reviewSelfServe: UnifiedOrderRow = {
+    ...readOnlySelfServeOrder,
+    riskStatus: 'review',
+  }
+  const reviewBadge = resolveUnifiedOrderBadge(reviewSelfServe, tZh)
+  assert.equal(reviewBadge.label, '待人工复核')
+  assert.equal(reviewBadge.actionLabel, '查看详情')
+
+  const unpricedSelfServe: UnifiedOrderRow = {
+    ...readOnlySelfServeOrder,
+    totalMinor: null,
+    netMinor: null,
+  }
+  assert.equal(resolveUnifiedOrderBadge(unpricedSelfServe, tZh).actionLabel, '查看详情')
+
+  // R2 P2: Unrecognized 400 and 500 on order center never leak raw "Medusa BFF error"
+  const orderErr400 = formatPhase4OrderError(
+    new AdminApiError(400, 'Medusa BFF error: invalid payload', 'UNKNOWN_ORDER_400'),
+    'zh-CN'
+  )
+  assert.equal(/Medusa|BFF/i.test(orderErr400), false)
+  const orderErr500 = formatPhase4OrderError(
+    new AdminApiError(500, 'Medusa BFF error: db crash', 'INTERNAL_ERROR'),
+    'en'
+  )
+  assert.equal(/Medusa|BFF/i.test(orderErr500), false)
 })
 
 test('Codex P1-1, P1-3, P2-2, P2-3 regressions: selection pruning, 401 returnTo query preservation, ownership validation, and error sanitization', () => {

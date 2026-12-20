@@ -175,6 +175,11 @@ function PaymentBillsContent() {
 
   const reqSeqRef = React.useRef(0)
   const listAbortRef = React.useRef<AbortController | null>(null)
+  const batchPdfSeqRef = React.useRef(0)
+  const batchPdfAbortRef = React.useRef<{
+    controller: AbortController
+    sources: PaymentBillSource[]
+  } | null>(null)
 
   // Stabilize on primitive key so repeated identical list responses NEVER re-trigger fetch loop (P2-4)
   const hasServerVisibleSources = data !== null && Array.isArray(data.visible_sources)
@@ -239,9 +244,6 @@ function PaymentBillsContent() {
           Date.now() + SUPERSEDED_NAV_TTL_MS
         )
       }
-      if (prevCanonical !== nextCanonical && mode === 'replace') {
-        supersededCanonicalsRef.current.set(prevCanonical, Date.now() + SUPERSEDED_NAV_TTL_MS)
-      }
       // Explicitly targeting nextCanonical clears any prior suppression for it (e.g. intentional reopen)
       supersededCanonicalsRef.current.delete(nextCanonical)
       pendingCanonicalRef.current = nextCanonical
@@ -256,10 +258,41 @@ function PaymentBillsContent() {
     [pruneExpiredSuperseded, router]
   )
 
-  // P1-1: Whenever server narrows visible_sources, converge sourceFilter, active drawer, URL params & selection immediately!
+  // P2 (R2): Explicit browser Back/Forward (popstate) is always authoritative — clear pending/superseded guards immediately
+  React.useEffect(() => {
+    const onPopState = () => {
+      pendingCanonicalRef.current = null
+      supersededCanonicalsRef.current.clear()
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => {
+      window.removeEventListener('popstate', onPopState)
+    }
+  }, [])
+
+  // P1 (R2): Abort any in-flight batch PDF export on unmount
+  React.useEffect(() => {
+    return () => {
+      batchPdfAbortRef.current?.controller.abort()
+      batchPdfAbortRef.current = null
+      batchPdfSeqRef.current += 1
+    }
+  }, [])
+
+  // P1-1: Whenever server narrows visible_sources, converge sourceFilter, active drawer, in-flight PDF, URL params & selection immediately!
   React.useEffect(() => {
     const allowed = effectiveSourcesRef.current
     const urlPatch: { source?: null; bill?: null } = {}
+
+    if (
+      batchPdfAbortRef.current &&
+      batchPdfAbortRef.current.sources.some(src => !allowed.includes(src))
+    ) {
+      batchPdfAbortRef.current.controller.abort()
+      batchPdfAbortRef.current = null
+      batchPdfSeqRef.current += 1
+      setExportingBatch(false)
+    }
 
     if (sourceFilter !== 'all' && !allowed.includes(sourceFilter)) {
       setSourceFilter('all')
@@ -345,6 +378,7 @@ function PaymentBillsContent() {
     // If our latest intentional navigation landed, mark settled without overwriting newer local state
     if (pendingCanonicalRef.current !== null && observedCanonical === pendingCanonicalRef.current) {
       pendingCanonicalRef.current = null
+      supersededCanonicalsRef.current.delete(observedCanonical)
       lastCommittedCanonicalRef.current = observedCanonical
       return
     }
@@ -620,17 +654,40 @@ function PaymentBillsContent() {
       )
       return
     }
+    batchPdfAbortRef.current?.controller.abort()
+    const controller = new AbortController()
+    const seq = ++batchPdfSeqRef.current
+    const exportSources = Array.from(new Set(refs.map(r => r.source)))
+    batchPdfAbortRef.current = { controller, sources: exportSources }
     setExportingBatch(true)
     try {
-      const blob = await adminApi.exportPaymentBillsPdf(refs)
+      const blob = await adminApi.exportPaymentBillsPdf(refs, controller.signal)
+      // P1 (R2): Re-verify request was not aborted AND every exported source is still visible before downloading!
+      if (
+        controller.signal.aborted ||
+        seq !== batchPdfSeqRef.current ||
+        !refs.every(r => effectiveSourcesRef.current.includes(r.source))
+      ) {
+        return
+      }
       triggerPdfDownload(blob, '365d4u-payment-bills.pdf')
       toast.success(
         t(`已导出 ${refs.length} 笔账单 PDF`, `Exported ${refs.length} bill(s) to PDF`)
       )
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        seq !== batchPdfSeqRef.current ||
+        !refs.every(r => effectiveSourcesRef.current.includes(r.source))
+      ) {
+        return
+      }
       toast.error(formatPaymentBillPdfError(err, locale))
     } finally {
-      setExportingBatch(false)
+      if (seq === batchPdfSeqRef.current) {
+        batchPdfAbortRef.current = null
+        setExportingBatch(false)
+      }
     }
   }
 

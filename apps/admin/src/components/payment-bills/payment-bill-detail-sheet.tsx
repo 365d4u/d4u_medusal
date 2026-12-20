@@ -268,6 +268,11 @@ export function PaymentBillDetailSheet({
   const getSeqRef = React.useRef(0)
   const activeTargetRef = React.useRef<PaymentBillRef | null>(null)
   const abortRef = React.useRef<AbortController | null>(null)
+  const pdfExportSeqRef = React.useRef(0)
+  const pdfExportRef = React.useRef<{
+    controller: AbortController
+    source: PaymentBillSource
+  } | null>(null)
   const resendIdempRef = React.useRef<{ sig: string; key: string } | null>(null)
   const voidedBillsRef = React.useRef<Set<string>>(new Set())
 
@@ -461,8 +466,14 @@ export function PaymentBillDetailSheet({
     }
   }, [open, billSource, billId, isSourceAllowed, loadDetail])
 
-  // P1-1: Immediately abort in-flight detail & clear stale data when server narrows allowedSources below active bill
+  // P1-1 + P1 (R2): Immediately abort in-flight detail AND in-flight PDF export when server narrows allowedSources
   React.useEffect(() => {
+    if (pdfExportRef.current && !isSourceAllowed(pdfExportRef.current.source)) {
+      pdfExportRef.current.controller.abort()
+      pdfExportRef.current = null
+      pdfExportSeqRef.current += 1
+      setExportingPdf(false)
+    }
     if (!billSource || isSourceAllowed(billSource)) return
     abortRef.current?.abort()
     abortRef.current = null
@@ -479,6 +490,9 @@ export function PaymentBillDetailSheet({
     return () => {
       mountedRef.current = false
       abortRef.current?.abort()
+      pdfExportRef.current?.controller.abort()
+      pdfExportRef.current = null
+      pdfExportSeqRef.current += 1
       sessionTokenRef.current += 1
       activeTargetRef.current = null
     }
@@ -508,18 +522,52 @@ export function PaymentBillDetailSheet({
   const actionsLockedByStale = staleAfterWrite
 
   const handleExportPdf = async () => {
-    if (!matchedDetail || exportingPdf || !isBillPdfExportable(matchedDetail)) return
+    if (
+      !matchedDetail ||
+      exportingPdf ||
+      !isBillPdfExportable(matchedDetail) ||
+      !isSourceAllowed(matchedDetail.source)
+    ) {
+      return
+    }
+    pdfExportRef.current?.controller.abort()
+    const controller = new AbortController()
+    const seq = ++pdfExportSeqRef.current
+    const exportSource = matchedDetail.source
+    const exportRef = matchedDetail.ref
+    pdfExportRef.current = { controller, source: exportSource }
     setExportingPdf(true)
     try {
-      const blob = await adminApi.exportPaymentBillsPdf([
-        { source: matchedDetail.source, ref: matchedDetail.ref },
-      ])
+      const blob = await adminApi.exportPaymentBillsPdf(
+        [{ source: exportSource, ref: exportRef }],
+        controller.signal
+      )
+      // P1 (R2): Re-verify mount, non-aborted state, and live allowedSources before triggering download/toast
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        seq !== pdfExportSeqRef.current ||
+        !isSourceAllowed(exportSource)
+      ) {
+        return
+      }
       triggerPdfDownload(blob, '365d4u-payment-bills.pdf')
       toast.success(t('PDF 已导出', 'PDF exported'))
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        seq !== pdfExportSeqRef.current ||
+        !isSourceAllowed(exportSource)
+      ) {
+        return
+      }
       toast.error(formatPaymentBillPdfError(err, locale))
     } finally {
-      if (mountedRef.current) setExportingPdf(false)
+      if (mountedRef.current && seq === pdfExportSeqRef.current) {
+        pdfExportRef.current = null
+        setExportingPdf(false)
+      }
     }
   }
 

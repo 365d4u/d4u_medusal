@@ -11,6 +11,7 @@ import {
 import { AlertTriangle, Download, RefreshCw, Search } from 'lucide-react'
 import { adminApi } from '@/lib/api-client'
 import type { CustomOrderRecord, OrderTotalBucket } from '@/lib/admin-types'
+import { formatPhase4OrderError } from '@/lib/phase4-orders-api'
 import {
   formatCurrencyBucketsSummary,
   formatMinorAmount,
@@ -72,7 +73,8 @@ function AllOrdersContent() {
   const [offset, setOffset] = React.useState(0)
 
   const [loading, setLoading] = React.useState(true)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [loadErrorObj, setLoadErrorObj] = React.useState<unknown>(null)
+  const loadError = loadErrorObj ? formatPhase4OrderError(loadErrorObj, locale) : null
   const [rows, setRows] = React.useState<UnifiedOrderRow[]>([])
   const [totalCount, setTotalCount] = React.useState(0)
   const [totalsByCurrency, setTotalsByCurrency] = React.useState<OrderTotalBucket[]>([])
@@ -207,7 +209,7 @@ function AllOrdersContent() {
   const loadPage = React.useCallback(async () => {
     const seq = ++reqSeqRef.current
     setLoading(true)
-    setLoadError(null)
+    setLoadErrorObj(null)
 
     const orderKindParam =
       tab === 'custom' || tab === 'custom_ready'
@@ -285,7 +287,7 @@ function AllOrdersContent() {
       setRows([])
       setTotalCount(0)
       setTotalsByCurrency([])
-      setLoadError(err instanceof Error ? err.message : 'Failed to load orders')
+      setLoadErrorObj(err)
     } finally {
       if (seq === reqSeqRef.current) setLoading(false)
     }

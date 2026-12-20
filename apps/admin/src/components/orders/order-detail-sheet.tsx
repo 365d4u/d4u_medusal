@@ -719,7 +719,7 @@ export function OrderDetailSheet({
                             {getStageDisplayLabel(st.stage_no, locale)}
                           </div>
                           <div className="text-[11px] text-muted-foreground tabular-nums">
-                            {t('权威水位线', 'Threshold')}:{' '}
+                            {t('解锁所需金额', 'Unlock Amount')}:{' '}
                             {formatMoney(st.unlock_threshold_cents, customDetail.order.currency_code)}
                             {st.is_underfunded_after_repricing && (
                               <span className="text-amber-700 ml-1.5">
