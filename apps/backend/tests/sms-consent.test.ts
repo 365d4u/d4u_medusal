@@ -129,14 +129,25 @@ test('store POST allows email-only submissions with null phone and enforces phon
     }
   )
 
-  // Unchecked SMS with invalid phone is rejected
-  assert.deepEqual(
-    await POST(makeReq({ first_name: 'Ana', last_name: 'Chen', email: 'ana@example.com', phone: '123', sms_consent: false }), res),
-    {
-      status: 400,
-      body: { code: 'INVALID_PHONE', message: SMS_CONSENT_ERRORS.INVALID_PHONE },
-    }
-  )
+  // Unchecked and checked SMS with malformed phones (letters, extensions, misplaced plus) are rejected without calling record()
+  const countBeforeInvalidPhones = recorded.length
+  for (const badPhone of ['123', '212abc5550142', '+1 212 555 0142 ext 9', '123+4567890']) {
+    assert.deepEqual(
+      await POST(makeReq({ first_name: 'Ana', last_name: 'Chen', email: 'ana@example.com', phone: badPhone, sms_consent: false }), res),
+      {
+        status: 400,
+        body: { code: 'INVALID_PHONE', message: SMS_CONSENT_ERRORS.INVALID_PHONE },
+      }
+    )
+    assert.deepEqual(
+      await POST(makeReq({ first_name: 'Ana', last_name: 'Chen', email: 'ana@example.com', phone: badPhone, sms_consent: true }), res),
+      {
+        status: 400,
+        body: { code: 'INVALID_PHONE', message: SMS_CONSENT_PHONE_REQUIRED_MESSAGE },
+      }
+    )
+  }
+  assert.equal(recorded.length, countBeforeInvalidPhones)
 
   // Missing email is rejected
   assert.deepEqual(

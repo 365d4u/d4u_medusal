@@ -40,9 +40,10 @@ test('phone normalization enforces raw length, a single leading plus and 7 to 15
   assert.equal(normalizeSmsConsentPhone('+123456789012345'), '+123456789012345')
   assert.equal(normalizeSmsConsentPhone(' '.repeat(25) + '1234567'), '1234567')
   for (const phone of [1234567, '123456', '+1234567890123456', '1234567+', '++1234567', '12+34567',
-    '12+34+567', ' '.repeat(26) + '1234567', 'abcdefg', '1234567\0']) {
+    '12+34+567', '123+4567890', '212abc5550142', '+1 212 555 0142 ext 9', ' '.repeat(26) + '1234567', 'abcdefg', '1234567\0']) {
     assert.equal(normalizeSmsConsentPhone(phone), null)
-    rejects({ phone }, 'INVALID_PHONE', SMS_CONSENT_ERRORS.INVALID_PHONE)
+    rejects({ phone, sms_consent: false }, 'INVALID_PHONE', SMS_CONSENT_ERRORS.INVALID_PHONE)
+    rejects({ phone, sms_consent: true }, 'INVALID_PHONE', SMS_CONSENT_PHONE_REQUIRED_MESSAGE)
   }
 })
 

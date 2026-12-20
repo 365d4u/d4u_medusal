@@ -1277,31 +1277,38 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     )
     assert.equal(upstreamCalls.length, 0)
 
-    // Checked SMS with invalid phone -> same clear SMS phone prompt
-    await page.fill('#sms-consent-phone', '123')
-    await submitBtn.click()
-    await errorBox.waitFor()
-    assert.ok(
-      (await errorBox.innerText()).includes(SMS_CONSENT_PHONE_REQUIRED_MESSAGE)
-    )
-    assert.equal(
-      await page.locator('#sms-consent-phone').getAttribute('aria-invalid'),
-      'true'
-    )
-    assert.equal(upstreamCalls.length, 0)
+    // Checked SMS with invalid phone (short, letters, extension, misplaced plus) -> clear SMS phone prompt
+    for (const badPhone of ['123', '212abc5550142', '+1 212 555 0142 ext 9', '123+4567890']) {
+      await page.fill('#sms-consent-phone', badPhone)
+      await submitBtn.click()
+      await errorBox.waitFor()
+      assert.ok(
+        (await errorBox.innerText()).includes(SMS_CONSENT_PHONE_REQUIRED_MESSAGE),
+        `Expected SMS phone error for checked SMS with "${badPhone}"`
+      )
+      assert.equal(
+        await page.locator('#sms-consent-phone').getAttribute('aria-invalid'),
+        'true'
+      )
+      assert.equal(upstreamCalls.length, 0)
+    }
 
-    // Unchecked SMS with invalid phone -> standard invalid phone message
+    // Unchecked SMS with invalid phone (short, letters, extension, misplaced plus) -> standard invalid phone message
     await page.locator('#sms-consent-sms-opt-in').uncheck()
-    await submitBtn.click()
-    await errorBox.waitFor()
-    assert.ok(
-      (await errorBox.innerText()).includes(SMS_CONSENT_ERRORS.INVALID_PHONE)
-    )
-    assert.equal(
-      await page.locator('#sms-consent-phone').getAttribute('aria-invalid'),
-      'true'
-    )
-    assert.equal(upstreamCalls.length, 0)
+    for (const badPhone of ['123', '212abc5550142', '+1 212 555 0142 ext 9', '123+4567890']) {
+      await page.fill('#sms-consent-phone', badPhone)
+      await submitBtn.click()
+      await errorBox.waitFor()
+      assert.ok(
+        (await errorBox.innerText()).includes(SMS_CONSENT_ERRORS.INVALID_PHONE),
+        `Expected invalid phone error for unchecked SMS with "${badPhone}"`
+      )
+      assert.equal(
+        await page.locator('#sms-consent-phone').getAttribute('aria-invalid'),
+        'true'
+      )
+      assert.equal(upstreamCalls.length, 0)
+    }
 
     // Unchecked SMS with valid optional phone -> saves cleanly without SMS opt-in
     await page.fill('#sms-consent-phone', '+1 212 555 0142')

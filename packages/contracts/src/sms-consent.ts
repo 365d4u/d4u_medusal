@@ -67,7 +67,9 @@ const lengthOf = (text: string) => Array.from(text).length
 
 export function normalizeSmsConsentPhone(raw: unknown): string | null {
   if (typeof raw !== 'string' || lengthOf(raw) > 32 || /[\0\p{Cs}]/u.test(raw)) return null
-  const normalized = raw.replace(/[^0-9+]/g, '')
+  const trimmed = raw.trim()
+  if (!/^\+?[0-9\s().-]+$/.test(trimmed)) return null
+  const normalized = trimmed.replace(/[\s().-]+/g, '')
   return /^\+?[0-9]{7,15}$/.test(normalized) ? normalized : null
 }
 
