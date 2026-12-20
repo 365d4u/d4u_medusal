@@ -1533,13 +1533,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
 
     crispRequests.length = 0
     sessionProbes.length = 0
-    await Promise.all([
-      page.waitForURL((u) => u.pathname === '/pay/inv_spa_300'),
-      page.evaluate(() => {
-        window.history.pushState(null, '', '/pay/inv_spa_300')
-      }),
-    ])
-    await page.waitForLoadState('load')
+    await pushAcrossPaymentBoundary(page, '/pay/inv_spa_300')
     await page.waitForTimeout(150)
     assert.equal(crispRequests.length, 0, 'Hard boundary reload onto /pay/inv_spa_300 must load 0 Crisp scripts')
     assert.equal(sessionProbes.length, 0, '/pay/inv_spa_300 must probe 0 sessions')
