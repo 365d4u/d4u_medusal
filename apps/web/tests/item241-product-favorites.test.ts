@@ -1224,7 +1224,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
 
     // Verify favorites indicator sits strictly BELOW the image frame (never overlaid on jewelry photo)
     const highTicketGeometry = await highTicketCard.evaluate((card) => {
-      const media = card.querySelector<HTMLElement>(':scope > div:first-child')
+      const media = card.querySelector<HTMLElement>(':scope > a[href^="/product/"] > div:last-child')
       const fav = card.querySelector<HTMLElement>('[data-card-favorites="true"]')
       if (!media || !fav) return null
       const mRect = media.getBoundingClientRect()
