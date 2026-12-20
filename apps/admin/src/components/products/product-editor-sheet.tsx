@@ -70,6 +70,9 @@ import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
   phase4CatalogApi,
+  resolveProductBoundDisabledSalesChannels,
+  resolveSalesChannelMode,
+  resolveSalesChannelSubmitPayload,
   validateProductDetailIntegrity,
   type AdminSalesChannel,
   type Phase4ProductDetail,
@@ -607,13 +610,56 @@ export function ProductEditorSheet({
     attrsLoadState.loadedProductId === activeId &&
     attrs !== null
 
-  React.useEffect(() => {
-    if (!open || activeId || salesChannelsDirty) return
-    if (
+  const salesChannelMode = React.useMemo(
+    () => resolveSalesChannelMode(salesChannels),
+    [salesChannels]
+  )
+  const selectableSalesChannels = salesChannelMode.selectableChannels
+  const selectableSalesChannelIdSet = React.useMemo(
+    () => new Set(selectableSalesChannels.map(sc => sc.id)),
+    [selectableSalesChannels]
+  )
+  const selectedEnabledSalesChannelIds = React.useMemo(
+    () => selectedSalesChannelIds.filter(id => selectableSalesChannelIdSet.has(id)),
+    [selectedSalesChannelIds, selectableSalesChannelIdSet]
+  )
+  const productBoundDisabledSalesChannels = React.useMemo(
+    () =>
+      salesChannelsStatus === 'loaded'
+        ? resolveProductBoundDisabledSalesChannels(
+            product?.sales_channels,
+            selectableSalesChannels
+          )
+        : [],
+    [salesChannelsStatus, product?.sales_channels, selectableSalesChannels]
+  )
+  const activeBoundDisabledSalesChannels = React.useMemo(
+    () =>
+      productBoundDisabledSalesChannels.filter(sc =>
+        selectedSalesChannelIds.includes(sc.id)
+      ),
+    [productBoundDisabledSalesChannels, selectedSalesChannelIds]
+  )
+  const productWasUnassignedInSingleMode = Boolean(
+    activeId &&
+      product &&
       salesChannelsStatus === 'loaded' &&
-      defaultCreateSalesChannelIds.length > 0 &&
-      selectedSalesChannelIds.length === 0
-    ) {
+      salesChannelMode.kind === 'single_locked' &&
+      !product.sales_channels?.some(sc => sc.id === salesChannelMode.soleChannel.id) &&
+      productBoundDisabledSalesChannels.length === 0
+  )
+
+  React.useEffect(() => {
+    if (!open || salesChannelsStatus !== 'loaded') return
+    if (salesChannelMode.kind === 'single_locked') {
+      const soleId = salesChannelMode.soleChannel.id
+      setSelectedSalesChannelIds(prev =>
+        prev.length === 1 && prev[0] === soleId ? prev : [soleId]
+      )
+      return
+    }
+    if (activeId || salesChannelsDirty) return
+    if (defaultCreateSalesChannelIds.length > 0 && selectedSalesChannelIds.length === 0) {
       setSelectedSalesChannelIds(defaultCreateSalesChannelIds)
     }
   }, [
@@ -621,20 +667,40 @@ export function ProductEditorSheet({
     activeId,
     salesChannelsDirty,
     salesChannelsStatus,
+    salesChannelMode,
     defaultCreateSalesChannelIds,
     selectedSalesChannelIds.length,
   ])
 
-  const defaultChannelUnresolved = Boolean(
-    !activeId &&
-      salesChannelsStatus === 'loaded' &&
-      defaultSalesChannelId &&
-      !salesChannels.some(sc => sc.id === defaultSalesChannelId)
+  const basicBlockedByChannelsLoading = salesChannelsStatus === 'loading'
+  // P1-C: Strictly keep Create locked until sales channels resolve (retry only; no bypass!)
+  const createBlockedByChannelsError = !activeId && salesChannelsStatus === 'error'
+  const blockedByZeroSalesChannels =
+    salesChannelsStatus === 'loaded' && salesChannelMode.kind === 'empty'
+  const salesChannelSubmitCheck = React.useMemo(() => {
+    if (salesChannelsStatus !== 'loaded') return null
+    return resolveSalesChannelSubmitPayload({
+      mode: activeId ? 'edit' : 'create',
+      salesChannels: selectableSalesChannels,
+      selectedSalesChannelIds,
+      dirty: salesChannelsDirty,
+      hasExplicitProductChannels: Boolean(activeId && Array.isArray(product?.sales_channels)),
+    })
+  }, [
+    salesChannelsStatus,
+    activeId,
+    selectableSalesChannels,
+    selectedSalesChannelIds,
+    salesChannelsDirty,
+    product?.sales_channels,
+  ])
+  const blockedByEmptyMultiChannelSelection = Boolean(
+    salesChannelsStatus === 'loaded' &&
+      salesChannelMode.kind === 'multi_select' &&
+      salesChannelSubmitCheck &&
+      !salesChannelSubmitCheck.ok &&
+      salesChannelSubmitCheck.reason === 'empty_selection'
   )
-  const createBlockedByChannelsLoading = !activeId && salesChannelsStatus === 'loading'
-  // P1-C: Strictly keep Create locked until default sales channel resolves (retry only; no bypass!)
-  const createBlockedByChannelsError =
-    !activeId && (salesChannelsStatus === 'error' || defaultChannelUnresolved)
 
   React.useEffect(() => {
     if (!lastDeletedTagId) return
@@ -670,11 +736,19 @@ export function ProductEditorSheet({
   }
 
   const handleToggleSalesChannel = (channelId: string, checked: boolean) => {
+    if (salesChannelMode.kind !== 'multi_select') return
+    if (!selectableSalesChannelIdSet.has(channelId)) return
     setSalesChannelsDirty(true)
     setSelectedSalesChannelIds(prev => {
       if (checked) return prev.includes(channelId) ? prev : [...prev, channelId]
       return prev.filter(id => id !== channelId)
     })
+  }
+
+  const handleRemoveDisabledSalesChannel = (channelId: string) => {
+    if (salesChannelMode.kind !== 'multi_select') return
+    setSalesChannelsDirty(true)
+    setSelectedSalesChannelIds(prev => prev.filter(id => id !== channelId))
   }
 
   const handleSaveBasic = async (e: React.FormEvent) => {
@@ -695,22 +769,49 @@ export function ProductEditorSheet({
 
     const seq = reqSeqRef.current
 
-    if (!activeId) {
-      // P1-4: Never submit create while default store sales channels are still loading or failed unconfirmed!
-      if (salesChannelsStatus === 'loading') {
-        toast.error(
-          t(
-            '正在加载店铺默认销售渠道，请稍候后再创建商品',
-            'Still loading store default sales channel; please wait before creating.'
-          )
+    if (salesChannelsStatus === 'loading') {
+      toast.error(
+        t(
+          '正在加载可用销售渠道，请稍候后再保存商品',
+          'Still loading available sales channels; please wait before saving.'
         )
-        return
-      }
-      if (createBlockedByChannelsError) {
+      )
+      return
+    }
+
+    const channelSubmitResolution =
+      salesChannelsStatus === 'loaded'
+        ? resolveSalesChannelSubmitPayload({
+            mode: activeId ? 'edit' : 'create',
+            salesChannels: selectableSalesChannels,
+            selectedSalesChannelIds,
+            dirty: salesChannelsDirty,
+            hasExplicitProductChannels: Boolean(activeId && Array.isArray(product?.sales_channels)),
+          })
+        : null
+
+    if (channelSubmitResolution && !channelSubmitResolution.ok) {
+      toast.error(
+        channelSubmitResolution.reason === 'no_enabled_channels'
+          ? t(
+              '当前站点暂无可用销售渠道，已暂停保存以防商品无法在前台展示，请重试或联系管理员',
+              'No active sales channels are available. Saving is paused; retry or contact an administrator.'
+            )
+          : t(
+              '请至少勾选 1 个启用中的销售渠道后再保存',
+              'Select at least 1 active sales channel before saving.'
+            )
+      )
+      return
+    }
+
+    if (!activeId) {
+      // P1-4: Never submit create while sales channels failed unconfirmed!
+      if (createBlockedByChannelsError || !channelSubmitResolution || !channelSubmitResolution.ok) {
         toast.error(
           t(
-            '店铺默认销售渠道未能解析，请先点击「重试」加载成功后再创建商品',
-            'Store default sales channel could not be resolved. Retry loading before creating.'
+            '销售渠道尚未加载成功，请先点击「重试」后再创建商品',
+            'Sales channels could not be loaded. Retry before creating.'
           )
         )
         return
@@ -754,9 +855,7 @@ export function ProductEditorSheet({
         description: description.trim() || null,
         categories: selectedCategoryIds.map(id => ({ id })),
         tags: selectedTagIds.map(id => ({ id })),
-        ...(selectedSalesChannelIds.length > 0 || salesChannelsDirty
-          ? { sales_channels: selectedSalesChannelIds.map(id => ({ id })) }
-          : {}),
+        sales_channels: channelSubmitResolution.salesChannelIds.map(id => ({ id })),
         options: [{ title: builtVariants.optionTitle, values: builtVariants.values }],
         variants: builtVariants.variants,
       }
@@ -781,9 +880,16 @@ export function ProductEditorSheet({
       return
     }
 
-    // Update existing product (P1-2: preserve 4-state status; P0-5: omit untouched categories/tags/sales_channels!)
+    // Update existing product (P1-2: preserve 4-state status; P0-5: omit untouched categories/tags;
+    // single-channel mode always enforces the sole active channel!)
     const targetId = activeId
     if (inFlightBasicSaves.has(targetId)) return
+
+    const includeSalesChannels = Boolean(
+      channelSubmitResolution?.ok && channelSubmitResolution.includeInPayload
+    )
+    const nextSalesChannelIds =
+      channelSubmitResolution?.ok ? channelSubmitResolution.salesChannelIds : selectedSalesChannelIds
 
     const payload: Record<string, unknown> = {
       title: cleanTitle,
@@ -793,8 +899,8 @@ export function ProductEditorSheet({
       description: description.trim() || null,
       ...(categoriesDirty ? { categories: selectedCategoryIds.map(id => ({ id })) } : {}),
       ...(tagsDirty ? { tags: selectedTagIds.map(id => ({ id })) } : {}),
-      ...(salesChannelsDirty
-        ? { sales_channels: selectedSalesChannelIds.map(id => ({ id })) }
+      ...(includeSalesChannels
+        ? { sales_channels: nextSalesChannelIds.map(id => ({ id })) }
         : {}),
     }
 
@@ -828,10 +934,12 @@ export function ProductEditorSheet({
             }),
           }
         : {}),
-      ...(salesChannelsDirty
+      ...(includeSalesChannels
         ? {
-            sales_channels: selectedSalesChannelIds.map(id => {
-              const found = salesChannels.find(sc => sc.id === id)
+            sales_channels: nextSalesChannelIds.map(id => {
+              const found =
+                selectableSalesChannels.find(sc => sc.id === id) ||
+                (product?.sales_channels || []).find(sc => sc.id === id)
               return found ? { id: found.id, name: found.name } : { id, name: id }
             }),
           }
@@ -1624,29 +1732,42 @@ export function ProductEditorSheet({
 
                       <Separator />
 
-                      {/* Sales Channels Multi-Select (Auto-defaults to Store's default_sales_channel_id on create) */}
+                      {/* Sales Channels (Single-channel read-only lock, multi-channel guarded select, 0-channel block) */}
                       <div className="space-y-2" data-testid="product-sales-channels-section">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-1.5">
                             <Store className="h-3.5 w-3.5 text-muted-foreground" />
                             <Label>{t('销售渠道', 'Sales Channels')}</Label>
                           </div>
-                          <span className="text-xs text-muted-foreground tabular-nums">
-                            {t(`已选 ${selectedSalesChannelIds.length} 个`, `${selectedSalesChannelIds.length} selected`)}
-                          </span>
+                          {salesChannelsStatus === 'loaded' &&
+                            salesChannelMode.kind === 'single_locked' && (
+                              <span
+                                className="text-xs text-muted-foreground"
+                                data-testid="sales-channel-mode-label"
+                              >
+                                {t('默认锁定', 'Default Locked')}
+                              </span>
+                            )}
+                          {salesChannelsStatus === 'loaded' &&
+                            salesChannelMode.kind === 'multi_select' && (
+                              <span className="text-xs text-muted-foreground tabular-nums">
+                                {t(
+                                  `已选 ${selectedEnabledSalesChannelIds.length} 个`,
+                                  `${selectedEnabledSalesChannelIds.length} selected`
+                                )}
+                              </span>
+                            )}
                         </div>
 
                         {salesChannelsStatus === 'loading' ? (
                           <div className="space-y-2" data-testid="sales-channels-loading-hint">
                             <Skeleton className="h-14 w-full" />
-                            {!activeId && (
-                              <p className="text-xs text-muted-foreground">
-                                {t(
-                                  '正在解析店铺默认销售渠道，加载完成后即可创建商品...',
-                                  'Resolving store default sales channel before product creation...'
-                                )}
-                              </p>
-                            )}
+                            <p className="text-xs text-muted-foreground">
+                              {t(
+                                '正在加载可用销售渠道，加载完成后即可保存商品...',
+                                'Loading available sales channels before saving...'
+                              )}
+                            </p>
                           </div>
                         ) : salesChannelsStatus === 'error' ? (
                           <Alert variant="destructive" data-testid="editor-sales-channels-error">
@@ -1654,7 +1775,10 @@ export function ProductEditorSheet({
                             <AlertDescription className="flex items-center justify-between gap-2">
                               <span>
                                 {salesChannelsError ||
-                                  t('销售渠道加载失败，请重试后创建商品', 'Failed to load sales channels; retry before creating.')}
+                                  t(
+                                    '销售渠道加载失败，请重试后再操作',
+                                    'Failed to load sales channels; please retry.'
+                                  )}
                               </span>
                               <Button
                                 type="button"
@@ -1668,14 +1792,141 @@ export function ProductEditorSheet({
                               </Button>
                             </AlertDescription>
                           </Alert>
-                        ) : salesChannels.length === 0 ? (
-                          <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
-                            {t('暂无可用销售渠道。', 'No sales channels available.')}
+                        ) : salesChannelMode.kind === 'empty' ? (
+                          <div className="space-y-2">
+                            <Alert
+                              variant="destructive"
+                              data-testid="editor-sales-channels-empty-error"
+                            >
+                              <AlertTriangle className="h-4 w-4" />
+                              <AlertTitle>
+                                {t('暂无可用销售渠道', 'No Active Sales Channel Available')}
+                              </AlertTitle>
+                              <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  {t(
+                                    '当前站点未找到启用中的销售渠道，已暂停保存以防商品归属空渠道而无法在前台展示。请重试或联系管理员检查渠道配置。',
+                                    'No active sales channels are available. Saving is paused so products are not left unlisted. Retry or contact an administrator.'
+                                  )}
+                                </span>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={onRetrySalesChannels}
+                                  data-testid="editor-sales-channels-retry-btn"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  {t('重试', 'Retry')}
+                                </Button>
+                              </AlertDescription>
+                            </Alert>
+                            {productBoundDisabledSalesChannels.length > 0 && (
+                              <div
+                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3.5 py-2.5 space-y-1.5"
+                                data-testid="sales-channel-disabled-bound-notice"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {productBoundDisabledSalesChannels.map(sc => (
+                                    <span
+                                      key={sc.id}
+                                      data-testid={`sales-channel-disabled-item-${sc.id}`}
+                                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-xs text-muted-foreground"
+                                    >
+                                      <span>{sc.name}</span>
+                                      <Badge variant="muted" className="text-[10px] px-1.5 py-0">
+                                        {t('已停用', 'Disabled')}
+                                      </Badge>
+                                    </span>
+                                  ))}
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                  {t(
+                                    '该商品仅关联已停用渠道，待站点启用正式渠道后即可重新保存迁移。',
+                                    'This product is linked only to disabled channel(s) and can be migrated once an active channel is available.'
+                                  )}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        ) : salesChannelMode.kind === 'single_locked' ? (
+                          <div className="space-y-2">
+                            <div
+                              className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-3"
+                              data-testid="sales-channel-single-locked"
+                              data-channel-id={salesChannelMode.soleChannel.id}
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Lock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                                <span
+                                  className="text-sm font-medium text-foreground"
+                                  data-testid="sales-channel-locked-name"
+                                >
+                                  {salesChannelMode.soleChannel.name}
+                                </span>
+                                <Badge
+                                  variant="secondary"
+                                  className="border border-[#E5E2DC] bg-[#FFFFFF] text-[10px] font-medium text-foreground px-1.5 py-0"
+                                  data-testid={`sales-channel-default-badge-${salesChannelMode.soleChannel.id}`}
+                                >
+                                  {t('默认渠道', 'Default Channel')}
+                                </Badge>
+                              </div>
+                              <p
+                                className="mt-1 text-xs text-muted-foreground"
+                                data-testid="sales-channel-locked-hint"
+                              >
+                                {t(
+                                  '当前站点默认归属此渠道',
+                                  'This storefront assigns all products to this channel by default.'
+                                )}
+                              </p>
+                            </div>
+
+                            {productWasUnassignedInSingleMode && (
+                              <p
+                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-2 text-xs text-muted-foreground"
+                                data-testid="sales-channel-auto-assign-notice"
+                              >
+                                {t(
+                                  '该商品此前未归属渠道，保存基础信息时将自动归属至当前默认渠道。',
+                                  'This product had no assigned channel and will be linked to this default channel on save.'
+                                )}
+                              </p>
+                            )}
+
+                            {productBoundDisabledSalesChannels.length > 0 && (
+                              <div
+                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3.5 py-2.5 space-y-1.5"
+                                data-testid="sales-channel-disabled-bound-notice"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {productBoundDisabledSalesChannels.map(sc => (
+                                    <span
+                                      key={sc.id}
+                                      data-testid={`sales-channel-disabled-item-${sc.id}`}
+                                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-xs text-muted-foreground"
+                                    >
+                                      <span>{sc.name}</span>
+                                      <Badge variant="muted" className="text-[10px] px-1.5 py-0">
+                                        {t('已停用', 'Disabled')}
+                                      </Badge>
+                                    </span>
+                                  ))}
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                  {t(
+                                    '该商品曾绑定以上已停用渠道，保存基础信息后将自动迁移至当前默认渠道并移除停用绑定。',
+                                    'This product was linked to the disabled channel(s) above. Saving basic info will migrate it to the default channel and remove disabled links.'
+                                  )}
+                                </p>
+                              </div>
+                            )}
                           </div>
                         ) : (
-                          <div className="space-y-2">
-                            <div className="rounded-lg border border-border bg-muted/40 p-2 space-y-1">
-                              {salesChannels.map(sc => {
+                          <div className="space-y-2" data-testid="sales-channel-multi-list">
+                            <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-2 space-y-1">
+                              {selectableSalesChannels.map(sc => {
                                 const checked = selectedSalesChannelIds.includes(sc.id)
                                 const isStoreDefault = Boolean(
                                   defaultSalesChannelId && sc.id === defaultSalesChannelId
@@ -1683,7 +1934,7 @@ export function ProductEditorSheet({
                                 return (
                                   <label
                                     key={sc.id}
-                                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent cursor-pointer"
+                                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-[#FFFFFF] cursor-pointer"
                                   >
                                     <Checkbox
                                       checked={checked}
@@ -1702,27 +1953,72 @@ export function ProductEditorSheet({
                                         className="text-[10px] px-1.5 py-0"
                                         data-testid={`sales-channel-default-badge-${sc.id}`}
                                       >
-                                        {t('店铺主渠道', 'Store Default')}
-                                      </Badge>
-                                    )}
-                                    {sc.is_disabled && (
-                                      <Badge variant="muted" className="ml-auto text-[10px] px-1.5 py-0">
-                                        {t('已停用', 'Disabled')}
+                                        {t('默认渠道', 'Default Channel')}
                                       </Badge>
                                     )}
                                   </label>
                                 )
                               })}
                             </div>
-                            {selectedSalesChannelIds.length === 0 && (
+
+                            {activeBoundDisabledSalesChannels.length > 0 && (
+                              <div
+                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-2.5 space-y-2"
+                                data-testid="sales-channel-disabled-bound-notice"
+                              >
+                                <p className="text-xs text-muted-foreground">
+                                  {t(
+                                    '历史关联的已停用渠道（仅展示以便移除，不可新增勾选）',
+                                    'Previously linked disabled channel(s) — read-only, remove to migrate'
+                                  )}
+                                </p>
+                                <div className="space-y-1.5">
+                                  {activeBoundDisabledSalesChannels.map(sc => (
+                                    <div
+                                      key={sc.id}
+                                      data-testid={`sales-channel-disabled-item-${sc.id}`}
+                                      className="flex items-center justify-between gap-2 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 py-1.5 text-xs"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="truncate text-muted-foreground">
+                                          {sc.name}
+                                        </span>
+                                        <Badge variant="muted" className="text-[10px] px-1.5 py-0">
+                                          {t('已停用', 'Disabled')}
+                                        </Badge>
+                                      </div>
+                                      {canWriteNative && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-6 px-2 text-[11px] bg-[#FFFFFF]"
+                                          data-testid={`remove-disabled-sales-channel-${sc.id}`}
+                                          onClick={() => handleRemoveDisabledSalesChannel(sc.id)}
+                                        >
+                                          {t('移除', 'Remove')}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {selectedEnabledSalesChannelIds.length === 0 && (
                               <p
                                 className="text-xs text-amber-700"
                                 data-testid="sales-channel-empty-warning"
                               >
-                                {t(
-                                  '未挂靠任何销售渠道时，前台商店无法检索该商品。',
-                                  'Storefront cannot display this product unless linked to a sales channel.'
-                                )}
+                                {blockedByEmptyMultiChannelSelection
+                                  ? t(
+                                      '请至少勾选 1 个启用中的销售渠道后再保存，避免商品从前台下架。',
+                                      'Select at least 1 active sales channel before saving so the product remains visible on the storefront.'
+                                    )
+                                  : t(
+                                      '未归属任何启用中的销售渠道时，前台商店无法展示该商品。',
+                                      'Storefront cannot display this product unless linked to an active sales channel.'
+                                    )}
                               </p>
                             )}
                           </div>
@@ -1939,18 +2235,20 @@ export function ProductEditorSheet({
                           disabled={
                             savingBasic ||
                             !isProductLoaded ||
-                            createBlockedByChannelsLoading ||
-                            createBlockedByChannelsError
+                            basicBlockedByChannelsLoading ||
+                            createBlockedByChannelsError ||
+                            blockedByZeroSalesChannels ||
+                            blockedByEmptyMultiChannelSelection
                           }
                           data-testid="save-product-basic-btn"
                         >
-                          {(savingBasic || createBlockedByChannelsLoading) && (
+                          {(savingBasic || basicBlockedByChannelsLoading) && (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           )}
-                          {activeId
-                            ? t('保存基础信息', 'Save Basic Info')
-                            : createBlockedByChannelsLoading
-                              ? t('等待渠道加载...', 'Loading Channels...')
+                          {basicBlockedByChannelsLoading
+                            ? t('等待渠道加载...', 'Loading Channels...')
+                            : activeId
+                              ? t('保存基础信息', 'Save Basic Info')
                               : t('创建商品', 'Create Product')}
                         </Button>
                       )}

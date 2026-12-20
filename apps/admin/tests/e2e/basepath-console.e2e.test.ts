@@ -913,6 +913,15 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
       await page.waitForSelector('[data-testid="edit-product-btn-prod_bp_01"]')
       await page.click('[data-testid="edit-product-btn-prod_bp_01"]')
       await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.waitForSelector('[data-testid="sales-channel-single-locked"]')
+      assert.equal(
+        await page.locator('[data-testid="sales-channel-locked-name"]').textContent(),
+        'Subpath Storefront'
+      )
+      assert.equal(
+        await page.locator('[data-testid="product-sales-channels-section"] button[role="checkbox"]').count(),
+        0
+      )
       await page.click('[data-testid="product-sheet-tab-media"]')
       await page.waitForSelector('[data-testid="product-image-file-input"]')
       await page.setInputFiles('[data-testid="product-image-file-input"]', {

@@ -13,10 +13,12 @@ import {
   enqueueInventoryLevelWrite,
   extractVariantOptionMap,
   extractVariantPrimaryInventoryItem,
+  filterSelectableSalesChannels,
   getLatestConfirmedInventoryItem,
   getRememberedVariantInventoryLinks,
   hasBareFieldToken,
   isInventoryWriteInFlight,
+  isSalesChannelSelectable,
   isValidRequiredQuantity,
   markPendingVariantInventoryRestore,
   mergeAuthoritativeInventoryItemsIntoVariants,
@@ -32,6 +34,9 @@ import {
   resetInventoryWriteQueueForTests,
   resolveDefaultCreateSalesChannelIds,
   resolveInventoryLevelMutation,
+  resolveProductBoundDisabledSalesChannels,
+  resolveSalesChannelMode,
+  resolveSalesChannelSubmitPayload,
   resolveStoreDefaults,
   resolveVariantInventoryRestorePlan,
   subscribeInventoryWriteEvents,
@@ -96,7 +101,7 @@ test('resolveDefaultCreateSalesChannelIds picks store default_sales_channel_id (
     'Must select 365D4U Storefront, never the empty Default Sales Channel'
   )
 
-  // Missing default_sales_channel_id must NOT guess Default Sales Channel
+  // Missing default_sales_channel_id with >1 enabled channels must NOT guess
   assert.deepEqual(
     resolveDefaultCreateSalesChannelIds(
       [{ id: 'store_02', name: 'No Default', default_sales_channel_id: null }],
@@ -105,13 +110,173 @@ test('resolveDefaultCreateSalesChannelIds picks store default_sales_channel_id (
     []
   )
 
-  // Disabled default channel must NOT be auto-selected
+  // Disabled default channel with >=2 other enabled channels must NOT guess
   assert.deepEqual(
     resolveDefaultCreateSalesChannelIds(stores, [
       { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: false },
+      { id: 'sc_wholesale', name: 'Wholesale', is_disabled: false },
       { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: true },
     ]),
     []
+  )
+})
+
+test('Single sales channel guard filters disabled/soft-deleted channels, locks sole enabled channel, restores multi-select, and blocks 0 enabled channels', () => {
+  const rawMixed: AdminSalesChannel[] = [
+    { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+    { id: 'sc_soft_deleted', name: 'Legacy Deleted', is_disabled: false, deleted_at: '2026-12-19T00:00:00Z' },
+    { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: false },
+    { id: 'sc_365d_storefront', name: '365D4U Storefront Duplicate', is_disabled: false },
+  ]
+
+  assert.equal(isSalesChannelSelectable(rawMixed[0]), false)
+  assert.equal(isSalesChannelSelectable(rawMixed[1]), false)
+  assert.equal(isSalesChannelSelectable(rawMixed[2]), true)
+
+  const selectableSingle = filterSelectableSalesChannels(rawMixed)
+  assert.deepEqual(
+    selectableSingle.map(sc => sc.id),
+    ['sc_365d_storefront']
+  )
+
+  // 1 enabled channel -> single_locked mode
+  const singleMode = resolveSalesChannelMode(rawMixed)
+  assert.equal(singleMode.kind, 'single_locked')
+  if (singleMode.kind === 'single_locked') {
+    assert.equal(singleMode.soleChannel.id, 'sc_365d_storefront')
+  }
+
+  // Single enabled channel auto-selects on create even if store has no default_sales_channel_id
+  assert.deepEqual(
+    resolveDefaultCreateSalesChannelIds(
+      [{ id: 'store_no_def', name: 'Store', default_sales_channel_id: null }],
+      rawMixed
+    ),
+    ['sc_365d_storefront']
+  )
+
+  // Single enabled channel ALWAYS submits [soleChannel.id] for create, normal edit, unassigned edit, and disabled-bound edit
+  for (const params of [
+    { mode: 'create' as const, selectedSalesChannelIds: [], dirty: false },
+    { mode: 'edit' as const, selectedSalesChannelIds: ['sc_365d_storefront'], dirty: false },
+    { mode: 'edit' as const, selectedSalesChannelIds: [], dirty: false, hasExplicitProductChannels: true },
+    { mode: 'edit' as const, selectedSalesChannelIds: ['sc_default_empty'], dirty: false, hasExplicitProductChannels: true },
+  ]) {
+    assert.deepEqual(
+      resolveSalesChannelSubmitPayload({ ...params, salesChannels: rawMixed }),
+      { ok: true, includeInPayload: true, salesChannelIds: ['sc_365d_storefront'] }
+    )
+  }
+
+  // Bound disabled channel detection on historical products
+  const boundDisabled = resolveProductBoundDisabledSalesChannels(
+    [
+      { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+      { id: 'sc_removed_legacy', name: 'Removed Channel' },
+      { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: false },
+    ],
+    selectableSingle
+  )
+  assert.deepEqual(
+    boundDisabled.map(sc => sc.id),
+    ['sc_default_empty', 'sc_removed_legacy']
+  )
+
+  // 0 enabled channels -> empty mode & blocks BOTH create and edit
+  const allDisabled: AdminSalesChannel[] = [
+    { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+    { id: 'sc_deleted', name: 'Deleted', deleted_at: '2026-12-20T00:00:00Z' },
+  ]
+  assert.equal(resolveSalesChannelMode(allDisabled).kind, 'empty')
+  assert.equal(resolveSalesChannelMode([]).kind, 'empty')
+  assert.deepEqual(resolveDefaultCreateSalesChannelIds([], allDisabled), [])
+  assert.deepEqual(
+    resolveSalesChannelSubmitPayload({
+      mode: 'create',
+      salesChannels: allDisabled,
+      selectedSalesChannelIds: ['sc_default_empty'],
+      dirty: false,
+    }),
+    { ok: false, reason: 'no_enabled_channels' }
+  )
+  assert.deepEqual(
+    resolveSalesChannelSubmitPayload({
+      mode: 'edit',
+      salesChannels: [],
+      selectedSalesChannelIds: ['sc_365d_storefront'],
+      dirty: false,
+    }),
+    { ok: false, reason: 'no_enabled_channels' }
+  )
+
+  // >1 enabled channels -> multi_select mode with anti-zero validation
+  const multiChannels: AdminSalesChannel[] = [
+    { id: 'sc_default_empty', name: 'Default Sales Channel', is_disabled: true },
+    { id: 'sc_365d_storefront', name: '365D4U Storefront', is_disabled: false },
+    { id: 'sc_wholesale', name: 'Wholesale Portal', is_disabled: false },
+  ]
+  const multiMode = resolveSalesChannelMode(multiChannels)
+  assert.equal(multiMode.kind, 'multi_select')
+  assert.deepEqual(
+    multiMode.selectableChannels.map(sc => sc.id),
+    ['sc_365d_storefront', 'sc_wholesale']
+  )
+
+  // Multi-select blocks empty enabled selection on create, dirty edit, and explicit-empty edit
+  assert.deepEqual(
+    resolveSalesChannelSubmitPayload({
+      mode: 'create',
+      salesChannels: multiChannels,
+      selectedSalesChannelIds: [],
+      dirty: false,
+    }),
+    { ok: false, reason: 'empty_selection' }
+  )
+  assert.deepEqual(
+    resolveSalesChannelSubmitPayload({
+      mode: 'edit',
+      salesChannels: multiChannels,
+      selectedSalesChannelIds: [],
+      dirty: true,
+      hasExplicitProductChannels: true,
+    }),
+    { ok: false, reason: 'empty_selection' }
+  )
+  assert.deepEqual(
+    resolveSalesChannelSubmitPayload({
+      mode: 'edit',
+      salesChannels: multiChannels,
+      selectedSalesChannelIds: ['sc_default_empty'],
+      dirty: false,
+      hasExplicitProductChannels: true,
+    }),
+    { ok: false, reason: 'empty_selection' }
+  )
+  // Multi-select untouched legacy payload without explicit product channels omits sales_channels cleanly
+  assert.deepEqual(
+    resolveSalesChannelSubmitPayload({
+      mode: 'edit',
+      salesChannels: multiChannels,
+      selectedSalesChannelIds: [],
+      dirty: false,
+      hasExplicitProductChannels: false,
+    }),
+    { ok: true, includeInPayload: false, salesChannelIds: [] }
+  )
+  // Multi-select valid dirty edit sends selected channels
+  assert.deepEqual(
+    resolveSalesChannelSubmitPayload({
+      mode: 'edit',
+      salesChannels: multiChannels,
+      selectedSalesChannelIds: ['sc_365d_storefront', 'sc_wholesale'],
+      dirty: true,
+      hasExplicitProductChannels: true,
+    }),
+    {
+      ok: true,
+      includeInPayload: true,
+      salesChannelIds: ['sc_365d_storefront', 'sc_wholesale'],
+    }
   )
 })
 
