@@ -10,6 +10,8 @@
 
 正式站已验证设备授权及撤销、查询新旧订单、销售与收入报表、商品查询、创建和丢弃草稿。设备配对接口使用 www，网页登录使用 [madmin](https://madmin.365d4u.com/app/login)。如果手机之前配对的是 WordPress 站点，需要重新授权。旧 WordPress 设备凭据不会被复制到 Medusa。
 
+Woo iOS 23.3 在员工登录成功后向 `/?rest_route=/wp/v2/users/me/application-passwords` 申请设备授权，还会通过 `/?rest_route=/` 识别店铺。[www 的 Nginx 配置](../deploy/domains/www-woo-mobile.inc) 仅对首页首个参数为 `rest_route` 的指定移动端路径做内部改写，复用 `/wp-json/` 的鉴权、限流和日志保护。保留原请求方法、正文和其余查询参数。若旧版 iPhone 提示无法获取应用密码，先核对该地址未登录时是否返回 401 JSON，返回商城 HTML 表示未命中接口。可在装有 Nginx 的 Linux 环境运行 `python3 scripts/probe-woo-mobile-nginx.py` 做隔离验证。
+
 首页业绩、热销产品、订单搜索和订单详情沿用后台订单权限。拥有全店订单读取权限的员工可以查看 Medusa 和已迁移的 Woo 历史订单。其余员工可以查看本人在 App 和后台开出的账单。店铺按付款日期统计销售，待付款账单可搜索，实际收款后计入销售额。自定义金额计入销售额，热销榜只统计关联商品的销售数量。
 
 订单搜索支持完整单号（可带 `#`）、客户姓名、邮箱、电话、地址、交易号、商品名称和手工填写的项目名。如果完整数字命中可见单号，结果只显示该单，避免其他订单的交易号恰好包含同一串数字。

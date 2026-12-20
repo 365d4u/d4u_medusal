@@ -2,6 +2,20 @@
 # adapters only. Keep the existing ^~ order and CRM routes and PayPal callback.
 add_header Link '<https://www.365d4u.com/wp-json/>; rel="https://api.w.org/"' always;
 
+# Woo iOS 23.3 puts the REST path first in the homepage query. Internally
+# select the same protected locations as /wp-json/, keeping the HTTP method,
+# body and remaining query. Only accept the mobile API paths on the site root.
+if ($request_uri ~ "(?x)^/[?]rest_route=(?<d4u_woo_route> / | /(?:
+      wp/v2/users/me(?:/application-passwords(?:/[a-f0-9-]{36})?)?
+    | wc/v3/(?:system_status|products|orders(?:/[0-9]+(?:/notes)?)?|reports/orders/totals)
+    | wc/v3/settings/(?:general|wc_admin(?:/[a-z0-9_]+)?)
+    | wc-analytics/(?:leaderboards(?:/products)?|reports/(?:products|(?:orders|revenue)/stats))
+    | wc-admin/onboarding/tasks
+)/?)(?:&(?<d4u_woo_params>.*))?$") {
+    set $args $d4u_woo_params;
+    rewrite ^/$ /wp-json$d4u_woo_route last;
+}
+
 location ~ ^/(?:wp-login[.]php|xmlrpc[.]php|wp-admin(?:/?|/authorize-application[.]php|/admin-ajax[.]php))$ {
     access_log off;
     error_log /dev/null crit;
