@@ -62,6 +62,7 @@ import {
   StoreApiError,
   subscribeSessionChanges,
 } from '@/lib/store-api'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface AddressFormState {
   first_name: string
@@ -1619,8 +1620,8 @@ export function CheckoutPageClient() {
               ) : shippingOptions.length === 0 ? (
                 <Alert variant="warning" title="No Delivery Methods Available">
                   We could not find a delivery method for the selected shipping
-                  destination. Please verify your address or contact
-                  support@custom365d.com.
+                  destination. Please verify your address or contact{' '}
+                  {SITE_CONTACT_CONFIG.email.displayValue}.
                 </Alert>
               ) : (
                 <div
@@ -1740,7 +1741,7 @@ export function CheckoutPageClient() {
               ) : enabledPaymentMethods.length === 0 ? (
                 <Alert variant="warning" title="Online Payment Unavailable">
                   No online payment methods are currently enabled for this
-                  region. Please contact support@custom365d.com.
+                  region. Please contact {SITE_CONTACT_CONFIG.email.displayValue}.
                 </Alert>
               ) : (
                 <div

@@ -47,6 +47,7 @@ import {
   subscribeSessionChanges,
 } from '@/lib/store-api'
 import { trackPaymentCardViewed } from '@/lib/tracking'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface InvoiceCheckoutClientProps {
   token: string
@@ -425,7 +426,7 @@ export function InvoiceCheckoutClient({
       if (selectedProvider === 'pp_paypal_paypal') {
         const approvalUrl = session.data?.approval_url?.trim()
         if (!approvalUrl || !isAllowedPaypalEndpoint(approvalUrl)) {
-          setSubmitError('Unable to verify PayPal checkout. Please try again or contact support@custom365d.com.')
+          setSubmitError(`Unable to verify PayPal checkout. Please try again or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`)
           return
         }
         window.location.assign(approvalUrl)
@@ -533,7 +534,7 @@ export function InvoiceCheckoutClient({
           </h1>
           <p className="text-sm text-[#595959] leading-relaxed">
             {loadError?.message ||
-              'Please contact your 365D4U jewelry advisor at support@custom365d.com for a fresh payment link.'}
+              `Please contact your 365D4U jewelry advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for a fresh payment link.`}
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             <Button
@@ -657,10 +658,10 @@ export function InvoiceCheckoutClient({
                   <p>
                     This order has been paid in full and is locked against duplicate charges. Questions? Contact{' '}
                     <a
-                      href="mailto:support@custom365d.com"
+                      href={SITE_CONTACT_CONFIG.email.href}
                       className="font-semibold text-[#0B0B0B] underline underline-offset-4"
                     >
-                      support@custom365d.com
+                      {SITE_CONTACT_CONFIG.email.displayValue}
                     </a>
                     .
                   </p>
@@ -727,10 +728,10 @@ export function InvoiceCheckoutClient({
             Order #{invoice.display_id} is no longer open for payment. Please
             contact your 365D4U jewelry advisor at{' '}
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="font-semibold text-[#0B0B0B] underline underline-offset-4"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>{' '}
             if you would like a new link.
           </p>
@@ -1409,7 +1410,7 @@ export function InvoiceCheckoutClient({
                 {!selectedProvider ? (
                   <Alert variant="warning" title="Payment Methods Unavailable">
                     No online payment methods are currently enabled for this
-                    order. Please contact support@custom365d.com.
+                    order. Please contact {SITE_CONTACT_CONFIG.email.displayValue}.
                   </Alert>
                 ) : (
                   <div

@@ -152,14 +152,14 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
       'SiteFooter.tsx bottom bar must state 365d4u.com & custom365d.com are operated by Masterpiece Innovation Design Co., Limited.'
     )
     assert.equal(
-      bottomBarSource.includes('support@custom365d.com'),
+      bottomBarSource.includes('{SITE_CONTACT_CONFIG.email.displayValue}'),
       true,
-      'SiteFooter.tsx bottom bar must display support@custom365d.com'
+      'SiteFooter.tsx bottom bar must display the configured support email'
     )
     assert.equal(
-      bottomBarSource.includes('href="mailto:support@custom365d.com"'),
+      bottomBarSource.includes('href={SITE_CONTACT_CONFIG.email.href}'),
       true,
-      'SiteFooter.tsx bottom bar must link support@custom365d.com via mailto:'
+      'SiteFooter.tsx bottom bar must use the configured support mailto link'
     )
     assert.equal(
       bottomBarSource.includes('href="/privacy-policy"'),
@@ -172,7 +172,7 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
       'SiteFooter.tsx bottom bar must link to /terms-conditions'
     )
     assert.equal(
-      bottomBarSource.replaceAll('support@custom365d.com', '').includes('@custom365d'),
+      bottomBarSource.includes('@custom365d'),
       false,
       'SiteFooter.tsx bottom bar must not repeat redundant @custom365d Instagram handle'
     )

@@ -10,6 +10,7 @@ import {
   type ShippingRateRow,
 } from '@/content/pages/shipping'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export const metadata: Metadata = buildEditorialMetadata({
   path: '/shipping-policy',
@@ -211,10 +212,10 @@ export default function ShippingPolicyPage() {
         <p className="m-0">
           For shipping fee confirmation or special delivery requests, please contact{' '}
           <a
-            href="mailto:support@custom365d.com"
+            href={SITE_CONTACT_CONFIG.email.href}
             className="font-medium text-[#0B0B0B] underline underline-offset-4"
           >
-            support@custom365d.com
+            {SITE_CONTACT_CONFIG.email.displayValue}
           </a>
           .
         </p>

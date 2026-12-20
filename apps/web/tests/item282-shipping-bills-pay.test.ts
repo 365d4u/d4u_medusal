@@ -295,7 +295,7 @@ describe('Item 282 · Unit contracts, helpers & brand guardrails', () => {
     })
     assert.match(unallocatedCopy, /captured/i)
     assert.match(unallocatedCopy, /do not submit another payment/i)
-    assert.match(unallocatedCopy, /support@custom365d\.com/i)
+    assert.match(unallocatedCopy, /support@365d4u\.com/i)
 
     // 409 UNALLOCATED_NEEDS_REFUND -> unallocated with cleanupLocal: false
     const outcome409 = await runStatelessReturnCheck(
@@ -309,7 +309,7 @@ describe('Item 282 · Unit contracts, helpers & brand guardrails', () => {
     assert.equal(outcome409.kind, 'unallocated')
     if (outcome409.kind === 'unallocated') {
       assert.equal(outcome409.cleanupLocal, false)
-      assert.match(outcome409.message, /support@custom365d\.com/i)
+      assert.match(outcome409.message, /support@365d4u\.com/i)
     }
 
     // 200 status='unallocated_needs_refund' -> unallocated with cleanupLocal: false
@@ -1088,7 +1088,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       .getByTestId('card-unallocated-capture')
       .innerText()
     assert.match(unalloc409Text, /Please Do Not Pay Again/i)
-    assert.match(unalloc409Text, /support@custom365d\.com/i)
+    assert.match(unalloc409Text, /support@365d4u\.com/i)
     assert.match(unalloc409Text, /CC-282-UNALLOC-409/)
     assert.equal(await page.getByTestId('card-pay-button').count(), 0)
 

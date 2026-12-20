@@ -72,6 +72,7 @@ import { MoneyText } from '@/components/ui/MoneyText'
 import { ComplianceAssurance } from './ComplianceAssurance'
 import { PaymentMethodSelector } from './PaymentMethodSelector'
 import { StageTimeline } from './StageTimeline'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface OrderDetailClientProps {
   orderId: string
@@ -1986,7 +1987,7 @@ function OrderDetailContent({
                   </h2>
                   <p className="text-sm text-[#595959] leading-relaxed">
                     {closedStatus === 'cancelled'
-                      ? 'No further payments are needed for this order. Contact support@custom365d.com if you have any questions.'
+                      ? `No further payments are needed for this order. Contact ${SITE_CONTACT_CONFIG.email.displayValue} if you have any questions.`
                       : closedStatus === 'shipped'
                         ? 'Your bespoke jewelry piece has been dispatched via insured courier. Use the Shipping & Tracking card above to follow delivery.'
                         : closedStatus === 'completed'

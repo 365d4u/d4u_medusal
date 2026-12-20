@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import ts from 'typescript'
+import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as api from '../src/lib/cart-api.ts'
 import * as store from '../src/lib/store-api.ts'
 import * as format from '../src/lib/format.ts'
@@ -54,6 +55,7 @@ function component(t: TestContext, name: string, modules: Record<string, unknown
   }
   t.after(() => { for (const slot of slots) slot?.cleanup?.() })
   const imports: Record<string, unknown> = {
+    '@/content/pages/contact-config': contactConfig,
     react: hooks, '@/lib/store-api': store, '@/lib/format': format, '@/lib/countries': { COUNTRY_OPTIONS: [] },
     '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null }, ...modules,
   }

@@ -438,7 +438,7 @@ describe('Item 149: Clean Luxury Concierge & Legal Footer on Login Page', () => 
       /data-testid="login-trust-strip"[\s\S]{0,160}mt-6 border-t border-\[#ece9e2\] pt-5 text-center space-y-1\.5 text-\[12px\] text-\[#737373\]/
     )
     assert.match(cardSrc, /Need assistance\? Contact/)
-    assert.match(cardSrc, /href="mailto:support@custom365d\.com"/)
+    assert.match(cardSrc, /href=\{SITE_CONTACT_CONFIG\.email\.href\}/)
     assert.match(cardSrc, /By continuing, you agree to our/)
     assert.match(cardSrc, /<Link[\s\S]{0,160}href="\/terms-conditions"/)
     assert.match(cardSrc, /<Link[\s\S]{0,160}href="\/privacy-policy"/)
@@ -595,7 +595,7 @@ describe('Item 155: Standalone Full-Viewport (100dvh) Luxury Atelier Login Shell
     assert.match(shellSrc, /data-testid="login-back-link"/)
     assert.match(shellSrc, /data-testid="login-compliance-bar"/)
     assert.match(shellSrc, /© 2026 365D4U · Custom365D/)
-    assert.match(shellSrc, /href="mailto:support@custom365d\.com"/)
+    assert.match(shellSrc, /href=\{SITE_CONTACT_CONFIG\.email\.href\}/)
     assert.match(shellSrc, /href="\/privacy-policy"/)
     assert.match(shellSrc, /href="\/terms-conditions"/)
 

@@ -4,6 +4,7 @@ import { EditorialCallout, EditorialSection } from '@/components/editorial/Edito
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { REFUND_RETURNS_TOC } from '@/content/pages/legal'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export const metadata: Metadata = buildEditorialMetadata({
   path: '/refund_returns',
@@ -42,7 +43,7 @@ export default function RefundReturnsPage() {
         {
           label: 'Support Desk',
           value: '24/7 Email',
-          note: 'support@custom365d.com for return instructions',
+          note: `${SITE_CONTACT_CONFIG.email.displayValue} for return instructions`,
         },
       ]}
       toc={REFUND_RETURNS_TOC}
@@ -52,10 +53,10 @@ export default function RefundReturnsPage() {
           <p className="m-0">
             Please email{' '}
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>{' '}
             with your order number, and our team will provide step-by-step instructions for
             completing your refund or return shipment.
@@ -128,10 +129,10 @@ export default function RefundReturnsPage() {
             date, you can ship the piece back to us and we will fix it for you. Please
             contact our Customer Service at{' '}
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>{' '}
             to obtain the return address and shipping instructions.
           </li>

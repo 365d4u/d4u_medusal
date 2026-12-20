@@ -60,6 +60,7 @@ import { MoneyText } from '@/components/ui/MoneyText'
 import { ComplianceAssurance } from './ComplianceAssurance'
 import { PaymentMethodSelector } from './PaymentMethodSelector'
 import { trackPaymentCardViewed } from '@/lib/tracking'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface CardCheckoutClientProps {
   token: string
@@ -790,10 +791,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             <p>
               Support:{' '}
               <a
-                href={`mailto:support@custom365d.com?subject=${encodeURIComponent(`Payment Reference ${unallocatedCapture.reference}`)}`}
+                href={`${SITE_CONTACT_CONFIG.email.href}?subject=${encodeURIComponent(`Payment Reference ${unallocatedCapture.reference}`)}`}
                 className="font-semibold text-[#0B0B0B] underline underline-offset-4"
               >
-                support@custom365d.com
+                {SITE_CONTACT_CONFIG.email.displayValue}
               </a>
             </p>
           </div>
@@ -1068,7 +1069,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           </h1>
           <p className="text-sm text-[#595959] leading-relaxed">
             {effectiveStatus === 'expired'
-              ? `Card ${card.card_no} has reached its expiration window to ensure accurate balances. Please contact your 365D4U advisor at support@custom365d.com for a freshly issued link.`
+              ? `Card ${card.card_no} has reached its expiration window to ensure accurate balances. Please contact your 365D4U advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for a freshly issued link.`
               : effectiveStatus === 'cancelled'
                 ? `Card ${card.card_no} is no longer active. Your 365D4U advisor can send an updated link whenever you are ready.`
                 : `Card ${card.card_no} is currently being confirmed with the payment provider. Refresh in a moment to view your receipt.`}
@@ -1148,8 +1149,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             >
               <p data-testid="shipping-bill-conflict-message">
                 {allConflictedShippingMandatory
-                  ? 'This shipping fee bill is no longer payable — it may have already been settled or updated. Because this shipping fee bill is required on this payment card, please contact your concierge at support@custom365d.com for a replacement payment card.'
-                  : 'This shipping fee bill is no longer payable — it may have already been settled or updated. You may uncheck the optional shipping fee item below to pay the remaining items, or contact support@custom365d.com for a replacement payment card.'}
+                  ? `This shipping fee bill is no longer payable — it may have already been settled or updated. Because this shipping fee bill is required on this payment card, please contact your concierge at ${SITE_CONTACT_CONFIG.email.displayValue} for a replacement payment card.`
+                  : `This shipping fee bill is no longer payable — it may have already been settled or updated. You may uncheck the optional shipping fee item below to pay the remaining items, or contact ${SITE_CONTACT_CONFIG.email.displayValue} for a replacement payment card.`}
               </p>
             </Alert>
           ) : null}
@@ -1173,8 +1174,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 {conflictSummary.hasRecoverable && !conflictSummary.hasNonRecoverable
                   ? 'You can uncheck the highlighted optional item(s) below and continue paying the remaining items.'
                   : conflictSummary.hasRecoverable
-                    ? 'You may uncheck optional affected items below, or contact your jewelry advisor at support@custom365d.com for an updated payment card.'
-                    : 'Because amounts on an issued payment card cannot be changed after issue, please contact your jewelry advisor at support@custom365d.com for an updated payment link.'}
+                    ? `You may uncheck optional affected items below, or contact your jewelry advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for an updated payment card.`
+                    : `Because amounts on an issued payment card cannot be changed after issue, please contact your jewelry advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for an updated payment link.`}
               </p>
               <ul className="space-y-1 text-xs sm:text-sm text-[#111111] list-disc pl-5">
                 {conflicts.map((conflict, idx) => {

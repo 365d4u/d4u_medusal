@@ -108,8 +108,8 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
       'Message & data rates may apply. Reply STOP to opt out, HELP for help.'
     )
 
-    assert.equal(SITE_CONTACT_CONFIG.email.displayValue, 'support@custom365d.com')
-    assert.equal(SITE_CONTACT_CONFIG.email.href, 'mailto:support@custom365d.com')
+    assert.equal(SITE_CONTACT_CONFIG.email.displayValue, 'support@365d4u.com')
+    assert.equal(SITE_CONTACT_CONFIG.email.href, 'mailto:support@365d4u.com')
 
     assert.equal(SITE_CONTACT_CONFIG.instagram.displayValue, '@custom365d')
     assert.equal(SITE_CONTACT_CONFIG.instagram.href, 'https://instagram.com/custom365d')
@@ -128,7 +128,7 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     assert.equal(byId.get('whatsapp')?.value, '+1 (617) 309-7363')
     assert.equal(byId.get('phone')?.href, 'tel:+16173097891')
     assert.equal(byId.get('phone')?.value, '+1 (617) 309-7891')
-    assert.equal(byId.get('email')?.href, 'mailto:support@custom365d.com')
+    assert.equal(byId.get('email')?.href, 'mailto:support@365d4u.com')
     assert.equal(byId.get('instagram')?.href, 'https://instagram.com/custom365d')
   })
 
@@ -214,6 +214,12 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     for (const route of defaultRoutes) {
       assert.equal(shouldShowFloatingContact(route), true, `Should show on ${route}`)
       assert.equal(getFloatingContactLayoutMode(route), 'default')
+    }
+  })
+
+  it('keeps the former support address out of storefront sources', () => {
+    for (const file of collectSourceFiles(SRC_ROOT)) {
+      assert.doesNotMatch(readFileSync(file, 'utf8'), /support@custom365d\.com/i, path.relative(WEB_ROOT, file))
     }
   })
 
@@ -1969,8 +1975,10 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.match(bodyText, /\+1 \(213\) 929-9329/)
     assert.match(bodyText, /\+1 \(617\) 309-7363/)
     assert.match(bodyText, /\+1 \(617\) 309-7891/)
-    assert.match(bodyText, /support@custom365d\.com/)
+    assert.match(bodyText, /support@365d4u\.com/)
     assert.match(bodyText, /@custom365d/)
+    assert.equal(await page.locator('main a[href="mailto:support@365d4u.com"]').count(), 1)
+    assert.equal(await page.locator('footer a[href="mailto:support@365d4u.com"]').innerText(), 'support@365d4u.com')
 
     assert.ok((await page.locator('a[href="sms:+12139299329"]').count()) >= 1)
     assert.ok((await page.locator('a[href="https://wa.me/16173097363"]').count()) >= 1)

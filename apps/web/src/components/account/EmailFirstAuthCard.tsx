@@ -54,6 +54,7 @@ import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
 import { PasswordRequirementsChecklist } from './PasswordRequirementsChecklist'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 type AuthStep = AuthCardStep
 type GoogleButtonState = 'idle' | 'loading' | 'ready' | 'unavailable'
@@ -1520,10 +1521,10 @@ export function EmailFirstAuthCard({
           <p className="m-0 leading-relaxed">
             Need assistance? Contact{' '}
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#111] hover:underline underline-offset-2 whitespace-nowrap"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>
           </p>
           <p className="m-0 leading-relaxed">

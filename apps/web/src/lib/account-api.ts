@@ -1,3 +1,4 @@
+import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
   clearLegacyCustomerSessionStorage,
   describeStoreError,
@@ -529,7 +530,7 @@ export function describeAccountError(error: unknown): string {
       case 'INVALID_OR_EXPIRED_CODE':
         return 'That 6-digit verification code is invalid or has expired. Please request a new code.'
       case 'EMAIL_DELIVERY_UNAVAILABLE':
-        return 'Verification email delivery is temporarily unavailable. Please try again shortly or contact support@custom365d.com.'
+        return `Verification email delivery is temporarily unavailable. Please try again shortly or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
       case 'INVALID_GOOGLE_CHALLENGE':
         return 'Your Google sign-in attempt expired. Please click Continue with Google to try again.'
       case 'INVALID_GOOGLE_TOKEN':
@@ -560,13 +561,13 @@ export function describeAccountError(error: unknown): string {
       case 'ADDRESS_NOT_FOUND':
         return 'That saved address could not be found. Please refresh your address book.'
       case 'IDENTITY_CONFLICT':
-        return 'We could not automatically link this sign-in method. Please contact support@custom365d.com for assistance.'
+        return `We could not automatically link this sign-in method. Please contact ${SITE_CONTACT_CONFIG.email.displayValue} for assistance.`
       case 'IDENTITY_UNAVAILABLE':
       case 'ACCOUNT_UNAVAILABLE':
       case 'BFF_CONFIG_UNAVAILABLE':
         return 'Account services are temporarily unavailable. Please try again in a moment.'
       case 'MFA_REQUIRED':
-        return 'Additional security verification is required for this account. Please contact support@custom365d.com.'
+        return `Additional security verification is required for this account. Please contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
       case 'FORBIDDEN_ORIGIN':
         return 'We could not verify this request. Please reload the page and try again.'
       case 'INVALID_INPUT':

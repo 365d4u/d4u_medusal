@@ -28,6 +28,7 @@ import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const PAGE_SIZE = 20
 
@@ -783,7 +784,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                           <p className="text-xs text-[#595959]">
                             This order was issued via concierge invoice. For delivery details or adjustments, contact{' '}
                             <span className="font-medium text-[#0B0B0B]">
-                              support@custom365d.com
+                              {SITE_CONTACT_CONFIG.email.displayValue}
                             </span>
                             .
                           </p>
@@ -803,7 +804,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                             </strong>
                             . Questions? Contact{' '}
                             <span className="font-medium text-[#0B0B0B]">
-                              support@custom365d.com
+                              {SITE_CONTACT_CONFIG.email.displayValue}
                             </span>
                             .
                           </p>
