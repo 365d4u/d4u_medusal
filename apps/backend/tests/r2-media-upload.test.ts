@@ -87,7 +87,7 @@ function mockR2(t: TestContext) {
     if (!file) throw { $metadata: { httpStatusCode: 404 } }
     if (command instanceof HeadObjectCommand) return file
     if (command instanceof GetObjectCommand) {
-      const length = Math.min(file.ContentLength, 32)
+      const length = Math.min(file.ContentLength, command.input.Range === 'bytes=0-11' ? 12 : 32)
       const bytes = Buffer.alloc(length)
       file.header.copy(bytes)
       return {
@@ -234,12 +234,12 @@ test('unbounded reads, changed sources and failed cleanup cannot report a succes
   assert.ok(!calls.some(c => c instanceof CopyObjectCommand))
 })
 
-test('store image routes require customer Bearer auth and keep unauthenticated responses private', async t => {
+test('default image routes require customer Bearer auth and keep unauthenticated responses private', async t => {
   fixture(t)
   const route = middlewares.routes?.find(r => r.matcher === '/store/review-media-upload/*')
   assert.deepEqual(route?.methods, ['POST'])
   assert.equal(route?.bodyParser, false)
-  const [headers, authenticate] = route!.middlewares as Function[]
+  const [headers, , authenticate] = route!.middlewares as Function[]
   const jwtSecret = 'synthetic-secret'
   const actor = customer('auth')
   const scope = { resolve: () => ({ projectConfig: { http: { jwtSecret } }, debug() {} }) }
@@ -261,6 +261,212 @@ test('store image routes require customer Bearer auth and keep unauthenticated r
       assert.equal((await call(handler, request, actor)).code, 401)
     }
   }
+})
+
+const storeScope = { scope:'store_review' }
+const movie = { action:'prepare', bytes:64 }
+
+test('explicit invalid credentials never fall back to guest review or upload access', async () => {
+  const jwtSecret = 'synthetic-secret'
+  const scope = { resolve: () => ({ projectConfig: { http: { jwtSecret } }, debug() {} }) }
+  const expired = 'Bearer ' + sign({...customer('expired'),exp:1},jwtSecret)
+  for (const [path,index,body] of [['/store/feedback',0,{type:'review'}],
+    ['/store/review-media-upload/*',2,storeScope],['/store/review-video-upload',0,storeScope]] as const) {
+    const authenticate = middlewares.routes!.find(r => r.matcher === path)!.middlewares![index] as Function
+    for (const authorization of ['', 'Bearer invalid', expired, 'Bearer ' + sign(staff,jwtSecret)]) {
+      const res = response()
+      const session = authorization === expired ? {auth_context:customer('cookie')} : undefined
+      await authenticate({scope,body,headers:{authorization},session},res,()=>assert.fail('invalid credentials accepted'))
+      assert.equal(res.code,401)
+    }
+  }
+})
+
+test('scoped images cannot inherit a cookie identity while scoped videos keep session auth', async () => {
+  const scope = { resolve: () => ({projectConfig:{http:{jwtSecret:'synthetic-secret'}},debug(){}}) }
+  const actor = customer('cookie')
+  for (const [path,index] of [['/store/review-media-upload/*',2],['/store/review-video-upload',0]] as const) {
+    const authenticate = middlewares.routes!.find(r => r.matcher === path)!.middlewares![index] as Function
+    for (const inherited of [undefined,actor]) {
+      const req = {scope,body:storeScope,headers:{},session:{auth_context:actor},auth_context:inherited}
+      const res = response()
+      let passed = false
+      await authenticate(req,res,()=>{ passed=true })
+      if (path === '/store/review-video-upload') assert.ok(passed && req.auth_context === actor)
+      else if (inherited) assert.ok(!passed && res.code === 401)
+      else assert.ok(passed && !req.auth_context)
+    }
+  }
+})
+
+test('only explicit store review uploads admit guests and scoped requests still enforce customer MFA', async t => {
+  fixture(t)
+  const jwtSecret = 'synthetic-secret'
+  const scope = { resolve: () => ({ projectConfig: { http: { jwtSecret } }, debug() {} }) }
+  for (const [path,index] of [['/store/review-media-upload/*',2],['/store/review-video-upload',0]] as const) {
+    const route = middlewares.routes!.find(r => r.matcher === path)!
+    const authenticate = route.middlewares![index] as Function
+    for (const body of [{},{scope:'product_review'},{scope:['store_review']},{...storeScope,type:'product_review'},
+      {...storeScope,product_id:'p'},storeScope]) {
+      const res = response()
+      const next = t.mock.fn()
+      await authenticate({body,scope,headers:{}},res,next)
+      assert.equal(res.code,body===storeScope ? 200 : 401)
+      assert.equal(next.mock.callCount(),body===storeScope ? 1 : 0)
+    }
+    const res = response()
+    const authorization = 'Bearer ' + sign({...customer('auth'),mfa_enabled:true},jwtSecret)
+    await authenticate({body:storeScope,scope,headers:{authorization}},res,()=>assert.fail('incomplete MFA'))
+    assert.equal(res.code,401)
+  }
+  for (const handler of [storePrepare,storeComplete,video]) {
+    for (const action of ['prepare','complete']) {
+      for (const scope of [undefined,'product_review','store-review','STORE_REVIEW',{},['store_review']]) {
+        assert.equal((await call(handler,{scope,action},undefined)).code,401)
+      }
+      for (const actor of [staff,customer('')]) {
+        assert.equal((await call(handler,{...storeScope,action},actor)).code,401)
+      }
+    }
+  }
+})
+
+test('guest image and video tickets require their separate token, IP and scope before any storage access', async t => {
+  fixture(t)
+  const { calls,put,objects } = mockR2(t)
+  const ip = '192.0.2.151'
+  const otherIp = '192.0.2.152'
+  for (const isVideo of [false,true]) {
+    const prepare = isVideo ? video : storePrepare
+    const complete = isVideo ? video : storeComplete
+    const input = isVideo ? movie : request
+    const actor = customer('scoped-member')
+    const prepared = await call(prepare,{...input,...storeScope},undefined,ip)
+    assert.equal(prepared.code,200)
+    assert.equal(prepared.headers['Cache-Control'],'no-store')
+    const {guest_token,receipt,upload_ticket} = prepared.data
+    assert.match(guest_token,/^[\w-]{43}$/)
+    const signedBody = Buffer.from((receipt ?? upload_ticket).split('.')[0],'base64url').toString()
+    assert.ok(!signedBody.includes(guest_token) && !signedBody.includes(ip))
+    const ticket = isVideo ? {action:'complete',receipt} : {upload_ticket}
+    const payload = {...ticket,...storeScope,guest_token}
+    const member = await call(prepare,{...input,...storeScope},actor,ip)
+    assert.equal(member.code,200)
+    assert.ok(!('guest_token' in member.data))
+    const memberTicket = isVideo ? {action:'complete',receipt:member.data.receipt} : {upload_ticket:member.data.upload_ticket}
+    const other = await call(prepare,{...input,...storeScope},undefined,ip)
+    assert.notEqual(other.data.guest_token,guest_token)
+    const denied = isVideo ? 400 : 403
+    assert.equal((await call(complete,ticket,undefined,ip)).code,401)
+    assert.equal((await call(complete,{...payload,scope:'product_review'},undefined,ip)).code,401)
+    assert.equal((await call(complete,{...ticket,...storeScope},undefined,ip)).code,403)
+    assert.equal((await call(complete,{...payload,guest_token:other.data.guest_token},undefined,ip)).code,denied)
+    assert.equal((await call(complete,payload,undefined,otherIp)).code,denied)
+    assert.equal((await call(complete,ticket,actor,ip)).code,denied)
+    assert.equal((await call(complete,{...payload,...memberTicket},undefined,ip)).code,denied)
+    assert.equal(calls.length,0)
+    const url = new URL(prepared.data.upload_url ?? prepared.data.url)
+    assert.equal(url.searchParams.get('X-Amz-SignedHeaders'),'content-length;content-type;host')
+    const staging = url.pathname.slice(bucket.length+2)
+    assert.match(staging,isVideo ? /pending-video\/review-.*\.mp4$/ : /pending-media\/store-review-.*\.webp$/)
+    if (isVideo) put(staging,Buffer.from('....ftypisom'),{ContentType:'video/mp4'})
+    else put(staging)
+    const result = await call(complete,payload,undefined,ip)
+    assert.equal(result.code,200)
+    assert.equal(validReviewMedia({type:isVideo ? 'video' : 'image',url:result.data.url}),true)
+    assert.ok(!('guest_token' in result.data))
+    assert.deepEqual((await call(complete,payload,undefined,ip)).data,result.data)
+    const copies = calls.filter(c => c instanceof CopyObjectCommand)
+    assert.equal(copies.length,1)
+    assert.equal(copies[0].input.CopySource,url.pathname)
+    assert.equal(copies[0].input.CopySourceIfMatch,etag)
+    assert.equal(copies[0].input.CacheControl,'public, max-age=31536000, immutable')
+    assert.equal(objects.size,1)
+    assert.equal(objects.has(staging),false)
+    calls.length = 0
+    objects.clear()
+  }
+})
+
+test('guest tickets cannot change environment or outlive the original upload window',async t=>{
+  fixture(t)
+  const { calls } = mockR2(t)
+  const ip = '192.0.2.156'
+  const image = await call(storePrepare,{...storeScope,...request},undefined,ip)
+  const mp4 = await call(video,{...storeScope,...movie},undefined,ip)
+  const rejectBoth = async () => {
+    const photo = await call(storeComplete,{...storeScope,guest_token:image.data.guest_token,
+      upload_ticket:image.data.upload_ticket},undefined,ip)
+    const clip = await call(video,{...storeScope,guest_token:mp4.data.guest_token,
+      action:'complete',receipt:mp4.data.receipt},undefined,ip)
+    assert.equal(photo.code,403)
+    assert.equal(clip.code,400)
+    assert.equal(calls.length,0)
+  }
+  process.env.BUSINESS_ENVIRONMENT = 'production'
+  process.env.STOREFRONT_URL = 'https://www.365d4u.com'
+  await rejectBoth()
+  process.env.BUSINESS_ENVIRONMENT = 'test'
+  delete process.env.STOREFRONT_URL
+  const later = Date.now() + 901_000
+  t.mock.method(Date,'now',()=>later)
+  await rejectBoth()
+})
+
+test('guest uploads retain the size, MIME, magic byte and pending cleanup checks',async t=>{
+  fixture(t)
+  const { calls,put,objects } = mockR2(t)
+  const ip = '192.0.2.153'
+  for (const overrides of [{content_length:10485761},{content_type:'image/svg+xml'},{pending_key:'other'}]) {
+    assert.equal((await call(storePrepare,{...storeScope,...request,...overrides},undefined,ip)).code,400)
+  }
+  assert.equal((await call(video,{...storeScope,...movie,bytes:10485761},undefined,ip)).code,400)
+  assert.equal((await call(video,{...storeScope,...movie,content_type:'text/html'},undefined,ip)).code,400)
+  const image = await call(storePrepare,{...request,...storeScope},undefined,ip)
+  const mp4 = await call(video,{...movie,...storeScope},undefined,ip)
+  for (const {data} of [image,mp4]) {
+    const path = new URL(data.upload_url ?? data.url).pathname.slice(bucket.length+2)
+    put(path,Buffer.from('not-an-image'),{ContentType:data.receipt ? 'video/mp4' : 'image/webp'})
+    const ticket = data.receipt ? {action:'complete',receipt:data.receipt} : {upload_ticket:data.upload_ticket}
+    const result = await call(data.receipt ? video : storeComplete,{...storeScope,...ticket,guest_token:data.guest_token},undefined,ip)
+    assert.equal(result.code,400)
+    assert.equal(objects.size,0)
+    assert.ok(calls.at(-1) instanceof DeleteObjectCommand)
+  }
+  assert.ok(!calls.some(c => c instanceof CopyObjectCommand))
+  delete process.env.R2_BUCKET
+  const failed = await call(storePrepare,{...request,...storeScope},undefined,ip)
+  assert.equal(failed.code,502)
+  assert.doesNotMatch(failed.data.message,/r2|medusa|cloudflare|presigned|bff/i)
+})
+
+test('guest IP limits span images and videos but isolate prepare, complete and customer budgets',async t=>{
+  fixture(t)
+  const { calls } = mockR2(t)
+  const ip = '192.0.2.154'
+  for (let i=0;i<8;i++) {
+    const result = i%2 ? await call(video,{...storeScope,...movie},undefined,ip)
+      : await call(storePrepare,{...storeScope,...request},undefined,ip)
+    assert.equal(result.code,200)
+  }
+  for (let i=0;i<12;i++) {
+    const result = await call(i%2 ? video : storeComplete,{...storeScope,action:'complete'},undefined,ip)
+    assert.equal(result.code,403)
+  }
+  for (const result of [
+    await call(storePrepare,{...storeScope,...request},undefined,ip),
+    await call(storeComplete,storeScope,undefined,ip),
+    await call(video,{...storeScope,...movie},undefined,ip),
+    await call(video,{...storeScope,action:'complete'},undefined,ip),
+  ]) {
+    assert.equal(result.code,429)
+    assert.deepEqual(result.data,{code:'RATE_LIMITED',message:'Too many submissions. Please wait and try again.'})
+    assert.ok(Number(result.headers['Retry-After'])>0 && Number(result.headers['Retry-After'])<=600)
+  }
+  assert.equal((await call(storePrepare,{...request,...storeScope},customer('independent'),ip)).code,200)
+  assert.equal((await call(video,movie,customer('independent'),ip)).code,200)
+  assert.equal((await call(storePrepare,{...request,...storeScope},undefined,'192.0.2.155')).code,200)
+  assert.equal(calls.length,0)
 })
 
 test('only product staff can POST the two admin image actions', async () => {

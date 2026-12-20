@@ -9,6 +9,7 @@ import {
 } from './r2-direct-upload'
 
 type UploadOwner = { kind: 'review' | 'admin'; actorId: string }
+  | { kind: 'guest-store-review'; actorId: string; guestToken?: string }
 type Receipt = { filename: string; bytes: number; expires: number }
 const contentType = 'video/mp4'
 const uploadLifetime = 15 * 60
@@ -17,7 +18,7 @@ const filenamePattern = /^(review|video)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]
 
 function validBytes(bytes: unknown, owner: UploadOwner): bytes is number {
   return typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 12 &&
-    bytes <= videoLimits[owner.kind]
+    bytes <= (owner.kind === 'admin' ? videoLimits.admin : videoLimits.review)
 }
 
 function sign(value: string, owner: UploadOwner): Buffer {
@@ -44,13 +45,14 @@ function stagingKey(storage: Storage, filename: string) {
 }
 
 async function prepare(storage: Storage, bytes: number, owner: UploadOwner, lifetime: number) {
-  const filename = [owner.kind === 'review' ? 'review' : 'video', randomUUID(), generateEntityId()].join('-') + '.mp4'
+  const filename = [owner.kind === 'admin' ? 'video' : 'review', randomUUID(), generateEntityId()].join('-') + '.mp4'
   const body = Buffer.from(JSON.stringify({ filename, bytes, expires: Date.now() + lifetime * 1000 })).toString('base64url')
   const url = await presignPut(storage, stagingKey(storage, filename), contentType, bytes, lifetime)
   return {
     url,
     headers: { 'content-type': contentType },
     receipt: body + '.' + sign(body, owner).toString('base64url'),
+    ...(owner.kind === 'guest-store-review' ? { guest_token:owner.guestToken } : {}),
   }
 }
 
@@ -94,6 +96,12 @@ export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res
   const data = body as { action?: unknown; bytes?: unknown; receipt?: unknown } | null
   let storage: Storage | undefined
   try {
+    if (owner.kind === 'guest-store-review' && data) {
+      const allowed = data.action === 'prepare' ? ['action','bytes'] : ['action','receipt']
+      if (Object.keys(data).some(key => !allowed.includes(key))) {
+        throw new UploadError(400, 'Please select your video again.')
+      }
+    }
     if (data?.action === 'prepare' && validBytes(data.bytes, owner)) {
       storage = openStorage()
       const lifetime = format === 'catalog' ? 300 : uploadLifetime

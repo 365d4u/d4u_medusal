@@ -36,6 +36,7 @@ import {
   readFeedbackDraftForAccount,
   resolveFeedbackSubmissionReceipt,
   saveFeedbackDraft,
+  validateGuestStoreReviewSubmission,
   validateQaSubmission,
   validateStoreReviewSubmission,
   type FeedbackAuthState,
@@ -952,6 +953,11 @@ export interface WriteStoreReviewModalProps {
   onSessionExpired?: () => void
   loginFallbackPath: string
   prefill: SessionPrefillResult | null
+  /**
+   * Explicitly enables guest (no-login) review submission on `/customer-says`.
+   * Must remain false/omitted on PDP product review modals.
+   */
+  allowGuest?: boolean
   returnFocusRef?: RefObject<HTMLElement | null>
   onSubmitted: (receipt: FeedbackSubmissionReceipt, lifecycleKey: string) => void
 }
@@ -967,11 +973,14 @@ export function WriteStoreReviewModal({
   onSessionExpired,
   loginFallbackPath,
   prefill,
+  allowGuest = false,
   returnFocusRef,
   onSubmitted,
 }: WriteStoreReviewModalProps) {
   const [rating, setRating] = useState(5)
   const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [company, setCompany] = useState('')
   const [content, setContent] = useState('')
   const [attachments, setAttachments] = useState<UploadedReviewMedia[]>([])
   const [draftRestored, setDraftRestored] = useState(false)
@@ -981,6 +990,7 @@ export function WriteStoreReviewModal({
   const [sessionExpired, setSessionExpired] = useState(false)
   const [pendingReceipt, setPendingReceipt] =
     useState<FeedbackSubmissionReceipt | null>(null)
+  const [lockedToAuthenticated, setLockedToAuthenticated] = useState(false)
 
   const activeSeqRef = useRef(0)
   const submitAbortRef = useRef<AbortController | null>(null)
@@ -991,10 +1001,17 @@ export function WriteStoreReviewModal({
   const lastAccountKeyRef = useRef<string | null>(accountKey)
   const draftOwnerKeyRef = useRef<string | null>(null)
   const restoredDraftForOpenRef = useRef(false)
+  const wasGuestModeRef = useRef(false)
 
   if (accountKey) {
     lastAccountKeyRef.current = accountKey
   }
+
+  // Once a modal session starts or upgrades to authenticated, NEVER silently downgrade it to guest.
+  const isGuestMode =
+    allowGuest &&
+    !lockedToAuthenticated &&
+    (authState === 'unauthenticated' || authState === 'error')
 
   const loginHref = useMemo(
     () =>
@@ -1050,8 +1067,11 @@ export function WriteStoreReviewModal({
     nameDirtyRef.current = false
     draftOwnerKeyRef.current = null
     restoredDraftForOpenRef.current = false
+    wasGuestModeRef.current = false
     setRating(5)
     setName('')
+    setEmail('')
+    setCompany('')
     setContent('')
     setAttachments([])
     setDraftRestored(false)
@@ -1060,11 +1080,38 @@ export function WriteStoreReviewModal({
     setError(null)
     setSessionExpired(false)
     setPendingReceipt(null)
+    setLockedToAuthenticated(false)
   }, [open, lifecycleKey])
 
-  // Abort in-flight work if session logs out while modal remains open
+  // Lock modal to authenticated mode once authenticated; if upgrading from guest (e.g. login in another tab),
+  // abort in-flight guest work and clear guest-only fields so identities never mix.
   useEffect(() => {
-    if (!open || authState !== 'unauthenticated') return
+    if (!open) return
+    if (authState === 'authenticated') {
+      if (wasGuestModeRef.current) {
+        activeSeqRef.current += 1
+        uploadAbortRef.current?.abort()
+        uploadAbortRef.current = null
+        submitAbortRef.current?.abort()
+        submitAbortRef.current = null
+        attachmentsRef.current = []
+        setAttachments([])
+        setEmail('')
+        setCompany('')
+        setUploading(false)
+        setSubmitting(false)
+        setError(null)
+      }
+      wasGuestModeRef.current = false
+      setLockedToAuthenticated(true)
+    } else if (isGuestMode) {
+      wasGuestModeRef.current = true
+    }
+  }, [open, authState, isGuestMode])
+
+  // Abort in-flight work if an authenticated session logs out while modal remains open
+  useEffect(() => {
+    if (!open || authState !== 'unauthenticated' || isGuestMode) return
     activeSeqRef.current += 1
     uploadAbortRef.current?.abort()
     uploadAbortRef.current = null
@@ -1072,7 +1119,7 @@ export function WriteStoreReviewModal({
     submitAbortRef.current = null
     setUploading(false)
     setSubmitting(false)
-  }, [open, authState])
+  }, [open, authState, isGuestMode])
 
   // Clear auto-prefilled identity on logout/account switch while preserving manual edits
   useEffect(() => {
@@ -1101,6 +1148,8 @@ export function WriteStoreReviewModal({
       clearSavedFeedbackDraft('review')
       setRating(5)
       setName(prefill?.name ?? '')
+      setEmail('')
+      setCompany('')
       setContent('')
       setAttachments([])
       setDraftRestored(false)
@@ -1147,11 +1196,11 @@ export function WriteStoreReviewModal({
 
   // Apply signed-in prefill only into untouched, empty fields
   useEffect(() => {
-    if (!open || !prefill) return
+    if (!open || !prefill || isGuestMode) return
     if (!nameDirtyRef.current && prefill.name) {
       setName((prev) => (prev.trim() ? prev : prefill.name))
     }
-  }, [open, lifecycleKey, prefill])
+  }, [open, lifecycleKey, prefill, isGuestMode])
 
   useEffect(() => {
     return () => {
@@ -1161,13 +1210,14 @@ export function WriteStoreReviewModal({
     }
   }, [])
 
-  const hasAccountName = Boolean(prefill?.name?.trim())
+  const hasAccountName = !isGuestMode && Boolean(prefill?.name?.trim())
   const displayIdentity = name.trim() || prefill?.name?.trim() || ''
+  const canInteractWithForm = authState === 'authenticated' || isGuestMode
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
     e.target.value = ''
-    if (files.length === 0 || authState !== 'authenticated') return
+    if (files.length === 0 || !canInteractWithForm) return
 
     const remaining = Math.max(0, MAX_REVIEW_ATTACHMENTS - attachmentsRef.current.length)
     if (remaining === 0) {
@@ -1184,6 +1234,7 @@ export function WriteStoreReviewModal({
         : null
 
     const requestSeq = activeSeqRef.current
+    const uploadAsGuest = isGuestMode
     const uploadController = new AbortController()
     uploadAbortRef.current?.abort()
     uploadAbortRef.current = uploadController
@@ -1198,6 +1249,7 @@ export function WriteStoreReviewModal({
         try {
           const res = await uploadReviewMediaFile(file, {
             signal: uploadController.signal,
+            ...(uploadAsGuest ? { scope: 'store_review' as const } : {}),
           })
           if (activeSeqRef.current !== requestSeq || uploadController.signal.aborted) return
           setAttachments((prev) => {
@@ -1213,7 +1265,7 @@ export function WriteStoreReviewModal({
           ) {
             return
           }
-          if (err instanceof ReviewMediaUploadError && err.status === 401) {
+          if (!uploadAsGuest && err instanceof ReviewMediaUploadError && err.status === 401) {
             persistDraftForReauth({ attachments: attachmentsRef.current })
             setSessionExpired(true)
             setError(null)
@@ -1241,16 +1293,24 @@ export function WriteStoreReviewModal({
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (submitting || uploading || authState !== 'authenticated') return
+    if (submitting || uploading || !canInteractWithForm) return
     setError(null)
     setSessionExpired(false)
 
-    const validationError = validateStoreReviewSubmission({
-      rating,
-      name,
-      content,
-      requireName: !hasAccountName,
-    })
+    const submitAsGuest = isGuestMode
+    const validationError = submitAsGuest
+      ? validateGuestStoreReviewSubmission({
+          rating,
+          name,
+          email,
+          content,
+        })
+      : validateStoreReviewSubmission({
+          rating,
+          name,
+          content,
+          requireName: !hasAccountName,
+        })
     if (validationError) {
       setError(validationError)
       return
@@ -1265,7 +1325,25 @@ export function WriteStoreReviewModal({
     setSubmitting(true)
     try {
       const cleanName = name.trim()
-      const res = await fetch('/account/api/reviews', {
+      const endpoint = submitAsGuest ? '/shop/api/reviews' : '/account/api/reviews'
+      const requestBody = submitAsGuest
+        ? {
+            type: 'review',
+            name: cleanName,
+            email: email.trim().toLowerCase(),
+            rating,
+            content: content.trim(),
+            ...(company ? { company } : {}),
+            media: attachments,
+          }
+        : {
+            ...(cleanName ? { name: cleanName } : {}),
+            rating,
+            content: content.trim(),
+            media: attachments,
+          }
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -1273,23 +1351,19 @@ export function WriteStoreReviewModal({
           Accept: 'application/json',
         },
         signal: controller.signal,
-        body: JSON.stringify({
-          ...(cleanName ? { name: cleanName } : {}),
-          rating,
-          content: content.trim(),
-          media: attachments,
-        }),
+        body: JSON.stringify(requestBody),
       })
       const body = (await res.json().catch(() => null)) as {
         success?: boolean
         code?: string
+        message?: string
         status?: string
         requires_approval?: boolean
       } | null
 
       if (activeSeqRef.current !== requestSeq) return
 
-      if (res.status === 401) {
+      if (!submitAsGuest && res.status === 401) {
         persistDraftForReauth()
         setSessionExpired(true)
         onSessionExpired?.()
@@ -1297,19 +1371,29 @@ export function WriteStoreReviewModal({
       }
 
       if (!res.ok || body?.success !== true) {
-        setError(mapFeedbackSubmissionError(body?.code, res.status, 'review'))
+        setError(
+          mapFeedbackSubmissionError(body?.code, res.status, 'review', {
+            retryAfter: res.headers.get('retry-after'),
+            serverMessage: body?.message,
+          })
+        )
         return
       }
 
-      clearSavedFeedbackDraft('review')
-      setDraftRestored(false)
+      if (!submitAsGuest) {
+        clearSavedFeedbackDraft('review')
+        setDraftRestored(false)
+      }
 
       const receipt = resolveFeedbackSubmissionReceipt(body, 'review')
 
       activeSeqRef.current += 1
       setContent('')
+      setEmail('')
+      setCompany('')
       setRating(5)
       setAttachments([])
+      attachmentsRef.current = []
       if (receipt.status === 'pending' || receipt.requiresApproval) {
         setPendingReceipt(receipt)
       }
@@ -1334,6 +1418,7 @@ export function WriteStoreReviewModal({
         <Dialog.Content
           aria-modal="true"
           data-pdp-write-review-modal="true"
+          data-review-submission-mode={isGuestMode ? 'guest' : 'authenticated'}
           data-clarity-mask="true"
           onCloseAutoFocus={(event) => {
             const target = returnFocusRef?.current
@@ -1342,12 +1427,12 @@ export function WriteStoreReviewModal({
               target.focus()
             }
           }}
-          className="fixed left-1/2 top-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-[560px] max-h-[88vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[#E5E5E5] bg-white shadow-2xl focus:outline-none d4u-overlay-animate"
+          className="fixed left-1/2 top-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-[560px] max-h-[88vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[#E5E2DC] bg-white shadow-2xl focus:outline-none d4u-overlay-animate"
         >
-          <div className="flex items-start justify-between gap-4 border-b border-[#E5E5E5] px-6 py-5">
+          <div className="flex items-start justify-between gap-4 border-b border-[#E5E2DC] px-6 py-5">
             <div className="min-w-0 space-y-1">
               <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
-                365D4U VERIFIED REVIEWS
+                {isGuestMode ? '365D4U CUSTOMER REVIEWS' : '365D4U VERIFIED REVIEWS'}
               </p>
               <Dialog.Title className="m-0 text-[18px] font-semibold tracking-[-0.01em] text-[#0B0B0B]">
                 Write a Store Review
@@ -1361,7 +1446,7 @@ export function WriteStoreReviewModal({
                 type="button"
                 aria-label="Close Write a Store Review"
                 data-pdp-write-review-modal-close="true"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E5E5E5] bg-white text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer"
               >
                 <X className="h-4 w-4" strokeWidth={1.8} />
               </button>
@@ -1373,7 +1458,7 @@ export function WriteStoreReviewModal({
               receipt={pendingReceipt}
               onDone={() => handleModalOpenChange(false)}
             />
-          ) : authState !== 'authenticated' ? (
+          ) : !canInteractWithForm ? (
             <FeedbackAuthGatePanel
               authState={authState}
               kind="review"
@@ -1387,25 +1472,29 @@ export function WriteStoreReviewModal({
               data-clarity-mask="true"
               className="overflow-y-auto px-6 py-5 space-y-4"
             >
-              {draftRestored ? (
+              {!isGuestMode && draftRestored ? (
                 <p
                   data-feedback-draft-restored="true"
-                  className="m-0 rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-2 text-[12.5px] font-medium text-[#0B0B0B]"
+                  className="m-0 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2 text-[12.5px] font-medium text-[#0B0B0B]"
                 >
                   Your unsent draft has been restored.
                 </p>
               ) : null}
 
-              <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-                <span className="font-medium text-[#0B0B0B]">
-                  {displayIdentity
-                    ? `Posting as ${displayIdentity}`
-                    : 'Signed in with your 365D4U account'}
-                </span>
-                <span className="text-[#737373]">
-                  Account verified · Email stays private
-                </span>
-              </div>
+              {!isGuestMode ? (
+                <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+                  <span className="font-medium text-[#0B0B0B]">
+                    {displayIdentity
+                      ? `Posting as ${displayIdentity}`
+                      : 'Signed in with your 365D4U account'}
+                  </span>
+                  <span className="text-[#595959]">
+                    {prefill?.email
+                      ? `${prefill.email} · Private`
+                      : 'Account verified · Email stays private'}
+                  </span>
+                </div>
+              ) : null}
 
               <div className="space-y-1.5">
                 <span className="block text-[12.5px] font-medium text-[#0B0B0B]">
@@ -1444,7 +1533,9 @@ export function WriteStoreReviewModal({
                   htmlFor="pdp-review-name"
                   className="block text-[12.5px] font-medium text-[#0B0B0B] mb-1.5"
                 >
-                  {hasAccountName ? (
+                  {isGuestMode ? (
+                    'Name *'
+                  ) : hasAccountName ? (
                     <>
                       Display Name{' '}
                       <span className="font-normal text-[#737373]">(optional)</span>
@@ -1456,17 +1547,72 @@ export function WriteStoreReviewModal({
                 <input
                   id="pdp-review-name"
                   type="text"
-                  required={!hasAccountName}
+                  required={isGuestMode || !hasAccountName}
                   maxLength={100}
                   value={name}
                   onChange={(e) => {
                     nameDirtyRef.current = true
                     setName(e.target.value)
                   }}
-                  placeholder={prefill?.name || 'e.g. Marcus'}
-                  className="w-full rounded-xl border border-[#E5E5E5] bg-white px-3.5 py-2.5 text-[14px] text-[#0B0B0B] placeholder:text-[#8C8C8C] focus:border-[#0B0B0B] focus:outline-none"
+                  placeholder={(!isGuestMode && prefill?.name) || 'e.g. Marcus'}
+                  className="w-full rounded-xl border border-[#E5E2DC] bg-white px-3.5 py-2.5 text-[14px] text-[#0B0B0B] placeholder:text-[#8C8C8C] focus:border-[#0B0B0B] focus:outline-none"
                 />
               </div>
+
+              {isGuestMode ? (
+                <div>
+                  <label
+                    htmlFor="pdp-review-email"
+                    className="block text-[12.5px] font-medium text-[#0B0B0B] mb-1.5"
+                  >
+                    Email *
+                  </label>
+                  <input
+                    id="pdp-review-email"
+                    name="email"
+                    type="email"
+                    required
+                    maxLength={254}
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full rounded-xl border border-[#E5E2DC] bg-white px-3.5 py-2.5 text-[14px] text-[#0B0B0B] placeholder:text-[#8C8C8C] focus:border-[#0B0B0B] focus:outline-none"
+                  />
+                  <p className="m-0 mt-1.5 text-[12px] text-[#737373]">
+                    For verification &amp; moderation only — never published.
+                  </p>
+                </div>
+              ) : null}
+
+              {isGuestMode ? (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    width: '1px',
+                    height: '1px',
+                    padding: 0,
+                    margin: '-1px',
+                    overflow: 'hidden',
+                    clip: 'rect(0, 0, 0, 0)',
+                    whiteSpace: 'nowrap',
+                    border: 0,
+                  }}
+                >
+                  <label htmlFor="pdp-review-company">Company</label>
+                  <input
+                    id="pdp-review-company"
+                    name="company"
+                    type="text"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    maxLength={200}
+                    value={company}
+                    onChange={(e) => setCompany(e.target.value)}
+                  />
+                </div>
+              ) : null}
 
               <div>
                 <label
@@ -1484,13 +1630,13 @@ export function WriteStoreReviewModal({
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                   placeholder="Tell us about your piece, stone fire, packaging, and atelier communication..."
-                  className="w-full rounded-xl border border-[#E5E5E5] bg-white px-3.5 py-2.5 text-[14px] text-[#0B0B0B] placeholder:text-[#8C8C8C] focus:border-[#0B0B0B] focus:outline-none resize-y"
+                  className="w-full rounded-xl border border-[#E5E2DC] bg-white px-3.5 py-2.5 text-[14px] text-[#0B0B0B] placeholder:text-[#8C8C8C] focus:border-[#0B0B0B] focus:outline-none resize-y"
                 />
               </div>
 
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center gap-3">
-                  <label className="inline-flex items-center gap-2 rounded-full border border-[#E5E5E5] bg-[#F6F6F6] px-4 py-2 text-[12.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer">
+                  <label className="inline-flex items-center gap-2 rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-2 text-[12.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer">
                     <Paperclip className="h-3.5 w-3.5" strokeWidth={1.75} />
                     <span>
                       {uploading
@@ -1516,7 +1662,7 @@ export function WriteStoreReviewModal({
                     {attachments.map((att, idx) => (
                       <div
                         key={`${att.url}-${idx}`}
-                        className="relative h-16 w-16 overflow-hidden rounded-xl border border-[#E5E5E5] bg-[#F6F6F6]"
+                        className="relative h-16 w-16 overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F7F6F3]"
                       >
                         {att.type === 'video' ? (
                           <div className="flex h-full w-full items-center justify-center bg-[#0B0B0B] text-[11px] font-medium text-white">
@@ -1549,7 +1695,11 @@ export function WriteStoreReviewModal({
                 ) : null}
               </div>
 
-              {sessionExpired ? (
+              <p className="m-0 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2.5 text-[12px] leading-[1.5] text-[#595959]">
+                All reviews are reviewed by our team before appearing publicly.
+              </p>
+
+              {!isGuestMode && sessionExpired ? (
                 <SessionExpiredInlineAlert
                   loginHref={loginHref}
                   onBeforeSignIn={() => persistDraftForReauth()}
@@ -1562,11 +1712,11 @@ export function WriteStoreReviewModal({
                 </p>
               ) : null}
 
-              <div className="flex items-center justify-end gap-2.5 border-t border-[#E5E5E5] pt-4">
+              <div className="flex items-center justify-end gap-2.5 border-t border-[#E5E2DC] pt-4">
                 <button
                   type="button"
                   onClick={() => handleModalOpenChange(false)}
-                  className="rounded-full border border-[#E5E5E5] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer"
+                  className="rounded-full border border-[#E5E2DC] bg-white px-5 py-2.5 text-[13.5px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>

@@ -31,14 +31,12 @@ import {
   subscribeSessionChangesWithCache,
 } from '@/lib/feedback-auth-session'
 import {
-  buildFeedbackLoginHref,
   parseFeedbackReturnIntent,
   stripFeedbackIntentParamsFromUrl,
   type FeedbackAuthState,
   type FeedbackSubmissionReceipt,
   type SessionPrefillResult,
 } from '@/lib/pdp-reviews-qa'
-import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 
 export interface CustomerReviewsClientProps {
   pageData: PublicReviewsPage
@@ -110,8 +108,6 @@ function GoldStars({ rating }: { rating: number | null }) {
   )
 }
 
-const REDIRECT_LOCK_FALLBACK_MS = 4_000
-
 export function CustomerReviewsClient({
   pageData,
   activeRating,
@@ -126,26 +122,17 @@ export function CustomerReviewsClient({
   const [submittedReceipt, setSubmittedReceipt] =
     useState<FeedbackSubmissionReceipt | null>(null)
 
-  // Shared lazy auth check: unauthenticated clicks redirect directly to /account/login (zero modal)
+  // Lazy session check: signed-in customers use their verified account; guests open the modal directly (zero login redirect)
   const [authState, setAuthState] = useState<FeedbackAuthState>('idle')
   const [sessionAccountKey, setSessionAccountKey] = useState<string | null>(null)
   const [sessionPrefill, setSessionPrefill] =
     useState<SessionPrefillResult | null>(null)
   const [sessionEpoch, setSessionEpoch] = useState(0)
   const [checkingAuth, setCheckingAuth] = useState(false)
-  const [redirecting, setRedirecting] = useState(false)
-  const [authProbeError, setAuthProbeError] = useState<{
-    message: string
-    loginHref: string
-  } | null>(null)
-
-  const triggerBusy = checkingAuth || redirecting
 
   const mountedRef = useRef(true)
   const actionSeqRef = useRef(0)
   const openModalVerifySeqRef = useRef(0)
-  const redirectingRef = useRef(false)
-  const redirectResetTimerRef = useRef<number | null>(null)
   const staleAfter401Ref = useRef(false)
   const isModalOpenRef = useRef(false)
   isModalOpenRef.current = writeOpen
@@ -161,15 +148,6 @@ export function CustomerReviewsClient({
     sort: activeSort,
   })
 
-  const clearRedirectLock = useCallback(() => {
-    if (redirectResetTimerRef.current !== null && typeof window !== 'undefined') {
-      window.clearTimeout(redirectResetTimerRef.current)
-      redirectResetTimerRef.current = null
-    }
-    redirectingRef.current = false
-    setRedirecting(false)
-  }, [])
-
   const stripCurrentIntentUrl = useCallback(() => {
     if (typeof window === 'undefined') return
     const cleaned = stripFeedbackIntentParamsFromUrl(window.location.href)
@@ -180,67 +158,33 @@ export function CustomerReviewsClient({
 
   useEffect(() => {
     mountedRef.current = true
-    const handleRelease = () => {
-      clearRedirectLock()
-    }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pageshow', handleRelease)
-      window.addEventListener('popstate', handleRelease)
-    }
     return () => {
       mountedRef.current = false
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('pageshow', handleRelease)
-        window.removeEventListener('popstate', handleRelease)
-      }
-      if (redirectResetTimerRef.current !== null && typeof window !== 'undefined') {
-        window.clearTimeout(redirectResetTimerRef.current)
-        redirectResetTimerRef.current = null
-      }
-      redirectingRef.current = false
     }
-  }, [clearRedirectLock])
-
-  const redirectToLoginForReview = useCallback(() => {
-    if (redirectingRef.current) return
-    redirectingRef.current = true
-    setRedirecting(true)
-    if (typeof window !== 'undefined') {
-      if (redirectResetTimerRef.current !== null) {
-        window.clearTimeout(redirectResetTimerRef.current)
-      }
-      redirectResetTimerRef.current = window.setTimeout(() => {
-        redirectResetTimerRef.current = null
-        redirectingRef.current = false
-        if (mountedRef.current) {
-          setRedirecting(false)
-        }
-      }, REDIRECT_LOCK_FALLBACK_MS)
-    }
-    const loginHref = buildFeedbackLoginHref(loginFallbackPath, {
-      type: 'review',
-    })
-    try {
-      navigateRespectingPrivacyBoundary(loginHref, (href) => router.push(href))
-    } catch {
-      clearRedirectLock()
-    }
-  }, [clearRedirectLock, loginFallbackPath, router])
+  }, [])
 
   const openAuthenticatedReviewModal = useCallback(
     (accountKey: string | null, prefill: SessionPrefillResult | null) => {
-      clearRedirectLock()
       staleAfter401Ref.current = false
       setSessionAccountKey(accountKey)
       setSessionPrefill(prefill)
       setAuthState('authenticated')
       setSubmittedReceipt(null)
-      setAuthProbeError(null)
       setWriteSeq((prev) => prev + 1)
       setWriteOpen(true)
     },
-    [clearRedirectLock]
+    []
   )
+
+  const openGuestReviewModal = useCallback(() => {
+    staleAfter401Ref.current = false
+    setSessionAccountKey(null)
+    setSessionPrefill(null)
+    setAuthState('unauthenticated')
+    setSubmittedReceipt(null)
+    setWriteSeq((prev) => prev + 1)
+    setWriteOpen(true)
+  }, [])
 
   const reverifyOpenModalSession = useCallback((force = true) => {
     const verifySeq = ++openModalVerifySeqRef.current
@@ -278,10 +222,8 @@ export function CustomerReviewsClient({
     return subscribeSessionChangesWithCache(() => {
       openModalVerifySeqRef.current += 1
       actionSeqRef.current += 1
-      clearRedirectLock()
       staleAfter401Ref.current = false
       setCheckingAuth(false)
-      setAuthProbeError(null)
       setSessionAccountKey(null)
       setSessionPrefill(null)
       setSessionEpoch((prev) => prev + 1)
@@ -291,7 +233,7 @@ export function CustomerReviewsClient({
         setAuthState('idle')
       }
     })
-  }, [clearRedirectLock, reverifyOpenModalSession])
+  }, [reverifyOpenModalSession])
 
   useEffect(() => {
     if (writeOpen && authState === 'idle') {
@@ -352,18 +294,17 @@ export function CustomerReviewsClient({
   }, [loginFallbackPath, openAuthenticatedReviewModal])
 
   const openWriteReviewModal = () => {
-    if (checkingAuth || redirectingRef.current) return
+    if (checkingAuth) return
     const actionSeq = ++actionSeqRef.current
     stripCurrentIntentUrl()
-    setAuthProbeError(null)
 
     const cached = readFeedbackSessionSnapshot()
-    if (cached.status === 'unauthenticated') {
-      redirectToLoginForReview()
-      return
-    }
     if (cached.status === 'authenticated') {
       openAuthenticatedReviewModal(cached.accountKey, cached.prefill)
+      return
+    }
+    if (cached.status === 'unauthenticated') {
+      openGuestReviewModal()
       return
     }
 
@@ -373,16 +314,8 @@ export function CustomerReviewsClient({
         if (!mountedRef.current || actionSeqRef.current !== actionSeq) return
         if (result.status === 'authenticated') {
           openAuthenticatedReviewModal(result.accountKey, result.prefill)
-        } else if (result.status === 'unauthenticated') {
-          redirectToLoginForReview()
-        } else if (result.status === 'error') {
-          setAuthProbeError({
-            message:
-              'Unable to verify your sign-in status right now. Please try again, or sign in to continue.',
-            loginHref: buildFeedbackLoginHref(loginFallbackPath, {
-              type: 'review',
-            }),
-          })
+        } else if (result.status !== 'stale') {
+          openGuestReviewModal()
         }
       })
       .finally(() => {
@@ -413,7 +346,7 @@ export function CustomerReviewsClient({
         <div
           role="status"
           data-feedback-moderation-receipt={submittedReceipt.status}
-          className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-4 py-3.5 text-[13.5px] text-[#0B0B0B] flex items-start justify-between gap-3"
+          className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3.5 text-[13.5px] text-[#0B0B0B] flex items-start justify-between gap-3"
         >
           <span className="inline-flex items-start gap-2.5">
             <Check className="h-4 w-4 shrink-0 mt-0.5 text-[#0B0B0B]" strokeWidth={2} />
@@ -431,42 +364,6 @@ export function CustomerReviewsClient({
           >
             <X className="h-4 w-4" />
           </button>
-        </div>
-      ) : null}
-
-      {!writeOpen && authProbeError ? (
-        <div
-          role="alert"
-          data-feedback-auth-probe-error="true"
-          className="rounded-xl border border-[#0B0B0B] bg-[#F6F6F6] px-4 py-3.5 text-[13px] text-[#0B0B0B] flex flex-wrap items-center justify-between gap-3"
-        >
-          <span className="font-medium">{authProbeError.message}</span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={openWriteReviewModal}
-              data-feedback-auth-probe-retry="true"
-              className="rounded-full bg-[#0B0B0B] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#262626] transition-colors cursor-pointer"
-            >
-              Try Again
-            </button>
-            <Link
-              href={authProbeError.loginHref}
-              prefetch={false}
-              data-feedback-auth-probe-login="true"
-              className="rounded-full border border-[#0B0B0B] bg-white px-3.5 py-1.5 text-[12px] font-medium text-[#0B0B0B] no-underline hover:bg-[#F0F0F0] transition-colors"
-            >
-              Sign In
-            </Link>
-            <button
-              type="button"
-              onClick={() => setAuthProbeError(null)}
-              aria-label="Dismiss sign-in status error"
-              className="text-[#0B0B0B] hover:opacity-75 cursor-pointer bg-transparent border-0 p-1"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
         </div>
       ) : null}
 
@@ -523,14 +420,14 @@ export function CustomerReviewsClient({
           <button
             ref={writeTriggerRef}
             type="button"
-            disabled={triggerBusy}
-            aria-busy={triggerBusy}
+            disabled={checkingAuth}
+            aria-busy={checkingAuth}
             onClick={openWriteReviewModal}
             data-customer-says-write-review-trigger="true"
             data-feedback-auth-checking={checkingAuth ? 'true' : undefined}
             className="inline-flex items-center gap-2 rounded-full bg-[#0B0B0B] px-5 py-2 text-[13.5px] font-medium text-white hover:bg-[#262626] disabled:opacity-70 disabled:cursor-wait transition-colors cursor-pointer"
           >
-            {triggerBusy ? (
+            {checkingAuth ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
             ) : (
               <PenLine className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -709,7 +606,7 @@ export function CustomerReviewsClient({
         }
       />
 
-      {/* Solid-Surface Authenticated Write a Store Review Modal (zero blur) */}
+      {/* Solid-Surface Store Review Modal (zero blur; guest-enabled on /customer-says only) */}
       <WriteStoreReviewModal
         open={writeOpen}
         onOpenChange={(open) => {
@@ -731,6 +628,7 @@ export function CustomerReviewsClient({
         onSessionExpired={handleSessionExpired}
         loginFallbackPath={loginFallbackPath}
         prefill={sessionPrefill}
+        allowGuest={true}
         returnFocusRef={writeTriggerRef}
         onSubmitted={(receipt, submittedKey) => {
           if (activeReviewLifecycleRef.current !== submittedKey) return

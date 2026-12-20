@@ -1,5 +1,5 @@
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
-import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import type { MedusaResponse } from '@medusajs/framework/http'
 import { generateEntityId } from '@medusajs/framework/utils'
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Readable } from 'node:stream'
@@ -10,13 +10,13 @@ import {
   type DirectImageUploadPrepareResponse, type ImageUploadMimeType,
 } from '../shared/contracts/media-upload'
 import { imageHeaderType } from './cos-media'
-import { feedbackActor } from './feedback-access'
+import { reviewUploadAccess, type FeedbackRequest } from './feedback-access'
 import {
   alreadyPublished, discardInvalid, openStorage, presignPut, publish, storageStatus, UploadError, type Storage,
 } from './r2-direct-upload'
 
 type Scope = 'admin-product' | 'store-review'
-type Owner = { scope: Scope; actor_id: string }
+type Owner = { scope: Scope; actor_id: string; guest?: true }
 type Ticket = Owner & {
   pending_key: string
   expected_content_type: ImageUploadMimeType
@@ -36,7 +36,7 @@ function signature(body: string) {
 }
 
 function invalidTicket() {
-  return new UploadError(403, 'Upload ticket is invalid or expired. Please upload again.', 'INVALID_UPLOAD_TICKET')
+  return new UploadError(403, 'Please upload the image again.', 'INVALID_UPLOAD_TICKET')
 }
 
 function readTicket(input: unknown, owner: Owner): Ticket {
@@ -46,7 +46,7 @@ function readTicket(input: unknown, owner: Owner): Ticket {
   // Compare canonical base64url text, including the final padding bits.
   if (!timingSafeEqual(Buffer.from(mac), Buffer.from(signature(body)))) throw invalidTicket()
   const ticket = JSON.parse(Buffer.from(body, 'base64url').toString()) as Ticket
-  if (ticket.scope !== owner.scope || ticket.actor_id !== owner.actor_id ||
+  if (ticket.scope !== owner.scope || ticket.guest !== owner.guest || ticket.actor_id !== owner.actor_id ||
       !Number.isSafeInteger(ticket.exp) || ticket.exp <= Date.now() / 1000 ||
       !isImageUploadMimeType(ticket.expected_content_type) || !isImageUploadSize(ticket.expected_size_bytes) ||
       !/^[a-z0-9-]{1,80}$/.test(ticket.filename_slug) || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(ticket.publication_id))
@@ -114,33 +114,43 @@ async function complete(storage: Storage, ticket: Ticket): Promise<DirectImageUp
   return result
 }
 
-export async function handleR2MediaUpload(req: AuthenticatedMedusaRequest, res: MedusaResponse,
+export async function handleR2MediaUpload(req: FeedbackRequest, res: MedusaResponse,
   scope: Scope, action: 'prepare' | 'complete') {
   res.setHeader('Cache-Control', scope === 'admin-product' ? 'private, no-store' : 'no-store')
   res.setHeader('Referrer-Policy', 'no-referrer')
-  let actor_id: string | undefined
+  let owner: Owner
+  let input = req.body
+  let guestToken: string | undefined
   if (scope === 'store-review') {
-    actor_id = await feedbackActor(req, res, action === 'prepare' ? 'media' : 'media-complete')
-    if (!actor_id) return
+    const access = await reviewUploadAccess(req,res,action)
+    if (!access) return
+    input = access.input
+    owner = { scope, actor_id:access.actorId }
+    if (access.kind === 'guest-store-review') {
+      owner.guest = true
+      guestToken = access.guestToken
+    }
   } else {
     if (req.auth_context?.actor_type !== 'user' || !req.auth_context.actor_id?.trim())
       return res.status(401).json({ message: 'Administrator sign-in is required.' })
-    actor_id = req.auth_context.actor_id
+    owner = { scope, actor_id:req.auth_context.actor_id }
   }
 
-  return directImageUpload(req.body, res, { scope, actor_id }, action)
+  return directImageUpload(input, res, owner, action, guestToken)
 }
 
-export async function directImageUpload(body: unknown, res: MedusaResponse, owner: Owner, action: 'prepare' | 'complete') {
+export async function directImageUpload(input: unknown, res: MedusaResponse, owner: Owner,
+  action: 'prepare' | 'complete', guestToken?: string) {
   let storage: Storage | undefined
   try {
     if (action === 'prepare') {
-      const request = validateDirectImageUploadPrepare(body)
+      const request = validateDirectImageUploadPrepare(input)
       if (!request) throw new UploadError(400, 'Please select a supported image up to 10 MiB.', 'INVALID_MEDIA_FILE')
       storage = openStorage()
-      return res.json(await prepare(storage, owner, request))
+      const result = await prepare(storage, owner, request)
+      return res.json(guestToken ? { ...result, guest_token:guestToken } : result)
     }
-    const ticket = readTicket(body, owner)
+    const ticket = readTicket(input, owner)
     storage = openStorage()
     return res.json(await complete(storage, ticket))
   } catch (error) {
@@ -148,7 +158,7 @@ export async function directImageUpload(body: unknown, res: MedusaResponse, owne
     if (storageStatus(error) === 404 || storageStatus(error) === 412) {
       return res.status(409).json({ code: 'UPLOAD_CONFLICT', message: 'Image missing or changed. Please upload again.' })
     }
-    return res.status(502).json({ code: 'UPLOAD_FAILED', message: 'R2 image upload failed. Please try again.' })
+    return res.status(502).json({ code: 'UPLOAD_FAILED', message: 'Image upload failed. Please try again.' })
   } finally {
     storage?.client.destroy()
   }
