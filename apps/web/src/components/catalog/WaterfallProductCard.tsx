@@ -6,11 +6,16 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
   type SyntheticEvent,
 } from 'react'
 import Link from 'next/link'
-import { Heart } from 'lucide-react'
-import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
+import { Heart, MessageCircle } from 'lucide-react'
+import {
+  resolveCustomProductPricingDisplay,
+  type CustomProductPricingDisplay,
+} from '@/lib/custom-product-pricing'
+import { openFloatingContactWidget } from '@/lib/floating-contact-bus'
 import {
   formatFavoritesAriaLabel,
   formatFavoritesCount,
@@ -37,6 +42,67 @@ export interface WaterfallProductCardProps {
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
+function QuoteLink({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <a
+      href="/contact"
+      aria-label={`Request a quote for ${title}`}
+      aria-haspopup="dialog"
+      data-floating-contact-external-trigger="true"
+      className="relative block w-fit max-w-full rounded-sm text-inherit underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-1"
+      onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        // Keep the native Contact link if the floating menu isn't ready yet.
+        if (openFloatingContactWidget({
+          source: 'catalog_quote',
+          returnFocusEl: event.currentTarget,
+          ...(event.detail > 0 ? { clientX: event.clientX, clientY: event.clientY } : {}),
+        })) {
+          event.preventDefault()
+        }
+      }}
+    >
+      {children}
+    </a>
+  )
+}
+
+function CustomCardPrice({ display, title }: { display: CustomProductPricingDisplay; title: string }) {
+  const quotePrimary = display.kind === 'quote_only' || display.kind === 'deposit_only'
+  const quoteSecondary = !display.deposit_label
+  const primary = (
+    <span
+      data-card-price-primary="true"
+      className="block text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
+    >
+      {display.primary_label}
+      {quotePrimary && <MessageCircle aria-hidden="true" className="ml-1 inline-block size-3 align-[-1px]" />}
+    </span>
+  )
+  const secondary = (
+    <span
+      data-card-price-secondary="true"
+      className="block mt-[1px] sm:mt-[2px] text-[10px] sm:text-[11.5px] tracking-[-0.015em] sm:tracking-normal leading-[1.22] sm:leading-[1.28] font-normal text-[#595959]"
+    >
+      {display.card_secondary_label}
+    </span>
+  )
+
+  // One tab stop for adjacent quote labels. Amounts still lead to the product.
+  return (
+    <div className="min-w-0 w-full tabular-nums" data-custom-pricing-kind={display.kind}>
+      {!quotePrimary && primary}
+      {(quotePrimary || quoteSecondary) && (
+        <QuoteLink title={title}>
+          {quotePrimary && primary}
+          {quoteSecondary && secondary}
+        </QuoteLink>
+      )}
+      {!quoteSecondary && secondary}
+    </div>
+  )
+}
 
 function formatCatalogMoney(amount: string, currencyCode: string): string {
   const num = Number(amount)
@@ -90,7 +156,7 @@ export function WaterfallProductCard({
   metaHeightPx,
 }: WaterfallProductCardProps) {
   const coordinator = useWaterfallVideoCoordinator()
-  const cardRef = useRef<HTMLAnchorElement | null>(null)
+  const cardRef = useRef<HTMLDivElement | null>(null)
   const posterImgRef = useRef<HTMLImageElement | null>(null)
   const hoverImgRef = useRef<HTMLImageElement | null>(null)
   const videoElRef = useRef<HTMLVideoElement | null>(null)
@@ -381,10 +447,8 @@ export function WaterfallProductCard({
     : 'w-full h-full object-cover block opacity-100 transition-opacity duration-200 ease-out backface-hidden'
 
   return (
-    <Link
+    <div
       ref={cardRef}
-      href={product.href}
-      prefetch={false}
       data-waterfall-card={product.id}
       data-has-video={hasVideo ? 'true' : 'false'}
       data-has-hover-image={hoverImageUrl ? 'true' : undefined}
@@ -405,124 +469,132 @@ export function WaterfallProductCard({
         }
         onFocusPrefetch()
       }}
-      className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit no-underline transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+      className="group relative block w-full bg-white rounded-[12px] overflow-hidden text-inherit transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100"
     >
-      <CardNavigationFeedback />
-      <div
-        style={mediaFrameStyle}
-        className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
+      {/* Stretch the product link behind the footer, keeping the quote link independent. */}
+      <Link
+        href={product.href}
+        prefetch={false}
+        aria-label={product.title}
+        className="block before:absolute before:inset-0 before:rounded-[12px] focus-visible:outline-none focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-[#111111]"
       >
-        {pillLabel ? (
-          <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
-            {pillLabel}
-          </span>
-        ) : null}
+        <CardNavigationFeedback />
+        <div
+          style={mediaFrameStyle}
+          className="relative w-full bg-[#f4f2ee] overflow-hidden rounded-[12px] isolate"
+        >
+          {pillLabel ? (
+            <span className="pointer-events-none absolute top-[10px] left-[10px] z-10 inline-flex items-center rounded-full bg-[#111111] text-white px-[10px] py-[4px] text-[10.5px] font-medium tracking-[0.02em] leading-none">
+              {pillLabel}
+            </span>
+          ) : null}
 
-        {/* Subtle luxury video indicator (top-right) */}
-        {hasVideo && failedVideoKey !== activeVideoKey ? (
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
-              isPlaying ? 'h-[22px] px-2 gap-1 opacity-80' : 'h-[24px] w-[24px] opacity-90'
-            }`}
-          >
-            {isPlaying ? (
-              <>
-                <span className="h-[5px] w-[5px] rounded-full bg-[#e6c88a]" />
+          {/* Subtle luxury video indicator (top-right) */}
+          {hasVideo && failedVideoKey !== activeVideoKey ? (
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
+                isPlaying ? 'h-[22px] px-2 gap-1 opacity-80' : 'h-[24px] w-[24px] opacity-90'
+              }`}
+            >
+              {isPlaying ? (
+                <>
+                  <span className="h-[5px] w-[5px] rounded-full bg-[#e6c88a]" />
+                  <svg
+                    viewBox="0 0 12 12"
+                    fill="currentColor"
+                    className="h-[9px] w-[9px]"
+                  >
+                    <path d="M2.5 2.2v7.6L9.5 6 2.5 2.2Z" />
+                  </svg>
+                </>
+              ) : (
                 <svg
                   viewBox="0 0 12 12"
                   fill="currentColor"
-                  className="h-[9px] w-[9px]"
+                  className="h-[10px] w-[10px] translate-x-[0.5px]"
                 >
                   <path d="M2.5 2.2v7.6L9.5 6 2.5 2.2Z" />
                 </svg>
-              </>
-            ) : (
-              <svg
-                viewBox="0 0 12 12"
-                fill="currentColor"
-                className="h-[10px] w-[10px] translate-x-[0.5px]"
-              >
-                <path d="M2.5 2.2v7.6L9.5 6 2.5 2.2Z" />
-              </svg>
-            )}
-          </span>
-        ) : null}
+              )}
+            </span>
+          ) : null}
 
-        <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
-          {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            ref={posterImgRef}
-            src={resolvedPosterSrc}
-            alt={product.title}
-            loading={priority ? 'eager' : 'lazy'}
-            fetchPriority={priority ? 'high' : 'auto'}
-            decoding="async"
-            onLoad={handlePosterLoad}
-            onError={handlePosterError}
-            className={posterClassName}
-          />
-
-          {/* Smooth ready-gated hover image overlay for photo-only cards */}
-          {shouldMountHover && hoverImageUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
+          <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
+            {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              ref={hoverImgRef}
-              src={hoverImageUrl}
-              alt=""
-              aria-hidden="true"
-              loading="eager"
+              ref={posterImgRef}
+              src={resolvedPosterSrc}
+              alt={product.title}
+              loading={priority ? 'eager' : 'lazy'}
+              fetchPriority={priority ? 'high' : 'auto'}
               decoding="async"
-              data-hover-image="true"
-              onLoad={(event) => {
-                markHoverReady(hoverImageUrl, event.currentTarget)
-              }}
-              onError={() => {
-                setFailedHoverSrc(hoverImageUrl)
-              }}
-              className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
-                isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
-              }`}
+              onLoad={handlePosterLoad}
+              onError={handlePosterError}
+              className={posterClassName}
             />
-          ) : null}
 
-          {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
-          {shouldMountVideo && videoUrl && activeVideoKey ? (
-            <video
-              ref={bindVideoRef}
-              muted
-              playsInline
-              loop
-              preload="none"
-              disablePictureInPicture
-              disableRemotePlayback
-              aria-hidden="true"
-              tabIndex={-1}
-              onPlaying={() => {
-                setReadyVideoKey(activeVideoKey)
-                setPlayingVideoKey(activeVideoKey)
-              }}
-              onPause={() => {
-                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-              }}
-              onEmptied={() => {
-                setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-              }}
-              onError={() => {
-                setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                setFailedVideoKey(activeVideoKey)
-                releaseVideoElement(videoElRef.current)
-              }}
-              className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
-                isFrameReady ? 'opacity-100' : 'opacity-0'
-              }`}
-            />
-          ) : null}
+            {/* Smooth ready-gated hover image overlay for photo-only cards */}
+            {shouldMountHover && hoverImageUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                ref={hoverImgRef}
+                src={hoverImageUrl}
+                alt=""
+                aria-hidden="true"
+                loading="eager"
+                decoding="async"
+                data-hover-image="true"
+                onLoad={(event) => {
+                  markHoverReady(hoverImageUrl, event.currentTarget)
+                }}
+                onError={() => {
+                  setFailedHoverSrc(hoverImageUrl)
+                }}
+                className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                  isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
+                }`}
+              />
+            ) : null}
+
+            {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
+            {shouldMountVideo && videoUrl && activeVideoKey ? (
+              <video
+                ref={bindVideoRef}
+                muted
+                playsInline
+                loop
+                preload="none"
+                disablePictureInPicture
+                disableRemotePlayback
+                aria-hidden="true"
+                tabIndex={-1}
+                onPlaying={() => {
+                  setReadyVideoKey(activeVideoKey)
+                  setPlayingVideoKey(activeVideoKey)
+                }}
+                onPause={() => {
+                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                }}
+                onEmptied={() => {
+                  setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                }}
+                onError={() => {
+                  setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                  setFailedVideoKey(activeVideoKey)
+                  releaseVideoElement(videoElRef.current)
+                }}
+                className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
+                  isFrameReady ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            ) : null}
+          </div>
         </div>
-      </div>
+      </Link>
 
       {/* Deterministic fixed-height editorial footer (zero post-mount height mutation) */}
       <div
@@ -576,23 +648,7 @@ export function WaterfallProductCard({
               ) : null}
             </div>
 
-            <div
-              className="min-w-0 w-full tabular-nums"
-              data-custom-pricing-kind={customPricingDisplay.kind}
-            >
-              <div
-                data-card-price-primary="true"
-                className="text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
-              >
-                {customPricingDisplay.primary_label}
-              </div>
-              <div
-                data-card-price-secondary="true"
-                className="mt-[1px] sm:mt-[2px] text-[10px] sm:text-[11.5px] tracking-[-0.015em] sm:tracking-normal leading-[1.22] sm:leading-[1.28] font-normal text-[#595959]"
-              >
-                {customPricingDisplay.card_secondary_label}
-              </div>
-            </div>
+            <CustomCardPrice display={customPricingDisplay} title={product.title} />
           </>
         ) : hasFavorites ? (
           <>
@@ -660,7 +716,7 @@ export function WaterfallProductCard({
                 </div>
               ) : isQuoteOnly ? (
                 <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#666666] tracking-[0.01em]">
-                  Custom Quote
+                  <QuoteLink title={product.title}>Custom Quote</QuoteLink>
                 </div>
               ) : (
                 <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#737373] tracking-[0.01em]">
@@ -695,7 +751,7 @@ export function WaterfallProductCard({
                 </div>
               ) : isQuoteOnly ? (
                 <div className="text-[13px] leading-[1.35] font-medium text-[#666666] tracking-[0.01em]">
-                  Custom Quote
+                  <QuoteLink title={product.title}>Custom Quote</QuoteLink>
                 </div>
               ) : (
                 <div className="text-[13px] leading-[1.35] font-medium text-[#737373] tracking-[0.01em]">
@@ -723,6 +779,6 @@ export function WaterfallProductCard({
           </>
         )}
       </div>
-    </Link>
+    </div>
   )
 }
