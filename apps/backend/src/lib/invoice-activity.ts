@@ -8,6 +8,7 @@ const explanations:Record<string,string>={
 }
 const knownReasons=new Set([
  'This invoice has already been paid.','This invoice is canceled.',
+ 'This invoice has been refunded.','Payment is awaiting confirmation. Please do not pay again.',
  'This invoice was changed. Please contact the sender for an updated payment link.',
  'The payment method changed in another page. Refresh this page before paying.',
  'The payment method changed in another page. Refresh this page before switching.',

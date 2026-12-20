@@ -26,7 +26,7 @@ import {
   canChangeManualInvoice,
   generateLowercaseUuid,
   getTodayBeijingDate,
-  isInvoiceVersionConflictError,
+  invoiceContactConflictMessage,
   MAX_MANUAL_INVOICE_ITEMS,
   MAX_MANUAL_INVOICE_NOTE_LENGTH,
   MAX_MANUAL_INVOICE_TOTAL_CENTS,
@@ -491,25 +491,20 @@ export function ManualInvoicesTab() {
       if (!mountedRef.current) return
       const curCoord = getInvoiceCoord(targetNumber)
       if (curCoord.writeEpoch !== writeEpoch || activeDisplayIdRef.current !== targetNumber) return
-      if (isInvoiceVersionConflictError(err)) {
-        // P2-1: Lock contact editing until the follow-up detail GET actually succeeds!
+      const conflictMessage = invoiceContactConflictMessage(err, locale)
+      if (conflictMessage) {
         setContactLockedByConflict(true)
+        toast.warning(conflictMessage)
+        void loadInvoices()
         const currentSession = detailSessionRef.current
         const refreshRes = await loadInvoiceDetail(targetNumber, currentSession, {
           preserveExistingDetailOnError: true,
         })
         if (!isActiveDetailSession(currentSession, targetNumber)) return
-        if (refreshRes.ok) {
-          toast.warning(
-            t(
-              '账单信息已被其他页面修改，已自动刷新最新数据，请核对后再保存。',
-              'Invoice was updated elsewhere; refreshed latest version.'
-            )
-          )
-        } else if (!refreshRes.aborted) {
+        if (!refreshRes.ok && !refreshRes.aborted) {
           const errMsg =
             refreshRes.error ||
-            t('刷新最新账单版本失败，已锁定保存以防覆盖，请点击重试。', 'Failed to refresh latest invoice version; saving is locked until refreshed.')
+            t('刷新账单失败，请重试。刷新前无法修改账单。', 'Could not refresh the invoice. Retry to see the latest details.')
           setContactRefreshError(errMsg)
           toast.error(errMsg)
         }
@@ -530,7 +525,7 @@ export function ManualInvoicesTab() {
     })
     if (!isActiveDetailSession(session, targetNumber)) return
     if (refreshRes.ok) {
-      toast.success(t('已刷新最新账单数据，可重新保存。', 'Refreshed latest invoice version.'))
+      toast.success(t('已刷新最新账单数据。', 'Invoice details refreshed.'))
     } else if (!refreshRes.aborted) {
       setContactRefreshError(
         refreshRes.error || t('刷新失败，请重试', 'Refresh failed, please retry')
@@ -599,7 +594,7 @@ export function ManualInvoicesTab() {
   }
 
   const handleOpenVoidDialog = () => {
-    if (!detail || !selectedNumber) return
+    if (!detail || !selectedNumber || contactLockedByConflict) return
     const displayId = String(detail.invoice.display_id)
     const coord = getInvoiceCoord(displayId)
     if (
@@ -626,6 +621,7 @@ export function ManualInvoicesTab() {
     if (
       !isActiveDetailSession(openSessionSeq, displayId) ||
       !detail ||
+      contactLockedByConflict ||
       !canChangeManualInvoice(detail.invoice.status) ||
       String(detail.invoice.display_id) !== displayId
     ) {
@@ -1420,7 +1416,7 @@ export function ManualInvoicesTab() {
                           variant="outline"
                           size="sm"
                           className="text-red-600 hover:text-red-700 dark:text-red-400 ml-auto"
-                          disabled={detailLoading || invoiceWriteInFlight}
+                          disabled={detailLoading || invoiceWriteInFlight || contactLockedByConflict}
                           onClick={handleOpenVoidDialog}
                           data-testid="manual-invoice-void-btn"
                         >

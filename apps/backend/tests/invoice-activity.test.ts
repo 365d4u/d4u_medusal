@@ -16,5 +16,13 @@ test('Payment actions retain correlated outcomes without logging raw payloads or
   await assert.rejects(trackInvoiceAction(scope,record,'complete',{},async()=>{throw error}),e=>e===error)
   assert.equal(rows[3].operation,'FAILED');assert.equal(rows[3].data.error_code,'invalid_data');assert.notEqual(rows[1].data.request_id,rows[3].data.request_id)
   assert.doesNotMatch(JSON.stringify(rows),/SECRET|4111111111111111/)
+  await t.test('Refund and payment hold reasons survive in the failed audit entry',async()=>{
+   for(const message of ['This invoice has been refunded.','Payment is awaiting confirmation. Please do not pay again.']){
+    const blocked=new Error(message)
+    await assert.rejects(trackInvoiceAction(scope,record,'payment',{},async()=>{throw blocked}),e=>e===blocked)
+    assert.equal(rows.at(-1).operation,'FAILED')
+    assert.equal(rows.at(-1).data.error_reason,message)
+   }
+  })
  }finally{if(old===undefined)delete process.env.DATABASE_URL;else process.env.DATABASE_URL=old;await pool.end()}
 })

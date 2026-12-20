@@ -153,10 +153,31 @@ export function extractUnpaidShippingBillWarning(err: unknown): UnpaidShippingBi
 }
 
 export function isInvoiceVersionConflictError(err: unknown): boolean {
-  if (!(err instanceof AdminApiError)) return false
-  if (err.status === 409) return true
-  const msg = (err.message || '').toLowerCase()
-  return err.status === 400 && (msg.includes('changed in another page') || msg.includes('contact_version'))
+  if (!(err instanceof AdminApiError) || (err.status !== 400 && err.status !== 409)) return false
+  return /changed in another page|contact_version|version (conflict|mismatch)/i.test(err.message) ||
+    err.code === 'INVOICE_VERSION_CONFLICT'
+}
+
+export function invoiceContactConflictMessage(err: unknown, locale: AdminLocale): string | null {
+  if (!(err instanceof AdminApiError)) return null
+  const en = locale === 'en'
+  if (err.status === 409) {
+    switch (err.code) {
+      case 'INVOICE_ON_HOLD':
+        return en ? 'Payment is pending. Please wait for confirmation before editing.' : '付款审核中，请等待确认后再修改账单。'
+      case 'INVOICE_PAID':
+        return en ? 'This invoice has already been paid and cannot be edited.' : '账单已支付，无法修改。'
+      case 'INVOICE_REFUNDED':
+        return en ? 'This invoice has been refunded and cannot be edited.' : '账单已退款，无法修改。'
+      case 'INVOICE_CANCELED':
+        return en ? 'This invoice has been canceled and cannot be edited.' : '账单已作废，无法修改。'
+    }
+  }
+  if (isInvoiceVersionConflictError(err)) {
+    return en ? 'Invoice was updated elsewhere. Check the latest details before saving.' : '账单信息已被其他页面修改，请核对最新数据后再保存。'
+  }
+  if (err.status === 409) return en ? 'Changes could not be saved. Check the latest invoice details.' : '修改未保存，请核对最新账单信息。'
+  return null
 }
 
 export function normalizeNativeSourceOrderNo(

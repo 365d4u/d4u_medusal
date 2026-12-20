@@ -24,6 +24,7 @@ import {
   generateLowercaseUuid,
   getOrCreateShippingBillRefundKey,
   getTodayBeijingDate,
+  invoiceContactConflictMessage,
   isInvoiceVersionConflictError,
   isLowercaseUuid,
   isValidShippingBillRefundSignature,
@@ -238,14 +239,31 @@ test('validateManualInvoiceDraft enforces item bounds, HTTPS thumbnail, $1,000,0
     assert.equal(valid.payload.email, 'buyer@example.com')
     assert.equal(valid.payload.currency_code, 'usd')
   }
+})
 
-  assert.equal(isInvoiceVersionConflictError(new AdminApiError(409, 'Version conflict')), true)
+test('Invoice contact conflicts distinguish concurrent edits from payment status changes', () => {
+  const stale = new AdminApiError(409, 'Version conflict', 'CONFLICT')
+  assert.equal(isInvoiceVersionConflictError(stale), true)
+  assert.match(invoiceContactConflictMessage(stale, 'en')!, /updated elsewhere/)
   assert.equal(
     isInvoiceVersionConflictError(
       new AdminApiError(400, 'Invoice details changed in another page. Refresh before saving.')
     ),
     true
   )
+  for (const [code, en, zh] of [
+    ['INVOICE_ON_HOLD', /pending/, /付款审核中/],
+    ['INVOICE_PAID', /paid/, /已支付/],
+    ['INVOICE_REFUNDED', /refunded/, /已退款/],
+    ['INVOICE_CANCELED', /canceled/, /已作废/],
+  ] as const) {
+    const blocked = new AdminApiError(409, 'Conflict', code)
+    assert.equal(isInvoiceVersionConflictError(blocked), false)
+    assert.match(invoiceContactConflictMessage(blocked, 'en')!, en)
+    assert.match(invoiceContactConflictMessage(blocked, 'zh-CN')!, zh)
+  }
+  assert.doesNotMatch(invoiceContactConflictMessage(new AdminApiError(409, 'Conflict'), 'en')!, /updated elsewhere/)
+  assert.equal(invoiceContactConflictMessage(new AdminApiError(400, 'Invalid email'), 'en'), null)
 })
 
 test('Shipping bill refund idempotency key persists with strict read-back verification and NEVER swallows storage errors (P0-2)', () => {

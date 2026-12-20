@@ -1740,6 +1740,10 @@ function createItem282MockMedusa() {
       if (!inv) return sendJson(404, { code: 'NOT_FOUND' })
       const body = await readJsonBody(req)
       state.capturedInvoiceContactUpdates.push({ number: invNumberMatch[1], body })
+      if (inv.display_id === 9110) {
+        inv.status = 'on_hold'
+        return sendJson(409, { code: 'INVOICE_ON_HOLD', message: 'Payment is awaiting confirmation.' })
+      }
       if (state.delayInvoiceContactSaveNumber === invNumberMatch[1]) {
         state.delayInvoiceContactSaveNumber = null
         await new Promise<void>(resolve => {
@@ -2073,6 +2077,23 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
         await page.keyboard.press('Escape')
         await sheet.waitFor({ state: 'detached' })
       }
+    })
+
+    await t.test('Saving during payment confirmation explains the hold and refreshes the read-only invoice', async () => {
+      const row = page.getByTestId('manual-invoice-row-9110')
+      await row.click()
+      const sheet = page.getByTestId('manual-invoice-detail-sheet')
+      await sheet.getByTestId('manual-invoice-edit-note-input').fill('Edit during payment')
+      await sheet.getByTestId('manual-invoice-save-contact-btn').click()
+      await page.locator('[data-sonner-toast]').filter({ hasText: /付款审核中，请等待确认|Payment is pending/ }).waitFor()
+      const pending = /^(付款审核中|Payment Pending)$/
+      await sheet.getByText(pending).waitFor()
+      await row.getByText(pending).waitFor()
+      for (const action of ['save-contact-btn', 'resend-btn', 'void-btn']) {
+        assert.equal(await sheet.getByTestId('manual-invoice-' + action).count(), 0)
+      }
+      await page.keyboard.press('Escape')
+      await sheet.waitFor({ state: 'detached' })
     })
 
     await t.test('4. Native OrderDetailSheet & CustomFulfillmentSheet: linked shipping bills + 409 UNPAID_SHIPPING_BILL_WARNING force-ship override & audit refresh', async () => {

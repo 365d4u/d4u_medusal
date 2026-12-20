@@ -79,10 +79,10 @@ export function mountInvoiceRoutes(app,{root,medusa,medusaResponse,cookie,setCoo
  app.get(['/payit/:number/:key','/checkout/order-pay/:number/','/payit/:number/:key/thank-you'],async(req,res)=>{
   res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'})
   const {invoice}=await invoiceApi(req)
-  const thankYouPath=invoice.payment_path+'/thank-you'
   const isThankYou=req.path.replace(/\/$/,'').endsWith('/thank-you')
   const returning=!isThankYou&&req.query.payment_return==='1'
-  if(invoice.status==='paid'&&(isThankYou||returning)){
+  if(invoice.payment_path.startsWith('/payit/')&&invoice.status==='paid'&&(isThankYou||returning)){
+   const thankYouPath=invoice.payment_path+'/thank-you'
    if(req.path===thankYouPath)return res.send(renderInvoiceThankYou(invoice))
    return res.redirect(302,thankYouPath)
   }

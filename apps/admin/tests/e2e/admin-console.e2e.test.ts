@@ -1120,6 +1120,12 @@ function createRealContractMockMedusa(options: {
       return sendJson(200, { ...state.iamConfig })
     }
 
+    if (pathname === '/mock-idp/avatar.svg' && method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml' })
+      res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#64748b"/></svg>')
+      return
+    }
+
     if (pathname === '/mock-idp/end-session' && method === 'GET') {
       await new Promise(resolve => setTimeout(resolve, 350))
       res.writeHead(302, {
@@ -1163,7 +1169,7 @@ function createRealContractMockMedusa(options: {
         email: 'wilson.iam@365d4u.com',
         displayName: 'Wilson IAM',
         subject: 'sub_iam_wilson',
-        avatarUrl: 'https://s1-imfile.feishucdn.com/mock-wilson.png',
+        avatarUrl: `http://127.0.0.1:${req.socket.localPort}/mock-idp/avatar.svg`,
       })
       res.writeHead(302, {
         Location: `${consoleOrigin}/api/auth/iam/callback?code=${encodeURIComponent(handoffCode)}`,
