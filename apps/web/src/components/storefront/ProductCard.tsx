@@ -16,6 +16,8 @@ import {
   normalizeFavoritesCount,
 } from '@/lib/format'
 import type { CatalogProductCard } from '@/lib/storefront-api'
+import { toSafeCoverVideoUrl } from '@/lib/media-url'
+import { CardCoverVideo } from './CardCoverVideo'
 import { SafeMediaImage } from './SafeMediaImage'
 import { CardNavigationFeedback } from './CardNavigationFeedback'
 import { useIntentPrefetch } from './useIntentPrefetch'
@@ -26,6 +28,7 @@ const useIsomorphicLayoutEffect =
 export interface ProductCardProps {
   product: CatalogProductCard
   priority?: boolean
+  order?: number
   layout?: 'carousel' | 'grid'
 }
 
@@ -56,6 +59,7 @@ function formatCatalogMoney(amount: string, currencyCode: string): string {
 export function ProductCard({
   product,
   priority = false,
+  order = 0,
   layout = 'carousel',
 }: ProductCardProps) {
   const hoverImgRef = useRef<HTMLImageElement | null>(null)
@@ -63,6 +67,9 @@ export function ProductCard({
   const [warmedHoverSrc, setWarmedHoverSrc] = useState<string | null>(null)
   const [loadedHoverSrc, setLoadedHoverSrc] = useState<string | null>(null)
   const [failedHoverSrc, setFailedHoverSrc] = useState<string | null>(null)
+
+  const coverVideoUrl = toSafeCoverVideoUrl(product.cover_video_url)
+  const hasCoverVideo = Boolean(coverVideoUrl)
 
   const pillLabel =
     product.sale?.label ||
@@ -72,6 +79,7 @@ export function ProductCard({
     null
 
   const hoverImageUrl =
+    !hasCoverVideo &&
     product.image &&
     product.hoverImage &&
     product.hoverImage !== product.image &&
@@ -162,6 +170,8 @@ export function ProductCard({
     <Link
       href={product.href}
       prefetch={false}
+      data-product-card={product.id}
+      data-has-cover-video={hasCoverVideo ? 'true' : undefined}
       data-has-hover-image={hoverImageUrl ? 'true' : undefined}
       onMouseEnter={activateHover}
       onMouseMove={() => {
@@ -190,35 +200,47 @@ export function ProductCard({
         ) : null}
 
         <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
-          <SafeMediaImage
-            src={product.image}
-            alt={product.title}
-            loading={priority ? 'eager' : 'lazy'}
-            fetchPriority={priority ? 'high' : 'auto'}
-            className="w-full h-full object-cover block opacity-100 backface-hidden"
-          />
-
-          {shouldMountHover && hoverImageUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              ref={hoverImgRef}
-              src={hoverImageUrl}
-              alt=""
-              aria-hidden="true"
-              loading="eager"
-              decoding="async"
-              data-hover-image="true"
-              onLoad={(event) => {
-                markHoverReady(hoverImageUrl, event.currentTarget)
-              }}
-              onError={() => {
-                setFailedHoverSrc(hoverImageUrl)
-              }}
-              className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
-                isCardHovered && isHoverImgLoaded ? 'md:opacity-100' : 'opacity-0'
-              }`}
+          {hasCoverVideo && coverVideoUrl ? (
+            <CardCoverVideo
+              productId={product.id}
+              coverVideoUrl={coverVideoUrl}
+              posterUrl={product.image}
+              order={order}
+              hovered={isCardHovered}
             />
-          ) : null}
+          ) : (
+            <>
+              <SafeMediaImage
+                src={product.image}
+                alt={product.title}
+                loading={priority ? 'eager' : 'lazy'}
+                fetchPriority={priority ? 'high' : 'auto'}
+                className="w-full h-full object-cover block opacity-100 backface-hidden"
+              />
+
+              {shouldMountHover && hoverImageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  ref={hoverImgRef}
+                  src={hoverImageUrl}
+                  alt=""
+                  aria-hidden="true"
+                  loading="eager"
+                  decoding="async"
+                  data-hover-image="true"
+                  onLoad={(event) => {
+                    markHoverReady(hoverImageUrl, event.currentTarget)
+                  }}
+                  onError={() => {
+                    setFailedHoverSrc(hoverImageUrl)
+                  }}
+                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                    isCardHovered && isHoverImgLoaded ? 'md:opacity-100' : 'opacity-0'
+                  }`}
+                />
+              ) : null}
+            </>
+          )}
         </div>
       </div>
 

@@ -950,6 +950,7 @@ export interface ProductAttributesRecord {
   show_on_checkout: boolean
   sort: number
   fresh_drops_weight: number
+  catalog_cover_video: string
   video: string
   [key: string]: unknown
 }

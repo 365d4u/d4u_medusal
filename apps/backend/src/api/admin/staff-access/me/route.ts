@@ -3,7 +3,7 @@ import { STAFF_PAGES,currentStaffGrant,automaticFeishuAccess } from '../../../..
 export const AUTHENTICATE = false
 
 export async function GET(req:any,res:any){
-  const grant=await currentStaffGrant(req.auth_context.actor_id)
+  const grant=req.staff_grant ?? await currentStaffGrant(req.auth_context.actor_id)
   const iam=staffIam(req)
   res.setHeader('Cache-Control','private, no-store')
   res.json({grant,auth_provider:req.auth_context.auth_provider??null,iam_profile:iam?.profile??null,

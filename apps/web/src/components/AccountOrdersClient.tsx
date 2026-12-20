@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { ArrowRight } from 'lucide-react'
 import {
   describeAccountError,
   fetchBffCustomOrders,
@@ -70,7 +71,9 @@ function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {orders.slice(0, visible).map(order => (
-          <article key={order.order_no} className="rounded-xl border border-[#E5E5E5] bg-white p-5 space-y-4">
+          <Link key={order.order_no} href={'/account/custom-orders/studio/' + encodeURIComponent(order.order_no)}
+            prefetch={false}
+            className="group flex min-w-0 flex-col gap-4 rounded-xl border border-[#E5E5E5] bg-white p-5 transition-colors hover:border-[#999] focus-visible:outline-2 focus-visible:outline-offset-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold tracking-wider text-[#595959] break-all">
                 Order #{order.order_no}
@@ -94,7 +97,10 @@ function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
                 )}
               </div>
             </div>
-          </article>
+            <span className="mt-auto flex items-center justify-end gap-2 text-sm font-medium group-hover:underline">
+              View details <ArrowRight aria-hidden size={15} />
+            </span>
+          </Link>
         ))}
       </div>
       {visible < orders.length && (

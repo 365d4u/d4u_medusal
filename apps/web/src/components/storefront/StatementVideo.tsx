@@ -56,6 +56,7 @@ function LivestreamButton() {
 
 export function StatementVideo() {
   const pathname = usePathname()
+  const studioDetail = pathname.startsWith('/account/custom-orders/studio/')
   const watchButton = useRef<HTMLButtonElement>(null)
   const restoreButton = useRef<HTMLButtonElement>(null)
   const preview = useRef<HTMLVideoElement>(null)
@@ -66,12 +67,14 @@ export function StatementVideo() {
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
+    // Leave the progress timeline visible without changing the saved site-wide preference.
+    const compact = studioDetail && window.matchMedia('(max-width: 767px)').matches
     try {
-      setMinimized(sessionStorage.getItem(storageKey) === '1')
+      setMinimized(compact || sessionStorage.getItem(storageKey) === '1')
     } catch {
-      setMinimized(false)
+      setMinimized(compact)
     }
-  }, [])
+  }, [studioDetail])
 
   function minimize(value: boolean) {
     setMinimized(value)

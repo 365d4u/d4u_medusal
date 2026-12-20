@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { ShieldAlert } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
-import { registerPhase3UnauthorizedHandler } from '@/lib/phase3-api'
+import { registerStaffAccessUnauthorizedHandler } from '@/lib/staff-access-api'
 import { useStaffSession } from '@/lib/session-context'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -14,30 +14,31 @@ export default function StaffSettingsPage() {
   const { permissions, loading, refreshSession } = useStaffSession()
 
   React.useEffect(() => {
-    registerPhase3UnauthorizedHandler(() => {
+    registerStaffAccessUnauthorizedHandler(() => {
       void refreshSession()
     })
-    return () => registerPhase3UnauthorizedHandler(null)
+    return () => registerStaffAccessUnauthorizedHandler(null)
   }, [refreshSession])
 
   if (loading) {
     return (
       <div className="space-y-4">
-        <Skeleton className="h-10 w-64" />
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-9 w-56" />
+        <Skeleton className="h-24 w-full rounded-xl" />
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+          <Skeleton className="h-[460px] w-full rounded-xl" />
+          <Skeleton className="h-[460px] w-full rounded-xl" />
         </div>
-        <Skeleton className="h-72 w-full" />
       </div>
     )
   }
 
   if (!permissions.isSuperAdmin) {
     return (
-      <Card className="mx-auto max-w-xl" data-testid="staff-forbidden-card">
+      <Card
+        className="mx-auto max-w-xl border-[#E5E2DC] bg-[#FFFFFF]"
+        data-testid="staff-forbidden-card"
+      >
         <CardHeader>
           <div className="flex items-center gap-2 text-red-600">
             <ShieldAlert className="h-5 w-5" />
@@ -47,8 +48,8 @@ export default function StaffSettingsPage() {
           </div>
           <CardDescription>
             {t(
-              '您当前不是超级管理员，无法查看或修改员工授权与角色矩阵。',
-              'Only super administrators can view or modify staff accounts and permission grants.'
+              '您当前不是超级管理员，无法查看或修改角色授权与员工权限配置。',
+              'Only super administrators can view or modify roles and staff access permissions.'
             )}
           </CardDescription>
         </CardHeader>

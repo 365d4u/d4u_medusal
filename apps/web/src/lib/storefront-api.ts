@@ -13,6 +13,7 @@ import {
 import { normalizeFavoritesCount, toSafeHttpUrl } from './format.ts'
 import {
   decodeHtmlEntities,
+  toSafeCoverVideoUrl,
   toSafeImageUrl,
   toSafeInternalHref,
   toSafeVideoUrl,
@@ -126,6 +127,7 @@ export interface CatalogProductCard {
   href: string
   image: string | null
   hoverImage: string | null
+  cover_video_url?: string | null
   video: string | null
   video_url: string | null
   video_width: number | null
@@ -746,6 +748,7 @@ export function projectProductCard(
     explicitHover && explicitHover !== image
       ? explicitHover
       : candidateImages.find((img) => img !== image) ?? null
+  const coverVideoUrl = toSafeCoverVideoUrl(rec.cover_video_url)
   const videoUrl = toSafeVideoUrl(rec.video_url) ?? toSafeVideoUrl(rec.video)
   let videoWidth: number | null = null
   let videoHeight: number | null = null
@@ -876,6 +879,7 @@ export function projectProductCard(
     href,
     image,
     hoverImage,
+    cover_video_url: coverVideoUrl,
     video: videoUrl,
     video_url: videoUrl,
     video_width: videoWidth,

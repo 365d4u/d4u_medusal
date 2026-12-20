@@ -570,29 +570,115 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       return sendJson(200, { attributions: [], count: 0, limit: 25, offset: 0 })
     }
 
-    // Staff Access endpoints
-    if (pathname === '/admin/staff-access' && method === 'GET') {
+    // Staff Access endpoints (Wave 1 local directory RBAC)
+    const staffDirectoryPayload = {
+      revision: 'rev_bp_01',
+      sync: {
+        upstreamProvider: 'feishu',
+        upstreamAppId: 'cli_bp_app',
+        directoryFresh: true,
+        departmentAccessEnabled: true,
+        snapshotAt: '2026-12-20T09:00:00.000Z',
+        lastSyncedAt: '2026-12-20T09:00:00.000Z',
+        lastTrustedAt: '2026-12-20T09:00:00.000Z',
+        nextSyncAt: '2026-12-20T09:15:00.000Z',
+        manualSyncAfter: null,
+        consecutiveFailures: 0,
+        lastError: null,
+        maxAgeSeconds: 2700,
+      },
+      departments: [
+        {
+          id: '0',
+          name: '365D 总部',
+          parentId: null,
+          directMemberCount: 1,
+          totalMemberCount: 1,
+          children: [],
+        },
+      ],
+      people: [
+        {
+          openId: 'ou_wilson_bp',
+          name: 'Wilson Subpath',
+          avatarUrl: null,
+          membershipsKnown: true,
+          departmentIds: ['0'],
+          ancestorDepartmentIds: [],
+        },
+      ],
+    }
+
+    if (pathname === '/admin/staff-access/directory' && method === 'GET') {
+      return sendJson(200, staffDirectoryPayload)
+    }
+
+    if (pathname === '/admin/staff-access/roles' && method === 'GET') {
       return sendJson(200, {
-        mode: 'manual',
-        pages: staffPages,
-        users: [
+        revision: 'rev_bp_01',
+        roles: [
           {
-            id: 'usr_wilson_bp',
-            email: 'wilson.iam@365d4u.com',
-            first_name: 'Wilson',
-            last_name: 'Subpath',
-            grant: superadminGrant,
-            auth_provider: 'staff_iam',
-            iam_identity: {
-              id: 'iam_id_wilson',
-              subject: 'iam_sub_wilson_bp',
-              email: 'wilson.iam@365d4u.com',
-              display_name: 'Wilson Subpath',
-              status: 'active',
+            id: 'role_ops_bp',
+            name: '运营专员',
+            description: '订单与商品日常维护',
+            permissions: ['orders', 'products'],
+            subjects: [{ type: 'department', id: '0' }],
+          },
+        ],
+        permissionCodes: [
+          'tracking',
+          'email-log',
+          'reviews',
+          'product-reviews',
+          'store-settings',
+          'invoices',
+          'custom-orders',
+          'orders',
+          'products',
+          'customers',
+          'inventory',
+          'create_invoices',
+          'manage_payment_limit',
+          'custom_order.supervisor',
+          'custom_order.finance',
+          'custom_order.admin',
+        ],
+      })
+    }
+
+    if (
+      (pathname === '/admin/staff-access/employees' || pathname === '/admin/staff-access') &&
+      method === 'GET'
+    ) {
+      return sendJson(200, {
+        revision: 'rev_bp_01',
+        self: 'usr_wilson_bp',
+        employees: [
+          {
+            openId: 'ou_wilson_bp',
+            name: 'Wilson Subpath',
+            avatarUrl: null,
+            membershipsKnown: true,
+            departmentIds: ['0'],
+            ancestorDepartmentIds: [],
+            roleIds: [],
+            directGrant: { isSuperAdmin: true, permissions: [] },
+            userId: 'usr_wilson_bp',
+            lastLoginAt: '2026-12-20T08:50:00.000Z',
+            permissionVersion: 1,
+            status: 'active',
+            effective: {
+              enabled: true,
+              isSuperAdmin: true,
+              permissions: ['orders', 'products', 'customers'],
+              sources: {
+                orders: [{ type: 'super_admin' }],
+                products: [{ type: 'super_admin' }],
+                customers: [{ type: 'super_admin' }],
+              },
             },
           },
         ],
-        iam_identities: [],
       })
     }
 
@@ -956,12 +1042,27 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         'Expected /test-admin/api/admin/tracking/overview 200'
       )
 
-      // 3c. Staff Access page
+      // 3c. Staff Access page (Wave 1 local directory RBAC)
       await page.goto(`${subpathBaseUrl}/settings/staff`, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/settings/staff`)
+      await page.waitForSelector('[data-testid="directory-sync-bar"]')
       assert.ok(
-        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/staff-access` && r.status === 200),
-        'Expected /test-admin/api/admin/staff-access 200'
+        seenApiRequests.some(
+          r => r.pathname === `${BASE_PATH}/api/admin/staff-access/directory` && r.status === 200
+        ),
+        'Expected /test-admin/api/admin/staff-access/directory 200'
+      )
+      assert.ok(
+        seenApiRequests.some(
+          r => r.pathname === `${BASE_PATH}/api/admin/staff-access/roles` && r.status === 200
+        ),
+        'Expected /test-admin/api/admin/staff-access/roles 200'
+      )
+      assert.ok(
+        seenApiRequests.some(
+          r => r.pathname === `${BASE_PATH}/api/admin/staff-access/employees` && r.status === 200
+        ),
+        'Expected /test-admin/api/admin/staff-access/employees 200'
       )
 
       // 3d. Store Settings & Email Log page (including Crisp Live Chat toggle under basePath)

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { WaterfallVideoProvider } from '@/components/catalog/WaterfallVideoContext'
 import { ProductCard } from '@/components/storefront/ProductCard'
 import { fetchSharedWishlist } from '@/lib/catalog-api'
 
@@ -43,16 +44,19 @@ export default async function ShareCollectionPage({
         </header>
 
         {result.status === 'ok' && result.products.length > 0 ? (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-7 sm:gap-x-6">
-            {result.products.map((product, idx) => (
-              <ProductCard
-                key={product.id}
-                product={product}
-                layout="grid"
-                priority={idx < 4}
-              />
-            ))}
-          </div>
+          <WaterfallVideoProvider>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-7 sm:gap-x-6">
+              {result.products.map((product, idx) => (
+                <ProductCard
+                  key={product.id}
+                  product={product}
+                  layout="grid"
+                  priority={idx < 4}
+                  order={idx}
+                />
+              ))}
+            </div>
+          </WaterfallVideoProvider>
         ) : (
           <div className="rounded-[16px] border border-[#e5e5e5] bg-[#f8f9fa] px-6 py-14 text-center space-y-4">
             <h2 className="m-0 text-[20px] font-semibold text-[#111111]">

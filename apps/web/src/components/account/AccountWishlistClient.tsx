@@ -6,6 +6,7 @@ import { Check, Copy, Share2, Trash2 } from 'lucide-react'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 import { ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
+import { WaterfallVideoProvider } from '@/components/catalog/WaterfallVideoContext'
 import { ProductCard } from '@/components/storefront/ProductCard'
 import {
   createAccountWishlistShare,
@@ -289,24 +290,26 @@ function AccountWishlistContent({ ctx }: { ctx: AccountShellContext }) {
               </div>
             </Card>
           ) : (
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-7 sm:gap-x-6">
-              {products.map((product) => (
-                <div key={product.id} className="relative flex flex-col">
-                  <ProductCard product={product} layout="grid" />
-                  <button
-                    type="button"
-                    disabled={removingId === product.id}
-                    onClick={() => handleRemove(product.id)}
-                    className="mt-1 inline-flex items-center justify-center gap-1.5 rounded-full border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#595959] hover:border-[#111111] hover:text-[#111111] disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>
-                      {removingId === product.id ? 'Removing...' : 'Remove'}
-                    </span>
-                  </button>
-                </div>
-              ))}
-            </div>
+            <WaterfallVideoProvider>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-7 sm:gap-x-6">
+                {products.map((product, idx) => (
+                  <div key={product.id} className="relative flex flex-col">
+                    <ProductCard product={product} layout="grid" order={idx} />
+                    <button
+                      type="button"
+                      disabled={removingId === product.id}
+                      onClick={() => handleRemove(product.id)}
+                      className="mt-1 inline-flex items-center justify-center gap-1.5 rounded-full border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#595959] hover:border-[#111111] hover:text-[#111111] disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>
+                        {removingId === product.id ? 'Removing...' : 'Remove'}
+                      </span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </WaterfallVideoProvider>
           )}
         </div>
   )

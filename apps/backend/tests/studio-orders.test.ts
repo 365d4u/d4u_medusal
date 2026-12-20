@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { decode } from 'jsonwebtoken'
-import { flowStudioOrders } from '../src/adapters/flow-studio-orders'
+import { flowStudioOrders, flowStudioOrderDetail } from '../src/adapters/flow-studio-orders'
 import { accountService } from '../src/modules/customer-account/account'
 import { accountFixture } from './account-fixture'
 import { fixture } from './customization-fixture'
@@ -15,6 +15,50 @@ const row = {
   'customer info': 'private', '2nd_paylink': 'private', record_id: 'private',
 }
 const read = (products: unknown[]) => flowStudioOrders(email, async () => Response.json({products}))
+const detail = (products: unknown[], number = 'CD001') =>
+  flowStudioOrderDetail(email, number, async () => Response.json({products}))
+
+test('studio detail: a preview and a status never create history, stage media or payment events', async () => {
+  const stages = [
+    ['Flat Design in Progress', 'sketch'], ['3D Mock-up in Progress', 'cad'],
+    ['3D Mock-up Review & Feedback', 'cad'], ['In Production', 'production'],
+    ['Ready for Shipment', 'ready'], ['Shipping in Progress', 'shipping'], ['Delivered', 'delivered'],
+    ['Cancelled', null], ['After-Sales: Repair', null], ['Unknown', null], ['', 'production'],
+  ]
+  for (const [status, stage] of stages) {
+    const order = await detail([{...row, STATU_TS:status, 'Product Stage':'生产阶段',
+      'FIRST DEPOSIT TIME':'2026-01-01', 'TOTAL PRICE':null, 'ALREADY PAID':'', flat_design:[]}])
+    assert.ok(order)
+    assert.equal(order.current_stage, stage)
+    assert.equal(order.balance_cents, null)
+    assert.equal(order.shipment, null)
+    assert.deepEqual(order.galleries, [])
+    assert.deepEqual(order.stage_updates, {})
+    assert.deepEqual(order.payments, [])
+  }
+  assert.equal((await detail([{...row,'ALREADY PAID':0}]))?.balance_cents,20550)
+  assert.equal((await detail([{...row,'ALREADY PAID':300}]))?.balance_cents,0)
+})
+
+test('studio detail: allowlisted fields only, no cross-order or conflicting-owner reads', async () => {
+  const url = 'https://img.365d4u.cn/sketch.jpg'
+  const video = 'https://img.365d4u.cn/movie.mp4'
+  const product = {...row, flat_design:[url, {url}, 'https://user@img.365d4u.cn/secret.jpg',
+    'https://example.test/tracker.jpg', 'javascript:alert(1)', 'https://img.365d4u.cn/1.svg'],
+    '3d_design':[{url:video,type:'video/mp4'}], storefront_detail:{
+      stage_updates:{sketch:'2026-01-11',cad:'2026-02-30',internal:'2026-01-12'},
+      payments:[{amount:'40',paid_at:'2026-01-11T12:00:00Z',id:'private'}, {amount:-50,paid_at:'2026-01-11'}],
+      shipment:{carrier:'Carrier',tracking_number:'12345',shipped_at:'bad',tracking_url:'private'},
+    }}
+  assert.deepEqual(await detail([{...row,ID:'CD002'},product]),{
+    ...(await read([row]))[0], current_stage:'production', balance_cents:16550,
+    galleries:[{kind:'sketch',media:[{type:'image',url}]},{kind:'cad',media:[{type:'video',url:video}]}],
+    stage_updates:{sketch:'2026-01-11'},payments:[{amount_cents:4000,paid_at:'2026-01-11T12:00:00Z'}],
+    shipment:{carrier:'Carrier',tracking_number:'12345',shipped_at:null,estimated_delivery:null},
+  })
+  assert.equal(await detail([product],'CD002'),null)
+  await assert.rejects(detail([product,{...row,ID:'CD002','Customer ID':'CUS002'}]),{code:'STUDIO_ORDER_OWNER_CONFLICT'})
+})
 
 test('studio: compatibility request is server-owned, bounded and projects only display fields', async () => {
   const orders = await flowStudioOrders(email, async (url, options) => {
@@ -83,6 +127,15 @@ test('studio: only verified sessions can query their mailbox and native order nu
   const result = await service.studioOrders(second.customer.id,secondFamily)
   assert.deepEqual(result.orders.map(o=>o.order_no),['CD001','CD002'])
   assert.deepEqual(seen,[user.email,email])
+  const reader = accountService({...f.deps, studioOrderDetail:async (mailbox, number) => {
+    assert.equal(mailbox,user.email)
+    return detail([row,{...row,ID:'CD002'}],number)
+  }})
+  await assert.rejects(reader.studioOrder(user.id,undefined,'CD002'),{code:'STUDIO_EMAIL_VERIFICATION_REQUIRED'})
+  await assert.rejects(reader.studioOrder(user.id,secondFamily,'CD002'),{code:'SESSION_REVOKED'})
+  await assert.rejects(reader.studioOrder(user.id,session,'CD001'),{code:'STUDIO_ORDER_NOT_FOUND'})
+  await assert.rejects(reader.studioOrder(user.id,session,'CD003'),{code:'STUDIO_ORDER_NOT_FOUND'})
+  assert.equal((await reader.studioOrder(user.id,session,'CD002')).order.order_no,'CD002')
   const inFlight = accountService({...f.deps, studioOrders:async () => {
     await service.logout({all_devices:true},user.id)
     return read([row])

@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
+import { toSafeCoverVideoUrl } from '@/lib/media-url'
 import type { CatalogProductCard, HomepageLiveAd } from '@/lib/storefront-api'
 import { SITE_UI_ASSETS } from '@/lib/site-assets'
+import { CardCoverVideo } from './CardCoverVideo'
 import { SafeMediaImage } from './SafeMediaImage'
 
 export interface LiveSaleSectionProps {
@@ -30,6 +32,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
   const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000))
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(true)
+  const [hoveredProductId, setHoveredProductId] = useState<string | null>(null)
 
   const hasCountdowns = products.some((p) => p.flashEndTs && p.flashEndTs > 0)
 
@@ -197,23 +200,39 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                 className="overflow-x-auto overflow-y-hidden scroll-smooth no-scrollbar snap-x snap-mandatory md:snap-none"
               >
                 <div className="flex gap-[15px] md:gap-[16px]">
-                  {products.map((item) => {
+                  {products.map((item, idx) => {
                     const sold = item.flashSold ?? 0
                     const total = item.flashRemaining ?? 0
                     const pct = total + sold > 0 ? (total / (total + sold)) * 100 : 0
                     const parts = item.flashEndTs
                       ? formatCountdownParts(item.flashEndTs, nowSec)
                       : null
+                    const coverVideoUrl = toSafeCoverVideoUrl(item.cover_video_url)
 
                     return (
                       <Link
                         key={item.id}
                         href={item.href}
                         prefetch={false}
+                        data-live-sale-card={item.id}
+                        data-has-cover-video={coverVideoUrl ? 'true' : undefined}
+                        onMouseEnter={() => setHoveredProductId(item.id)}
+                        onMouseLeave={() =>
+                          setHoveredProductId((prev) => (prev === item.id ? null : prev))
+                        }
                         className="block rounded-[12px] border border-[#eee] bg-[#f2f2f2] p-[10px] md:p-[12px] shrink-0 w-[58vw] min-w-[190px] max-w-[230px] md:w-[calc(25%-12px)] md:min-w-[260px] md:max-w-none snap-start no-underline text-inherit"
                       >
                         <div className="w-full aspect-square rounded-[8px] bg-[#f7f7f7] overflow-hidden mb-[8px] md:mb-[10px]">
-                          {item.video ? (
+                          {coverVideoUrl ? (
+                            <CardCoverVideo
+                              productId={item.id}
+                              coverVideoUrl={coverVideoUrl}
+                              posterUrl={item.image}
+                              order={idx}
+                              hovered={hoveredProductId === item.id}
+                              className="w-full h-full object-cover block"
+                            />
+                          ) : item.video ? (
                             <video
                               src={item.video}
                               poster={item.image || undefined}

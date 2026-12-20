@@ -4,7 +4,7 @@ import { createHmac, randomUUID } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { medusaAccount } from '../../adapters/medusa-account'
-import { flowStudioOrders, orderKey } from '../../adapters/flow-studio-orders'
+import { flowStudioOrders, flowStudioOrderDetail, orderKey } from '../../adapters/flow-studio-orders'
 import { googleChallenge, issueGoogleChallenge } from './google-challenge'
 import { verifyGoogleToken } from '../../adapters/google-id-token'
 import { accountMailer } from '../../adapters/account-email'
@@ -27,10 +27,12 @@ export interface AccountDependencies {
   mailer(): OtpSender
   google: typeof verifyGoogleToken
   studioOrders?: typeof flowStudioOrders
+  studioOrderDetail?: typeof flowStudioOrderDetail
   onRegistered?: (id: string) => Promise<unknown>
 }
 
-export function accountService({ db, native, secret, mailer, google, onRegistered, studioOrders = flowStudioOrders }: AccountDependencies) {
+export function accountService({ db, native, secret, mailer, google, onRegistered,
+  studioOrders = flowStudioOrders, studioOrderDetail = flowStudioOrderDetail }: AccountDependencies) {
   function trackRegistration(id: string, anonymousId?: string) {
     if (!onRegistered) return
     bestEffort(async ()=>{
@@ -79,6 +81,39 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       await native.assertNoMfa(customer.id)
     }
     return !customer?.has_account
+  }
+  async function readStudio<T extends { order_no: string }>(
+    id: string, family: unknown, load: (email: string) => Promise<T[]>
+  ) {
+    const verificationRequired = () => new AccountError(403,'STUDIO_EMAIL_VERIFICATION_REQUIRED')
+    if (typeof family !== 'string') throw verificationRequired()
+    const email = await owner(id, async work => {
+      if (!await activeFamily(work,id,family)) throw revoked()
+      const customer = await native.get(id)
+      const email = accountEmail(customer.email)
+      if (!customer.has_account || email.includes('/') || (await native.find(email))?.id !== id)
+        throw verificationRequired()
+      // Passwordless account sessions come from OTP or verified Google sign-in.
+      // Native emailpass registrations alone are not proof of mailbox ownership.
+      const passwords = (await native.passwordProviders(id)).filter(p => p.provider === 'customer-emailpass')
+      if (passwords.length && ((await credentialState(work,id))?.password_verified_source !== 'account_verified' ||
+          passwords.some(p => p.entity_id?.trim().toLowerCase() !== email))) throw verificationRequired()
+      const { rows } = await work.query(`SELECT 1 FROM d4u_customer_auth_identity
+        WHERE customer_id=$1 AND deleted_at IS NULL AND (NOT email_verified OR email_normalized<>$2) LIMIT 1`, [id,email])
+      if (rows.length) throw verificationRequired()
+      return email
+    })
+    // Release the customer lock and DB connection before waiting for Flow.
+    const studio = await load(email)
+    return db.run(async work => {
+      if (!await activeFamily(work,id,family)) throw revoked()
+      if (!studio.length) return []
+      // Check all native pages. Only native orders can expose payment or review actions.
+      const { rows } = await work.query(`SELECT order_no FROM d4u_custom_order
+        WHERE customer_id=$1 AND deleted_at IS NULL`, [id])
+      const nativeNumbers = new Set(rows.map(row => orderKey(row.order_no)))
+      return studio.filter(order => !nativeNumbers.has(order.order_no))
+    })
   }
   return {
     drainAuthMailOutbox: (batchSize = outboxBatchSize) => scheduleOutboxDrain(db,drain,batchSize),
@@ -238,35 +273,15 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     deleteAddress: (id: string,addressId: string) => owner(id,async () => { await native.deleteAddress(id,addressId); return { ok: true } }),
     orders: (id: string, input: Input<'orders'>) => db.run(work => standardOrders(work,id,input.limit,input.offset)),
     async studioOrders(id: string, family: unknown) {
-      const verificationRequired = () => new AccountError(403,'STUDIO_EMAIL_VERIFICATION_REQUIRED')
-      if (typeof family !== 'string') throw verificationRequired()
-      const email = await owner(id, async work => {
-        if (!await activeFamily(work,id,family)) throw revoked()
-        const customer = await native.get(id)
-        const email = accountEmail(customer.email)
-        if (!customer.has_account || email.includes('/') || (await native.find(email))?.id !== id)
-          throw verificationRequired()
-        // Passwordless account sessions come from OTP or verified Google sign-in.
-        // Native emailpass registrations alone are not proof of mailbox ownership.
-        const passwords = (await native.passwordProviders(id)).filter(p => p.provider === 'customer-emailpass')
-        if (passwords.length && ((await credentialState(work,id))?.password_verified_source !== 'account_verified' ||
-            passwords.some(p => p.entity_id?.trim().toLowerCase() !== email))) throw verificationRequired()
-        const { rows } = await work.query(`SELECT 1 FROM d4u_customer_auth_identity
-          WHERE customer_id=$1 AND deleted_at IS NULL AND (NOT email_verified OR email_normalized<>$2) LIMIT 1`, [id,email])
-        if (rows.length) throw verificationRequired()
-        return email
+      return { orders: await readStudio(id, family, studioOrders) }
+    },
+    async studioOrder(id: string, family: unknown, orderNo: string) {
+      const [order] = await readStudio(id, family, async email => {
+        const detail = await studioOrderDetail(email, orderNo)
+        return detail ? [detail] : []
       })
-      // Release the customer lock and DB connection before waiting for Flow.
-      const studio = await studioOrders(email)
-      return db.run(async work => {
-        if (!await activeFamily(work,id,family)) throw revoked()
-        if (!studio.length) return { orders: [] }
-        // Check all native pages. Only native orders can expose payment or review actions.
-        const { rows } = await work.query(`SELECT order_no FROM d4u_custom_order
-          WHERE customer_id=$1 AND deleted_at IS NULL`, [id])
-        const nativeNumbers = new Set(rows.map(row => orderKey(row.order_no)))
-        return { orders: studio.filter(order => !nativeNumbers.has(order.order_no)) }
-      })
+      if (!order) throw new AccountError(404, 'STUDIO_ORDER_NOT_FOUND')
+      return { order }
     },
   }
 }

@@ -80,6 +80,12 @@ test('Code exchange obtains verified identity, persists a restricted actor and d
   const result=await provider.authenticate({actor_type:'invoice_staff',body:{assertion,signature:createHmac('sha256',secret).update(assertion).digest('hex')}} as any,identities)
   assert.equal(result.success,true);assert.equal(result.authIdentity?.app_metadata?.user_id,null);assert.equal(result.authIdentity?.app_metadata?.invoice_staff_id,feishuIdentity(user));assert.equal(exchanges,1)
   assert.equal(JSON.stringify([result,queries]).includes('never-persist-this-token'),false)
+  const missing={retrieve:async()=>{throw Object.assign(new Error('Not linked'),{type:'not_found'})},
+    create:t.mock.fn(async()=>id)}
+  const unlinked=await provider.authenticate({actor_type:'invoice_staff',body:{assertion,
+    signature:createHmac('sha256',secret).update(assertion).digest('hex')}} as any,missing as any)
+  assert.equal(unlinked.success,false)
+  assert.equal(missing.create.mock.callCount(),0)
  }finally{for(const key of Object.keys(process.env))if(!(key in original))delete process.env[key];Object.assign(process.env,original)}
 })
 

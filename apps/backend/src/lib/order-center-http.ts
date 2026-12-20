@@ -45,7 +45,7 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
         if (Object.keys(req.query).length) throw new ContractValidationError('INVALID_ORDER_ACTION','Unexpected query')
         const grant=req.staff_grant
         const actor: Actor=area==='store' ? {type:'customer',id:access.customerId!}
-          : {type:'staff',id:req.auth_context.actor_id,is_superadmin:grant?.super_admin===true,
+          : {type:'staff',id:req.auth_context.actor_id,is_superadmin:grant?.super_admin===true,can_supervise:grant?.can_supervise,
             role:grant?.super_admin?'admin':grant?.custom_order_role??'staff'}
         const result=await executeOrderCommand(customizationRuntime(req.scope),req.scope,actor,access,req.params.id,req.body,req.ip)
         return res.status(result.status==='pending'?202:200).json({receipt:result})
