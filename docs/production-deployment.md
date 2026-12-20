@@ -1,5 +1,21 @@
 # 正式服务器部署
 
+## 日常发布默认使用 Medusa 增量更新
+
+“网站部署”默认指 [www.365d4u.com](https://www.365d4u.com) 和 [管理后台](https://madmin.365d4u.com/app/login)。正式机为 `165.154.134.51:2204`。先核对 `/var/www/d4u_medusa` 实际指向的 `/data/d4u_medusal/releases/` 版本。WooCommerce 已退役，仅供历史查询。保留历史订单和支付兼容入口。常规更新不发布 WordPress、不重导历史数据、不改域名、环境文件或 Redis。
+
+在装有 `d4u-medusa-prod-deploy` 的发布机上，从仓库根目录运行。使用已验证主机密钥的 SSH 连接。下列操作分步执行。
+
+| 步骤 | 命令与检查 |
+|---|---|
+| 预检 | `python scripts/deploy-production.py plan --verbose`。无参数也只生成计划。核对变更、删除、受影响服务、依赖、迁移和剩余磁盘。首次接管没有版本清单的站点时，给 plan 和 stage 加 `--base 已核验的线上提交`。有漂移先核实并合回 Git。 |
+| 暂存 | 测试通过并确认本地干净的 main 与远程默认分支及提交一致后，执行 `python scripts/deploy-production.py stage`。只传差异，复用依赖，按应用构建候选版本。没有运行文件变化就结束。 |
+| 跟踪 | `python scripts/deploy-production.py status 发布ID`。检查暂存完成和活动版本。若涉及数据库迁移，先单独审核迁移、备份和回退步骤。 |
+| 切换 | `python scripts/deploy-production.py activate 发布ID`。仅在批准发布后操作。再次查询状态，核对活动链接及服务。 |
+| 回退 | 若切换后需要退回上一版，先检查期间的订单和支付兼容性，再执行 `python scripts/deploy-production.py rollback 发布ID`，复查状态及健康。应用回退不回滚数据库。 |
+
+验收包括 API 的 `9055/ready`、前台的 `3001/checkout`、后台的 `3002/app/login`、兼容服务的 `8100/health` 和公网入口。未受影响的服务应维持原进程。保留当前版本、上一个可回退版本和发布记录，检查进程实际工作目录后再清理更早的构建。构建缓存无需作为回滚副本。缺少增量工具时停止，禁止自动退回全量上传。
+
 ## 2026-12-20 正式域名切换
 
 顾客入口为 [www.365d4u.com](https://www.365d4u.com)。根域名跳转到 www。员工在 [madmin 登录](https://madmin.365d4u.com/app/login)，可进入[全部订单](https://madmin.365d4u.com/app/orders)或[历史 WooCommerce 账单](https://madmin.365d4u.com/app/orders/legacy?tab=wp)。旧 [WooCommerce 后台](https://woo.365d4u.com/wp-admin/) 仅供查阅。服务工作目录通过 `/var/www/d4u_medusa` 指向当前发布。
@@ -100,7 +116,7 @@ SMTP 认证及生产 order_paid 队列只读连通性验证通过；新订单仍
 - 初始化日志：`bootstrap.log`、`bootstrap-resume.log`。
 - Redis 升级前备份：`shared/backups/redis-before-7.2.16.tar.gz`。
 - WordPress Nginx 原配置只读备份：本地 `.private/production-original-nginx.conf`。
-- 初始化部署脚本：`scripts/deploy-production.py`；初次对账脚本：`scripts/finalize-production.cjs`。初始化脚本用于新环境，不应当作正式运营后的常规更新脚本反复导入快照。
+- 旧环境的完整暂存入口为 `scripts/deploy-production.py --stage-full`，只在单独准备新环境时使用。初次对账脚本为 `scripts/finalize-production.cjs`。日常发布按本页开头的增量流程处理。
 
 查看运行状态：`systemctl status d4u-medusa-backend d4u-medusa-storefront d4u-medusa-redis`。业务日志用对应 unit 的 `journalctl` 查看。仅前端模板和静态资源更新时，更新指定文件并重启 storefront；后端修改需要构建后发布对应源码/编译文件并重启 backend。
 
