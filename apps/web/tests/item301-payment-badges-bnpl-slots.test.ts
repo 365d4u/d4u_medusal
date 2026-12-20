@@ -550,8 +550,18 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await stubCdnBadges(page)
 
     // 1. Default active invoice (PayPal + Credit Card, 0 BNPL)
+    await page.route('**/vendor/oceanpayment-*.js', route => route.fulfill({
+      contentType: 'application/javascript',
+      body: `window.Oceanpayment={init(){
+        document.getElementById('oceanpayment-element').innerHTML='<iframe id="oceanpayment-iframe-card" srcdoc="test"></iframe>'
+      }}`,
+    }))
     await page.goto(`${origin}/pay/${INVOICE_TOKEN_ACTIVE}`, { waitUntil: 'networkidle' })
-    await page.locator('[data-testid="invoice-method-pp_oceanpayment_oceanpayment"]').waitFor()
+    const cardOption = page.getByTestId('invoice-method-pp_oceanpayment_oceanpayment')
+    await cardOption.check()
+    await page.locator('#invoice-ocean-panel img').first().waitFor()
+    await page.locator('#invoice-ocean-panel img').evaluateAll(images =>
+      Promise.all(images.map(image => (image as HTMLImageElement).decode())))
 
     const activeState = await page.evaluate(() => {
       const cardBtn = document.querySelector(
@@ -559,11 +569,11 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
       )
       const cardImgs = Array.from(
         document.querySelectorAll<HTMLImageElement>(
-          '[data-testid="invoice-method-pp_oceanpayment_oceanpayment"] img'
+          '#invoice-ocean-panel img'
         )
       )
       return {
-        cardText: cardBtn?.textContent || '',
+        cardText: cardBtn?.closest('label')?.textContent || '',
         cardBadgeAlts: cardImgs.map((img) => img.getAttribute('alt') || ''),
         cardBadgesLoaded: cardImgs.every((img) => img.complete && img.naturalWidth > 0),
         hasKlarna: Boolean(
@@ -575,7 +585,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
       }
     })
 
-    assert.match(activeState.cardText, /Visa, Mastercard, American Express/)
+    assert.match(activeState.cardText, /Debit or Credit Card Payment/)
     assert.deepEqual(activeState.cardBadgeAlts, [
       'VISA', 'Mastercard', 'Maestro', 'American', 'Electron', 'JCB', 'Diners', 'Discover', 'UnionPay',
     ])
@@ -583,13 +593,10 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     assert.equal(activeState.hasKlarna, false)
     assert.equal(activeState.hasAfterpay, false)
 
-    // Switch payment method to Credit Card to verify flow remains intact
-    await page.locator('[data-testid="invoice-method-pp_oceanpayment_oceanpayment"]').click()
-    await page
-      .locator('[data-testid="invoice-method-pp_oceanpayment_oceanpayment"][aria-checked="true"]')
-      .waitFor()
-    const btnText = await page.locator('[data-testid="invoice-pay-button"]').textContent()
-    assert.match(btnText || '', /Continue to Card Payment · \$650\.00/)
+    assert.equal(await cardOption.isChecked(), true)
+    await page.locator('#oceanpayment-iframe-card').waitFor()
+    await page.getByTestId('invoice-pay-button').filter({ hasText: 'Pay for order' }).waitFor()
+    assert.match(await page.locator('main').innerText(), /\$650\.00/)
 
     // 2. Eligible BNPL-enabled backend payload
     await page.goto(`${origin}/pay/${INVOICE_TOKEN_BNPL}`, { waitUntil: 'networkidle' })
@@ -608,12 +615,11 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     assert.equal(await eligibleCardBtn.isDisabled(), false)
     assert.equal(await klarnaBtn.isDisabled(), false)
     assert.equal(await afterpayBtn.isDisabled(), false)
-    assert.equal(await klarnaBtn.locator('img').getAttribute('src'), '/brand/klarna.svg')
-    assert.equal(await afterpayBtn.locator('img').getAttribute('src'), '/brand/checkout/cash.svg')
-    for (const button of [klarnaBtn, afterpayBtn]) {
-      assert.match(await button.innerText(), /Pay in installments/)
-      await button.scrollIntoViewIfNeeded()
-      await button.locator('img').evaluate((img: HTMLImageElement) => img.decode())
+    for (const [button, name] of [[klarnaBtn, 'Klarna'], [afterpayBtn, 'Afterpay']] as const) {
+      await button.check()
+      assert.match(await button.locator('..').innerText(), new RegExp(name))
+      await page.getByText('Continue with ' + name + ' to view your payment options.').waitFor()
+      assert.equal(await button.isChecked(), true)
     }
 
     // 3. The custom payment card keeps its own supported methods and copy.

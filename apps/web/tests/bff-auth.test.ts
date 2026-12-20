@@ -564,8 +564,11 @@ describe('Phase 4B BFF Strict Origin Whitelist, Exact JSON MIME, and Streaming 3
 })
 
 describe('Phase 4B Business 401 Protection, Device-Bound Single-Flight Refresh, Bounds & Timeout', () => {
-  beforeEach(() => {
+  beforeEach((t) => {
     resetBffRefreshStateForTests()
+    // Mock fetch has no live socket to keep Node running for the server's unref'ed deadlines.
+    const socketLifetime = setTimeout(() => {}, 30_000)
+    t.after(() => clearTimeout(socketLifetime))
   })
 
   it('NEVER refreshes, replays, or clears cookies on business 401 (INVALID_OR_EXPIRED_CODE / INVALID_CREDENTIALS)', async () => {

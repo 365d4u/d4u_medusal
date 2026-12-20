@@ -1297,6 +1297,22 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     })
   }
 
+  // A second navigation can supersede a provisional request. Check the actual
+  // destination document and keep the privacy assertions on that document.
+  async function pushAcrossPaymentBoundary(page: Page, path: string) {
+    await page.evaluate((dest) => {
+      document.documentElement.dataset.beforePaymentBoundary = 'true'
+      window.history.pushState(null, '', dest)
+    }, path)
+    await page.waitForFunction(
+      (dest) =>
+        window.location.pathname === dest &&
+        document.readyState === 'complete' &&
+        !document.documentElement.dataset.beforePaymentBoundary,
+      path
+    )
+  }
+
   async function openConfiguredPage(
     t: TestContext,
     origin: string,
@@ -1609,12 +1625,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       await crispRequestedPromise
 
       // Trigger history.pushState into payment path while l.js is STILL in-flight!
-      const navDone = page.waitForURL((u) => u.pathname === targetPayPath)
-      await page.evaluate((dest) => {
-        window.history.pushState(null, '', dest)
-      }, targetPayPath)
-      await navDone
-      await page.waitForLoadState('load')
+      await pushAcrossPaymentBoundary(page, targetPayPath)
 
       // Release delayed l.js after transition -> must NEVER execute with targetPayPath!
       releaseDelayedCrisp()
@@ -1751,13 +1762,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       await page.evaluate(() => {
         ;(window as unknown as { __paymentDocMarker?: string }).__paymentDocMarker = 'pay_doc_push'
       })
-      await Promise.all([
-        page.waitForURL((u) => u.pathname === '/contact'),
-        page.evaluate(() => {
-          window.history.pushState(null, '', '/contact')
-        }),
-      ])
-      await page.waitForLoadState('load')
+      await pushAcrossPaymentBoundary(page, '/contact')
       assert.equal(
         await page.evaluate(
           () => (window as unknown as { __paymentDocMarker?: string }).__paymentDocMarker
@@ -2318,13 +2323,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
         (c) => JSON.stringify(c) === JSON.stringify(['set', 'user:email', ['alice.2tab@example.test']])
       )
     })
-    await Promise.all([
-      tab1.waitForURL((u) => u.pathname === '/pay/inv_2tab'),
-      tab1.evaluate(() => {
-        window.history.pushState(null, '', '/pay/inv_2tab')
-      }),
-    ])
-    await tab1.waitForLoadState('load')
+    await pushAcrossPaymentBoundary(tab1, '/pay/inv_2tab')
     assert.equal(
       await tab1.evaluate(() => typeof (window as unknown as { $crisp?: unknown }).$crisp),
       'undefined'
