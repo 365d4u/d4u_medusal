@@ -93,7 +93,7 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
   const pool = database(url)
   t.after(async () => { process.env = env; await db.close(); await pool.end() })
   const serviceKey = randomUUID(), serviceSecret = randomUUID()
-  const staffEmail = 'staff@example.test', password = randomUUID()
+  const staffEmail = 'staff@example.test', password = randomUUID()+'&#%+= '
   Object.assign(process.env,{ DATABASE_URL:url, STOREFRONT_URL:origin, COOKIE_SECRET:randomBytes(32).toString('hex'),
     STAFF_ACCESS_ENABLED:'true',STAFF_IAM_ENABLED:'false',WOO_COMPAT_TIMEZONE:'UTC', FEISHU_DEFAULT_ROLE:'',
     WOO_COMPAT_API_KEYS:'[]', WOO_COMPAT_CONSUMER_KEY:serviceKey, WOO_COMPAT_CONSUMER_SECRET:serviceSecret })
@@ -203,7 +203,24 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     mfa=false
   })
 
-  const signed=await request(login,302,form,credentials)
+  // Woo Android 26.2 NonceRestClient posts a form with an absolute nonce URL.
+  const androidForm={'content-type':'application/x-www-form-urlencoded; charset=UTF-8'}
+  const androidLogin=(pwd:string)=>new URLSearchParams({log:staffEmail,pwd,redirect_to:origin+noncePath})+'&'
+  await t.test('Android 26.2 recognizes rejected credentials without an unexpected-response dialog',async () => {
+    const wrong=randomUUID()
+    const denied=await request(login,200,{...androidForm,'accept-language':'zh-CN'},androidLogin(wrong))
+    // loginBodyFailure and extractErrorMessage require both the WP shake marker and a div.
+    assert.ok(denied.text.includes("document.querySelector('form').classList.add('shake')"))
+    const message=denied.text.match(/<div[^>]*id="login_error"[^>]*>([\s\S]+?)<\/div>/)?.[1]
+    assert.match(message ?? '',/Medusa.*邮箱.*密码/)
+    assert.match(denied.text,/<form name="loginform"/)
+    assert.ok(!denied.text.includes(wrong) && !denied.text.includes(staffEmail))
+    assert.equal(denied.cookie,'')
+    assert.equal(denied.headers.get('location'),null)
+    assert.doesNotMatch(denied.text,/<script/i)
+    assert.doesNotMatch((await request(login,200)).text,/login_error|classList\.add/)
+  })
+  const signed=await request(login,302,androidForm,androidLogin(password))
   assert.equal(signed.headers.get('location'),origin+noncePath)
   assert.ok(signed.headers.get('set-cookie')?.includes('Secure; HttpOnly; SameSite=Strict'))
   const cookie=signed.cookie
@@ -253,6 +270,48 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     await request('/wp-admin/',303,{...form,cookie},new URLSearchParams({uuid:input.app_id,_wpnonce:nonce}).toString())
     await request(me,401,second)
     assert.equal(redactWooUrl(approve+'?csrf=hidden'),approve)
+  })
+
+  await t.test('Woo Android browser authorization uses its own fixed callback without an app_id',async () => {
+    const app_name='com.woocommerce.android.app-client.Test-Phone'
+    const success_url='woocommerce://login'
+    for (const url of [success_url+'.other',success_url+'?next=evil',success_url+'/path','woocommerce://application-password']) {
+      await request(approve+'?'+new URLSearchParams({app_name,success_url:url}),400)
+    }
+    const page=await request(approve+'?app_name='+app_name+'&success_url='+success_url,200)
+    assert.match(page.headers.get('content-security-policy') ?? '',/form-action 'self' woocommerce:\/\/login;/)
+    const hiddenFields=(html:string)=>Object.fromEntries(Array.from(
+      html.matchAll(/type="hidden" name="([^"]+)" value="([^"]*)"/g),m=>[m[1],m[2]]))
+    const hidden=hiddenFields(page.text)
+    assert.equal(hidden.app_id,undefined)
+    assert.equal(hidden.success_url,success_url)
+    assert.equal(hidden.app_name,app_name)
+    const body={...hidden,log:staffEmail,pwd:password}
+    const headers={...form,cookie:page.cookie}
+    await request(approve,403,form,new URLSearchParams(body).toString())
+    await request(approve,400,headers,new URLSearchParams({...body,success_url:success_url+'@other'}).toString())
+    const wrong=randomUUID()
+    const denied=await request(approve,200,{...headers,'accept-language':'en-US'},new URLSearchParams({...body,pwd:wrong}).toString())
+    assert.equal(denied.headers.get('location'),null)
+    assert.match(denied.text,/Medusa staff email and password/)
+    assert.ok(!denied.text.includes(wrong) && !denied.text.includes(staffEmail))
+    const retry=hiddenFields(denied.text)
+    assert.notEqual(retry.csrf,hidden.csrf)
+    assert.equal(retry.success_url,success_url)
+    const result=await request(approve,302,{...form,cookie:denied.cookie},
+      new URLSearchParams({...retry,log:staffEmail,pwd:password}).toString())
+    const callback=new URL(result.headers.get('location')!)
+    assert.equal(callback.protocol+'//'+callback.host,success_url)
+    assert.equal(callback.searchParams.get('site_url'),origin)
+    assert.equal(callback.searchParams.get('user_login'),staffEmail)
+    assert.equal(result.text,'')
+    const appPassword=callback.searchParams.get('password')!
+    assert.ok(appPassword && appPassword!==password)
+    const paired=basic(staffEmail,appPassword)
+    assert.equal((await get(me,paired)).email,staffEmail)
+    const granted=(await get(devices,pairing)).find((d:{name:string})=>d.name===app_name)
+    await request(devices+'/'+granted.uuid,200,paired,undefined,'DELETE')
+    await request(me,401,paired)
   })
 
   await t.test('Staff only see their invoices, including totals, notes, search and Android timestamps',async () => {

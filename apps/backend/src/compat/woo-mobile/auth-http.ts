@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import type { MedusaResponse } from '@medusajs/framework/http'
 import { wooMobileRoute } from './response'
-import { devicePage, devicesForStaff, issueWooMobilePassword, listWooMobileDevices, requireWooMobileStaff,
+import { devicePage, devicesForStaff, issueWooMobilePassword, listWooMobileDevices, type MobileRequest, requireWooMobileStaff,
   revokeWooMobileDevice, setPairingSession, wooMobileLogin, wooMobileOrigin, wooMobileUser, wooPairingSession } from './auth'
 import { WooError, wooError } from '../../lib/woocommerce-contract'
 
@@ -8,13 +9,34 @@ const loginPath = '/wp-login.php'
 const adminPath = '/wp-admin/'
 const noncePath = '/wp-admin/admin-ajax.php?action=rest-nonce'
 const approvalPath = '/wp-admin/authorize-application.php'
-const approvedCallback = 'woocommerce://application-password'
+const iosCallback = 'woocommerce://application-password'
+const androidCallback = 'woocommerce://login'
 const consentCookie = '__Host-woo-mobile-consent'
 
 const escapeHTML = (s:string) => s.replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
 const hidden = (name:string,value:string) => '<input type="hidden" name="'+name+'" value="'+escapeHTML(value)+'">'
 const fields = '<p><label>365D4U staff email <input type="text" name="log" id="user_login" autocomplete="username" required></label></p>'+
   '<p><label>Medusa password <input type="password" name="pwd" id="user_pass" autocomplete="current-password" required></label></p>'
+const loginForm = '<form name="loginform" id="loginform" method="post" action="'+loginPath+'">'+fields+'<button>Sign in</button></form>'
+
+// Woo Android 26.2 NonceRestClient looks for the literal WP shake marker in the
+// raw response and extracts text from div#login_error. Keep the marker inert.
+const invalidCredentialsMarker = "<!-- document.querySelector('form').classList.add('shake') -->"
+function loginError(req:MobileRequest) {
+  const message = /^zh\b/i.test(req.headers['accept-language'] || 'zh')
+    ? '登录失败，请核对 Medusa 后台的员工邮箱和密码。'
+    : 'Sign-in failed. Check your Medusa staff email and password.'
+  return '<div id="login_error" role="alert">'+message+'</div>'
+}
+
+async function signIn(req:MobileRequest) {
+  try {
+    return await wooMobileLogin(req)
+  } catch (error) {
+    if (error instanceof WooError && [401,403].includes(error.status)) return null
+    throw error
+  }
+}
 
 function page(title:string,body:string,dashboard=false) {
   return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+
@@ -22,15 +44,14 @@ function page(title:string,body:string,dashboard=false) {
 }
 
 export const mobileLoginPage = wooMobileRoute(async (_req,res) => {
-  return res.type('html').send(page('Sign in to Woo order entry','<form name="loginform" id="loginform" method="post" action="'+loginPath+'">'+fields+'<button>Sign in</button></form>'))
+  return res.type('html').send(page('Sign in to Woo order entry',loginForm))
 })
 
 export const mobileLoginPost = wooMobileRoute(async (req,res) => {
-  let staff
-  try {staff=await wooMobileLogin(req)} catch(e) {
-    if (!(e instanceof WooError) || ![401,403].includes(e.status)) throw e
-    // WordPress uses a rendered error on bad site credentials; native clients parse login_error.
-    return res.type('html').send(page('Sign in to Woo order entry','<p id="login_error">Unable to sign in with these store credentials.</p>'))
+  const staff=await signIn(req)
+  if (!staff) {
+    const error = invalidCredentialsMarker + loginError(req)
+    return res.type('html').send(page('Sign in to Woo order entry',error+loginForm))
   }
   const origin = wooMobileOrigin()
   setPairingSession(res,staff)
@@ -64,38 +85,46 @@ export const mobileNonce = wooMobileRoute(async (req,res) => {
   return res.type('text/plain').send(nonce)
 })
 
-// Woo iOS uses this single fixed callback. Keep it independent of request Host and caller-controlled redirect URLs.
+// The iOS flow supplies a UUID. Woo Android uses only app_name and its own fixed callback.
 function approvalInput(input:Record<string,unknown>) {
   const name=input?.app_name, appId=input?.app_id
-  if (input?.success_url!==approvedCallback || typeof name!=='string' || !name.trim() || name.length>200 ||
-    typeof appId!=='string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(appId)) {
-    throw wooError('rest_invalid_param','Invalid Woo application authorization request.')
+  if (typeof name==='string' && name.trim() && name.length<=200 && !/[\u0000-\u001f\u007f]/.test(name)) {
+    if (input.success_url===androidCallback && appId===undefined) {
+      return {name,appId:undefined,callback:androidCallback}
+    }
+    if (input.success_url===iosCallback && typeof appId==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(appId)) {
+      return {name,appId,callback:iosCallback}
+    }
   }
-  return {name,appId}
+  throw wooError('rest_invalid_param','Invalid Woo application authorization request.')
 }
 
-export const mobileApprovalPage = wooMobileRoute(async (req,res) => {
-  const {name,appId}=approvalInput(req.query)
+function approvalForm(res:MedusaResponse,{name,appId,callback}:ReturnType<typeof approvalInput>,error='') {
   const csrf=randomBytes(32).toString('hex')
-  res.setHeader('Content-Security-Policy',"default-src 'none'; form-action 'self' woocommerce://application-password; base-uri 'none'; frame-ancestors 'none'")
+  res.setHeader('Content-Security-Policy',"default-src 'none'; form-action 'self' "+callback+"; base-uri 'none'; frame-ancestors 'none'")
   res.setHeader('Set-Cookie',consentCookie+'='+csrf+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=300')
-  return res.type('html').send(page('Authorize Woo','<p>Allow '+escapeHTML(name)+' to view orders and sales reports with your staff account. Staff with invoice creation access can also create orders.</p>'+
-    '<form method="post" action="'+approvalPath+'">'+fields+hidden('app_name',name)+hidden('app_id',appId)+hidden('success_url',approvedCallback)+hidden('csrf',csrf)+'<button>Sign in and authorize</button></form>'))
-})
+  return res.type('html').send(page('Authorize Woo',error+'<p>Allow '+escapeHTML(name)+' to view orders and sales reports with your staff account. Staff with invoice creation access can also create orders.</p>'+
+    '<form method="post" action="'+approvalPath+'">'+fields+hidden('app_name',name)+(appId ? hidden('app_id',appId) : '')+
+    hidden('success_url',callback)+hidden('csrf',csrf)+'<button>Sign in and authorize</button></form>'))
+}
+
+export const mobileApprovalPage = wooMobileRoute(async (req,res) => approvalForm(res,approvalInput(req.query)))
 
 export const mobileApprovalPost = wooMobileRoute(async (req,res) => {
-  const {name,appId}=approvalInput(req.body)
+  const approval=approvalInput(req.body)
   const consent=String(req.headers.cookie || '').split(';').map(v=>v.trim()).find(v=>v.startsWith(consentCookie+'='))?.slice(consentCookie.length+1)
   const csrf=req.body?.csrf
   if (!consent || !/^[a-f0-9]{64}$/.test(consent) || typeof csrf!=='string' || !/^[a-f0-9]{64}$/.test(csrf) ||
     !timingSafeEqual(Buffer.from(consent),Buffer.from(csrf))) throw wooError('rest_forbidden','Start a new authorization request.',403)
   const origin = wooMobileOrigin()
-  const staff = await wooMobileLogin(req)
+  const staff = await signIn(req)
+  if (!staff) return approvalForm(res,approval,loginError(req))
+  const {name,appId,callback}=approval
   const device = await issueWooMobilePassword(staff,name,appId)
   const params = new URLSearchParams({site_url:origin,user_login:staff.email,password:device.password})
   res.setHeader('Set-Cookie',consentCookie+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
   // Express redirect() also includes the URL in an HTML response body. Send only the callback header.
-  return res.status(302).set('Location',approvedCallback+'?'+params).end()
+  return res.status(302).set('Location',callback+'?'+params).end()
 })
 
 export const mobileUser = wooMobileRoute(async (req,res) => {
