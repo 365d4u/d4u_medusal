@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { installmentIds, installmentUrl } from './installments.ts'
+import { installmentIds, installmentMethod, installmentUrl } from './installments.ts'
 import {
   buildAuthSetCookieHeaders,
   buildClearSessionAndCommerceCookieHeaders,
@@ -4024,6 +4024,21 @@ export async function handleCheckoutCompletePost(
   request: Request,
   options: BffRuntimeOptions = {}
 ): Promise<Response> {
+  return mutateBoundAttempt(request, options, 'complete')
+}
+
+export async function handleCheckoutCancelPost(
+  request: Request,
+  options: BffRuntimeOptions = {}
+): Promise<Response> {
+  return mutateBoundAttempt(request, options, 'cancel')
+}
+
+async function mutateBoundAttempt(
+  request: Request,
+  options: BffRuntimeOptions,
+  operation: 'complete' | 'cancel'
+): Promise<Response> {
   const csrfError = validateMutationRequest(request, {
     requireJson: true,
     env: options.env,
@@ -4055,10 +4070,19 @@ export async function handleCheckoutCompletePost(
   const resolved = resolveBoundAttemptFromCookie(request, secret, secure, nowMs, optionalRef)
   if (!resolved.ok) return resolved.response
 
+  if (operation === 'cancel') {
+    const checkout = readSignedCheckoutCookie(request, secret, nowMs).payload
+    const cart = readSignedCartCookie(request, secret, nowMs).payload
+    if (!optionalRef || !checkout || !cart || checkout.cart_id !== cart.cart_id ||
+        !matchesCheckoutEpoch(checkout, getCartAttemptEpoch(cart), secret) ||
+        !installmentMethod(checkout.provider_id)) {
+      return jsonBffResponse({ code: 'ATTEMPT_NOT_FOUND' }, { status: 404 })
+    }
+  }
   const completeRes = await callMedusaStore(request, {
     ...options,
     method: 'POST',
-    path: `/store/checkout/attempts/${encodeURIComponent(resolved.attempt_ref)}/complete`,
+    path: `/store/checkout/attempts/${encodeURIComponent(resolved.attempt_ref)}/${operation}`,
     body: {},
     extraHeaders: {
       'X-D4U-Checkout-Capability': resolved.capability_token,
@@ -4080,6 +4104,14 @@ export async function handleCheckoutCompletePost(
   let view: StorefrontCheckoutAttemptView
   try {
     view = parseStorefrontCheckoutAttemptView(completeRes.body)
+    if (operation === 'cancel') {
+      const checkout = readSignedCheckoutCookie(request, secret, nowMs).payload
+      if (view.attempt_ref !== resolved.attempt_ref || view.cart_id !== checkout?.cart_id ||
+          view.provider_id !== checkout.provider_id ||
+          (view.safe_to_retry && !['cancelled', 'declined'].includes(view.state))) {
+        throw new StorefrontContractError('Invalid cancellation response')
+      }
+    }
   } catch {
     return jsonBffResponse(
       {

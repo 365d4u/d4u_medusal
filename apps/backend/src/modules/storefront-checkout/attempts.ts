@@ -1,6 +1,7 @@
 import { oceanFinality } from '../payment-shared/ocean-finality'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { decimal, equal, sha256, storefrontReturnUrls } from '../payment-shared/security'
+import { decimal, equal, seal, sha256, storefrontReturnUrls } from '../payment-shared/security'
+import { closePendingInstallment, installmentProvider, planCredentials } from '../oceanpayment/installments'
 import { open } from '../customer-account/cipher'
 import type { AccountWork } from '../customer-account/database'
 import type { Connection, Row } from '../customization/store'
@@ -224,6 +225,32 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
   })
   if (order) return {...view(row,{state:'completed',order},secret),capability_token:token}
   return {...await initialize(db,native,cart,row,caller,secret),capability_token:token}
+}
+
+// Called only by the shopper's explicit cancel action under the cart lock.
+export async function cancelInstallmentAttempt(db: AccountWork, native: CheckoutNative, ref: string, caller: CheckoutCaller, secret: string) {
+  const row = await byRef(db,ref,caller)
+  const plan = installmentProvider(row.provider_id)
+  const unavailable = () => new CheckoutError(409,'CANCELLATION_UNCONFIRMED')
+  if (!plan || row.recovery_status==='manual_resolution_required') throw unavailable()
+  const before = await observed(db,native,row)
+  if (safeToRetry(before) || before.state==='completed' || before.state==='captured_order_pending') return view(row,before,secret)
+  const session = await sessionEvidence(db,row)
+  const binding = session?.data?.binding
+  if (!['awaiting_provider','expired'].includes(row.state) || !session || session.deleted_at ||
+      session.status!=='pending' || session.captured || session.ocean_receipt ||
+      !binding || !equal(String(session.data.seal || ''),seal(binding,secret)) ||
+      binding.session_id!==row.payment_session_id || binding.attempt_ref!==ref || binding.method!==plan.method ||
+      binding.amount!==decimal(row.amount_major) || binding.currency!==row.currency_code.toUpperCase() ||
+      typeof binding.trade_id!=='string') throw unavailable()
+  let closed = false
+  try { closed = await closePendingInstallment(planCredentials(plan),binding.session_id,binding.trade_id) }
+  catch { /* A timeout or invalid response leaves the original payment in place. */ }
+  const result = await observed(db,native,row)
+  if (closed && ['awaiting_provider','expired'].includes(result.state)) result.state = 'cancelled'
+  if (!safeToRetry(result) && !['completed','captured_order_pending'].includes(result.state)) throw unavailable()
+  await persist(db,native,row,result)
+  return view(row,result,secret)
 }
 
 export async function completeAttempt(db: AccountWork, native: CheckoutNative, ref: string, caller: CheckoutCaller, secret: string) {

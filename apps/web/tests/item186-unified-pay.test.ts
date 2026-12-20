@@ -16,6 +16,7 @@ import {
 import {
   extractClientIpAddress,
   handleLegacyInvoiceRedirect,
+  resolveLegacyInvoicePath,
   proxyInvoiceComplete,
   proxyInvoiceGet,
   proxyInvoiceMethod,
@@ -103,6 +104,8 @@ describe('Item 186 Wave 2: Unified invoice token routing & lookup parsing', () =
     assert.equal(isSafeInvoicePaymentPath(`/pay/${TEST_CARD_TOKEN}`), false)
 
     assert.equal(isValidLegacyInvoiceKey('mo_a1b2c3d'), true)
+    assert.equal(isValidLegacyInvoiceKey('wc_order_Ab1234567890Z'), true)
+    assert.equal(isValidLegacyInvoiceKey('wc_order_Ab1234567890ZZ'), false)
     assert.equal(isValidLegacyInvoiceKey(`wc_order_${'a'.repeat(32)}`), true)
     assert.equal(isValidLegacyInvoiceKey('a'.repeat(64)), true)
     assert.equal(isValidLegacyInvoiceKey(TEST_INVOICE_TOKEN), true)
@@ -112,7 +115,7 @@ describe('Item 186 Wave 2: Unified invoice token routing & lookup parsing', () =
 })
 
 describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', () => {
-  it('302-redirects /payit/:number/:key and /checkout/order-pay/:number/?key=... to payment_path, stripping old keys and setting privacy headers', async () => {
+  it('resolves payit internally and keeps private redirects for the order-pay alias', async () => {
     const capturedCalls: Array<{ url: string; headers: Record<string, string> }> = []
     const mockFetch: typeof fetch = async (input, init) => {
       capturedCalls.push({
@@ -131,26 +134,11 @@ describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', (
       )
     }
 
-    // 1. /payit/:number/:key with arbitrary query params (must be stripped)
-    const payitReq = new Request(
-      'https://www.365d4u.com/payit/200005/mo_1a2b3c4?utm=sms&secret=leak',
-      {
-        headers: {
-          Cookie: 'd4u_cust_at=secret_jwt; d4u_web_cart_v1=cart_cookie',
-          Authorization: 'Bearer should_never_forward',
-        },
-      }
-    )
-    const payitRes = await handleLegacyInvoiceRedirect(
-      payitReq,
+    const payitPath = await resolveLegacyInvoicePath(
       { number: '200005', key: 'mo_1a2b3c4' },
       { fetchImpl: mockFetch, env: TEST_ENV }
     )
-    assert.equal(payitRes.status, 302)
-    assert.equal(payitRes.headers.get('Location'), TEST_INVOICE_PATH)
-    assert.equal(payitRes.headers.get('Cache-Control'), 'private, no-store')
-    assert.equal(payitRes.headers.get('Referrer-Policy'), 'no-referrer')
-    assert.equal(payitRes.headers.get('X-Robots-Tag'), 'noindex, nofollow')
+    assert.equal(payitPath, TEST_INVOICE_PATH)
 
     // 2. /checkout/order-pay/:number/?pay_for_order=true&key=wc_order_...&payment_return=1
     const wcKey = `wc_order_${'b'.repeat(32)}`

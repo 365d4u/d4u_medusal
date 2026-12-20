@@ -1,6 +1,6 @@
 import { installmentProvider } from '../modules/oceanpayment/installments'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { invoicePayPath } from './invoices'
+import { invoiceSharePath } from './invoices'
 
 export class WooError extends Error {
   constructor(public code:string, message:string, public status=400){super(message)}
@@ -130,6 +130,6 @@ export function nativeOrder(order:any,summary:any,invoice:any,payments:any[],key
   result.refunds=payments.flatMap(p=>(p.refunds||[]).map(r=>({id:r.id,reason:r.note||'',total:(-Math.abs(Number(r.amount))).toFixed(2)})))
   result.needs_payment=['pending','failed','on-hold'].includes(result.status)
   result.needs_processing=result.status==='processing'
-  if(invoice)result.payment_url=baseUrl.replace(/\/+$/,'')+invoicePayPath(invoice)
+  if(invoice)result.payment_url=baseUrl.replace(/\/+$/,'')+invoiceSharePath(invoice)
   return result
 }

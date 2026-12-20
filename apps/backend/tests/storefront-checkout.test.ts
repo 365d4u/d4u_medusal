@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import { saleCart,checkoutFixture } from './storefront-fixture'
-import { readAttempt,createAttempt,completeAttempt } from '../src/modules/storefront-checkout/attempts'
+import { readAttempt,createAttempt,completeAttempt,cancelInstallmentAttempt } from '../src/modules/storefront-checkout/attempts'
 import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { checkStandardItem } from '../src/modules/storefront-checkout/holds'
-import { database,bindStorefrontProfile,paymentReturnUrl,storefrontReturnUrls,saveStorefrontAction,seal } from '../src/modules/payment-shared/security'
+import { database,sha256,bindStorefrontProfile,paymentReturnUrl,storefrontReturnUrls,saveStorefrontAction,seal } from '../src/modules/payment-shared/security'
 import { GET } from '../src/api/store/checkout/attempts/[ref]/route'
 import { POST as complete } from '../src/api/store/checkout/attempts/[ref]/complete/route'
 import { POST as create } from '../src/api/store/checkout/attempts/route'
@@ -88,6 +88,49 @@ test('standard checkout resolves active leaf ancestry and rejects deposits while
   v.title='10 / full-payment / brassmoissanitescz / 14k-gold-color'
   item.unit_price=v.calculated_price.calculated_amount=390
   await native.validate(current)
+})
+
+test('expired installments require the original capability and a signed gateway closure before another provider can start',async t=>{
+  const {pg,work}=await checkoutFixture()
+  t.after(()=>pg.close())
+  const previous=process.env
+  process.env={...previous,WOO_KLARNA_ACCOUNT:'001',WOO_KLARNA_TERMINAL:'002',WOO_KLARNA_SECURE_CODE:'fixture'}
+  t.after(()=>{process.env=previous})
+  const secret='fixture',ref='chk_'+randomBytes(32).toString('base64url')
+  const cart=saleCart()
+  const caller={channels:['channel'],ip:'127.0.0.1',capability:randomBytes(32).toString('base64url')}
+  const provider='pp_oceanpayment-klarna_oceanpayment'
+  const binding={session_id:'payses_1',attempt_ref:ref,amount:'10.00',currency:'USD',trade_id:'12345',method:'Klarna'}
+  await pg.query("INSERT INTO payment_session VALUES('payses_1','pc',$1,'pending',$2,null)",
+    [provider,JSON.stringify({binding,seal:seal(binding,secret)})])
+  await pg.query(`INSERT INTO d4u_storefront_checkout_attempt(id,attempt_ref,capability_hash,idempotency_key,
+    fingerprint_hash,cart_id,cart_revision,provider_id,return_profile,payment_collection_id,payment_session_id,
+    amount_major,currency_code,state,expires_at) VALUES('prior',$1,$2,'first','hash','cart',$3,$4,
+    'next_storefront','pc','payses_1','10.00','usd','expired',now()-interval '1 minute')`,
+    [ref,sha256(caller.capability),cartRevision(cart),provider])
+  const native:any={cart:async()=>cart,order:async()=>undefined}
+  let allow=false,calls=0
+  t.mock.method(globalThis,'fetch',async()=>{
+    calls++
+    const details='80103:Order closed successfully'
+    const signature=sha256('00100212345payses_11'+details+(allow?'fixture':'bad'))
+    return new Response('<respon><account>001</account><terminal>002</terminal><order_number>payses_1</order_number>'+
+      '<payment_id>12345</payment_id><payment_status>1</payment_status><payment_details>'+details+
+      '</payment_details><signValue>'+signature+'</signValue></respon>')
+  })
+  const cancel=()=>cancelInstallmentAttempt(work,native,ref,caller,secret)
+  await assert.rejects(cancelInstallmentAttempt(work,native,ref,{...caller,capability:'invalid'},secret),{code:'ATTEMPT_NOT_FOUND'})
+  assert.equal(calls,0)
+  await assert.rejects(cancel(),{code:'CANCELLATION_UNCONFIRMED'})
+  assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,false)
+  allow=true
+  assert.equal((await cancel()).state,'cancelled')
+  assert.equal((await readAttempt(work,native,ref,caller,secret)).safe_to_retry,true)
+  assert.equal((await cancel()).state,'cancelled')
+  assert.equal(calls,2)
+  await pg.query("INSERT INTO payment VALUES ('payses_1',now(),null,'{}')")
+  assert.equal((await cancel()).state,'captured_order_pending')
+  assert.equal(calls,2)
 })
 
 test('durable checkout idempotency, capability, read-only status, signed profile, late captures and native order recovery',async t=>{

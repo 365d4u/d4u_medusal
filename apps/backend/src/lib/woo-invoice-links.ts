@@ -2,7 +2,7 @@ import { MedusaError, Modules } from '@medusajs/framework/utils'
 import { database, equal, sha256 } from '../modules/payment-shared/security'
 import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 import { checkoutPaymentSettings } from './store-management'
-import { createInvoice, invoicePayPath, invoiceUnifiedToken, invoiceView } from './invoices'
+import { createInvoice, invoicePayPath, invoiceUnifiedToken, invoiceView, validInvoiceKey } from './invoices'
 
 const db=()=>database(process.env.DATABASE_URL!)
 const missing=()=>new MedusaError(MedusaError.Types.NOT_FOUND,'Invoice not found or payment link is invalid.')
@@ -34,7 +34,8 @@ async function lookup(number:string, key:string, unified:boolean) {
   const link={display_id:Number(number),token:row.token}
   const digest=sha256(number+':'+key)
   if(unified?!equal(invoiceUnifiedToken(link),key)
-    :!equal(row.key_hash,digest)&&!(row.alias_hash&&equal(row.alias_hash,digest)))throw missing()
+    :!equal(row.key_hash,digest)&&!(row.alias_hash&&equal(row.alias_hash,digest))&&
+      !(row.invoice && validInvoiceKey(link,key)))throw missing()
   const bill=row.bill
   if(String(bill.id)!==number||bill.type!=='shop_order'||Number(row.amount)!==Number(bill.total_amount))throw blocked()
   if(row.invoice && (row.invoice.created_by!=='api:woo-bill'||row.invoice.token!==link.token||
@@ -58,7 +59,7 @@ export async function resolveWooInvoice(scope:any,number:string|undefined,key:st
     const amount=Number(bill.total_amount)
     const order={status:'pending',payment_collections:[],metadata:{no_ocean_limit:bill.no_ocean_limit===true},
       payment_settings:await checkoutPaymentSettings(),items:[{title:legacyTitle(bill),quantity:1,unit_price:amount}]}
-    const view=invoiceView({...link,order_id:'woo_'+id,amount,currency_code:'usd',
+    const view=invoiceView({...link,order_id:'woo_'+id,amount,currency_code:'usd',created_by:'api:woo-bill',
       customer_note:bill.customer_note||'',created_at:String(bill.date_created_gmt).replace(' ','T')+'Z'},order)
     view.status=status
     if(status!=='unpaid')view.payment_methods=[]

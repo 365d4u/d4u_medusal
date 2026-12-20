@@ -1,15 +1,17 @@
+import { createHash } from 'node:crypto'
 import { POST as retired } from '../src/api/wp-json/cus365d/v1/auto_create_order/route'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateWoo,createInput,listOptions,statusIds,legacyOrder,nativeOrder,orderSource } from '../src/lib/woocommerce-contract'
 import { wooHandler,wooDependencies } from '../src/lib/woocommerce-http'
+import { crmWebsiteInvoice } from '../src/lib/woocommerce-crm-invoice'
 import { GET as wooOrders } from '../src/api/wp-json/wc/v3/orders/route'
 import { GET as wooOrder } from '../src/api/wp-json/wc/v3/orders/[id]/route'
 import { GET as wooStatus } from '../src/api/wp-json/cus365d/v1/get_order_status/route'
 import { WooRepository } from '../src/lib/woocommerce-repository'
 import { importWooSnapshots,validateWooSnapshots } from '../src/lib/woocommerce-snapshot'
-import { invoiceCompatKey,invoiceShortKey,validInvoiceKey,invoicePayPath } from '../src/lib/invoices'
+import { invoiceCompatKey,invoiceShortKey,validInvoiceKey,invoiceSharePath } from '../src/lib/invoices'
 import { paidPayload } from '../src/lib/paid-notifications'
 import { redactWooUrl,registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 
@@ -64,13 +66,18 @@ test('Woo parameters match observed callers, timezone boundaries and decimal inv
   assert.ok('_crm' in crm);assert.equal(crm._crm,'42')
   assert.throws(()=>createInput({name:'Fee',amount:1,respond_id:'1',crm_id:'2'}),{code:'invalid_source_id'})
   assert.equal(createInput({name:'Fee',amount:0.99,respond_id:'1'}).amount,0.99)
-  for (const amount of ['1e2', '12.009', '12abc', '0.00', '-3']) {
+  for (const amount of ['1e2', '12.009', '1.0001', '12abc', '10USD', '0.00', '-3']) {
     assert.throws(()=>createInput({name:'Fee',amount,crm_id:'42'}),{code:'invalid_amount'})
   }
 })
 test('Source flags, token aliases and existing Medusa links remain consistent',()=>{
   const r={token:'a'.repeat(64)},key=invoiceCompatKey(r.token)
-  assert.match(key,/^wc_order_[a-f0-9]{32}$/)
+  assert.match(key,/^wc_order_[A-Za-z0-9]{13}$/)
+  assert.equal(invoiceCompatKey(r.token),key)
+  const old='wc_order_'+createHash('sha256').update('woocommerce:'+r.token).digest('hex').slice(0,32)
+  assert.ok(validInvoiceKey(r,old))
+  for(const invalid of [old.slice(0,22),key.slice(0,-1),key+'a','wc_order_'+ 'a'.repeat(13)])
+    assert.equal(validInvoiceKey(r,invalid),false)
   assert.ok(validInvoiceKey(r,key));assert.ok(validInvoiceKey(r,invoiceShortKey(r.token)));assert.ok(validInvoiceKey(r,r.token))
   assert.equal(validInvoiceKey({token:'b'.repeat(64)},key),false)
   assert.equal(orderSource({is_respond_order:'0',is_crm_order:'1',_wc_order_attribution_source_type:'admin'}),'CRM')
@@ -84,7 +91,7 @@ test('Serialization preserves native IDs and excludes internal metadata and gate
   const out=nativeOrder(order,{status:'processing',paid_at:'2026-09-02T00:00:00Z'},invoice,[{provider_id:'pp_paypal_paypal',captured_at:'2026-09-02',data:{binding:{order_id:'paypal-fixture'},capture_id:'capture-fixture',seal:'PRIVATE'},refunds:[{id:'ref_fixture',amount:2}]}],key,env.STOREFRONT_URL,'Asia/Shanghai')
   assert.equal(out.id,200000);assert.equal(out.total,'12.00');assert.equal(out.status,'processing');assert.equal(out.date_created,'2026-09-01T08:00:00')
   assert.equal(out.fee_lines.length,1);assert.equal(out.line_items.length,0)
-  assert.equal(out.order_key,key);assert.equal(out.payment_url,env.STOREFRONT_URL+invoicePayPath(invoice))
+  assert.equal(out.order_key,key);assert.equal(out.payment_url,env.STOREFRONT_URL+invoiceSharePath(invoice))
   assert.equal(out.transaction_id,'capture-fixture');assert.equal(out.refunds[0].total,'-2.00')
   assert.equal(JSON.stringify(out).includes('PRIVATE'),false)
   assert.ok(out.meta_data.some(m=>m.key==='_ppcp_paypal_order_id'&&m.value==='paypal-fixture'))
@@ -93,6 +100,35 @@ test('Serialization preserves native IDs and excludes internal metadata and gate
   assert.equal(legacyOrder(old).payment_url,'')
   assert.deepEqual(legacyOrder({id:123,woo_rest:snapshot(123)}),snapshot(123))
 })
+test('CRM invoices require the trusted worker, bind the request, preserve cents and suppress duplicate email',async()=>{
+  const calls:any[]=[]
+  const handler=crmWebsiteInvoice({
+    createInvoice:async (...args:any[])=>{calls.push(args);return {display_id:200001}},
+    invoiceRecord:async()=>({token:'a'.repeat(64)}),
+    repository:()=>({summaries:async()=>[]}),
+  } as any,{...env,WOO_CRM_WORKER_IPS:'192.0.2.3'})
+  const key='payment-request:123'
+  const req={socket:{remoteAddress:'127.0.0.1'},headers:{'x-forwarded-for':'192.0.2.3','idempotency-key':key},
+    body:{name:'Deposit',amount:'12.39',crm_id:'9007199254740993',request_id:key,note:'Due now',metadata:{no_ocean_limit:true}}}
+  const run=async(override:any={})=>{const r=response();await handler({...req,...override} as any,r as any);return r}
+  assert.equal((await run({socket:{remoteAddress:'192.0.2.4'}})).code,410)
+  assert.equal((await run({headers:{...req.headers,'x-forwarded-for':'192.0.2.3, 192.0.2.8'}})).code,410)
+  assert.equal((await run({body:{...req.body,request_id:'other'}})).code,400)
+  assert.equal((await run({body:{...req.body,respond_id:'1'}})).code,400)
+  assert.equal(calls.length,0)
+  const r=await run()
+  assert.equal(r.code,200)
+  assert.equal(r.body.source,'CRM')
+  assert.equal(r.body.order_id,200001)
+  assert.equal(r.body.payment_url,env.STOREFRONT_URL+'/payit/200001/'+invoiceCompatKey('a'.repeat(64)))
+  await run()
+  assert.equal(calls[0][3],calls[1][3])
+  assert.equal(calls[0][1].items[0].unit_price,12.39)
+  assert.equal(calls[0][4].suppressEmail,true)
+  assert.equal(calls[0][4].metadata._crm,'9007199254740993')
+  assert.equal(calls[0][4].metadata.no_ocean_limit,undefined)
+})
+
 test('HTTP contracts: authenticated reads, anonymous batch, retired writes and no extra sends',async()=>{
   let received:any,reads=0
   const repository:any={list:async()=>{reads++;return {orders:[snapshot(12)],total:1,pages:1,partial:true}},detail:async()=>({order:snapshot(12),partial:false}),summaries:async()=>[],status:async()=>({'12':{status:'processing',source_type:'Respond',exists:true}})}

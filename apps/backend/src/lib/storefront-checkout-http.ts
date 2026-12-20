@@ -1,11 +1,11 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { parseStorefrontCheckoutAttemptInput, StorefrontInputError } from '../shared/contracts'
-import { byRef, createAttempt, completeAttempt, readAttempt } from '../modules/storefront-checkout/attempts'
+import { byRef, createAttempt, completeAttempt, readAttempt, cancelInstallmentAttempt } from '../modules/storefront-checkout/attempts'
 import { checkoutNative } from '../modules/storefront-checkout/cart'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { database } from '../modules/payment-shared/security'
 
-export function checkoutEndpoint(operation: 'create'|'read'|'complete') {
+export function checkoutEndpoint(operation: 'create'|'read'|'complete'|'cancel') {
   return async (req: MedusaStoreRequest, res: MedusaResponse) => {
     res.setHeader('Cache-Control','no-store')
     res.setHeader('Referrer-Policy','no-referrer')
@@ -27,7 +27,8 @@ export function checkoutEndpoint(operation: 'create'|'read'|'complete') {
       if (operation === 'read') return res.json(await readAttempt(db,native,req.params.ref,caller,secret))
       if (req.body && Object.keys(req.body).length) throw new CheckoutError(400,'INVALID_INPUT')
       const row = await byRef(db,req.params.ref,caller)
-      return res.json(await withCartLock(row.cart_id,work=>completeAttempt(work,native,req.params.ref,caller,secret)))
+      const act = operation==='cancel' ? cancelInstallmentAttempt : completeAttempt
+      return res.json(await withCartLock(row.cart_id,work=>act(work,native,req.params.ref,caller,secret)))
     } catch (err) {
       if (err instanceof StorefrontInputError) return res.status(400).json({code:'INVALID_INPUT'})
       if (err instanceof CheckoutError) return res.status(err.status).json({code:err.code,...(err.cart_revision && {cart_revision:err.cart_revision})})

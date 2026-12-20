@@ -10,6 +10,7 @@ import { FloatingContactWidget } from '@/components/storefront/FloatingContactWi
 import { isStandaloneAuthPath } from '@/lib/login-showcase'
 import type { NavMenuItem, TopAnnouncement } from '@/lib/storefront-api'
 import { isSensitivePrivacyRoute } from '@/lib/tracking'
+import { isUnifiedInvoiceToken } from '../../../../../packages/contracts/src/invoice-token.ts'
 
 export interface StorefrontChromeProps {
   announcement?: TopAnnouncement
@@ -22,7 +23,7 @@ export interface StorefrontChromeProps {
  * Wraps the global storefront chrome (`SiteHeader` + `SiteFooter`) and suppresses
  * it cleanly during both SSR and client hydration ONLY on `/account/login`, where
  * the standalone full-viewport (`100dvh`) Atelier login shell renders instead.
- * All other routes continue rendering the exact full storefront header and footer.
+ * Shared invoices use the compact order-payment header without storefront overlays.
  */
 export function StorefrontChrome({
   announcement,
@@ -32,6 +33,9 @@ export function StorefrontChrome({
 }: StorefrontChromeProps) {
   const pathname = usePathname()
   const maskSensitiveRoute = isSensitivePrivacyRoute(pathname)
+  if (pathname.startsWith('/payit/') || (pathname.startsWith('/pay/') && isUnifiedInvoiceToken(pathname.split('/')[2]))) {
+    return <>{children}</>
+  }
 
   const standalone = isStandaloneAuthPath(pathname)
 
