@@ -28,12 +28,6 @@ export function iamIssues(env: NodeJS.ProcessEnv, production: boolean) {
   const basePath = env.STAFF_CONSOLE_BASE_PATH
   if (basePath && (basePath.length > 64 || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(basePath)))
     issues.add('STAFF_CONSOLE_BASE_PATH')
-  if (env.STAFF_LEGACY_SSO_SECRET && (env.STAFF_LEGACY_SSO_SECRET.trim().length < 32 ||
-      env.BUSINESS_ENVIRONMENT !== 'test' || env.STAFF_IAM_ENABLED !== 'true' ||
-      env.FEISHU_ENABLED !== 'true' || !env.FEISHU_TENANT_KEY?.trim() ||
-      !env.STAFF_CONSOLE_ORIGIN?.startsWith('https://') ||
-      env.IAM_REDIRECT_URI !== env.STAFF_CONSOLE_ORIGIN+'/auth/staff/iam/callback'))
-    issues.add('STAFF_LEGACY_SSO_SECRET')
   if (env.STAFF_CONSOLE_ORIGIN) {
     const bff = env.STAFF_CONSOLE_BFF_SECRET?.trim() || ''
     const otherSecrets = [env.JWT_SECRET,env.COOKIE_SECRET,env.STAFF_IAM_TOKEN_ENCRYPTION_KEY]
@@ -61,10 +55,12 @@ export function iamIssues(env: NodeJS.ProcessEnv, production: boolean) {
   const secret = env.STAFF_IAM_TOKEN_ENCRYPTION_KEY?.trim()
   if (secret ? secret.length < 32 || [env.JWT_SECRET?.trim(),env.COOKIE_SECRET?.trim()].includes(secret)
     : production || !env.COOKIE_SECRET?.trim()) issues.add('STAFF_IAM_TOKEN_ENCRYPTION_KEY')
-  try {
-    const subjects = JSON.parse(env.STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS || '[]')
-    if (!Array.isArray(subjects) || subjects.some(x => typeof x !== 'string' || !x.trim())) throw Error()
-  } catch { issues.add('STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS') }
+  if (!env.STAFF_IAM_UPSTREAM_APP_ID?.trim() || env.STAFF_IAM_UPSTREAM_APP_ID.trim() !== env.STAFF_IAM_UPSTREAM_APP_ID)
+    issues.add('STAFF_IAM_UPSTREAM_APP_ID')
+  for (const key of ['STAFF_DIRECTORY_INTERVAL_SECONDS','STAFF_DIRECTORY_MAX_AGE_SECONDS']) {
+    if (env[key] && (!/^[1-9]\d*$/.test(env[key]!) || Number(env[key]) < 60 || Number(env[key]) > 604800))
+      issues.add(key)
+  }
   const revoke = env.STAFF_IAM_REVOKE_SECRET
   if (revoke && (!/^[\w-]+$/.test(revoke) || Buffer.from(revoke,'base64url').toString('base64url') !== revoke))
     issues.add('STAFF_IAM_REVOKE_SECRET')
@@ -89,13 +85,14 @@ export function iamConfig(env = process.env) {
   return {
     issuer, origin, redirect, appOrigin: new URL(redirect).origin, key,
     consoleOrigin, consoleBasePath, consoleBaseUrl, consoleLoginUrl, consoleBffSecret,
-    legacySsoSecret: env.STAFF_LEGACY_SSO_SECRET?.trim() || undefined,
     consoleLogoutRedirect: env.STAFF_CONSOLE_LOGOUT_REDIRECT_URI || consoleLoginUrl,
     cookieMaxAgeMs: Number(env.STAFF_IAM_COOKIE_MAX_AGE_SECONDS ?? 2592000) * 1000,
     resource: env.IAM_RESOURCE!, internalResource: env.IAM_INTERNAL_RESOURCE!,
     clientId: env.IAM_CLIENT_ID!, clientSecret: env.IAM_CLIENT_SECRET!, scopes: env.IAM_SCOPES!,
     logoutRedirect: env.STAFF_IAM_LOGOUT_REDIRECT_URI,
-    bootstrap: JSON.parse(env.STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS || '[]') as string[],
+    appId: env.STAFF_IAM_UPSTREAM_APP_ID!,
+    intervalSeconds: Number(env.STAFF_DIRECTORY_INTERVAL_SECONDS || 900),
+    maxAgeSeconds: Number(env.STAFF_DIRECTORY_MAX_AGE_SECONDS || Number(env.STAFF_DIRECTORY_INTERVAL_SECONDS || 900) * 3),
   }
 }
 export type IamConfig = ReturnType<typeof iamConfig>

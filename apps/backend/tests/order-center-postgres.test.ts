@@ -2,7 +2,6 @@ import { createShippingFeeBill } from '../src/workflows/customization/shipping-b
 import { getBill } from '../src/modules/customization/shipping-bills'
 import cookies from 'cookie-parser'
 import { register } from '../instrumentation'
-import { iamClient } from '../src/modules/staff-iam/client'
 import { iamConfig } from '../src/modules/staff-iam/config'
 import { login, randomToken } from '../src/modules/staff-iam/sessions'
 import { shippingPaymentCases } from './shipping-payment-cases'
@@ -998,17 +997,21 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
       Object.assign(process.env,{STAFF_IAM_ENABLED:'true',IAM_ISSUER:url+'/issuer',IAM_CLIENT_ID:randomUUID(),
         IAM_RESOURCE:url+'/resource',IAM_INTERNAL_RESOURCE:url+'/internal',IAM_CLIENT_SECRET:randomToken(),
         IAM_SCOPES:'openid profile',IAM_REDIRECT_URI:url+'/auth/staff/iam/callback',
-        STAFF_IAM_TOKEN_ENCRYPTION_KEY:randomToken(),STAFF_IAM_BOOTSTRAP_SUPER_ADMIN_SUBJECTS:JSON.stringify([subject]),
+        STAFF_IAM_TOKEN_ENCRYPTION_KEY:randomToken(),STAFF_IAM_UPSTREAM_APP_ID:'invoice-test-app',
         INVOICE_EMAIL_ENABLED:'true',STOREFRONT_URL:'https://testmedusa.365d4u.com'})
       const config=iamConfig()
       const identity={subject,sessionId:randomUUID(),clientId:config.clientId,expiresAt:new Date(Date.now()+3600000).toISOString(),
-        scopes:['openid'],user:{name:'Local staff',email:randomUUID()+'@example.test',image:null},upstreamIdentity:null}
-      context.mock.method(iamClient(config),'validate',async()=>identity)
+        scopes:['openid'],user:{name:'Local staff',email:randomUUID()+'@example.test',image:null},upstreamIdentity:{provider:'feishu' as const,subject}}
+      await db.query(`INSERT INTO d4u_staff_directory_employee(upstream_provider,upstream_app_id,open_id,listed)
+        VALUES('feishu',$1,$2,true)`,[config.appId,subject])
+      await db.query(`INSERT INTO d4u_staff_direct_grant(upstream_provider,upstream_app_id,open_id,permissions)
+        VALUES('feishu',$1,$2,'{invoices}')`,[config.appId,subject])
       const sid=await login(scope,config,identity,{access_token:randomToken(),expires_in:3600})
-      assert.ok(sid && sid!=='pending')
+      assert.ok(sid)
       const staffId=(await db.query('SELECT user_id FROM d4u_staff_iam_binding WHERE subject=$1',[subject])).rows[0].user_id
-      const grant=async (write:boolean)=>db.query('UPDATE d4u_content_record SET payload=$2 WHERE key=$1',
-        ['staff:'+staffId,{enabled:true,super_admin:false,pages:['invoices'],create_invoices:write}])
+      const grant=async (write:boolean)=>db.query(`UPDATE d4u_staff_direct_grant SET permissions=$3
+        WHERE upstream_provider='feishu' AND upstream_app_id=$1 AND open_id=$2`,
+        [config.appId,subject,write?['invoices','create_invoices']:['invoices']])
       const send=async(path:string,status:number,body?:Row,key:string=randomUUID())=>{
         const res=await fetch(url+'/admin/invoices'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',
           cookie:'d4u_staff_iam_sid='+sid,origin:url,'idempotency-key':key},body:body?JSON.stringify(body):undefined})

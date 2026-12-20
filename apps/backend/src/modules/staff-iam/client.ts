@@ -124,7 +124,6 @@ export function createClient(config: IamConfig) {
     discover,
     exchange: (code: string, verifier: string) => issue({ grant_type: 'authorization_code',
       code, code_verifier: verifier, resource, redirect_uri: redirect }),
-    refresh: (token: string) => issue({ grant_type: 'refresh_token', refresh_token: token, resource }),
     async validate(token: string, includeApplications = false) {
       if (Date.now() < validateRetry) throw new IamUnavailableError()
       const caller = await serviceToken()

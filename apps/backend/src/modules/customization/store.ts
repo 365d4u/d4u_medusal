@@ -61,7 +61,7 @@ export interface CustomizationRuntime {
   oceanPolicy?: () => Promise<{ enabled: boolean; threshold: number; currency: string }>
 }
 export type Actor =
-  | { type: 'staff'; id: string; role: 'staff' | 'supervisor' | 'finance' | 'admin'; is_superadmin: boolean; can_manage_payment_limit?: boolean; crm?: { agent_id?: string } }
+  | { type: 'staff'; id: string; role: 'staff' | 'supervisor' | 'finance' | 'admin'; is_superadmin: boolean; can_manage_payment_limit?: boolean; can_supervise?: boolean; crm?: { agent_id?: string } }
   | { type: 'customer' | 'card'; id: string }
 export class CustomizationError extends Error {
   constructor(readonly httpStatus: number, readonly code: string, message: string) { super(message) }
@@ -81,7 +81,7 @@ export function staff(actor: Actor) {
 export function staffCapabilities(employee: Extract<Actor, { type: 'staff' }>) {
   const admin = employee.is_superadmin || employee.role === 'admin'
   return {
-    can_override_stage_1_to_3: admin || employee.role === 'supervisor',
+    can_override_stage_1_to_3: admin || employee.role === 'supervisor' || employee.can_supervise === true,
     can_override_stage_4: employee.is_superadmin,
     can_exempt_ocean: employee.is_superadmin || employee.can_manage_payment_limit === true,
     can_finance: admin || employee.role === 'finance',

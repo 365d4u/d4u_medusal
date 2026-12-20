@@ -13,8 +13,9 @@ const cookie = (config: IamConfig) => ({
 
 function sessionCookie(config: IamConfig, localSessionExpiresAt?: string, accessOnlyExpiresAt?: string) {
   const now = Date.now()
-  const remaining = accessOnlyExpiresAt ? Date.parse(accessOnlyExpiresAt) - now :
-    Math.min(config.cookieMaxAgeMs, localSessionExpiresAt ? Date.parse(localSessionExpiresAt) - now : Infinity)
+  const remaining = Math.min(config.cookieMaxAgeMs,
+    accessOnlyExpiresAt ? Date.parse(accessOnlyExpiresAt) - now : Infinity,
+    localSessionExpiresAt ? Date.parse(localSessionExpiresAt) - now : Infinity)
   // Express serializes Max-Age in whole seconds.
   return { ...cookie(config), maxAge: Math.max(1000,remaining) }
 }
@@ -144,11 +145,10 @@ export const callback = endpoint(async (req,res,config) => {
   const client = iamClient(config)
   const tokens = await client.exchange(code,open(config.key,'pkce:'+hash,flow.code_verifier_enc))
   if (!tokens) return fail('access_denied')
-  const data = await client.validate(tokens.access_token)
+  const data = await client.validate(tokens.access_token,true)
   if (!data) return fail('access_denied')
   const sid = await login(req.scope,config,data,tokens)
   if (!sid) return fail('access_denied')
-  if (sid === 'pending') return fail('access_pending')
   const options = sessionCookie(config,data.localSessionExpiresAt,tokens.refresh_token ? undefined : data.expiresAt)
   if (consoleBaseUrl) {
     const handoffCode = randomToken(), codeHash = sha256(handoffCode)
@@ -310,11 +310,6 @@ export async function authenticateStaffIam(req: any, res: MedusaResponse, next: 
     if (!result) {
       res.clearCookie(SID,cookie(config))
       return res.status(401).json({ message: 'Sign in with IAM' })
-    }
-    if (result.refreshed) {
-      const options = sessionCookie(config,result.localSessionExpiresAt)
-      res.cookie(SID,sid,options)
-      res.setHeader('X-D4U-Staff-Iam-Max-Age-Ms',String(options.maxAge))
     }
     verified.set(req,result)
     req.auth_context = result.context

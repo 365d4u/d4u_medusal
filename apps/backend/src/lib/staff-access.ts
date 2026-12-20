@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { iamConfig, iamEnabled } from '../modules/staff-iam/config'
+import { effective, readDirectory } from '../modules/staff-iam/access'
 import { MedusaError } from '@medusajs/framework/utils'
 import { database } from '../modules/payment-shared/security'
 import { feishuIdentity, feishuPermissions, FeishuUser } from './feishu-access'
@@ -17,7 +18,7 @@ export const STAFF_PAGES = [
   {id:'inventory',label:'Inventory',paths:['/inventory','/reservations'],api:['inventory-items','reservations','stock-locations']},
 ]
 export const CUSTOM_ORDER_ROLES = ['staff', 'supervisor', 'finance', 'admin'] as const
-export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean;custom_order_role?:typeof CUSTOM_ORDER_ROLES[number]}
+export type StaffGrant={enabled:boolean;super_admin:boolean;pages:string[];create_invoices:boolean;manage_payment_limit:boolean;can_supervise?:boolean;custom_order_role?:typeof CUSTOM_ORDER_ROLES[number]}
 export function automaticFeishuAccess(){return process.env.STAFF_IAM_ENABLED!=='true' && process.env.FEISHU_DEFAULT_ROLE==='invoice'}
 export function isFeishuAdministrator(user:FeishuUser,env:NodeJS.ProcessEnv=process.env){
   if(!user||!env.FEISHU_TENANT_KEY||user.tenant_key!==env.FEISHU_TENANT_KEY)return false
@@ -33,11 +34,26 @@ export async function readAccessRecord(key:string){
   const {rows}=await database(process.env.DATABASE_URL!).query('SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[key])
   return rows[0]?.payload||null
 }
-export async function writeAccessRecord(key:string,payload:any){
-  await database(process.env.DATABASE_URL!).query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=now()`,['access_'+randomUUID(),key,JSON.stringify(payload)])
-}
 export async function currentStaffGrant(id:string):Promise<StaffGrant|null>{
   const db=database(process.env.DATABASE_URL!)
+  if (iamEnabled()) {
+    const config=iamConfig()
+    const {rows:[binding]}=await db.query(`SELECT b.upstream_subject FROM d4u_staff_iam_binding b
+      JOIN "user" u ON u.id=b.user_id AND u.deleted_at IS NULL
+      WHERE b.user_id=$1 AND b.issuer=$2 AND b.upstream_provider='feishu' AND b.upstream_app_id=$3
+      AND b.subject IS NOT NULL AND lower(trim(u.email)) NOT IN ('support@365d4u.com','reply@365d4u.com')`,
+      [id,config.issuer,config.appId])
+    if(!binding) return null
+    const directory=await readDirectory(db,config,binding.upstream_subject)
+    const p=directory.people.get(binding.upstream_subject)
+    if (!p || p.userId!==id) return null
+    const { enabled,isSuperAdmin,permissions }=effective(directory,p)
+    const has=(code:string)=>permissions.some(c=>c===code)
+    return { enabled,super_admin:isSuperAdmin,pages:STAFF_PAGES.filter(p=>has(p.id)).map(p=>p.id),
+      create_invoices:has('create_invoices'),manage_payment_limit:has('manage_payment_limit'),
+      can_supervise:has('custom_order.supervisor'),custom_order_role:has('custom_order.admin')?'admin':
+        has('custom_order.finance')?'finance':has('custom_order.supervisor')?'supervisor':'staff' }
+  }
   const {rows}=await db.query(`SELECT u.id,r.payload FROM "user" u LEFT JOIN d4u_content_record r ON r.key=$2 AND r.deleted_at IS NULL WHERE u.id=$1 AND u.deleted_at IS NULL`,[id,'staff:'+id])
   if(!rows.length)return null
   const saved=rows[0].payload
@@ -47,25 +63,6 @@ export async function currentStaffGrant(id:string):Promise<StaffGrant|null>{
   // make an administrator. Only the operator-configured verified identity list can.
   const administrator=bindings.rows.find(row=>isFeishuAdministrator(row.feishu))
   return defaultFeishuGrant(administrator?.feishu)
-}
-export async function ensureFeishuStaff(user:FeishuUser){
-  const permissions=feishuPermissions(user)
-  if(!automaticFeishuAccess()||!permissions.invoice)return
-  const identity=feishuIdentity(user),db=await database(process.env.DATABASE_URL!).connect()
-  try{
-    await db.query('BEGIN')
-    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',['feishu-staff:'+identity])
-    const found=await db.query('SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',['feishu-binding:'+identity])
-    if(found.rows[0]?.payload){await db.query('COMMIT');return}
-    const id='user_'+identity
-    const prior=await db.query('SELECT id,deleted_at FROM "user" WHERE id=$1',[id])
-    if(prior.rows[0]?.deleted_at)throw new Error('This staff account is disabled')
-    await db.query(`INSERT INTO "user"(id,email,first_name,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(id) DO NOTHING`,[id,identity+'@staff.invalid',user.name||'Feishu staff'])
-    for(const [key,payload] of [['staff:'+id,{...defaultFeishuGrant(user),automatic_feishu:true}],['feishu-binding:'+identity,{enabled:true,user_id:id,automatic_feishu:true}]] as [string,any][]){
-      await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,['access_'+randomUUID(),key,JSON.stringify(payload)])
-    }
-    await db.query('COMMIT')
-  }catch(e){await db.query('ROLLBACK');throw e}finally{db.release()}
 }
 export async function currentFeishuPermissions(user:FeishuUser){
   const permissions=feishuPermissions(user)
