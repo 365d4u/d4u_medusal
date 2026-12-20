@@ -25,7 +25,16 @@ async function listen(server: Server) {
 type Reply = { body: unknown; status?: number; wait?: Promise<void> }
 const calls: { path: string; body: Record<string, unknown> }[] = []
 const replies: Reply[] = []
+let notifyPaid: (() => void) | undefined
 const medusa = createServer(async (req, res) => {
+  if (req.url === '/store/invoices/200005/events' && req.method === 'GET' && req.headers['x-invoice-key'] === token) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('retry: 3000\n\n')
+    const notify = () => res.write('event: payment-status\ndata: {"status":"paid"}\n\n')
+    notifyPaid = notify
+    res.on('close', () => { if (notifyPaid === notify) notifyPaid = undefined })
+    return
+  }
   res.setHeader('Content-Type', 'application/json')
   if (req.url === '/store/invoices/200005' && req.method === 'GET' &&
       req.headers['x-invoice-key'] === legacyKey &&
@@ -334,6 +343,45 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   }
   const returning = link + '?payment_return=1'
 
+  for (const [device, viewport] of [
+    ['desktop', { width: 1440, height: 900 }],
+    ['mobile', { width: 393, height: 852 }],
+  ] as const) {
+    it(`opens the order receipt on ${device} and shows the paid notice when reopening the original link`, async () => {
+      const originalLink = `/payit/200005/${legacyKey}`
+      const completed = { body: { invoice: {
+        ...paid.body.invoice, receipt_payment: { provider_id: apple, paid_at: '2026-12-08T16:50:06Z' },
+      } } }
+      const connection = page.waitForResponse(response => response.url().endsWith('/events') && response.ok())
+      const heading = page.getByRole('heading', { level: 1 })
+      await page.setViewportSize(viewport)
+      replies.push(unpaid, completed, completed, completed)
+      await page.goto(originalLink)
+      await pay.waitFor()
+      await connection
+      assert.ok(notifyPaid)
+      notifyPaid()
+      await receipt.waitFor()
+      assert.equal(page.url(), origin + link + '/thank-you')
+      assert.equal(await heading.innerText(), 'Order received')
+      assert.match(await receipt.locator('dl').innerText(), /Order #:\s*200005\s*Paid Date:\s*Dec 9, 2026\s*Total:\s*\$59\.97\s*Email:\s*buyer@example\.test\s*Payment:\s*ApplePay Payment/)
+      assert.match(await receipt.getByRole('table', { name: 'Order details' }).innerText(), /Product\s+Total[\s\S]*Ring\s+× 3\s+\$59\.97/)
+      assert.match(await receipt.locator('address').innerText(), /20 Billing St/)
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+
+      await page.goto(originalLink)
+      const notice = page.getByTestId('invoice-already-paid')
+      await notice.waitFor()
+      assert.equal(page.url(), origin + originalLink)
+      assert.equal(await heading.innerText(), 'Order #200005')
+      assert.match(await notice.innerText(), /status is now Paid\.\s*This link can no longer be used to make another payment\./)
+      assert.equal(await notice.getByRole('link', { name: 'contact us' }).getAttribute('href'), '/contact')
+      assert.equal(await pay.count(), 0)
+      assert.doesNotMatch(await page.locator('main').innerText(), /buyer@example\.test|20 Billing St/)
+      assert.deepEqual(apiPaths(), ['GET', 'GET', 'GET', 'GET'])
+    })
+  }
+
   it('checks a pending eCheck by GET and permits a retry after a confirmed failure', async () => {
     replies.push(
       { body: { invoice: { ...invoice, status: 'on_hold', payment_reason: 'echeck' } } },
@@ -459,6 +507,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       await openCard()
       await releaseCard()
       const oldFrame = await page.locator('#oceanpayment-iframe-card').elementHandle()
+      assert.ok(oldFrame)
       replies.push({ body: { invoice: { ...invoice, payment_choice: choice } } })
       await refresh.click()
       await page.locator('#invoice-email:enabled').waitFor()

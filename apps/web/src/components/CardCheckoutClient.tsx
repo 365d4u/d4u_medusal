@@ -12,6 +12,8 @@ import {
   buildSafeReturnPath,
   clearCapturedReviewLock,
   clearCardPaymentAttempt,
+  clearCardPaymentHandoff,
+  clearPaymentContext,
   clearShippingConflictLock,
   createCardPaymentIntent,
   describeConflictReason,
@@ -30,10 +32,13 @@ import {
   isShippingUpgrade,
   paymentTargetId,
   readCapturedReviewLock,
+  readCardPaymentHandoff,
   readShippingConflictLock,
+  runStatelessReturnCheck,
   resolvePaymentCardItemReference,
   resolvePaymentCardItemTitle,
   saveCapturedReviewLock,
+  saveCardPaymentHandoff,
   savePaymentContext,
   saveShippingConflictLock,
   shouldClearCardAttemptOnConflict,
@@ -43,6 +48,7 @@ import {
   validateBillingAddressFields,
   type BillingAddressInput,
   type BillingValidationErrors,
+  type CardPaymentHandoff,
   type CapturedReviewLock,
   type CombinedPaymentConflictItem,
   type CustomProvider,
@@ -105,6 +111,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [pendingReturnMessage, setPendingReturnMessage] = useState<string | null>(null)
   const [conflictedShippingIds, setConflictedShippingIds] = useState<string[]>(
     []
   )
@@ -121,6 +128,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const conflictedShippingIdsRef = useRef<string[]>([])
   const unallocatedCaptureRef = useRef<CapturedReviewLock | null>(null)
   const selectedIdsRef = useRef<string[]>([])
+  const handoffRef = useRef<{ token: string; payment: CardPaymentHandoff } | null>(null)
   const inMemoryAttemptsRef = useRef<Map<string, MemoryPaymentAttempt>>(
     new Map()
   )
@@ -211,6 +219,12 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
 
     try {
+      const handoff = readCardPaymentHandoff(currentToken) ??
+        (handoffRef.current?.token === currentToken ? handoffRef.current.payment : null)
+      const returnOutcome = handoff ? await runStatelessReturnCheck({
+        returnRef: handoff.ref,
+        isExplicitlyCancelled: true,
+      }) : null
       const data = await fetchPaymentCard(currentToken)
       if (
         !mountedRef.current ||
@@ -222,6 +236,17 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       setCard(data)
 
       const terminal = isTerminalCardState(data)
+      const confirmedUnpaid = returnOutcome?.kind === 'cancelled' || returnOutcome?.kind === 'refunded'
+      if (handoff && (terminal || confirmedUnpaid)) {
+        clearPaymentContext({ intent_id: handoff.intentId, ref: handoff.ref })
+        clearCardPaymentHandoff(currentToken, handoff.intentId)
+        clearCardPaymentAttempt(`card:${data.card_no}`, inMemoryAttemptsRef.current, { returnRef: handoff.attemptRef })
+        if (handoffRef.current?.payment.intentId === handoff.intentId) handoffRef.current = null
+      }
+      setPendingReturnMessage(returnOutcome && !terminal && !confirmedUnpaid
+        ? ('message' in returnOutcome ? returnOutcome.message : 'Please refresh to verify your previous payment.')
+        : null)
+
       if (terminal) {
         clearCapturedReviewLock(currentToken)
         setUnallocatedCapture(null)
@@ -314,6 +339,16 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     setBillingErrors({})
     setServerOceanBlocked(false)
     void loadCard()
+  }, [loadCard, token])
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted || (!readCardPaymentHandoff(token) && handoffRef.current?.token !== token)) return
+      setSubmitting(false)
+      void loadCard()
+    }
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
   }, [loadCard, token])
 
   useEffect(() => {
@@ -474,8 +509,12 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   }
 
   const handleSubmitPayment = async () => {
-    if (!card || submitting || unallocatedCapture) return
+    if (!card || submitting || unallocatedCapture || pendingReturnMessage) return
     if (isShippingConflictBlockingCurrentSelection) return
+    if (readCardPaymentHandoff(token) || handoffRef.current?.token === token) {
+      await loadCard()
+      return
+    }
     const currentCard = card
     const currentToken = token
     const currentProvider = provider
@@ -633,16 +672,28 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       }
 
       if (intent.status === 'pending_gateway') {
+        const openProviderCheckout = (navigate: () => void) => {
+          const handoff = intent.return_ref && { ref: effectiveRef, intentId: intent.id, attemptRef: returnRef }
+          if (handoff) {
+            handoffRef.current = { token: currentToken, payment: handoff }
+            saveCardPaymentHandoff(currentToken, handoff)
+          }
+          try {
+            navigate()
+          } catch (error) {
+            clearCardPaymentHandoff(currentToken, intent.id)
+            if (handoffRef.current?.payment.intentId === intent.id) handoffRef.current = null
+            throw error
+          }
+        }
         if (isOceanProvider(intent.payment_provider)) {
-          if (
-            intent.session?.mode === 'hosted' &&
-            intent.session.action_url &&
-            intent.session.fields
-          ) {
-            submitOceanCheckoutForm(intent.session.fields, {
-              mode: intent.session.mode,
-              actionUrl: intent.session.action_url,
-            })
+          const session = intent.session
+          if (session?.mode === 'hosted' && session.action_url && session.fields) {
+            const { fields, action_url: actionUrl } = session
+            openProviderCheckout(() => submitOceanCheckoutForm(fields, {
+              mode: 'hosted',
+              actionUrl,
+            }))
             return
           }
         } else {
@@ -653,7 +704,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 'Blocked unverified PayPal checkout URL from payment session.'
               )
             }
-            window.location.assign(approvalUrl)
+            openProviderCheckout(() => window.location.assign(approvalUrl))
             return
           }
         }
@@ -1404,6 +1455,13 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
               </Card>
 
               <Card padding="md">
+                {pendingReturnMessage ? (
+                  <div className="mb-4">
+                    <Alert variant="warning" title="Previous Payment">
+                      {pendingReturnMessage}
+                    </Alert>
+                  </div>
+                ) : null}
                 <PaymentMethodSelector
                   selectedProvider={provider}
                   onSelectProvider={(next) => {
@@ -1422,7 +1480,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   }}
                   billingErrors={billingErrors}
                   requireBillingEmail
-                  disabled={submitting}
+                  disabled={submitting || Boolean(pendingReturnMessage)}
                 />
               </Card>
             </div>
@@ -1540,6 +1598,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   fullWidth
                   loading={submitting}
                   disabled={
+                    Boolean(pendingReturnMessage) ||
                     selectedIds.length === 0 ||
                     computedSelection.totalCents <= 0 ||
                     isShippingConflictBlockingCurrentSelection
@@ -1594,6 +1653,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 size="md"
                 loading={submitting}
                 disabled={
+                  Boolean(pendingReturnMessage) ||
                   selectedIds.length === 0 ||
                   computedSelection.totalCents <= 0 ||
                   isShippingConflictBlockingCurrentSelection

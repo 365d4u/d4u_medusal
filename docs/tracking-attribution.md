@@ -64,7 +64,7 @@ Store 不接受 CRM 联系人或订单目标。员工建草稿和支付卡可提
 
 每分钟的 `d4u-tracking-outbox` 任务默认处理 25 条到期记录，优先处理服务端权威事件。并发消费使用两分钟租约，完成时校验租约并原子保存状态和 `d4u_tracking_delivery_log`。仅 `sent` 和 `skipped_dry_run` 记录 `dispatched_at`。标品和账单缺少客户电话时，投递前从订单账单地址读取电话。
 
-按适配器及模式跳过已成功的目标。网络异常、429、5xx 和部分失败有界重试，默认最多重试 6 次。429 读取 `Retry-After`，每次退避最长 1 小时。平台明确不支持的退款记录 `not_supported_by_platform`，Outbox 记为已处理，停止自动重试。
+按适配器及模式跳过已成功的目标。网络异常、部分失败以及 HTTP 408、409（`idempotency_conflict`）、429 和 5xx 默认最多重试 6 次。可重试的 HTTP 错误遵循 `Retry-After`，每次退避最长 1 小时。422（`idempotency_key_reused`）停止自动重试。
 
 | 模式 | 行为 |
 | --- | --- |
@@ -74,7 +74,17 @@ Store 不接受 CRM 联系人或订单目标。员工建草稿和支付卡可提
 
 配置项见 `apps/backend/.env.example`。关闭 `ANALYTICS_ZERNIO_ENABLED` 即可停止此适配器的外部投递。非 dry_run 模式下禁用全部适配器会留下待投递积压。切换模式时注意，待投递记录和手动重放均使用当时生效的配置。已完成 dry_run 的记录只会通过手动重放再次处理。
 
-Zernio 适配器按本任务的 v2 协议发送单事件批次，退款使用原事件 ID 发 DELETE。金额在适配器内除以 100，时间换成 UTC Unix 秒。测试使用注入的模拟传输。公开的 [Zernio 文档索引](https://docs.zernio.com/llms.txt) 未找到该 v2 路径，尚未以商户凭据实测。
+### Zernio API v2
+
+默认基址为 `https://api.zernio.com`。若已显式配置旧基址，请更新或清空 `ANALYTICS_ZERNIO_API_BASE_URL`。覆盖值必须使用 HTTPS。投递使用事件 ID 作为 `Idempotency-Key`。本地测试使用模拟传输。
+
+[创建事件](https://docs.zernio.com/v2/tracking/create-tracking-events.md)使用 `POST /v2/tracking/events`。每批发送 `profileId` 和单条 `events`，仅测试模式发送 `testCode`。留空 `ANALYTICS_ZERNIO_DESTINATION_IDS` 时省略 `destinations`，由 Profile 的 Forwarding Rules 路由。指定目标时可用逗号分隔的 `acct:101,other:202` 或 JSON 数组 `[{"accountId":"acct","destinationId":"101"}]`。旧版单独的目标 ID 会触发配置错误并阻止投递。
+
+事件使用 Unix 秒。金额 `value` 和商品单价 `items[].price` 从分除以 100 换算。币种、商品和活动名分别放在事件的 `currency`、`items` 和 `campaign.name`。App 的 `actionSource` 为 `app`，其余为 `web`。公开 HTTPS 落地页可作为 `sourceUrl`，站内路径需配置 HTTPS 的 `ANALYTICS_STOREFRONT_ORIGIN`。点击标识放在 `user.clickIds`，缺少 `fbc` 时用事件时间和 `fbclid` 合成。预览逐项哈希用户及点击标识，隐藏测试码。
+
+202 且 `queuedDestinations` 大于零时，`sent` 表示 Zernio 已接受排队，最终送达情况需到平台查看。若排队数和目标数均为零且返回 `no_destination`，日志在 `response_summary_json.warnings` 记录告警，事件标记为 `failed` 并停止自动重试。请检查 Profile 的转发规则或指定目标。
+
+[退款撤回](https://docs.zernio.com/v2/tracking/delete-tracking-event.md)使用 `DELETE /v2/tracking/events/{原事件 ID}?profileId={Profile ID}`，不带请求体。任一目标返回 `failed` 时按 `partial_failed` 重试。目标全部返回 `not_supported`、原事件不存在（404）或平台返回 422 `not_supported` 时，投递日志记录 `not_supported_by_platform`，Outbox 记为已处理，停止重试。
 
 ## Admin API
 

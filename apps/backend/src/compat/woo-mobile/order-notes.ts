@@ -56,7 +56,7 @@ const paymentSql = `
   SELECT s.id,s.provider_id,r.updated_at,r.payload->>'payment_status'
   FROM collections c JOIN payment_session s ON s.payment_collection_id=c.id
   JOIN d4u_content_record r ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL
-  WHERE s.deleted_at IS NULL AND r.payload->>'order_number'=s.id
+  WHERE s.deleted_at IS NULL AND r.payload->>'order_number'=coalesce(s.data->'binding'->>'order_number',s.id)
     AND s.data->'binding'->>'session_id'=s.id
     AND r.payload->>'payment_id'=NULLIF(s.data->'binding'->>'trade_id','')
     AND lower(r.payload->>'methods')=lower(s.data->'binding'->>'method')

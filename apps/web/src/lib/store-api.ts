@@ -518,6 +518,7 @@ export interface StatelessPaymentReturnRequest {
   return_ref: string
   provider_token?: string
   payer_id?: string
+  cancelled?: true
 }
 
 export type StatelessPaymentReturnResult =
@@ -1286,6 +1287,51 @@ export function clearPaymentContext(
   }
 }
 
+export interface CardPaymentHandoff {
+  ref: string
+  intentId: string
+  attemptRef: string
+}
+
+export function saveCardPaymentHandoff(
+  cardToken: string,
+  handoff: CardPaymentHandoff,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  try {
+    storage?.setItem('d4u_card_handoff:' + cardToken, JSON.stringify(handoff))
+  } catch {
+    // The checkout page can still verify a return restored from the back-forward cache.
+  }
+}
+
+export function readCardPaymentHandoff(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): CardPaymentHandoff | null {
+  try {
+    const saved = JSON.parse(storage?.getItem('d4u_card_handoff:' + cardToken) ?? 'null')
+    return typeof saved?.ref === 'string' && typeof saved?.intentId === 'string' &&
+      typeof saved?.attemptRef === 'string' ? saved : null
+  } catch {
+    return null
+  }
+}
+
+export function clearCardPaymentHandoff(
+  cardToken: string,
+  intentId: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  try {
+    if (readCardPaymentHandoff(cardToken, storage)?.intentId === intentId) {
+      storage?.removeItem('d4u_card_handoff:' + cardToken)
+    }
+  } catch {
+    // Ignore an unavailable browser store.
+  }
+}
+
 // --- SessionStorage: Stable Idempotency Key Lifecycle ---
 
 interface StoredIdempotencyRecord {
@@ -1959,7 +2005,7 @@ export async function captureCardPaymentIntent(
  * Stateless cross-WebView payment return confirmation (`POST /store/payment-cards/returns/confirm`).
  * Requires ONLY `x-publishable-api-key` and the server-issued `return_ref` (`rt_...`) —
  * zero `card_token`, zero customer Bearer JWT, zero `sessionStorage` dependency!
- * Strictly allowlists `{ return_ref, provider_token?, payer_id? }` and deduplicates concurrent StrictMode calls.
+ * Allowlists the return fields and deduplicates concurrent StrictMode calls.
  */
 export async function confirmStatelessPaymentReturn(
   payload: StatelessPaymentReturnRequest,
@@ -1974,13 +2020,16 @@ export async function confirmStatelessPaymentReturn(
   const payerId =
     typeof payload.payer_id === 'string' ? payload.payer_id.trim() : ''
 
+  const cancelled = payload.cancelled === true
   const body: Record<string, unknown> = {
     return_ref: returnRef,
-    ...(providerToken ? { provider_token: providerToken } : {}),
-    ...(payerId ? { payer_id: payerId } : {}),
+    ...(cancelled ? { cancelled: true } : {
+      ...(providerToken ? { provider_token: providerToken } : {}),
+      ...(payerId ? { payer_id: payerId } : {}),
+    }),
   }
 
-  const dedupeKey = `${returnRef}|${providerToken}|${payerId}`
+  const dedupeKey = cancelled ? `${returnRef}|cancelled` : `${returnRef}|${providerToken}|${payerId}`
   const existing = inFlightStatelessReturns.get(dedupeKey)
   if (existing) {
     return existing
@@ -2003,9 +2052,6 @@ export async function confirmStatelessPaymentReturn(
   return requestPromise
 }
 
-export const CANCELLED_CARD_RETURN_MESSAGE =
-  "You returned before completing checkout. If you didn't approve the payment, you can return to your payment link to try again, or check the payment status below."
-
 export const CANCELLED_ORDER_RETURN_MESSAGE =
   "You returned before completing checkout. If you didn't approve the payment, you can return to your custom order to try again or check your latest order balance."
 
@@ -2014,19 +2060,17 @@ export const CANCELLED_NO_REF_RETURN_MESSAGE =
 
 /**
  * Builds the allowlisted payload for `POST /store/payment-cards/returns/confirm`.
- * When `readOnly` is true (e.g. PayPal `cancelled=1` return), deliberately omits
- * `provider_token` and `payer_id` so the backend observes status (`mayCapture=false`)
- * without triggering a new capture.
+ * A cancellation return only sends the return reference and the cancellation request.
  */
 export function buildStatelessReturnConfirmPayload(input: {
   returnRef: string
   providerToken?: string | null
   payerId?: string | null
-  readOnly?: boolean
+  cancelled?: boolean
 }): StatelessPaymentReturnRequest {
   const return_ref = input.returnRef.trim()
-  if (input.readOnly) {
-    return { return_ref }
+  if (input.cancelled) {
+    return { return_ref, cancelled: true }
   }
   const providerToken = input.providerToken?.trim() || ''
   const payerId = input.payerId?.trim() || ''
@@ -2060,14 +2104,14 @@ export async function runStatelessReturnCheck(
   } = {}
 ): Promise<StatelessReturnCheckOutcome> {
   const confirmFn = deps.confirmFn ?? confirmStatelessPaymentReturn
-  const readOnly = Boolean(input.isExplicitlyCancelled)
+  const cancelled = Boolean(input.isExplicitlyCancelled)
   deps.onRetryingChange?.(true)
   try {
     const payload = buildStatelessReturnConfirmPayload({
       returnRef: input.returnRef,
       providerToken: input.providerToken,
       payerId: input.payerId,
-      readOnly,
+      cancelled,
     })
     const result = await confirmFn(payload)
 
@@ -2091,19 +2135,12 @@ export async function runStatelessReturnCheck(
       }
     }
 
-    if (readOnly) {
-      return {
-        kind: 'cancelled',
-        message: CANCELLED_CARD_RETURN_MESSAGE,
-        cleanupLocal: result.status === 'cancelled',
-      }
-    }
-
     if (result.status === 'pending') {
       return {
         kind: 'pending',
-        message:
-          'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.',
+        message: cancelled
+          ? 'Your previous payment is still being confirmed. Check its status before choosing another payment method.'
+          : 'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.',
         cleanupLocal: false,
       }
     }
@@ -2111,8 +2148,7 @@ export async function runStatelessReturnCheck(
     if (result.status === 'cancelled') {
       return {
         kind: 'cancelled',
-        message:
-          'This payment session was cancelled or expired before settlement.',
+        message: 'This payment session has ended. Use your original payment link to choose a payment method.',
         cleanupLocal: true,
       }
     }
@@ -2150,14 +2186,6 @@ export async function runStatelessReturnCheck(
       return {
         kind: 'unallocated',
         message: describeStoreError(err, { phase: 'capture' }),
-        cleanupLocal: false,
-      }
-    }
-
-    if (readOnly) {
-      return {
-        kind: 'cancelled',
-        message: CANCELLED_CARD_RETURN_MESSAGE,
         cleanupLocal: false,
       }
     }

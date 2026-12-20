@@ -17,6 +17,7 @@ import {
   CANCELLED_ORDER_RETURN_MESSAGE,
   captureCardPaymentIntent,
   clearCapturedReviewLock,
+  clearCardPaymentHandoff,
   clearPaymentAttempt,
   clearPaymentContext,
   describeStoreError,
@@ -79,6 +80,7 @@ function cleanupMatchedPayment(
   const attemptRef = ctx.attempt_ref ?? ctx.ref
   if (ctx.target === 'card' && ctx.card_no) {
     clearPaymentAttempt(`card:${ctx.card_no}`, { returnRef: attemptRef })
+    if (ctx.card_token) clearCardPaymentHandoff(ctx.card_token, ctx.intent_id)
   } else if (ctx.target === 'order' && ctx.order_id) {
     clearPaymentAttempt(`order:${ctx.order_id}`, { returnRef: attemptRef })
   }
@@ -233,6 +235,9 @@ export function PaymentReturnClient() {
               ref: queryRef,
               orderId: queryOrderId,
             })
+            if (isExplicitlyCancelled && localCtx?.target === 'card' && localCtx.card_token) {
+              window.location.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
+            }
           }
           return
         }

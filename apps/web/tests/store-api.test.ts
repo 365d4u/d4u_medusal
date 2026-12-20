@@ -5,7 +5,6 @@ import {
   buildCallbackRedirectLocation,
   buildSafeReturnPath,
   buildStatelessReturnConfirmPayload,
-  CANCELLED_CARD_RETURN_MESSAGE,
   CANCELLED_NO_REF_RETURN_MESSAGE,
   CANCELLED_ORDER_RETURN_MESSAGE,
   captureCardPaymentIntent,
@@ -1714,7 +1713,7 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
     }
   })
 
-  it('runStatelessReturnCheck resets retrying on pending/429/errors so retry transitions to settled, and enforces read-only check on cancelled=1', async () => {
+  it('checks the previous payment on cancellation and preserves pending and error outcomes for retry', async () => {
     const sampleReceipt = {
       amount_cents: 120000,
       currency_code: 'usd',
@@ -1788,22 +1787,21 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
     assert.equal(recovered.kind, 'settled')
     assert.deepEqual(retryingHistory2, [true, false, true, false])
 
-    // 3. cancelled=1 deliberately omits provider_token & payer_id (read-only mayCapture=false)
+    // A cancellation return omits the fields that authorize a new capture.
     assert.deepEqual(
       buildStatelessReturnConfirmPayload({
-        returnRef: 'rt_cancel_readonly',
+        returnRef: 'rt_cancel_checkout',
         providerToken: 'EC-CANCEL-TOKEN',
         payerId: 'PAYER_1',
-        readOnly: true,
+        cancelled: true,
       }),
-      { return_ref: 'rt_cancel_readonly' }
+      { return_ref: 'rt_cancel_checkout', cancelled: true }
     )
     assert.deepEqual(
       buildStatelessReturnConfirmPayload({
         returnRef: 'rt_normal_capture',
         providerToken: 'EC-NORMAL-TOKEN',
         payerId: 'PAYER_2',
-        readOnly: false,
       }),
       {
         return_ref: 'rt_normal_capture',
@@ -1829,14 +1827,17 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
         onRetryingChange: (val) => cancelledPendingHistory.push(val),
       }
     )
-    assert.deepEqual(seenCancelledPayloads, [{ return_ref: 'rt_cancel_1' }])
-    assert.equal(cancelledPending.kind, 'cancelled')
-    if (cancelledPending.kind === 'cancelled') {
-      assert.equal(cancelledPending.message, CANCELLED_CARD_RETURN_MESSAGE)
-      assert.equal(/no charge was finalized|not been charged/i.test(cancelledPending.message), false)
-      assert.equal(cancelledPending.cleanupLocal, false)
-    }
+    assert.deepEqual(seenCancelledPayloads, [{ return_ref: 'rt_cancel_1', cancelled: true }])
+    assert.equal(cancelledPending.kind, 'pending')
+    assert.equal(cancelledPending.cleanupLocal, false)
     assert.deepEqual(cancelledPendingHistory, [true, false])
+
+    const cancelled = await runStatelessReturnCheck(
+      { returnRef: 'rt_cancel_1', isExplicitlyCancelled: true },
+      { confirmFn: async () => ({ status: 'cancelled' }) }
+    )
+    assert.equal(cancelled.kind, 'cancelled')
+    assert.equal(cancelled.cleanupLocal, true)
 
     // Neutral cancelled messages for order & no-ref also never make unverified non-charge guarantees
     assert.equal(/no charge was finalized|not been charged/i.test(CANCELLED_ORDER_RETURN_MESSAGE), false)
@@ -1851,14 +1852,14 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
       },
       {
         confirmFn: async (payload) => {
-          assert.deepEqual(payload, { return_ref: 'rt_cancel_actually_settled' })
+          assert.deepEqual(payload, { return_ref: 'rt_cancel_actually_settled', cancelled: true })
           return { status: 'settled', receipt: sampleReceipt }
         },
       }
     )
     assert.equal(cancelledButSettled.kind, 'settled')
 
-    // If read-only status check fails with 503 during cancelled=1, still enters neutral cancelled state
+    // A failed gateway check keeps the previous checkout pending verification.
     const cancelledUnavailable = await runStatelessReturnCheck(
       {
         returnRef: 'rt_cancel_503',
@@ -1871,7 +1872,7 @@ describe('Phase 4A stateless return confirmation & top-level card capture', () =
         },
       }
     )
-    assert.equal(cancelledUnavailable.kind, 'cancelled')
+    assert.equal(cancelledUnavailable.kind, 'error')
   })
 
   it('CardCheckoutClient in-memory idempotency fallback clears ONLY on explicit 409 conflicts and preserves keys on 5xx/network errors', () => {

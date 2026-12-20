@@ -244,7 +244,7 @@ export interface PublicPaymentCard {
   settled_ocean_over_limit?: boolean | null
 }
 
-export interface PaymentReturnRequest { return_ref: string; provider_token?: string; payer_id?: string }
+export interface PaymentReturnRequest { return_ref: string; provider_token?: string; payer_id?: string; cancelled?: boolean }
 export type PaymentReturnResult =
   | { status: 'settled'; receipt: PaymentCardReceipt }
   | { status: 'pending' | 'cancelled' | 'failed' | 'unallocated_needs_refund' }

@@ -423,8 +423,27 @@ export async function capturePaymentIntent(rt: CustomizationRuntime, { actor, id
   return confirm(rt, i)
 }
 
+async function cancelReturnedIntent(rt: CustomizationRuntime, i: PaymentIntent, closePending = true): Promise<boolean> {
+  if (!['pending_gateway','expired'].includes(i.status) || !i.provider_session_id ||
+      i.provider_payment_id || i.capture_lease_until) return false
+  try {
+    if (!await intentGateway(rt).cancelUnpaid(i, closePending)) return false
+  } catch (error) {
+    if (error instanceof CustomizationError) throw error
+    throw new CustomizationError(502, 'GATEWAY_UNAVAILABLE', 'Could not verify the payment cancellation')
+  }
+  // A concurrent capture starts under reserveCapture's lock and changes the version.
+  const result = await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent
+    SET status='cancelled',failure_code='CUSTOMER_CANCELLED',failure_reason=NULL,version=version+1,updated_at=now()
+    WHERE id=$1 AND version=$2 AND deleted_at IS NULL AND status IN ('pending_gateway','expired')
+    AND provider_payment_id IS NULL AND capture_lease_until IS NULL RETURNING id`, [i.id,i.version]))
+  return result.rows.length > 0
+}
+
 export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: Command): Promise<PaymentReturnResult> {
   if (typeof body.return_ref !== 'string' || !/^rt_[A-Za-z0-9_-]{43}$/.test(body.return_ref)) notFound()
+  if (body.cancelled !== undefined && typeof body.cancelled !== 'boolean') invalid('Invalid cancellation request')
+  const cancelling = body.cancelled === true
   for (const value of [body.provider_token, body.payer_id]) {
     if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > 200)) invalid('Invalid provider reference')
   }
@@ -434,7 +453,7 @@ export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: C
     throw new CustomizationError(401, 'AUTH_REQUIRED', 'Sign in to confirm this order')
   const settled = async () => ({ status: 'settled' as const, receipt: requirePaidReceipt(await getCard(rt.reader, row.payment_card_id!)) })
   if (row.status === 'settled') return settled()
-  if (['cancelled','expired'].includes(row.status)) return { status: 'cancelled' }
+  if (row.status === 'cancelled' || (!cancelling && row.status === 'expired')) return { status: 'cancelled' }
   if (row.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }
   if (row.status === 'failed') return { status: 'failed' }
   if (row.status === 'created') return { status: 'pending' }
@@ -442,19 +461,25 @@ export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: C
   if (paypal && body.provider_token !== undefined && body.provider_token !== row.provider_session_id)
     throw new CustomizationError(422, 'INVALID_PAYMENT_REFERENCE', 'Provider reference does not match')
   try {
+    if (cancelling && await cancelReturnedIntent(rt, normalized(row))) return { status: 'cancelled' }
     // Without PayPal's matching order token, observe only. A verified capture or
     // a signed Ocean sale can still be allocated after a WebView switch.
-    await confirm(rt, normalized(row), !paypal || body.provider_token === row.provider_session_id, true)
+    await confirm(rt, normalized(row), !cancelling && (!paypal || body.provider_token === row.provider_session_id), true)
     return settled()
   } catch (error) {
     if (!(error instanceof CustomizationError)) throw error
     if (error.code === 'PAYMENT_CANCELLED') return { status: 'cancelled' }
     if (error.code === 'UNALLOCATED_NEEDS_REFUND') return { status: 'unallocated_needs_refund' }
+    // Oceanpayment uses one browser return URL for both completed and declined checkouts.
+    if (!paypal && !cancelling && error.code === 'PAYMENT_FAILED' && await cancelReturnedIntent(rt, normalized(row), false))
+      return { status: 'cancelled' }
     if (['PAYMENT_FAILED','CAPTURE_REFUNDED'].includes(error.code)) return { status: 'failed' }
     if (!['PAYMENT_PENDING','SESSION_NOT_READY','PAYMENT_CONFLICT'].includes(error.code)) throw error
     const current = await getIntent(rt.reader, row.id)
     if (current.status === 'settled') return settled()
+    if (current.status === 'cancelled') return { status: 'cancelled' }
     if (current.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }
+    if (cancelling) return { status: 'pending' }
     const card = await getCard(rt.reader, row.payment_card_id)
     if (card.status !== 'open' || new Date(current.expires_at).getTime() <= Date.now()) return { status: 'cancelled' }
     return { status: 'pending' }
