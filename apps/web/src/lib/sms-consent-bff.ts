@@ -1,3 +1,4 @@
+import { BlockList, isIP } from 'node:net'
 import {
   SMS_CONSENT_COPY_VERSION,
   SMS_CONSENT_ERRORS,
@@ -36,6 +37,64 @@ const KNOWN_UPSTREAM_400_CODES: ReadonlySet<string> = new Set([
   'INVALID_EMAIL',
   'TERMS_REQUIRED',
 ])
+
+const LOOPBACK_ADDRESSES = new BlockList()
+LOOPBACK_ADDRESSES.addSubnet('127.0.0.0', 8)
+LOOPBACK_ADDRESSES.addAddress('0.0.0.0')
+LOOPBACK_ADDRESSES.addAddress('::', 'ipv6')
+LOOPBACK_ADDRESSES.addAddress('::1', 'ipv6')
+
+function normalizeIpHop(raw: string): string | null {
+  let candidate = raw.trim()
+  if (!candidate || candidate.length > 64 || /\s/.test(candidate)) {
+    return null
+  }
+  const bracketed = /^\[([0-9a-f:.]+)\](?::(\d{1,5}))?$/i.exec(candidate)
+  const endpoint = bracketed ?? /^([\d.]+):(\d{1,5})$/.exec(candidate)
+  if (endpoint) {
+    const [, address, port] = endpoint
+    if (
+      (port && Number(port) > 65535) ||
+      isIP(address) !== (bracketed ? 6 : 4)
+    ) {
+      return null
+    }
+    candidate = address
+  }
+  if (candidate.includes('%')) return null
+  if (candidate.toLowerCase().startsWith('::ffff:')) {
+    const mapped = candidate.slice('::ffff:'.length)
+    if (isIP(mapped) === 4) {
+      return mapped
+    }
+  }
+  return isIP(candidate) !== 0 ? candidate : null
+}
+
+function isLoopbackIp(ip: string): boolean {
+  const family = isIP(ip)
+  if (family === 0) return false
+  return LOOPBACK_ADDRESSES.check(ip, family === 6 ? 'ipv6' : 'ipv4')
+}
+
+/**
+ * Returns true when an incoming `X-Forwarded-For` header consists solely of
+ * loopback/unspecified hops (e.g. `127.0.0.1`, `::1`, `::ffff:127.0.0.1`
+ * synthesized by Next.js on local loopback connections). Real multi-hop chains
+ * with any non-loopback or unparseable hop return false so upstream `accountIp`
+ * performs authoritative right-to-left proxy evaluation.
+ */
+function isLoopbackOnlyForwardedFor(rawXff: string): boolean {
+  const hops = rawXff
+    .split(',')
+    .map((hop) => hop.trim())
+    .filter(Boolean)
+  if (hops.length === 0) return true
+  return hops.every((hop) => {
+    const normalized = normalizeIpHop(hop)
+    return normalized !== null && isLoopbackIp(normalized)
+  })
+}
 
 function payloadTooLargeResponse(): Response {
   return jsonBffResponse(
@@ -250,20 +309,23 @@ export async function handleSmsConsentSubmission(
     'x-publishable-api-key': upstream.config.publishableKey,
   })
 
-  if (!upstreamHeaders['x-forwarded-for']) {
+  const incomingXff = upstreamHeaders['x-forwarded-for']
+  if (!incomingXff || isLoopbackOnlyForwardedFor(incomingXff)) {
     const hasExplicitProxyIp =
       Boolean(request.headers.get('x-real-ip')?.trim()) ||
       (env.TRUST_CF_CONNECTING_IP === 'true' &&
         Boolean(request.headers.get('cf-connecting-ip')?.trim()))
-    if (hasExplicitProxyIp) {
-      // Force production mode in extraction so invalid/loopback headers never fabricate 127.0.0.1.
-      const clientIp = extractClientIpAddress(request, {
-        ...env,
-        NODE_ENV: 'production',
-      })
-      if (clientIp) {
-        upstreamHeaders['x-forwarded-for'] = clientIp
-      }
+    const clientIp = hasExplicitProxyIp
+      ? // Force production mode in extraction so invalid/loopback headers never fabricate 127.0.0.1.
+        extractClientIpAddress(request, {
+          ...env,
+          NODE_ENV: 'production',
+        })
+      : null
+    if (clientIp) {
+      upstreamHeaders['x-forwarded-for'] = clientIp
+    } else if (incomingXff) {
+      delete upstreamHeaders['x-forwarded-for']
     }
   }
 

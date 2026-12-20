@@ -17,6 +17,7 @@ import {
   SMS_CONSENT_ORDER_SUPPORT_COPY,
   SMS_CONSENT_SUCCESS_WITHOUT_SMS,
   SMS_CONSENT_SUCCESS_WITH_SMS,
+  SMS_CONSENT_TERMS_COPY,
   validateSmsConsentSubmission,
 } from '../../../packages/contracts/src/sms-consent.ts'
 import {
@@ -529,6 +530,72 @@ describe('Item 307 BFF Unit Tests: POST /shop/api/sms-consent', () => {
       }
     )
     assert.equal(capturedHeaders['x-forwarded-for'], '198.51.100.77')
+
+    // Loopback-only XFF (as synthesized by Next.js) falls back to valid X-Real-IP
+    for (const loopbackXff of [
+      '127.0.0.1',
+      '::1',
+      '::ffff:127.0.0.1',
+      '127.0.0.1, ::1',
+    ]) {
+      await handleSmsConsentSubmission(
+        makeSmsConsentRequest(body, {
+          headers: {
+            'x-forwarded-for': loopbackXff,
+            'x-real-ip': '203.0.113.42',
+          },
+        }),
+        { env: PROD_ENV, fetchImpl }
+      )
+      assert.equal(
+        capturedHeaders['x-forwarded-for'],
+        '203.0.113.42',
+        `Loopback XFF "${loopbackXff}" should fall back to X-Real-IP`
+      )
+    }
+
+    // Loopback-only XFF + CF-Connecting-IP works ONLY when TRUST_CF_CONNECTING_IP=true
+    await handleSmsConsentSubmission(
+      makeSmsConsentRequest(body, {
+        headers: {
+          'x-forwarded-for': '127.0.0.1',
+          'cf-connecting-ip': '198.51.100.77',
+        },
+      }),
+      {
+        env: { ...PROD_ENV, TRUST_CF_CONNECTING_IP: 'true' },
+        fetchImpl,
+      }
+    )
+    assert.equal(capturedHeaders['x-forwarded-for'], '198.51.100.77')
+
+    await handleSmsConsentSubmission(
+      makeSmsConsentRequest(body, {
+        headers: {
+          'x-forwarded-for': '127.0.0.1',
+          'cf-connecting-ip': '198.51.100.77',
+        },
+      }),
+      { env: PROD_ENV, fetchImpl }
+    )
+    assert.equal(capturedHeaders['x-forwarded-for'], undefined)
+
+    // Real multi-hop XFF chains are preserved verbatim for backend right-to-left accountIp evaluation
+    for (const multiHopXff of [
+      '198.51.100.5, 203.0.113.9',
+      '203.0.113.9, 127.0.0.1',
+    ]) {
+      await handleSmsConsentSubmission(
+        makeSmsConsentRequest(body, {
+          headers: {
+            'x-forwarded-for': multiHopXff,
+            'x-real-ip': '198.51.100.99',
+          },
+        }),
+        { env: PROD_ENV, fetchImpl }
+      )
+      assert.equal(capturedHeaders['x-forwarded-for'], multiHopXff)
+    }
   })
 
   it('losslessly proxies 400 validation errors, 429 + Retry-After, 503, and masks unexpected upstream failures', async () => {
@@ -944,6 +1011,7 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     })
 
     await page.goto('/sms-consent', { waitUntil: 'networkidle' })
+    await page.locator('form[data-testid="sms-consent-form"][data-hydrated="true"]').waitFor()
     return page
   }
 
@@ -1007,7 +1075,11 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     assert.equal(await smsCheckbox.isChecked(), false)
     assert.equal(await termsCheckbox.isChecked(), false)
 
-    // Verify policy links on Terms checkbox open in new tab with safe rel
+    // Verify exact shared Terms copy and policy links open in new tab with safe rel
+    assert.equal(
+      await page.getByTestId('sms-consent-terms-copy').textContent(),
+      SMS_CONSENT_TERMS_COPY
+    )
     const termsLink = page.locator(
       'label[for="sms-consent-terms"] a[href="/terms-conditions#messaging-terms"]'
     )
@@ -1200,11 +1272,11 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     await page.getByTestId('sms-consent-success').waitFor()
     assert.equal(upstreamCalls.length, 1)
 
-    // 2) 429 cooldown countdown suppresses repeat clicks
+    // 2) 429 cooldown countdown suppresses repeat clicks and auto-clears RATE_LIMITED on expiry
     await page.click('[data-testid="sms-consent-reset"]')
     await page.getByTestId('sms-consent-form').waitFor()
     upstreamCalls = []
-    nextUpstreamBehavior = { mode: 'rate_limit', retryAfterSeconds: 45 }
+    nextUpstreamBehavior = { mode: 'rate_limit', retryAfterSeconds: 2 }
 
     await page.fill('#sms-consent-first-name', 'Ana')
     await page.fill('#sms-consent-last-name', 'Chen')
@@ -1215,13 +1287,233 @@ describe('Item 307 Playwright Chromium E2E: /sms-consent desktop & mobile', () =
     await page.getByTestId('sms-consent-cooldown').waitFor()
     const errorText = await page.getByTestId('sms-consent-error').innerText()
     assert.ok(errorText.includes(SMS_CONSENT_ERRORS.RATE_LIMITED))
-    assert.match(errorText, /4[345]s/)
+    assert.match(errorText, /[12]s/)
     assert.equal(await submitBtn.isDisabled(), true)
-    assert.match((await submitBtn.textContent()) ?? '', /Try again in 4[345]s/)
+    assert.match((await submitBtn.textContent()) ?? '', /Try again in [12]s/)
 
     // Forced click during cooldown must NOT send another request
     await submitBtn.click({ force: true })
     assert.equal(upstreamCalls.length, 1)
+
+    // Once cooldown reaches 0, RATE_LIMITED error clears automatically and submit re-enables
+    await page.getByTestId('sms-consent-error').waitFor({ state: 'detached' })
+    assert.equal(await submitBtn.isDisabled(), false)
+    assert.equal((await submitBtn.textContent())?.trim(), 'Save my preferences')
+
+    // Re-submitting after cooldown expires succeeds cleanly
+    nextUpstreamBehavior = { mode: 'normal' }
+    await submitBtn.click()
+    await page.getByTestId('sms-consent-success').waitFor()
+    assert.equal(upstreamCalls.length, 2)
+  })
+
+  it('prevents PII from entering any URL when JavaScript is disabled or before React hydrates', async (t) => {
+    // 1) JavaScript disabled completely
+    const noJsContext = await browser.newContext({
+      baseURL: origin,
+      viewport: { width: 1280, height: 800 },
+      javaScriptEnabled: false,
+    })
+    const noJsPage = await noJsContext.newPage()
+    t.after(async () => {
+      await noJsContext.close()
+    })
+
+    const noJsUrls: string[] = []
+    noJsPage.on('request', (req) => noJsUrls.push(req.url()))
+    noJsPage.on('framenavigated', (frame) => {
+      if (frame === noJsPage.mainFrame()) noJsUrls.push(frame.url())
+    })
+
+    await noJsPage.goto('/sms-consent', { waitUntil: 'domcontentloaded' })
+    assert.equal(
+      await noJsPage.locator('form[data-testid="sms-consent-form"]').getAttribute('method'),
+      'post'
+    )
+    assert.equal(
+      await noJsPage.locator('form[data-testid="sms-consent-form"]').getAttribute('action'),
+      '/shop/api/sms-consent'
+    )
+    assert.equal(
+      await noJsPage.getByTestId('sms-consent-submit').isDisabled(),
+      true
+    )
+    assert.equal(
+      await noJsPage.getByTestId('sms-consent-noscript').isVisible(),
+      true
+    )
+
+    await noJsPage.fill('#sms-consent-first-name', 'NoJsFirst')
+    await noJsPage.fill('#sms-consent-last-name', 'NoJsLast')
+    await noJsPage.fill('#sms-consent-phone', '+1 212 555 0188')
+    await noJsPage.fill('#sms-consent-email', 'nojs-pii@example.com')
+    await noJsPage.locator('#sms-consent-terms').check()
+    await noJsPage.locator('#sms-consent-phone').press('Enter')
+    await noJsPage.locator('#sms-consent-email').press('Enter')
+    await noJsPage.getByTestId('sms-consent-submit').click({ force: true })
+    await noJsPage.waitForTimeout(300)
+
+    const noJsAllUrls = [...noJsUrls, noJsPage.url()]
+    for (const sensitive of ['NoJsFirst', 'NoJsLast', '555', 'nojs-pii']) {
+      for (const recordedUrl of noJsAllUrls) {
+        assert.equal(
+          recordedUrl.includes(sensitive),
+          false,
+          `Disabled-JS URL leaked PII (${sensitive}): ${recordedUrl}`
+        )
+      }
+    }
+    assert.equal(new URL(noJsPage.url()).search, '')
+
+    // 2) Pre-hydration with delayed JS chunks
+    upstreamCalls = []
+    nextUpstreamBehavior = { mode: 'normal' }
+    const preHydratePage = await browser.newPage({
+      baseURL: origin,
+      viewport: { width: 1280, height: 800 },
+    })
+    preHydratePage.setDefaultTimeout(8000)
+    t.after(async () => {
+      await preHydratePage.close()
+    })
+
+    const preHydrateUrls: string[] = []
+    preHydratePage.on('request', (req) => preHydrateUrls.push(req.url()))
+    preHydratePage.on('framenavigated', (frame) => {
+      if (frame === preHydratePage.mainFrame()) preHydrateUrls.push(frame.url())
+    })
+
+    let releaseJs!: () => void
+    const jsGate = new Promise<void>((resolve) => {
+      releaseJs = resolve
+    })
+
+    await preHydratePage.route('**/*', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin === origin) {
+        if (url.pathname.startsWith('/_next/static/') && url.pathname.endsWith('.js')) {
+          await jsGate
+          return route.continue()
+        }
+        if (url.pathname === '/account/api/cart') {
+          return route.fulfill({ json: { cart: null } })
+        }
+        if (
+          url.pathname === '/account/api/profile' ||
+          url.pathname === '/account/api/auth/session' ||
+          url.pathname === '/account/api/addresses' ||
+          url.pathname === '/account/api/wishlist'
+        ) {
+          return route.fulfill({
+            json: { authenticated: false, customer: null, addresses: [], items: [] },
+          })
+        }
+        if (
+          url.pathname.startsWith('/api/tracking') ||
+          url.pathname.startsWith('/account/api/tracking')
+        ) {
+          return route.fulfill({ json: { ok: true, accepted: 0 } })
+        }
+        return route.continue()
+      }
+      if (route.request().resourceType() === 'image') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: MOCK_PNG_1X1,
+        })
+      }
+      return route.fulfill({ status: 204, body: '' })
+    })
+
+    await preHydratePage.goto('/sms-consent', { waitUntil: 'domcontentloaded' })
+    assert.equal(
+      await preHydratePage
+        .locator('form[data-testid="sms-consent-form"]')
+        .getAttribute('data-hydrated'),
+      'false'
+    )
+    assert.equal(
+      await preHydratePage.getByTestId('sms-consent-submit').isDisabled(),
+      true
+    )
+
+    await preHydratePage.fill('#sms-consent-first-name', 'PreHydrateFirst')
+    await preHydratePage.fill('#sms-consent-last-name', 'PreHydrateLast')
+    await preHydratePage.fill('#sms-consent-phone', '+1 415 555 0177')
+    await preHydratePage.fill('#sms-consent-email', 'prehydrate@example.com')
+    await preHydratePage.locator('#sms-consent-terms').check()
+    await preHydratePage.locator('#sms-consent-phone').press('Enter')
+    await preHydratePage.getByTestId('sms-consent-submit').click({ force: true })
+    await preHydratePage.waitForTimeout(300)
+
+    assert.equal(upstreamCalls.length, 0)
+    assert.equal(new URL(preHydratePage.url()).search, '')
+
+    // Release JS chunks; once hydrated, form submits cleanly via JSON POST
+    releaseJs()
+    await preHydratePage
+      .locator('form[data-testid="sms-consent-form"][data-hydrated="true"]')
+      .waitFor()
+    assert.equal(
+      await preHydratePage.getByTestId('sms-consent-submit').isDisabled(),
+      false
+    )
+    // Controlled React state starts empty upon hydration; fill & submit normally
+    await preHydratePage.fill('#sms-consent-first-name', 'PostHydrateFirst')
+    await preHydratePage.fill('#sms-consent-last-name', 'PostHydrateLast')
+    await preHydratePage.fill('#sms-consent-phone', '+1 415 555 0177')
+    await preHydratePage.locator('#sms-consent-terms').check()
+    await preHydratePage.getByTestId('sms-consent-submit').click()
+    await preHydratePage.getByTestId('sms-consent-success').waitFor()
+    assert.equal(upstreamCalls.length, 1)
+
+    const allPrePostUrls = [...preHydrateUrls, preHydratePage.url()]
+    for (const sensitive of [
+      'PreHydrateFirst',
+      'PreHydrateLast',
+      'PostHydrateFirst',
+      '555',
+      'prehydrate@example.com',
+    ]) {
+      for (const recordedUrl of allPrePostUrls) {
+        assert.equal(
+          recordedUrl.includes(sensitive),
+          false,
+          `Hydration-window URL leaked PII (${sensitive}): ${recordedUrl}`
+        )
+      }
+    }
+  })
+
+  it('recovers valid X-Real-IP through real Next.js server when loopback X-Forwarded-For is synthesized', async () => {
+    upstreamCalls = []
+    nextUpstreamBehavior = { mode: 'normal' }
+
+    const res = await fetch(`${origin}/shop/api/sms-consent`, {
+      method: 'POST',
+      headers: {
+        Origin: origin,
+        'Content-Type': 'application/json',
+        'X-Real-IP': '203.0.113.88',
+      },
+      body: JSON.stringify({
+        first_name: 'Proxy',
+        last_name: 'Test',
+        phone: '+1 212 555 0166',
+        sms_consent: false,
+        terms_accepted: true,
+        sms_form_version: SMS_CONSENT_COPY_VERSION,
+        source_url: '/sms-consent',
+        company: '',
+      }),
+    })
+
+    assert.equal(res.status, 201)
+    assertPrivacyHeaders(res)
+    assert.equal(upstreamCalls.length, 1)
+    assert.equal(upstreamCalls[0].headers['x-forwarded-for'], '203.0.113.88')
+    assert.equal(upstreamCalls[0].headers['x-real-ip'], '203.0.113.88')
   })
 
   it('supports keyboard Tab focus traversal (skipping hidden honeypot) and clean 390px mobile layout', async (t) => {

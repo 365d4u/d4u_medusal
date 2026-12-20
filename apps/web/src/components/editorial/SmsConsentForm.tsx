@@ -9,6 +9,7 @@ import {
   SMS_CONSENT_ORDER_SUPPORT_COPY,
   SMS_CONSENT_SUCCESS_WITHOUT_SMS,
   SMS_CONSENT_SUCCESS_WITH_SMS,
+  SMS_CONSENT_TERMS_COPY,
   validateSmsConsentSubmission,
 } from '@d4u/contracts/sms-consent'
 
@@ -50,7 +51,47 @@ function formatCountdown(seconds: number): string {
   return remainder > 0 ? `${minutes}m ${remainder}s` : `${minutes}m`
 }
 
+function renderTermsCopyWithLinks(copy: string) {
+  const termsLabel = 'Terms of Service'
+  const privacyLabel = 'Privacy Policy'
+  const termsIndex = copy.indexOf(termsLabel)
+  const privacyIndex = copy.indexOf(privacyLabel)
+
+  if (termsIndex === -1 || privacyIndex === -1 || termsIndex >= privacyIndex) {
+    return copy
+  }
+
+  const beforeTerms = copy.slice(0, termsIndex)
+  const betweenLinks = copy.slice(termsIndex + termsLabel.length, privacyIndex)
+  const afterPrivacy = copy.slice(privacyIndex + privacyLabel.length)
+
+  return (
+    <>
+      {beforeTerms}
+      <a
+        href="/terms-conditions#messaging-terms"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
+      >
+        {termsLabel}
+      </a>
+      {betweenLinks}
+      <a
+        href="/privacy-policy#section-10"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
+      >
+        {privacyLabel}
+      </a>
+      {afterPrivacy}
+    </>
+  )
+}
+
 export function SmsConsentForm() {
+  const [isHydrated, setIsHydrated] = useState(false)
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
   const [phone, setPhone] = useState('')
@@ -68,7 +109,14 @@ export function SmsConsentForm() {
   const successRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    if (cooldownSeconds <= 0) return
+    setIsHydrated(true)
+  }, [])
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) {
+      setError((prev) => (prev?.code === 'RATE_LIMITED' ? null : prev))
+      return
+    }
     const timer = window.setInterval(() => {
       setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1))
     }, 1000)
@@ -220,7 +268,7 @@ export function SmsConsentForm() {
   const isEmailInvalid = error?.code === 'INVALID_EMAIL'
   const isTermsInvalid = error?.code === 'TERMS_REQUIRED'
 
-  const isButtonDisabled = isSubmitting || cooldownSeconds > 0
+  const isButtonDisabled = !isHydrated || isSubmitting || cooldownSeconds > 0
 
   if (success) {
     return (
@@ -306,9 +354,23 @@ export function SmsConsentForm() {
         </p>
       </div>
 
+      <noscript>
+        <div
+          role="alert"
+          data-testid="sms-consent-noscript"
+          className="mb-5 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3.5 text-[14px] leading-[1.55] text-[#1F1F1F]"
+        >
+          JavaScript is required to submit your messaging preferences online. Please
+          enable JavaScript in your browser or email support@365d4u.com for assistance.
+        </div>
+      </noscript>
+
       <form
+        method="post"
+        action={SMS_CONSENT_ENDPOINT}
         noValidate
         onSubmit={handleSubmit}
+        data-hydrated={isHydrated ? 'true' : 'false'}
         data-testid="sms-consent-form"
         className="relative space-y-5"
       >
@@ -529,25 +591,9 @@ export function SmsConsentForm() {
               htmlFor="sms-consent-terms"
               className="cursor-pointer text-[14px] leading-[1.6] text-[#1F1F1F] select-none"
             >
-              I agree to the{' '}
-              <a
-                href="/terms-conditions#messaging-terms"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
-              >
-                Terms of Service
-              </a>{' '}
-              and acknowledge the{' '}
-              <a
-                href="/privacy-policy#section-10"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
-              >
-                Privacy Policy
-              </a>
-              .{' '}
+              <span data-testid="sms-consent-terms-copy">
+                {renderTermsCopyWithLinks(SMS_CONSENT_TERMS_COPY)}
+              </span>{' '}
               <span aria-hidden="true" className="font-semibold text-[#B91C1C]">
                 *
               </span>

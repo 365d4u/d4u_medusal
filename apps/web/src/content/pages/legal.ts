@@ -140,7 +140,7 @@ export const TERMS_SECTIONS: readonly LegalSectionItem[] = [
     tocLabel: 'SMS / WhatsApp Messaging Terms',
     heading: 'SMS / WhatsApp Messaging Terms',
     paragraphs: [
-      'When you explicitly opt in to SMS updates on our SMS Consent page or initiate a conversation with us via WhatsApp or SMS, you agree to receive messages from 365d4u about your custom jewelry inquiry, design updates, order updates, shipping updates, and customer support. SMS consent is optional and is not a condition of purchase or service.',
+      'When you initiate a conversation with us via WhatsApp or SMS, we may reply regarding that specific inquiry. Ongoing SMS messages from 365d4u regarding custom jewelry orders, design updates, shipping notifications, and customer support are sent only when you explicitly opt in on our SMS Consent page. SMS consent is optional and is not a condition of purchase or service.',
     ],
     bullets: [
       {
@@ -294,12 +294,12 @@ export const SMS_CONSENT_DISCLOSURES = [
   {
     label: 'Program Scope & Purpose',
     detail:
-      'Receive SMS updates from 365D4U regarding your custom jewelry inquiries, design previews, 3D mock-ups, order status, production progress, shipping updates, and customer support.',
+      'If you explicitly opt in, you may receive SMS updates from 365D4U regarding your custom jewelry orders, design previews, 3D mock-ups, production progress, shipping notifications, and customer support. Initiating a direct support conversation via WhatsApp or SMS applies only to replies for that inquiry.',
   },
   {
     label: 'Voluntary Opt-In (Not a Condition of Purchase)',
     detail:
-      'SMS consent is optional and is not a condition of purchase or service. You may submit your contact details or place an order without agreeing to receive SMS messages, and you will only receive SMS updates if you explicitly opt in.',
+      'SMS consent is optional and is not a condition of purchase or service. You may submit your contact details or place an order without agreeing to receive SMS messages; ongoing order, design, and shipping SMS updates are sent only if you explicitly check the SMS opt-in box.',
   },
   {
     label: 'Message Frequency & Carrier Rates',
