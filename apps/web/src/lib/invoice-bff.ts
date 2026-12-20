@@ -573,22 +573,12 @@ export async function proxyInvoiceComplete(
   })
 }
 
-/**
- * Legacy invoice GET and gateway POST redirect handler shared by:
- * - `GET /payit/:number/:key`
- * - `GET /checkout/order-pay/:number/?key=...`
- * Verifies the legacy link against Medusa `GET /store/invoices/:number` with `x-invoice-key`,
- * validates `invoice.payment_path` is a safe same-origin `/pay/inv_...` path,
- * and returns HTTP `302` (GET) or `303` (POST) stripping the legacy key and all arbitrary query parameters
- * (preserving ONLY `?payment_return=1` when originally present).
- */
-export async function handleLegacyInvoiceRedirect(
-  request: Request,
+// Resolve the exact number/key pair anonymously before routing to the payment UI.
+export async function resolveLegacyInvoicePath(
   params: { number: string; key: string },
   options: InvoiceBffOptions = {}
-): Promise<Response> {
-  const number = (params.number ?? '').trim()
-  const key = (params.key ?? '').trim()
+): Promise<string | Response> {
+  const { number, key } = params
   if (!/^\d+$/.test(number) || !isValidLegacyInvoiceKey(key)) {
     return invoicePlainTextResponse(
       'Invoice not found or payment link is invalid.',
@@ -627,13 +617,25 @@ export async function handleLegacyInvoiceRedirect(
 
   const invoice = upstream.data.invoice as Record<string, unknown> | undefined
   const paymentPath = invoice?.payment_path
-  if (!isSafeInvoicePaymentPath(paymentPath)) {
+  if (!isSafeInvoicePaymentPath(paymentPath) ||
+      String(parseUnifiedInvoiceDisplayId(paymentPath.slice('/pay/'.length))) !== number) {
     return invoicePlainTextResponse(
       'Invoice not found or payment link is invalid.',
       404
     )
   }
 
+  return paymentPath
+}
+
+// Only the historical order-pay GET and gateway return POSTs redirect.
+export async function handleLegacyInvoiceRedirect(
+  request: Request,
+  params: { number: string; key: string },
+  options: InvoiceBffOptions = {}
+): Promise<Response> {
+  const paymentPath = await resolveLegacyInvoicePath(params, options)
+  if (typeof paymentPath !== 'string') return paymentPath
   let isPaymentReturn = false
   try {
     const parsedUrl = new URL(request.url)

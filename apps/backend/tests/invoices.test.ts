@@ -56,7 +56,7 @@ test('Admin and public invoice views share a canonical path without exposing the
   t.after(()=>{if(prior===undefined) delete process.env.STOREFRONT_URL; else process.env.STOREFRONT_URL=prior})
   process.env.STOREFRONT_URL='https://store.example.test/'
   const view=invoiceView(record,order),admin=invoiceView(record,order,true)
-  assert.equal(admin.payment_url,'https://store.example.test'+invoicePayPath(record))
+  assert.equal(admin.payment_url,'https://store.example.test/payit/200005/'+invoiceCompatKey(record.token))
   assert.equal(view.payment_path,admin.payment_path)
   assert.equal(view.payment_url,undefined)
   assert.equal(JSON.stringify(view).includes(record.token),false)

@@ -94,5 +94,5 @@ test('a mobile invoice reads back as named Woo fees including required iOS curre
   assert.equal(order.line_items.length, 0)
   assert.equal(order.needs_payment, true)
   assert.equal(order.order_key, 'wc_order_key')
-  assert.match(order.payment_url, /^https:\/\/example\.invalid\/pay\/inv_2\./)
+  assert.match(order.payment_url, /^https:\/\/example\.invalid\/payit\/2\/wc_order_[A-Za-z0-9]{13}$/)
 })

@@ -32,7 +32,7 @@ export function StorefrontChrome({
 }: StorefrontChromeProps) {
   const pathname = usePathname()
   const maskSensitiveRoute = isSensitivePrivacyRoute(pathname)
-  if (pathname.startsWith('/pay/') && isUnifiedInvoiceToken(pathname.split('/')[2])) {
+  if (pathname.startsWith('/payit/') || (pathname.startsWith('/pay/') && isUnifiedInvoiceToken(pathname.split('/')[2]))) {
     return <>{children}</>
   }
 

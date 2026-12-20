@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { POST as retired } from '../src/api/wp-json/cus365d/v1/auto_create_order/route'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -10,7 +11,7 @@ import { GET as wooOrder } from '../src/api/wp-json/wc/v3/orders/[id]/route'
 import { GET as wooStatus } from '../src/api/wp-json/cus365d/v1/get_order_status/route'
 import { WooRepository } from '../src/lib/woocommerce-repository'
 import { importWooSnapshots,validateWooSnapshots } from '../src/lib/woocommerce-snapshot'
-import { invoiceCompatKey,invoiceShortKey,validInvoiceKey,invoicePayPath } from '../src/lib/invoices'
+import { invoiceCompatKey,invoiceShortKey,validInvoiceKey,invoiceSharePath } from '../src/lib/invoices'
 import { paidPayload } from '../src/lib/paid-notifications'
 import { redactWooUrl,registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 
@@ -71,7 +72,12 @@ test('Woo parameters preserve timezone boundaries and decimal invoice amounts',(
 })
 test('Source flags, token aliases and existing Medusa links remain consistent',()=>{
   const r={token:'a'.repeat(64)},key=invoiceCompatKey(r.token)
-  assert.match(key,/^wc_order_[a-f0-9]{32}$/)
+  assert.match(key,/^wc_order_[A-Za-z0-9]{13}$/)
+  assert.equal(invoiceCompatKey(r.token),key)
+  const old='wc_order_'+createHash('sha256').update('woocommerce:'+r.token).digest('hex').slice(0,32)
+  assert.ok(validInvoiceKey(r,old))
+  for(const invalid of [old.slice(0,22),key.slice(0,-1),key+'a','wc_order_'+ 'a'.repeat(13)])
+    assert.equal(validInvoiceKey(r,invalid),false)
   assert.ok(validInvoiceKey(r,key));assert.ok(validInvoiceKey(r,invoiceShortKey(r.token)));assert.ok(validInvoiceKey(r,r.token))
   assert.equal(validInvoiceKey({token:'b'.repeat(64)},key),false)
   assert.equal(orderSource({is_respond_order:'0',is_crm_order:'1',_wc_order_attribution_source_type:'admin'}),'CRM')
@@ -85,7 +91,7 @@ test('Serialization preserves native IDs and excludes internal metadata and gate
   const out=nativeOrder(order,{status:'processing',paid_at:'2026-09-02T00:00:00Z'},invoice,[{provider_id:'pp_paypal_paypal',captured_at:'2026-09-02',data:{binding:{order_id:'paypal-fixture'},capture_id:'capture-fixture',seal:'PRIVATE'},refunds:[{id:'ref_fixture',amount:2}]}],key,env.STOREFRONT_URL,'Asia/Shanghai')
   assert.equal(out.id,200000);assert.equal(out.total,'12.00');assert.equal(out.status,'processing');assert.equal(out.date_created,'2026-09-01T08:00:00')
   assert.equal(out.fee_lines.length,1);assert.equal(out.line_items.length,0)
-  assert.equal(out.order_key,key);assert.equal(out.payment_url,env.STOREFRONT_URL+invoicePayPath(invoice))
+  assert.equal(out.order_key,key);assert.equal(out.payment_url,env.STOREFRONT_URL+invoiceSharePath(invoice))
   assert.equal(out.transaction_id,'capture-fixture');assert.equal(out.refunds[0].total,'-2.00')
   assert.equal(JSON.stringify(out).includes('PRIVATE'),false)
   assert.ok(out.meta_data.some(m=>m.key==='_ppcp_paypal_order_id'&&m.value==='paypal-fixture'))

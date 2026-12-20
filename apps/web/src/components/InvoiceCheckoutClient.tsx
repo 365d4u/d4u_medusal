@@ -115,7 +115,7 @@ function clearPaymentReturnQueryParam(paymentPath?: string) {
     const current = new URL(window.location.href)
     if (!current.searchParams.has('payment_return')) return
     const target =
-      paymentPath && paymentPath.startsWith('/pay/')
+      !current.pathname.startsWith('/payit/') && paymentPath && paymentPath.startsWith('/pay/')
         ? paymentPath
         : current.pathname
     window.history.replaceState(null, '', target)

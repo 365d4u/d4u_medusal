@@ -39,7 +39,7 @@ const medusa = createServer(async (req, res) => {
   }
   res.setHeader('Content-Type', 'application/json')
   if (req.url === '/store/invoices/200005' && req.method === 'GET' &&
-      req.headers['x-invoice-key'] === legacyKey &&
+      [legacyKey, 'wc_order_' + 'F2ab7'.repeat(2)+'1Zz', 'wc_order_'+ 'a'.repeat(32)].includes(String(req.headers['x-invoice-key'])) &&
       req.headers['x-publishable-api-key'] === 'pk_invoice_test' &&
       !req.headers.cookie && !req.headers.authorization) {
     res.end(JSON.stringify({ invoice: { payment_path: link } }))
@@ -191,6 +191,22 @@ describe('Production Next behind the shop reverse proxy', () => {
       assert.equal(res.headers.location, path.replace(/\/(?=\?|$)/, ''))
     })
   }
+  it('serves payit privately without a document redirect, with or without its final slash', async () => {
+    for (const key of [legacyKey, 'wc_order_' + 'F2ab7'.repeat(2)+'1Zz', 'wc_order_'+ 'a'.repeat(32)]) {
+      for (const slash of ['', '/']) {
+        const response = await proxied('GET', '/payit/200005/' + key + slash)
+        assert.equal(response.statusCode, 200)
+        assert.equal(response.headers.location, undefined)
+        assert.match(response.headers['content-type'], /text\/html/)
+        assert.match(response.headers['cache-control'], /no-store/)
+        assert.equal(response.headers['referrer-policy'], 'no-referrer')
+        assert.equal(response.headers['x-robots-tag'], 'noindex, nofollow')
+      }
+    }
+    const invalid = await proxied('GET', '/payit/200005/wc_order_' + 'x'.repeat(13))
+    assert.equal(invalid.statusCode, 404)
+    assert.equal(invalid.headers.location, undefined)
+  })
   it('preserves privacy and the query on a canonical invoice GET redirect', async () => {
     const canonical = await proxied('GET', link + '/?payment_return=1')
     assert.equal(canonical.statusCode, 308)
@@ -213,7 +229,7 @@ describe('Production Next behind the shop reverse proxy', () => {
     ['POST', link + '?junk=1'],
     ['POST', link + '/?junk=1'],
     ...['GET', 'POST'].flatMap(method => ['', '/'].flatMap(slash => [
-      [method, `/payit/200005/${legacyKey}${slash}?junk=1`],
+      ...(method === 'POST' ? [[method, `/payit/200005/${legacyKey}${slash}?junk=1`]] : []),
       [method, `/checkout/order-pay/200005${slash}?key=${legacyKey}&junk=1`],
     ])),
   ]) {
@@ -373,6 +389,19 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.goto(thankYou + '?payment_return=1')
     await page.getByText('Payment not confirmed').waitFor()
     assert.equal(await receipt.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  it('retains the shared address while showing the verified payment form', async () => {
+    replies.push(unpaid)
+    const alias = '/payit/200005/wc_order_F2ab7F2ab71Zz'
+    const doc = await page.goto(alias)
+    assert.equal(doc?.status(), 200)
+    assert.equal(doc?.request().redirectedFrom(), null)
+    await secure.waitFor()
+    assert.equal(page.url(), origin + alias)
+    assert.equal(await page.locator('header').count(), 1)
+    assert.equal(await pay.count(), 1)
     assert.deepEqual(apiPaths(), ['GET'])
   })
 
