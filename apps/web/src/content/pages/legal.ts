@@ -140,7 +140,7 @@ export const TERMS_SECTIONS: readonly LegalSectionItem[] = [
     tocLabel: 'SMS / WhatsApp Messaging Terms',
     heading: 'SMS / WhatsApp Messaging Terms',
     paragraphs: [
-      'By contacting us via WhatsApp or SMS, submitting your phone number, or requesting order updates, you agree to receive messages from 365d4u about your custom jewelry inquiry, design updates, order updates, shipping updates, and customer support.',
+      'When you explicitly opt in to SMS updates on our SMS Consent page or initiate a conversation with us via WhatsApp or SMS, you agree to receive messages from 365d4u about your custom jewelry inquiry, design updates, order updates, shipping updates, and customer support. SMS consent is optional and is not a condition of purchase or service.',
     ],
     bullets: [
       {
@@ -299,16 +299,16 @@ export const SMS_CONSENT_DISCLOSURES = [
   {
     label: 'Voluntary Opt-In (Not a Condition of Purchase)',
     detail:
-      'SMS consent is completely optional and is never a condition of making a purchase with 365D4U. You may opt in when providing your phone number during conversations with 365D4U via WhatsApp, SMS, Instagram, or customer support.',
+      'SMS consent is optional and is not a condition of purchase or service. You may submit your contact details or place an order without agreeing to receive SMS messages, and you will only receive SMS updates if you explicitly opt in.',
   },
   {
     label: 'Message Frequency & Carrier Rates',
     detail:
-      'Message frequency varies based on your inquiry, order status, and support needs. Standard message and data rates may apply depending on your mobile carrier and plan.',
+      'Message frequency varies based on your inquiry, order status, and support needs. Msg & data rates may apply depending on your mobile carrier and plan.',
   },
   {
     label: 'Opt-Out & Help Commands',
-    detail: `Reply STOP at any time to opt out of SMS messages. Reply HELP for assistance, email ${SITE_CONTACT_CONFIG.email.displayValue}, text us via iMessage / SMS at ${SITE_CONTACT_CONFIG.imessageSms.displayValue}, or message us on WhatsApp at ${SITE_CONTACT_CONFIG.whatsapp.displayValue}.`,
+    detail: `Reply STOP to opt out of SMS messages at any time. Reply HELP for help, email ${SITE_CONTACT_CONFIG.email.displayValue}, text us via iMessage / SMS at ${SITE_CONTACT_CONFIG.imessageSms.displayValue}, or message us on WhatsApp at ${SITE_CONTACT_CONFIG.whatsapp.displayValue}.`,
   },
   {
     label: 'Strict No Third-Party Sharing Guarantee',
