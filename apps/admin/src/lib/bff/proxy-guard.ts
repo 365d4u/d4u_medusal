@@ -14,6 +14,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'order-management',
   'legacy-orders',
   'invoices',
+  'payment-bills',
   'shipping-fee-bills',
   'payment-reconciliation',
   'customers',

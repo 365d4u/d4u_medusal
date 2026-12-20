@@ -1,6 +1,15 @@
 'use client'
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { usePathname } from 'next/navigation'
 import { fetchAccountSession, getAccountAuthEpoch } from '@/lib/account-api'
 import {
@@ -12,16 +21,31 @@ import {
   hideCrispForExcludedRoute,
   injectCrispScript,
   installCrispPaymentNavigationGuard,
-  isCrispEnabledForPath,
   isCrispExcludedRoute,
   isInLocalCrispSessionNotification,
-  resolveCrispWebsiteId,
+  parseCrispRuntimeConfig,
+  setCrispRuntimeConfig,
   shouldProbeCustomerSessionForCrisp,
   subscribeCrispUiState,
   syncCrispCustomerIdentity,
+  type CrispRuntimeConfig,
   type CrispUiSnapshot,
 } from '@/lib/crisp'
 import { subscribeSessionChanges } from '@/lib/store-api'
+
+export interface CrispRuntimeContextValue {
+  isEnabled: boolean
+  websiteId: string | null
+}
+
+const DEFAULT_CRISP_CONTEXT: CrispRuntimeContextValue = Object.freeze({
+  isEnabled: false,
+  websiteId: null,
+})
+
+const CrispRuntimeContext = createContext<CrispRuntimeContextValue>(
+  DEFAULT_CRISP_CONTEXT
+)
 
 export function useCrispUiState(): CrispUiSnapshot {
   return useSyncExternalStore(
@@ -33,43 +57,113 @@ export function useCrispUiState(): CrispUiSnapshot {
 
 export function useIsCrispEnabled(): boolean {
   const pathname = usePathname()
-  return isCrispEnabledForPath(pathname)
+  const ctx = useContext(CrispRuntimeContext)
+  if (!ctx.isEnabled) return false
+  return !isCrispExcludedRoute(pathname)
 }
 
 /**
  * Global Crisp Live Chat controller (Scheme A — native floating bubble suppressed).
  *
- * - Completely dormant when `NEXT_PUBLIC_CRISP_WEBSITE_ID` is empty or invalid
- *   (0 external requests to `client.crisp.chat`, 0 `/account/api/auth/session` probes).
- * - Enabled on public storefront routes, `/shop`, `/product/*`, `/cart`, `/checkout`,
- *   `/account/*`, `/contact`, and policy pages.
- * - Enforces a full-document payment privacy boundary for all bearer-token payment
- *   routes (`/pay`, `/pay/*`, `/payit/*`) and checkout gateway callback/return routes
- *   (`/checkout/callback`, `/checkout/return`) via click, `history.pushState`/`replaceState`,
- *   and `popstate` guards so an in-flight or active `l.js` NEVER runs in a token document.
- * - Always subscribes to `subscribeSessionChanges` across every route, synchronously
- *   invalidating and aborting any in-flight session GET probe on local or cross-tab
- *   auth changes (checked against both monotonic `accountAuthEpoch` and `sessionProbeSeqRef`)
- *   while keeping network session probes strictly disabled on payment routes.
+ * - Default OFF during SSR and initial client hydration (even if `NEXT_PUBLIC_CRISP_WEBSITE_ID`
+ *   was present at build time). Never injects `client.crisp.chat/l.js` or renders `Live Chat`
+ *   entries until `GET /shop/api/runtime-config` (`cache: "no-store"`) strictly returns
+ *   `{ crisp_enabled: true, crisp_website_id: "<valid-uuid>" }`.
+ * - Strictly skips `/shop/api/runtime-config`, `l.js`, and `/account/api/auth/session` probes
+ *   on all bearer-token payment routes (`/pay`, `/pay/*`, `/payit/*`) and checkout gateway
+ *   callback/return routes (`/checkout/callback`, `/checkout/return`).
+ * - Always installs the bidirectional full-document payment privacy boundary guard via click,
+ *   `history.pushState`/`replaceState`, and `popstate` so payment URLs and Crisp-bearing
+ *   documents never share browser history.
  */
-export function CrispChatProvider() {
+export function CrispChatProvider({ children }: { children?: ReactNode }) {
   const pathname = usePathname()
-  const websiteId = resolveCrispWebsiteId()
+  const pathnameRef = useRef(pathname)
+  pathnameRef.current = pathname
+
+  const [runtimeConfig, setRuntimeConfig] = useState<CrispRuntimeConfig>({
+    enabled: false,
+    websiteId: null,
+  })
+  const runtimeConfigFetchedRef = useRef(false)
   const sessionProbeSeqRef = useRef(0)
   const activeProbeControllerRef = useRef<AbortController | null>(null)
   const initialSessionSyncedRef = useRef(false)
   const [sessionSignalSeq, setSessionSignalSeq] = useState(0)
 
-  // Effect 0: Full-document payment navigation isolation guard (click, history API, popstate)
+  const activeWebsiteId = runtimeConfig.enabled ? runtimeConfig.websiteId : null
+
+  // Effect 0: Bidirectional full-document payment navigation isolation guard
+  // Installed unconditionally so leaving /pay* or /payit* ALWAYS crosses a clean
+  // document boundary even though payment routes never fetch /shop/api/runtime-config.
   useEffect(() => {
-    if (!websiteId) return
     return installCrispPaymentNavigationGuard()
-  }, [websiteId])
+  }, [])
 
-  // Effect 1: Route-scoped Crisp script bootstrap / excluded payment boundary enforcement
+  // Effect 1: Single-shot uncached runtime-config fetch on non-excluded routes only
   useEffect(() => {
-    if (!websiteId) return
+    const effectivePath =
+      typeof window !== 'undefined' && window.location.pathname
+        ? window.location.pathname
+        : pathname
 
+    if (isCrispExcludedRoute(effectivePath) || isCrispExcludedRoute(pathname)) {
+      return
+    }
+    if (runtimeConfigFetchedRef.current) {
+      return
+    }
+
+    let cancelled = false
+    let settled = false
+    runtimeConfigFetchedRef.current = true
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null
+
+    void fetch('/shop/api/runtime-config', {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return { enabled: false, websiteId: null }
+        const json: unknown = await res.json().catch(() => null)
+        return parseCrispRuntimeConfig(json)
+      })
+      .catch(() => ({ enabled: false, websiteId: null }))
+      .then((parsed) => {
+        settled = true
+        if (cancelled) return
+        const latestPath =
+          typeof window !== 'undefined' && window.location.pathname
+            ? window.location.pathname
+            : pathnameRef.current
+        if (
+          isCrispExcludedRoute(latestPath) ||
+          isCrispExcludedRoute(pathnameRef.current)
+        ) {
+          setCrispRuntimeConfig({ enabled: false, websiteId: null })
+          setRuntimeConfig({ enabled: false, websiteId: null })
+          return
+        }
+        const normalized = setCrispRuntimeConfig(parsed)
+        setRuntimeConfig(normalized)
+      })
+
+    return () => {
+      cancelled = true
+      controller?.abort()
+      if (!settled) {
+        runtimeConfigFetchedRef.current = false
+      }
+    }
+  }, [pathname])
+
+  // Effect 2: Route-scoped Crisp script bootstrap / excluded payment boundary enforcement
+  useEffect(() => {
     const effectivePath =
       typeof window !== 'undefined' && window.location.pathname
         ? window.location.pathname
@@ -83,12 +177,14 @@ export function CrispChatProvider() {
       return
     }
 
-    injectCrispScript(websiteId)
-  }, [websiteId, pathname])
+    if (!activeWebsiteId) return
 
-  // Effect 2: ALWAYS-ON local + cross-tab session change listener across EVERY route
+    injectCrispScript(activeWebsiteId)
+  }, [activeWebsiteId, pathname])
+
+  // Effect 3: Local + cross-tab session change listener whenever Crisp is runtime-enabled
   useEffect(() => {
-    if (!websiteId) return
+    if (!activeWebsiteId) return
 
     return subscribeSessionChanges(() => {
       // Unconditionally invalidate and abort ANY in-flight session GET probe on every
@@ -110,11 +206,11 @@ export function CrispChatProvider() {
       initialSessionSyncedRef.current = false
       setSessionSignalSeq((seq) => seq + 1)
     })
-  }, [websiteId])
+  }, [activeWebsiteId])
 
-  // Effect 3: Route-guarded session ownership probe & identity sync
+  // Effect 4: Route-guarded session ownership probe & identity sync
   useEffect(() => {
-    if (!websiteId) return
+    if (!activeWebsiteId) return
 
     const effectivePath =
       typeof window !== 'undefined' && window.location.pathname
@@ -175,7 +271,20 @@ export function CrispChatProvider() {
       }
       controller?.abort()
     }
-  }, [websiteId, pathname, sessionSignalSeq])
+  }, [activeWebsiteId, pathname, sessionSignalSeq])
 
-  return null
+  const contextValue = useMemo<CrispRuntimeContextValue>(() => {
+    const enabledForPath =
+      Boolean(activeWebsiteId) && !isCrispExcludedRoute(pathname)
+    return {
+      isEnabled: enabledForPath,
+      websiteId: enabledForPath ? activeWebsiteId : null,
+    }
+  }, [activeWebsiteId, pathname])
+
+  return (
+    <CrispRuntimeContext.Provider value={contextValue}>
+      {children}
+    </CrispRuntimeContext.Provider>
+  )
 }

@@ -334,6 +334,11 @@ export function CheckoutReturnClient() {
               <RefreshCw className="h-4 w-4" strokeWidth={1.8} />
               <span>Check Status Again</span>
             </Button>
+            {attempt.state === 'awaiting_provider' && (
+              <ButtonLink href="/checkout" variant="secondary" size="md">
+                Change payment method
+              </ButtonLink>
+            )}
             {!validRefParam ? (
               <Button
                 variant="secondary"

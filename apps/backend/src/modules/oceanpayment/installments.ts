@@ -127,7 +127,7 @@ export async function sendTrade(fields:Record<string,string>, code:string, send 
 
 // Only the exact pending trade from the signed checkout binding can be closed.
 // An expired local session or an HTTP 200 alone does not retire a payable trade.
-export async function closePendingInstallment(credentials:Credentials, order:string, trade:string, send = fetch) {
+export async function closePendingTrade(credentials:Credentials, order:string, trade:string, send = fetch) {
   if (!order || !trade || order.length>50 || trade.length>50) return false
   const {account,terminal,code} = credentials
   const prefix = account+terminal+trade
@@ -142,6 +142,7 @@ export async function closePendingInstallment(credentials:Credentials, order:str
   return equal(result.signValue.toLowerCase(),
     sha256(prefix+result.order_number+result.payment_status+result.payment_details+code))
 }
+export const closePendingInstallment = closePendingTrade
 
 export function verifyPlanIdentity(method:string, binding:Record<string,string>, receipt:Record<string,string>) {
   const plan = plans.find(p=>p.method===method)

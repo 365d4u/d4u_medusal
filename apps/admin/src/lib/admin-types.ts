@@ -52,6 +52,7 @@ export interface StaffSession {
   public_config?: {
     medusa_admin_url: string | null
     storefront_url: string | null
+    enable_payment_cards_workbench?: boolean
   }
 }
 

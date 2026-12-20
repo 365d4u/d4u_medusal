@@ -115,11 +115,13 @@ function clearPaymentReturnQueryParam(paymentPath?: string) {
   try {
     const current = new URL(window.location.href)
     if (!current.searchParams.has('payment_return')) return
-    const target =
-      !current.pathname.startsWith('/payit/') && paymentPath && paymentPath.startsWith('/pay/')
+    current.searchParams.delete('payment_return')
+    const target = current.pathname.startsWith('/checkout/order-pay/')
+      ? current.pathname + current.search
+      : !current.pathname.startsWith('/payit/') && paymentPath && paymentPath.startsWith('/pay/')
         ? paymentPath
         : current.pathname
-    window.history.replaceState(null, '', target)
+    window.history.replaceState(window.history.state, '', target)
   } catch {
     // Ignore history API restrictions in embedded webviews.
   }
@@ -243,7 +245,7 @@ export function InvoiceCheckoutClient({
   ) => {
     if (activeRef.current !== owner || terminalRef.current) return
     if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold'].includes(loaded.status)) throw new Error()
-    if (loaded.status !== 'unpaid') {
+    if (loaded.status !== 'unpaid' || owner.kind === 'method') {
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
       setActiveOceanSession(null)
@@ -282,7 +284,7 @@ export function InvoiceCheckoutClient({
       if (!canPayInvoice(latest.status)) return
       if (kind === 'verify' && latest.status === 'unpaid') {
         setPendingReturnNotice(
-          'We are checking your payment automatically. Please keep this page open and do not pay again.'
+          'If you cancelled, select a different method below. We will check the previous payment before switching. If you already paid, do not pay again.'
         )
       } else if (kind === 'details' && latest.status === 'unpaid') {
         setSavedChoice(paymentChoiceKey(latest))
@@ -326,6 +328,20 @@ export function InvoiceCheckoutClient({
     void runQuery(returning ? 'verify' : 'load')
     return () => { activeRef.current = null }
   }, [initialPaymentReturn, receiptMode, runQuery])
+
+  useEffect(() => {
+    if (receiptMode) return
+    const onBack = (event: PageTransitionEvent) => {
+      if (!event.persisted || terminalRef.current) return
+      // Re-read the order after browser Back. Never replay a payment or a
+      // capture from the restored page, and keep any unsaved address edits.
+      if (activeRef.current?.kind === 'ocean') finish(activeRef.current)
+      setCardEpoch(n => n + 1)
+      void runQuery('refresh')
+    }
+    window.addEventListener('pageshow', onBack)
+    return () => window.removeEventListener('pageshow', onBack)
+  }, [finish, receiptMode, runQuery])
 
   const awaitingReturn = !!pendingReturnNotice ||
     (loadError?.retry === 'verify' && loadError.status !== 404)
@@ -925,6 +941,7 @@ export function InvoiceCheckoutClient({
               }
             >
               <p>{pendingReturnNotice}</p>
+              <a className="underline" href="#invoice-payment-methods">Change payment method</a>
             </Alert>
           ) : null}
 
@@ -956,7 +973,7 @@ export function InvoiceCheckoutClient({
                 onChange={(key, value) => editAddress('billing', key, value)} />}
             </fieldset>
 
-            <section className={styles.payment}>
+            <section id="invoice-payment-methods" className={styles.payment}>
               <h2>Payment</h2>
               {invoice.ocean_allowed === false && selectedProvider && (
                 <p className={styles.notice}>Credit Card and Apple Pay are unavailable for this order total.

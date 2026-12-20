@@ -1095,7 +1095,28 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
 
   const medusa = createServer((req, res) => {
     const url = req.url ?? '/'
-    const pathname = url.split('?', 1)[0] ?? '/'
+    const [pathname = '/', rawQuery = ''] = url.split('?', 2)
+    if (pathname === '/store/legacy') {
+      const params = new URLSearchParams(rawQuery)
+      if (params.get('action') === 'homepage_settings') {
+        res
+          .writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          })
+          .end(
+            JSON.stringify({
+              status: 200,
+              msg: 'success',
+              data: {
+                top_ads: [],
+                crisp_enabled: true,
+              },
+            })
+          )
+        return
+      }
+    }
     if (pathname === '/store/catalog/context') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(
         JSON.stringify({
@@ -1183,6 +1204,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       body: Record<string, unknown>
     ) => Promise<{ status?: number; body: Record<string, unknown> }>
     onCrispRequest?: (url: string) => void
+    onRuntimeConfigRequest?: (path: string) => void
     onSessionProbe?: (path: string) => void
     onTrackingEvent?: (req: {
       url: string
@@ -1215,6 +1237,11 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       }
       if (url.startsWith(origin)) {
         const parsed = new URL(url)
+        if (parsed.pathname === '/shop/api/runtime-config') {
+          options.onRuntimeConfigRequest?.(parsed.pathname)
+          await route.continue()
+          return
+        }
         if (parsed.pathname === '/api/tracking/events' && route.request().method() === 'POST') {
           options.onTrackingEvent?.({
             url,
@@ -1470,6 +1497,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
 
   it('Bearer-token privacy boundary: excludes ALL /pay* and /payit* routes (cold load & SPA transition) while allowing /checkout', async (t) => {
     const crispRequests: string[] = []
+    const runtimeConfigRequests: string[] = []
     const sessionProbes: string[] = []
 
     const { page, pageErrors } = await openConfiguredPage(
@@ -1479,6 +1507,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       {
         sessionHandler: () => ({ body: { authenticated: false, customer: null } }),
         onCrispRequest: (u) => crispRequests.push(u),
+        onRuntimeConfigRequest: (p) => runtimeConfigRequests.push(p),
         onSessionProbe: (p) => sessionProbes.push(p),
       }
     )
@@ -1488,7 +1517,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
     assert.equal(crispRequests.length, 1)
 
-    // 2. Cold loads on /pay/[token], /pay/return, /pay/callback, /payit/* -> ZERO Crisp scripts, ZERO session probes!
+    // 2. Cold loads on /pay/[token], /pay/return, /pay/callback, /payit/* -> ZERO runtime-config, ZERO Crisp scripts, ZERO session probes!
     for (const payUrl of [
       '/pay/card_secret_tok_300?card_token=ct_leak_999&rt_=rt_777',
       '/pay/return?token=tok_return_1&code=ok',
@@ -1496,9 +1525,11 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       '/payit/legacy-token-300',
     ]) {
       crispRequests.length = 0
+      runtimeConfigRequests.length = 0
       sessionProbes.length = 0
       await page.goto(payUrl, { waitUntil: 'load' })
       await page.waitForTimeout(150)
+      assert.equal(runtimeConfigRequests.length, 0, `${payUrl} must NEVER request /shop/api/runtime-config`)
       assert.equal(crispRequests.length, 0, `${payUrl} must NEVER load client.crisp.chat/l.js`)
       assert.equal(sessionProbes.length, 0, `${payUrl} must NEVER probe /account/api/auth/session`)
       assert.equal(
@@ -1719,11 +1750,12 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
 
       // 3. Delay Back target document response by 210ms, trigger browser Back, and release in-flight l.js during the 210ms window!
       delayedBackPath = payPath
+      const backUrlDone = page.waitForURL((u) => u.pathname === payPath, { waitUntil: 'load' })
       const backPromise = page.goBack({ waitUntil: 'load' })
       await page.waitForTimeout(50)
       releaseDelayedCrisp()
       delayGate = undefined
-      await backPromise
+      await Promise.all([backPromise, backUrlDone])
       delayedBackPath = null
       await page.waitForTimeout(150)
 
@@ -1793,9 +1825,10 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       {
         sessionHandler: async () => {
           sessionCallCount += 1
-          // Call #1 on /account/profile is CrispChatProvider's initial session GET -> hold it!
-          // Call #2 is AccountShell's GET -> let it resolve immediately so /account/profile renders Alice!
-          if (sessionCallCount === 2) {
+          // Call #1 is on /. On /account/profile, AccountShell's GET fires first (#2)
+          // and renders Alice + Sign out button; CrispChatProvider's GET fires after
+          // /shop/api/runtime-config resolves (#3) -> hold #3 until after Sign out!
+          if (sessionCallCount === 3) {
             firstProviderGetStarted()
             await firstProviderGetGate
             return { body: { authenticated: true, customer: alice } }

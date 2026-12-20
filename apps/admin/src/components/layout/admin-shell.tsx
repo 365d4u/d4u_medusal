@@ -13,6 +13,7 @@ import {
   LogOut,
   MessageSquare,
   Plus,
+  ReceiptText,
   Scale,
   Search,
   Settings,
@@ -72,6 +73,7 @@ function resolveBreadcrumbs(
   t: (zh: string, en: string) => string
 ): Array<{ label: string; href?: string }> {
   if (pathname === '/') return [{ label: t('工作台', 'Dashboard') }]
+  if (pathname === '/invoices') return [{ label: t('支付账单', 'Payment Bills') }]
   if (pathname === '/orders') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('全部订单', 'All Orders') }]
   if (pathname === '/orders/custom') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('定制履约看板', 'Custom Kanban') }]
   if (pathname === '/orders/payment-cards') return [{ label: t('订单', 'Orders'), href: '/orders' }, { label: t('收款与账单工作台', 'Payment & Billing') }]
@@ -94,7 +96,8 @@ function AdminSidebarBody() {
   const { open, openMobile, setOpenMobile } = useSidebar()
   const isExpanded = open || openMobile
   const { t } = useAdminI18n()
-  const { session, permissions, logout, sidebarCounts } = useStaffSession()
+  const { session, permissions, paymentCardsWorkbenchEnabled, logout, sidebarCounts } =
+    useStaffSession()
   const [ordersOpen, setOrdersOpen] = React.useState(true)
 
   const navigate = (href: string) => {
@@ -230,7 +233,7 @@ function AdminSidebarBody() {
                             )}
                           </button>
                         </li>
-                        {permissions.canAccessCustomOrders && (
+                        {paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders && (
                           <li>
                             <button
                               type="button"
@@ -259,7 +262,7 @@ function AdminSidebarBody() {
                             </button>
                           </li>
                         )}
-                        {permissions.canAccessPaymentWorkbench && (
+                        {paymentCardsWorkbenchEnabled && permissions.canAccessPaymentWorkbench && (
                           <li>
                             <button
                               type="button"
@@ -321,6 +324,20 @@ function AdminSidebarBody() {
                     <ShoppingBag className="h-4 w-4 shrink-0" />
                   </SidebarMenuButton>
                 )}
+              </SidebarMenuItem>
+            )}
+
+            {permissions.canAccessPaymentBills && (
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  active={pathname === '/invoices'}
+                  tooltip={t('支付账单', 'Payment Bills')}
+                  onClick={() => navigate('/invoices')}
+                  data-testid="nav-payment-bills"
+                >
+                  <ReceiptText className="h-4 w-4 shrink-0" />
+                  {open && <span className="truncate">{t('支付账单', 'Payment Bills')}</span>}
+                </SidebarMenuButton>
               </SidebarMenuItem>
             )}
 
@@ -566,8 +583,16 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = stripBasePath(rawPathname || '/')
   const router = useRouter()
   const { t } = useAdminI18n()
-  const { session, loading, pendingAccess, error, permissions, logout, refreshSession } =
-    useStaffSession()
+  const {
+    session,
+    loading,
+    pendingAccess,
+    error,
+    permissions,
+    paymentCardsWorkbenchEnabled,
+    logout,
+    refreshSession,
+  } = useStaffSession()
   const [commandOpen, setCommandOpen] = React.useState(false)
 
   const crumbs = React.useMemo(() => resolveBreadcrumbs(pathname, t), [pathname, t])
@@ -698,21 +723,38 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               </kbd>
             </button>
 
-            {permissions.canAccessCustomOrders && (
-              <Button
-                asChild
-                size="sm"
-                className="h-9 bg-primary hover:bg-primary/90 text-primary-foreground px-3.5"
-                data-testid="header-new-payment-card"
-              >
-                <Link href="/orders/payment-cards">
-                  <Plus className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">
-                    {t('新建定制草稿 / 发收款卡', 'New Draft / Card')}
-                  </span>
-                  <span className="md:hidden">{t('发收款卡', 'New Card')}</span>
-                </Link>
-              </Button>
+            {paymentCardsWorkbenchEnabled ? (
+              permissions.canAccessCustomOrders && (
+                <Button
+                  asChild
+                  size="sm"
+                  className="h-9 bg-primary hover:bg-primary/90 text-primary-foreground px-3.5"
+                  data-testid="header-new-payment-card"
+                >
+                  <Link href="/orders/payment-cards">
+                    <Plus className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">
+                      {t('新建定制草稿 / 发收款卡', 'New Draft / Card')}
+                    </span>
+                    <span className="md:hidden">{t('发收款卡', 'New Card')}</span>
+                  </Link>
+                </Button>
+              )
+            ) : (
+              permissions.canCreateManualInvoices && (
+                <Button
+                  asChild
+                  size="sm"
+                  className="h-9 bg-primary hover:bg-primary/90 text-primary-foreground px-3.5"
+                  data-testid="header-new-payment-bill"
+                >
+                  <Link href="/invoices?action=new">
+                    <Plus className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">{t('新建支付账单', 'New Payment Bill')}</span>
+                    <span className="md:hidden">{t('新建账单', 'New Bill')}</span>
+                  </Link>
+                </Button>
+              )
             )}
           </div>
         </header>

@@ -4029,7 +4029,7 @@ export async function handleCheckoutStatusGet(
         )
       )
     }
-  } else if (installmentMethod(view.provider_id) && view.provider_id !== resolved.checkout.provider_id) {
+  } else if (ALLOWED_STOREFRONT_PROVIDERS.some(id => id === view.provider_id) && view.provider_id !== resolved.checkout.provider_id) {
     // Repair already open tabs on the next verified status read, without
     // changing the original checkout's capability or its expiry.
     const cart = readSignedCartCookie(request, secret, nowMs).payload
@@ -4078,7 +4078,7 @@ async function mutateBoundAttempt(
   const secure = isSecureCookieRequest(request, options.env)
   const nowMs = (options.nowMs ?? Date.now)()
 
-  const bodyResult = await readAllowedJsonBody(request, ['ref'])
+  const bodyResult = await readAllowedJsonBody(request, operation === 'cancel' ? ['ref', 'provider_id'] : ['ref'])
   if (!bodyResult.ok) return bodyResult.response
 
   let optionalRef: string | null = null
@@ -4110,7 +4110,11 @@ async function mutateBoundAttempt(
     // Verify the original signed reference with Medusa before attempting closure.
     const current = await readBoundStatus(request, options, checkout)
     if (current instanceof Response) return current
-    if (!installmentMethod(current.provider_id)) {
+    // Legacy clients only support installment cancellation. A new method must
+    // match the shopper's explicit selection and the authenticated attempt.
+    const expected = bodyResult.body.provider_id
+    if (!ALLOWED_STOREFRONT_PROVIDERS.some(id => id === current.provider_id) ||
+        (expected === undefined ? !installmentMethod(current.provider_id) : expected !== current.provider_id)) {
       return jsonBffResponse({ code: 'CANCELLATION_UNCONFIRMED' }, { status: 409 })
     }
     cancelProvider = current.provider_id
