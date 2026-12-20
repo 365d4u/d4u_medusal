@@ -388,6 +388,7 @@ export function normalizeProductAttributes(
     semi_full_payment_only: fullPaymentOnly,
     show_on_checkout: Boolean(src.show_on_checkout),
     sort: Number.isFinite(sortNum) ? sortNum : 0,
+    catalog_cover_video: typeof src.catalog_cover_video === 'string' ? src.catalog_cover_video : '',
     video: typeof src.video === 'string' ? src.video : '',
   }
 }

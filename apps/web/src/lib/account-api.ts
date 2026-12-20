@@ -1439,6 +1439,7 @@ export interface AccountWishlistResponse {
     href: string
     image: string | null
     hoverImage: string | null
+    cover_video_url?: string | null
     video: string | null
     video_url: string | null
     video_width: number | null

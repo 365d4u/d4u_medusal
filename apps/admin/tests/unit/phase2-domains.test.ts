@@ -548,11 +548,21 @@ test('Product metadata shallow merge preserves unrelated top-level and legacy ke
     specifications: '14K Gold',
     semi_full_payment_only: true,
     sort: '12',
+    catalog_cover_video: 'https://img.365d4u.com/cover.mp4',
     video: 'https://img.3654u.top/v.mp4',
   })
   assert.equal(attrs.full_payment_only, true)
   assert.equal(attrs.semi_full_payment_only, true)
   assert.equal(attrs.sort, 12)
+  assert.equal(attrs.catalog_cover_video, 'https://img.365d4u.com/cover.mp4')
+  assert.equal(attrs.video, 'https://img.3654u.top/v.mp4')
+
+  const attrsWithoutCover = normalizeProductAttributes({
+    catalog_cover_video: null,
+    video: 'https://img.3654u.top/detail.mp4',
+  })
+  assert.equal(attrsWithoutCover.catalog_cover_video, '')
+  assert.equal(attrsWithoutCover.video, 'https://img.3654u.top/detail.mp4')
 })
 
 test('Category tree projection handles hierarchy, rank sorting, visibility badges, and cycle safety', () => {

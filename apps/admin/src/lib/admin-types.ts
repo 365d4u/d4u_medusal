@@ -948,6 +948,7 @@ export interface ProductAttributesRecord {
   semi_full_payment_only: boolean
   show_on_checkout: boolean
   sort: number
+  catalog_cover_video: string
   video: string
   [key: string]: unknown
 }

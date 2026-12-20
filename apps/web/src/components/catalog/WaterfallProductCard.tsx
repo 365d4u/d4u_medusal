@@ -21,12 +21,13 @@ import {
   normalizeFavoritesCount,
 } from '@/lib/format'
 import type { CatalogProductCard } from '@/lib/storefront-api'
-import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
+import { PLACEHOLDER_JEWELRY_IMAGE, toSafeCoverVideoUrl } from '@/lib/media-url'
 import {
   computeWaterfallAspectRatio,
   type WaterfallAspectRatio,
 } from '@/lib/waterfall-layout'
 import { useWaterfallVideoCoordinator } from './WaterfallVideoContext'
+import { CardCoverVideo } from '@/components/storefront/CardCoverVideo'
 import { CardNavigationFeedback } from '@/components/storefront/CardNavigationFeedback'
 import { useIntentPrefetch } from '@/components/storefront/useIntentPrefetch'
 
@@ -155,10 +156,25 @@ export function WaterfallProductCard({
   const hoverImgRef = useRef<HTMLImageElement | null>(null)
   const videoElRef = useRef<HTMLVideoElement | null>(null)
 
-  const videoUrl = product.video_url ?? product.video ?? null
-  const hasVideo = Boolean(videoUrl)
+  const coverVideoUrl = toSafeCoverVideoUrl(product.cover_video_url)
+  const hasCoverVideo = Boolean(coverVideoUrl)
+  const videoUrl = hasCoverVideo ? null : (product.video_url ?? product.video ?? null)
+  const hasLegacyVideo = Boolean(videoUrl)
+  const hasVideo = hasCoverVideo || hasLegacyVideo
   const aspect = providedAspect ?? computeWaterfallAspectRatio(product)
   const activeVideoKey = videoUrl ? `${product.id}:${videoUrl}` : null
+  const [coverPlaybackState, setCoverPlaybackState] = useState<{
+    isPlaying: boolean
+    failed: boolean
+  }>({ isPlaying: false, failed: false })
+  const handleCoverPlaybackStateChange = useCallback(
+    (next: { isPlaying: boolean; failed: boolean }) => {
+      setCoverPlaybackState((prev) =>
+        prev.isPlaying === next.isPlaying && prev.failed === next.failed ? prev : next
+      )
+    },
+    []
+  )
 
   // Poster image readiness keyed by URL so recycled slots NEVER flash Product A's
   // photo under Product B's title. Initial mount starts ready so SSR HTML paints crisp.
@@ -215,7 +231,7 @@ export function WaterfallProductCard({
   const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null)
 
   const shouldMountVideo =
-    hasVideo &&
+    hasLegacyVideo &&
     videoState.productId === product.id &&
     videoState.shouldMount &&
     failedVideoKey !== activeVideoKey
@@ -224,10 +240,14 @@ export function WaterfallProductCard({
     shouldMountVideo &&
     activeVideoKey !== null &&
     readyVideoKey === activeVideoKey
-  const isPlaying =
-    shouldPlayVideo &&
-    activeVideoKey !== null &&
-    playingVideoKey === activeVideoKey
+  const isPlaying = hasCoverVideo
+    ? coverPlaybackState.isPlaying
+    : shouldPlayVideo &&
+      activeVideoKey !== null &&
+      playingVideoKey === activeVideoKey
+  const isVideoFailed = hasCoverVideo
+    ? coverPlaybackState.failed
+    : failedVideoKey === activeVideoKey
 
   // Synchronously reveal cached poster & hover images before paint when recycling back to seen items
   useIsomorphicLayoutEffect(() => {
@@ -280,10 +300,11 @@ export function WaterfallProductCard({
     markHoverReady,
   ])
 
-  // Register video cards with the shared dual-zone IntersectionObserver coordinator.
+  // Register legacy video cards with the shared dual-zone IntersectionObserver coordinator.
+  // Cover video cards register themselves inside CardCoverVideo to avoid double registration.
   // Cleanup runs immediately whenever product.id changes on a recycled slot.
   useEffect(() => {
-    if (!hasVideo || failedVideoKey === activeVideoKey || !coordinator) return
+    if (!hasLegacyVideo || failedVideoKey === activeVideoKey || !coordinator) return
     const el = cardRef.current
     if (!el) return
     const registeredProductId = product.id
@@ -300,7 +321,7 @@ export function WaterfallProductCard({
             }
       )
     })
-  }, [coordinator, hasVideo, index, product.id, activeVideoKey, failedVideoKey])
+  }, [coordinator, hasLegacyVideo, index, product.id, activeVideoKey, failedVideoKey])
 
   // Bind video ref and deterministically release hardware decoder when removed or swapped
   const bindVideoRef = useCallback((el: HTMLVideoElement | null) => {
@@ -400,11 +421,11 @@ export function WaterfallProductCard({
     if (hoverImageUrl) {
       setWarmedHoverSrc(hoverImageUrl)
     }
-    if (hasVideo && coordinator) {
+    if (hasLegacyVideo && coordinator) {
       coordinator.setCardHovered(product.id, true)
     }
     onHoverStart()
-  }, [product.id, hoverImageUrl, hasVideo, coordinator, onHoverStart])
+  }, [product.id, hoverImageUrl, hasLegacyVideo, coordinator, onHoverStart])
 
   const isQuoteOnly = product.requiresQuote
   const customPricingDisplay = isQuoteOnly
@@ -444,6 +465,7 @@ export function WaterfallProductCard({
     <div
       ref={cardRef}
       data-waterfall-card={product.id}
+      data-has-cover-video={hasCoverVideo ? 'true' : undefined}
       data-has-video={hasVideo ? 'true' : 'false'}
       data-has-hover-image={hoverImageUrl ? 'true' : undefined}
       onMouseEnter={activateHover}
@@ -452,7 +474,7 @@ export function WaterfallProductCard({
       }}
       onMouseLeave={() => {
         setHoveredProductId((prev) => (prev === product.id ? null : prev))
-        if (hasVideo && coordinator) {
+        if (hasLegacyVideo && coordinator) {
           coordinator.setCardHovered(product.id, false)
         }
         onHoverEnd()
@@ -484,7 +506,7 @@ export function WaterfallProductCard({
           ) : null}
 
           {/* Subtle luxury video indicator (top-right) */}
-          {hasVideo && failedVideoKey !== activeVideoKey ? (
+          {hasVideo && !isVideoFailed ? (
             <span
               aria-hidden="true"
               className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
@@ -515,77 +537,90 @@ export function WaterfallProductCard({
           ) : null}
 
           <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
-            {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              ref={posterImgRef}
-              src={resolvedPosterSrc}
-              alt={product.title}
-              loading={priority ? 'eager' : 'lazy'}
-              fetchPriority={priority ? 'high' : 'auto'}
-              decoding="async"
-              onLoad={handlePosterLoad}
-              onError={handlePosterError}
-              className={posterClassName}
-            />
-
-            {/* Smooth ready-gated hover image overlay for photo-only cards */}
-            {shouldMountHover && hoverImageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                ref={hoverImgRef}
-                src={hoverImageUrl}
-                alt=""
-                aria-hidden="true"
-                loading="eager"
-                decoding="async"
-                data-hover-image="true"
-                onLoad={(event) => {
-                  markHoverReady(hoverImageUrl, event.currentTarget)
-                }}
-                onError={() => {
-                  setFailedHoverSrc(hoverImageUrl)
-                }}
-                className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
-                  isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
-                }`}
+            {hasCoverVideo && coverVideoUrl ? (
+              <CardCoverVideo
+                productId={product.id}
+                coverVideoUrl={coverVideoUrl}
+                posterUrl={resolvedPosterSrc}
+                order={index}
+                hovered={isCardHovered}
+                onPlaybackStateChange={handleCoverPlaybackStateChange}
               />
-            ) : null}
+            ) : (
+              <>
+                {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  ref={posterImgRef}
+                  src={resolvedPosterSrc}
+                  alt={product.title}
+                  loading={priority ? 'eager' : 'lazy'}
+                  fetchPriority={priority ? 'high' : 'auto'}
+                  decoding="async"
+                  onLoad={handlePosterLoad}
+                  onError={handlePosterError}
+                  className={posterClassName}
+                />
 
-            {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
-            {shouldMountVideo && videoUrl && activeVideoKey ? (
-              <video
-                ref={bindVideoRef}
-                muted
-                playsInline
-                loop
-                preload="none"
-                disablePictureInPicture
-                disableRemotePlayback
-                aria-hidden="true"
-                tabIndex={-1}
-                onPlaying={() => {
-                  setReadyVideoKey(activeVideoKey)
-                  setPlayingVideoKey(activeVideoKey)
-                }}
-                onPause={() => {
-                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                }}
-                onEmptied={() => {
-                  setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                }}
-                onError={() => {
-                  setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                  setFailedVideoKey(activeVideoKey)
-                  releaseVideoElement(videoElRef.current)
-                }}
-                className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
-                  isFrameReady ? 'opacity-100' : 'opacity-0'
-                }`}
-              />
-            ) : null}
+                {/* Smooth ready-gated hover image overlay for photo-only cards */}
+                {shouldMountHover && hoverImageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    ref={hoverImgRef}
+                    src={hoverImageUrl}
+                    alt=""
+                    aria-hidden="true"
+                    loading="eager"
+                    decoding="async"
+                    data-hover-image="true"
+                    onLoad={(event) => {
+                      markHoverReady(hoverImageUrl, event.currentTarget)
+                    }}
+                    onError={() => {
+                      setFailedHoverSrc(hoverImageUrl)
+                    }}
+                    className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                      isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                ) : null}
+
+                {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
+                {shouldMountVideo && videoUrl && activeVideoKey ? (
+                  <video
+                    ref={bindVideoRef}
+                    muted
+                    playsInline
+                    loop
+                    preload="none"
+                    disablePictureInPicture
+                    disableRemotePlayback
+                    aria-hidden="true"
+                    tabIndex={-1}
+                    onPlaying={() => {
+                      setReadyVideoKey(activeVideoKey)
+                      setPlayingVideoKey(activeVideoKey)
+                    }}
+                    onPause={() => {
+                      setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                    }}
+                    onEmptied={() => {
+                      setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                      setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                    }}
+                    onError={() => {
+                      setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                      setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                      setFailedVideoKey(activeVideoKey)
+                      releaseVideoElement(videoElRef.current)
+                    }}
+                    className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
+                      isFrameReady ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                ) : null}
+              </>
+            )}
           </div>
         </div>
       </Link>
