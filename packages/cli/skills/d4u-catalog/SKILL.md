@@ -5,6 +5,15 @@ description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高�
 
 # 365D4U 商品运营
 
+## 安装与更新
+
+先运行 `d4u --version`。缺少 CLI 时，准备 Node.js 22+ 和 npm，再按平台运行一行安装命令。
+
+- macOS / Linux 运行 `curl -fsS https://madmin.365d4u.com/cli/install.sh | sh`。
+- Windows PowerShell 5.1 / 7 运行 `irm https://madmin.365d4u.com/cli/install.ps1 | iex`。
+
+`d4u upgrade --check` 只查询版本。需要更新时运行 `d4u upgrade`。安装和升级都会同步 Codex Skills。单独刷新可运行 `d4u skill sync`，仅替换包内 `d4u-*` 技能的同名目录。
+
 ## 登录与权限
 
 在本批次的工作目录操作。首次使用运行 `d4u login`，让同事在本机浏览器用本人的 365D IAM 账号登录。已有登录可直接运行 `d4u whoami --json`，核对员工、部门、环境和官网域名。默认连接 `https://madmin.365d4u.com`。不要索取、读取或转发登录凭证，勿转发授权链接。

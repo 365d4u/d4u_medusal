@@ -3,8 +3,13 @@ import { parseArgs } from 'node:util'
 import { asJson, configure, logout, output, showConfig } from './runtime'
 import { login, whoami } from './commands/iam'
 import { catalog } from './commands/catalog'
+import { skillSync } from './commands/skill'
+import { notifyUpdate, scheduleUpdateCheck, upgrade, version } from './commands/upgrade'
 
 const usage = [
+  'd4u version | --version | -v',
+  'd4u upgrade [--check] [--force] [--url <manifest_url>]',
+  'd4u skill sync [--target <dir>]',
   'd4u login [--url <api_url>] [--no-open]',
   'd4u logout',
   'd4u config set --url <api_url>',
@@ -19,27 +24,37 @@ const usage = [
 ]
 
 async function main() {
+  if (process.argv.length === 3 && process.argv[2] === '--notify-update') return notifyUpdate().catch(() => {})
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
     options: {
       json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      version: { type: 'boolean', short: 'v' }, target: { type: 'string' },
+      check: { type: 'boolean' }, force: { type: 'boolean' },
       url: { type: 'string' }, 'no-open': { type: 'boolean' }, offline: { type: 'boolean' },
       'dry-run': { type: 'boolean' }, concurrency: { type: 'string' }, from: { type: 'string' }, yes: { type: 'boolean' },
     },
   })
+  if (values.version) return output({ version }, () => console.log(version))
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const allowed: Record<string, string[]> = {
+    version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'catalog validate': ['offline'], 'catalog push': ['dry-run','concurrency'],
     'catalog taxonomy': [], 'catalog publish': ['from','yes'], 'catalog status': ['from'],
   }
-  const key = ['config', 'catalog'].includes(command) ? command + ' ' + args[0] : command
+  const key = ['config', 'catalog', 'skill'].includes(command) ? command + ' ' + args[0] : command
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
   for (const flag of Object.keys(values)) {
     if (flag !== 'json' && !allowed[key].includes(flag)) throw new Error('Unsupported flag for ' + key + ': --' + flag)
   }
+  if (command !== 'catalog' && args.length !== (key === command ? 0 : 1))
+    throw new Error('Unexpected arguments. Run d4u --help')
+  if (command === 'version') return output({ version }, () => console.log(version))
+  if (command === 'upgrade') return upgrade(values)
+  if (!asJson && !values.offline && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'skill') return skillSync(values.target)
   if (command === 'catalog') return catalog(args, values)
-  if (args.length !== (command === 'config' ? 1 : 0)) throw new Error('Unexpected arguments. Run d4u --help')
   if (command === 'login') return login(values.url, values['no-open'])
   if (command === 'logout') return logout()
   if (command === 'whoami') return whoami()

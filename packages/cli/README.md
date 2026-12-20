@@ -2,10 +2,24 @@
 
 ## 一分钟上手
 
-安装 Node.js 22 或更高版本。在收到的安装包所在目录运行以下命令，然后用本人员工账号在浏览器完成 365D IAM 登录。
+准备 Node.js 22 或更高版本及 npm，确保 npm 全局命令目录已加入 PATH。选择对应平台的安装命令。脚本会校验安装包的 SHA-256、全局安装 `d4u` 并自动同步 Codex Skills。
+
+macOS / Linux
 
 ```sh
-npm install -g ./365d4u-cli-0.1.0.tgz
+curl -fsS https://madmin.365d4u.com/cli/install.sh | sh
+```
+
+Windows PowerShell 5.1 / PowerShell 7
+
+```powershell
+irm https://madmin.365d4u.com/cli/install.ps1 | iex
+```
+
+安装后用本人员工账号在浏览器完成 365D IAM 登录。
+
+```sh
+d4u --version
 d4u login
 d4u whoami
 d4u catalog taxonomy --json
@@ -18,9 +32,31 @@ d4u catalog taxonomy --json
 - `d4u config show` 查看配置。通过 `d4u config set --url <地址>` 切换环境，或用 `d4u login --url <地址>` 登录并保存地址。仅本机测试可用 HTTP。切换后需为新地址登录。
 - 可选的 `D4U_API_URL` 优先于已保存地址，`D4U_TOKEN` 可在 CI 中覆盖本地会话，仅接受仍有效的 CLI 员工会话。使用后清除环境变量。不要把凭证写入商品清单或发送给 Codex。
 
-在源码目录 `packages/cli` 开发时可运行 `npm ci && npm run build && npm link`。运行 `npm pack` 生成包含共享契约、示例与 Skill 的安装包。
+## 升级与 Codex Skills
 
-要让 Codex 处理素材，把包内 [d4u-catalog](skills/d4u-catalog/SKILL.md) 所在目录复制到 `~/.codex/skills/`。可直接说「用 $d4u-catalog 把这个文件夹整理成草稿，发我预览，等我确认上架」。
+```sh
+d4u upgrade --check
+d4u upgrade
+d4u skill sync
+```
+
+- `d4u --version`、`d4u -v` 和 `d4u version` 显示本地版本。`d4u upgrade --check` 只查询版本。`d4u upgrade` 校验并安装新版本，随后同步技能。`--force` 按清单版本重新安装，包括清单版本较低的情况。
+- 默认读取当前 API 地址下的 `/cli/manifest.json`。`D4U_CLI_DIST_URL` 可指定分发目录，`d4u upgrade --url <manifest_url>` 可为本次升级指定完整清单地址。只使用可信的 HTTPS 来源，本机测试可用 HTTP。下载不携带登录凭证，也不跟随重定向。
+- 交互命令每 12 小时最多在后台检查一次更新，检查时间保存在 `~/.d4u/update-check.json`。提醒写入标准错误流。`--json`、版本查询、升级和离线校验不会触发后台检查。
+- `d4u skill sync` 将包内的 `d4u-*` 目录同步到 `~/.codex/skills/`，若 `~/.agents/skills/` 已存在也同步一份。只替换包内技能的同名目录，请将个人修改另存。`d4u skill sync --target <dir> --json` 只写入指定目录并列出技能路径。
+- 已有离线包可运行 `npm install -g ./365d4u-cli-0.2.0.tgz`，再运行 `d4u skill sync`。
+
+同步 [d4u-catalog](skills/d4u-catalog/SKILL.md) 后，可直接对 Codex 说「用 $d4u-catalog 把这个文件夹整理成草稿，发我预览，等我确认上架」。
+
+## 构建分发目录
+
+在源码目录 `packages/cli` 运行 `npm ci`。本地开发可用 `npm run build && npm link`。运行以下命令构建静态文件，两个参数均可省略。
+
+```sh
+npm run build:dist -- --base-url https://madmin.365d4u.com/cli --out-dir ../../artifacts/cli-dist
+```
+
+默认输出位于仓库根目录下的 `artifacts/cli-dist/`。发布时先放置 `releases/365d4u-cli-<version>.tgz`、`install.sh`、`install.ps1`，最后更新 `manifest.json`。保留历史版本包，同版本内容变化时先提升版本号。
 
 ## 导入与确认上架
 
