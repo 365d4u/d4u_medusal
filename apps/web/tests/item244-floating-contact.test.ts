@@ -88,9 +88,9 @@ function collectFilesByBasename(dir: string, targetBasename: string): string[] {
 
 describe('Item 244: Static single contact config, routing silence matrix & source guards', () => {
   it('exposes exact authoritative channel numbers, hrefs, and TCPA opt-in config', () => {
-    assert.equal(SITE_CONTACT_CONFIG.imessageSms.displayValue, '+1 (213) 929-9329')
-    assert.equal(SITE_CONTACT_CONFIG.imessageSms.href, 'sms:+12139299329')
-    assert.equal(SITE_CONTACT_CONFIG.imessageSms.e164, '+12139299329')
+    assert.equal(SITE_CONTACT_CONFIG.imessageSms.displayValue, '+1 (929) 872-7151')
+    assert.equal(SITE_CONTACT_CONFIG.imessageSms.href, 'sms:+19298727151')
+    assert.equal(SITE_CONTACT_CONFIG.imessageSms.e164, '+19298727151')
 
     assert.equal(SITE_CONTACT_CONFIG.whatsapp.displayValue, '+1 (617) 309-7363')
     assert.equal(SITE_CONTACT_CONFIG.whatsapp.href, 'https://wa.me/16173097363')
@@ -108,8 +108,8 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
       'Message & data rates may apply. Reply STOP to opt out, HELP for help.'
     )
 
-    assert.equal(SITE_CONTACT_CONFIG.email.displayValue, 'support@custom365d.com')
-    assert.equal(SITE_CONTACT_CONFIG.email.href, 'mailto:support@custom365d.com')
+    assert.equal(SITE_CONTACT_CONFIG.email.displayValue, 'support@365d4u.com')
+    assert.equal(SITE_CONTACT_CONFIG.email.href, 'mailto:support@365d4u.com')
 
     assert.equal(SITE_CONTACT_CONFIG.instagram.displayValue, '@custom365d')
     assert.equal(SITE_CONTACT_CONFIG.instagram.href, 'https://instagram.com/custom365d')
@@ -117,18 +117,18 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     // Floating widget channels ordered: iMessage/SMS, WhatsApp, Call Us
     assert.deepEqual(
       FLOATING_CONTACT_CHANNELS.map((c) => c.href),
-      ['sms:+12139299329', 'https://wa.me/16173097363', 'tel:+16173097891']
+      ['sms:+19298727151', 'https://wa.me/16173097363', 'tel:+16173097891']
     )
 
     // brand.ts CONTACT_CHANNELS derived from the same single source of truth
     const byId = new Map(CONTACT_CHANNELS.map((c) => [c.id, c]))
-    assert.equal(byId.get('sms')?.href, 'sms:+12139299329')
-    assert.equal(byId.get('sms')?.value, '+1 (213) 929-9329')
+    assert.equal(byId.get('sms')?.href, 'sms:+19298727151')
+    assert.equal(byId.get('sms')?.value, '+1 (929) 872-7151')
     assert.equal(byId.get('whatsapp')?.href, 'https://wa.me/16173097363')
     assert.equal(byId.get('whatsapp')?.value, '+1 (617) 309-7363')
     assert.equal(byId.get('phone')?.href, 'tel:+16173097891')
     assert.equal(byId.get('phone')?.value, '+1 (617) 309-7891')
-    assert.equal(byId.get('email')?.href, 'mailto:support@custom365d.com')
+    assert.equal(byId.get('email')?.href, 'mailto:support@365d4u.com')
     assert.equal(byId.get('instagram')?.href, 'https://instagram.com/custom365d')
   })
 
@@ -214,6 +214,12 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     for (const route of defaultRoutes) {
       assert.equal(shouldShowFloatingContact(route), true, `Should show on ${route}`)
       assert.equal(getFloatingContactLayoutMode(route), 'default')
+    }
+  })
+
+  it('keeps the former support address out of storefront sources', () => {
+    for (const file of collectSourceFiles(SRC_ROOT)) {
+      assert.doesNotMatch(readFileSync(file, 'utf8'), /support@custom365d\.com/i, path.relative(WEB_ROOT, file))
     }
   })
 
@@ -1329,9 +1335,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const moreOptionsLink = page.getByTestId('floating-contact-more-options')
     const consentLink = page.getByTestId('floating-contact-sms-consent')
 
-    assert.equal(await smsLink.getAttribute('href'), 'sms:+12139299329')
+    assert.equal(await smsLink.getAttribute('href'), 'sms:+19298727151')
     assert.match((await smsLink.textContent()) ?? '', /iMessage \/ SMS/)
-    assert.match((await smsLink.textContent()) ?? '', /\+1 \(213\) 929-9329/)
+    assert.match((await smsLink.textContent()) ?? '', /\+1 \(929\) 872-7151/)
 
     assert.equal(await waLink.getAttribute('href'), 'https://wa.me/16173097363')
     assert.equal(await waLink.getAttribute('target'), '_blank')
@@ -1468,7 +1474,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const headerContactBtn = page.locator(
       'header button[aria-label="Contact 365D4U"]'
     )
-    const headerSmsLink = page.locator('header a[href="sms:+12139299329"]')
+    const headerSmsLink = page.locator('header a[href="sms:+19298727151"]')
 
     // Scenario A: open floating card, hover header Contact popover, press Escape once
     await trigger.click()
@@ -1966,13 +1972,15 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     await page.goto('/contact')
 
     const bodyText = (await page.locator('main').textContent()) ?? ''
-    assert.match(bodyText, /\+1 \(213\) 929-9329/)
+    assert.match(bodyText, /\+1 \(929\) 872-7151/)
     assert.match(bodyText, /\+1 \(617\) 309-7363/)
     assert.match(bodyText, /\+1 \(617\) 309-7891/)
-    assert.match(bodyText, /support@custom365d\.com/)
+    assert.match(bodyText, /support@365d4u\.com/)
     assert.match(bodyText, /@custom365d/)
+    assert.equal(await page.locator('main a[href="mailto:support@365d4u.com"]').count(), 1)
+    assert.equal(await page.locator('footer a[href="mailto:support@365d4u.com"]').innerText(), 'support@365d4u.com')
 
-    assert.ok((await page.locator('a[href="sms:+12139299329"]').count()) >= 1)
+    assert.ok((await page.locator('a[href="sms:+19298727151"]').count()) >= 1)
     assert.ok((await page.locator('a[href="https://wa.me/16173097363"]').count()) >= 1)
     assert.ok((await page.locator('a[href="tel:+16173097891"]').count()) >= 1)
     assert.ok((await page.locator('a[href="/sms-consent"]').count()) >= 1)
@@ -1981,9 +1989,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     // Open SiteHeader contact dropdown via hover and verify unified SMS & Call links
     const headerContactBtn = page.locator('header button[aria-label="Contact 365D4U"]')
     await headerContactBtn.hover()
-    await page.locator('header a[href="sms:+12139299329"]').waitFor()
+    await page.locator('header a[href="sms:+19298727151"]').waitFor()
     assert.equal(
-      await page.locator('header a[href="sms:+12139299329"]').count(),
+      await page.locator('header a[href="sms:+19298727151"]').count(),
       1
     )
     assert.equal(

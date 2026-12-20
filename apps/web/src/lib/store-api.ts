@@ -1,3 +1,4 @@
+import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { toSafeHttpUrl } from './format.ts'
 
 export { toSafeHttpUrl }
@@ -1689,10 +1690,10 @@ export function describeStoreError(
         return 'Sign in with the order owner account to confirm this single-order payment.'
       case 'NOT_FOUND':
         return isCapture
-          ? 'This payment confirmation link is invalid or has expired. Please check your payment link or contact support@custom365d.com.'
+          ? `This payment confirmation link is invalid or has expired. Please check your payment link or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
           : 'This payment link could not be found or is no longer active.'
       case 'INVALID_PAYMENT_REFERENCE':
-        return 'This payment return reference does not match the active PayPal checkout session. Please return to your payment link or contact support@custom365d.com.'
+        return `This payment return reference does not match the active PayPal checkout session. Please return to your payment link or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
       case 'STORAGE_UNAVAILABLE':
         return 'Please allow browser storage in this tab and try again so we can verify your payment.'
       case 'OCEAN_LIMIT_EXCEEDED':
@@ -1706,7 +1707,7 @@ export function describeStoreError(
       case 'SESSION_NOT_READY':
         return 'Your payment confirmation is still finalizing with the provider. Please try again in a few seconds.'
       case 'UNALLOCATED_NEEDS_REFUND':
-        return 'Your payment was captured — please do not submit another payment. Our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment. Please contact support@custom365d.com with your payment reference.'
+        return `Your payment was captured — please do not submit another payment. Our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment. Please contact ${SITE_CONTACT_CONFIG.email.displayValue} with your payment reference.`
       case 'CAPTURE_REFUNDED':
         return 'This duplicate payment has already been refunded to your original payment method.'
       case 'PROVIDER_DISABLED':
@@ -1714,7 +1715,7 @@ export function describeStoreError(
       case 'PAYMENT_CONFIG_UNAVAILABLE':
       case 'GATEWAY_UNAVAILABLE':
         return isCapture
-          ? 'We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—use Retry Verification below or contact support@custom365d.com to verify.'
+          ? `We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—use Retry Verification below or contact ${SITE_CONTACT_CONFIG.email.displayValue} to verify.`
           : 'We could not connect to the payment provider right now. Please wait a moment and try again.'
       case 'SESSION_FAILED':
         return 'We could not initialize a checkout session with the payment provider right now. Please try again in a moment.'
@@ -1733,14 +1734,14 @@ export function describeStoreError(
         return 'Please check your review selection and note (up to 1,000 characters), then try again.'
       default:
         if (isCapture) {
-          return 'We could not immediately verify settlement status with the payment provider. Please do not submit a second payment—retry verification below or contact support@custom365d.com.'
+          return `We could not immediately verify settlement status with the payment provider. Please do not submit a second payment—retry verification below or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
         }
         return 'We could not complete your request right now. Please try again.'
     }
   }
 
   if (isCapture) {
-    return 'A connection issue interrupted payment verification, so we could not confirm the final status immediately. Please do not submit a second payment—click Retry Verification below or contact support@custom365d.com.'
+    return `A connection issue interrupted payment verification, so we could not confirm the final status immediately. Please do not submit a second payment—click Retry Verification below or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
   }
   return 'A network error occurred. Please check your connection and try again.'
 }
@@ -2119,7 +2120,7 @@ export async function runStatelessReturnCheck(
     return {
       kind: 'failed',
       message:
-        'This payment could not be settled. Please do not submit another payment before checking with support@custom365d.com — if funds were captured, our team will assist with refund review.',
+        `This payment could not be settled. Please do not submit another payment before checking with ${SITE_CONTACT_CONFIG.email.displayValue} — if funds were captured, our team will assist with refund review.`,
       cleanupLocal: false,
     }
   } catch (err) {

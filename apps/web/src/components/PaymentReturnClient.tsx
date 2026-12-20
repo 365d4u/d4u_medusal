@@ -45,6 +45,7 @@ import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { ComplianceAssurance } from './ComplianceAssurance'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 type ReturnPhase =
   | 'verifying'
@@ -947,7 +948,7 @@ export function PaymentReturnClient() {
           </h1>
           <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
             {message ||
-              'This payment could not be settled. Please do not submit another payment before checking with support@custom365d.com — if funds were captured, our team will assist with refund review.'}
+              `This payment could not be settled. Please do not submit another payment before checking with ${SITE_CONTACT_CONFIG.email.displayValue} — if funds were captured, our team will assist with refund review.`}
           </p>
           {context?.card_no || context?.order_no ? (
             <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
@@ -1062,10 +1063,10 @@ export function PaymentReturnClient() {
                 <p>
                   Please contact{' '}
                   <a
-                    href={`mailto:support@custom365d.com?subject=${encodeURIComponent(mailSubject)}`}
+                    href={`${SITE_CONTACT_CONFIG.email.href}?subject=${encodeURIComponent(mailSubject)}`}
                     className="font-semibold text-[#0B0B0B] underline underline-offset-4"
                   >
-                    support@custom365d.com
+                    {SITE_CONTACT_CONFIG.email.displayValue}
                   </a>{' '}
                   {publicRef
                     ? 'with this reference if you need immediate assistance.'
@@ -1162,7 +1163,7 @@ export function PaymentReturnClient() {
           </h1>
           <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
             {message ||
-              'We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—retry verification below or contact support@custom365d.com.'}
+              `We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—retry verification below or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`}
           </p>
           {context?.intent_no ? (
             <p className="text-xs text-[#737373] tabular-nums">

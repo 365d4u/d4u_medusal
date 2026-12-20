@@ -2,6 +2,10 @@
 
 Next.js App Router + React 19 + TypeScript + Tailwind CSS headless storefront and custom fine jewelry portal aligned with the 365D4U brand system (`www.365d4u.com`).
 
+## Customer support email
+
+Use `support@365d4u.com` for customer inquiries. Storefront pages and error messages read the address and mailto link from `SITE_CONTACT_CONFIG.email` in `src/content/pages/contact-config.ts`. The backend uses the same address in `apps/backend/src/lib/brand-email-layout.ts` for verification codes, invoices, payment confirmations, and custom order receipts. SMTP sender settings and internal notification recipients are configured separately.
+
 ## Architecture Principles
 
 - **Next.js BFF Customer Auth (`HttpOnly` Cookies, Zero Browser JWT Storage)**:

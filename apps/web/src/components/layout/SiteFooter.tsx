@@ -4,6 +4,7 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { NewsletterForm } from '@/components/layout/NewsletterForm'
 import { getActiveFooterPaymentBadges } from '@/lib/payment-methods-registry'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface FooterColumnConfig {
   id: 'service' | 'information' | 'category'
@@ -201,10 +202,10 @@ export function SiteFooter() {
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-white/65">
           <a
-            href="mailto:support@custom365d.com"
+            href={SITE_CONTACT_CONFIG.email.href}
             className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
           >
-            support@custom365d.com
+            {SITE_CONTACT_CONFIG.email.displayValue}
           </a>
           <span aria-hidden="true" className="text-white/35 select-none">
             ·

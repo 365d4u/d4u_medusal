@@ -34,7 +34,7 @@ export default function SmsConsentPage() {
         {
           label: 'Live Help',
           value: 'Reply HELP',
-          note: 'Or email support@custom365d.com',
+          note: `Or email ${SITE_CONTACT_CONFIG.email.displayValue}`,
         },
         {
           label: 'Third-Party Sharing',

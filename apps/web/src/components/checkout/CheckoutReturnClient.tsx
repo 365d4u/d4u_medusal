@@ -25,6 +25,7 @@ import {
 } from '@/lib/cart-api'
 import { formatMajorDecimalCurrency } from '@/lib/format'
 import { StoreApiError } from '@/lib/store-api'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const MAX_AUTO_POLLS = 10
 
@@ -202,10 +203,10 @@ export function CheckoutReturnClient() {
           <p className="m-0 text-xs text-[#737373]">
             Need help confirming an order? Contact{' '}
             <a
-              href="mailto:support@custom365d.com"
+              href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#111111] underline"
             >
-              support@custom365d.com
+              {SITE_CONTACT_CONFIG.email.displayValue}
             </a>
             .
           </p>
@@ -265,7 +266,7 @@ export function CheckoutReturnClient() {
           {needsManualReconciliation ? (
             <Alert variant="warning" title="Concierge Reconciliation">
               Your payment is safely recorded, and our team needs to finish
-              matching it to your order. Please email support@custom365d.com with
+              matching it to your order. Please email {SITE_CONTACT_CONFIG.email.displayValue} with
               reference <span className="font-mono">{attempt.attempt_ref}</span>.
             </Alert>
           ) : null}

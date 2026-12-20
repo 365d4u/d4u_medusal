@@ -58,6 +58,7 @@ import {
   StoreApiError,
   subscribeSessionChanges,
 } from '@/lib/store-api'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface AddressFormState {
   first_name: string
@@ -1200,7 +1201,7 @@ export function CheckoutPageClient() {
               ) : enabledPaymentMethods.length === 0 ? (
                 <Alert variant="warning" title="Online Payment Unavailable">
                   No online payment methods are currently enabled for this
-                  region. Please contact support@custom365d.com.
+                  region. Please contact {SITE_CONTACT_CONFIG.email.displayValue}.
                 </Alert>
               ) : (
                 <div

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import * as contactConfig from '../src/content/pages/contact-config.ts'
 
 import nextConfig from '../next.config.ts'
 import * as siteAssets from '../src/lib/site-assets.ts'
@@ -1362,6 +1363,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
         default: ({ href, children, prefetch: _prefetch, ...rest }: Record<string, unknown>) =>
           React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
       },
+      '@/content/pages/contact-config': contactConfig,
       '@/lib/site-assets': siteAssets,
       '@/lib/payment-methods-registry': paymentMethodsRegistry,
       '@/components/layout/NewsletterForm': { NewsletterForm },
@@ -1442,6 +1444,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     )
 
     const footerHtml = renderToStaticMarkup(React.createElement(SiteFooter))
+    assert.match(footerHtml, /href="mailto:support@365d4u\.com"[^>]*>support@365d4u\.com<\/a>/)
     assert.match(
       footerHtml,
       /<div[^>]*data-clarity-mask="true"[^>]*>[\s\S]*id="newsletter-email-dark"/

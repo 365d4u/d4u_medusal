@@ -4,6 +4,7 @@ import path from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import ts from 'typescript'
+import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as accountApi from '../src/lib/account-api.ts'
 import { createAccountSessionController } from '../src/lib/account-session-guard.ts'
 import {
@@ -190,6 +191,7 @@ function mountHarness(
 
   const imports: Record<string, unknown> = {
     react: hooks,
+    '@/content/pages/contact-config': contactConfig,
     '@/lib/store-api': storeApi,
     '@/lib/format': format,
     '@/lib/countries': { COUNTRY_OPTIONS: [{ code: 'US', name: 'United States' }] },

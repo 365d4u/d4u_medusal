@@ -1,3 +1,4 @@
+import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { formatMajorDecimalCurrency } from './format.ts'
 import { installmentIds, installmentMarket, installmentMethod } from './installments.ts'
 import {
@@ -421,7 +422,7 @@ export function describeInvoiceError(err: unknown): string {
       return 'This invoice changed. Please ask your advisor for a new payment link.'
     }
   }
-  return 'We could not complete your request. Please try again or contact support@custom365d.com.'
+  return `We could not complete your request. Please try again or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
 }
 
 const inFlightInvoiceCompletes = new Map<string, Promise<{ invoice: PublicInvoiceView }>>()

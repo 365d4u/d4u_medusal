@@ -4,6 +4,7 @@ import { Mail, Scale, ShieldAlert } from 'lucide-react'
 import { EditorialCallout, EditorialSection } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export const metadata: Metadata = buildEditorialMetadata({
   path: '/intellectual-property-rights',
@@ -125,10 +126,10 @@ export default function IntellectualPropertyRightsPage() {
               <span>
                 <strong>Email:</strong>{' '}
                 <a
-                  href="mailto:support@custom365d.com?subject=Intellectual%20Property%20Notice"
+                  href={`${SITE_CONTACT_CONFIG.email.href}?subject=Intellectual%20Property%20Notice`}
                   className="font-medium text-[#0B0B0B] underline underline-offset-4"
                 >
-                  support@custom365d.com
+                  {SITE_CONTACT_CONFIG.email.displayValue}
                 </a>{' '}
                 (Subject line: “Intellectual Property Notice”)
               </span>

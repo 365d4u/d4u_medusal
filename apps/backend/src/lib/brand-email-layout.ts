@@ -16,8 +16,8 @@ function emailBrandLogoLightUrl() {
 
 const brand = '365D4U | Custom365D'
 const company = 'Masterpiece Innovation Design Co., Limited.'
-const help = '365d4u.com & custom365d.com are the same brand · Need help?'
-const support = 'support@custom365d.com'
+const help = 'Need help?'
+const support = 'support@365d4u.com'
 const previewPadding = '\u200C\u00A0'.repeat(90)
 
 export const brandFooterText = `${brand} · ${company}\n${help} ${support}`

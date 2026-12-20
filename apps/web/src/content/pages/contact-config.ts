@@ -15,6 +15,8 @@ export interface SmsConsentLinkConfig {
   readonly tcpaNotice: string
 }
 
+const SUPPORT_EMAIL = 'support@365d4u.com'
+
 /**
  * Authoritative single static source of truth for all 365D4U storefront
  * customer contact channels (iMessage/SMS, WhatsApp, Phone, Email, Instagram,
@@ -64,8 +66,8 @@ export const SITE_CONTACT_CONFIG = {
     id: 'email',
     label: 'Email Support',
     shortLabel: 'Email',
-    displayValue: 'support@custom365d.com',
-    href: 'mailto:support@custom365d.com',
+    displayValue: SUPPORT_EMAIL,
+    href: `mailto:${SUPPORT_EMAIL}`,
     external: false,
     helper:
       'Best for order inquiries, invoices, design files, and warranty requests.',

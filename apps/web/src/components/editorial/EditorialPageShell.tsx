@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { ChevronRight, Mail, MessageCircle, ArrowUpRight } from 'lucide-react'
+import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export interface BreadcrumbItem {
   label: string
@@ -230,11 +231,11 @@ export function EditorialPageShell({
                   <span>Contact Support</span>
                 </Link>
                 <a
-                  href="mailto:support@custom365d.com"
+                  href={SITE_CONTACT_CONFIG.email.href}
                   className="inline-flex items-center gap-2 rounded-full border border-[#D4D4D4] bg-white px-5 py-2.5 text-[14px] font-medium text-[#111111] no-underline hover:border-[#0B0B0B] transition-colors"
                 >
                   <Mail aria-hidden="true" className="h-4 w-4" />
-                  <span>support@custom365d.com</span>
+                  <span>{SITE_CONTACT_CONFIG.email.displayValue}</span>
                 </a>
                 <Link
                   href="/account/custom-orders"

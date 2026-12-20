@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { setImmediate as tick } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import * as contactConfig from '../src/content/pages/contact-config.ts'
 
 import {
   parseStoreTrackingAttribution,
@@ -1750,6 +1751,7 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
       t.after(() => { for (const slot of slots) slot?.cleanup?.() })
       const imports: Record<string, unknown> = {
         react: hooks,
+        '@/content/pages/contact-config': contactConfig,
         '@/lib/store-api': storeApi,
         '@/lib/format': formatUtil,
         '@/lib/countries': { COUNTRY_OPTIONS: [] },
@@ -2609,6 +2611,7 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
       t.after(() => { for (const slot of slots) slot?.cleanup?.() })
       const imports: Record<string, unknown> = {
         react: hooks,
+        '@/content/pages/contact-config': contactConfig,
         '@/lib/store-api': storeApi,
         '@/lib/format': formatUtil,
         '@/lib/countries': { COUNTRY_OPTIONS: [] },

@@ -441,7 +441,7 @@ function createStrictPhase3MockMedusa() {
             link_url: '/custom-process',
           },
         ],
-        contact_email: 'service@365d4u.com',
+        contact_email: 'support@365d4u.com',
         whatsapp: '+1-212-555-0199',
       },
     },
@@ -1321,6 +1321,7 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       const getsBeforeLocale = state.websiteGetCount
 
       // P1-9: Edit both top_ad and contact_email -> switch section & back -> switch locale -> drafts preserved & 0 refetches!
+      assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'support@365d4u.com')
       await page.fill('[data-testid="top-ad-text-0"]', 'VIP Express Insured Shipping')
       await page.fill('[data-testid="hp-field-contact_email"]', 'vip@365d4u.com')
       await page.click('[data-testid="website-section-btn-waterfall_ads"]')
