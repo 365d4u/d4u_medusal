@@ -1,3 +1,17 @@
+import type {
+  CardPaymentAddress,
+  CardPaymentChannel,
+  CardPaymentSubmittedContact,
+  PaymentBillAddress,
+} from '@d4u/contracts'
+
+export type {
+  CardPaymentAddress,
+  CardPaymentChannel,
+  CardPaymentSubmittedContact,
+  PaymentBillAddress,
+}
+
 export type StaffRole = 'staff' | 'supervisor' | 'finance' | 'admin'
 
 export interface StaffGrant {
@@ -240,6 +254,19 @@ export interface CustomOrderSpecs {
   note?: string | null
 }
 
+export interface CustomOrderShippingAddress {
+  first_name?: string | null
+  last_name?: string | null
+  company?: string | null
+  address_1?: string | null
+  address_2?: string | null
+  city?: string | null
+  province?: string | null
+  postal_code?: string | null
+  country_code?: string | null
+  phone?: string | null
+}
+
 export interface CustomOrderRecord {
   id: string
   order_no: string
@@ -268,6 +295,7 @@ export interface CustomOrderRecord {
   version: number
   promoted_at: string | null
   cancelled_at: string | null
+  shipping_address?: CustomOrderShippingAddress | null
   shipping_carrier?: string | null
   tracking_number?: string | null
   tracking_url?: string | null
@@ -394,6 +422,8 @@ export interface CustomOrderPaymentTrancheRecord {
   status: string
   paid_at: string
   created_at: string
+  /** Staff-only frozen contact projection for captured card payments (omitted for CRM/non-captured). */
+  submitted_contact?: CardPaymentSubmittedContact | null
 }
 
 export interface CustomOrderDetailResponse {

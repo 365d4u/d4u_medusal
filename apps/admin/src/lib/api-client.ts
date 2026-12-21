@@ -1,11 +1,22 @@
 import {
   SELF_SERVE_PDF_ERROR,
+  type CardPaymentAddress,
+  type CardPaymentChannel,
+  type CardPaymentSubmittedContact,
+  type PaymentBillAddress,
   type PaymentBillDetail,
   type PaymentBillRef,
   type PaymentBillSource,
   type PaymentBillsListResponse,
   type PaymentBillsQuery,
 } from '@d4u/contracts'
+
+export type {
+  CardPaymentAddress,
+  CardPaymentChannel,
+  CardPaymentSubmittedContact,
+  PaymentBillAddress,
+}
 import { stripBasePath, withBasePath } from './base-path'
 import {
   ADMIN_IMAGE_MAX_EDGE_PX,

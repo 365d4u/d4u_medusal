@@ -20,7 +20,6 @@ import {
   User,
 } from 'lucide-react'
 import type {
-  PaymentBillAddress,
   PaymentBillAttempt,
   PaymentBillDetail,
   PaymentBillOceanReceipt,
@@ -39,7 +38,6 @@ import {
   billStatusTone,
   displayOrUnfilled,
   extractAuditDiffEntries,
-  formatAddressLines,
   formatAuditEventTitle,
   formatAuditFieldValue,
   formatBillMoneyOrDash,
@@ -49,7 +47,6 @@ import {
   formatShanghaiDateTime,
   getBillPaymentMethodLabel,
   getSafeReferenceImageUrl,
-  hasAddressContent,
   isBillPdfExportable,
   isInvoiceStatusChangeConflict,
   receiptEventTone,
@@ -93,6 +90,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusDotPill } from '@/components/orders/order-visuals'
+import {
+  AddressCard,
+  OrderShippingAddressCard,
+  SubmittedPaymentContactBlock,
+} from './payment-contact-cards'
 
 export interface PaymentBillDetailSheetProps {
   billRef: PaymentBillRef | null
@@ -104,34 +106,6 @@ export interface PaymentBillDetailSheetProps {
 
 function billRefKey(ref: PaymentBillRef): string {
   return `${ref.source}:${ref.ref}`
-}
-
-function AddressCard({
-  title,
-  address,
-  emptyLabel,
-}: {
-  title: string
-  address: PaymentBillAddress | null
-  emptyLabel: string
-}) {
-  const lines = formatAddressLines(address)
-  return (
-    <div className="rounded-lg border border-[#E5E2DC] dark:border-border bg-background p-3.5 space-y-1.5">
-      <div className="text-xs font-semibold text-foreground">{title}</div>
-      {hasAddressContent(address) && lines.length > 0 ? (
-        <div className="space-y-0.5 text-xs text-muted-foreground leading-relaxed">
-          {lines.map((line, idx) => (
-            <div key={idx} className={idx === 0 ? 'font-medium text-foreground' : undefined}>
-              {line}
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="text-xs text-muted-foreground">{emptyLabel}</div>
-      )}
-    </div>
-  )
 }
 
 function OceanReceiptBlock({
@@ -1443,6 +1417,20 @@ export function PaymentBillDetailSheet({
                           </div>
                         </div>
                       </div>
+
+                      {/* Current Order Shipping Address (separate from payer-submitted contact) */}
+                      <OrderShippingAddressCard
+                        address={matchedDetail.shipping_address}
+                        orderStatus={matchedDetail.order_status}
+                        testId="detail-self-serve-shipping-address-card"
+                      />
+
+                      {/* Original Deposit Payer Contact (narrowed strictly by submitted_contact.source) */}
+                      <SubmittedPaymentContactBlock
+                        submittedContact={matchedDetail.submitted_contact}
+                        variant="deposit_card"
+                        testIdSuffix="self-serve-deposit"
+                      />
                     </div>
                   )
                 })()

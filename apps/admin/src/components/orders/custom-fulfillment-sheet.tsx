@@ -20,6 +20,11 @@ import type {
   UnpaidShippingBillWarning,
 } from '@/lib/admin-types'
 import { extractUnpaidShippingBillWarning } from '@/lib/shipping-bills-helpers'
+import { translateCardPaymentChannel } from '@/lib/card-payment-contact-helpers'
+import {
+  OrderShippingAddressCard,
+  SubmittedPaymentContactBlock,
+} from '@/components/payment-bills/payment-contact-cards'
 import { LinkedShippingBillsCard } from './linked-shipping-bills-card'
 import { UnpaidShippingBillOverrideDialog } from './unpaid-shipping-bill-override-dialog'
 import {
@@ -657,7 +662,7 @@ export function CustomFulfillmentSheet({
           </div>
           <SheetDescription>
             {detail && detail.order.id === orderId
-              ? `${detail.order.title} · ${detail.order.customer_email}`
+              ? `${detail.order.title} · ${t('订单客户', 'Order Owner')}: ${detail.order.customer_email}`
               : t('加载定制履约详情中...', 'Loading custom order details...')}
           </SheetDescription>
         </SheetHeader>
@@ -739,6 +744,17 @@ export function CustomFulfillmentSheet({
                   </Button>
                 </div>
               </div>
+
+              {/* Order Current Attached Shipping Address (kept distinct from per-payment payer contact) */}
+              <OrderShippingAddressCard
+                address={detail.order.shipping_address}
+                orderStatus={detail.order.status}
+                currentStage={detail.order.current_stage}
+                stageStarted={detail.order.stage_started}
+                canShip={rawCanShip}
+                shipBlockedReason={shipBlockedReason}
+                testId="custom-order-shipping-address-card"
+              />
 
               {/* Linked Shipping Fee Bills */}
               <LinkedShippingBillsCard
@@ -1324,20 +1340,34 @@ export function CustomFulfillmentSheet({
                         {t('暂无支付流水', 'No payments recorded yet')}
                       </div>
                     ) : (
-                      <div className="rounded-lg border border-border divide-y divide-border text-xs">
+                      <div className="rounded-lg border border-[#E5E2DC] dark:border-border bg-white dark:bg-background divide-y divide-[#E5E2DC] dark:divide-border text-xs">
                         {detail.payments.map(p => (
-                          <div key={p.id} className="flex items-center justify-between px-3 py-2.5">
-                            <div>
-                              <div className="font-medium tabular-nums">
-                                {formatMoney(p.amount_cents, p.currency_code)} · {p.provider}
+                          <div
+                            key={p.id}
+                            className="px-3.5 py-3 space-y-2.5"
+                            data-testid={`custom-payment-row-${p.id}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="font-medium tabular-nums text-foreground">
+                                  {formatMoney(p.amount_cents, p.currency_code)} ·{' '}
+                                  {translateCardPaymentChannel(p.provider, locale)}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground tabular-nums">
+                                  {formatDateTime(p.paid_at, locale)}
+                                </div>
                               </div>
-                              <div className="text-[11px] text-muted-foreground">
-                                {formatDateTime(p.paid_at, locale)}
-                              </div>
+                              <Badge variant={p.status === 'captured' ? 'success' : 'outline'}>
+                                {translatePaymentTrancheStatus(p.status, locale)}
+                              </Badge>
                             </div>
-                            <Badge variant="success">
-                              {translatePaymentTrancheStatus(p.status, locale)}
-                            </Badge>
+                            {p.status === 'captured' && p.submitted_contact != null ? (
+                              <SubmittedPaymentContactBlock
+                                submittedContact={p.submitted_contact}
+                                variant="payment_row"
+                                testIdSuffix={p.id}
+                              />
+                            ) : null}
                           </div>
                         ))}
                       </div>
