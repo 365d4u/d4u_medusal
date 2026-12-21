@@ -1,0 +1,10 @@
+/* The arrival date and the price of switching share one disclosure button. */
+#ck11-change .ck12-summary{display:grid;min-width:0;gap:2px;line-height:1.32;overflow-wrap:break-word}
+#ck11-change[aria-expanded="true"] .ck12-summary{display:none}
+#ck11-change #ck12-switch{color:#784221;font-weight:650;font-variant-numeric:tabular-nums}
+#ck11-change #ck11-toggle{flex:none}
+@media(max-width:345px){
+ #ck11-change[aria-expanded="false"] svg:first-child{display:none}
+ #ck11-change #ck11-toggle{font-size:12px}
+}
+@media(max-height:660px){#ck11-change{padding-block:7px}}

@@ -1,0 +1,60 @@
+/* The two shopping actions keep their touch height. Fit and material replace
+   the old fulfillment label in the second line. */
+.viewer .deck36 .heading37{display:flex;align-items:center;justify-content:space-between;gap:7px}
+.viewer .deck36 .heading37 h1{min-width:0}
+.stockLabel37{
+ display:inline-flex;align-items:center;gap:5px;color:#f0f7f1;white-space:nowrap;
+ font:550 11.5px/1.1 DM,Arial,sans-serif;letter-spacing:-.005em;text-shadow:0 1px 4px #0008
+}
+.stockLabel37:before{
+ content:"";display:block;flex:none;width:6px;height:6px;background:#91d7b2;border-radius:50%;
+ box-shadow:0 0 0 2px #1e3a2d44
+}
+.viewer .deck36 .floatInfo:has(.stockLabel37) .floatMeta{font-size:clamp(12px,3.48vw,13.5px)}
+.viewer .deck36 .floatInfo:has(.stockLabel37) .floatMeta span{overflow-wrap:anywhere}
+.viewer .floatMedia .track24.simple37{width:fit-content;margin:auto}
+.viewer .track24.simple37 .index24{height:44px;min-width:68px;padding:0 12px}
+.viewer .track24.simple37 .index24:before{
+ inset:11px 2px;border:none;background:#1613126b;backdrop-filter:blur(9px);-webkit-backdrop-filter:blur(9px)
+}
+.viewer .track24.simple37 .line24{gap:5px}
+.viewer .track24.simple37 .line24 i{width:5px;height:5px;box-shadow:0 1px 3px #0003;background:#fff7}
+.viewer .track24.simple37 .line24 i.current24{width:14px;background:white}
+.viewer .floatMedia:has(.deck36) .pager10{bottom:calc(var(--rail) - 6px)}
+.viewer .simple37 button:focus-visible{outline:2px solid #e7b682}
+.viewer .floatMedia .stage5 .gestureHint.free37{gap:7px;padding:8px 13px;font-weight:510;font-size:12px}
+.viewer .floatMedia .stage5 .free37 svg{color:#ffe0b8;flex:none;width:16px;height:16px}
+.viewer .floatMedia .stage5 .gestureHint.afterQuote37{animation-delay:3.72s;animation-fill-mode:both}
+.viewer .reel:has(.bar27) .floatMedia .stage5 .gestureHint.afterQuote37{font-size:11px;gap:12px}
+.viewer .reel:has(.context27:not(:empty)) .stage5:has(.demoMark22) .gestureHint.free37{display:flex;top:calc(139px + env(safe-area-inset-top))}
+body:has(dialog[open]) .viewer .floatMedia .stage5 .gestureHint{visibility:hidden!important}
+.viewer .reel .fallback37{
+ position:absolute;z-index:8;display:flex;align-items:center;justify-content:center;
+ top:calc(env(safe-area-inset-top) + 100px);left:50%;transform:translateX(-50%);
+ box-shadow:0 4px 18px #0002;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+ color:#fff;background:#1c1815e3;border:1px solid #ffffff38;border-radius:27px;padding:0 1px 0 6px;
+ width:max-content;max-width:calc(100% - 24px)
+}
+.viewer .reel:has(.context27:not(:empty)):has(.demoMark22) .fallback37{top:calc(139px + env(safe-area-inset-top))}
+.viewer .reel.quiet22 .fallback37,body:has(dialog[open]) .viewer .reel .fallback37{display:none}
+.fallback37 a,.fallback37 button{color:inherit;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;font:560 13px/1 DM,Arial,sans-serif}
+.fallback37 a{padding:0 13px;text-decoration:none}
+.fallback37 button{width:44px}
+.fallback37>span{height:15px;width:1px;background:#fff4;flex:none}
+.fallback37 svg{height:17px;width:17px;flex:none}
+.fallback37 a:first-child svg{color:#99e5b6}
+.fallback37 :is(a,button):focus-visible{outline:2px solid #f9d2ad;border-radius:24px}
+@media(max-width:360px){
+ .viewer .deck36 .heading37 h1{font-size:20px}
+ .viewer .deck36 .floatInfo:has(.stockLabel37) .floatMeta{gap:0 4px;font-size:12px}
+ .stockLabel37{font-size:11px}
+ .viewer .reel:has(.bar27) .floatMedia .stage5 .gestureHint.afterQuote37{font-size:10.5px;gap:7px;padding-inline:8px}
+}
+@media(max-height:480px){
+ .viewer .reel .fallback37{top:calc(env(safe-area-inset-top) + 58px)}
+ .viewer .deck36 .heading37 h1{font-size:19px}
+ .stockLabel37{font-size:10.5px}
+}
+@media(prefers-reduced-motion:reduce){
+ .viewer .floatMedia .stage5 .gestureHint.afterQuote37{animation-fill-mode:forwards;opacity:0}
+}

@@ -1,0 +1,25 @@
+/* The two original cross variants are peers. Neither is chosen on entry. */
+.variants17 .metalChoice18{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px}
+.variants17 .metalChoice18 b{grid-column:1/-1;font-size:13.5px;line-height:1.3;font-weight:600;letter-spacing:-.015em}
+.variants17 .needMetal18 .metalChoice18 b{color:#99401c}
+.variants17 .metalChoice18 button{display:flex;align-items:center;justify-content:flex-start;gap:7px;width:100%;min-height:49px;padding:7px 11px;border:1px solid #ded9d3;border-radius:13px;font-size:13.5px;line-height:1.22;color:#3b332c;font-weight:550;letter-spacing:-.02em;text-align:left}
+.variants17 .metalChoice18 button strong{font-size:15px;font-weight:650;letter-spacing:-.02em;margin-left:auto;color:#211d18}
+.variants17 .metalChoice18 i{flex:none;display:grid;place-items:center;width:17px;height:17px;border-radius:50%;border:1px solid #9b938b}
+.variants17 .metalChoice18 svg{visibility:hidden;width:12px;height:12px;stroke-width:2.7}
+.variants17 .metalChoice18 button[aria-pressed=true]{border-color:#221b17;box-shadow:inset 0 0 0 .7px #221b17;background:#fcfaf7;color:#221b17}
+.variants17 .metalChoice18 [aria-pressed=true] i{background:#221b17;border-color:#221b17;color:#fff}
+.variants17 .metalChoice18 [aria-pressed=true] svg{visibility:visible}
+.variants17 .metalChoice18 button:focus-visible{outline:2px solid #7e512d;outline-offset:2px}
+.variants17 .shades8 button:active,.variants17 .metalChoice18 button:active{background:#f4eee7}
+.v6Panel .variants17 .opts8.needFinish10 .shades8{border-radius:0}
+.v6Panel.panel-variants:has(.metalChoice18):not(:has(.metalChoice18 [aria-pressed=true])) .fixed6 button{background:#f2eee9;color:#544537}
+@media(max-width:369px){
+ .variants17 .metalChoice18{gap:6px}
+ .variants17 .metalChoice18 button{font-size:12.25px;gap:4px;padding-inline:7px}
+ .variants17 .metalChoice18 button strong{font-size:13px}
+ .variants17 .metalChoice18 i{width:15px;height:15px}
+}
+@media(max-height:620px){
+ .variants17 .metalChoice18{row-gap:6px;margin-bottom:6px}
+ .variants17 .metalChoice18 button{min-height:44px}
+}

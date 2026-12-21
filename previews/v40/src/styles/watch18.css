@@ -1,0 +1,66 @@
+/* The left caption is one details target. Only Edit gets a separate touch area. */
+.viewer .reel:has(.floatMedia){--rail:calc(var(--bottom) + var(--summary18,72px) + 17px)}
+.viewer .floatMedia .floatingSummary{align-items:center;gap:11px}
+.viewer .floatingSummary .floatInfo{position:relative;flex:1;min-width:0;container-type:inline-size}
+.viewer .floatInfo h1{font-size:clamp(21px,6.15vw,27px);line-height:1.1;letter-spacing:-.035em}
+.viewer .floatInfo h1 button{position:static;min-height:31px;width:100%;display:flex;align-items:center;justify-content:flex-start;gap:6px;text-align:left;line-height:1.15;text-wrap:balance}
+.viewer .floatInfo .pieceName18{min-width:0;overflow-wrap:anywhere}
+.viewer .floatInfo .detailsTag18{flex:none;margin-inline:0}
+@container(max-width:217px){
+ .viewer .floatInfo .pieceName18{font-size:clamp(18px,calc((100cqi - 58px) / 6.7),1em)}
+ .viewer .floatInfo h1 button{gap:4px}
+}
+.viewer .floatInfo h1 button:after{position:absolute;inset:-6px -4px -7px;content:"";border-radius:10px;z-index:1}
+.viewer .floatInfo h1 button:focus-visible{outline:none}
+.viewer .floatInfo h1 button:focus-visible:after{outline:2px solid white}
+.viewer .floatInfo h1 button:hover .detailsTag18{text-decoration:underline;text-underline-offset:3px}
+.viewer .detailsTag18{display:inline-flex;align-items:center;gap:1px;vertical-align:middle;white-space:nowrap;margin:-2px 0 0;font:550 12px/1.4 DM,Arial,sans-serif;letter-spacing:-.01em;color:#f1e2d1}
+.viewer .floatInfo h1 .detailsTag18 svg{height:14px;width:14px;color:inherit;stroke-width:2}
+.viewer .floatMeta{padding-top:1px;row-gap:0}
+.viewer .floatMeta .fit18{flex-basis:100%;font-size:12.5px;letter-spacing:0;line-height:1.4;color:#f3e0cb}
+.viewer .floatMeta .editChoice17{z-index:2;position:relative}
+.viewer .floatMeta .editChoice17:after{inset:-5px -3px -13px}
+.viewer .floatingSummary .floatAction{min-height:46px;padding-inline:15px;gap:5px}
+.viewer .floatingSummary .floatAction[data-act^="variants:"]{padding-inline:13px}
+.viewer .floatMedia .gestureHint{
+ top:calc(env(safe-area-inset-top) + 68px);bottom:auto;left:50%;right:auto;
+ transform:translateX(-50%);width:max-content;max-width:97%;z-index:3;display:flex;
+ padding:8px 14px;gap:16px;background:rgba(23,22,20,.65);border:1px solid #ffffff26;
+ border-radius:30px;font-size:12px;color:#fff;line-height:1.3;letter-spacing:-.01em;
+ backdrop-filter:blur(12px);animation:briefHint18 3.7s ease-out forwards
+}
+.viewer .floatMedia .gestureHint span{gap:4px;white-space:nowrap}
+.viewer .floatMedia .gestureHint svg{width:15px;height:15px}
+@keyframes briefHint18{0%{opacity:0}10%,78%{opacity:1}100%{opacity:0;visibility:hidden}}
+body:has(dialog[open]) .viewer .floatMedia .gestureHint{display:none}
+@media(prefers-reduced-motion:reduce){.viewer .floatMedia .gestureHint{animation:briefHint18 3.7s steps(1,end) forwards;opacity:1}@keyframes briefHint18{0%,99%{opacity:1}100%{opacity:0;visibility:hidden}}}
+.v6Panel.panel-details .action18{display:flex;flex-direction:column;align-items:stretch;gap:4px;padding-top:10px}
+.action18 .editSpec18{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;min-height:40px;color:#423729}
+.action18 .editSpec18 span{display:inline-flex;align-items:center;gap:4px;color:#854827;font-weight:600}
+.action18 .editSpec18 svg{width:16px;height:16px}
+.v6Panel.panel-details .action18 .cta{width:100%;flex:0 0 auto}
+.v6Panel.panel-details .action18:has(.editSpec18){padding-top:2px}
+.v6Panel.panel-details .body .scroll6.details11{padding-bottom:2px}
+@media(max-width:385px),(max-height:700px){
+ .viewer .floatMedia .floatingSummary{gap:8px}
+ .viewer .floatInfo h1{font-size:22px}
+ .viewer .floatInfo h1 button{min-height:28px}
+ .viewer .floatingSummary .floatAction{min-height:44px;padding-inline:13px}
+ .viewer .detailsTag18{font-size:11.5px}
+ .viewer .floatMeta .fit18{font-size:12px}
+ .viewer .floatMedia .gestureHint{top:calc(env(safe-area-inset-top) + 58px)}
+}
+@media(max-width:369px){
+ .viewer .floatMedia .floatingSummary .floatAction[data-act^="variants:"] svg{display:none}
+}
+@media(max-width:359px){
+ .viewer .floatInfo h1{font-size:19px}
+ .viewer .floatInfo h1 button{min-height:26px}
+ .viewer .detailsTag18{font-size:11px}
+ .viewer .floatInfo h1 .detailsTag18 svg{width:12px;height:12px}
+ .viewer .floatMedia .floatingSummary{gap:6px}
+ .viewer .floatMedia .floatingSummary .floatAction{font-size:12.5px;gap:3px;padding-inline:10px}
+ .viewer .floatMeta .fit18{font-size:11.5px;letter-spacing:-.01em}
+ .viewer .floatMedia .gestureHint{font-size:11.5px;gap:12px;padding:7px 11px}
+}
+@media(max-height:480px){.viewer .floatMedia .gestureHint{top:calc(env(safe-area-inset-top) + 46px);padding-block:5px}}

@@ -1,0 +1,20 @@
+/* Leave room for the raised center button and the iOS safe area. */
+.saved10 .savedDock35{bottom:var(--dock);padding:9px 14px 16px}
+.saved10 .savedDock35>div{display:grid;grid-template-columns:minmax(0,1.13fr) minmax(0,1fr);gap:9px}
+.savedDock35 a.cta,.savedDock35 .refine22{min-width:0;min-height:50px;padding:6px 8px;line-height:1.2}
+.savedDock35 a.cta span{display:grid;text-align:center;gap:2px}
+.savedDock35 a.cta small{font-size:11px;font-weight:450;letter-spacing:-.01em;color:#eee9e2}
+.savedDock35 a.cta svg{display:block;flex:none}
+.saved10 .boardActions{gap:10px}
+.saved10 .boardActions button{flex-shrink:0}
+.saved10 .board button,.saved10 .picker button{scroll-margin-bottom:84px}
+@media(max-width:389px){
+ .savedDock35 .refine22 svg{display:none}
+ .savedDock35 a.cta,.savedDock35 .refine22{font-size:13px;padding-inline:4px;gap:4px}
+}
+@media(max-width:348px){
+ .saved10 .savedDock35{padding-inline:10px}
+ .saved10 .savedDock35>div{gap:6px}
+ .savedDock35 a.cta svg{display:none}
+ .saved10 .boardActions{font-size:13px}
+}

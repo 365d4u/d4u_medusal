@@ -1,0 +1,58 @@
+/* SMS is always available. Both native disclosures are optional. */
+.v6Panel.panel-message:has(.fast20) .body .fast20>.floatChoices{margin:3px 0 0}
+.fast20 .optional19{border-top:0;border-bottom:1px solid var(--hair6)}
+.fast20 .optional19>summary{min-height:44px;gap:8px}
+.fast20 .optional19>summary .basis13{color:#5a534e;font-weight:400;font-size:12.5px;line-height:1.35;letter-spacing:-.01em}
+.fast20 .optional19>summary strong{display:flex;align-items:center;gap:3px;font-size:12px;color:#80502a;font-weight:600;white-space:nowrap}
+.fast20 .optional19>summary strong svg{height:14px;width:14px}
+.fast20 .extra19 .description6{margin-top:0}
+.fast20 .extra19 .metalLinks19{gap:0 12px}
+.fast20 .clear20:not([hidden]){display:flex;align-items:center;min-height:40px;gap:6px;font-size:13px;color:#70432a}
+.fast20 .clear20[hidden]{display:none}
+.fast20 .clear20 svg{width:15px;height:15px}
+.fast20 .extra19 .line6{width:100%;font-size:13px;min-height:44px}
+.v6Panel.panel-message .fast20>.quickOptions9{margin:0;border:0;padding:0}
+.v6Panel.panel-message .fast20 .options10{border:none;margin:0;padding:0}
+.v6Panel.panel-message .fast20 .options10>summary{min-height:45px;font-weight:550;align-items:center;padding:7px 0}
+.fast20 .options10>summary #note20{font-size:12.5px;font-weight:400;min-width:0}
+.fast20 .options10>summary svg{flex-shrink:0}
+.v6Panel .fast20 details.preflightFloat{border-block:1px solid #f2ebe5;margin:0 0 10px}
+.v6Panel .fast20 .preflightFloat summary{display:flex;justify-content:space-between;align-items:center;min-height:40px;font-size:13px}
+.v6Panel .fast20 .preflightFloat summary svg{height:15px;width:15px}
+.fast20 .options10 .linkNote18{padding-bottom:5px}
+.v6Panel .dock20{padding-top:14px;background:#fff}
+.v6Panel .dock20 .send19 strong{font-weight:600;font-size:15px;letter-spacing:-.015em}
+.v6Panel .dock20 .send19 span{color:#486452;font-weight:500}
+.v6Panel .dock20 .channels6{grid-template-columns:1.32fr 1.16fr .89fr;gap:7px}
+.v6Panel .dock20 .via6{padding-inline:0;gap:4px;min-height:50px;font-size:13.5px;letter-spacing:-.012em}
+.v6Panel .dock20 .via6 span{border-radius:50%;width:22px;height:22px;color:#247859;background:transparent}
+.v6Panel .dock20 .via6.email span{color:#516783}
+.v6Panel .dock20 .via6.text{color:white;background:#162e24;border:1px solid #162e24;font-size:15px;font-weight:650;gap:6px}
+.v6Panel .dock20 .via6.text:hover,.v6Panel .dock20 .via6.text:active{background:#21543c;border-color:#21543c}
+.v6Panel .dock20 .via6.text span{color:#fff}
+.v6Panel .dock20 .via6 svg{width:20px;height:20px}
+.v6Panel .dock20 .handoff20{text-align:center;font-weight:400;color:#605954;font-size:12px;line-height:1.35;margin:9px 0 0;letter-spacing:-.008em}
+.dock20 #startDeposit19 button{margin-top:11px;background:#faf5ee;border:1px solid #eadaca;min-height:46px}
+.dock20 #startDeposit19[hidden]+.hint19{margin-top:11px;background:transparent;border-top:1px solid var(--hair6);border-radius:0;min-height:46px;font-size:12.5px}
+.profile .myDesigns20{margin-bottom:18px}
+.profile .summaryrow.designRow20{gap:11px;padding:10px;margin-block:5px;border-radius:16px;background:#f7f4ee}
+.profile .designRow20 img{width:50px;height:55px;object-fit:cover;border-radius:10px}
+.profile .designRow20 b{display:block;font-size:14px}
+.profile .myDesigns20 small{color:#6e6257;font-size:12px;line-height:1.4}
+@media(max-width:380px),(max-height:700px){
+ .v6Panel .dock20 .channels6{gap:6px;grid-template-columns:1.22fr 1.2fr .88fr}
+ .v6Panel .dock20 .via6{min-height:46px;font-size:12px;gap:3px}
+ .v6Panel .dock20 .via6.text{font-size:14px;gap:5px}
+ .v6Panel .dock20 .via6 svg,.v6Panel .dock20 .via6 span{height:18px;width:18px}
+ .v6Panel .dock20 .handoff20{font-size:11.8px;margin-top:7px}
+ .v6Panel .dock20{padding-top:10px}
+ .dock20 #startDeposit19 button,.dock20 #startDeposit19[hidden]+.hint19{margin-top:8px;min-height:44px}
+ .v6Panel .fast20 .optional19>summary .basis13{font-size:12px}
+}
+@media(max-width:350px){
+ .v6Panel .dock20 .channels6{gap:4px}
+ .v6Panel .dock20 .via6{font-size:11.5px}
+ .v6Panel .dock20 .via6.text{font-size:13px}
+ .v6Panel .dock20 .via6 svg,.v6Panel .dock20 .via6 span{height:16px;width:16px}
+ .v6Panel .dock20 .handoff20{font-size:11.5px}
+}

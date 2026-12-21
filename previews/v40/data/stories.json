@@ -1,0 +1,254 @@
+[
+  {
+    "key": "2026-09-22",
+    "title": "Sep 22, 2026",
+    "items": [
+      {
+        "id": "CD26JUL1393",
+        "title": "AGS Initials",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26AUG1242",
+        "title": "Marquise Bracelet",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26AUG1026",
+        "title": "Crowned Jesus Pendant",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      }
+    ]
+  },
+  {
+    "key": "2026-09-11",
+    "title": "Sep 11, 2026",
+    "items": [
+      {
+        "id": "CD26JUL1308",
+        "title": "Winged S",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26JUL1195",
+        "title": "Green Character Pendant",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26AUG0097",
+        "title": "Skull Medallion",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      }
+    ]
+  },
+  {
+    "key": "2026-09-07",
+    "title": "Sep 7, 2026",
+    "items": [
+      {
+        "id": "CD25JAN657",
+        "title": "Teddy Bear Chain",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26AUG0182",
+        "title": "Bull & Script Pendant",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26JUL0111",
+        "title": "Cuban Charm Bracelet",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26JUL0648",
+        "title": "Octagon Medallion",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      }
+    ]
+  },
+  {
+    "key": "2026-09-01",
+    "title": "Sep 1, 2026",
+    "items": [
+      {
+        "id": "CD26APR1229",
+        "title": "Boxing Shorts Pendant",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26JUN1289",
+        "title": "Purple Passport Pendant",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26AUG0344",
+        "title": "Gothic Initials",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26JUL1030",
+        "title": "Barbell Pendant",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD23JUN106",
+        "title": "Shield Pendant",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      }
+    ]
+  },
+  {
+    "key": "2026-08-29",
+    "title": "Aug 29, 2026",
+    "items": [
+      {
+        "id": "CD26AUG0426",
+        "title": "Hearts & Names",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26JUL1246",
+        "title": "Iced Clasp",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      },
+      {
+        "id": "CD26AUG0086",
+        "title": "Oval Monogram",
+        "view": "photo",
+        "video": false,
+        "kind": "Completed order"
+      }
+    ]
+  },
+  {
+    "key": "reviews",
+    "title": "Reviews",
+    "items": [
+      {
+        "id": "note3",
+        "title": "Script name necklace",
+        "view": "note3",
+        "video": false,
+        "kind": "Customer review"
+      },
+      {
+        "id": "note1",
+        "title": "Silver-tone pendant",
+        "view": "note1",
+        "video": false,
+        "kind": "Customer review"
+      },
+      {
+        "id": "note5",
+        "title": "Two-tone portrait pendant",
+        "view": "note5",
+        "video": false,
+        "kind": "Customer review"
+      },
+      {
+        "id": "note2",
+        "title": "Round gold-tone pendant",
+        "view": "note2",
+        "video": false,
+        "kind": "Customer review"
+      },
+      {
+        "id": "note6",
+        "title": "Custom pendants",
+        "view": "note6",
+        "video": false,
+        "kind": "Customer review"
+      },
+      {
+        "id": "note4",
+        "title": "Gold-tone charm bracelet",
+        "view": "note4",
+        "video": false,
+        "kind": "Customer review"
+      },
+      {
+        "id": "note7",
+        "title": "Silver-tone pendant and chain",
+        "view": "note7",
+        "video": false,
+        "kind": "Customer review"
+      }
+    ]
+  },
+  {
+    "key": "making",
+    "title": "Making",
+    "items": [
+      {
+        "id": "h23",
+        "title": "The first sketch",
+        "view": "sketch",
+        "video": false,
+        "kind": "Illustration · Demo"
+      },
+      {
+        "id": "h23",
+        "title": "Shaping the letter",
+        "view": "study",
+        "video": false,
+        "kind": "3D illustration · Demo"
+      },
+      {
+        "id": "h23",
+        "title": "Setting the stones",
+        "view": "bench",
+        "video": false,
+        "kind": "AI preview"
+      },
+      {
+        "id": "h23",
+        "title": "The finished pendant",
+        "view": "photo",
+        "video": false,
+        "kind": "Product photo"
+      },
+      {
+        "id": "h23",
+        "title": "See it in motion",
+        "view": "video",
+        "video": true,
+        "kind": "Product video"
+      }
+    ]
+  }
+]

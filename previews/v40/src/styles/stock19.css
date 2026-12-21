@@ -1,0 +1,26 @@
+/* The same purchase sheet serves the product name and the option picker. */
+.v6Panel .scroll6.variants17.stock19{padding-bottom:0}
+.stock19 .identity6 small{line-height:1.4;text-wrap:pretty}
+.stock19.single19 .identity6 img{width:72px;height:76px;flex:none}
+.stock19 .check17{margin:4px 0 0}
+.stock19 .check17 button{min-height:40px}
+.stock19 .details11{margin-top:12px}
+.stock19 .check17+.details11{margin-top:3px}
+.stock19 .details11 .row11 summary,.stock19 .details11 .next11{min-height:48px;font-size:14px}
+.stock19 .sectionBody11{padding:0}
+.stock19 .stockInfo11{margin:0 0 12px}
+.stock19 .text11{min-height:44px;text-align:left}
+.stock19 .specTable11{margin-bottom:5px}
+.stock19 :is(.next11,.text11)>svg{flex:none}
+.stock19 .row11 summary:focus-visible{outline:2px solid #7e512d;outline-offset:-2px}
+/* Earlier option sheets dimmed their action until a finish was selected. */
+.v6Panel.panel-variants:has(.stock19.single19) .fixed6 button.cta{background:#1b1917;color:white}
+@media(max-width:360px),(max-height:650px){
+ .v6Panel .scroll6.variants17.stock19{padding-top:10px}
+ .stock19 .identity6{gap:10px;margin-bottom:10px}
+ .stock19 .identity6 strong{font-size:16px}
+ .stock19 .identity6 small{font-size:12px;line-height:1.32}
+ .stock19.single19 .identity6 img{width:58px;height:62px}
+ .stock19 .details11 .row11 summary,.stock19 .details11 .next11{min-height:44px;font-size:13.5px;gap:8px}
+ .stock19 .check17,.stock19 .check17+.details11{margin-top:1px}
+}

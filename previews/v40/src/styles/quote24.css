@@ -1,0 +1,9 @@
+/* Keep reference details readable, especially on narrow screens. */
+.v6Panel .prompt11 p#quickPrompt9{white-space:pre-line;overflow-wrap:anywhere}
+.d20Panel .d20Gallery img{display:block}
+.d20Panel .d20Gallery button{flex:none}
+.d20Panel .d20Gallery small{line-height:1.3}
+@media(max-width:359px){
+ .d20Panel .d20Gallery small{font-size:11.5px}
+ .d20Panel .d20Gallery button img{width:44px;height:44px}
+}

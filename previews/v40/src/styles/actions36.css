@@ -1,0 +1,88 @@
+/* V36. One compact caption and two independent, full-size touch targets.
+   Scope all offsets to product reels so customer stories keep their own layout. */
+.viewer .reel:has(.deck36){
+ --bottom:max(14px,calc(env(safe-area-inset-bottom) + 5px));
+ --rail:calc(var(--bottom) + var(--summary18,101px) + 7px)
+}
+.viewer .floatMedia .floatingSummary.deck36{
+ display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:9px;
+ left:max(15px,env(safe-area-inset-left));right:max(15px,env(safe-area-inset-right))
+}
+.viewer .deck36 .floatInfo{width:100%;justify-self:start;max-width:100%}
+.viewer .deck36 .floatInfo h1{font-size:clamp(22px,6.15vw,26px);line-height:1.12}
+.viewer .deck36 .floatInfo h1 button{min-height:27px;gap:6px;width:auto;max-width:100%}
+.viewer .deck36 .floatInfo h1 button:after{inset:-4px 0}
+.viewer .deck36 .floatInfo h1 .detailsTag18{display:inline-flex;align-items:center;color:#fff}
+.viewer .deck36 .floatInfo h1 .detailsTag18 svg{width:16px;height:16px;stroke-width:2.1}
+.viewer .deck36 .floatMeta{
+ align-items:baseline;font:450 13px/1.32 DM,Arial,sans-serif;letter-spacing:-.012em;
+ gap:0 6px;color:#f7f4f2;padding-top:2px;text-shadow:0 1px 6px #170d0799
+}
+.viewer .deck36 .floatMeta strong{font:650 14.5px/1.32 DM,Arial,sans-serif;letter-spacing:-.01em}
+.viewer .deck36 .floatMeta small{align-self:center;color:#f6dabb;background:#ffc88a20;border-radius:5px;font:550 10.5px/1.2 DM,Arial,sans-serif;letter-spacing:.005em;margin-left:1px;padding:2px 5px}
+.viewer .deck36 .floatMeta i{color:#d1c7bd}
+.viewer .floatMedia:has(.deck36) .stage5:after{
+ height:calc(var(--rail) + 103px);background:linear-gradient(0deg,#080705f7 0%,#0d0a08bf 39%,#09070558 67%,transparent 100%)
+}
+.viewer .floatMedia:has(.deck36) .pager10{bottom:calc(var(--rail) - 3px)}
+.viewer .floatMedia:has(.deck36) .toggle5.on{bottom:calc(var(--rail) - clamp(28px,7dvh,68px))}
+.actions36{
+ display:grid;width:100%;min-width:0;grid-template-columns:repeat(2,minmax(0,1fr));
+ gap:10px;pointer-events:auto;align-items:stretch
+}
+.actions36:has(>:only-child){grid-template-columns:minmax(0,1fr)}
+.actions36 .action36{
+ display:flex;gap:7px;padding:0 6px;justify-content:center;align-items:center;min-width:0;min-height:47px;
+ box-sizing:border-box;font:650 15px/1.22 DM,Arial,sans-serif;letter-spacing:-.02em;
+ text-decoration:none;border-radius:32px;border:1px solid transparent;cursor:pointer;text-shadow:none;
+ -webkit-tap-highlight-color:transparent;touch-action:manipulation;transition:transform .14s ease-out,opacity .14s ease-out
+}
+.actions36 .action36 svg{width:18px;height:18px;stroke-width:2;flex:none}
+.actions36 [data-label36]+svg{width:16px;height:16px;margin-inline:-4px -5px}
+.viewer .deck36 .main36{color:#181512;background:#fff}
+.viewer .deck36 .alt36{background:#1917159c;border-color:#ffffffa3;color:#fff;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.actions36 .action36:active{transform:scale(.975);opacity:.86}
+.actions36 .action36:focus-visible,.depositMetals36 button:focus-visible{outline:3px solid #dc9955;outline-offset:2px}
+#modal.panel-variants .sheetBuy36 .main36{background:#1c1916;color:#fff}
+#modal.panel-variants .sheetBuy36 .alt36{background:white;color:#1d1a18;border-color:#a89f96}
+.summarySku36{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:9px}
+.summarySku36 .identity6{min-width:0;flex:1;margin:0}
+.summarySku36>strong{font-size:16px;letter-spacing:-.03em;text-align:right;max-width:29%;line-height:1.25}
+#modal .chooseDeposit36{padding-block:12px max(18px,env(safe-area-inset-bottom))}
+.chooseDeposit36 .identity6{margin:0}
+.chooseDeposit36 .identity6 img{height:58px;width:58px;border-radius:11px}
+.chooseDeposit36 p{margin:15px 0 20px;font-size:14px;line-height:1.4}
+.priceHeading36{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;color:#70655a;font-size:12px;font-weight:500}
+.depositMetals36{display:grid;gap:9px}
+.depositMetals36 button{
+ display:flex;width:100%;align-items:center;gap:12px;text-align:left;justify-content:space-between;min-height:66px;
+ padding:9px 12px;border:1px solid #e1dbd4;border-radius:16px;font-size:15px;font-weight:600;line-height:1.3
+}
+.depositMetals36 button:active{background:#f9f6f2;border-color:#c3a27d}
+.depositMetals36 button strong{margin-left:auto;font-size:17px;font-weight:650;letter-spacing:-.03em}
+.depositMetals36 button svg{width:17px;height:17px;margin-left:-6px}
+.depositMetals36 button small{display:block;font-size:12px;font-weight:450;color:#6e655c;margin-top:2px}
+.metal36{width:28px;height:28px;flex:none;box-shadow:inset 0 0 0 1px #47290620,inset 0 2px 6px #fff5;border-radius:50%}
+.metal36.brass36{background:linear-gradient(135deg,#a97434,#f6dea1 36%,#c8984c 58%,#edd091)}
+.metal36.silver36{background:linear-gradient(135deg,#80838c,#f9fbff 36%,#a3a4ab 58%,#e4e5e9)}
+.afterPick36{display:block;margin-top:14px;font:450 12px/1.4 DM,Arial,sans-serif;color:#655f59;text-align:center}
+@media(max-width:360px),(max-height:670px){
+ .viewer .floatMedia .floatingSummary.deck36{left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));gap:7px}
+ .viewer .reel:has(.deck36){--bottom:max(10px,calc(env(safe-area-inset-bottom) + 4px));--rail:calc(var(--bottom) + var(--summary18,95px) + 5px)}
+ .viewer .deck36 .floatInfo h1{font-size:21px}
+ .viewer .deck36 .floatMeta{font-size:12px;gap:0 4px;padding-top:1px}
+ .viewer .deck36 .floatMeta strong{font-size:13px}
+ .actions36{gap:8px}
+ .actions36 .action36{font-size:14px;min-height:44px;gap:5px}
+ .actions36 .action36 svg{width:16px;height:16px}
+ .depositMetals36 button{min-height:56px;gap:9px}
+ .chooseDeposit36 p{margin:10px 0 13px}
+}
+@media(orientation:landscape) and (min-width:560px) and (max-height:520px){
+ .viewer .floatMedia .floatingSummary.deck36{grid-template-columns:minmax(0,1fr) minmax(282px,44%);align-items:center;gap:10px}
+ .viewer .deck36 .floatMeta{font-size:12px}
+ .viewer .deck36 .floatInfo h1{font-size:20px}
+ .viewer .reel:has(.deck36){--rail:calc(var(--bottom) + var(--summary18,50px) + 5px)}
+ .viewer .floatMedia:has(.deck36) .pager10{width:40%}
+}
+@media(prefers-reduced-motion:reduce){.actions36 .action36{transition:none}}

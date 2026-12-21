@@ -1,0 +1,81 @@
+/* The metal comparison shares the same buttons in the dark viewer and light detail sheet. */
+.compare13{--edge:#423e39;--surface:#1e1c1a;--selected:#332a21;--highlight:#f6cea0;--muted:#d4cec7;--mutedbg:#372b20;margin-top:10px;letter-spacing:-.015em}
+.v6Panel .compare13{--edge:#ded8d2;--surface:#fff;--selected:#fcf4e9;--highlight:#814616;--muted:#63594e;--mutedbg:#f8eddf;color:#211c16}
+.compare13 button{font:inherit;color:inherit;letter-spacing:inherit;margin:0}
+.compare13 :is(.caption13,.premiumLink13 button,.original13,.original13 button,.tier13){display:flex;align-items:center}
+.caption13{justify-content:space-between;margin-bottom:6px;font-size:13px}
+.caption13 b{font-weight:600}
+.compare13 small{font-weight:550;font-size:11px;color:var(--highlight);background:var(--mutedbg);padding:2px 6px;line-height:1.25;border-radius:5px}
+.tiles13{display:grid;gap:9px;grid-template-columns:1fr 1fr}
+.compare13 .tier13{justify-content:flex-start;gap:7px;min-height:48px;padding:7px 11px;font-size:13.5px;font-weight:500;line-height:1.24;text-align:left;border:1px solid var(--edge);border-radius:13px;background:var(--surface)}
+.compare13 .tier13[aria-pressed=true],.original13 button[aria-pressed=true]{box-shadow:inset 0 0 0 .5px var(--highlight);border-color:var(--highlight);background:var(--selected)}
+.tier13 small{display:block;padding:0;background:none}
+.swatch13{width:17px;height:17px;flex:none;border-radius:50%;background:linear-gradient(135deg,#9d582c,#edb375 33%,#fff0c4 45%,#c18a49 71%,#e9c191);box-shadow:inset 0 0 0 .5px #7c6c5233;display:grid;place-items:center}
+.tier13:last-child .swatch13{background:linear-gradient(135deg,#89949c,#e5ecf1 31%,#fff 45%,#a2abb0 73%,#ced6de)}
+.swatch13 svg{width:13px;height:13px;stroke-width:3.1;color:#160f0a}
+.compare13 [aria-pressed=false] svg{visibility:hidden}
+.tier13 strong{margin-left:auto;font-variant-numeric:tabular-nums;letter-spacing:-.025em;font-weight:650;font-size:17px}
+.original13{gap:6px;margin:0 0 10px;font-size:12px;color:var(--muted)}
+.original13>span{margin-right:3px;font-weight:550}
+.original13 button{border:1px solid var(--edge);border-radius:10px;gap:5px;justify-content:center;flex:1;min-height:39px;line-height:1.2;padding:4px 6px}
+.original13 button b{font-weight:650;font-size:14px}
+.original13 button[aria-pressed=true]{color:var(--highlight)}
+.original13 button svg{width:14px;height:14px;stroke-width:2.6}
+.original13 button[aria-pressed=false] svg{display:none}
+.compare13 .premiumLink13 button{gap:4px;font-size:12.5px;line-height:1.3;text-align:left;min-height:41px;padding:3px 0;color:var(--muted)}
+.premiumLink13 b{font-weight:600;color:var(--highlight)}
+.premiumLink13 svg{width:15px;height:15px;color:var(--highlight)}
+.premiumLink13 button:hover b{text-decoration:underline}
+.compare13 .basis13{color:var(--muted);font-size:12.5px;line-height:1.35;margin:8px 0 0}
+.viewer .compare13+.watchActions{margin-top:3px}
+.viewer .compare13+.stock8{border-top:1px solid #ffffff20}
+.viewer .compare13+.stock8 button.checkSpec11{margin:0;font-size:12px;min-height:31px}
+.viewer .compare13+.stock8 .under9{min-height:36px}
+.viewer .compare13~.opts8{margin-bottom:4px}
+.details11 .price11 span:before{display:none}
+.panel-details .compare13{margin:7px 0 0}
+@media(max-width:376px){
+ .compare13 .tier13{font-size:13px;gap:5px;padding:6px 8px}
+ .compare13 .tier13 strong{font-size:16px}
+ .tiles13{gap:6px}
+ .original13{gap:4px}
+ .original13 button{gap:4px;padding-inline:3px}
+ .compare13 .premiumLink13 button{font-size:12px;gap:3px}
+}
+@media(max-width:345px){
+ .swatch13{width:14px;height:14px}
+ .compare13 .tier13{padding-inline:6px;font-size:12px}
+ .compare13 .tier13 strong{font-size:15px}
+ .original13{font-size:11.5px}
+ .compare13 .premiumLink13 button{letter-spacing:-.03em;font-size:11.5px}
+ .premiumLink13 svg{display:none}
+}
+@media(max-height:739px){
+ .compare13{margin-top:6px}
+ .compare13 .tier13{min-height:44px;padding-block:4px}
+ .compare13 .premiumLink13 button{min-height:34px}
+ .original13{margin-bottom:6px}
+ .original13 button{min-height:35px}
+ .viewer .viewFoot:has(.compare13) .pager10{margin:0;min-height:32px}
+ .viewer .viewFoot:has(.compare13) .pager10 :is(.views,.similar10,.icon){height:34px;min-height:0}
+ .viewer .compare13+.stock8 .under9 button{min-height:31px}
+ .viewer .compare13+.stock8 .under9{min-height:32px}
+ .viewer .compare13+.stock8 button.checkSpec11{min-height:28px}
+}
+@media(max-height:620px) and (max-width:589px){
+ .reel:has(.compare13) .stage6{min-height:185px}
+ .viewer .viewFoot:has(.compare13){max-height:calc(100dvh - 185px);overflow-y:auto;touch-action:pan-y}
+ .viewer .viewFoot:has(.compare13) .watchActions{position:sticky;bottom:0;background:#100f0e}
+ .viewer .reel:has(.compare13) .social6{gap:0;bottom:5px}
+}
+.ck8-eyebrow.demoCart13{color:#895321}
+.ck8-eyebrow.demoCart13 span{background:#965921}
+#hits .summaryrow img{height:78px;width:min(22vw,78px);border-radius:10px}
+#hits .summaryrow{gap:12px}
+#hits .summaryrow>div{min-width:0}
+#hits .summaryrow small{font-size:12px;line-height:1.4;color:#75522d}
+#hits .summaryrow .stockSearch13{color:#22604f}
+.searchRates13{display:flex;align-items:center;flex-wrap:wrap;gap:2px 12px;margin-top:4px;font-size:13px;line-height:1.38;letter-spacing:-.01em}
+.searchRates13 span{white-space:nowrap}
+@media(max-width:355px){#hits .summaryrow{gap:9px}.searchRates13{font-size:12px;gap:2px 8px}}
+@media(max-width:589px) and (max-height:620px){.viewer .reel:has(.compare13) .viewFoot .optsNote8 span{display:none}}

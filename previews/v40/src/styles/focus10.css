@@ -1,0 +1,75 @@
+/* One primary action per piece. Shared product and completed-order viewer. */
+.viewer .counter5{gap:0;left:50%;background:transparent;backdrop-filter:none;max-width:none}
+.viewer .counter5 small{font-size:11px;letter-spacing:.05em;font-weight:500;color:#f4efeb;text-shadow:0 1px 4px #000;white-space:nowrap;min-width:45px;margin:0}
+.viewer .counter5 button{height:42px;color:#f6efe6;text-shadow:0 1px 2px #000}
+.viewer .viewBar .counter5 svg{height:16px;width:16px;filter:drop-shadow(0 1px 3px #0007)}
+.viewer .viewBar .help5{padding:0 12px;gap:6px}
+.viewer .viewBar .tools8 button,.viewer .viewBar .help5{background:#17141275;border:1px solid #fff2}
+.viewer .viewBar .tools8{gap:6px}
+.viewer .social6{bottom:20px;gap:9px}
+.viewer .expand6{bottom:20px}
+.viewer .stage5 .focused{bottom:0}
+.viewer .gestureHint{left:50%;transform:translateX(-50%);right:auto;white-space:nowrap;bottom:22px;padding:8px 13px;background:#14120fc4;border-radius:24px;gap:12px;color:#fff;font-size:11px;animation:hint10 3.2s both}
+@keyframes hint10{0%,72%{opacity:1}100%{opacity:0;visibility:hidden}}
+.viewer .pager10{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-block:1px 5px;min-height:40px}
+.viewer .pager10 .views{height:40px;gap:0;margin-left:-9px}
+.viewer .pager10 .views>.icon{width:34px;height:40px}
+.pager10 .dots5 button{width:clamp(18px,5.4vw,24px)}
+.viewer .similar10,.viewer .detailsLink6{white-space:nowrap;color:#e6e1dc;font-size:13px;font-weight:500;letter-spacing:-.01em;display:inline-flex;align-items:center;justify-content:flex-end;gap:4px;border:0;background:transparent;border-radius:0;padding:0;min-height:40px}
+.viewer .similar10{font-size:12px;color:#d5cec7;margin-left:auto}
+.viewer .similar10 svg,.viewer .detailsLink6 svg{width:15px;height:15px}
+.viewer :is(.detailsLink6,.similar10):hover{text-decoration:underline}
+.viewer .viewFoot .piece6{gap:9px}
+.viewer .viewFoot .detailsLink6{margin-top:-2px;min-width:60px}
+.viewer .viewFoot .piece6 h1{font-size:clamp(26px,7.5vw,34px);text-wrap:balance;line-height:1.08;letter-spacing:-.04em;text-align:left}
+.viewer .viewFoot .summary6{font-size:13px;gap:5px;margin-top:6px}
+.viewer .watchActions{margin-top:14px}
+.viewer .stock8+.watchActions,.viewer .opts8+.watchActions{margin-top:6px}
+.viewer .watchActions .make5{width:100%;min-height:51px;color:#13110f;flex:auto}
+.viewer .watchActions .make5:active{background:#e4ded7}
+.viewer .stock8 .fast9{gap:4px}
+.viewer .stock8 .fast9 span{font-variant-numeric:tabular-nums}
+.viewer .stock8 .fast9 svg:last-child{display:none}
+.viewer .stock8 .under9{gap:0 4px}
+.orders10 .caseMeta10{display:flex;align-items:center;gap:6px;padding:19px 0 9px;color:#f3cfaa;font-size:12px;letter-spacing:.01em}
+.caseMeta10 svg{width:16px;height:16px}
+.orders10 .watchActions{margin-top:20px}
+.caseInfo10 p{color:var(--text6);font-size:14px;line-height:1.55;margin:12px 0 6px}
+.caseInfo10 h3{font-size:16px;margin-top:19px}
+.caseInfo10 h3+p{margin-top:6px}
+.viewer .viewFoot .stock8>span{font-size:12.5px}
+@media(max-height:700px), (max-width:370px){
+ .viewer .watchActions{margin-top:11px}
+ .viewer .viewFoot .piece6 h1{font-size:clamp(22px,6.8vw,28px)}
+ .viewer .viewFoot .summary6{margin-top:3px;font-size:12px}
+ .viewer .viewFoot .piece6{gap:6px}
+ .viewer .viewFoot .detailsLink6{margin-top:-6px}
+ .viewer .pager10,.viewer .pager10 .views{height:35px;min-height:35px;margin-block:0 2px}
+ .viewer .watchActions .make5{min-height:46px}
+ .viewer .social6{bottom:14px}
+ .viewer .viewBar .help5{padding:0;width:39px}
+}
+@media(max-width:366px){
+ .viewer .viewBar{padding-inline:9px}
+ .viewer .viewBar .tools8{gap:3px}
+ .viewer .counter5{left:53%}
+ .viewer .viewFoot .stock8 .fast9 svg{display:none}
+ .viewer .stock8 .under9 button{letter-spacing:-.035em;font-size:11.5px}
+ .viewer .pager10 .views>.icon{width:28px}
+ .viewer .gestureHint{padding:7px 10px;font-size:10px}
+}
+@media(max-width:390px) and (min-height:701px){
+ .viewer .viewBar .help5{width:auto}
+ .viewer .viewBar .help5 span{display:inline}
+}
+@media(max-width:352px) and (min-height:701px){
+ .viewer .viewBar .help5 span{display:none}
+ .viewer .viewBar .help5{width:38px}
+}
+@media(max-height:520px) and (min-width:590px){
+ .viewer .stage6{height:100%}
+ .viewer .viewFoot .watchActions{width:100%}
+ .viewer .pager10 .views>.icon{width:25px}
+ .pager10 .dots5 button{width:17px}
+}
+@media(prefers-reduced-motion:reduce){.viewer .gestureHint{animation:none}}

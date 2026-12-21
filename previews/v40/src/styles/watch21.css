@@ -1,0 +1,30 @@
+/* A small contact strip floats above the same purchase controls on every view. */
+.viewer .reel:has(.floatMedia){touch-action:pan-x pinch-zoom;--rail:calc(var(--bottom) + var(--summary18,63px) + 18px)}
+.viewer .floatMedia .stage5{touch-action:pinch-zoom}
+.viewer .floatMedia .stage5:after{height:clamp(185px,32%,285px);background:linear-gradient(0deg,#090705e8,rgba(9,6,4,.62) 47%,transparent)}
+.viewer .floatMedia .pager10{width:calc(100% - 126px);bottom:var(--rail);height:auto;filter:none;z-index:3;pointer-events:none}
+.viewer .floatMedia #pager5{display:flex;justify-content:center;width:100%;min-width:0}
+.group21{display:flex;max-width:100%;min-width:0;flex-direction:column;align-items:center;gap:4px}
+.caption21{max-width:100%;display:flex;justify-content:center;align-items:center;gap:7px;color:#fff;font-size:11.5px;line-height:1.25;font-weight:500;letter-spacing:.003em;text-shadow:0 1px 4px #0008}
+.caption21 span:first-child{overflow-wrap:anywhere;text-align:center}
+.caption21 span+span{flex:none;color:#eee7de;font-size:11px;font-variant-numeric:tabular-nums}
+.strip21{position:relative;max-width:100%;min-width:0;display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;background:#16131280;backdrop-filter:blur(9px);border-radius:14px;pointer-events:auto}
+.strip21::-webkit-scrollbar{display:none}
+.viewer .reel .strip21 button{width:44px;height:44px;display:grid;place-items:center;flex:none;touch-action:pan-x pinch-zoom;padding:0}
+.strip21 button span{position:relative;display:block;width:36px;height:36px;border-radius:9px;opacity:.73}
+.strip21 button[aria-pressed=true] span{opacity:1;outline:2px solid #fff;outline-offset:1px}
+.strip21 button:focus-visible span{outline:2px solid #ffcf8e;outline-offset:1px}
+.strip21 img{height:100%;width:100%;object-fit:cover;display:block;border-radius:inherit;pointer-events:none}
+.strip21 svg{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:white;fill:white;background:#18110dde;width:22px;height:22px;border-radius:30px;padding:5px}
+.viewer .floatMedia .focused{padding-bottom:0}
+body:not(:has(dialog[open])) .viewer .floatMedia .stage5 .focused{bottom:clamp(28px,7dvh,68px)}
+.viewer .floatMedia .toggle5.on{bottom:calc(var(--rail) - clamp(28px,7dvh,68px))}
+body:has(dialog[open]) .viewer .floatMedia .pager10{pointer-events:none}
+@media(max-width:355px){.viewer .floatMedia .pager10{width:calc(100% - 112px)}.caption21{font-size:11px}}
+@media(max-height:500px) and (orientation:landscape){
+ .viewer .floatMedia .pager10{bottom:calc(var(--bottom) + 56px);width:calc(100% - 140px)}
+ .viewer .floatMedia .stage5 .focused{bottom:0!important}
+ .viewer .floatMedia .toggle5.on{bottom:var(--rail)}
+ .caption21{display:none}
+}
+@media(hover:hover){.strip21 button:hover span{opacity:1}}

@@ -1,0 +1,38 @@
+/* Keep the request terms and app handoff visible without opening the editor. */
+.v6Panel .terms18{
+ display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;
+ color:#5d4b39;font-size:13px;line-height:1.4;letter-spacing:-.012em;
+ margin:4px 0 7px
+}
+.terms18 svg{width:15px;height:15px;flex:none;color:#88613e}
+.terms18 strong{font-weight:600}
+.terms18 span:before{content:"·";margin-right:6px}
+.v6Panel .terms18+.floatChoices{margin-bottom:4px}
+.v6Panel .linkNote18,.v6Panel .fileNote18,.v6Panel .changeNote18{
+ font-size:12px;line-height:1.4;color:#695d54;margin:6px 0
+}
+.v6Panel .changeNote18{color:#7a492c}
+.v6Panel .linkNote18{padding-left:2px}
+.v6Panel .contactDock12 .send18{margin:0 0 10px;text-align:center;font-size:13px;line-height:1.4;font-weight:500;letter-spacing:-.01em;color:#433a32;text-wrap:balance}
+.v6Panel .contactDock12 .fileNote18{margin:8px 0 0;text-align:center}
+.v6Panel.panel-message:has(.floatChoices) .contactDock12{padding-top:10px}
+.v6Panel .quickSheet12:has(.terms18){padding-top:8px}
+.v6Panel .quickSheet12:has(.terms18) .options10>summary{gap:6px}
+.v6Panel .quickSheet12 .options10>summary svg{flex:none}
+@media(max-width:360px),(max-height:700px){
+ .v6Panel .contactDock12 .send18{font-size:12px;margin-bottom:7px}
+ .v6Panel .terms18{font-size:12px;gap:3px 5px;margin:3px 0 4px}
+ .terms18 span:before{margin-right:5px}
+ .v6Panel.panel-message:has(.floatChoices) .contactDock12{padding-top:8px}
+ .v6Panel .terms18+.floatChoices{margin-bottom:2px}
+}
+@media(max-width:349px){
+ .v6Panel .contactDock12 .send18{font-size:11.75px}
+ .terms18 svg{display:none}
+}
+
+@media(max-height:600px){
+ .v6Panel.panel-message:has(.terms18) .floatChoices .premium14{min-height:32px}
+ .v6Panel.panel-message:has(.terms18) .sheetHead{padding-bottom:3px}
+ .v6Panel.panel-message .quickSheet12:has(.terms18){padding-top:5px}
+}

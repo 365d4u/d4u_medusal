@@ -1,0 +1,51 @@
+/* Title opens the reference sheet. Leave the photo and gestures unobstructed. */
+.viewer .floatInfo h1 button{position:relative;max-width:100%;text-wrap:balance}
+.viewer .floatInfo h1 button:after{content:"";position:absolute;inset:-7px -3px -4px}
+.viewer .floatInfo h1 button:active{opacity:.68}
+.viewer .floatInfo h1 button svg{width:17px;height:17px;stroke-width:2.25}
+.viewer .floatMeta .editChoice17{font-size:12px;color:#ffdfbc;display:inline-flex;align-items:center;line-height:1.25;text-decoration:underline;text-decoration-color:#ffdfbca6;text-underline-offset:3px;position:relative;text-shadow:inherit}
+.viewer .editChoice17:after{content:"";position:absolute;inset:-6px -3px -11px}
+.viewer .reel:has(.editChoice17){--rail:calc(var(--bottom) + 101px)}
+.panel-details .body .scroll6.details11{padding-bottom:calc(6px + env(safe-area-inset-bottom))}
+.details11 .dimensions17{display:flex;gap:7px;align-items:center;margin:0 0 14px;font-size:13px;line-height:1.4;color:#5a524a}
+.dimensions17 svg{flex:none;width:16px;height:16px;color:#8c6a4b}
+.v6Panel .floatChoices .premium14{margin:1px 0 -3px;min-height:36px;font-weight:600}
+.v6Panel .scroll6.variants17{padding-top:13px}
+.variants17 .identity6{margin-bottom:16px}
+.variants17 .identity6 small{font-size:12.5px}
+.v6Panel .variants17 .opts8{display:flex;flex-direction:column;align-items:stretch;padding:0;border:0;gap:8px}
+.variants17 .optsRow8{display:contents}
+.variants17 .opts8 .optsRow8 .metal8{flex:none;margin:0 0 9px}
+.variants17 .opts8 .metal8>span{font-size:12px;top:8px;left:15px;color:#655b52;opacity:1}
+.variants17 .opts8 .metal8 select{height:59px;border-radius:13px;padding:18px 38px 0 14px;letter-spacing:-.015em;font-size:16px;font-weight:600}
+.variants17 .opts8 .metal8 svg{right:15px;width:18px}
+.variants17 .opts8 .optsNote8{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.variants17 .opts8 .optsNote8 b{font-size:13.5px;font-weight:600;letter-spacing:-.015em}
+.variants17 .optsNote8 span{color:#726961;font-size:11.5px}
+.variants17 .shades8{order:2;display:grid;grid-template-columns:repeat(auto-fit,minmax(20%,1fr));gap:7px}
+.variants17 .opts8.needFinish10 .shades8{box-shadow:none}
+.variants17 .shades8 button{color:#3b332c;border:1px solid #ded9d3;border-radius:13px;width:100%;height:78px;display:flex;align-items:center;flex-direction:column;justify-content:center;gap:10px;font-size:12px;font-weight:550;letter-spacing:-.025em}
+.variants17 .shades8 button i{width:27px;height:27px}
+.variants17 .shades8 button[aria-pressed=true]{border-color:#221b17;box-shadow:inset 0 0 0 .7px #221b17;background:#fcfaf7}
+.variants17 .shades8 button[aria-pressed=true] i{outline:1px solid #8d7255;outline-offset:2px}
+.check17{margin:8px 0 -4px}
+.check17 button{font-size:13px;color:#7b4827;min-height:36px;display:flex;align-items:center;gap:5px}
+.check17 svg{width:15px;height:15px}
+.v6Panel.panel-variants:not(:has(.shades8 [aria-pressed=true])) .fixed6 button{background:#f2eee9;color:#544537}
+@media(max-width:370px){
+ .variants17 .shades8{gap:5px}
+ .variants17 .shades8 button{font-size:11px}
+ .viewer .floatMeta .editChoice17{font-size:11px}
+ .viewer .floatInfo h1 button svg{width:14px}
+ .viewer .floatingSummary .floatAction[data-act^="variants:"]{padding-inline:10px;gap:3px}
+}
+@media(max-height:620px){
+ .variants17 .identity6 img{width:46px;height:47px}
+ .variants17 .identity6{margin-bottom:12px}
+ .variants17 .shades8 button{height:65px}
+ .variants17 .opts8 .metal8 select{height:51px}
+ .variants17 .opts8 .metal8>span{top:6px}
+ .v6Panel .variants17 .opts8{gap:6px}
+ .check17{margin-top:3px}
+}
+@media(max-height:460px){.viewer .reel:has(.editChoice17){--rail:calc(var(--bottom) + 72px)}}

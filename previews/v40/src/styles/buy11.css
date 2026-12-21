@@ -1,0 +1,32 @@
+/* Keep the bag close to its natural height when delivery options are folded. */
+dialog.v6Panel[open].panel-cart8[data-ck8-page="bag"]{height:fit-content}
+.panel-cart8[data-ck8-page="bag"] .ck8-amounts{margin:0 0 7px;padding-top:13px;border:0;gap:6px;font-variant-numeric:tabular-nums}
+.panel-cart8[data-ck8-page="bag"] .ck8-content{padding-bottom:12px}
+.ck11-delivery{margin-top:9px}
+#ck11-change{display:flex;align-items:center;gap:7px;width:100%;min-height:46px;padding:9px 11px;text-align:left;line-height:1.35;font-size:13px;font-weight:550;color:#382c25;background:#f7f4f0;border-radius:12px}
+#ck11-change svg{width:17px;height:17px;flex:none}
+#ck11-change svg:last-child{width:15px;height:15px}
+#ck11-change b{margin-left:auto;font-size:13px;color:#634524;font-weight:650}
+#ck11-change:focus-visible,.ck11-delivery label:has(input:focus-visible){outline:2px solid #76573e;outline-offset:2px}
+#ck11-change[aria-expanded="true"] svg:last-child{transform:rotate(180deg)}
+#ck11-options[hidden],#ck11-change[aria-expanded="false"] .ck11-title,#ck11-change[aria-expanded="true"] #ck11-arrives{display:none}
+#ck11-options{padding-top:2px;scroll-margin-bottom:6px}
+#ck11-options .ck9-loc{margin-top:12px}
+#ck11-options .ck9-loc label{margin:0;font-size:13px;color:#352e28;font-weight:550}
+#ck11-options .ck9-loc small{font-size:12px;color:var(--ck8-muted);font-weight:400}
+#ck11-options #ck9-place{margin:6px 0 0}
+#ck11-options .ck9-loc form{height:44px}
+#ck11-options .ck9-loc button{height:39px;width:39px}
+@media(max-width:365px){
+ #ck11-change{font-size:12px;padding-inline:9px;gap:5px}
+ #ck11-options .ck9-loc label{display:flex;align-items:flex-start;flex-direction:column;gap:1px}
+ .panel-cart8[data-ck8-page="bag"] .ck8-amounts .ck8-line{font-size:13px}
+}
+@media(max-height:660px){
+ .panel-cart8[data-ck8-page="bag"] .ck8-amounts{padding-top:9px;gap:4px}
+ .panel-cart8[data-ck8-page="bag"] .ck8-content{padding-bottom:8px}
+ .ck11-delivery{margin-top:7px}
+}
+@media(max-height:440px){
+ dialog.v6Panel[open].panel-cart8[data-ck8-page="bag"]{height:100dvh}
+}

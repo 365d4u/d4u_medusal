@@ -1,0 +1,34 @@
+/* Pricing context stays visible when both information sections are closed. */
+.quoteFirst12{display:flex;align-items:center;gap:6px;margin:4px 0 9px;color:#735034;font-weight:550;font-size:13px;line-height:1.35;letter-spacing:-.012em}
+.quoteFirst12 svg{width:15px;height:15px;flex:none}
+.details11 .process12{white-space:nowrap;text-decoration:underline;text-underline-offset:3px;color:#714023}
+.clients12{border-top:1px solid #e8e4de;padding-bottom:15px}
+.clientsTitle12,.clientsTitle12 small{display:flex;align-items:center;gap:5px}
+.clientsTitle12{min-height:46px;justify-content:space-between;color:#211e1b;font-size:14.5px;font-weight:600;letter-spacing:-.015em}
+.clientsTitle12 small{font-size:12.5px;font-weight:600;color:#7b4326;white-space:nowrap}
+.clientsTitle12 svg{height:15px;width:15px}
+.clients12>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.clients12>div a{display:block;overflow:hidden;aspect-ratio:1.14;border-radius:12px;background:#171615}
+.clients12>div img{display:block;object-fit:cover;width:100%;height:100%}
+.clients12>div a:active img{opacity:.8}
+.clientsTitle12:hover small{text-decoration:underline}
+.panel-details:has(.clients12) .description6{margin-bottom:10px}
+.details11:has(.clients12) .album6{margin-bottom:11px}
+.details11:has(.clients12) .links11{column-gap:15px}
+.details11:has(.clients12) .links11 button{min-height:40px}
+@media(max-height:750px){
+ dialog[open].panel-details.v6Panel:has(.clients12){max-height:89dvh}
+ .clients12{padding-bottom:11px}
+ .clientsTitle12{min-height:42px}
+ .clients12>div a{aspect-ratio:1.31}
+ .details11:has(.clients12) .album6 button{width:43px}
+ .details11:has(.clients12) .row11 summary{min-height:44px}
+ .quoteFirst12{margin:3px 0 5px}
+}
+@media(max-width:368px){
+ .quoteFirst12{font-size:12.5px}
+ .clientsTitle12{font-size:13.5px}
+ .details11:has(.clients12) .links11 button{font-size:12.5px}
+ .details11:has(.clients12) .links11{column-gap:11px}
+}
+@media(max-height:520px){dialog[open].panel-details.v6Panel:has(.clients12){max-height:98dvh}}
