@@ -322,6 +322,51 @@ test('checkout keeps all eligible payment methods selectable at and above the ol
   }
 })
 
+test('checkout mounts card OceanEmbeddedPanel inside the selected card drawer and hides compact card logos while selected', async t => {
+  const card = 'pp_oceanpayment_oceanpayment'
+  const paypal = 'pp_paypal_paypal'
+  const { render } = await checkout(t, {
+    fetchCheckoutPaymentMethods: async () => ({
+      methods: [
+        { id: paypal, label: 'PayPal', enabled: true },
+        { id: card, label: 'Debit or Credit Card Payment', enabled: true },
+      ],
+      ocean_sandbox: true,
+      ocean: { enabled: true, threshold: 1000, currency: 'usd' },
+    }),
+  })
+
+  // PayPal is selected by default: compact card badge shows in Card header and no Ocean panel mounts.
+  let tree = render()
+  let cardHeader = find(tree, n => n.props['data-testid'] === 'payment-method-' + card)
+  let cardOption = find(tree, n => n.props['data-testid'] === 'payment-option-' + card)
+  assert.ok(find(cardHeader, n => n.props.provider === card && n.props.compact === true))
+  assert.equal(find(tree, n => n.props.method === 'Credit Card'), undefined)
+
+  // Selecting Card hides the compact badge in header and renders the 9-brand strip + Ocean panel inside cardOption.
+  cardHeader.props.onClick()
+  tree = render()
+  cardHeader = find(tree, n => n.props['data-testid'] === 'payment-method-' + card)
+  cardOption = find(tree, n => n.props['data-testid'] === 'payment-option-' + card)
+  assert.equal(cardOption.props['data-selected'], true)
+  assert.equal(find(cardHeader, n => n.props.provider === card && n.props.compact === true), undefined)
+  assert.ok(find(cardOption, n => n.props.provider === card && !n.props.compact))
+  assert.ok(find(cardOption, n => n.props.method === 'Credit Card' && n.props.sandbox === true))
+
+  // Clearing email enforces Item 388 gate: Ocean panel unmounts from cardOption while 9-brand strip remains.
+  find(tree, n => n.props.id === 'checkout-email').props.onChange({ target: { value: '' } })
+  tree = render()
+  cardOption = find(tree, n => n.props['data-testid'] === 'payment-option-' + card)
+  assert.equal(find(tree, n => n.props.method === 'Credit Card'), undefined)
+  assert.ok(find(cardOption, n => n.props.provider === card && !n.props.compact))
+
+  // Switching back to PayPal restores compact card badge in Card header.
+  find(tree, n => n.props['data-testid'] === 'payment-method-' + paypal).props.onClick()
+  tree = render()
+  cardHeader = find(tree, n => n.props['data-testid'] === 'payment-method-' + card)
+  assert.ok(find(cardHeader, n => n.props.provider === card && n.props.compact === true))
+})
+
 for (const sync of [false, true]) {
   test('checkout confirms free shipping before enabling payment (save to account ' + sync + ')', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
