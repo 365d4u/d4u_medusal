@@ -82,6 +82,18 @@ class ProductionRelease(unittest.TestCase):
             run.assert_not_called()
             native.assert_not_called()
 
+    def test_backend_build_output_can_precede_but_never_replace_a_receipt(self):
+        command = deploy['biz_deploy']
+        success = {'ok': True, 'data': {'environment': 'production', 'code': 'VERIFIED'}}
+        build = 'Shared packages in sync.\r\nBackend build completed successfully\r\n'
+        with patch.dict(command.__globals__, biz_command=lambda: 'biz'), patch('subprocess.run') as run:
+            run.return_value = Mock(returncode=0, stdout=build + json.dumps(success) + '\r\n')
+            self.assertEqual(command('--yes', '--plan', 'b'*64), success)
+            run.return_value = Mock(returncode=0, stdout=json.dumps(success) + '\n' + build)
+            with self.assertRaisesRegex(SystemExit, 'Missing Biz receipt'):
+                command('--yes', '--plan', 'b'*64)
+            self.assertEqual(run.call_count, 2)
+
     def test_biz_publish_rechecks_and_pins_the_reviewed_main_plan(self):
         main = deploy['main']
         commit, pin = 'a' * 40, 'b' * 64

@@ -196,16 +196,18 @@ def biz_deploy(*options):
         [biz_command(), 'project', 'deploy', PROJECT, *options],
         cwd=ROOT, stdout=subprocess.PIPE, encoding='utf-8', env={**os.environ, 'PYTHONUTF8': '1'},
     )
+    # Backend build tools inherit stdout. Only Biz's final line is the release receipt.
+    receipt = result.stdout.rstrip().rpartition('\n')[2]
     try:
-        reply = json.loads(result.stdout)
+        reply = json.loads(receipt)
     except ValueError:
-        raise SystemExit('Invalid Biz response. Check biz start and biz context before retrying.') from None
+        raise SystemExit('Missing Biz receipt. Check release status before retrying.') from None
     if result.returncode or not isinstance(reply, dict) or reply.get('ok') is not True:
         error = reply.get('error') if isinstance(reply, dict) else None
         if isinstance(error, dict) and error.get('code') == 'MEDUSA_UNVERIFIED':
             print('MEDUSA_UNVERIFIED: verify the active release. Legacy directories require the '
                   'central Git baseline. See docs/production-deployment.md.', file=sys.stderr)
-        print(result.stdout.strip(), file=sys.stderr)
+        print(receipt, file=sys.stderr)
         raise SystemExit(result.returncode or 1)
     data = reply.get('data')
     if not isinstance(data, dict) or data.get('environment') != 'production':
