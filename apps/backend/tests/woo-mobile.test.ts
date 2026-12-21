@@ -429,6 +429,72 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     assert.equal(new Set(requests).size,1)
   })
 
+  await t.test('Paid invoice delivery details use the verified receipt only for authorized Woo devices', async () => {
+    const path=orders+'/200137'
+    const provider='pp_oceanpayment-afterpay_oceanpayment'
+    const shipping={first_name:'Sam',last_name:'Example',company:'A & B',address_1:'14 Test Street',address_2:'Unit <7>',
+      city:'Austin',province:'TX',postal_code:'78701',country_code:'us',phone:'+1 512 555 0123'}
+    const billing={...shipping,first_name:'Bill',address_1:'21 Billing Lane',phone:'555-0125'}
+    const contact={shipping_address:shipping,billing_address:billing,customer_id:null,owner_email:'',
+      email:'payer@example.invalid',currency_code:'usd',amount:'486.00'}
+    await db.exec(`
+      CREATE TABLE d4u_payment_contact(business_env text,session_id text,target_type text,target_id text,provider_id text,
+        collection_id text,payment_version text,contact_json jsonb);
+      CREATE TABLE d4u_payment_gateway_evidence(business_env text,session_id text,allocation_status text,target_type text,target_ref text);
+      INSERT INTO "order"(id,display_id,metadata,customer_id) VALUES
+        ('addr-order',200137,'{"is_invoice":true,"invoice_created_by":"other"}',NULL);
+      INSERT INTO order_summary(order_id,totals) VALUES ('addr-order','{"current_order_total":486}');
+      INSERT INTO order_payment_collection(order_id,payment_collection_id) VALUES ('addr-order','addr-collection');
+      INSERT INTO payment_collection(id,amount,captured_amount) VALUES ('addr-collection',486,486);
+      INSERT INTO d4u_content_record(id,key,payload) VALUES ('addr-inv','invoice:200137',
+        '{"amount":"486.00","order_id":"addr-order","display_id":200137,"payment_collection_id":"addr-collection","token":"${randomBytes(32).toString('hex')}"}');
+      INSERT INTO payment(id,payment_collection_id,payment_session_id,provider_id,amount,captured_at,data) VALUES
+        ('addr-paid','addr-collection','addr-session','${provider}',486,now(),
+         '{"invoice_payment_version":2,"binding":{"session_id":"addr-session"},"shipping_address":{"address_1":"untrusted"}}'),
+        ('addr-retry','addr-collection','failed-session','${provider}',486,NULL,
+         '{"shipping_address":{"address_1":"untrusted retry"}}');`)
+    await db.query(`INSERT INTO d4u_payment_contact VALUES ($1,'addr-session','invoice','addr-order',$2,'addr-collection','2',$3)`,
+      [process.env.BUSINESS_ENVIRONMENT||'test',provider,JSON.stringify(contact)])
+    await request(path,404,mobile)
+    await request(path+'/notes',404,mobile)
+    await db.exec(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["orders","invoices"],"create_invoices":true}' WHERE id='grant'`)
+    const detail=await get(path,mobile)
+    assert.equal(detail.shipping.first_name,'Sam')
+    assert.equal(detail.shipping.address_1,shipping.address_1)
+    assert.equal(detail.shipping.address_2,shipping.address_2)
+    assert.equal(detail.shipping.phone,shipping.phone)
+    assert.equal(detail.shipping.state,'TX')
+    assert.equal(detail.shipping.postcode,'78701')
+    assert.equal(detail.shipping.country,'US')
+    assert.equal(detail.billing.address_1,billing.address_1)
+    assert.equal(detail.billing.email,contact.email)
+    assert.equal(detail.customer_note,'')
+    assert.deepEqual(await get(path+'?_fields=shipping.city',mobile),{shipping:{city:'Austin'}})
+    assert.deepEqual((await get(orders+'?include=200137',mobile))[0].shipping,detail.shipping)
+    assert.equal((await get(path,service)).shipping.address_1,'')
+    const notes=await get(path+'/notes/',mobile)
+    const note=notes.find((n:any)=>n.author==='收件信息')
+    assert.equal(note.customer_note,false)
+    assert.equal(note.note,'收件人：Sam Example\n电话：+1 512 555 0123\n收件地址：A &amp; B, 14 Test Street, Unit &lt;7&gt;, Austin, TX 78701, US')
+    assert.doesNotMatch(JSON.stringify(notes),/Billing Lane|payer@|untrusted|addr-session|wc_order_/)
+    assert.deepEqual(await get(path+'/notes/',mobile),notes)
+    await request(path+'/refunds',404,mobile,{amount:'1.00'})
+    await db.exec(`UPDATE d4u_payment_contact SET target_id='some-other-order'`)
+    assert.equal((await get(path,mobile)).shipping.address_1,'')
+    assert.equal((await get(path+'/notes',mobile)).some((n:any)=>n.author==='收件信息'),false)
+    await db.exec(`UPDATE d4u_payment_contact SET target_id='addr-order';
+      UPDATE payment SET captured_at=now() WHERE id='addr-retry'`)
+    assert.equal((await get(path,mobile)).shipping.address_1,'')
+    await db.exec(`UPDATE payment SET captured_at=NULL WHERE id='addr-retry';
+      INSERT INTO order_address(id,address_1,city,country_code) VALUES ('new-shipping','Corrected Address','Austin','us');
+      UPDATE "order" SET shipping_address_id='new-shipping' WHERE id='addr-order'`)
+    const corrected=(await get(path+'/notes',mobile)).find((n:any)=>n.author==='收件信息')
+    assert.equal(corrected.id,note.id)
+    assert.match(corrected.note,/Corrected Address/)
+    assert.doesNotMatch(corrected.note,/Test Street|555 0123/)
+    await db.exec(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["invoices"],"create_invoices":true}' WHERE id='grant'`)
+  })
+
   await t.test('Repeated failed pairing attempts are bounded without charging customer login quotas',async () => {
     const wrong = new URLSearchParams({log:'other@example.test',pwd:randomUUID()}).toString()
     for (let attempt=0;attempt<8;attempt++) await request(login,200,form,wrong)

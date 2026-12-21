@@ -2,6 +2,7 @@ import { ordinaryOrderSql } from '../../lib/custom-native-order'
 import { localDate, wooError, wpDate } from '../../lib/woocommerce-contract'
 import { installmentProvider } from '../../modules/oceanpayment/installments'
 import { sha256 } from '../../modules/payment-shared/security'
+import { mobileInvoiceContact, shippingNote } from './order-contact'
 
 type Note = {
   id: number
@@ -31,15 +32,23 @@ const sourceSql = `
   )
   SELECT o.id,a.notes,o.created_at,o.metadata->>'checkout_note' AS checkout_note,
     i.payload->>'note' AS invoice_note, i.payload->>'customer_note' AS customer_note,
-    COALESCE(i.payload->>'contact_updated_at',i.payload->>'created_at') AS invoice_date
+    COALESCE(i.payload->>'contact_updated_at',i.payload->>'created_at') AS invoice_date,
+    to_jsonb(sh) AS shipping_address, o.customer_id, o.email, o.currency_code,
+    jsonb_build_object('is_invoice',o.metadata->'is_invoice') AS metadata,
+    summary.totals->>'current_order_total' AS total,
+    jsonb_build_object('order_id',i.payload->>'order_id','payment_collection_id',i.payload->>'payment_collection_id',
+      'amount',i.payload->>'amount') AS invoice
   FROM "order" o
+  LEFT JOIN order_address sh ON sh.id=o.shipping_address_id AND sh.deleted_at IS NULL
+  LEFT JOIN order_summary summary ON summary.order_id=o.id AND summary.version=o.version AND summary.deleted_at IS NULL
   LEFT JOIN archive a ON a.promoted=o.id
   LEFT JOIN d4u_content_record i ON i.key='invoice:'||$1 AND i.deleted_at IS NULL AND i.payload->>'order_id'=o.id
   WHERE o.display_id::text=$1 AND o.deleted_at IS NULL AND NOT o.is_draft_order AND ${ordinaryOrderSql}
     AND ($2::text IS NULL OR COALESCE(o.metadata->>'woo_mobile_staff_id',o.metadata->>'invoice_created_by')=$2)
     AND ($3::text IS NULL OR (o.metadata->>'woo_mobile_draft_id'=$3 AND o.metadata->>'woo_mobile_staff_id'=$2))
   UNION ALL
-  SELECT NULL,notes,NULL,NULL,NULL,NULL,NULL FROM archive WHERE promoted IS NULL AND $2::text IS NULL`
+  SELECT NULL,notes,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+  FROM archive WHERE promoted IS NULL AND $2::text IS NULL`
 
 // A verified gateway receipt is a notification, not by itself a Medusa capture.
 // Only select the fields needed to render an event. Never send gateway payloads.
@@ -49,11 +58,14 @@ const paymentSql = `
     JOIN payment_collection c ON c.id=l.payment_collection_id AND c.deleted_at IS NULL
     WHERE l.order_id=$1 AND l.deleted_at IS NULL
   )
-  SELECT p.id,p.provider_id,p.captured_at AS at,'captured' AS event
+  SELECT p.id,p.provider_id,p.captured_at AS at,'captured' AS event,
+    p.amount,p.payment_session_id,p.payment_collection_id,p.canceled_at,
+    jsonb_build_object('binding',jsonb_build_object('session_id',p.data->'binding'->>'session_id'),
+      'invoice_payment_version',p.data->>'invoice_payment_version') AS data
   FROM collections c JOIN payment p ON p.payment_collection_id=c.id
   WHERE p.deleted_at IS NULL AND p.captured_at IS NOT NULL
   UNION ALL
-  SELECT s.id,s.provider_id,r.updated_at,r.payload->>'payment_status'
+  SELECT s.id,s.provider_id,r.updated_at,r.payload->>'payment_status',NULL,NULL,NULL,NULL,NULL
   FROM collections c JOIN payment_session s ON s.payment_collection_id=c.id
   JOIN d4u_content_record r ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL
   WHERE s.deleted_at IS NULL AND r.payload->>'order_number'=coalesce(s.data->'binding'->>'order_number',s.id)
@@ -94,6 +106,16 @@ export async function readOrderNotes(pool: any, number: string, owner?: string, 
       add(eventId(order.id, field), at, message, label)
     }
     const payments = await pool.query(paymentSql, [order.id])
+    const captures = payments.rows.filter((row:any) => row.event === 'captured')
+      .map((row:any) => ({...row, captured_at:row.at}))
+    const saved = order.shipping_address
+    const contact = saved?.address_1 ? null : await mobileInvoiceContact(pool,order,order.invoice,captures)
+    const shipping = contact?.shipping_address || saved
+    // Read-only, staff-visible presentation. Never append to the buyer's message.
+    if (shipping) {
+      const at = contact ? captures[0].captured_at : saved.updated_at || order.created_at
+      add(eventId(order.id,'shipping'),at,shippingNote(shipping),'收件信息',false)
+    }
     for (const row of payments.rows) {
       const plan = installmentProvider(row.provider_id)
       const id = eventId(order.id, 'payment:' + row.id)

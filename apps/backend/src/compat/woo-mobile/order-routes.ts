@@ -1,6 +1,6 @@
 import { authenticateWoo, listOptions, positiveId, WooError, wooError, wooStatuses, wpDate } from '../../lib/woocommerce-contract'
 import { wooHandler } from '../../lib/woocommerce-http'
-import { WooRepository } from '../../lib/woocommerce-repository'
+import { mobileOrderRepository } from './order-contact'
 import { requireWooMobileStaff, wooMobileReadOwner } from './auth'
 import { mobileOrderDates, mobileOrderSearchOptions, orderSearchPredicate } from './order-search'
 import { mobileOrderResponse } from './order-response'
@@ -12,7 +12,7 @@ export function readWooOrders(action: 'list' | 'detail') {
   const legacyRead = wooHandler(action)
   const mobileRead = wooMobileRoute(async (req, res) => {
     const staff = await requireWooMobileStaff(req, 'read')
-    const repo = new WooRepository(req.scope)
+    const repo = mobileOrderRepository(req.scope)
     if (action === 'detail') {
       const id = String(req.params.id)
       if (!positiveId(id)) throw wooError('woocommerce_rest_shop_order_invalid_id', 'Invalid ID.', 404)
