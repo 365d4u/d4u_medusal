@@ -57,7 +57,7 @@ export function ChatBubbleDotsGlyph({
   )
 }
 
-function ChannelGlyph({ id }: { id: ContactChannelDefinition['id'] }) {
+export function ChannelGlyph({ id }: { id: ContactChannelDefinition['id'] }) {
   if (id === 'sms') {
     return <ChatBubbleDotsGlyph className="h-[21px] w-[21px]" />
   }
@@ -99,7 +99,7 @@ function ChannelGlyph({ id }: { id: ContactChannelDefinition['id'] }) {
   )
 }
 
-function getChannelDisplayLabel(channel: ContactChannelDefinition): string {
+export function getChannelDisplayLabel(channel: ContactChannelDefinition): string {
   if (channel.id === 'phone' && channel.label === 'Call Us') {
     return 'Call us'
   }

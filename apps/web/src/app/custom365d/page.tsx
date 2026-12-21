@@ -1,10 +1,10 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { QuickContacts } from './QuickContacts'
 import {
-  ArrowRight,
   ArrowUpRight,
   Check,
-  Gift,
+  ChevronDown,
   Link2,
   ShieldCheck,
 } from 'lucide-react'
@@ -23,7 +23,7 @@ export const metadata: Metadata = buildEditorialMetadata({
   path: '/custom365d',
   title: 'A Note to Our Custom365D Customers',
   description:
-    'Official notice for Custom365D customers: 365D4U and Custom365D refer to the same jewelry brand operated by Masterpiece Innovation Design Co., Limited. Existing orders are processing as usual—visit our contact page for order updates.',
+    'Official notice for Custom365D customers: 365D4U and Custom365D refer to the same jewelry brand operated by Masterpiece Innovation Design Co., Limited. Existing orders are being processed as usual. Text, WhatsApp or call us for an update.',
 })
 
 const SECTION_SCROLL_MARGIN = 'scroll-mt-[calc(var(--d4u-header-height,105px)+24px)]'
@@ -46,86 +46,57 @@ const SECTION_HEADING_CLASS =
 export default function Custom365dNoticePage() {
   return (
     <main id="main-content" className="w-full flex-1 bg-white text-[#343438]">
-      {/* Hero Band */}
-      <section
-        aria-labelledby="title"
-        className="w-full bg-[#f7f6f3] border-y border-[#e5e2dc] px-[21px] pt-[31px] pb-[29px] md:px-[32px] md:pt-[46px] md:pb-[42px]"
-      >
-        <div className="mx-auto max-w-[780px]">
-          <p className="m-0 mb-[10px] md:mb-[12px] flex items-center gap-[10px] text-[10.5px] md:text-[11px] font-bold leading-[1.5] uppercase tracking-[0.135em] text-[#5e5c58]">
-            <span
-              aria-hidden="true"
-              className="inline-block w-[25px] h-px bg-current shrink-0"
-            />
-            <span>A note to our Custom365D customers</span>
-          </p>
-          <h1
-            id="title"
-            className="m-0 text-[clamp(28px,7.95vw,35px)] md:text-[40px] font-bold leading-[1.14] tracking-[-0.038em] text-[#0b0b0b] [text-wrap:balance]"
-          >
-            We’re still here for you.
-          </h1>
-          <p className="mt-[13px] mb-[19px] md:mt-[15px] md:mb-[23px] max-w-[662px] text-[15px] md:text-[16px] leading-[1.6] text-[#343438] [text-wrap:pretty]">
-            We’re sorry you’ve had trouble reaching us on Instagram.{' '}
-            <strong className="font-semibold text-[#0b0b0b]">
-              We’re processing existing orders as usual.
-            </strong>{' '}
-            If you’d like an update, our team at 365D4U can help.
-          </p>
-          <div className="flex flex-wrap items-center gap-[8px] md:gap-[10px]">
-            <a href="#contact" className={PRIMARY_BUTTON_CLASS}>
-              <span>Get order support</span>
-              <ArrowRight
-                aria-hidden="true"
-                strokeWidth={1.7}
-                className="h-4 w-4 shrink-0"
-              />
-            </a>
-            <a href="#brand" className={SECONDARY_BUTTON_CLASS}>
-              Our Instagram
-            </a>
-          </div>
+      <section aria-labelledby="title" className="mx-auto max-w-[960px] px-5 pt-7 text-center text-[#111] md:pt-10">
+        <h1
+          id="title"
+          className="m-0 text-[clamp(26px,8.5vw,64px)] font-semibold leading-[1.1] tracking-[-0.035em]"
+        >
+          <span className="mb-2 block pl-[0.18em] text-[12px] font-semibold uppercase tracking-[0.18em] text-[#484848] md:text-[16px]">
+            To our
+          </span>{' '}
+          Custom365D Clients
+        </h1>
+        <div className="mt-4 text-[clamp(15px,4.1vw,22px)] leading-[1.35] tracking-[-0.015em] text-balance md:mt-5">
+          <p className="m-0 text-[#333]">Our original Instagram account is currently unavailable.</p>
+          <p className="mt-1 mb-0 font-semibold">We’re processing orders as usual.</p>
         </div>
+
+        <section
+          id="contact"
+          aria-label="Contact us about your order"
+          className={`${SECTION_SCROLL_MARGIN} mt-5 md:mt-7`}
+        >
+          <QuickContacts />
+        </section>
+
+        {SHOW_RETURNING_CUSTOMER_GIFT_OFFER ? (
+          <figure className="mx-auto mt-4 max-w-[620px] md:mt-5">
+            <img
+              src="/images/custom365d-cross.webp"
+              width={1002}
+              height={1002}
+              alt="Silver cross pendant set with round moissanite stones"
+              className="mx-auto block h-auto w-[clamp(122px,min(43vw,21svh),222px)] brightness-[1.012] md:w-[clamp(166px,26svh,270px)]"
+            />
+            <figcaption className="mx-auto mt-3 max-w-[34em] text-[clamp(14px,3.85vw,19px)] leading-[1.4] tracking-[-0.01em] text-balance text-[#3d3d3d]">
+              If you’ve contacted us and ordered before,{' '}
+              <span className="md:block">your next shipment includes a complimentary</span>{' '}
+              <strong className="block font-semibold text-[#111]">
+                1.4″ silver cross pendant set with moissanite.
+              </strong>
+            </figcaption>
+          </figure>
+        ) : null}
       </section>
 
-      {/* Main Body */}
-      <div className="px-[20px] pt-[22px] pb-[32px] md:px-[32px] md:pt-[32px] md:pb-[50px]">
-        <div className="mx-auto max-w-[780px] space-y-[30px] md:space-y-[38px]">
-          {/* Temporary Returning-Customer Gift Offer */}
-          {SHOW_RETURNING_CUSTOMER_GIFT_OFFER ? (
-            <section
-              aria-labelledby="gift-title"
-              className="rounded-xl border border-[#e5e2dc] bg-white p-[19px] grid grid-cols-[auto_1fr] items-center gap-x-[12px] gap-y-[10px] md:flex md:items-start md:gap-[19px] md:px-[26px] md:pt-[23px] md:pb-[24px]"
-            >
-              <div className="grid place-items-center w-[39px] h-[39px] md:w-[52px] md:h-[52px] shrink-0 rounded-full bg-[#f7f6f3] border border-[#e5e2dc] text-[#0b0b0b]">
-                <Gift
-                  aria-hidden="true"
-                  strokeWidth={1.45}
-                  className="h-[21px] w-[21px] md:h-[26px] md:w-[26px]"
-                />
-              </div>
-              <div className="contents md:block min-w-0">
-                <h2
-                  id="gift-title"
-                  className="m-0 text-[18px] md:text-[20px] font-bold leading-[1.26] tracking-[-0.023em] text-[#0b0b0b] [text-wrap:pretty] md:[text-wrap:balance]"
-                >
-                  A gift for returning customers
-                </h2>
-                <p className="col-span-full m-0 md:mt-[7px] text-[14px] md:text-[15px] leading-[1.62] text-[#343438] [text-wrap:pretty]">
-                  If you’ve contacted us and placed an order before, we’ll include a{' '}
-                  <strong className="font-semibold text-[#0b0b0b]">
-                    1.4-inch silver cross pendant set with moissanite
-                  </strong>{' '}
-                  in your next shipment{' '}
-                  <strong className="font-semibold text-[#0b0b0b]">
-                    at no extra charge
-                  </strong>
-                  .
-                </p>
-              </div>
-            </section>
-          ) : null}
-
+      <details className="mx-auto mt-8 mb-10 max-w-[820px] px-5 md:mt-10">
+        <summary
+          className={`flex cursor-pointer list-none items-center justify-center gap-2 border-t border-[#e8e6e1] py-4 text-sm font-medium text-[#494949] [&::-webkit-details-marker]:hidden [[open]>&>svg]:rotate-180 ${FOCUS_RING}`}
+        >
+          Brand information &amp; order FAQs
+          <ChevronDown aria-hidden="true" className="size-4" />
+        </summary>
+        <div className="mt-4 space-y-[30px] md:space-y-[38px]">
           {/* Instagram Accounts & Brand Entity */}
           <section
             id="brand"
@@ -185,7 +156,7 @@ export default function Custom365dNoticePage() {
 
           {/* Customer Care */}
           <section
-            id="contact"
+            id="customer-care"
             aria-labelledby="contact-title"
             className={SECTION_SCROLL_MARGIN}
           >
@@ -395,7 +366,7 @@ export default function Custom365dNoticePage() {
             </div>
           </section>
         </div>
-      </div>
+      </details>
     </main>
   )
 }
