@@ -5,6 +5,9 @@
 import { isMetaClickId } from './tracking/types.ts'
 import {
   sanitizeAdIdentifierValue,
+  isNonPhoneSensitiveTrackingValue,
+  sensitiveAdValue,
+  uniqueAdParam,
   scrubFreeTextPrivacy,
 } from './tracking/attribution.ts'
 
@@ -26,10 +29,13 @@ const STRUCTURED_ID_KEYS = new Set<string>([
 const INTERNATIONAL_CONTACT_ONLY_PATTERN = /^(?:\+|00)\d{7,15}$/
 
 function sanitizeLegacyMarketingField(key: string, raw: string): string {
+  // The legacy cart accepts numeric campaign IDs, including 12-digit IDs.
+  if (!(STRUCTURED_ID_KEYS.has(key) && /^\d{12,}$/.test(raw)) && sensitiveAdValue(key, raw)) return ''
   if (FREE_TEXT_UTM_KEYS.has(key)) {
     return scrubFreeTextPrivacy(raw).slice(0, 256).trim()
   }
   if (STRUCTURED_ID_KEYS.has(key)) {
+    if (isNonPhoneSensitiveTrackingValue(raw)) return ''
     if (key === 'fbclid' && !isMetaClickId(raw)) return ''
     const clean = sanitizeAdIdentifierValue(raw, 256)
     if (!clean) return ''
@@ -263,7 +269,7 @@ export function mergeArrivalAttribution(
   let hasMarketingParam = false
 
   for (const key of MARKETING_PARAM_KEYS) {
-    const raw = searchParams.get(key)
+    const raw = uniqueAdParam(searchParams, key)
     if (typeof raw !== 'string') continue
     const clean = sanitizeLegacyMarketingField(key, raw)
     if (clean) {

@@ -203,9 +203,23 @@ export function InvoiceCheckoutClient({
   }, [submitError])
 
   useEffect(() => {
-    if (invoice?.status === 'paid' && !redirectingToReceiptRef.current) {
+    if (invoice?.status !== 'paid') return
+    const send = () => {
+      redirectingToReceiptRef.current = false
       trackConfirmedPurchases?.(invoice.tracking_purchases, true)
     }
+    if (!redirectingToReceiptRef.current) return send()
+    // A cancelled navigation can leave the paid invoice mounted indefinitely.
+    const timer = setTimeout(send, 3000)
+    const cancel = () => clearTimeout(timer)
+    window.addEventListener('pagehide', cancel, { once: true })
+    return () => {
+      cancel()
+      window.removeEventListener('pagehide', cancel)
+    }
+  }, [invoice])
+
+  useEffect(() => {
     if (receiptMode || !invoice || !invoice.id) return
     if (trackedInvoiceIdRef.current === invoice.id) return
     trackedInvoiceIdRef.current = invoice.id
@@ -254,9 +268,12 @@ export function InvoiceCheckoutClient({
       setActiveOceanSession(null)
       if (loaded.status === 'paid' && owner.kind !== 'load' && !receiptMode) {
         redirectingToReceiptRef.current = true
-        window.location.replace(receiptPath)
+        try { window.location.replace(receiptPath) } catch {
+          // Still render the verified receipt if navigation was denied.
+          redirectingToReceiptRef.current = false
+        }
       } else {
-        if (loaded.status !== 'paid') redirectingToReceiptRef.current = false
+        redirectingToReceiptRef.current = false
         if (!receiptMode) clearPaymentReturnQueryParam(loaded.payment_path)
       }
     }

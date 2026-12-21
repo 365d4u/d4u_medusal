@@ -695,6 +695,19 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
         })
         return
       }
+      if (url.hostname === 'connect.facebook.net' && url.pathname.endsWith('/fbevents.js')) {
+        await route.fulfill({
+          contentType: 'application/javascript',
+          body: `
+            window.__purchaseIds = [];
+            fbq.callMethod = (method, name, data, options) => {
+              if (method === 'track' && name === 'Purchase') window.__purchaseIds.push(options.eventID);
+            };
+            for (const args of fbq.queue) fbq.callMethod(...args);
+          `,
+        })
+        return
+      }
       if (url.origin !== origin && url.hostname !== HOST) {
         if (url.hostname === 'test-secure.oceanpayment.com' || url.hostname === 'secure.oceanpayment.com') {
           await route.continue()
@@ -994,6 +1007,10 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     // Meta Pixel Purchase emitted ONCE via isolated /tracking/meta-payment iframe & deduplicated by receipt event_id
     await page.waitForFunction(() => localStorage.getItem('d4u.purchase.cst_pay_tr_385_ok_1') === '1')
     assert.equal(await page.locator('iframe[src="/tracking/meta-payment"]').count(), 1)
+    const pixel = page.frame({ url: /\/tracking\/meta-payment$/ })
+    assert.ok(pixel)
+    assert.deepEqual(await pixel.evaluate(() => (window as unknown as { __purchaseIds: string[] }).__purchaseIds),
+      ['cst_pay_tr_385_ok_1'])
     assert.equal(
       await page.evaluate(() => typeof (window as unknown as { fbq?: unknown }).fbq),
       'undefined',

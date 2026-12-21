@@ -9,7 +9,8 @@ export function paymentPixelDocument() {
 <script>
 if (parent !== window) {
   const parentOrigin = location.origin && location.origin !== 'null' ? location.origin : ''
-  window.addEventListener('message', function (e) {
+  let sdkReady
+  window.addEventListener('message', async function (e) {
     if (e.source !== parent || !parentOrigin || e.origin !== parentOrigin) return
     const { name, id, params, ackId } = e.data || {}
     if (name === 'Purchase') {
@@ -30,6 +31,10 @@ if (parent !== window) {
       script.async = true
       script.referrerPolicy = 'no-referrer'
       script.src = 'SDK_URL'
+      sdkReady = new Promise(function (resolve) {
+        script.onload = function () { resolve(typeof q.callMethod === 'function') }
+        script.onerror = function () { resolve(false) }
+      })
       document.head.appendChild(script)
     }
     const data = { currency: params.currency, value: params.value }
@@ -37,11 +42,14 @@ if (parent !== window) {
       data.content_ids = params.content_ids
       data.content_type = 'product'
     }
-    fbq('track', name, data, {eventID:id})
+    // A blocked SDK leaves only the bootstrap queue. Never acknowledge it.
+    if (name === 'Purchase' && !(await sdkReady)) return
+    try { fbq('track', name, data, {eventID:id}) } catch { return }
     if (ackId) {
       const ack = { type: 'd4u.meta-payment.ack', ackId: ackId, id: id, name: name }
       if (e.ports && e.ports[0]) {
         e.ports[0].postMessage(ack)
+        e.ports[0].close()
       } else {
         parent.postMessage(ack, e.origin)
       }

@@ -75,7 +75,22 @@ const AD_SHORT_TOKEN_PATTERN = /^[A-Za-z0-9_.-]{1,32}$/
 const AD_ID_TOKEN_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
 const AD_UTM_TOKEN_PATTERN = /^[A-Za-z0-9_.-]{1,256}$/
 const AD_GL_TOKEN_PATTERN = /^[A-Za-z0-9_.*~-]{1,1024}$/
-const FORMATTED_PHONE_TOKEN_PATTERN = /^(?:1[-.])?[2-9]\d{2}[-.]\d{3}[-.]\d{4}$/
+// Keep digit runs in opaque campaign IDs, but never a standalone phone,
+// formatted number, bearer link, or explicitly labelled credential.
+const AD_PHONE = /^(?:\+|00)?\d{10,15}$|(?:^|[^a-z0-9])(?:\d{1,3}[-.])?\d{2,4}[-.]\d{3,4}[-.]\d{3,4}(?:$|[^a-z0-9])|(?:^|[_.*-])(?:phone|tel|call|mobile)[_.*-]\d{7,15}(?:$|[_.*-])/i
+const AD_SECRET = /^(?:(?:rt_)?[\w-]{43}|inv_[a-z0-9]{1,11}\.[\w-]{24}|eyJ[\w-]+\.[\w-]+\.[\w-]+)$|(?:^|[.*_-])(?:token|secret|password|bearer|api[_-]?key)[.*_-]/i
+
+export function sensitiveAdValue(key: string, value: string): boolean {
+  const decoded = decodeTrackingValueSafely(value)
+  if (decoded == null || /%[0-9a-f]{2}|\uFFFD/i.test(decoded) || AD_SECRET.test(decoded)) return true
+  if (key === 'gad_campaignid' && /^\d{11,20}$/.test(decoded) && !/^1\d{10}$/.test(decoded)) return false
+  return AD_PHONE.test(decoded) || (key === '_gl' && /(?:^|\*)\d{10,15}(?:\*|$)/.test(decoded))
+}
+
+export function uniqueAdParam(params: URLSearchParams, key: string): string | null {
+  const values = [...params.keys()].filter(k => k.trim().toLowerCase() === key)
+  return values.length === 1 ? params.get(key) : null
+}
 
 // Phone number patterns for free-text PII scrubbing (NEVER applied to structured ad identifiers).
 // Evaluated AFTER normalizing Unicode dashes/spaces AND collapsing consecutive whitespace,
@@ -428,7 +443,7 @@ export function isValidatedStandardAdQueryParam(
   if (typeof rawValue !== 'string' || !rawValue) return false
   const decoded = decodeTrackingValueSafely(rawValue)
   if (decoded === null || decoded !== rawValue) return false
-  if (isNonPhoneSensitiveTrackingValue(rawValue)) return false
+  if (sensitiveAdValue(key, rawValue) || isNonPhoneSensitiveTrackingValue(rawValue)) return false
 
   switch (key) {
     case 'fbclid':
@@ -447,10 +462,7 @@ export function isValidatedStandardAdQueryParam(
     case 'utm_id':
       return AD_ID_TOKEN_PATTERN.test(rawValue)
     default:
-      return (
-        AD_UTM_TOKEN_PATTERN.test(rawValue) &&
-        !FORMATTED_PHONE_TOKEN_PATTERN.test(rawValue)
-      )
+      return AD_UTM_TOKEN_PATTERN.test(rawValue)
   }
 }
 
@@ -671,6 +683,30 @@ export function sanitizeAttributionTouch(raw: unknown): AttributionTouch {
   return out
 }
 
+const BLOCKED_FALLBACK_ROUTE_PATTERN =
+  /^\/(?:pay|payit|checkout\/(?:callback|return)|reset-password)(?:\/|$)/i
+
+// Document-local UUIDv4 fallback for allowed non-revoked routes where no
+// persistent `_d4u_aid` exists yet (e.g. private-page first entry or cookie-restricted
+// browsers). Never persisted to cookies and never revives a revoked ID.
+const fallbackDocumentIds = new WeakMap<Document, string>()
+export function fallbackDocumentAnonymousId(): string | undefined {
+  if (typeof document === 'undefined' || isAttributionRevokedOrIsolated()) return undefined
+  if (typeof window !== 'undefined') {
+    const pathname = window.location?.pathname ?? ''
+    if (BLOCKED_FALLBACK_ROUTE_PATTERN.test(pathname)) return undefined
+  }
+  const existing = fallbackDocumentIds.get(document)
+  if (existing) return existing
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const id = generateTrackingUuid()
+    if (!isValidAnonymousId(id)) continue
+    fallbackDocumentIds.set(document, id)
+    return id
+  }
+  return undefined
+}
+
 export function generateAnonymousId(): string {
   const id = generateTrackingUuid()
   // A random UUID can accidentally match trackingId's payment-number check
@@ -820,6 +856,33 @@ export function sanitizeTouchMetaFreshness(
   return touch.fbc === validFbc ? touch : { ...touch, fbc: validFbc }
 }
 
+// Resolve the *pair* before sanitizing individual touches. Removing just an
+// invalid cookie could otherwise re-date its raw ID or expose an older click.
+function malformedMeta(raw: unknown) {
+  const touch = raw as AttributionTouch | undefined
+  return (touch?.fbclid != null && !isMetaClickId(touch.fbclid)) ||
+    (touch?.fbc != null && !isMetaFbc(touch.fbc))
+}
+
+export function sanitizedAttributionTouches(snapshot: StoreAttributionSnapshot, nowMs: number, eventTimeMs = nowMs) {
+  const first = sanitizeAttributionTouch(snapshot.first_touch)
+  const last = sanitizeAttributionTouch(snapshot.last_touch)
+  const fbc = freshMetaFbc(snapshot, nowMs, eventTimeMs)
+  if (!fbc || malformedMeta(snapshot.last_touch)) {
+    return { firstTouch: stripMetaClick(first), lastTouch: stripMetaClick(last) }
+  }
+  const firstTouch = malformedMeta(snapshot.first_touch) ? stripMetaClick(first)
+    : sanitizeTouchMetaFreshness(first, nowMs, eventTimeMs) ?? {}
+  if (!touchHasMetaClick(last)) return { firstTouch, lastTouch: last }
+  const original = metaFbc(first)
+  if (original && fbcClickId(original) === fbcClickId(fbc) && fbcTimestampMs(original)! < fbcTimestampMs(fbc)!) {
+    if (!freshMetaFbc({ first_touch: first }, nowMs, eventTimeMs))
+      return { firstTouch: stripMetaClick(first), lastTouch: stripMetaClick(last) }
+    return { firstTouch, lastTouch: { ...last, fbc: original } }
+  }
+  return { firstTouch, lastTouch: { ...last, fbc } }
+}
+
 function readBrowserClickCookies(
   cookiesMap: Record<string, string>,
   nowMs: number = Date.now()
@@ -880,8 +943,10 @@ function parsePersistedAttrCookie(raw: string | undefined): PersistedAttrPayload
           ? record.l
           : record.last_touch
 
-    const firstTouch = sanitizeAttributionTouch(rawFirst)
-    const lastTouch = sanitizeAttributionTouch(rawLast)
+    const badLast = malformedMeta(rawLast)
+    const firstTouch = badLast || malformedMeta(rawFirst)
+      ? stripMetaClick(sanitizeAttributionTouch(rawFirst)) : sanitizeAttributionTouch(rawFirst)
+    const lastTouch = badLast ? stripMetaClick(sanitizeAttributionTouch(rawLast)) : sanitizeAttributionTouch(rawLast)
     return {
       ...(Object.keys(firstTouch).length > 0 ? { first_touch: firstTouch } : {}),
       ...(Object.keys(lastTouch).length > 0 ? { last_touch: lastTouch } : {}),
@@ -927,7 +992,6 @@ function trimTouchProgressively(
     'ttp',
     'wbraid',
     'gbraid',
-    'fbc',
     'fbp',
   ]
   for (const field of dropOrder) {
@@ -943,7 +1007,8 @@ function trimTouchProgressively(
     }
   }
 
-  for (const field of ['ttclid', 'gclid', 'fbclid', 'campaign_id', 'adset_id'] as const) {
+  // Keep the timestamp-bearing cookie ahead of a redundant raw ID.
+  for (const field of ['ttclid', 'gclid', 'fbclid', 'fbc', 'campaign_id', 'adset_id'] as const) {
     if (working[field] !== undefined) {
       delete working[field]
       if (fits(working)) return working
@@ -1095,12 +1160,15 @@ export function extractIncomingTouch(input: {
   let hasCampaignSignal = false
 
   for (const key of ATTRIBUTION_QUERY_PARAMS) {
-    const raw = params.get(key) ?? (key === 'campaign_id' ? params.get('utm_id') : null)
+    const queryKey = key === 'campaign_id' && !params.has(key) ? 'utm_id' : key
+    const raw = uniqueAdParam(params, queryKey)
     if (raw == null || (key === 'fbclid' && !isMetaClickId(raw))) continue
     const clean = AD_IDENTIFIER_KEY_SET.has(key)
       ? sanitizeAdIdentifierValue(raw, TOUCH_LIMITS[key])
       : sanitizeFreeTextValue(raw, TOUCH_LIMITS[key])
     if (clean) {
+      if (STANDARD_AD_QUERY_PARAM_KEYS.has(queryKey) && (sensitiveAdValue(queryKey, clean) ||
+          isNonPhoneSensitiveTrackingValue(clean))) continue
       touch[key] = clean
       hasCampaignSignal = true
     }
@@ -1119,6 +1187,9 @@ export function extractIncomingTouch(input: {
       clickCookies.fbc && metaFbc({ fbclid: touch.fbclid, fbc: clickCookies.fbc })
     if (matchingCookieFbc) {
       touch.fbc = matchingCookieFbc
+    } else if (metaFbc({ fbclid: touch.fbclid, fbc: input.cookiesMap?._fbc })) {
+      // The same click was already observed outside the allowed time window.
+      delete touch.fbclid
     }
   } else if (clickCookies.fbc) {
     touch.fbc = clickCookies.fbc
@@ -1159,50 +1230,24 @@ function carryMetaClick(
   first: AttributionTouch | undefined,
   nowMs: number
 ): AttributionTouch {
-  const nextHasMeta = touchHasMetaClick(next)
-  const nextFbc = nextHasMeta ? freshMetaFbc({ last_touch: next }, nowMs) : undefined
   const cleanNext = stripMetaClick(next)
+  const { firstTouch, lastTouch } = sanitizedAttributionTouches({ first_touch: first, last_touch: prior }, nowMs)
+  const saved = lastTouch.fbc ?? firstTouch.fbc
+  if (!touchHasMetaClick(next)) return saved ? { ...cleanNext, fbc: saved } : cleanNext
+  let observed = freshMetaFbc({ last_touch: next }, nowMs)
+  if (!observed) return cleanNext
 
-  if (nextHasMeta && !nextFbc) {
-    return cleanNext
+  // A replay of A after B (A -> B -> A) must compare B with the first
+  // observation of A, even when the URL provided a fresh campaign timestamp.
+  for (const previous of [first, prior]) {
+    const original = previous && metaFbc(previous)
+    if (!original || fbcClickId(original) !== fbcClickId(observed)) continue
+    if (!freshMetaFbc({ last_touch: previous }, nowMs)) return cleanNext
+    if (fbcTimestampMs(original)! < fbcTimestampMs(observed)!) observed = original
   }
-
-  const saved = freshMetaFbc({ first_touch: first, last_touch: prior }, nowMs)
-
-  if (next.fbclid && nextFbc) {
-    if (saved && fbcClickId(saved) === next.fbclid) {
-      const savedMs = fbcTimestampMs(saved)
-      const nextMs = fbcTimestampMs(nextFbc)
-      const preserved =
-        savedMs !== null && nextMs !== null && savedMs <= nextMs ? saved : nextFbc
-      return { ...cleanNext, fbclid: next.fbclid, fbc: preserved }
-    }
-    return { ...cleanNext, fbclid: next.fbclid, fbc: nextFbc }
-  }
-
-  if (nextFbc) {
-    if (!saved) {
-      return { ...cleanNext, fbc: nextFbc }
-    }
-    const nextId = fbcClickId(nextFbc)
-    const savedId = fbcClickId(saved)
-    const nextMs = fbcTimestampMs(nextFbc)
-    const savedMs = fbcTimestampMs(saved)
-    if (nextId === savedId) {
-      const preserved =
-        savedMs !== null && nextMs !== null && savedMs <= nextMs ? saved : nextFbc
-      return { ...cleanNext, fbc: preserved }
-    }
-    if (nextMs !== null && savedMs !== null && nextMs > savedMs) {
-      return { ...cleanNext, fbc: nextFbc }
-    }
+  if (saved && fbcTimestampMs(saved)! > fbcTimestampMs(observed)!)
     return { ...cleanNext, fbc: saved }
-  }
-
-  if (saved) {
-    return { ...cleanNext, fbc: saved }
-  }
-  return cleanNext
+  return { ...cleanNext, ...(next.fbclid && { fbclid: next.fbclid }), fbc: observed }
 }
 
 /**
@@ -1401,7 +1446,7 @@ export function captureAttribution(
     cookieRead.ok && isValidAnonymousId(parsedCookies[BIND_COOKIE_NAME])
       ? parsedCookies[BIND_COOKIE_NAME]
       : undefined
-  const hasUnboundPreExistingAid = Boolean(preExistingCookieAid && !preExistingBindAid)
+  const hasUnboundPreExistingAid = Boolean(preExistingCookieAid && preExistingCookieAid !== preExistingBindAid)
 
   // P2-6: Pass original `input?.cookies` (never a fresh temporary adapter object) so default
   // browser path consistently shares `defaultDocMemoryState` across calls.
@@ -1416,12 +1461,14 @@ export function captureAttribution(
   const captureNowIso = sanitizeIsoTimestamp(input?.nowIso) ?? new Date().toISOString()
   const captureNowMs = Date.parse(captureNowIso)
 
+  const isolated = customerSessionState.isolatedFromPreviousCustomer || isCrossTabIsolatedByCookie(parsedCookies) ||
+    hasUnboundPreExistingAid
   const incoming = extractIncomingTouch({
     pathname,
     search,
     referrer,
     origin,
-    cookiesMap: parsedCookies,
+    cookiesMap: isolated ? {} : parsedCookies,
     nowIso: captureNowIso,
   })
 
@@ -1457,6 +1504,7 @@ export function captureAttribution(
     // rotate to a fresh anonymous_id, write fresh 90-day `_d4u_bind`, clear `_d4u_attr_iso`,
     // and record C/C as the active bindable session snapshot.
     if (isPostLogoutNewCampaign) {
+      if (typeof document !== 'undefined') fallbackDocumentIds.delete(document)
       const freshAid = generateAnonymousId()
       anonymousId = freshAid
       memState.anonymousId = freshAid
@@ -1590,84 +1638,26 @@ function enrichLastTouchWithClickCookies(
 ): { touch: AttributionTouch | undefined; metaRejected: boolean } {
   if (!lastTouch) return { touch: undefined, metaRejected: false }
   const clickCookies = readBrowserClickCookies(parsedCookies, nowMs)
-  const lastHasMeta = touchHasMetaClick(lastTouch)
-  const lastOwnFbc = lastHasMeta ? freshMetaFbc({ last_touch: lastTouch }, nowMs) : undefined
-  const lastWasInconsistent = lastHasMeta && !boundMetaFbc({ last_touch: lastTouch })
-  const base = stripMetaClick(lastTouch)
-  const common: AttributionTouch = {
-    ...base,
+  const snapshot = { first_touch: firstTouch, last_touch: lastTouch }
+  const { lastTouch: clean } = sanitizedAttributionTouches(snapshot, nowMs)
+  const common = {
+    ...stripMetaClick(clean),
     ...(clickCookies.fbp && { fbp: clickCookies.fbp }),
     ...(clickCookies.ttp && { ttp: clickCookies.ttp }),
   }
-
-  if (lastOwnFbc && clickCookies.fbc) {
-    const lastId = fbcClickId(lastOwnFbc)
-    const cookieId = fbcClickId(clickCookies.fbc)
-    const lastMs = fbcTimestampMs(lastOwnFbc)
-    const cookieMs = fbcTimestampMs(clickCookies.fbc)
-    if (cookieId === lastId) {
-      const chosenFbc =
-        lastTouch.fbc && isMetaFbc(lastTouch.fbc) ? lastTouch.fbc : clickCookies.fbc
-      return {
-        touch: {
-          ...common,
-          ...(lastTouch.fbclid ? { fbclid: lastTouch.fbclid } : {}),
-          fbc: chosenFbc,
-        },
-        metaRejected: false,
-      }
-    }
-    if (cookieMs !== null && lastMs !== null && cookieMs > lastMs) {
-      // Newer valid _fbc cookie wins over older retained raw fbclid.
-      return {
-        touch: { ...common, fbc: clickCookies.fbc },
-        metaRejected: false,
-      }
-    }
-    return {
-      touch: {
-        ...common,
-        ...(lastTouch.fbclid ? { fbclid: lastTouch.fbclid } : {}),
-        fbc: lastOwnFbc,
-      },
-      metaRejected: false,
-    }
+  const own = clean.fbc ?? (!touchHasMetaClick(lastTouch) ? freshMetaFbc(snapshot, nowMs) : undefined)
+  const candidate = own ?? boundMetaFbc(snapshot)
+  const cookie = clickCookies.fbc
+  const rejected = touchHasMetaClick(lastTouch) && !own
+  if (cookie) {
+    const cookieMs = fbcTimestampMs(cookie)!
+    const priorMs = candidate ? fbcTimestampMs(candidate)! : Date.parse(lastTouch.captured_at ?? '')
+    const sameId = candidate && fbcClickId(candidate) === fbcClickId(cookie)
+    // An SDK rewrite of the same ID never renews the original observation.
+    if (!sameId && (!candidate && !rejected || cookieMs > priorMs))
+      return { touch: { ...common, fbc: cookie }, metaRejected: false }
   }
-
-  if (lastOwnFbc) {
-    return {
-      touch: {
-        ...common,
-        ...(lastTouch.fbclid ? { fbclid: lastTouch.fbclid } : {}),
-        fbc: lastOwnFbc,
-      },
-      metaRejected: false,
-    }
-  }
-
-  if (clickCookies.fbc) {
-    if (lastWasInconsistent) {
-      const lastCapMs = lastTouch.captured_at ? Date.parse(lastTouch.captured_at) : NaN
-      const cookieMs = fbcTimestampMs(clickCookies.fbc)
-      if (Number.isSafeInteger(lastCapMs) && cookieMs !== null && cookieMs > lastCapMs) {
-        return { touch: { ...common, fbc: clickCookies.fbc }, metaRejected: false }
-      }
-      return { touch: common, metaRejected: true }
-    }
-    const firstFresh = firstTouch ? freshMetaFbc({ last_touch: firstTouch }, nowMs) : undefined
-    if (firstFresh) {
-      const firstId = fbcClickId(firstFresh)
-      const cookieId = fbcClickId(clickCookies.fbc)
-      const firstMs = fbcTimestampMs(firstFresh)
-      const cookieMs = fbcTimestampMs(clickCookies.fbc)
-      if (cookieId !== firstId && firstMs !== null && cookieMs !== null && cookieMs <= firstMs) {
-        return { touch: { ...common, fbc: firstFresh }, metaRejected: false }
-      }
-    }
-    return { touch: { ...common, fbc: clickCookies.fbc }, metaRejected: false }
-  }
-
-  return { touch: common, metaRejected: lastWasInconsistent }
+  return { touch: { ...clean, ...common }, metaRejected: rejected }
 }
 
 function cleanFirstTouchMetaForSnapshot(
@@ -1722,9 +1712,12 @@ function isSyncIsolated(cookies?: CookieStoreAdapter, snapshotId?: string): bool
  * or an unbound lingering `_d4u_aid` whose 90-day `_d4u_bind` was revoked).
  */
 export function isAttributionRevokedOrIsolated(
-  cookies?: CookieStoreAdapter
+  cookies?: CookieStoreAdapter,
+  snapshotId?: string
 ): boolean {
   hydrateCustomerIsolationFromSession()
+  const activeId = customerSessionState.postLogoutSnapshot?.anonymous_id
+  if (activeId && snapshotId && activeId !== snapshotId) return true
   if (
     customerSessionState.isolatedFromPreviousCustomer &&
     !customerSessionState.postLogoutSnapshot
@@ -1735,7 +1728,9 @@ export function isAttributionRevokedOrIsolated(
   if (!adapter) return false
   const read = safeReadCookieHeader(adapter)
   if (!read.ok) return false
-  return hasRevokedAttributionBinding(parseDocumentCookies(read.header))
+  const revoked = hasRevokedAttributionBinding(parseDocumentCookies(read.header), snapshotId)
+  if (revoked && typeof document !== 'undefined') fallbackDocumentIds.delete(document)
+  return revoked
 }
 
 function resolveActiveSessionSnapshot(
@@ -1748,7 +1743,7 @@ function resolveActiveSessionSnapshot(
   hydrateCustomerIsolationFromSession()
   // P1-A5: Cross-tab shared isolation cookie takes immediate precedence over any
   // stale in-memory/sessionStorage state in new or already-open second tabs.
-  if (isCrossTabIsolatedByCookie(parsedCookies)) {
+  if (hasRevokedAttributionBinding(parsedCookies, anonymousId)) {
     customerSessionState.postLogoutSnapshot = null
     return {}
   }
@@ -1793,7 +1788,7 @@ function resolveActiveSessionSnapshot(
     const postSnap = customerSessionState.postLogoutSnapshot
     const { touch: lastTouch, metaRejected } = enrichLastTouchWithClickCookies(
       postSnap.last_touch,
-      parsedCookies,
+      {},
       nowMs,
       postSnap.first_touch
     )
@@ -2001,6 +1996,7 @@ export function markCustomerAttributionLoggedOut(
   customerSessionState.isolatedFromPreviousCustomer = true
   customerSessionState.postLogoutSnapshot = null
   defaultDocMemoryState.anonymousId = null
+  if (typeof document !== 'undefined') fallbackDocumentIds.delete(document)
   persistCustomerIsolationToSession()
 
   const adapter = cookies ?? createBrowserCookieAdapter()
@@ -2359,14 +2355,7 @@ export function buildSyncRequestPayload(
     typeof options?.nowMs === 'number' && Number.isSafeInteger(options.nowMs)
       ? options.nowMs
       : Date.now()
-  const rawFirst = sanitizeAttributionTouch(snapshot.first_touch)
-  const rawLast = sanitizeAttributionTouch(snapshot.last_touch)
-  const lastInconsistent = touchHasMetaClick(rawLast) && !boundMetaFbc({ last_touch: rawLast })
-  const firstTouch =
-    (lastInconsistent
-      ? stripMetaClick(rawFirst)
-      : sanitizeTouchMetaFreshness(rawFirst, syncNowMs)) ?? {}
-  const lastTouch = sanitizeTouchMetaFreshness(rawLast, syncNowMs) ?? {}
+  const { firstTouch, lastTouch } = sanitizedAttributionTouches(snapshot, syncNowMs)
 
   const gaResolution = readEligibleGaClientIdForSync(expectedEntityType, cleanAnonId, options)
   if (!gaResolution.eligible) {

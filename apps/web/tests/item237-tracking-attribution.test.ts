@@ -2897,6 +2897,18 @@ describe('Item 415 Wave 2: Meta fbc freshness, pairing isolation, and non-reviva
     assert.equal(nextCampaign.snapshot.last_touch?.fbclid, undefined)
     assert.equal(nextCampaign.snapshot.last_touch?.utm_source, 'google')
     assert.equal(nextCampaign.snapshot.last_touch?.fbp, 'fb.1.1796000000000.111222333')
+
+    // A -> B -> old bookmarked A must preserve B even after the SDK cookie disappears.
+    const replay = captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=bookmark&fbclid=OlderClick_1111',
+      nowIso: new Date(t3 + 1000).toISOString(),
+      cookies,
+    })
+    assert.equal(replay.snapshot.last_touch?.fbc, newerCookie)
+    assert.equal(replay.snapshot.last_touch?.fbclid, undefined)
+    cookies.jar.delete('_fbc')
+    assert.equal(getAttributionSnapshot(cookies, t3 + 2000).last_touch?.fbc, newerCookie)
   })
 
   it('enforces 90-day freshness and drops expired/inconsistent fbc & fbclid without removing fbp, unrelated attribution, or the event', () => {
@@ -3353,4 +3365,49 @@ describe('Item 402 Wave 2: surgical _ga client_id attribution forwarding (zero m
     assert.equal(JSON.stringify(storeWire).includes('123456789.1767225600'), false)
     assert.equal(track({ event_name: 'purchase' as never }), null)
   })
+})
+
+it('Store sync and dispatch reject stale, malformed and repeated clicks atomically without losing other keys',()=>{
+  resetAttributionSyncCacheForTests()
+  const now = Date.now()
+  const original = now-META_FBC_MAX_AGE_MS
+  const captured_at = new Date(now).toISOString()
+  const id = 'Repeated_1234'
+  const old = {fbclid:id,fbc:'fb.1.'+original+'.'+id}
+  const recent = {fbclid:'Other_123',fbc:'fb.1.'+(now-1000)+'.Other_123'}
+  for (const [first_touch,candidate] of [[old,{fbclid:id,captured_at}],[old,{fbclid:id,fbc:'fb.1.'+now+'.'+id}],
+    [recent,old],[recent,{fbclid:id,fbc:'fb.1.1700000000.'+id,captured_at}],
+    [recent,{fbclid:'undefined',fbc:recent.fbc,captured_at}],[recent,{...old,fbc:'fb.1.'+(now+600000)+'.'+id}]] as const) {
+    const snapshot = {anonymous_id:'anonymous_415',first_touch,last_touch:{...candidate,fbp:'browser',utm_source:'sale'}}
+    const event = trackAddToCart({variantId:'v_415',quantity:1,unitPriceCents:100},{attributionSnapshot:snapshot})!
+    for (const wire of [buildSyncRequestPayload(snapshot,null,null,{nowMs:now})?.payload,buildStoreTrackingEventPayload(event)?.attribution]) {
+      assert.equal(wire?.last_touch?.fbp,'browser')
+      assert.equal(wire?.last_touch?.utm_source,'sale')
+      assert.equal(wire?.last_touch?.fbclid,undefined)
+      assert.equal(wire?.last_touch?.fbc,undefined)
+      assert.equal(wire?.first_touch?.fbc,undefined)
+      assert.equal(wire?.first_touch?.fbclid,undefined)
+    }
+  }
+  for (const withCookie of [true,false]) {
+    const cookies = createMemoryCookieStore()
+    captureAttribution({pathname:'/shop',search:'?fbclid='+id,nowIso:new Date(original).toISOString(),cookies})
+    if (withCookie) cookies.jar.set('_fbc',old.fbc)
+    const replay = captureAttribution({pathname:'/shop',search:'?utm_source=new&fbclid='+id,nowIso:captured_at,cookies})
+    assert.equal(replay.snapshot.last_touch?.fbc,undefined)
+    assert.equal(replay.snapshot.last_touch?.fbclid,undefined)
+  }
+})
+
+it('rejects ambiguous and sensitive ad parameters at capture and does not rebind a mismatched device',()=>{
+  resetAttributionSyncCacheForTests()
+  for (const search of ['?fbclid=Valid_123&fbclid=evil','?fbclid=13105550192','?gclid=202-555-0142','?utm_source='+'x'.repeat(43)]) {
+    const {snapshot} = captureAttribution({pathname:'/shop',search,cookies:createMemoryCookieStore()})
+    assert.equal(snapshot.last_touch?.fbclid,undefined)
+    assert.equal(snapshot.last_touch?.gclid,undefined)
+    assert.equal(snapshot.last_touch?.utm_source,undefined)
+  }
+  const cookies = createMemoryCookieStore({initial:{[AID_COOKIE_NAME]:'old_device',[BIND_COOKIE_NAME]:'other_device'}})
+  assert.deepEqual(captureAttribution({pathname:'/shop',cookies}).snapshot,{})
+  assert.equal(cookies.jar.get(BIND_COOKIE_NAME),'other_device')
 })

@@ -6,7 +6,7 @@ import ts from 'typescript'
 import { chromium } from 'playwright'
 import {
   AID_COOKIE_NAME, ATTR_ISO_COOKIE_NAME, BIND_COOKIE_NAME,
-  createClarityAdapter, createFirstPartyStoreAdapter, createMetaPixelAdapter, buildStoreTrackingEventPayload,
+  captureAttribution, createClarityAdapter, createFirstPartyStoreAdapter, createMetaPixelAdapter, buildStoreTrackingEventPayload,
   createDebugConsoleAdapter, hasSensitiveQueryParams, hasSensitiveReferrer,
   markCustomerAttributionLoggedOut, resetAttributionSyncCacheForTests, resetClarityRuntimeForTests,
   resetMetaPixelStateForTests, trackPaymentCardViewed,
@@ -21,13 +21,19 @@ import { isCombinedCardCaptureReceipt, isPaymentCardReceiptResponse, isSingleOrd
 
 const configured = '1'.repeat(16)
 const location = { pathname: '/shop', search: '', hash: '' }
-const scripts: {src:string}[] = []
+const scripts: {src:string; onload?: () => void; onerror?: () => void}[] = []
 const stored = new Map<string,string>()
 const win = {
   location, localStorage: { getItem: (key:string) => stored.get(key), setItem: (k:string,v:string) => stored.set(k,v) },
   fbq: undefined as undefined | {queue: unknown[][]},
 }
 const doc = { referrer: '', cookie: '', createElement: () => ({}), head: { appendChild: (script:{src:string}) => scripts.push(script) } }
+
+function finishPublicSdk() {
+  const pixel = win.fbq!
+  Object.assign(pixel, { callMethod: (...args: unknown[]) => pixel.queue.push(args) })
+  scripts.at(-1)!.onload!()
+}
 
 beforeEach(() => {
   process.env.NEXT_PUBLIC_META_PIXEL_ID = configured
@@ -126,6 +132,9 @@ test('confirmed server receipt IDs deduplicate across repeated renders and saved
   stored.set('d4u.purchase.inv_pay_pay_2','1')
   trackConfirmedPurchases([signal, {...signal,event_id:'inv_pay_pay_2'}, {...signal,event_id:'web_1'}, {...signal,value_cents:0}])
   trackConfirmedPurchases([signal])
+  assert.equal(stored.size, 1)
+  assert.equal(win.fbq!.queue.some(x => x[1] === 'Purchase'), false)
+  finishPublicSdk()
   assert.deepEqual(win.fbq!.queue.filter(x=>x[1]==='Purchase'),[
     ['track','Purchase',{ value:42,currency:'USD',content_ids:['ring'],content_type:'product' },{eventID:signal.event_id}],
   ])
@@ -175,7 +184,9 @@ test('invoice and custom submissions use a fresh document UUID only in the first
   const ids = new Set<string>()
   const debug: unknown[] = [], frames: unknown[] = []
   let cookieReads = 0
-  t.after(()=>{location.pathname='/shop';Object.assign(globalThis,{document:doc})})
+  let ready: (e: Partial<MessageEvent>) => void
+  Object.assign(win, {addEventListener: (_: string, fn: typeof ready) => { ready = fn }})
+  t.after(()=>{Reflect.deleteProperty(win,'addEventListener'); location.pathname='/shop';Object.assign(globalThis,{document:doc})})
   for (const [kind,pathname] of [['invoice','/pay/inv_private'],['invoice','/payit/1/private'],['custom','/pay/private']] as const) {
     const component = kind==='invoice' ? 'InvoiceCheckoutClient' : 'CardCheckoutClient'
     const source = readFileSync(new URL('../src/components/'+component+'.tsx',import.meta.url),'utf8')
@@ -185,7 +196,8 @@ test('invoice and custom submissions use a fresh document UUID only in the first
       contentWindow:{postMessage(message:unknown){frames.push(message)}},src:'',referrerPolicy:'',onload:()=>{}}
     Object.assign(globalThis,{document:{...doc,get cookie(){cookieReads++;return 'should-not-read'},
       createElement:(tag:string)=>{assert.equal(tag,'iframe');return frame},
-      body:{appendChild(){frame.onload()}}}})
+      body:{appendChild(){ready({origin:'null',source:frame.contentWindow as unknown as Window,
+        data:{type:'d4u.meta-payment.ready'}})}}}})
     const sent: string[] = [], credentials: (RequestCredentials | undefined)[] = []
     setTrackingAdaptersForTests([createFirstPartyStoreAdapter({fetchImpl:async (_url,init)=>{
       sent.push(String(init?.body))
@@ -203,6 +215,7 @@ test('invoice and custom submissions use a fresh document UUID only in the first
     assert.match(id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     assert.equal(ids.has(id),false)
     ids.add(id)
+    assert.deepEqual(payload.attribution,{anonymous_id:id})
     assert.deepEqual(JSON.parse(sent[1]).attribution,{anonymous_id:id})
     assert.equal(frame.src,'/tracking/meta-payment')
     assert.equal(frame.referrerPolicy,'no-referrer')
@@ -210,7 +223,8 @@ test('invoice and custom submissions use a fresh document UUID only in the first
     frame.isConnected=false
     trackPaymentCardViewed({kind,cardRef:'PC-2026-01'})
     assert.equal(JSON.parse(sent[2]).attribution,undefined)
-    assert.doesNotMatch(sent.join(''),/private|cookie|fbp|fbc|example\.test/)
+    // Random UUIDs can contain "fbc" in their hex digits. Check actual JSON keys.
+    assert.doesNotMatch(sent.join(''),/private|cookie|"_?(?:fbp|fbc|fbclid)"\s*:|example\.test/)
 
     const forwarded: RequestInit[] = []
     const forward = async (attribution:unknown)=>handleTrackingEventsPost(new Request(origin+'/api/tracking/events',{
@@ -374,11 +388,24 @@ test('Item 415 Wave 2: isolated Purchase dedup waits for verified child ACK, rel
   trackConfirmedPurchases([signal], true, { ackTimeoutMs: 500 })
   assert.equal(createdFrames.length, 3)
   const activeFrame = createdFrames[2]
+  activeFrame.onload?.()
+  dispatchMsg({
+    source: activeFrame.contentWindow as unknown as MessageEventSource,
+    origin: 'https://other.test',
+    data: { type: 'd4u.meta-payment.ready' },
+  })
+  dispatchMsg({
+    source: createdFrames[0].contentWindow as unknown as MessageEventSource,
+    origin: 'null',
+    data: { type: 'd4u.meta-payment.ready' },
+  })
+  assert.equal(posted.length, 0)
   dispatchMsg({
     source: activeFrame.contentWindow as unknown as MessageEventSource,
     origin: 'null',
     data: { type: 'd4u.meta-payment.ready' },
   })
+  activeFrame.onload?.()
   assert.equal(posted.length, 1)
   assert.equal(posted[0].frameIndex, 2)
   assert.equal(posted[0].data.name, 'Purchase')
@@ -432,6 +459,8 @@ test('Item 415 Wave 2: isolated Purchase dedup waits for verified child ACK, rel
   win.fbq = undefined
   Reflect.deleteProperty(win, 'd4uPixel')
   trackConfirmedPurchases([oversizedSignal], false)
+  assert.equal(stored.get('d4u.purchase.std_pay_empty_ids_1'), undefined)
+  finishPublicSdk()
   assert.equal(stored.get('d4u.purchase.std_pay_empty_ids_1'), '1')
   assert.deepEqual(win.fbq!.queue.filter((x) => x[1] === 'Purchase'), [
     ['track', 'Purchase', { currency: 'USD', value: 199, content_ids: [], content_type: 'product' }, { eventID: 'std_pay_empty_ids_1' }],
@@ -451,7 +480,7 @@ test('Item 415 Wave 2: real Chromium sandboxed /tracking/meta-payment enforces C
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
       if (url.hostname === 'connect.facebook.net') {
-        return route.fulfill({ body: '', contentType: 'text/javascript' })
+        return route.fulfill({ body: 'fbq.callMethod = function(...args){ fbq.queue.push(args) }', contentType: 'text/javascript' })
       }
       if (url.pathname === '/tracking/meta-payment') {
         return route.fulfill({ status: 200, headers: frameHeaders, body: frameHtml })
@@ -591,6 +620,12 @@ test('Item 415 Wave 2: sensitive-query false-positive fix allows ?fbclid=Ab_1234
 
   // Genuine sensitive params, PII inside ad params, and private routes MUST stay 100% blocked for BOTH Pixel & Clarity
   for (const blockedCase of [
+    ...['utm_source','utm_content','utm_id','_gl','gclid','fbclid'].flatMap(key =>
+      ['13105550192','202-555-0142','%252B1%2520202%2520555%25200142','a%2540b.test',
+        'token%253Dsynthetic','A'.repeat(43),'rt_'+'A'.repeat(43),'inv_1.'+'a'.repeat(24),'sk_live_example',
+        'secret_token','%25252Fpay%25252Fprivate','%FF'].map(value=>({pathname:'/shop',search:'?'+key+'='+value}))),
+    { pathname: '/shop', search: '?fbclid=Ab_12345678901_x&fbclid=evil' },
+    { pathname: '/shop', search: '?gclid=good&%67CLID=evil' },
     { pathname: '/shop', search: '?phone=13105550192' },
     { pathname: '/shop', search: '?q=13105550192' },
     { pathname: '/shop', search: '?email=a@b.com' },
@@ -701,12 +736,30 @@ test('Item 415 Wave 2: anonymous Contact and allowed Store events supply documen
     assert.equal(buildStoreTrackingEventPayload(ev)?.attribution?.anonymous_id, fallbackId)
   }
 
+  // A same-document logout and new campaign may occur with no intervening
+  // tracking event. A cookie-restricted browser must discard the old UUID.
+  markCustomerAttributionLoggedOut()
+  captureAttribution({ pathname: '/shop', search: '?utm_source=after_logout' })
+  const nextId = buildStoreTrackingEventPayload(fallbackEvents[0])?.attribution?.anonymous_id
+  assert.match(nextId ?? '', uuidV4Re)
+  assert.notEqual(nextId, fallbackId)
+  assert.equal(buildStoreTrackingEventPayload({
+    ...fallbackEvents[0], attribution: { anonymous_id: fallbackId },
+  })?.attribution, undefined)
+
   // 3. Revoked/post-logout state MUST NEVER revive an old ID or emit a fallback ID
   location.pathname = '/shop'
   const revokedDoc = makeDoc(`${AID_COOKIE_NAME}=old_customer_aid_123; ${ATTR_ISO_COOKIE_NAME}=1`)
   Object.assign(globalThis, { window: win, document: revokedDoc })
   const revokedContact = trackContact({ channel: 'email', placement: 'footer_contact' }, { attributionSnapshot: {} })!
   assert.equal(buildStoreTrackingEventPayload(revokedContact)?.attribution?.anonymous_id, undefined)
+
+  const stale = {...revokedContact, attribution:{anonymous_id:'old_customer_aid_123',
+    first_touch:{fbp:'owner'},zernio_visitor_id:'stale'}}
+  assert.equal(buildStoreTrackingEventPayload(stale)?.attribution,undefined)
+  const rotated = makeDoc(AID_COOKIE_NAME+'=new_session; '+BIND_COOKIE_NAME+'=new_session')
+  Object.assign(globalThis,{document:rotated})
+  assert.equal(buildStoreTrackingEventPayload(stale)?.attribution,undefined)
 
   // Unbound lingering _d4u_aid without _d4u_bind is also revoked
   const unboundDoc = makeDoc(`${AID_COOKIE_NAME}=lingering_400d_aid_999`)
@@ -720,6 +773,7 @@ test('Item 415 Wave 2: anonymous Contact and allowed Store events supply documen
   markCustomerAttributionLoggedOut()
   const loggedOutContact = trackContact({ channel: 'email', placement: 'footer_contact' }, { attributionSnapshot: {} })!
   assert.equal(buildStoreTrackingEventPayload(loggedOutContact)?.attribution?.anonymous_id, undefined)
+  assert.equal(buildStoreTrackingEventPayload(stale)?.attribution, undefined)
 })
 
 test('Item 415 Wave 2: InvoiceCheckoutClient suppresses Purchase on unloading redirect to /thank-you while preserving receipt & direct paid loads', async (t) => {
@@ -934,6 +988,26 @@ test('Item 415 Wave 2: InvoiceCheckoutClient suppresses Purchase on unloading re
   m3.unmount()
   assert.deepEqual(directReplaced, [])
   assert.deepEqual(directTracked, [[paidInvoice.tracking_purchases, true]])
+
+  // Denied navigation must not strand the terminal snapshot. A cancelled
+  // navigation (replace returns normally, no pagehide) has a bounded fallback.
+  for (const throws of [true, false]) {
+    const tracked: unknown[] = []
+    const replace = () => { if (throws) throw new Error('navigation denied') }
+    setupWindow('/pay/tok_inv_415', '?payment_return=1', replace)
+    const mounted = mountInvoice({token:'tok_inv_415',initialPaymentReturn:true}, {
+      invoiceResponse:paidInvoice, onTrackPurchase:(raw,iso)=>tracked.push([raw,iso]), onReplace:replace,
+    })
+    mounted.render()
+    await new Promise(r=>setTimeout(r,10))
+    mounted.render()
+    if (!throws) {
+      assert.deepEqual(tracked,[])
+      await new Promise(r=>setTimeout(r,3050))
+    }
+    mounted.unmount()
+    assert.deepEqual(tracked,[[paidInvoice.tracking_purchases,true]])
+  }
 })
 
 test('Item 415 Wave 2: PaymentReturnClient wires settled direct single-order tracking_purchases via isolated trackConfirmedPurchases without client derivation', async (t) => {
@@ -1082,6 +1156,8 @@ test('Item 415 Wave 2: PaymentReturnClient wires settled direct single-order tra
     tracking_purchases: directSignals,
   })
   assert.deepEqual(directTracked, [[directSignals, true]])
+  const combined = [directSignals[0],{...directSignals[0],event_id:'cst_pay_tr_also_415',content_ids:[]}]
+  assert.deepEqual(await runReturnWithCapture({status:'settled',receipt:{tracking_purchases:combined,items:[]}}),[[combined,true]])
 
   // When backend omits tracking_purchases on direct receipt, client MUST NOT derive event_id or value
   const noSignalTracked = await runReturnWithCapture({
@@ -1092,4 +1168,126 @@ test('Item 415 Wave 2: PaymentReturnClient wires settled direct single-order tra
     highest_threshold_met_stage_no: 4,
   })
   assert.deepEqual(noSignalTracked, [])
+})
+
+test('Chromium runs the actual receipt parent and opaque CSP child, including port and window ACK, blocked SDK and retry',async ()=>{
+  // Serve the application modules as ESM. Only the SDK and receipt host are fixtures.
+  const modules = new Map<string,string>()
+  for (const file of ['meta-pixel','attribution','clarity','types'].map(name=>'apps/web/src/lib/tracking/'+name)
+    .concat(['packages/contracts/src/tracking','packages/contracts/src/invoice-token'])) {
+    const source = readFileSync(join(import.meta.dirname,'../../..',file+'.ts'),'utf8')
+    modules.set('/'+file,ts.transpileModule(source,{compilerOptions:{
+      module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022,
+    }}).outputText)
+  }
+  const child = paymentPixelDocument()
+  const headers = Object.fromEntries(child.headers)
+  const html = await child.text()
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(5000)
+    const errors: string[] = []
+    page.on('pageerror', error=>errors.push(error.message))
+    let blocked = false
+    let sdkLoads = 0
+    let release = Promise.resolve()
+    await page.route('**/*',async route=>{
+      const url = new URL(route.request().url())
+      if (url.hostname==='connect.facebook.net') {
+        sdkLoads++
+        await release
+        if (blocked) return route.abort('blockedbyclient')
+        return route.fulfill({contentType:'text/javascript',body:`
+          window.tracks = []
+          fbq.callMethod = (...args) => { if (args[0] === 'track') tracks.push(args) }
+          for (const args of fbq.queue) fbq.callMethod(...args)
+        `})
+      }
+      if (url.pathname==='/tracking/meta-payment') return route.fulfill({headers,body:html})
+      const body = modules.get(url.pathname.replace(/\.ts$/,''))
+      if (body) return route.fulfill({contentType:'text/javascript',body})
+      return route.fulfill({contentType:'text/html',body:`<!doctype html><title>Receipt</title>
+        <main>Payment confirmed</main><script type="module">
+        import {trackConfirmedPurchases, createMetaPixelAdapter} from '/apps/web/src/lib/tracking/meta-pixel.ts'
+        window.process = {env:{NEXT_PUBLIC_META_PIXEL_ID:'1111111111111111'}}
+        window.messages = []
+        window.addEventListener('message', e => messages.push([e.data.type,e.origin,e.source === document.querySelector('iframe')?.contentWindow]))
+        window.purchase = (id, isolated, timeout) => trackConfirmedPurchases(
+          [{event_id:id,value_cents:4200,currency:'USD',content_ids:[],captured_at:new Date().toISOString()}],
+          isolated,{ackTimeoutMs:timeout})
+        window.cart = () => createMetaPixelAdapter().track({event_id:'web_cart_415',event_name:'add_to_cart',
+          items:[],metadata:{},currency:'USD',value_cents:100})
+        </script>`})
+    })
+    const key = (id:string)=>'d4u.purchase.'+id
+    const marker = (id:string)=>page.evaluate(k=>localStorage.getItem(k),key(id))
+    const buy = (id:string,isolated=true,timeout=2000)=>page.evaluate(([event,iso,ms])=>{
+      for(let i=0;i<2;i++) (window as any).purchase(event,iso,ms)
+    },[id,isolated,timeout] as const)
+    for (const port of [true,false]) {
+      const id = port ? 'cst_pay_tr_port' : 'inv_pay_window'
+      await page.goto('https://store.test/pay/private/thank-you')
+      if (!port) await page.evaluate(()=>Object.defineProperty(window,'MessageChannel',{value:undefined}))
+      let resume!: ()=>void
+      release = new Promise<void>(resolve=>{resume=resolve})
+      const requested = page.waitForRequest('https://connect.facebook.net/**')
+      await buy(id)
+      await requested
+      assert.equal(await marker(id),null)
+      resume()
+      await page.waitForFunction(k=>localStorage.getItem(k)==='1',key(id))
+      await buy(id)
+      const messages = await page.evaluate(()=>(window as any).messages)
+      assert.deepEqual(messages[0],['d4u.meta-payment.ready','null',true])
+      // A port ACK does not appear as a second window message.
+      assert.deepEqual(messages.slice(1),port ? [] : [['d4u.meta-payment.ack','null',true]])
+      assert.equal(await page.evaluate(()=>typeof (window as any).fbq),'undefined')
+      const tracks = await page.frames()[1].evaluate(()=>(window as any).tracks)
+      assert.deepEqual(tracks,[['track','Purchase',{value:42,currency:'USD',content_ids:[],content_type:'product'},{eventID:id}]])
+    }
+    for (const iso of [true,false]) {
+      const id = iso ? 'inv_pay_retry' : 'std_pay_retry'
+      const url = 'https://store.test/'+(iso?'pay/private':'checkout/success')
+      await page.goto(url)
+      blocked = true
+      const failed = page.waitForEvent('requestfailed', req=>req.url().startsWith('https://connect.facebook.net/'))
+      await buy(id,iso,400)
+      await failed
+      await page.waitForFunction(()=>!document.querySelector('iframe') && !(window as any).fbq)
+      assert.equal(await marker(id),null)
+      blocked = false
+      await page.goto(iso ? url+'/thank-you' : url)
+      await buy(id,iso)
+      await page.waitForFunction(k=>localStorage.getItem(k)==='1',key(id))
+      const target = iso ? page.frames()[1] : page.mainFrame()
+      assert.deepEqual(await target.evaluate(()=>(window as any).tracks.map((x:any[])=>x[3].eventID)),[id])
+    }
+    assert.equal(sdkLoads,6)
+    // The public checkout must not drain a delayed Purchase against a different
+    // SPA URL. Restoring the receipt after SDK startup can safely retry it.
+    await page.goto('https://store.test/checkout/success')
+    let resumePublic!: () => void
+    release = new Promise<void>(resolve => { resumePublic = resolve })
+    const requested = page.waitForRequest('https://connect.facebook.net/**')
+    const publicId = 'std_pay_delayed_receipt'
+    await buy(publicId, false)
+    await requested
+    assert.equal(await marker(publicId), null)
+    await page.evaluate(() => history.pushState({}, '', '/account/login'))
+    resumePublic()
+    await page.waitForFunction(() => typeof (window as any).fbq?.callMethod === 'function')
+    assert.equal(await marker(publicId), null)
+    assert.deepEqual(await page.evaluate(() => (window as any).tracks), [])
+    await page.evaluate(() => history.replaceState({}, '', '/checkout/success'))
+    await buy(publicId, false)
+    assert.equal(await marker(publicId), '1')
+    assert.deepEqual(await page.evaluate(() => (window as any).tracks.map((x: any[]) => x[3].eventID)), [publicId])
+
+    await page.goto('https://store.test/shop?fbclid=Ab_12345678901_x')
+    await page.evaluate(()=>(window as any).cart())
+    await page.waitForFunction(()=>(window as any).tracks?.length===1)
+    assert.equal(await page.evaluate(()=>(window as any).tracks[0][1]),'AddToCart')
+    assert.deepEqual(errors,[])
+  } finally { await browser.close() }
 })

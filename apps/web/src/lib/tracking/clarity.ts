@@ -1,6 +1,8 @@
 import {
   isSensitiveTrackingValue,
   isValidatedStandardAdQueryParam,
+  sensitiveAdValue,
+  STANDARD_AD_QUERY_PARAM_KEYS,
 } from './attribution.ts'
 import type {
   ClarityAdapterConfig,
@@ -170,9 +172,15 @@ export function hasSensitiveQueryParams(searchOrUrl: string | null | undefined):
     return true
   }
 
+  const seen = new Set<string>()
   for (const [key, value] of params.entries()) {
-    if (SENSITIVE_QUERY_KEY_PATTERN.test(key)) return true
-    if (isValidatedStandardAdQueryParam(key, value)) continue
+    if (SENSITIVE_QUERY_KEY_PATTERN.test(key) || key.includes('%') || key.includes('@')) return true
+    const normalized = key.trim().toLowerCase()
+    if (STANDARD_AD_QUERY_PARAM_KEYS.has(normalized)) {
+      if (seen.has(normalized) || sensitiveAdValue(normalized, value)) return true
+      seen.add(normalized)
+      if (isValidatedStandardAdQueryParam(key, value)) continue
+    }
     if (isSensitiveQueryValue(value)) return true
   }
   return false
