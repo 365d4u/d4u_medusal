@@ -1376,6 +1376,14 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     // /custom365d & /faqs
     await page.goto('/custom365d', { waitUntil: 'networkidle' })
     await installPreventOutboundNav(page)
+    for (const channel of ['sms', 'whatsapp', 'phone']) {
+      await expectSingleContact(
+        () => page.locator(`main #contact a[data-contact-channel-id="${channel}"]`).click(),
+        channel,
+        'custom365d_notice'
+      )
+    }
+    await page.locator('main > details > summary').click()
     await expectSingleContact(
       () => page.locator('[data-testid="custom365d-care-channels"] a[href^="https://wa.me/"]').click(),
       'whatsapp',
