@@ -1925,6 +1925,8 @@ export interface CardPaymentHandoff {
   ref: string
   intentId: string
   attemptRef: string
+  /** The SDK may have submitted payment. Refresh must not request cancellation. */
+  verificationOnly?: true
 }
 
 export function saveCardPaymentHandoff(

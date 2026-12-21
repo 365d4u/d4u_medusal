@@ -1024,6 +1024,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
               key: 'pub_key_385',
               methods: 'Credit Card',
               order_number: 'd4u_ci_385_dec_1',
+              order_amount: '100.00',
+              order_currency: 'USD',
               signValue: 'sig_dec_1',
             },
           },
@@ -1048,6 +1050,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
               key: 'pub_key_385',
               methods: 'Credit Card',
               order_number: 'd4u_ci_385_dec_2',
+              order_amount: '100.00',
+              order_currency: 'USD',
               signValue: 'sig_dec_2',
             },
           },
@@ -1133,6 +1137,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
               key: 'pub_key_385',
               methods: 'Credit Card',
               order_number: 'd4u_ci_385_pend_1',
+              order_amount: '100.00',
+              order_currency: 'USD',
               signValue: 'sig_pend_1',
             },
           },
@@ -1200,6 +1206,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
               key: 'pub_key_385',
               methods: 'Credit Card',
               order_number: 'd4u_ci_385_unalloc_1',
+              order_amount: '100.00',
+              order_currency: 'USD',
               signValue: 'sig_unalloc_1',
             },
           },
@@ -1254,6 +1262,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
               key: 'pub_live',
               methods: 'Credit Card',
               order_number: 'd4u_ci_385_drift_1',
+              order_amount: '100.00',
+              order_currency: 'USD',
               signValue: 'sig_drift',
             },
           },
@@ -1301,6 +1311,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
               key: 'pub_3ds',
               methods: 'Credit Card',
               order_number: 'd4u_ci_385_3ds_1',
+              order_amount: '100.00',
+              order_currency: 'USD',
               signValue: 'sig_3ds',
             },
           },
@@ -1321,8 +1333,10 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     )
     await page.getByTestId('card-pay-button').click()
     await page.waitForFunction(() => ((window as unknown as Record<string, unknown[]>).__oceanCheckouts ?? []).length === 1)
-    assert.ok(
-      await page.evaluate((tok) => Boolean(sessionStorage.getItem('d4u_card_handoff:' + tok)), tdsToken)
+    assert.equal(
+      await page.evaluate((tok) => JSON.parse(sessionStorage.getItem('d4u_card_handoff:' + tok)!).verificationOnly, tdsToken),
+      true,
+      'A refresh before the SDK response must verify without requesting cancellation'
     )
     await page.evaluate((url) => {
       ;(window as unknown as { oceanpaymentCallBack?: (r: unknown) => void }).oceanpaymentCallBack?.(
@@ -1338,15 +1352,16 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.deepEqual(state.returnCalls[0], { return_ref: tdsRef, cancelled: true })
   })
 
-  it('Part B6: embeds Apple Pay wallet ONLY after server embedded session, handles second-Pay reveal, edit invalidation, sheet close & post-submit verification', async () => {
+  async function enableWallet() {
     await page.addInitScript(() => {
       ;(window as unknown as Record<string, unknown>).ApplePaySession = {
         canMakePayments: () => true,
       }
     })
-    const token = 'tok_385_applepay_emb'
-    state.cards.set(token, makeCard('CC-385-APPLE'))
-    const appleReply = {
+  }
+
+  function walletReply() {
+    return {
       status: 201,
       body: {
         id: 'pi_385_apple_1',
@@ -1374,6 +1389,13 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
         },
       },
     }
+  }
+
+  it('Part B6: embeds Apple Pay wallet ONLY after server embedded session, handles second-Pay reveal, edit invalidation, sheet close & post-submit verification', async () => {
+    await enableWallet()
+    const token = 'tok_385_applepay_emb'
+    state.cards.set(token, makeCard('CC-385-APPLE'))
+    const appleReply = walletReply()
     state.intentReplies.set(token, [appleReply, appleReply, appleReply])
     state.captureReplies.set('pi_385_apple_1', [
       { status: 200, body: { status: 'settled', receipt: makeReceipt('apple_pay', 'cst_pay_tr_385_apple_1') } },
@@ -1430,5 +1452,129 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.getByTestId('card-paid-receipt').waitFor()
     assert.equal(state.captureCalls.length, 1)
     assert.equal(state.captureCalls[0].rawBody, '{}')
+  })
+
+  it('rejects a mismatched signed order, amount, currency, missing return handle or wallet environment before SDK dispatch', async () => {
+    await enableWallet()
+    const token = 'tok_385_binding'
+    state.cards.set(token, makeCard('CC-385-BINDING'))
+    const replies = Array.from({ length: 5 }, walletReply)
+    replies[0].body.session.fields.order_number = 'another_order'
+    replies[1].body.session.fields.order_amount = '101.00'
+    replies[2].body.session.fields.order_currency = 'CAD'
+    replies[3].body.return_ref = ''
+    replies[4].body.session.sandbox = false
+    state.intentReplies.set(token, [...replies])
+    await page.goto(`/pay/${token}`)
+    await page.getByTestId('card-payment-method-ocean_applepay').click()
+    await fillContact()
+    for (const reply of replies) {
+      await page.getByTestId('card-pay-button').click()
+      await page.locator('#card-error-message').waitFor()
+      assert.match(await page.locator('#card-error-message').innerText(),
+        reply.body.session.sandbox ? /unable to verify/i : /configuration changed/i)
+      assert.equal(await page.locator('#oceanpayment-applepayelement').count(), 0)
+    }
+    assert.equal(state.intentCalls.length, replies.length)
+    assert.equal(new Set(state.intentCalls.map(call => call.body.idempotency_key)).size, 1)
+    assert.equal(state.captureCalls.length, 0)
+  })
+
+  it('keeps a post-authorization Apple Pay close locked through duplicate callbacks and a pending reload without cancelling', async () => {
+    await enableWallet()
+    const token = 'tok_385_wallet_close'
+    state.cards.set(token, makeCard('CC-385-CLOSE'))
+    const reply = walletReply()
+    state.intentReplies.set(token, [reply])
+    state.captureReplies.set(reply.body.id, [
+      { status: 409, body: { code: 'PAYMENT_PENDING', message: 'Pending' } },
+    ])
+    state.returnReplies.set(reply.body.return_ref, { status: 200, body: { status: 'pending' } })
+    await page.goto(`/pay/${token}`)
+    await page.getByTestId('card-payment-method-ocean_applepay').click()
+    await fillContact()
+    await page.getByTestId('card-pay-button').click()
+    await page.locator('#mock-applepay-btn').waitFor()
+    const submissions = await page.evaluate(() => {
+      const sdk = window as unknown as {
+        oceanpaymentApplePayCallBack: (r: unknown) => void
+        __applePayCheckouts: unknown[]
+      }
+      const cb = sdk.oceanpaymentApplePayCallBack
+      cb({ code: 2 })
+      cb({ code: 3 })
+      cb({ code: 2 })
+      return sdk.__applePayCheckouts.length
+    })
+    assert.equal(submissions, 1)
+    await page.getByTestId('card-pending-verification').waitFor()
+    assert.equal(state.captureCalls.length, 1)
+    assert.equal(state.captureCalls[0].intentId, reply.body.id)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    await page.reload()
+    await page.getByText(/bank or payment provider is still confirming/i).waitFor()
+    assert.deepEqual(state.returnCalls, [{ return_ref: reply.body.return_ref }])
+    assert.equal(state.intentCalls.length, 1)
+    assert.equal(await page.getByTestId('card-payment-method-paypal_ppcp').isDisabled(), true)
+    assert.ok(await page.evaluate(tok => sessionStorage.getItem('d4u_card_handoff:' + tok), token))
+  })
+
+  it('invalidates a late session on account change and verifies a submitted card while clearing payer details', async () => {
+    const token = 'tok_385_changed_account'
+    state.cards.set(token, makeCard('CC-385-ACCOUNT'))
+    const { body } = walletReply()
+    state.intentReplies.set(token, [{
+      status: 201,
+      body: {
+        ...body, payment_provider: 'ocean_card',
+        session: {
+          ...body.session, method: 'Credit Card',
+          fields: { ...body.session.fields, key: 'public', methods: 'Credit Card' },
+        },
+      },
+    }])
+    state.captureReplies.set(body.id, [
+      { status: 409, body: { code: 'SESSION_NOT_READY', message: 'Pending' } },
+    ])
+    const changeAccount = (eventId: string) => page.evaluate(eventId => {
+      window.dispatchEvent(new CustomEvent('d4u-session-changed', {
+        detail: { senderId: 'account-tab', eventId },
+      }))
+    }, eventId)
+    const resume = Promise.withResolvers<void>()
+    await page.route('**/payment-intents', async route => {
+      if (route.request().method() === 'POST') {
+        await resume.promise
+      }
+      await route.continue()
+    })
+    await page.goto(`/pay/${token}`)
+    await page.getByTestId('card-payment-method-ocean_card').click()
+    await fillContact()
+    const started = page.waitForRequest(r =>
+      r.method() === 'POST' && r.url().endsWith('/payment-intents'))
+    await page.getByTestId('card-pay-button').click()
+    await started
+    const responded = page.waitForResponse(r =>
+      r.request().method() === 'POST' && r.url().endsWith('/payment-intents'))
+    await changeAccount('before-submit')
+    resume.resolve()
+    await responded
+    await page.waitForFunction(() => (document.querySelector('#card-email') as HTMLInputElement).value === '')
+    assert.equal(await page.inputValue('#card-shipping-address-1'), '')
+    assert.equal(await page.locator('#oceanpayment-iframe-card').count(), 0)
+    assert.equal(await page.evaluate(() =>
+      (window as unknown as { __oceanCheckouts: unknown[] }).__oceanCheckouts.length), 0)
+
+    await fillContact()
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForFunction(() =>
+      (window as unknown as { __oceanCheckouts: unknown[] }).__oceanCheckouts.length === 1)
+    await changeAccount('after-submit')
+    await page.getByTestId('card-pending-verification').waitFor()
+    assert.equal(await page.inputValue('#card-email'), '')
+    assert.equal(await page.inputValue('#card-shipping-first-name'), '')
+    assert.equal(state.captureCalls.length, 1)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
   })
 })

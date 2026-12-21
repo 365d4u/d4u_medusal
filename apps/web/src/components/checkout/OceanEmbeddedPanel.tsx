@@ -101,6 +101,8 @@ export interface OceanEmbeddedPanelProps {
   onDeclinedOrError: (message: string, options?: { clearAttempt?: boolean }) => void
   onPaymentComplete?: () => void
   onProcessingChange?: (processing: boolean) => void
+  canSubmitApplePay?: (attemptRef: string) => boolean
+  onGatewayRedirect?: () => void
   submitLabel?: string
   onInlineCardChange?: (control: InlineCardControl | null) => void
 }
@@ -117,6 +119,8 @@ export function OceanEmbeddedPanel({
   onDeclinedOrError,
   onPaymentComplete,
   onProcessingChange,
+  canSubmitApplePay,
+  onGatewayRedirect,
   submitLabel,
   onInlineCardChange,
 }: OceanEmbeddedPanelProps) {
@@ -214,6 +218,7 @@ export function OceanEmbeddedPanel({
           const redirect = parsed.querySelector('pay_url')?.textContent?.trim()
           if (redirect && isAllowedOceanRedirectUrl(redirect, sandbox)) {
             window.location.assign(new URL(redirect).href)
+            onGatewayRedirect?.()
             return
           }
           if (parsed.querySelector('payment_status')?.textContent === '0') {
@@ -277,7 +282,7 @@ export function OceanEmbeddedPanel({
             },
           })
           registeredOpApplepay = () => {
-            if (isStale()) return
+            if (isStale() || canSubmitApplePay?.(mountedAttemptRef) === false) return
             const sdk = win.onePageApplePay
             if (sdk) submit(() => sdk.checkout(fieldsRef.current))
           }
@@ -339,7 +344,7 @@ export function OceanEmbeddedPanel({
       const appleEl = document.getElementById('oceanpayment-applepayelement')
       if (appleEl) appleEl.replaceChildren()
     }
-  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit, loadAttempt, onInlineCardChange])
+  }, [attemptRef, method, sandbox, onDeclinedOrError, setProcessing, submit, loadAttempt, onInlineCardChange, canSubmitApplePay, onGatewayRedirect])
 
   const handleCardSubmit = () => {
     const win = window as unknown as OceanWindow

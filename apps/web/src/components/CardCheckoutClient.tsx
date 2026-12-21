@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { Truck } from 'lucide-react'
+import { formatCentsToMajorString } from '@d4u/contracts/money'
 import type {
   CardPaymentAddress,
   CardPaymentChannel,
@@ -377,7 +378,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         (handoffRef.current?.token === currentToken ? handoffRef.current.payment : null)
       const returnOutcome = handoff ? await runStatelessReturnCheck({
         returnRef: handoff.ref,
-        isExplicitlyCancelled: true,
+        isExplicitlyCancelled: !handoff.verificationOnly,
       }) : null
       const data = await fetchPaymentCard(currentToken)
       if (
@@ -391,7 +392,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
       const terminal = isTerminalCardState(data)
       const confirmedUnpaid = returnOutcome?.kind === 'cancelled' || returnOutcome?.kind === 'refunded'
-      if (handoff && (terminal || confirmedUnpaid)) {
+      if (handoff && (confirmedUnpaid ||
+          (terminal && (!handoff.verificationOnly || returnOutcome?.kind === 'settled')))) {
         clearPaymentContext({ intent_id: handoff.intentId, ref: handoff.ref })
         clearCardPaymentHandoff(currentToken, handoff.intentId)
         clearCardPaymentAttempt(`card:${data.card_no}`, inMemoryAttemptsRef.current, { returnRef: handoff.attemptRef })
@@ -489,7 +491,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     setInlineCard(null)
     setActiveEmbeddedIntent(null)
     setPendingVerification(null)
-    setCardEpoch((n) => n + 1)
     setCard(null)
     setConflicts([])
     setSubmitError(null)
@@ -520,10 +521,13 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         !event.persisted ||
         (!readCardPaymentHandoff(token) &&
           handoffRef.current?.token !== token &&
+          !inFlightRef.current &&
           !activeEmbeddedRef.current)
       ) {
         return
       }
+      submitSeqRef.current += 1
+      verifySeqRef.current += 1
       inFlightRef.current = false
       oceanProcessingRef.current = false
       verifyingEmbeddedRef.current = false
@@ -533,37 +537,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       setVerifyingEmbedded(false)
       setActiveEmbeddedIntent(null)
       setPendingVerification(null)
-      setCardEpoch((n) => n + 1)
       void loadCard()
     }
     window.addEventListener('pageshow', onPageShow)
     return () => window.removeEventListener('pageshow', onPageShow)
   }, [loadCard, token])
-
-  useEffect(() => {
-    return subscribeSessionChanges(() => {
-      // Do not tear down an in-flight Oceanpayment SDK submission until callback settles.
-      if (
-        inFlightRef.current ||
-        oceanProcessingRef.current ||
-        verifyingEmbeddedRef.current
-      ) {
-        return
-      }
-      // Clear entered contact/address PII immediately on global sign-out or account switch (same-tab or cross-tab).
-      activeEmbeddedRef.current = null
-      setActiveEmbeddedIntent(null)
-      setEmail('')
-      setEmailError(null)
-      setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
-      setShippingErrors({})
-      setSameAddress(true)
-      setBilling({ ...EMPTY_CARD_PAYMENT_ADDRESS })
-      setBillingErrors({})
-      setTermsError(null)
-      setMethodFallbackNotice(null)
-    })
-  }, [])
 
   useEffect(() => {
     if (!submitError) return
@@ -807,11 +785,26 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     const active = activeEmbeddedRef.current
     if (!active || active.submittedToSdk) return
     clearCardPaymentHandoff(active.cardToken, active.intentId)
+    clearPaymentContext({ intent_id: active.intentId, ref: active.returnRef })
     if (handoffRef.current?.payment.intentId === active.intentId) {
       handoffRef.current = null
     }
     activeEmbeddedRef.current = null
     setActiveEmbeddedIntent(null)
+  }, [])
+
+  const saveEmbeddedHandoff = useCallback((
+    target: Pick<ActiveEmbeddedIntent, 'cardToken' | 'returnRef' | 'intentId' | 'localAttemptRef'>,
+    verificationOnly: boolean
+  ) => {
+    const payment: CardPaymentHandoff = {
+      ref: target.returnRef,
+      intentId: target.intentId,
+      attemptRef: target.localAttemptRef,
+      ...(verificationOnly && { verificationOnly: true }),
+    }
+    handoffRef.current = { token: target.cardToken, payment }
+    saveCardPaymentHandoff(target.cardToken, payment)
   }, [])
 
   const verifyActiveEmbeddedIntent = useCallback(
@@ -839,6 +832,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       const seq = ++verifySeqRef.current
       verifyingEmbeddedRef.current = true
       inFlightRef.current = true
+      // Stop accepting wallet authorizations synchronously, before React removes the panel.
+      activeEmbeddedRef.current = null
+      setActiveEmbeddedIntent(null)
+      saveEmbeddedHandoff(target, true)
       setVerifyingEmbedded(true)
       setSubmitError(null)
 
@@ -869,8 +866,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             intent_id: target.intentId,
             ref: target.returnRef,
           })
-          activeEmbeddedRef.current = null
-          setActiveEmbeddedIntent(null)
           setPendingVerification(null)
           setPendingReturnMessage(null)
           setCard((prev) =>
@@ -887,8 +882,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           return
         }
 
-        activeEmbeddedRef.current = null
-        setActiveEmbeddedIntent(null)
         setPendingVerification({
           ...target,
           message:
@@ -918,8 +911,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
               intent_id: target.intentId,
               ref: target.returnRef,
             })
-            activeEmbeddedRef.current = null
-            setActiveEmbeddedIntent(null)
             setPendingVerification(null)
             setCardEpoch((n) => n + 1)
             setSubmitError(
@@ -938,31 +929,14 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             saveCapturedReviewLock(target.cardToken, lock)
             unallocatedCaptureRef.current = lock
             setUnallocatedCapture(lock)
-            activeEmbeddedRef.current = null
-            setActiveEmbeddedIntent(null)
             setPendingVerification(null)
             return
           }
 
-          if (err.code === 'CAPTURE_REFUNDED') {
-            clearCardPaymentAttempt(
-              `card:${target.cardNo}`,
-              inMemoryAttemptsRef.current,
-              { returnRef: target.localAttemptRef }
-            )
-            clearCardPaymentHandoff(target.cardToken, target.intentId)
-            if (handoffRef.current?.payment.intentId === target.intentId) {
-              handoffRef.current = null
-            }
-            clearPaymentContext({
-              intent_id: target.intentId,
-              ref: target.returnRef,
-            })
-            activeEmbeddedRef.current = null
-            setActiveEmbeddedIntent(null)
+          if (err.status === 409 && err.code === 'CAPTURE_REFUNDED') {
+            // A duplicate was refunded. Refresh the card before offering another debit.
             setPendingVerification(null)
-            setCardEpoch((n) => n + 1)
-            setSubmitError(describeStoreError(err, { phase: 'capture' }))
+            setPendingReturnMessage(describeStoreError(err, { phase: 'capture' }))
             return
           }
         }
@@ -972,8 +946,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           (err.code === 'PAYMENT_PENDING' || err.code === 'SESSION_NOT_READY')
             ? 'Your payment is still being confirmed by the payment provider. Please do not submit another payment — wait a moment and click Check Payment Status below.'
             : describeStoreError(err, { phase: 'capture' })
-        activeEmbeddedRef.current = null
-        setActiveEmbeddedIntent(null)
         setPendingVerification({
           ...target,
           message,
@@ -988,25 +960,61 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         }
       }
     },
-    []
+    [saveEmbeddedHandoff]
   )
+
+  useEffect(() => subscribeSessionChanges(() => {
+    // A new account must never inherit an old payer's form or a late session response.
+    submitSeqRef.current += 1
+    setSubmitting(false)
+    if (activeEmbeddedRef.current?.submittedToSdk) {
+      void verifyActiveEmbeddedIntent()
+    } else {
+      discardUnsubmittedEmbeddedIntent()
+    }
+    if (!verifyingEmbeddedRef.current) inFlightRef.current = false
+    setEmail('')
+    setEmailError(null)
+    setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
+    setShippingErrors({})
+    setSameAddress(true)
+    setBilling({ ...EMPTY_CARD_PAYMENT_ADDRESS })
+    setBillingErrors({})
+    setTermsError(null)
+    setMethodFallbackNotice(null)
+  }), [discardUnsubmittedEmbeddedIntent, verifyActiveEmbeddedIntent])
+
+  const canSubmitApplePay = useCallback((attemptRef: string) => {
+    const active = activeEmbeddedRef.current
+    return mountedRef.current && !inFlightRef.current &&
+      active?.method === 'ApplePay' && !active.submittedToSdk &&
+      active.intentId === attemptRef && active.cardToken === activeTokenRef.current &&
+      active.formSnapshot === checkoutSnapshotRef.current
+  }, [])
 
   const handleOceanProcessing = useCallback((processing: boolean) => {
     oceanProcessingRef.current = processing
     setOceanProcessing(processing)
     if (processing) {
       inFlightRef.current = true
-      if (activeEmbeddedRef.current) {
+      if (activeEmbeddedRef.current && !activeEmbeddedRef.current.submittedToSdk) {
         activeEmbeddedRef.current = {
           ...activeEmbeddedRef.current,
           submittedToSdk: true,
         }
+        saveEmbeddedHandoff(activeEmbeddedRef.current, true)
         setActiveEmbeddedIntent(activeEmbeddedRef.current)
       }
     } else if (!verifyingEmbeddedRef.current) {
       inFlightRef.current = false
     }
-  }, [])
+  }, [saveEmbeddedHandoff])
+
+  const handleGatewayRedirect = useCallback(() => {
+    // Only the allowlisted 3DS navigation enters the existing exit/recovery flow.
+    const active = activeEmbeddedRef.current
+    if (active?.submittedToSdk) saveEmbeddedHandoff(active, false)
+  }, [saveEmbeddedHandoff])
 
   const handleOceanPaymentComplete = useCallback(() => {
     void verifyActiveEmbeddedIntent()
@@ -1015,12 +1023,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const handleOceanDeclinedOrError = useCallback(
     (_message: string, options?: { clearAttempt?: boolean }) => {
       const active = activeEmbeddedRef.current
-      if (!active) {
-        setSubmitError(
-          'We could not complete the payment. Please check your details or choose another payment method.'
-        )
-        return
-      }
+      if (!active) return
       if (
         active.method === 'ApplePay' &&
         !active.submittedToSdk &&
@@ -1187,6 +1190,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     if (
       !card ||
       inFlightRef.current ||
+      activeEmbeddedRef.current?.submittedToSdk ||
       submitting ||
       oceanProcessingRef.current ||
       verifyingEmbeddedRef.current ||
@@ -1377,9 +1381,6 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         clearCardPaymentAttempt(attemptScope, inMemoryAttemptsRef.current, {
           returnRef,
         })
-        if (optedInOceanMode === 'embedded') {
-          setCardEpoch((n) => n + 1)
-        }
         setSubmitError(
           intent.status === 'failed'
             ? 'Your previous payment attempt was declined. Please check your details and click Pay again to start a fresh secure session.'
@@ -1465,134 +1466,70 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         }
         if (isOceanProvider(intent.payment_provider)) {
           if (session?.mode === 'embedded' && session.fields) {
-            const expectedMethod =
-              currentProvider === 'ocean_applepay' ? 'ApplePay' : 'Credit Card'
-            const { fields, sandbox: sessionSandbox } = session
-            const snapshotChanged =
-              checkoutSnapshotRef.current !== submitSnapshot
-            const sessionMatches =
-              intent.payment_provider === currentProvider &&
-              session.method === expectedMethod &&
-              typeof sessionSandbox === 'boolean' &&
-              intent.amount_cents === expectedTotalCents &&
-              intent.currency_code.toLowerCase() ===
-                currentCard.currency_code.toLowerCase() &&
-              typeof fields.order_number === 'string' &&
-              fields.order_number === intent.intent_no
-
-            if (snapshotChanged) {
+            const { fields, sandbox } = session
+            const isWallet = currentProvider === 'ocean_applepay'
+            const method = isWallet ? 'ApplePay' : 'Credit Card'
+            if (checkoutSnapshotRef.current !== submitSnapshot) {
               setSubmitError(
                 'Your payment details changed. Please review your details and try again.'
               )
               return
             }
-            if (!sessionMatches || typeof sessionSandbox !== 'boolean') {
-              setCardEpoch((n) => n + 1)
+
+            // Compare the actual SDK payload as well as the enclosing intent. Both
+            // methods must match the environment in which this checkout was prepared.
+            if (
+              optedInOceanMode !== 'embedded' ||
+              !intent.id || !intent.return_ref?.trim() || !intent.intent_no ||
+              intent.payment_provider !== currentProvider ||
+              session.method !== method || fields.methods !== method ||
+              intent.amount_cents !== expectedTotalCents ||
+              intent.currency_code.toLowerCase() !== currentCard.currency_code.toLowerCase() ||
+              fields.order_amount !== formatCentsToMajorString(expectedTotalCents) ||
+              fields.order_currency !== currentCard.currency_code.toUpperCase() ||
+              fields.order_number !== intent.intent_no
+            ) {
               setSubmitError(
                 'Unable to verify the secure payment session. Please refresh and try again.'
               )
               return
             }
-
-            if (expectedMethod === 'Credit Card') {
-              const sandboxDrifted = sessionSandbox !== embeddedSandbox
-              if (sandboxDrifted || !inlineCard) {
-                setCardEpoch((n) => n + 1)
-                setSubmitError(
-                  'The secure card form configuration changed. Please review your details and try again.'
-                )
-                void fetchPaymentCard(currentToken)
-                  .then((fresh) => {
-                    if (
-                      mountedRef.current &&
-                      activeTokenRef.current === currentToken
-                    ) {
-                      setCard(fresh)
-                    }
-                  })
-                  .catch(() => {
-                    // Keep entered form intact if refresh fails transiently.
-                  })
-                return
-              }
-
-              const handoff = intent.return_ref
-                ? {
-                    ref: effectiveRef,
-                    intentId: intent.id,
-                    attemptRef: returnRef,
-                  }
-                : null
-              if (handoff) {
-                handoffRef.current = { token: currentToken, payment: handoff }
-                saveCardPaymentHandoff(currentToken, handoff)
-              }
-
-              const nextActive: ActiveEmbeddedIntent = {
-                cardToken: currentToken,
-                cardNo: currentCard.card_no,
-                intentId: intent.id,
-                intentNo: intent.intent_no,
-                returnRef: effectiveRef,
-                localAttemptRef: returnRef,
-                provider: 'ocean_card',
-                method: 'Credit Card',
-                sandbox: sessionSandbox,
-                amountCents: intent.amount_cents,
-                currencyCode: intent.currency_code,
-                formSnapshot: submitSnapshot,
-                fields,
-                submittedToSdk: true,
-              }
-              activeEmbeddedRef.current = nextActive
-              setActiveEmbeddedIntent(nextActive)
-
-              const submitted = inlineCard.submit(fields, sessionSandbox)
-              if (!submitted) {
-                activeEmbeddedRef.current = null
-                setActiveEmbeddedIntent(null)
-                clearCardPaymentHandoff(currentToken, intent.id)
-                if (handoffRef.current?.payment.intentId === intent.id) {
-                  handoffRef.current = null
-                }
-                setCardEpoch((n) => n + 1)
-                setSubmitError(
-                  'The secure card form changed. Please review your details and try again.'
-                )
-              }
+            if (sandbox !== embeddedSandbox) {
+              // The pinned SDK keeps its origin in a page global. Only a full reload
+              // can reliably switch environments without stale frames or responses.
+              setSubmitError(
+                'The secure payment configuration changed. Please reload this page and review your details.'
+              )
               return
             }
 
-            // Embedded Apple Pay wallet session: save handoff before mounting wallet panel.
-            const handoff = intent.return_ref
-              ? {
-                  ref: effectiveRef,
-                  intentId: intent.id,
-                  attemptRef: returnRef,
-                }
-              : null
-            if (handoff) {
-              handoffRef.current = { token: currentToken, payment: handoff }
-              saveCardPaymentHandoff(currentToken, handoff)
-            }
-            const nextActive: ActiveEmbeddedIntent = {
+            const active: ActiveEmbeddedIntent = {
               cardToken: currentToken,
               cardNo: currentCard.card_no,
               intentId: intent.id,
               intentNo: intent.intent_no,
               returnRef: effectiveRef,
               localAttemptRef: returnRef,
-              provider: 'ocean_applepay',
-              method: 'ApplePay',
-              sandbox: sessionSandbox,
+              provider: isWallet ? 'ocean_applepay' : 'ocean_card',
+              method,
+              sandbox,
               amountCents: intent.amount_cents,
               currencyCode: intent.currency_code,
               formSnapshot: submitSnapshot,
               fields,
-              submittedToSdk: false,
+              submittedToSdk: !isWallet,
             }
-            activeEmbeddedRef.current = nextActive
-            setActiveEmbeddedIntent(nextActive)
+            saveEmbeddedHandoff(active, active.submittedToSdk)
+            activeEmbeddedRef.current = active
+            setActiveEmbeddedIntent(active)
+            if (!isWallet && !inlineCard?.submit(fields, sandbox)) {
+              // The control refused the dispatch before calling the SDK.
+              activeEmbeddedRef.current = { ...active, submittedToSdk: false }
+              discardUnsubmittedEmbeddedIntent()
+              setSubmitError(
+                'The secure card form changed. Please reload this page and review your details.'
+              )
+            }
             return
           }
 
@@ -2067,6 +2004,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           const oceanSelected = isOceanProvider(provider)
           const formBusy =
             submitting ||
+            Boolean(activeEmbeddedIntent?.submittedToSdk) ||
             oceanProcessing ||
             verifyingEmbedded ||
             Boolean(pendingReturnMessage) ||
@@ -2130,6 +2068,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         sandbox={embeddedSandbox}
                         fields={EMPTY_OCEAN_FIELDS}
                         onInlineCardChange={setInlineCard}
+                        onGatewayRedirect={handleGatewayRedirect}
                         onProcessingChange={handleOceanProcessing}
                         onDeclinedOrError={handleOceanDeclinedOrError}
                         onPaymentComplete={handleOceanPaymentComplete}
@@ -2153,6 +2092,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       method="ApplePay"
                       sandbox={activeApplePaySession.sandbox}
                       fields={activeApplePaySession.fields}
+                      canSubmitApplePay={canSubmitApplePay}
+                      onGatewayRedirect={handleGatewayRedirect}
                       onDeclinedOrError={handleOceanDeclinedOrError}
                       onProcessingChange={handleOceanProcessing}
                       onPaymentComplete={handleOceanPaymentComplete}
