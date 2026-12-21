@@ -192,6 +192,7 @@ export function isJwtAccessTokenExpired(
 }
 
 interface UpstreamJsonResponse {
+  media?: Response
   status: number
   ok: boolean
   headers: Headers
@@ -231,7 +232,7 @@ async function fetchUpstreamJsonWithTimeout(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
-  options: { timeoutMs?: number; maxResponseBytes?: number } = {}
+  options: { timeoutMs?: number; maxResponseBytes?: number; streamMedia?: boolean } = {}
 ): Promise<UpstreamJsonResponse> {
   const effectiveTimeout =
     typeof options.timeoutMs === 'number' &&
@@ -262,6 +263,11 @@ async function fetchUpstreamJsonWithTimeout(
       ...init,
       signal: controller.signal,
     })
+    // Only an authenticated media route opts into streaming. Errors still follow
+    // the bounded JSON and normal session-refresh path below.
+    if (options.streamMedia && (response.status === 200 || response.status === 206)) {
+      return { status: response.status, ok: true, headers: response.headers, body: {}, media: response }
+    }
     const rawText = await readUpstreamTextBounded(
       response,
       controller,
@@ -1309,6 +1315,7 @@ export async function refreshWithSingleFlight(
 }
 
 export interface ProxyAuthenticatedOptions extends BffRuntimeOptions {
+  streamMedia?: boolean
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   upstreamPath: string
   body?: Record<string, unknown>
@@ -1320,6 +1327,7 @@ export interface ProxyAuthenticatedOptions extends BffRuntimeOptions {
 }
 
 export interface ProxyAuthenticatedRawResult {
+  media?: Response
   status: number
   body: Record<string, unknown>
   setCookies: string[]
@@ -1471,6 +1479,7 @@ export async function executeAuthenticatedMedusa(
       },
       {
         timeoutMs: options.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS,
+        streamMedia: options.streamMedia,
         maxResponseBytes:
           options.maxResponseBytes ??
           resolveDefaultProxyResponseLimit(options.upstreamPath),
@@ -1479,6 +1488,7 @@ export async function executeAuthenticatedMedusa(
 
     return {
       status: upstreamRes.status,
+      ...(upstreamRes.media ? { media: upstreamRes.media } : {}),
       body: stripTokenFields(upstreamRes.body),
       retryAfter: upstreamRes.headers.get('retry-after'),
     }
@@ -1510,6 +1520,7 @@ export async function executeAuthenticatedMedusa(
 
     return {
       status: result.status,
+      ...(result.media ? { media: result.media } : {}),
       body: result.body,
       setCookies: [...authContext.setCookies],
       retryAfter: result.retryAfter,

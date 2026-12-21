@@ -318,6 +318,7 @@ const ALLOWED_EXACT_ACCOUNT_PATHS = new Set([
   '/account/orders',
   '/account/custom-orders',
   '/account/wishlist',
+  '/account/chat-history',
   '/account/checkout-resume',
 ])
 
@@ -1312,6 +1313,45 @@ export async function fetchStudioOrder(orderNo: string, signal?: AbortSignal): P
   )
   if (result.order?.order_no !== orderNo) throw new Error('Invalid studio order response')
   return result.order
+}
+
+export type ChatChannel = 'instagram' | 'whatsapp' | 'imessage' | 'facebook' | 'email' | 'apple_messages'
+export type ChatThread = { key: string; channel: ChatChannel; last_at: string }
+export type ChatEntry = {
+  side: 'customer' | 'support'
+  media?: { key: string; type: 'image' | 'video' }[]
+  at: string
+  text: string | null
+  attachment: 'image' | 'video' | 'audio' | 'file' | 'share' | null
+}
+export type ChatHistory = {
+  threads: ChatThread[]
+  selected: string | null
+  messages: ChatEntry[]
+  earlier: string | null
+}
+
+export function fetchChatHistory(thread: string | null, earlier: string | null, signal: AbortSignal) {
+  const params = new URLSearchParams()
+  if (thread) params.set('thread', thread)
+  if (earlier) params.set('earlier', earlier)
+  return bffRequest<ChatHistory>('/account/api/chat-history' + (params.size ? '?' + params : ''), { signal })
+}
+
+export type AccountPaymentRequest = {
+  card_no: string
+  status: 'open' | 'processing' | 'paid' | 'cancelled' | 'expired'
+  currency_code: string
+  created_at: string
+  amount_cents: number | null
+  references: string[]
+  payment_path?: string
+}
+
+export function fetchPaymentRequests(offset: number, signal: AbortSignal) {
+  return bffRequest<{ requests: AccountPaymentRequest[]; count: number; limit: number; offset: number }>(
+    `/account/api/payment-requests?limit=10&offset=${offset}`, { signal }
+  )
 }
 
 export async function fetchStudioOrders(signal?: AbortSignal): Promise<StudioOrder[]> {

@@ -101,10 +101,14 @@ type DetailPanel = {
   error?: string
 }
 
-function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
+export function UnifiedOrdersContent({ ctx, fixedKind }: {
+  ctx: AccountShellContext
+  fixedKind?: 'standard' | 'invoice'
+}) {
+  const heading = fixedKind === 'invoice' ? 'Invoices' : 'Cart Orders'
   const router = useRouter()
   const searchParams = useSearchParams()
-  const initialQuery = searchParams?.get('q')?.trim() || ''
+  const initialQuery = fixedKind ? '' : searchParams?.get('q')?.trim() || ''
 
   const { customer, redirectToLogin } = ctx
   const [searchInput, setSearchInput] = useState(initialQuery)
@@ -131,7 +135,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
     let current = params
     try {
       const fetchPage = (offset: number) => fetchOrderCenterOrders({
-        order_kind: params.orderKind !== 'all' ? params.orderKind : undefined,
+        order_kind: fixedKind ?? (params.orderKind !== 'all' ? params.orderKind : undefined),
         q: params.q,
         payment_status: params.paymentStatus || undefined,
         fulfillment_status: params.fulfillmentStatus || undefined,
@@ -159,7 +163,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
       }
       setResult({ query: current, pageData: null, error: describeAccountError(err) })
     }
-  }, [customer.id, redirectToLogin])
+  }, [customer.id, fixedKind, redirectToLogin])
 
   useEffect(() => {
     activeCustomerIdRef.current = customer.id
@@ -239,7 +243,13 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {fixedKind ? (
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold">{heading}</h2>
+          <Button variant="secondary" size="sm" loading={loading} onClick={handleRefresh}>Refresh</Button>
+        </div>
+      ) : (
+        <>
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E2DC] pb-6">
         <div className="space-y-1.5">
           <p className="text-[11px] font-semibold tracking-[0.18em] uppercase text-[#9A783A]">
@@ -414,6 +424,9 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         </div>
       </div>
 
+        </>
+      )}
+
       {error ? (
         <Alert
           variant="danger"
@@ -429,6 +442,8 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           <div className="mx-auto h-7 w-7 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
           <p className="text-xs text-[#595959]">Loading your orders…</p>
         </Card>
+      ) : fixedKind && pageData.count === 0 ? (
+        <Card padding="md" className="text-center text-sm text-[#595959]">No {heading.toLowerCase()} yet.</Card>
       ) : pageData.count === 0 ? (
         <Card
           padding="lg"
@@ -509,9 +524,7 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                         >
                           {order.order_no}
                         </span>
-                        <Badge variant={kindBadge.variant}>
-                          {kindBadge.label}
-                        </Badge>
+                        {!fixedKind && <Badge variant={kindBadge.variant}>{kindBadge.label}</Badge>}
                         {order.order_status !== 'active' ? (
                           <Badge variant={orderStatusBadge.variant}>
                             {orderStatusBadge.label}
@@ -535,9 +548,9 @@ function UnifiedOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                         <Badge variant={paymentBadge.variant}>
                           Payment: {paymentBadge.label}
                         </Badge>
-                        <Badge variant={refundBadge.variant}>
-                          Refund: {refundBadge.label}
-                        </Badge>
+                        {(!fixedKind || order.refund_status !== 'none') && (
+                          <Badge variant={refundBadge.variant}>Refund: {refundBadge.label}</Badge>
+                        )}
                         <Badge variant={fulfillmentBadge.variant}>
                           Fulfillment: {fulfillmentBadge.label}
                         </Badge>

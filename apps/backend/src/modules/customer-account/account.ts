@@ -16,6 +16,8 @@ import { credentialState, markPasswordVerified, verifyMailbox } from './credenti
 import { drainAuthMailOutbox, outboxBatchSize, scheduleMailCleanup, scheduleOutboxDrain, sendImmediate } from './outbox'
 import { purgeExpiredAccountRecords } from './maintenance'
 import { activeFamily, checkAccess, deviceHash, logout, newSession, revokeCustomer, revokeFamily, rotate, scheduleReceiptCleanup, tokenHash, type AccountClaims } from './sessions'
+import { chatHistory, chatMedia, type ChatQuery } from '../../adapters/chat-history'
+import { paymentRequests } from './payment-requests'
 import { profile, standardOrders } from './queries'
 import { accountEmail, type AccountOtpPurpose, type accountInput } from '../../shared/contracts'
 
@@ -26,13 +28,14 @@ export interface AccountDependencies {
   secret: string
   mailer(): OtpSender
   google: typeof verifyGoogleToken
+  readChats?: typeof chatHistory
   studioOrders?: typeof flowStudioOrders
   studioOrderDetail?: typeof flowStudioOrderDetail
   onRegistered?: (id: string) => Promise<unknown>
 }
 
 export function accountService({ db, native, secret, mailer, google, onRegistered,
-  studioOrders = flowStudioOrders, studioOrderDetail = flowStudioOrderDetail }: AccountDependencies) {
+  readChats = chatHistory, studioOrders = flowStudioOrders, studioOrderDetail = flowStudioOrderDetail }: AccountDependencies) {
   function trackRegistration(id: string, anonymousId?: string) {
     if (!onRegistered) return
     bestEffort(async ()=>{
@@ -82,12 +85,10 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     }
     return !customer?.has_account
   }
-  async function readStudio<T extends { order_no: string }>(
-    id: string, family: unknown, load: (email: string) => Promise<T[]>
-  ) {
-    const verificationRequired = () => new AccountError(403,'STUDIO_EMAIL_VERIFICATION_REQUIRED')
-    if (typeof family !== 'string') throw verificationRequired()
-    const email = await owner(id, async work => {
+  async function verifiedMailbox(id: string, family: unknown, code: string) {
+    const verificationRequired = () => new AccountError(403,code)
+    if (typeof family !== 'string' || !family) throw verificationRequired()
+    return owner(id, async work => {
       if (!await activeFamily(work,id,family)) throw revoked()
       const customer = await native.get(id)
       const email = accountEmail(customer.email)
@@ -103,10 +104,15 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       if (rows.length) throw verificationRequired()
       return email
     })
+  }
+  async function readStudio<T extends { order_no: string }>(
+    id: string, family: unknown, load: (email: string) => Promise<T[]>
+  ) {
+    const email = await verifiedMailbox(id, family, 'STUDIO_EMAIL_VERIFICATION_REQUIRED')
     // Release the customer lock and DB connection before waiting for Flow.
     const studio = await load(email)
     return db.run(async work => {
-      if (!await activeFamily(work,id,family)) throw revoked()
+      if (typeof family !== 'string' || !await activeFamily(work,id,family)) throw revoked()
       if (!studio.length) return []
       // Check all native pages. Only native orders can expose payment or review actions.
       const { rows } = await work.query(`SELECT order_no FROM d4u_custom_order
@@ -272,6 +278,22 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     updateAddress: (id: string,addressId: string,input: Input<'updateAddress'>) => owner(id,async () => ({ address: await native.updateAddress(id,addressId,input) })),
     deleteAddress: (id: string,addressId: string) => owner(id,async () => { await native.deleteAddress(id,addressId); return { ok: true } }),
     orders: (id: string, input: Input<'orders'>) => db.run(work => standardOrders(work,id,input.limit,input.offset)),
+    paymentRequests: (id: string, input: Input<'orders'>) => db.run(work => paymentRequests(work,id,input.limit,input.offset)),
+    async chatMedia(id: string, family: unknown, key: string) {
+      if (typeof family !== 'string') throw new AccountError(403,'CHAT_VERIFICATION_REQUIRED')
+      const email = await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED')
+      const media = await chatMedia({ id, email, family, secret }, key)
+      if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
+      return media
+    },
+    async chats(id: string, family: unknown, query: ChatQuery) {
+      if (typeof family !== 'string') throw new AccountError(403,'CHAT_VERIFICATION_REQUIRED')
+      const email = await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED')
+      const page = await readChats({ id, email, family, secret }, query)
+      // Do not return a result after a sign-out or a change to the verified mailbox.
+      if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
+      return page
+    },
     async studioOrders(id: string, family: unknown) {
       return { orders: await readStudio(id, family, studioOrders) }
     },

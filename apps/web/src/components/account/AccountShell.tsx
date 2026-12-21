@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import Link from 'next/link'
+import { MessagesSquare } from 'lucide-react'
 import { usePathname, useRouter } from 'next/navigation'
 import {
   describeAccountError,
@@ -34,6 +35,7 @@ export type AccountTabKey =
   | 'overview'
   | 'custom-orders'
   | 'orders'
+  | 'chat-history'
   | 'wishlist'
   | 'addresses'
   | 'profile'
@@ -74,7 +76,7 @@ const NAV_ITEMS: ReadonlyArray<{
   },
   {
     key: 'custom-orders',
-    label: 'Custom Orders',
+    label: 'My Orders',
     href: '/account/custom-orders',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -83,6 +85,12 @@ const NAV_ITEMS: ReadonlyArray<{
         <path d="M2 9h20" />
       </svg>
     ),
+  },
+  {
+    key: 'chat-history',
+    label: 'Chat History',
+    href: '/account/chat-history',
+    icon: <MessagesSquare size={16} strokeWidth={1.75} aria-hidden />,
   },
   {
     key: 'wishlist',

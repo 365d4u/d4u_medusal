@@ -1,0 +1,189 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { decode } from 'jsonwebtoken'
+import { PGlite } from '@electric-sql/pglite'
+import { createServer } from 'node:http'
+import { chatFiles, streamChatMedia } from '../src/adapters/chat-media'
+import { chatMedia, chatHistory, parseChatQuery } from '../src/adapters/chat-history'
+import type { ChatSources } from '../src/adapters/chat-sources'
+import { accountService } from '../src/modules/customer-account/account'
+import { accountFixture } from './account-fixture'
+import { fixture } from './customization-fixture'
+
+const user = {id:'local-user',email:'user@example.test',family:'local-session',secret:'local-only'}
+const empty = {threads:[],selected:null,earlier:null,messages:[]}
+
+test('chat input excludes arbitrary identity and source fields', () => {
+  const thread = 'x'.repeat(43)
+  assert.deepEqual(parseChatQuery({thread}),{thread})
+  for (const fields of [{email:user.email},{customer_id:'42'},{crm_id:'42'},{conversation:'42'},{thread:['x']},
+    {thread:'123'},{earlier:thread},{thread,earlier:'a'.repeat(513)}]) {
+    assert.throws(()=>parseChatQuery(fields),{code:'INVALID_INPUT'})
+  }
+})
+
+test('chat history scopes every page to a verified email, its CRM customer and the storefront workspace', async t => {
+  const db = new PGlite()
+  t.after(()=>db.close())
+  await db.exec(`
+    CREATE TABLE active_customers(customer_no text,crm_id text,email text);
+    INSERT INTO active_customers VALUES ('CUS001','84001','other@example.test / USER@example.test；a@test.example'),
+      ('CUS002','84002','notuser@example.test');
+    CREATE TABLE customers(id bigint,status text,merged_into_customer_id bigint);
+    INSERT INTO customers VALUES (84001,'active',NULL),(84002,'active',NULL);
+    CREATE TABLE channel_accounts(id bigint,workspace_id bigint,channel text);
+    INSERT INTO channel_accounts VALUES (31,1,'instagram'),(32,1,'whatsapp'),(33,2,'instagram');
+    CREATE TABLE channel_conversations(id bigint,customer_id bigint,channel_account_id bigint,
+      workspace_id bigint,channel text,merged_into_customer_id bigint);
+    INSERT INTO channel_conversations VALUES (68001,84001,31,1,'instagram',NULL),
+      (68002,84001,32,1,'whatsapp',NULL),(68003,84002,31,1,'instagram',NULL),
+      (68004,84001,33,2,'instagram',NULL),(68005,84001,31,1,'unsupported',NULL);
+    CREATE TABLE messages(id bigint,channel_conversation_id bigint,
+      direction text DEFAULT 'inbound',sender_type text DEFAULT 'contact',status text DEFAULT 'received',
+      kind text DEFAULT 'text',timeline_at timestamptz DEFAULT '2026-01-01 00:00:00.000125Z',text_body text,
+      attachments jsonb DEFAULT '[]',attachment_count int DEFAULT 0,system_event text,customer_suppressed boolean DEFAULT false,
+      is_deleted boolean DEFAULT false,is_test boolean DEFAULT false,deleted_at timestamptz,
+      sent_at_verified boolean DEFAULT false,read_at timestamptz,delivered_at timestamptz);
+    INSERT INTO messages(id,channel_conversation_id,text_body)
+      SELECT i,68001,'visible-'||i FROM generate_series(1,31) i;
+    INSERT INTO messages(id,channel_conversation_id,text_body,timeline_at) VALUES
+      (90,68001,'first','2026-01-01 00:00:00.000124Z'),
+      (91,68002,'second channel','2025-12-01'),
+      (92,68003,'private owner','2026-02-01'),(93,68004,'private workspace','2026-02-01'),
+      (94,68005,'private conversation','2026-02-01');
+    INSERT INTO messages(id,channel_conversation_id,direction,sender_type,status,sent_at_verified,text_body)
+      VALUES (32,68001,'outbound','operator','sent',true,'support reply'),
+        (33,68001,'outbound','operator','failed',true,'private failed'),
+        (34,68001,'outbound','operator','sent',false,'private unverified'),
+        (35,68001,'inbound','operator','received',false,'private internal');
+    INSERT INTO messages(id,channel_conversation_id,kind,attachment_count) VALUES(36,68001,'image',1);
+    INSERT INTO messages(id,channel_conversation_id,text_body)
+      SELECT i,68001,'private-'||i FROM generate_series(40,45) i;
+    UPDATE messages SET attachments='[{"type":"image","originalUrl":"https://img.3654u.top/crm/message/demo.jpg"},{"type":"video","originalUrl":"https://img.3654u.top/crm-inbox-video/video.mp4"}]' WHERE id=36;
+    UPDATE messages SET is_deleted=true WHERE id=40;
+    UPDATE messages SET deleted_at=now() WHERE id=41;
+    UPDATE messages SET is_test=true WHERE id=42;
+    UPDATE messages SET customer_suppressed=true WHERE id=43;
+    UPDATE messages SET system_event='event' WHERE id=44;
+    UPDATE messages SET kind='note' WHERE id=45;
+  `)
+  const source: ChatSources = {flow:db,crm:db,workspace:'1'}
+  const first = await chatHistory(user,{},source)
+  assert.deepEqual(first.threads.map(row=>row.channel),['instagram','whatsapp'])
+  assert.equal(first.messages.length,30)
+  assert.equal(first.messages[0].text,'visible-4')
+  assert.equal(first.messages.at(-2)?.side,'support')
+  assert.equal(first.messages.at(-1)?.attachment,'image')
+  const media = first.messages.at(-1)!.media
+  assert.deepEqual(media.map(f=>f.type),['image','video'])
+  assert.equal((await chatMedia(user,media[0].key,source)).type,'image')
+  assert.equal((await chatMedia(user,media[1].key,source)).type,'video')
+  await assert.rejects(chatMedia({...user,family:'another'},media[0].key,source),{status:404})
+  await assert.rejects(chatMedia({...user,email:'another@example.test'},media[0].key,source),{status:404})
+  await db.exec('BEGIN; UPDATE messages SET is_deleted=true WHERE id=36')
+  await assert.rejects(chatMedia(user,media[0].key,source),{status:404})
+  await db.exec('ROLLBACK')
+  assert.deepEqual(chatFiles(['https://evil.test/crm/message/demo.jpg','https://img.3654u.top/crm/message/../a.jpg',
+    'https://img.3654u.top/crm/message/test.svg','https://img.3654u.top/crm/message/a.jpg?x=1'].map(originalUrl=>({type:'image',originalUrl}))),[])
+  assert.doesNotMatch(JSON.stringify(first),/3654u.top|demo.jpg|private|second channel|CUS001|user@example|crm_id|conversation_id/)
+  assert.ok(first.earlier && first.selected)
+  const thread = first.selected
+  const earlier = first.earlier
+  const second = await chatHistory(user,parseChatQuery({thread,earlier}),source)
+  assert.deepEqual(second.messages.map(row=>row.text),['first','visible-1','visible-2','visible-3'])
+  assert.equal(second.earlier,null)
+  const other = first.threads[1].key
+  assert.equal((await chatHistory(user,{thread:other},source)).messages[0].text,'second channel')
+  await assert.rejects(chatHistory(user,{thread:other,earlier},source),{code:'INVALID_INPUT'})
+  await assert.rejects(chatHistory({...user,family:'new'},{thread},source),{status:404})
+  const unknown = {...user,id:'other',email:'unknown@example.test'}
+  assert.deepEqual(await chatHistory(unknown,{},source),empty)
+  assert.deepEqual(await chatHistory({...user,email:'ser@example.test'},{},source),empty)
+  const otherUser = {...user,id:'other',email:'notuser@example.test'}
+  const otherPage = await chatHistory(otherUser,{},source)
+  assert.deepEqual(otherPage.messages.map(m=>m.text),['private owner'])
+  await assert.rejects(chatHistory(otherUser,{thread,earlier},source),{status:404})
+  await db.exec("BEGIN; INSERT INTO active_customers VALUES ('CUS003','84003','user@example.test')")
+  await assert.rejects(chatHistory(user,{},source),{code:'CHAT_ACCOUNT_CONFLICT'})
+  await db.exec('ROLLBACK')
+  for (const sql of [
+    "UPDATE active_customers SET email='unknown@example.test'",
+    "UPDATE active_customers SET crm_id=NULL",
+    "UPDATE customers SET status='merged', merged_into_customer_id=84002 WHERE id=84001",
+    "UPDATE channel_conversations SET merged_into_customer_id=84002 WHERE id=68001",
+    "UPDATE channel_conversations SET customer_id=84002 WHERE id=68001",
+  ]) {
+    await db.exec('BEGIN; '+sql)
+    assert.doesNotMatch(JSON.stringify(await chatHistory(user,{},source)),/visible-|support reply/)
+    await chatHistory(user,{thread,earlier},source).then(page=>assert.deepEqual(page,empty),
+      err=>assert.equal(err.status,404))
+    await db.exec('ROLLBACK')
+  }
+  await assert.rejects(chatHistory(user,{}, {...source,flow:{query:async()=>{throw new Error('private')}}}),
+    {message:'CHAT_UNAVAILABLE'})
+})
+
+test('chat reads require a verified account and are discarded after logout', async t => {
+  const {pg} = await fixture()
+  t.after(()=>pg.close())
+  const f = await accountFixture(pg,'local-only')
+  const person = f.users[0]
+  person.has_account = true
+  const seen: string[] = []
+  const service = accountService({...f.deps,readChats:async actor=>{
+    seen.push(actor.email)
+    return empty
+  }})
+  const family = (token: string) => (decode(token) as {app_metadata:{d4u_family_id:string}}).app_metadata.d4u_family_id
+  await f.deps.native.writePassword(person.id,person.email,'LocalTest123')
+  const untrusted = await service.login({email:person.email,password:'LocalTest123'})
+  for (const session of [undefined,family(untrusted.access_token)]) {
+    await assert.rejects(service.chats(person.id,session,{}),{code:'CHAT_VERIFICATION_REQUIRED'})
+  }
+  assert.deepEqual(seen,[])
+  await service.requestOtp({email:person.email},'local')
+  const verified = await service.verifyOtp({email:person.email,code:f.messages.at(-1)!.code})
+  const session = family(verified.access_token)
+  await service.chats(person.id,session,{})
+  assert.deepEqual(seen,[person.email])
+  const inFlight = accountService({...f.deps,readChats:async()=>{
+    await service.logout({all_devices:true},person.id)
+    return empty
+  }})
+  await assert.rejects(inFlight.chats(person.id,session,{}),{code:'SESSION_REVOKED'})
+  await assert.rejects(service.chats(person.id,session,{}),{code:'SESSION_REVOKED'})
+  assert.deepEqual(seen,[person.email])
+})
+
+test('video streaming retries temporary failures and forwards only the requested range', async t => {
+  let attempts = 0
+  const ranges: (string|null)[] = []
+  const remote: typeof fetch = async (_url,init) => {
+    attempts++
+    const headers = new Headers(init?.headers)
+    ranges.push(headers.get('range'))
+    assert.equal(headers.get('cookie'),null)
+    assert.equal(headers.get('authorization'),null)
+    assert.equal(init?.redirect,'error')
+    if (attempts===1) throw new Error('interrupted')
+    return new Response('abc',{status:206,headers:{'Content-Type':'video/mp4','Content-Range':'bytes 2-4/10','Content-Length':'3'}})
+  }
+  const server = createServer(async (req,res)=>{
+    try {
+      await streamChatMedia({type:'video',url:'https://img.3654u.top/crm/message/demo.mp4'},req.headers.range,res,remote)
+    } catch { res.writeHead(416).end() }
+  })
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>{server.close()})
+  const address = server.address()
+  assert.ok(address && typeof address!=='string')
+  const url = 'http://127.0.0.1:'+address.port
+  const r = await fetch(url,{headers:{range:'bytes=2-4'}})
+  assert.equal(r.status,206)
+  assert.equal(await r.text(),'abc')
+  assert.equal(r.headers.get('content-range'),'bytes 2-4/10')
+  assert.equal(r.headers.get('cache-control'),'private, no-store')
+  assert.deepEqual(ranges,['bytes=2-4','bytes=2-4'])
+  assert.equal((await fetch(url,{headers:{range:'bytes=0-1,3-4'}})).status,416)
+  assert.equal(attempts,2)
+})

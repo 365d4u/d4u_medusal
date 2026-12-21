@@ -30,34 +30,10 @@ import { Card } from '@/components/ui/Card'
 const RECENT_ORDERS_LIMIT = 5
 
 const QUICK_LINKS = [
-  {
-    title: 'All Orders',
-    description:
-      'Review standard storefront orders, concierge invoices, and custom commissions with live payment and delivery status.',
-    href: '/account/orders',
-    cta: 'View all orders',
-  },
-  {
-    title: 'Custom Jewelry Studio',
-    description:
-      'Review sketches & 3D CAD renders, confirm updated quotes, monitor studio milestones, and fund flexible payments.',
-    href: '/account/custom-orders',
-    cta: 'View custom orders',
-  },
-  {
-    title: 'Address Book',
-    description:
-      'Manage your saved insured delivery and billing addresses across 249 countries and territories.',
-    href: '/account/addresses',
-    cta: 'Manage addresses',
-  },
-  {
-    title: 'Profile & Security',
-    description:
-      'Update your contact details, configure a password, and review active signed-in devices.',
-    href: '/account/profile',
-    cta: 'Security settings',
-  },
+  { title: 'My Orders', href: '/account/custom-orders' },
+  { title: 'Payment Links', href: '/account/custom-orders?tab=payments' },
+  { title: 'Address Book', href: '/account/addresses' },
+  { title: 'Profile & Security', href: '/account/profile' },
 ] as const
 
 function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
@@ -206,13 +182,10 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
         <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0B0B0B]">
           {greetingName}
         </h1>
-        <p className="text-sm text-[#595959]">
-          Manage your orders, bespoke fine jewelry commissions, saved addresses, and account security in one private space.
-        </p>
       </div>
 
       {/* 3 Authoritative KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <Card
           padding="md"
           className="space-y-2 border-[#E5E2DC] bg-white"
@@ -226,11 +199,9 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           >
             {orderPage ? orderPage.count : pendingLabel}
           </p>
-          <p className="text-xs text-[#595959]">
-            {summary.active_count > 0
-              ? `${summary.active_count} active custom commission${summary.active_count === 1 ? '' : 's'}`
-              : 'Standard, invoice, and custom orders'}
-          </p>
+          {summary.active_count > 0 && (
+            <p className="text-xs text-[#595959]">{summary.active_count} active custom</p>
+          )}
           {unpricedCount > 0 ? (
             <p className="text-[11px] font-medium text-[#92400E]">
               {unpricedCount} order{unpricedCount === 1 ? '' : 's'} under review
@@ -258,14 +229,11 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           >
             {summary.pending_review_count}
           </p>
-          <p className="text-xs text-[#595959]">
-            Design sketches or 3D renders awaiting review
-          </p>
         </Card>
 
         <Card
           padding="md"
-          className="space-y-2 border-[#E5E2DC] bg-white"
+          className="col-span-2 sm:col-span-1 space-y-2 border-[#E5E2DC] bg-white"
         >
           <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
             Payment Summary
@@ -291,11 +259,6 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
               </>
             )}
           </div>
-          {orderPage && orderPage.count > 0 && !allSettled && !allRefunded ? (
-            <p className="text-xs text-[#595959]">
-              See each order for payment options.
-            </p>
-          ) : null}
         </Card>
       </div>
 
@@ -323,7 +286,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             </p>
           </div>
           <ButtonLink
-            href="/account/orders"
+            href={hasPendingQuoteOrReview ? "/account/custom-orders" : "/account/orders"}
             variant="primary"
             size="sm"
             className="shrink-0 bg-[#0B0B0B] hover:bg-[#262626]"
@@ -340,15 +303,12 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#595959]">
               Recent Orders
             </h2>
-            <p className="text-xs text-[#737373] mt-0.5">
-              Unified view across storefront purchases, invoices, and custom pieces
-            </p>
           </div>
           <Link
-            href="/account/orders"
+            href="/account/custom-orders"
             className="text-xs font-semibold text-[#0B0B0B] hover:underline underline-offset-4 shrink-0"
           >
-            View all orders →
+            My Orders →
           </Link>
         </div>
 
@@ -372,9 +332,6 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             <div className="space-y-1">
               <p className="text-sm font-semibold text-[#0B0B0B]">
                 No orders yet
-              </p>
-              <p className="text-xs text-[#595959]">
-                Your storefront orders, concierge invoices, and custom jewelry commissions will appear here once placed.
               </p>
             </div>
             <ButtonLink href="/shop" variant="secondary" size="sm">
@@ -483,25 +440,10 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
             <Link
               key={item.href}
               href={item.href}
-              className="group rounded-xl border border-[#E5E2DC] bg-white p-5 flex flex-col justify-between gap-4 hover:border-[#0B0B0B] transition-colors"
+              className="group rounded-xl border border-[#E5E2DC] bg-white px-5 py-4 flex items-center justify-between gap-3 hover:border-[#0B0B0B] transition-colors"
             >
-              <div className="space-y-1.5">
-                <h3 className="text-base font-semibold text-[#0B0B0B] group-hover:underline underline-offset-4">
-                  {item.title}
-                </h3>
-                <p className="text-xs sm:text-sm text-[#595959] leading-relaxed">
-                  {item.description}
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-[#0B0B0B] inline-flex items-center gap-1">
-                {item.cta}{' '}
-                <span
-                  aria-hidden="true"
-                  className="transition-transform group-hover:translate-x-0.5"
-                >
-                  →
-                </span>
-              </span>
+              <span className="text-sm font-semibold text-[#0B0B0B]">{item.title}</span>
+              <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5">→</span>
             </Link>
           ))}
         </div>

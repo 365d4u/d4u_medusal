@@ -91,7 +91,7 @@ function Payments({ order }: { order: StudioOrderDetail }) {
           </ul>
         </div>
       )}
-      <p className="text-sm text-[#595959]">Contact your advisor for payment details or to make a payment.</p>
+      <p className="text-sm text-[#595959]">Contact us for payment details or to make a payment.</p>
     </section>
   )
 }
@@ -108,7 +108,7 @@ function Shipping({ shipment }: Pick<StudioOrderDetail, 'shipment'>) {
           {shipment.estimated_delivery && <><dt>Estimated delivery</dt><dd><OrderDate value={shipment.estimated_delivery} /></dd></>}
         </dl>
       ) : (
-        <p className="text-sm text-[#595959]">Tracking details are unavailable here. Contact your advisor for shipping updates.</p>
+        <p className="text-sm text-[#595959]">Tracking details are unavailable here. Contact us for shipping updates.</p>
       )}
     </section>
   )
@@ -124,7 +124,7 @@ function Details({ order }: { order: StudioOrderDetail }) {
             <p className="text-xs font-semibold uppercase tracking-wider text-[#826434]">Order #{order.order_no}</p>
             <h1 className="text-xl font-semibold leading-tight sm:text-2xl">{order.title || 'Custom jewelry'}</h1>
             <p className="text-sm text-[#595959]">
-              {order.status || (order.current_stage ? stages[order.current_stage] : 'Contact your advisor for a progress update.')}
+              {order.status || (order.current_stage ? stages[order.current_stage] : 'Contact us for a progress update.')}
             </p>
           </div>
         </header>
@@ -154,9 +154,9 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
       if (signal.aborted) return
       const status = err instanceof StoreApiError ? err.status : null
       if (status === 401) return redirectToLogin('expired')
-      if (status === 403) setError('Sign out and sign in with an email code to view orders placed with your advisor.')
-      else if (status === 409) setError('Please contact your advisor to confirm which orders belong to your account.')
-      else if (status === 404) setError('This order is unavailable in your account. Check Custom Orders or contact your advisor.')
+      if (status === 403) setError('Sign out and sign in with an email code to view past custom orders.')
+      else if (status === 409) setError('Please contact us to confirm which orders belong to your account.')
+      else if (status === 404) setError('This order is unavailable in your account. Check Past Custom Orders or contact us.')
       else setError('We couldn’t load this order. Select Refresh to try again.')
     })
     return () => controller.abort()
@@ -165,8 +165,8 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-2">
-        <Link href="/account/custom-orders" className="flex items-center gap-2 text-sm font-medium hover:underline">
-          <ArrowLeft size={16} aria-hidden />Custom Orders
+        <Link href="/account/custom-orders?tab=history" className="flex items-center gap-2 text-sm font-medium hover:underline">
+          <ArrowLeft size={16} aria-hidden />Past Custom Orders
         </Link>
         <Button size="sm" variant="secondary" disabled={loading} onClick={() => {
           setOrder(null)

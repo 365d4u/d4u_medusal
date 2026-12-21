@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ArrowRight } from 'lucide-react'
+import { useSearchParams } from 'next/navigation'
+import { UnifiedOrdersContent } from './account/AccountStandardOrdersClient'
+import { PaymentRequests } from './account/PaymentRequests'
+import { ArrowRight, Gem, History, Link2, ShoppingBag } from 'lucide-react'
 import {
   describeAccountError,
   fetchBffCustomOrders,
@@ -19,7 +22,6 @@ import { Badge, type BadgeVariant } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { MoneyText } from '@/components/ui/MoneyText'
-import { ComplianceAssurance } from './ComplianceAssurance'
 
 const STAGE_SHORT_NAMES = ['Sketch', '3D CAD', 'Production', 'Delivery'] as const
 const PAGE_SIZE = 20
@@ -60,15 +62,7 @@ function statusBadge(order: PublicCustomOrder): {
 function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
   const [visible, setVisible] = useState(PAGE_SIZE)
   return (
-    <section className="space-y-4" aria-labelledby="advisor-orders">
-      <div>
-        <h2 id="advisor-orders" className="text-lg font-semibold text-[#0D0D0D]">
-          Orders placed with your advisor
-        </h2>
-        <p className="text-sm text-[#595959]">
-          Contact your advisor for design changes or payments on these orders.
-        </p>
-      </div>
+    <section aria-label="Past custom orders" className="space-y-4">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {orders.slice(0, visible).map(order => (
           <Link key={order.order_no} href={'/account/custom-orders/studio/' + encodeURIComponent(order.order_no)}
@@ -115,10 +109,6 @@ function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
 function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, redirectToLogin } = ctx
   const [orders, setOrders] = useState<PublicCustomOrder[]>([])
-  const [studioOrders, setStudioOrders] = useState<StudioOrder[]>([])
-  const [studioLoading, setStudioLoading] = useState(true)
-  const [studioError, setStudioError] = useState<string | null>(null)
-  const [studioRefresh, setStudioRefresh] = useState(0)
   const [totalCount, setTotalCount] = useState(0)
   const [offset, setOffset] = useState(0)
   const [filter, setFilter] = useState<OrderFilter>('all')
@@ -195,34 +185,6 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
     void loadOrders(0)
   }, [customer.id, loadOrders])
 
-  // Keep advisor orders independent of native pagination and payment actions.
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    setStudioLoading(true)
-    setStudioError(null)
-    setStudioOrders([])
-    fetchStudioOrders(signal).then(rows => {
-      if (!signal.aborted) setStudioOrders(rows)
-    }).catch(err => {
-      if (signal.aborted) return
-      if (err instanceof StoreApiError && err.status === 401) {
-        redirectToLogin('expired')
-        return
-      }
-      if (err instanceof StoreApiError && err.code === 'STUDIO_EMAIL_VERIFICATION_REQUIRED') {
-        setStudioError('Sign out and sign in with an email code to view orders placed with your advisor.')
-      } else if (err instanceof StoreApiError && err.status === 409) {
-        setStudioError('Please contact your advisor to confirm which orders belong to your account.')
-      } else {
-        setStudioError('We couldn’t load orders placed with your advisor. Select Refresh Orders to try again.')
-      }
-    }).finally(() => {
-      if (!signal.aborted) setStudioLoading(false)
-    })
-    return () => controller.abort()
-  }, [customer.id, redirectToLogin, studioRefresh])
-
   const filteredOrders = useMemo(() => {
     if (filter === 'all') return orders
     if (filter === 'active') return orders.filter((o) => o.status === 'active')
@@ -241,32 +203,6 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E5E5] pb-6">
-        <div className="space-y-1.5">
-          <p className="text-[11px] font-semibold tracking-[0.18em] uppercase text-[#C9A96E]">
-            365D4U Bespoke Studio
-          </p>
-          <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">
-            Custom Orders
-          </h1>
-          <p className="text-sm text-[#595959]">
-            Follow each bespoke piece from complimentary concept sketches through insured physical delivery.
-          </p>
-        </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={loading || studioLoading}
-          onClick={() => {
-            void loadOrders(offset)
-            setStudioRefresh(n => n + 1)
-          }}
-          className="shrink-0"
-        >
-          {loading || studioLoading ? 'Refreshing…' : 'Refresh Orders'}
-        </Button>
-      </div>
-
       {pendingReviewCount > 0 ? (
         <div className="rounded-xl border border-[#C9A96E]/55 bg-[#FAF7F0] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm">
           <p className="text-[#0D0D0D]">
@@ -275,13 +211,13 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
             </span>
             You have{' '}
             <strong className="tabular-nums">{pendingReviewCount}</strong>{' '}
-            design preview{pendingReviewCount === 1 ? '' : 's'} ready for your
-            review. Open your active commission below to approve or share feedback.
+            design preview{pendingReviewCount === 1 ? '' : 's'} ready for review.
           </p>
         </div>
       ) : null}
 
-      {orders.length > 0 ? (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {orders.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
@@ -294,6 +230,7 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
             <button
               key={item.key}
               type="button"
+              aria-pressed={filter === item.key}
               onClick={() => setFilter(item.key)}
               className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                 filter === item.key
@@ -305,28 +242,26 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
             </button>
           ))}
         </div>
-      ) : null}
+        ) : null}
+        <Button variant="secondary" size="sm" loading={loading} onClick={() => void loadOrders(offset)}>Refresh</Button>
+      </div>
 
       {error ? <Alert variant="danger">{error}</Alert> : null}
-      {studioError ? <Alert variant="warning">{studioError}</Alert> : null}
 
-      {(loading || studioLoading) && orders.length === 0 && studioOrders.length === 0 ? (
+      {loading && orders.length === 0 ? (
         <Card padding="lg" className="text-center space-y-3">
           <div className="mx-auto h-8 w-8 rounded-full border-2 border-[#E5E5E5] border-t-[#0D0D0D] animate-spin" />
           <p className="text-sm text-[#595959]">
-            Retrieving your custom jewelry commissions…
+            Loading custom orders…
           </p>
         </Card>
-      ) : orders.length === 0 && studioOrders.length === 0 && !error && !studioError ? (
+      ) : orders.length === 0 && !error ? (
         <Card padding="lg" className="text-center space-y-4">
           <h2 className="font-serif-luxury text-2xl font-semibold text-[#0D0D0D]">
-            No Custom Commissions Yet
+            No custom orders yet
           </h2>
-          <p className="text-sm text-[#595959] max-w-md mx-auto">
-            When your 365D4U advisor prepares a custom jewelry piece for your account, it will appear here with live milestones and design previews.
-          </p>
           <ButtonLink href="/" variant="secondary" size="sm">
-            Return to Studio Home
+            Explore Jewelry
           </ButtonLink>
         </Card>
       ) : orders.length > 0 ? (
@@ -364,12 +299,12 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                 <Link
                   key={order.id}
                   href={`/account/custom-orders/${encodeURIComponent(order.id)}`}
-                  className="rounded-xl border border-[#E5E5E5] bg-white p-6 flex flex-col justify-between gap-5 hover:border-[#0D0D0D] transition-colors group"
+                  className="min-w-0 break-words rounded-xl border border-[#E5E5E5] bg-white p-5 flex flex-col justify-between gap-5 hover:border-[#0D0D0D] transition-colors group"
                 >
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold tracking-wider uppercase text-[#595959] tabular-nums">
+                        <span className="text-xs font-semibold tracking-wider uppercase text-[#595959] tabular-nums break-all">
                           {order.order_no}
                         </span>
                         {order.bundle_group_no ? (
@@ -385,9 +320,6 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                       <h2 className="text-lg sm:text-xl font-bold text-[#0D0D0D] group-hover:underline underline-offset-4">
                         {order.title}
                       </h2>
-                      <p className="mt-1 text-xs text-[#737373]">
-                        Physical Fine Jewelry · Ref SKU {order.sku}
-                      </p>
                     </div>
 
                     {/* 4-Stage Compact Stepper */}
@@ -510,8 +442,95 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         </div>
       ) : null}
 
-      {studioOrders.length > 0 && <StudioOrderList orders={studioOrders} />}
-      <ComplianceAssurance />
+
+    </div>
+  )
+}
+
+function PastOrders({ ctx }: { ctx: AccountShellContext }) {
+  const { customer, redirectToLogin } = ctx
+  const [studioOrders, setStudioOrders] = useState<StudioOrder[]>([])
+  const [studioLoading, setStudioLoading] = useState(true)
+  const [studioError, setStudioError] = useState<string | null>(null)
+  const [studioRefresh, setStudioRefresh] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    setStudioLoading(true)
+    setStudioError(null)
+    setStudioOrders([])
+    fetchStudioOrders(signal).then(rows => {
+      if (!signal.aborted) setStudioOrders(rows)
+    }).catch(err => {
+      if (signal.aborted) return
+      if (err instanceof StoreApiError && err.status === 401) {
+        redirectToLogin('expired')
+        return
+      }
+      if (err instanceof StoreApiError && err.code === 'STUDIO_EMAIL_VERIFICATION_REQUIRED') {
+        setStudioError('Sign out and sign in with an email code to view past custom orders.')
+      } else if (err instanceof StoreApiError && err.status === 409) {
+        setStudioError('Please contact us to confirm which orders belong to your account.')
+      } else {
+        setStudioError('We couldn’t load past custom orders. Select Refresh to try again.')
+      }
+    }).finally(() => {
+      if (!signal.aborted) setStudioLoading(false)
+    })
+    return () => controller.abort()
+  }, [customer.id, redirectToLogin, studioRefresh])
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold">Past Custom Orders</h2>
+        <Button variant="secondary" size="sm" loading={studioLoading} onClick={() => setStudioRefresh(n => n + 1)}>Refresh</Button>
+      </div>
+      {studioError ? <Alert variant="warning">{studioError}</Alert> :
+        studioLoading ? <p role="status">Loading past custom orders…</p> :
+        studioOrders.length ? <StudioOrderList orders={studioOrders} /> :
+        <Card padding="lg" className="text-center text-sm">No past custom orders found.</Card>}
+    </div>
+  )
+}
+
+const categories = [
+  { key: 'custom', label: 'Custom Orders', icon: Gem },
+  { key: 'cart', label: 'Cart Orders', icon: ShoppingBag },
+  { key: 'payments', label: 'Payment Links', icon: Link2 },
+  { key: 'history', label: 'Past Custom Orders', icon: History },
+] as const
+
+function MyOrders({ ctx }: { ctx: AccountShellContext }) {
+  const search = useSearchParams()
+  const selected = categories.find(item => item.key === search.get('tab')) ?? categories[0]
+  return (
+    <div className="space-y-6">
+      <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">My Orders</h1>
+      <nav aria-label="Order categories" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+        {categories.map(({ key, label, icon: Icon }) => (
+          <Link key={key} href={key === 'custom' ? '/account/custom-orders' : '/account/custom-orders?tab=' + key}
+            scroll={false} prefetch={false} aria-current={key === selected.key ? 'page' : undefined}
+            className={`flex items-center justify-center gap-2 rounded-xl border px-2 py-3.5 text-center text-xs sm:text-sm font-medium transition-colors ${
+              key === selected.key ? 'border-[#0D0D0D] bg-[#0D0D0D] text-white' :
+                'border-[#E5E5E5] text-[#595959] hover:border-[#0D0D0D] hover:text-[#0D0D0D]'
+            }`}>
+            <Icon size={16} aria-hidden className="shrink-0" />{label}
+          </Link>
+        ))}
+      </nav>
+      <section key={selected.key} aria-label={selected.label} className="space-y-6">
+        {selected.key === 'custom' && <CustomOrdersContent ctx={ctx} />}
+        {selected.key === 'history' && <PastOrders ctx={ctx} />}
+        {selected.key === 'cart' && <UnifiedOrdersContent ctx={ctx} fixedKind="standard" />}
+        {selected.key === 'payments' && (
+          <>
+            <PaymentRequests ctx={ctx} />
+            <UnifiedOrdersContent ctx={ctx} fixedKind="invoice" />
+          </>
+        )}
+      </section>
     </div>
   )
 }
@@ -519,7 +538,7 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 export function AccountOrdersClient() {
   return (
     <AccountShell activeTab="custom-orders">
-      {(ctx) => <CustomOrdersContent ctx={ctx} />}
+      {(ctx) => <MyOrders key={ctx.customer.id} ctx={ctx} />}
     </AccountShell>
   )
 }
