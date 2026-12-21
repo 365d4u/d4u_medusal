@@ -12,6 +12,7 @@ import { configManager } from '@medusajs/framework/config'
 import { createMedusaContainer, Modules } from '@medusajs/framework/utils'
 import loadApi from '@medusajs/medusa/loaders/api'
 import { database } from '../src/modules/payment-shared/security'
+import { currentStaffGrant } from '../src/lib/staff-access'
 import { WooMobileOrders } from '../src/compat/woo-mobile/orders'
 import { parseMobileAmount } from '../src/compat/woo-mobile/order-input'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
@@ -93,7 +94,7 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
   const pool = database(url)
   t.after(async () => { process.env = env; await db.close(); await pool.end() })
   const serviceKey = randomUUID(), serviceSecret = randomUUID()
-  const staffEmail = 'staff@example.test', password = randomUUID()
+  const staffEmail = 'staff@example.test', password = randomUUID()+'&#%+= '
   Object.assign(process.env,{ DATABASE_URL:url, STOREFRONT_URL:origin, COOKIE_SECRET:randomBytes(32).toString('hex'),
     STAFF_ACCESS_ENABLED:'true',STAFF_IAM_ENABLED:'false',WOO_COMPAT_TIMEZONE:'UTC', FEISHU_DEFAULT_ROLE:'',
     WOO_COMPAT_API_KEYS:'[]', WOO_COMPAT_CONSUMER_KEY:serviceKey, WOO_COMPAT_CONSUMER_SECRET:serviceSecret })
@@ -109,9 +110,10 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     jwtSecret:randomUUID(),cookieSecret:process.env.COOKIE_SECRET,storeCors:origin,adminCors:origin,authCors:origin,
   }}},baseDir:process.cwd()})
   let mfa = false
+  const actors = new Map([[staffEmail,'staff']])
   const authenticate = t.mock.fn(async (provider:string,{body}) => ({
-    success:provider==='emailpass' && body.email===staffEmail && body.password===password,
-    authIdentity:{id:'identity',app_metadata:{user_id:'staff'}},
+    success:provider==='emailpass' && actors.has(body.email) && body.password===password,
+    authIdentity:{id:'identity',app_metadata:{user_id:actors.get(body.email)}},
   }))
   scope.register('configModule',asValue(config))
   scope.register('logger',asValue({debug(){},warn(){},info(){},error(){}}))
@@ -203,7 +205,24 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     mfa=false
   })
 
-  const signed=await request(login,302,form,credentials)
+  // Woo Android 26.2 NonceRestClient posts a form with an absolute nonce URL.
+  const androidForm={'content-type':'application/x-www-form-urlencoded; charset=UTF-8'}
+  const androidLogin=(pwd:string)=>new URLSearchParams({log:staffEmail,pwd,redirect_to:origin+noncePath})+'&'
+  await t.test('Android 26.2 recognizes rejected credentials without an unexpected-response dialog',async () => {
+    const wrong=randomUUID()
+    const denied=await request(login,200,{...androidForm,'accept-language':'zh-CN'},androidLogin(wrong))
+    // loginBodyFailure and extractErrorMessage require both the WP shake marker and a div.
+    assert.ok(denied.text.includes("document.querySelector('form').classList.add('shake')"))
+    const message=denied.text.match(/<div[^>]*id="login_error"[^>]*>([\s\S]+?)<\/div>/)?.[1]
+    assert.match(message ?? '',/Medusa.*邮箱.*密码/)
+    assert.match(denied.text,/<form name="loginform"/)
+    assert.ok(!denied.text.includes(wrong) && !denied.text.includes(staffEmail))
+    assert.equal(denied.cookie,'')
+    assert.equal(denied.headers.get('location'),null)
+    assert.doesNotMatch(denied.text,/<script/i)
+    assert.doesNotMatch((await request(login,200)).text,/login_error|classList\.add/)
+  })
+  const signed=await request(login,302,androidForm,androidLogin(password))
   assert.equal(signed.headers.get('location'),origin+noncePath)
   assert.ok(signed.headers.get('set-cookie')?.includes('Secure; HttpOnly; SameSite=Strict'))
   const cookie=signed.cookie
@@ -255,6 +274,48 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     assert.equal(redactWooUrl(approve+'?csrf=hidden'),approve)
   })
 
+  await t.test('Woo Android browser authorization uses its own fixed callback without an app_id',async () => {
+    const app_name='com.woocommerce.android.app-client.Test-Phone'
+    const success_url='woocommerce://login'
+    for (const url of [success_url+'.other',success_url+'?next=evil',success_url+'/path','woocommerce://application-password']) {
+      await request(approve+'?'+new URLSearchParams({app_name,success_url:url}),400)
+    }
+    const page=await request(approve+'?app_name='+app_name+'&success_url='+success_url,200)
+    assert.match(page.headers.get('content-security-policy') ?? '',/form-action 'self' woocommerce:\/\/login;/)
+    const hiddenFields=(html:string)=>Object.fromEntries(Array.from(
+      html.matchAll(/type="hidden" name="([^"]+)" value="([^"]*)"/g),m=>[m[1],m[2]]))
+    const hidden=hiddenFields(page.text)
+    assert.equal(hidden.app_id,undefined)
+    assert.equal(hidden.success_url,success_url)
+    assert.equal(hidden.app_name,app_name)
+    const body={...hidden,log:staffEmail,pwd:password}
+    const headers={...form,cookie:page.cookie}
+    await request(approve,403,form,new URLSearchParams(body).toString())
+    await request(approve,400,headers,new URLSearchParams({...body,success_url:success_url+'@other'}).toString())
+    const wrong=randomUUID()
+    const denied=await request(approve,200,{...headers,'accept-language':'en-US'},new URLSearchParams({...body,pwd:wrong}).toString())
+    assert.equal(denied.headers.get('location'),null)
+    assert.match(denied.text,/Medusa staff email and password/)
+    assert.ok(!denied.text.includes(wrong) && !denied.text.includes(staffEmail))
+    const retry=hiddenFields(denied.text)
+    assert.notEqual(retry.csrf,hidden.csrf)
+    assert.equal(retry.success_url,success_url)
+    const result=await request(approve,302,{...form,cookie:denied.cookie},
+      new URLSearchParams({...retry,log:staffEmail,pwd:password}).toString())
+    const callback=new URL(result.headers.get('location')!)
+    assert.equal(callback.protocol+'//'+callback.host,success_url)
+    assert.equal(callback.searchParams.get('site_url'),origin)
+    assert.equal(callback.searchParams.get('user_login'),staffEmail)
+    assert.equal(result.text,'')
+    const appPassword=callback.searchParams.get('password')!
+    assert.ok(appPassword && appPassword!==password)
+    const paired=basic(staffEmail,appPassword)
+    assert.equal((await get(me,paired)).email,staffEmail)
+    const granted=(await get(devices,pairing)).find((d:{name:string})=>d.name===app_name)
+    await request(devices+'/'+granted.uuid,200,paired,undefined,'DELETE')
+    await request(me,401,paired)
+  })
+
   await t.test('Staff only see their invoices, including totals, notes, search and Android timestamps',async () => {
     const list=await request(orders+'?search=Ring&status=pending,on-hold',200,mobile)
     assert.equal(list.headers.get('x-wp-total'),'1')
@@ -291,6 +352,20 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     assert.equal((await get(reports[3],mobile))[0].id,'products')
     assert.equal((await get(reports[4],mobile)).rows[0][1].value,1)
     await request(reports[0]+'?interval=invalid',400,mobile)
+    await db.exec(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["invoices"],"create_invoices":true}' WHERE id='grant'`)
+  })
+
+  await t.test('Shop readers with invoice creation can read notes but cannot refund or post notes',async () => {
+    await db.exec(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["orders","invoices"],"create_invoices":true}' WHERE id='grant';
+      INSERT INTO d4u_content_record(id,key,payload) VALUES
+        ('notes','woo-order-notes:10001','{"order_record_id":"legacy_fixture","notes":[{"id":36,"note":"Paid","date_created_gmt":"2026-03-01T17:01:02"}]}')`)
+    const path=orders+'/10001'
+    assert.equal((await get(path+'/notes/',mobile))[0].note,'Paid')
+    await request(path+'/notes',404,mobile,{note:'changed'})
+    await request(path+'/refunds',404,mobile,{amount:'10.00'})
+    await request(wc+'/refunds',404,mobile,{amount:'10.00'})
+    await request(path,404,mobile,{status:'refunded'},'PUT')
+    assert.equal((await get(path,mobile)).status,'paid')
     await db.exec(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["invoices"],"create_invoices":true}' WHERE id='grant'`)
   })
 
@@ -347,6 +422,7 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     assert.equal((await request(orders+'/'+draft.id,200,mobile,{status:'pending'},'PUT')).data.id,123)
     assert.equal((await request(orders,201,key,input)).data.id,123)
     assert.equal((await get(orders+'/123',mobile)).id,123)
+    await request(orders+'/123',400,mobile,{status:'refunded'},'PUT')
     await request(orders+'/123',409,mobile,{customer_note:'changed'})
     await request(orders+'/'+draft.id,409,mobile,undefined,'DELETE')
     assert.equal(requests.length,2)
@@ -370,6 +446,60 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     process.env.WOO_MOBILE_ENABLED='true'
     await request(devices+'/'+appId,200,mobile,undefined,'DELETE')
     await request(me,401,mobile)
+  })
+
+  await t.test('IAM keeps console access separate from the two Woo service accounts', async () => {
+    Object.assign(process.env,{
+      STAFF_IAM_ENABLED:'true',STAFF_PASSWORD_LOGIN_ENABLED:'true',STAFF_IAM_UPSTREAM_APP_ID:'fixture',
+      IAM_ISSUER:'https://iam.invalid/issuer', IAM_CLIENT_ID:'fixture', IAM_CLIENT_SECRET:randomUUID(),
+      IAM_SCOPES:'openid', IAM_RESOURCE:origin+'/api', IAM_INTERNAL_RESOURCE:origin+'/internal',
+      IAM_REDIRECT_URI:origin+'/auth/staff/iam/callback',STAFF_IAM_TOKEN_ENCRYPTION_KEY:randomUUID(),
+    })
+    await db.exec(`CREATE TABLE d4u_staff_iam_binding(user_id text,issuer text,upstream_provider text,
+        upstream_app_id text,subject text,upstream_subject text);
+      INSERT INTO d4u_content_record(id,key,payload) VALUES ('notes','woo-order-notes:10001',
+        '{"order_record_id":"legacy_fixture","notes":[{"id":36,"note":"Paid","date_created_gmt":"2026-03-01T17:01:02"}]}') ON CONFLICT DO NOTHING`)
+    // A local grant alone cannot sign any other employee in when IAM is active.
+    assert.match((await request(login,200,form,credentials)).text,/login_error/)
+    for (const id of ['reply','support']) {
+      const email=id+'@365d4u.com'
+      actors.set(email,id)
+      await db.query('INSERT INTO "user"(id,email) VALUES ($1,$2)',[id,email])
+      await db.query(`INSERT INTO d4u_staff_iam_binding VALUES ($1,'https://iam.invalid/issuer','feishu','fixture','bound',$1)`,[id])
+      const grant={enabled:true,super_admin:id==='support',pages:id==='support'?[]:['orders','invoices'],create_invoices:true}
+      await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',[id,'staff:'+id,JSON.stringify(grant)])
+      assert.equal(await currentStaffGrant(id),null)
+      const fields=(pwd:string)=>new URLSearchParams({log:email,pwd,redirect_to:origin+noncePath}).toString()
+      // A binding blocks local Woo grants even for the two service addresses.
+      assert.match((await request(login,200,form,fields(password))).text,/login_error/)
+      await db.query('DELETE FROM d4u_staff_iam_binding WHERE user_id=$1',[id])
+      assert.match((await request(login,200,form,fields('wrong'))).text,/login_error/)
+      mfa=true
+      assert.match((await request(login,200,form,fields(password))).text,/login_error/)
+      mfa=false
+      const signedIn=await request(login,302,form,fields(password))
+      const headers={cookie:signedIn.cookie}
+      const nonce=(await request(noncePath,200,headers)).text
+      const key=(await request(devices,201,{...headers,'x-wp-nonce':nonce,origin},{name:'test-'+id})).data
+      const deviceAuth=basic(email,key.password)
+      assert.equal((await get(me,deviceAuth)).email,email)
+      assert.equal((await get(orders+'/10001',deviceAuth)).status,'paid')
+      assert.equal((await get(orders+'/10001/notes/',deviceAuth))[0].note,'Paid')
+      assert.ok((await get(reports[0]+'?interval=day',deviceAuth)).totals)
+      const draft=(await request(orders,201,deviceAuth,{status:'auto-draft'})).data
+      await request(orders+'/'+draft.id,400,deviceAuth,{status:'refunded'},'PUT')
+      await request(orders+'/10001/refunds',404,deviceAuth,{amount:'1.00'})
+      await request(wc+'/refunds',404,deviceAuth,{amount:'1.00'})
+      await request(orders+'/10001',404,deviceAuth,{status:'refunded'},'PUT')
+      assert.equal((await get(orders+'/10001',deviceAuth)).status,'paid')
+      await db.query(`UPDATE d4u_content_record SET payload='{"enabled":true,"pages":["orders"]}' WHERE key=$1`,['staff:'+id])
+      await request(orders,403,deviceAuth,{status:'auto-draft'})
+      await db.query(`UPDATE d4u_content_record SET payload='{"enabled":false}' WHERE key=$1`,['staff:'+id])
+      await request(me,401,deviceAuth)
+      await request(noncePath,401,headers)
+      await db.query('UPDATE d4u_content_record SET deleted_at=now() WHERE key=$1',['staff:'+id])
+      assert.match((await request(login,200,form,fields(password))).text,/login_error/)
+    }
   })
 })
 

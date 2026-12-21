@@ -4,15 +4,19 @@
 
 2026-09-26 实现，并按用户要求部署到测试站和 Medusa 生产站。依据 [调用方盘点](wordpress-order-api-migration-audit.md)，覆盖已发现客户端的订单读取和 Respond/CRM 建单协议。**Medusa 新订单编号保持原样；WordPress 旧编号继续查询历史归档。** 原 WordPress 域名和外部调用方配置未切换。
 
-## 官方 Woo 手机 App 手工建单（仅测试站）
+## 官方 Woo 手机 App 手工建单
 
-在 Woo App 中输入 `testmedusa.365d4u.com`，选择使用店铺凭据，以具有订单或账单权限的 Medusa 员工邮箱和密码登录。有开账单权限的员工可在 Orders 中点加号，选择 Add Custom Amount / Fixed Amount，填写名称和美元金额后点 Create。
+2026-12-20 已在正式站开通。Woo App 中输入 `www.365d4u.com`，选择使用店铺凭据，以具有订单或账单权限的 Medusa 员工邮箱和密码登录。有开账单权限的员工可在 Orders 中点加号，选择 Add Custom Amount / Fixed Amount，填写名称和美元金额后点 Create。测试站仍使用 `testmedusa.365d4u.com`。
+
+正式站已验证设备授权及撤销、查询新旧订单、销售与收入报表、商品查询、创建和丢弃草稿。设备配对接口使用 www，网页登录使用 [madmin](https://madmin.365d4u.com/app/login)。如果手机之前配对的是 WordPress 站点，需要重新授权。旧 WordPress 设备凭据不会被复制到 Medusa。
+
+Woo iOS 23.3 在员工登录成功后向 `/?rest_route=/wp/v2/users/me/application-passwords` 申请设备授权，还会通过 `/?rest_route=/` 识别店铺。[www 的 Nginx 配置](../deploy/domains/www-woo-mobile.inc) 仅对首页首个参数为 `rest_route` 的指定移动端路径做内部改写，复用 `/wp-json/` 的鉴权、限流和日志保护。保留原请求方法、正文和其余查询参数。若旧版 iPhone 提示无法获取应用密码，先核对该地址未登录时是否返回 401 JSON，返回商城 HTML 表示未命中接口。可在装有 Nginx 的 Linux 环境运行 `python3 scripts/probe-woo-mobile-nginx.py` 做隔离验证。
 
 首页业绩、热销产品、订单搜索和订单详情沿用后台订单权限。拥有全店订单读取权限的员工可以查看 Medusa 和已迁移的 Woo 历史订单。其余员工可以查看本人在 App 和后台开出的账单。店铺按付款日期统计销售，待付款账单可搜索，实际收款后计入销售额。自定义金额计入销售额，热销榜只统计关联商品的销售数量。
 
 订单搜索支持完整单号（可带 `#`）、客户姓名、邮箱、电话、地址、交易号、商品名称和手工填写的项目名。如果完整数字命中可见单号，结果只显示该单，避免其他订单的交易号恰好包含同一串数字。
 
-Medusa 提供站点发现、员工设备授权和自定义金额订单接口。此流程独立于旧 WordPress/Woo 服务。启用开关为 `WOO_MOBILE_ENABLED=true`。员工可在测试站 `/wp-login.php` 登录后撤销设备。仅有飞书单点登录的账号需要具备可用于站点登录的 Medusa 员工邮箱密码。
+Medusa 提供站点发现、员工设备授权和自定义金额订单接口。此流程独立于旧 WordPress/Woo 服务。启用开关为 `WOO_MOBILE_ENABLED=true`。员工可在[正式站设备管理](https://www.365d4u.com/wp-login.php)登录后撤销设备。仅有飞书单点登录的账号需要具备可用于站点登录的 Medusa 员工邮箱密码。
 
 App 保存的草稿只在员工名下保存表单。提交为 pending 后，适配器复用现有 Medusa 账单流程生成正式编号和付款链接，并记录员工身份。重复提交同一草稿会返回同一笔单。客户端直接创建 pending 订单时可以用 `Idempotency-Key` 安全重试。正式单的状态变更通过现有业务流程处理。
 

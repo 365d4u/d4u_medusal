@@ -1,16 +1,16 @@
-"""Stage an immutable backend and Next.js release. No imports, migration, or traffic switch.
+"""Plan a Medusa production update. With no arguments this is read-only.
 
-The operator runs migrations once in the rehearsed maintenance window, activates
-the two services and verifies /ready before invoking the domain cutover.
+Use publish for a reviewed update without migrations, or stage, status RELEASE,
+activate RELEASE and rollback RELEASE. Offline bootstrap requires --stage-full.
 """
-import json, shlex, subprocess, tempfile
+import json, shlex, subprocess, sys, tempfile
 from pathlib import Path
-import paramiko
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/data/d4u_medusal'
 RUNTIME=REMOTE+'/shared/runtime/node-v22.22.2-linux-x64/bin'
 def connect():
+    import paramiko
     cfg=json.loads((ROOT/'.private/production-deployment.json').read_text(encoding='utf8'))
     client=paramiko.SSHClient();client.load_system_host_keys();client.set_missing_host_key_policy(paramiko.RejectPolicy())
     client.connect(cfg['host'],port=cfg['port'],username=cfg['user'],password=cfg['password'],timeout=30)
@@ -103,8 +103,7 @@ test -s .next/BUILD_ID
 """
 
 
-def main():
-    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+def stage_full(commit):
     client, _ = connect()
     try:
         run(client, preflight_command())
@@ -121,5 +120,37 @@ def main():
         client.close()
 
 
+def release_commit():
+    """Only build or activate a clean checkout of the published default branch."""
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=ROOT, text=True).strip()
+
+    if git('branch', '--show-current') != 'main' or git('status', '--porcelain'):
+        raise SystemExit('Production requires a clean main checkout.')
+    commit = git('rev-parse', 'HEAD')
+    remote = git('ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/main').splitlines()
+    if not {'ref: refs/heads/main\tHEAD', commit + '\tHEAD', commit + '\trefs/heads/main'} <= set(remote):
+        raise SystemExit('Verify origin HEAD and sync main before publishing.')
+    return commit
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv) or ['plan']
+    action = args[0]
+    if args == ['--stage-full']:
+        return stage_full(release_commit())
+    if action not in ('plan', 'publish', 'stage', 'status', 'activate', 'rollback', '--help', '-h'):
+        raise SystemExit(__doc__)
+    scripts = Path.home() / '.codex' / 'skills' / 'd4u-medusa-prod-deploy' / 'scripts'
+    entry = scripts / 'deploy.py'
+    if not entry.is_file():
+        raise SystemExit('Install d4u-medusa-prod-deploy on the release workstation. No files uploaded.')
+    if action in ('publish', 'stage', 'activate'):
+        commit = release_commit()
+        if action == 'activate' and (len(args) < 2 or args[1].split('-')[1:2] != [commit[:9]]):
+            raise SystemExit('Release ID does not match the verified main commit.')
+    return subprocess.call([sys.executable, str(entry), *args], cwd=ROOT)
+
+
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

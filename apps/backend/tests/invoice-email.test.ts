@@ -11,9 +11,13 @@ test('Only Email is a recipient; Note preserves email-looking lines, line breaks
  for(const email of ['a@b.com\r\nBcc:evil@b.com','a@b.com,b@b.com','<a@b.com>','a@b','a b@c.com'])assert.equal(validInvoiceEmail(email),false)
  assert.throws(()=>validateInvoiceContact({email:'not-an-email'}));assert.throws(()=>validateInvoiceContact({note:'a'.repeat(2001)}))
 })
-test('Invoice mail escapes customer text and requires the matching unified payment URL',()=>{
+test('Invoice mail escapes customer text and requires a matching direct or unified payment URL',()=>{
  const origin='https://testmedusa.365d4u.com',path=invoicePayPath({display_id:200001,token:'d'.repeat(64)})
  const invoice={display_id:200001,payment_url:origin+path,amount:1,items:[{title:'<img src=x>',quantity:2}],customer_note:'first@example.com\n<script>alert(1)</script>'}
+ const share=origin+'/payit/200001/wc_order_Aa123456789Zz'
+ assert.ok(renderInvoiceEmail({...invoice,payment_url:share},origin).text.includes(share))
+ for (const url of [share.replace('200001','200002'),share+'?junk',share.slice(0,-1),share+'a'])
+   assert.throws(()=>renderInvoiceEmail({...invoice,payment_url:url},origin))
  const mail=renderInvoiceEmail(invoice,origin)
  assert.equal(mail.subject,'Invoice #200001');assert.match(mail.html,/Complete your payment/);assert.ok(mail.html.includes(invoice.payment_url));assert.match(mail.html,/first@example.com<br>&lt;script&gt;/);assert.doesNotMatch(mail.html,/<script>|<img src=x>|\{\{/)
  assert.ok(mail.text.includes(invoice.payment_url))

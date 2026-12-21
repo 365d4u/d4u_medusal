@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import ts from 'typescript'
-import * as installments from '../src/lib/installments.ts'
 import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as api from '../src/lib/cart-api.ts'
 import * as store from '../src/lib/store-api.ts'
 import * as format from '../src/lib/format.ts'
+import * as installments from '../src/lib/installments.ts'
 import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
 import type { CartContextValue } from '../src/components/cart/CartProvider'
 
@@ -168,8 +168,9 @@ test('storage and broadcast echoes remain deduplicated across interleaved events
   const ctx = provider(t, async () => ({ cart: null }))
   let cartSignals = 0
   t.after(store.subscribeCartSync(() => cartSignals++))
-  const loggedOut = deferred<void>()
-  t.after(store.subscribeSessionChanges(() => { if (ctx().getSessionEpoch() === 2) loggedOut.resolve() }))
+  // Independent BroadcastChannel listeners can run in either order. Watch
+  // the cart's epoch directly, before replaying the same events via storage.
+  const { getSessionEpoch } = ctx()
   store.notifySessionChanged('login')
   const login = sender.stored.get(store.SESSION_SYNC_STORAGE_KEY)!
   const epoch = ctx().beginCartWrite()
@@ -179,7 +180,9 @@ test('storage and broadcast echoes remain deduplicated across interleaved events
   })
   peer.activate()
   store.notifySessionChanged('logout')
-  await loggedOut.promise
+  const deadline = Date.now() + 3000
+  while (getSessionEpoch() < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(getSessionEpoch(), 2)
   sender.activate()
   sender.replay(store.SESSION_SYNC_STORAGE_KEY, peer.stored.get(store.SESSION_SYNC_STORAGE_KEY)!)
   sender.replay(store.SESSION_SYNC_STORAGE_KEY, login)
@@ -251,7 +254,7 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
   const initial = saved ? local : bag('cart_local')
   const ctx = provider(t, async () => ({ cart: initial }))
   const calls: string[] = []
-  const options = [{ id: 'ship', name: 'Post', amount: '0.00', currency_code: 'usd', is_free: true }]
+  const options = [{ id: 'ship', name: 'Free shipping', amount: '0.00', currency_code: 'usd', is_free: true }]
   const router = { replace: (path: string) => calls.push(path) }
   const render = component(t, 'checkout/CheckoutPageClient', {
     '@/components/cart/CartProvider': { useCart: ctx },
@@ -333,6 +336,24 @@ for (const outcome of ['success', 'error', 'logout']) {
     }
   })
 }
+
+test('checkout cannot silently substitute paid delivery or a changed cart amount', async t => {
+  const paid = {id:'paid',name:'Express',amount:'1.00',currency_code:'usd',is_free:false}
+  const free = {id:'ship',name:'Free shipping',amount:'0.00',currency_code:'usd',is_free:true}
+  let paidOnly=true
+  const {save,calls}=await checkout(t,{
+    saveCheckoutAddress:async()=>({cart:bag('cart_local'),shipping_options:paidOnly?[paid]:[paid,free]}),
+    selectCheckoutShippingOption:async (id:string)=>{
+      assert.equal(id,'ship')
+      return {cart:{...local,total:'11.00'},shipping_options:[paid,free]}
+    },
+  },false)
+  await save(false)
+  assert.deepEqual(calls,[])
+  paidOnly=false
+  await save(false)
+  assert.deepEqual(calls,[])
+})
 
 test('logout during address synchronization cancels automatic shipping', async t => {
   const { save, calls, ctx } = await checkout(t, { createAccountAddress: async () => {

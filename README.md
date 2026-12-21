@@ -4,11 +4,10 @@ Migration from the existing WordPress / WooCommerce store to a standalone Medusa
 
 ## Production environment
 
-- Storefront: https://medusa.365d4u.com/
-- Medusa Admin: https://medusa.365d4u.com/app/
-- Invoice builder: https://medusa.365d4u.com/invoices/new/
-- The custom365d.com domain switch was canceled; production continues on medusa.365d4u.com.
-- Deployment and rollback notes: [production deployment](docs/production-deployment.md).
+- Storefront: https://www.365d4u.com/
+- Medusa Admin: https://madmin.365d4u.com/app/login
+- Website updates default to Medusa production. WooCommerce is retired and kept for historical lookup.
+- Run `python scripts/deploy-production.py` for a read-only incremental plan. See [production deployment and rollback](docs/production-deployment.md).
 
 ## Test environment
 

@@ -729,8 +729,14 @@ describe('Item 220/221: Top announcement bar real-browser rendering, sticky beha
         for (const viewport of viewports) {
           const { page, errors } = await openPage(origin, viewport)
           try {
-            await page.goto('/shipping-policy', { waitUntil: 'networkidle' })
+            // Header measurement is the readiness signal for this layout test.
+            // Background requests can continue after the header has hydrated.
+            await page.goto('/shipping-policy', { waitUntil: 'domcontentloaded' })
             await page.locator('aside[aria-label="Table of contents"]').waitFor({ state: 'visible' })
+            await page.waitForFunction(() => {
+              const height = document.documentElement.style.getPropertyValue('--d4u-header-height')
+              return parseFloat(height) > 0 && document.fonts.status === 'loaded'
+            })
 
             if (scenario.topAds.length > 0) {
               assert.equal(

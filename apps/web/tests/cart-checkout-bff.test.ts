@@ -17,6 +17,7 @@ import {
   CHECKOUT_COOKIE_MAX_AGE_SECONDS,
   CHECKOUT_COOKIE_NAME,
   computeCartRevision,
+  deriveCheckoutAttemptCredentials,
   handleCartAddItem,
   handleCartAddPromotion,
   handleCartBind,
@@ -27,6 +28,7 @@ import {
   handleCartUpdateItem,
   handleCheckoutAddress,
   handleCheckoutCallbackRedirect,
+  handleCheckoutCancelPost,
   handleCheckoutCompletePost,
   handleCheckoutPaymentMethodsGet,
   handleCheckoutPaymentPost,
@@ -36,6 +38,7 @@ import {
   handleCheckoutShippingPost,
   handleCheckoutStatusGet,
   projectStorefrontCart,
+  readSignedCheckoutCookie,
   RECEIPT_COOKIE_NAME,
   resolveCookieSigningSecret,
   signStorefrontCookieValue,
@@ -942,6 +945,115 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
         assert.equal(json.cart_revision, 'b'.repeat(64))
       }
     }
+  })
+
+  it('binds a restored installment to its actual provider, repairs old cookies and allows a verified cancellation', async () => {
+    const cart = { cart_id:'cart_recovery', attempt_epoch:2, updated_at:new Date().toISOString() }
+    const cartPair = makeSignedCookie(CART_COOKIE_NAME,cart)
+    const ref = 'chk_expired_installment'
+    const request = (action:string, cookie:string, body?:unknown) =>
+      new Request('https://shop.365d4u.com/account/api/checkout/'+action, {
+        method:body ? 'POST':'GET', body:body ? JSON.stringify(body):undefined,
+        headers:{Origin:'https://shop.365d4u.com','Content-Type':'application/json',Cookie:cookie},
+      })
+    for (const plan of ['pp_oceanpayment-klarna_oceanpayment','pp_oceanpayment-afterpay_oceanpayment'] as const) {
+      const prepared: CheckoutCookiePayload = {
+        ...cart, provider_id:'pp_paypal_paypal', cart_revision:'b'.repeat(64),
+        ...deriveCheckoutAttemptCredentials(TEST_SECRET,cart.cart_id,2,'b'.repeat(64),'pp_paypal_paypal'),
+        ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS),
+      }
+      const pending = {
+        attempt_ref:ref, state:'expired', safe_to_retry:false, provider_id:plan,
+        cart_id:cart.cart_id,cart_revision:'a'.repeat(64),amount:'50.00',currency_code:'usd',
+        expires_at:'2026-12-11T01:00:00.000Z',
+      }
+      const legacy = {...prepared,attempt_ref:ref,cart_revision:pending.cart_revision}
+      const oldCookie = cartPair+'; '+makeSignedCookie(CHECKOUT_COOKIE_NAME,legacy)
+      const inputs = { provider_id:prepared.provider_id,cart_revision:prepared.cart_revision }
+      const restore = await handleCheckoutPaymentPost(request('payment',
+        cartPair+'; '+makeSignedCookie(CHECKOUT_COOKIE_NAME,prepared),inputs),
+        {env:TEST_ENV,fetchImpl:async()=>makeJsonResponse(pending,201)})
+      const status = await handleCheckoutStatusGet(request('status',oldCookie),
+        {env:TEST_ENV,fetchImpl:async()=>makeJsonResponse(pending)})
+      for (const result of [restore,status]) {
+        assert.equal(result.status,200)
+        const pair = result.headers.getSetCookie().find(c=>c.startsWith(CHECKOUT_COOKIE_NAME+'='))?.split(';')[0]
+        assert.ok(pair)
+        const saved = readSignedCheckoutCookie(request('status',pair),TEST_SECRET).payload
+        assert.equal(saved?.provider_id,plan)
+        assert.equal(saved?.cart_revision,pending.cart_revision)
+        assert.equal(saved?.attempt_ref,ref)
+        assert.equal(saved?.capability_token,prepared.capability_token)
+        assert.equal(saved?.idempotency_key,deriveCheckoutAttemptCredentials(TEST_SECRET,cart.cart_id,2,pending.cart_revision,plan).idempotency_key)
+        assert.equal(saved?.attempt_epoch,2)
+      }
+      let cancellations = 0
+      const cancel = (cookie:string, view:Record<string,unknown>) =>
+        handleCheckoutCancelPost(request('cancel',cookie,{ref}),{env:TEST_ENV,fetchImpl:async(url,init)=>{
+          assert.equal(new Headers(init?.headers).get('x-d4u-checkout-capability'),prepared.capability_token)
+          if (init?.method==='GET') return makeJsonResponse(view)
+          assert.ok(String(url).endsWith('/'+ref+'/cancel'))
+          cancellations++
+          return makeJsonResponse({...pending,state:'cancelled',safe_to_retry:true})
+        }})
+      for (const patch of [{cart_id:'wrong_cart'},{attempt_ref:'chk_wrong'},{provider_id:'pp_paypal_paypal'}]) {
+        const denied = await cancel(oldCookie,{...pending,...patch})
+        assert.ok(denied.status>=400)
+        assert.equal(denied.headers.getSetCookie().length,0)
+      }
+      assert.equal(cancellations,0)
+      const result = await cancel(oldCookie,pending)
+      assert.equal(result.status,200)
+      assert.equal(cancellations,1)
+      assert.equal((await result.json()).state,'cancelled')
+      assert.equal(result.headers.getSetCookie().length,2)
+    }
+  })
+
+  it('requires an explicit, bound installment reference and a confirmed closure before unlocking checkout', async () => {
+    const cart = { cart_id:'cart_01STEP2C', updated_at:new Date().toISOString() }
+    const checkout: CheckoutCookiePayload = {
+      ...cart, provider_id:'pp_oceanpayment-klarna_oceanpayment', cart_revision:'a'.repeat(64),
+      capability_token:'A'.repeat(43), idempotency_key:'chk_idem_example', attempt_epoch:0,
+      attempt_ref:'chk_attempt_cancel1', ...buildCookieTimestamps(CHECKOUT_COOKIE_MAX_AGE_SECONDS),
+    }
+    const cookie = makeSignedCookie(CART_COOKIE_NAME,cart)+'; '+makeSignedCookie(CHECKOUT_COOKIE_NAME,checkout)
+    let calls = 0
+    const cancel = (ref:string | undefined, result:string) => handleCheckoutCancelPost(
+      new Request('https://shop.365d4u.com/account/api/checkout/cancel', {
+        method:'POST', body:JSON.stringify({ref}),
+        headers:{ Origin:'https://shop.365d4u.com','Content-Type':'application/json', Cookie:cookie },
+      }), { env:TEST_ENV,fetchImpl:async(url,opts)=>{
+        calls++
+        assert.equal(new Headers(opts?.headers).get('x-d4u-checkout-capability'), checkout.capability_token)
+        if (opts?.method==='GET') {
+          assert.match(String(url),/\/store\/checkout\/attempts\/chk_attempt_cancel1$/)
+          return makeJsonResponse({
+            attempt_ref:ref, state:'expired', safe_to_retry:false, provider_id:checkout.provider_id,
+            cart_id:cart.cart_id,cart_revision:checkout.cart_revision,amount:'100.00',currency_code:'usd',
+            expires_at:'2026-12-11T01:00:00.000Z',
+          })
+        }
+        assert.match(String(url),/\/store\/checkout\/attempts\/chk_attempt_cancel1\/cancel$/)
+        if (result==='error') return makeJsonResponse({ code:'CANCELLATION_UNCONFIRMED' },409)
+        return makeJsonResponse({
+          attempt_ref:ref, state:result, safe_to_retry:true, provider_id:checkout.provider_id,
+          cart_id:cart.cart_id,cart_revision:checkout.cart_revision,amount:'100.00',currency_code:'usd',
+          expires_at:'2026-12-11T01:00:00.000Z',
+        })
+      } })
+    assert.equal((await cancel(undefined,'cancelled')).status,404)
+    assert.equal((await cancel('chk_attempt_changed','cancelled')).status,404)
+    assert.equal(calls,0)
+    for (const scenario of ['error','awaiting_provider']) {
+      const res = await cancel(checkout.attempt_ref,scenario)
+      assert.equal(res.status,scenario==='error'?409:502)
+      assert.equal(res.headers.getSetCookie().length,0)
+    }
+    const res = await cancel(checkout.attempt_ref,'cancelled')
+    assert.equal(res.status,200)
+    assert.equal(res.headers.getSetCookie().length,2)
+    assert.ok(!(await res.text()).includes(checkout.capability_token))
   })
 
   it('POST /account/api/checkout/complete sets receipt & clears cart/chk cookies on completed, preserves retry state on captured_order_pending/verifying', async () => {

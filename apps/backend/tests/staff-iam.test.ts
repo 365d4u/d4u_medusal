@@ -16,6 +16,7 @@ import { Migration20261220180000 as DirectoryMigration } from '../src/modules/st
 import { runtimeIssues } from '../src/lib/runtime-preflight'
 import { redactWooUrl, registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 import { database, sha256 } from '../src/modules/payment-shared/security'
+import { issueWooMobilePassword, requireWooMobileStaff } from '../src/compat/woo-mobile/auth'
 import { Migration20261214150000 as Migration } from '../src/modules/staff-iam/migrations/Migration20261214150000'
 import { Migration20261214210000 as LifetimeMigration } from '../src/modules/staff-iam/migrations/Migration20261214210000'
 import { Migration20261216210000 as ConsoleMigration } from '../src/modules/staff-iam/migrations/Migration20261216210000'
@@ -379,7 +380,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       assert.equal(res.headers.get('referrer-policy'),'no-referrer')
     }
     for (const secret of sensitive) assert(![text,...res.headers.values()].join(' ').includes(secret),'private data in response')
-    return { res,location:res.headers.get('location'),data:text.startsWith('{') ? JSON.parse(text) : null }
+    return { res,text,location:res.headers.get('location'),data:text.startsWith('{') ? JSON.parse(text) : null }
   }
   async function begin(paramsQuery = 'returnTo=/app/products', txCookie = 'd4u_staff_iam_tx') {
     const { res,location } = await request(prefix+'/start?reauth=1&'+paramsQuery,302)
@@ -1011,6 +1012,90 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.equal(passwordEnabled(),true)
     await request(prefix+'/start',404)
     Object.assign(process.env,env)
+  })
+
+  await t.test('Woo Mobile under staff IAM',async t => {
+    const savedEnv = { ...process.env }, savedAdminId = adminId
+    t.after(() => {
+      process.env = savedEnv
+      adminId = savedAdminId
+      scope.register('auth',asValue(services.auth))
+    })
+    const shop = 'https://shop.test', pwd = randomToken()
+    Object.assign(process.env,{ WOO_MOBILE_ENABLED:'true', STOREFRONT_URL:shop, STAFF_PASSWORD_LOGIN_ENABLED:'true' })
+    const accounts = new Map([['reply@365d4u.com','reply'],['support@365d4u.com','support'],['other@365d4u.com','other']])
+    scope.register('auth',asValue({
+      ...services.auth,
+      async authenticate(provider:string,{body}) {
+        const user_id = accounts.get(body.email)
+        return { success:provider==='emailpass' && !!user_id && body.password===pwd,
+          authIdentity:{ id:'identity_'+user_id,app_metadata:{ user_id } } }
+      },
+      async listAuthMfa() { return [] },
+    }))
+    const login = '/wp-login.php', nonce = '/wp-admin/admin-ajax.php?action=rest-nonce'
+    const profile = '/wp-json/wp/v2/users/me'
+    const bind = (id:string,appId:string|null) => pg.query(`INSERT INTO d4u_staff_iam_binding
+      (id,issuer,subject,user_id,upstream_provider,upstream_app_id,upstream_subject,display_name)
+      VALUES ($1,$2,$1,$1,'feishu',$3,$1,$1)`,[id,config.issuer,appId])
+    for (const [email,id] of accounts) await t.test(id==='other'
+      ? 'Only live IAM permissions apply to an employee, including after departure'
+      : id+' can pair and use existing devices without gaining admin or CLI access',async () => {
+      await pg.query('INSERT INTO "user"(id,email) VALUES($1,$2)',[id,email])
+      const grant = { enabled:true, super_admin:id==='support', create_invoices:true,
+        pages:id==='support' ? [] : ['orders','invoices'] }
+      await pg.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',
+        ['grant_'+id,'staff:'+id,JSON.stringify(grant)])
+      const paired = await issueWooMobilePassword({id,email,first_name:'',last_name:''},'Existing device')
+      const credentials = (password:string) => ({ authorization:'Basic '+Buffer.from(email+':'+password).toString('base64') })
+      const existing = credentials(paired.password)
+      const signIn = (status:number,password=pwd) => request(login,status,'',{log:email,pwd:password},{origin:shop})
+      if (id==='other') {
+        await request(profile,403,'',undefined,existing)
+        await bind(id,config.appId)
+        await pg.exec(`INSERT INTO d4u_staff_directory_employee(upstream_provider,upstream_app_id,open_id,listed)
+          VALUES ('feishu','fixture-app','other',true);
+          INSERT INTO d4u_staff_direct_grant(upstream_provider,upstream_app_id,open_id,permissions)
+          VALUES ('feishu','fixture-app','other','{orders}')`)
+        await request(profile,200,'',undefined,existing)
+        await request('/wp-json/wc/v3/orders',403,'',{status:'auto-draft'},existing)
+        await pg.exec("UPDATE d4u_staff_directory_employee SET listed=false,departed=true WHERE open_id='other'")
+        await request(profile,403,'',undefined,existing)
+        assert.match((await signIn(200)).text,/login_error/)
+        return
+      }
+      assert.equal((await request(profile,200,'',undefined,existing)).data.email,email)
+      await request('/wp-json/wc/v3/orders/99?_fields=date_modified_gmt',200,'',undefined,existing)
+      assert.equal((await requireWooMobileStaff({headers:existing},'create')).canReadShopOrders,true)
+      assert.match((await signIn(200,randomToken())).text,/login_error/)
+      const jar = cookie((await signIn(302)).res,'__Host-woo-mobile-login')
+      assert.ok(jar)
+      const token = (await request(nonce,200,jar)).text
+      const device = (await request(profile+'/application-passwords',201,jar,{name:'Woo'},
+        {origin:shop,'x-wp-nonce':token})).data
+      const basic = credentials(device.password)
+      assert.equal((await request(profile,200,'',undefined,basic)).data.email,email)
+      await request('/admin/orders',401,jar,undefined,basic)
+      await request('/admin/catalog-cli/whoami',401,jar,undefined,{...basic,'x-d4u-cli-version':'0.3.0'})
+      adminId = id
+      const native = cookie((await request('/fixture/emailpass',200)).res,'connect.sid')
+      await request('/admin/orders',403,native)
+      process.env.STAFF_PASSWORD_LOGIN_ENABLED='false'
+      assert.match((await signIn(200)).text,/login_error/)
+      await request(nonce,401,jar)
+      await request(profile,200,'',undefined,basic)
+      process.env.STAFF_PASSWORD_LOGIN_ENABLED='true'
+      // Even a legacy, unscoped binding prevents the use of a local grant.
+      await bind(id,null)
+      await request(profile,401,'',undefined,existing)
+      assert.match((await signIn(200)).text,/login_error/)
+      await pg.query('DELETE FROM d4u_staff_iam_binding WHERE user_id=$1',[id])
+      await pg.query(`UPDATE d4u_content_record SET payload=jsonb_set(payload,'{enabled}','false') WHERE key=$1`,['staff:'+id])
+      await request(profile,401,'',undefined,basic)
+      assert.match((await signIn(200)).text,/login_error/)
+      await pg.query(`UPDATE d4u_content_record SET payload=$1,deleted_at=now() WHERE key=$2`,[JSON.stringify(grant),'staff:'+id])
+      await request(profile,401,'',undefined,existing)
+    })
   })
 
   await t.test('encrypted persistence, redacted logs and migration rollback preserve data',async () => {

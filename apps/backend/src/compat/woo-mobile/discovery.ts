@@ -3,7 +3,15 @@ import { localDate, WooError } from '../../lib/woocommerce-contract'
 import { wooMobileOrigin } from './auth'
 
 const siteName = '365D4U'
-const xmlRpcMethods = ['demo.sayHello', 'system.listMethods', 'wp.getUsersBlogs']
+// Android's self-hosted site discovery checks these names before showing the
+// sign-in form. They are denied stubs, with no WordPress content or write access.
+const restrictedMethods = new Set([
+  'wp.getProfile', 'wp.getPage', 'wp.getCommentStatusList', 'wp.newComment',
+  'wp.editComment', 'wp.deleteComment', 'wp.getComments', 'wp.getComment',
+  'wp.getOptions', 'wp.uploadFile', 'wp.newCategory', 'wp.getTags',
+  'wp.getCategories', 'wp.editPage', 'wp.deletePage', 'wp.newPage', 'wp.getPages',
+])
+const xmlRpcMethods = ['demo.sayHello', 'system.listMethods', 'wp.getUsersBlogs', ...restrictedMethods]
 const xmlParser = new XMLParser({
   parseTagValue: false,
   trimValues: false,
@@ -132,6 +140,7 @@ export async function mobileXmlRpc(
       return rpcSuccess('<value><array><data><value><struct>' + members + '</struct></value></data></array></value>')
     }
     default:
+      if (restrictedMethods.has(methodName)) return rpcFault(403, 'This operation is disabled.')
       return rpcFault(-32601, 'Unsupported XML-RPC method.')
   }
 }

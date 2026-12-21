@@ -104,6 +104,8 @@ describe('Item 186 Wave 2: Unified invoice token routing & lookup parsing', () =
     assert.equal(isSafeInvoicePaymentPath(`/pay/${TEST_CARD_TOKEN}`), false)
 
     assert.equal(isValidLegacyInvoiceKey('mo_a1b2c3d'), true)
+    assert.equal(isValidLegacyInvoiceKey('wc_order_Ab1234567890Z'), true)
+    assert.equal(isValidLegacyInvoiceKey('wc_order_Ab1234567890ZZ'), false)
     assert.equal(isValidLegacyInvoiceKey(`wc_order_${'a'.repeat(32)}`), true)
     assert.equal(isValidLegacyInvoiceKey('a'.repeat(64)), true)
     assert.equal(isValidLegacyInvoiceKey(TEST_INVOICE_TOKEN), true)
