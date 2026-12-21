@@ -10,6 +10,7 @@ import {
   Copy,
   CreditCard,
   Globe,
+  Info,
   Lock,
   Megaphone,
   MessageSquare,
@@ -18,28 +19,38 @@ import {
   RotateCcw,
   Save,
   Shield,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import {
+  SMS_ROTATION_MAX_LABEL_LENGTH,
+  SMS_ROTATION_MAX_NUMBERS,
   applyCrispEnabledToHomepage,
+  applySmsRotationToHomepage,
   applyTopAdsToHomepage,
+  areSmsRotationDraftsEqual,
   buildCrispToggleSavePayload,
   extractCrispEnabledFromHomepage,
   extractTopAdsFromHomepage,
   formatLocaleNumber,
   formatPhase3Error,
+  formatSmsPhoneDisplay,
   isWebsiteVersionConflictError,
   looksLikeMaskedSecret,
+  nextSmsRotationEntryId,
+  normalizeSmsPhone,
   phase3Api,
   readLivestreamSettings,
+  readSmsRotationDraft,
   reconcileHomepageNonCrispFields,
   reorderTopAds,
   translateWebsiteSectionKey,
   validateBlockedWords,
   validateLivestreamSettings,
+  validateSmsRotationDraft,
   validateStorePaymentSettings,
   validateTopAds,
   validateWebsiteRecord,
@@ -47,6 +58,7 @@ import {
   type PaymentConnectionsResponse,
   type RedactedPaymentConnections,
   type ReviewModerationSettings,
+  type SmsRotationDraft,
   type StorePaymentSettings,
   type TopAdItem,
   type WebsiteContentRecord,
@@ -91,6 +103,8 @@ interface WebsiteSectionEntry {
   /** Unified per-section draft state (P1-9) */
   topAds: TopAdItem[]
   livestream?: LivestreamSettings
+  smsRotation?: SmsRotationDraft
+  smsRotationTouched?: boolean
   workingValue: Record<string, unknown>
   rawJsonDraft: string
   dirty: boolean
@@ -104,7 +118,7 @@ function extractScalarFields(value: Record<string, unknown> | null | undefined):
       : value
   const entries: Array<[string, string]> = []
   for (const [k, v] of Object.entries(dataNode)) {
-    if (k.startsWith('_') || k === 'top_ads' || k === 'crisp_enabled') continue
+    if (k.startsWith('_') || k === 'top_ads' || k === 'crisp_enabled' || k === 'sms_rotation' || k === 'livestream') continue
     if (typeof v === 'string') {
       entries.push([k, v])
     }
@@ -156,6 +170,8 @@ function buildSectionEntryFromRaw(raw: unknown, idx: number): WebsiteSectionEntr
     savedRecord: structuredClone(rec),
     topAds: rec.key === 'homepage_settings' ? extractTopAdsFromHomepage(rec.value) : [],
     livestream: rec.key === 'homepage_settings' ? readLivestreamSettings(rec.value) : undefined,
+    smsRotation: rec.key === 'homepage_settings' ? readSmsRotationDraft(rec.value) : undefined,
+    smsRotationTouched: false,
     workingValue: structuredClone(rec.value),
     rawJsonDraft: JSON.stringify(rec.value, null, 2),
     dirty: false,
@@ -372,25 +388,44 @@ export function StoreSettingsPanel() {
                       existing.livestream.label !== baseLivestream.label ||
                       existing.livestream.url !== baseLivestream.url)
                 )
+                const baseSmsRotation = readSmsRotationDraft(existing.savedRecord.value)
+                const localSmsRotationChanged = Boolean(
+                  existing.smsRotation &&
+                    (existing.smsRotationTouched ||
+                      (!baseSmsRotation.seededFromDefault &&
+                        !areSmsRotationDraftsEqual(existing.smsRotation, baseSmsRotation)))
+                )
                 const workingValueForReconcile =
-                  localLivestreamChanged && existing.livestream
+                  localLivestreamChanged || localSmsRotationChanged
                     ? (() => {
                         const cloned = structuredClone(existing.workingValue)
                         const targetNode =
                           cloned.data && typeof cloned.data === 'object' && !Array.isArray(cloned.data)
                             ? (cloned.data as Record<string, unknown>)
                             : cloned
-                        const existingRawLive =
-                          targetNode.livestream &&
-                          typeof targetNode.livestream === 'object' &&
-                          !Array.isArray(targetNode.livestream)
-                            ? (targetNode.livestream as Record<string, unknown>)
-                            : {}
-                        targetNode.livestream = {
-                          ...existingRawLive,
-                          enabled: existing.livestream.enabled,
-                          label: existing.livestream.label,
-                          url: existing.livestream.url,
+                        if (localLivestreamChanged && existing.livestream) {
+                          const existingRawLive =
+                            targetNode.livestream &&
+                            typeof targetNode.livestream === 'object' &&
+                            !Array.isArray(targetNode.livestream)
+                              ? (targetNode.livestream as Record<string, unknown>)
+                              : {}
+                          targetNode.livestream = {
+                            ...existingRawLive,
+                            enabled: existing.livestream.enabled,
+                            label: existing.livestream.label,
+                            url: existing.livestream.url,
+                          }
+                        }
+                        if (localSmsRotationChanged && existing.smsRotation) {
+                          const smsValidated = validateSmsRotationDraft(existing.smsRotation, localeRef.current)
+                          targetNode.sms_rotation = smsValidated.ok && smsValidated.normalized
+                            ? smsValidated.normalized
+                            : {
+                                enabled: existing.smsRotation.enabled,
+                                cookie_days: existing.smsRotation.cookie_days,
+                                numbers: existing.smsRotation.numbers,
+                              }
                         }
                         return cloned
                       })()
@@ -404,6 +439,10 @@ export function StoreSettingsPanel() {
                   workingTopAds: existing.topAds,
                   remoteValue: fresh.savedRecord.value,
                 })
+                const nextSmsRotation =
+                  localSmsRotationChanged && existing.smsRotation
+                    ? existing.smsRotation
+                    : readSmsRotationDraft(reconciled.mergedWorkingValue)
                 if (reconciled.hasNonCrispConflict) {
                   homepageNonCrispConflict = true
                   // Keep original base savedRecord + version and surface fresh remote record as explicit conflict!
@@ -412,6 +451,8 @@ export function StoreSettingsPanel() {
                     remoteConflictRecord: structuredClone(fresh.savedRecord),
                     topAds: reconciled.mergedTopAds,
                     livestream: readLivestreamSettings(reconciled.mergedWorkingValue),
+                    smsRotation: nextSmsRotation,
+                    smsRotationTouched: localSmsRotationChanged,
                     workingValue: reconciled.mergedWorkingValue,
                     rawJsonDraft: JSON.stringify(reconciled.mergedWorkingValue, null, 2),
                     dirty: true,
@@ -425,6 +466,8 @@ export function StoreSettingsPanel() {
                     remoteConflictRecord: undefined,
                     topAds: reconciled.mergedTopAds,
                     livestream: readLivestreamSettings(reconciled.mergedWorkingValue),
+                    smsRotation: nextSmsRotation,
+                    smsRotationTouched: localSmsRotationChanged,
                     workingValue: reconciled.mergedWorkingValue,
                     rawJsonDraft: JSON.stringify(reconciled.mergedWorkingValue, null, 2),
                     dirty: reconciled.hasDirtyNonCrispDrafts,
@@ -787,6 +830,19 @@ export function StoreSettingsPanel() {
       : curr)
   }
 
+  function updateSmsRotation(updater: (curr: SmsRotationDraft) => SmsRotationDraft) {
+    updateActiveWebsiteEntry(curr =>
+      curr.smsRotation
+        ? {
+            ...curr,
+            smsRotation: updater(curr.smsRotation),
+            smsRotationTouched: true,
+            dirty: true,
+          }
+        : curr
+    )
+  }
+
   const handleSaveWebsite = async () => {
     // P0-3, P1-4, P1-5 & Item 314 P1: Hard guard in submit handler (also block when conflict or Crisp sync unresolved)!
     if (
@@ -816,11 +872,31 @@ export function StoreSettingsPanel() {
         setWebsiteActionError(liveError)
         return
       }
-      // P2-1: Never publish an unsaved Crisp toggle override when saving non-Crisp homepage fields.
-      nextValue = applyCrispEnabledToHomepage(
-        applyTopAdsToHomepage(activeEntry.workingValue, activeEntry.topAds, activeEntry.livestream),
-        crispSavedEnabled
+      const shouldPersistSmsRotation = Boolean(
+        activeEntry.smsRotation && activeEntry.smsRotationTouched
       )
+      let normalizedSmsRotation = undefined
+      if (shouldPersistSmsRotation && activeEntry.smsRotation) {
+        const smsCheck = validateSmsRotationDraft(activeEntry.smsRotation, localeRef.current)
+        if (!smsCheck.ok || !smsCheck.normalized) {
+          setWebsiteActionError(
+            smsCheck.error ||
+              t('请修正 iMessage / SMS 号码轮询配置中的错误后再保存。', 'Please fix validation errors in SMS Number Rotation before saving.')
+          )
+          return
+        }
+        normalizedSmsRotation = smsCheck.normalized
+      }
+      let homepageNext = applyTopAdsToHomepage(
+        activeEntry.workingValue,
+        activeEntry.topAds,
+        activeEntry.livestream
+      )
+      if (normalizedSmsRotation) {
+        homepageNext = applySmsRotationToHomepage(homepageNext, normalizedSmsRotation)
+      }
+      // P2-1: Never publish an unsaved Crisp toggle override when saving non-Crisp homepage fields.
+      nextValue = applyCrispEnabledToHomepage(homepageNext, crispSavedEnabled)
     } else {
       try {
         const parsed = JSON.parse(activeEntry.rawJsonDraft)
@@ -874,6 +950,8 @@ export function StoreSettingsPanel() {
       remoteConflictRecord: undefined,
       topAds: targetRecord.key === 'homepage_settings' ? extractTopAdsFromHomepage(targetRecord.value) : [],
       livestream: targetRecord.key === 'homepage_settings' ? readLivestreamSettings(targetRecord.value) : undefined,
+      smsRotation: targetRecord.key === 'homepage_settings' ? readSmsRotationDraft(targetRecord.value) : undefined,
+      smsRotationTouched: false,
       workingValue: structuredClone(targetRecord.value),
       rawJsonDraft: JSON.stringify(targetRecord.value, null, 2),
       dirty: false,
@@ -1068,6 +1146,16 @@ export function StoreSettingsPanel() {
     activeEntry?.valid && activeEntry.key === 'homepage_settings'
       ? extractScalarFields(activeEntry.workingValue)
       : []
+
+  const activeSmsRotation =
+    activeEntry?.valid && activeEntry.key === 'homepage_settings' ? activeEntry.smsRotation ?? null : null
+  const activeSmsEnabledCount = activeSmsRotation
+    ? activeSmsRotation.numbers.filter(entry => entry.enabled).length
+    : 0
+  const activeSmsValidation =
+    activeSmsRotation && (!activeSmsRotation.seededFromDefault || activeEntry?.smsRotationTouched)
+      ? validateSmsRotationDraft(activeSmsRotation, locale)
+      : null
 
   return (
     <div className="space-y-5" data-testid="store-settings-panel">
@@ -1431,6 +1519,394 @@ export function StoreSettingsPanel() {
                           <Save className="h-3.5 w-3.5" />
                           {websiteSaving ? t('保存中...', 'Saving...') : t('保存官网配置', 'Save Settings')}
                         </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
+
+                {activeSmsRotation && (
+                  <Card data-testid="sms-rotation-editor">
+                    <CardHeader className="pb-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <CardTitle className="flex items-center gap-2 text-base">
+                            <Smartphone className="h-4 w-4 shrink-0" />
+                            {t('iMessage / SMS 号码轮询分流', 'iMessage / SMS Number Rotation')}
+                          </CardTitle>
+                          <Badge
+                            variant={activeSmsRotation.enabled ? 'success' : 'muted'}
+                            data-testid="sms-rotation-status-badge"
+                          >
+                            {activeSmsRotation.enabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled')}
+                          </Badge>
+                          <Badge variant="outline" className="tabular-nums" data-testid="sms-rotation-active-count">
+                            {t(`${activeSmsEnabledCount} 个启用号码`, `${activeSmsEnabledCount} active`)}
+                          </Badge>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Label htmlFor="sms-rotation-enabled" className="text-xs font-medium cursor-pointer">
+                            {t('开启随机号码分流', 'Enable random SMS number rotation')}
+                          </Label>
+                          <Switch
+                            id="sms-rotation-enabled"
+                            checked={activeSmsRotation.enabled}
+                            disabled={!canWriteWebsite || websiteSaving}
+                            aria-label={t('开启随机号码分流', 'Enable random SMS number rotation')}
+                            onCheckedChange={enabled =>
+                              updateSmsRotation(curr => ({
+                                ...curr,
+                                enabled,
+                                seededFromDefault: false,
+                              }))
+                            }
+                            data-testid="sms-rotation-enabled-switch"
+                          />
+                        </div>
+                      </div>
+                      <CardDescription>
+                        {t(
+                          '开启后，官网 iMessage / SMS 入口将为新访客随机分配一个启用号码，并在 Cookie 粘性期内保持一致。',
+                          'When enabled, storefront iMessage / SMS contact links randomly assign an active number per visitor and keep it sticky via cookie.'
+                        )}
+                      </CardDescription>
+                    </CardHeader>
+
+                    <CardContent className="space-y-4">
+                      {activeSmsRotation.seededFromDefault && !activeEntry?.smsRotationTouched && (
+                        <div
+                          className="rounded-lg border border-border bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground"
+                          data-testid="sms-rotation-seeded-note"
+                        >
+                          {t(
+                            '已预填当前官网主号码（尚未写入配置）；添加备用号码并开启分流开关后，点击保存即可热生效。',
+                            'Pre-filled with the current storefront primary number (not yet saved). Add backup numbers, enable rotation, and save to activate.'
+                          )}
+                        </div>
+                      )}
+
+                      {activeSmsValidation?.masterError && (
+                        <Alert variant="destructive" data-testid="sms-rotation-master-error">
+                          <AlertTriangle className="h-4 w-4" />
+                          <AlertDescription>{activeSmsValidation.masterError}</AlertDescription>
+                        </Alert>
+                      )}
+
+                      {/* Sticky Cookie Duration */}
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-start">
+                        <div className="space-y-1">
+                          <Label htmlFor="sms-rotation-cookie-days" className="text-xs font-medium text-foreground">
+                            {t('Cookie 粘性天数', 'Sticky cookie duration (days)')}
+                          </Label>
+                          <Input
+                            id="sms-rotation-cookie-days"
+                            type="number"
+                            min={1}
+                            max={365}
+                            step={1}
+                            value={activeSmsRotation.cookie_days}
+                            disabled={!canWriteWebsite || websiteSaving}
+                            className="max-w-[160px] tabular-nums"
+                            onChange={e => {
+                              const val = e.target.value
+                              updateSmsRotation(curr => ({
+                                ...curr,
+                                cookie_days: val,
+                                seededFromDefault: false,
+                              }))
+                            }}
+                            data-testid="sms-rotation-cookie-days"
+                          />
+                        </div>
+                        <div className="space-y-1 sm:pt-6">
+                          <p className="text-xs text-muted-foreground">
+                            {t(
+                              '支持 1–365 天（默认 30 天）。在此粘性周期内，同一访客刷新页面或再次访问将持续看到同一分配号码。',
+                              '1–365 days (default 30). Visitors keep seeing the same assigned number across refreshes and repeat visits during this window.'
+                            )}
+                          </p>
+                          {activeSmsValidation?.cookieDaysError && (
+                            <p
+                              className="text-xs font-medium text-red-600"
+                              data-testid="sms-rotation-cookie-days-error"
+                            >
+                              {activeSmsValidation.cookieDaysError}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <Separator />
+
+                      {/* Editable Numbers List */}
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-semibold text-foreground">
+                            {t('轮询号码列表', 'Rotation Phone Numbers')}{' '}
+                            <span className="font-normal text-muted-foreground tabular-nums">
+                              ({activeSmsRotation.numbers.length}/{SMS_ROTATION_MAX_NUMBERS})
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              !canWriteWebsite ||
+                              websiteSaving ||
+                              activeSmsRotation.numbers.length >= SMS_ROTATION_MAX_NUMBERS
+                            }
+                            onClick={() => {
+                              updateSmsRotation(curr => {
+                                if (curr.numbers.length >= SMS_ROTATION_MAX_NUMBERS) return curr
+                                return {
+                                  ...curr,
+                                  seededFromDefault: false,
+                                  numbers: [
+                                    ...curr.numbers,
+                                    {
+                                      id: nextSmsRotationEntryId(curr.numbers),
+                                      phone: '',
+                                      label: '',
+                                      enabled: true,
+                                    },
+                                  ],
+                                }
+                              })
+                            }}
+                            data-testid="sms-rotation-add-btn"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            {t('添加号码', 'Add Number')}
+                          </Button>
+                        </div>
+
+                        {activeSmsRotation.numbers.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
+                            {t(
+                              '暂无轮询号码，点击「添加号码」开始配置。',
+                              'No rotation numbers yet. Click "Add Number" to add one.'
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {activeSmsRotation.numbers.map((item, idx) => {
+                              const rowError = activeSmsValidation?.rowErrors[item.id]
+                              const normalizedPreview = normalizeSmsPhone(item.phone)
+                              const isLastActiveNumber =
+                                activeSmsRotation.enabled && item.enabled && activeSmsEnabledCount <= 1
+
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3"
+                                  data-testid={`sms-rotation-row-${idx}`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <Badge variant="outline" className="tabular-nums">
+                                        #{idx + 1}
+                                      </Badge>
+                                      <Badge variant="muted" className="font-mono text-[11px]">
+                                        {item.id}
+                                      </Badge>
+                                      <Badge variant={item.enabled ? 'success' : 'muted'}>
+                                        {item.enabled ? t('启用中', 'Active') : t('已停用', 'Disabled')}
+                                      </Badge>
+                                    </div>
+
+                                    <div className="flex items-center gap-3">
+                                      <div className="flex items-center gap-2">
+                                        <Label
+                                          htmlFor={`sms-rotation-row-enabled-${idx}`}
+                                          className="text-xs text-muted-foreground cursor-pointer"
+                                        >
+                                          {t('启用', 'Enabled')}
+                                        </Label>
+                                        <Switch
+                                          id={`sms-rotation-row-enabled-${idx}`}
+                                          checked={item.enabled}
+                                          disabled={!canWriteWebsite || websiteSaving}
+                                          aria-label={t(`启用第 ${idx + 1} 个号码`, `Enable phone #${idx + 1}`)}
+                                          onCheckedChange={checked => {
+                                            updateSmsRotation(curr => ({
+                                              ...curr,
+                                              seededFromDefault: false,
+                                              numbers: curr.numbers.map((entry, j) =>
+                                                j === idx ? { ...entry, enabled: checked } : entry
+                                              ),
+                                            }))
+                                          }}
+                                          data-testid={`sms-rotation-row-enabled-${idx}`}
+                                        />
+                                      </div>
+
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={!canWriteWebsite || websiteSaving || isLastActiveNumber}
+                                        title={
+                                          isLastActiveNumber
+                                            ? t(
+                                                '开启分流时不能删除最后一个启用号码',
+                                                'Cannot remove the last enabled number while rotation is active'
+                                              )
+                                            : t('删除号码', 'Remove number')
+                                        }
+                                        aria-label={t('删除号码', 'Remove number')}
+                                        onClick={() => {
+                                          if (isLastActiveNumber) return
+                                          updateSmsRotation(curr => ({
+                                            ...curr,
+                                            seededFromDefault: false,
+                                            numbers: curr.numbers.filter((_, j) => j !== idx),
+                                          }))
+                                        }}
+                                        data-testid={`sms-rotation-row-delete-${idx}`}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5 text-red-600" />
+                                      </Button>
+                                    </div>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                                    <div className="space-y-1">
+                                      <Label
+                                        htmlFor={`sms-rotation-phone-${idx}`}
+                                        className="text-xs text-muted-foreground"
+                                      >
+                                        {t('手机号码（含国际区号）', 'Phone Number (E.164)')}
+                                      </Label>
+                                      <Input
+                                        id={`sms-rotation-phone-${idx}`}
+                                        value={item.phone}
+                                        disabled={!canWriteWebsite || websiteSaving}
+                                        placeholder="+1 (929) 872-7151"
+                                        aria-invalid={Boolean(rowError?.phone)}
+                                        onChange={e => {
+                                          const val = e.target.value
+                                          updateSmsRotation(curr => ({
+                                            ...curr,
+                                            seededFromDefault: false,
+                                            numbers: curr.numbers.map((entry, j) =>
+                                              j === idx ? { ...entry, phone: val } : entry
+                                            ),
+                                          }))
+                                        }}
+                                        data-testid={`sms-rotation-phone-${idx}`}
+                                      />
+                                      {rowError?.phone ? (
+                                        <p
+                                          className="text-xs font-medium text-red-600"
+                                          data-testid={`sms-rotation-phone-error-${idx}`}
+                                        >
+                                          {rowError.phone}
+                                        </p>
+                                      ) : normalizedPreview ? (
+                                        <p className="font-mono text-[11px] text-muted-foreground">
+                                          {formatSmsPhoneDisplay(normalizedPreview)} · sms:{normalizedPreview}
+                                        </p>
+                                      ) : null}
+                                    </div>
+
+                                    <div className="space-y-1">
+                                      <Label
+                                        htmlFor={`sms-rotation-label-${idx}`}
+                                        className="text-xs text-muted-foreground"
+                                      >
+                                        {t('内部备注（可选，仅后台可见）', 'Internal Remark (Optional, Admin-Only)')}
+                                      </Label>
+                                      <Input
+                                        id={`sms-rotation-label-${idx}`}
+                                        value={item.label}
+                                        maxLength={SMS_ROTATION_MAX_LABEL_LENGTH}
+                                        disabled={!canWriteWebsite || websiteSaving}
+                                        placeholder={t(
+                                          '仅后台可见备注，如：客服1号机',
+                                          'Admin-only note, e.g. Support Phone #1'
+                                        )}
+                                        aria-invalid={Boolean(rowError?.label)}
+                                        onChange={e => {
+                                          const val = e.target.value
+                                          updateSmsRotation(curr => ({
+                                            ...curr,
+                                            seededFromDefault: false,
+                                            numbers: curr.numbers.map((entry, j) =>
+                                              j === idx ? { ...entry, label: val } : entry
+                                            ),
+                                          }))
+                                        }}
+                                        data-testid={`sms-rotation-label-${idx}`}
+                                      />
+                                      {rowError?.label && (
+                                        <p
+                                          className="text-xs font-medium text-red-600"
+                                          data-testid={`sms-rotation-label-error-${idx}`}
+                                        >
+                                          {rowError.label}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Privacy & Failover Helper Note */}
+                      <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground">
+                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground" />
+                        <span>
+                          {t(
+                            '说明：内部备注仅后台可见，绝不会展示给客户或返回给前台接口；停用某个号码后，原绑定该号码的访客将自动重新分配至其余启用号码。',
+                            'Note: Internal remarks are strictly admin-only and never exposed to customers or public storefront APIs. Disabling a number automatically reassigns affected visitors to remaining active numbers.'
+                          )}
+                        </span>
+                      </div>
+
+                      {/* Save / Reset Bar */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+                        <div className="flex items-center gap-2">
+                          {activeEntry?.dirty && (
+                            <Badge variant="warning" data-testid="sms-rotation-dirty-badge">
+                              {t('有未保存修改', 'Unsaved changes')}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!canWriteWebsite || !activeEntry?.dirty || websiteSaving}
+                            onClick={handleResetActiveWebsite}
+                            data-testid="sms-rotation-reset-btn"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {t('重置', 'Reset')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={
+                              !canWriteWebsite ||
+                              websiteSaving ||
+                              crispSaving ||
+                              crispSyncing ||
+                              crispSyncPending ||
+                              Boolean(activeEntry?.remoteConflictRecord) ||
+                              !activeEntry?.dirty
+                            }
+                            onClick={() => void handleSaveWebsite()}
+                            data-testid="sms-rotation-save-btn"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            {websiteSaving ? t('保存中...', 'Saving...') : t('保存官网配置', 'Save Settings')}
+                          </Button>
+                        </div>
                       </div>
                     </CardContent>
                   </Card>

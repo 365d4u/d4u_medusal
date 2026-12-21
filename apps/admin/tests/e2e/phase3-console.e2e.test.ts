@@ -1824,6 +1824,72 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       )
       assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
 
+      // Item 366: SMS Number Rotation hot-config UI (pre-seed, inline duplicate/invalid validation, last-active remove guard, save & reload)
+      await page.click('[data-testid="website-section-btn-homepage_settings"]')
+      await page.waitForSelector('[data-testid="sms-rotation-editor"]')
+      assert.equal(
+        await page.locator('[data-testid="sms-rotation-enabled-switch"]').getAttribute('aria-checked'),
+        'false'
+      )
+      assert.equal(
+        await page.locator('[data-testid="sms-rotation-phone-0"]').inputValue(),
+        '+1 (929) 872-7151'
+      )
+      // Enable master switch with 1 active row -> removing last enabled row MUST be disabled!
+      await page.click('[data-testid="sms-rotation-enabled-switch"]')
+      assert.equal(
+        await page.locator('[data-testid="sms-rotation-row-delete-0"]').isDisabled(),
+        true,
+        'Item 366: cannot delete last enabled number while rotation is active'
+      )
+      // Add duplicate number -> inline error & save blocked!
+      await page.click('[data-testid="sms-rotation-add-btn"]')
+      await page.fill('[data-testid="sms-rotation-phone-1"]', '+19298727151')
+      await page.waitForSelector('[data-testid="sms-rotation-phone-error-1"]')
+      const postsBeforeDupSms = state.capturedWebsitePosts.length
+      await page.click('[data-testid="sms-rotation-save-btn"]')
+      await page.waitForSelector('[data-testid="store-website-error"]')
+      assert.equal(
+        state.capturedWebsitePosts.length,
+        postsBeforeDupSms,
+        'Item 366: duplicate SMS phone must block save'
+      )
+      // Fix 2nd number, add internal remark, update cookie days to 45 -> save succeeds!
+      await page.fill('[data-testid="sms-rotation-phone-1"]', '+1 (617) 309-7363')
+      await page.fill('[data-testid="sms-rotation-label-0"]', '客服1号机')
+      await page.fill('[data-testid="sms-rotation-label-1"]', '客服2号机')
+      await page.fill('[data-testid="sms-rotation-cookie-days"]', '45')
+      assert.equal(await page.locator('[data-testid="sms-rotation-row-delete-0"]').isDisabled(), false)
+      await page.click('[data-testid="sms-rotation-save-btn"]')
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="sms-rotation-dirty-badge"]') === null
+      )
+      assert.equal(state.capturedWebsitePosts.length, postsBeforeDupSms + 1)
+      const savedSmsRotation = (
+        (state.capturedWebsitePosts[postsBeforeDupSms].value as Record<string, unknown>).data as Record<string, unknown>
+      ).sms_rotation as Record<string, unknown>
+      assert.deepEqual(savedSmsRotation, {
+        enabled: true,
+        cookie_days: 45,
+        numbers: [
+          {
+            id: 'sms_1',
+            phone: '+19298727151',
+            display: '+1 (929) 872-7151',
+            label: '客服1号机',
+            enabled: true,
+          },
+          {
+            id: 'sms_2',
+            phone: '+16173097363',
+            display: '+1 (617) 309-7363',
+            label: '客服2号机',
+            enabled: true,
+          },
+        ],
+      })
+      await assertVisualHealth('store-sms-rotation-item366')
+
       // P2: Payment label 80 'A's + trailing space trims consistently in validation & POST (accepted 200!)
       await page.click('[data-testid="store-subtab-payments"]')
       await page.waitForSelector('[data-testid="store-section-payments"] input')

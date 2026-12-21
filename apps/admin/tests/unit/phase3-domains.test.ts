@@ -18,15 +18,20 @@ import {
   TRACKING_PAYMENT_STAGES,
   TRACKING_STATUSES,
   applyCrispEnabledToHomepage,
+  applySmsRotationToHomepage,
   applyTopAdsToHomepage,
+  areSmsRotationDraftsEqual,
   buildCrispToggleSavePayload,
   buildStaffAccessSubmitPayload,
   checkSelfLockoutGuard,
   collectAttributionClickIds,
+  DEFAULT_PRIMARY_SMS_DISPLAY,
   evaluateTrackingReadiness,
   extractCrispEnabledFromHomepage,
   extractTopAdsFromHomepage,
+  formatSmsPhoneDisplay,
   readLivestreamSettings,
+  readSmsRotationDraft,
   filterByTimeWindow,
   formatLocaleNumber,
   formatSuccessRatePercent,
@@ -35,7 +40,9 @@ import {
   isTrackingEventReplayable,
   isWebsiteVersionConflictError,
   looksLikeMaskedSecret,
+  nextSmsRotationEntryId,
   normalizeBlockedWords,
+  normalizeSmsPhone,
   normalizeStorePaymentSettings,
   parseTrackingOverviewStrict,
   reconcileHomepageNonCrispFields,
@@ -55,6 +62,7 @@ import {
   translateTrackingStatus,
   translateTrackingWarning,
   validateBlockedWords,
+  validateSmsRotationDraft,
   validateStaffIamIntegrity,
   validateStaffUserIntegrity,
   validateStorePaymentSettings,
@@ -657,4 +665,186 @@ test('Item 314: Crisp runtime toggle helpers in Store Settings (enveloped, flat,
       `${rel} must not contain backdrop-blur or backdrop-filter`
     )
   }
+})
+
+test('Item 366: SMS Number Rotation helpers (pre-seed, E.164 normalization, inline validation, apply & reconcile)', () => {
+  // 1. Pre-seed primary number when sms_rotation is absent or empty
+  const emptyDraft = readSmsRotationDraft({ data: { top_ads: [] } })
+  assert.equal(emptyDraft.enabled, false)
+  assert.equal(emptyDraft.cookie_days, '30')
+  assert.equal(emptyDraft.seededFromDefault, true)
+  assert.deepEqual(emptyDraft.numbers, [
+    { id: 'sms_1', phone: DEFAULT_PRIMARY_SMS_DISPLAY, label: '', enabled: true },
+  ])
+
+  const emptyNumbersDraft = readSmsRotationDraft({
+    data: { sms_rotation: { enabled: false, cookie_days: 14, numbers: [] } },
+  })
+  assert.equal(emptyNumbersDraft.cookie_days, '14')
+  assert.equal(emptyNumbersDraft.seededFromDefault, true)
+  assert.equal(emptyNumbersDraft.numbers[0].phone, DEFAULT_PRIMARY_SMS_DISPLAY)
+
+  // 2. Normalization & display formatting
+  assert.equal(normalizeSmsPhone('+1 (929) 872-7151'), '+19298727151')
+  assert.equal(normalizeSmsPhone('+44 7911 123456'), '+447911123456')
+  assert.equal(normalizeSmsPhone('9298727151'), null)
+  assert.equal(normalizeSmsPhone('+123456'), null)
+  assert.equal(normalizeSmsPhone('+1234567890123456'), null)
+  assert.equal(normalizeSmsPhone('+01234567'), null)
+  assert.equal(normalizeSmsPhone('+1 (929) abc-7151'), null)
+  assert.equal(formatSmsPhoneDisplay('+19298727151'), '+1 (929) 872-7151')
+  assert.equal(formatSmsPhoneDisplay('+447911123456'), '+447911123456')
+
+  // 3. Monotonic entry ID generation
+  assert.equal(nextSmsRotationEntryId([]), 'sms_1')
+  assert.equal(nextSmsRotationEntryId([{ id: 'sms_1' }, { id: 'sms_3' }]), 'sms_4')
+
+  // 4. Valid draft normalization (preserves internal remark, omits empty remark, formats US display)
+  const validResult = validateSmsRotationDraft(
+    {
+      enabled: true,
+      cookie_days: '30',
+      seededFromDefault: false,
+      numbers: [
+        { id: 'sms_1', phone: '+1 (929) 872-7151', label: ' 客服1号机 ', enabled: true },
+        { id: 'sms_2', phone: '+16173097363', label: '   ', enabled: false },
+      ],
+    },
+    'zh-CN'
+  )
+  assert.equal(validResult.ok, true)
+  assert.deepEqual(validResult.normalized, {
+    enabled: true,
+    cookie_days: 30,
+    numbers: [
+      {
+        id: 'sms_1',
+        phone: '+19298727151',
+        display: '+1 (929) 872-7151',
+        label: '客服1号机',
+        enabled: true,
+      },
+      {
+        id: 'sms_2',
+        phone: '+16173097363',
+        display: '+1 (617) 309-7363',
+        enabled: false,
+      },
+    ],
+  })
+
+  // 5. Inline validation catches invalid phone, duplicate E.164 phone, bad cookie_days, >60 label, and active with 0 enabled
+  const dupAndInvalid = validateSmsRotationDraft(
+    {
+      enabled: true,
+      cookie_days: '0',
+      seededFromDefault: false,
+      numbers: [
+        { id: 'sms_1', phone: '+1 (929) 872-7151', label: 'x'.repeat(61), enabled: false },
+        { id: 'sms_2', phone: '+19298727151', label: 'dup', enabled: false },
+        { id: 'sms_3', phone: '929-872-7151', label: '', enabled: false },
+      ],
+    },
+    'en'
+  )
+  assert.equal(dupAndInvalid.ok, false)
+  assert.ok(dupAndInvalid.cookieDaysError)
+  assert.ok(dupAndInvalid.masterError)
+  assert.ok(dupAndInvalid.rowErrors.sms_1?.phone)
+  assert.ok(dupAndInvalid.rowErrors.sms_1?.label)
+  assert.ok(dupAndInvalid.rowErrors.sms_2?.phone)
+  assert.ok(dupAndInvalid.rowErrors.sms_3?.phone)
+
+  // Disabled rotation with 0 enabled numbers is allowed
+  const disabledZero = validateSmsRotationDraft(
+    {
+      enabled: false,
+      cookie_days: '365',
+      seededFromDefault: false,
+      numbers: [{ id: 'sms_1', phone: '+19298727151', label: 'Backup', enabled: false }],
+    },
+    'zh-CN'
+  )
+  assert.equal(disabledZero.ok, true)
+
+  // >10 numbers rejected
+  const elevenDraft = validateSmsRotationDraft(
+    {
+      enabled: true,
+      cookie_days: '30',
+      seededFromDefault: false,
+      numbers: Array.from({ length: 11 }, (_, idx) => ({
+        id: `sms_${idx + 1}`,
+        phone: `+192987271${String(idx).padStart(2, '0')}`,
+        label: '',
+        enabled: true,
+      })),
+    },
+    'en'
+  )
+  assert.equal(elevenDraft.ok, false)
+  assert.ok(elevenDraft.masterError)
+
+  // 6. applySmsRotationToHomepage preserves sibling fields & round-trips through readSmsRotationDraft
+  const baseHomepage = {
+    status: 200,
+    sms_rotation: { stale: true },
+    data: {
+      top_ads: [{ text: 'VIP' }],
+      crisp_enabled: true,
+    },
+  }
+  const applied = applySmsRotationToHomepage(baseHomepage, validResult.normalized!)
+  assert.equal(Object.prototype.hasOwnProperty.call(applied, 'sms_rotation'), false)
+  assert.deepEqual((applied.data as Record<string, unknown>).top_ads, [{ text: 'VIP' }])
+  assert.equal((applied.data as Record<string, unknown>).crisp_enabled, true)
+  const roundTripped = readSmsRotationDraft(applied)
+  assert.equal(roundTripped.seededFromDefault, false)
+  assert.equal(roundTripped.numbers[0].phone, '+1 (929) 872-7151')
+  assert.equal(roundTripped.numbers[0].label, '客服1号机')
+  assert.equal(roundTripped.numbers[1].enabled, false)
+  assert.equal(areSmsRotationDraftsEqual(roundTripped, structuredClone(roundTripped)), true)
+
+  // validateWebsiteRecord rejects non-object sms_rotation
+  assert.equal(
+    validateWebsiteRecord({
+      key: 'homepage_settings',
+      version: 'v1',
+      value: { data: { sms_rotation: 'invalid' } },
+    }).valid,
+    false
+  )
+
+  // 7. Field-level reconciliation handles remote sms_rotation updates & overlapping conflicts
+  const remoteSmsDoc = applySmsRotationToHomepage(applied, {
+    enabled: true,
+    cookie_days: 60,
+    numbers: [{ id: 'sms_1', phone: '+19298727151', display: '+1 (929) 872-7151', enabled: true }],
+  })
+  const nonOverlap = reconcileHomepageNonCrispFields({
+    baseValue: applied,
+    referenceValue: applied,
+    workingValue: applied,
+    workingTopAds: [{ text: 'Local Banner', link_url: '' }],
+    remoteValue: remoteSmsDoc,
+  })
+  assert.equal(nonOverlap.hasNonCrispConflict, false)
+  assert.equal(readSmsRotationDraft(nonOverlap.mergedWorkingValue).cookie_days, '60')
+  assert.equal(nonOverlap.mergedTopAds[0].text, 'Local Banner')
+
+  const localSmsDoc = applySmsRotationToHomepage(applied, {
+    enabled: true,
+    cookie_days: 15,
+    numbers: [{ id: 'sms_1', phone: '+19298727151', display: '+1 (929) 872-7151', enabled: true }],
+  })
+  const overlap = reconcileHomepageNonCrispFields({
+    baseValue: applied,
+    referenceValue: applied,
+    workingValue: localSmsDoc,
+    workingTopAds: extractTopAdsFromHomepage(applied),
+    remoteValue: remoteSmsDoc,
+  })
+  assert.equal(overlap.hasNonCrispConflict, true)
+  assert.deepEqual(overlap.conflictingFields, ['sms_rotation'])
+  assert.equal(readSmsRotationDraft(overlap.mergedWorkingValue).cookie_days, '15')
 })

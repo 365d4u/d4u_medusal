@@ -636,6 +636,9 @@ export function validateWebsiteRecord(raw: unknown): {
         }
       }
     }
+    if (container.sms_rotation !== undefined && !isPlainObject(container.sms_rotation)) {
+      return { valid: false, reason: 'homepage_settings sms_rotation must be an object.' }
+    }
   }
   return {
     valid: true,
@@ -1577,6 +1580,364 @@ export interface LivestreamSettings {
   enabled: boolean
   label: string
   url: string
+}
+
+export const DEFAULT_PRIMARY_SMS_PHONE = '+19298727151'
+export const DEFAULT_PRIMARY_SMS_DISPLAY = '+1 (929) 872-7151'
+export const SMS_ROTATION_DEFAULT_COOKIE_DAYS = 30
+export const SMS_ROTATION_MIN_COOKIE_DAYS = 1
+export const SMS_ROTATION_MAX_COOKIE_DAYS = 365
+export const SMS_ROTATION_MAX_NUMBERS = 10
+export const SMS_ROTATION_MAX_LABEL_LENGTH = 60
+
+const SMS_ID_PATTERN = /^[a-z0-9_-]{1,32}$/
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/
+
+export interface SmsRotationEntry {
+  id: string
+  phone: string
+  display?: string
+  label?: string
+  enabled: boolean
+}
+
+export interface SmsRotationConfig {
+  enabled: boolean
+  cookie_days: number
+  numbers: SmsRotationEntry[]
+}
+
+export interface SmsRotationDraftEntry {
+  id: string
+  phone: string
+  label: string
+  enabled: boolean
+}
+
+export interface SmsRotationDraft {
+  enabled: boolean
+  cookie_days: string
+  numbers: SmsRotationDraftEntry[]
+  seededFromDefault: boolean
+}
+
+export interface SmsRotationValidationResult {
+  ok: boolean
+  normalized?: SmsRotationConfig
+  error?: string
+  cookieDaysError?: string
+  masterError?: string
+  rowErrors: Record<string, { phone?: string; label?: string }>
+}
+
+export function normalizeSmsPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('+')) return null
+  const rest = trimmed.slice(1)
+  if (!/^[\d\s().-]+$/.test(rest)) return null
+  const digits = rest.replace(/[\s().-]+/g, '')
+  if (!/^[1-9]\d{6,14}$/.test(digits)) return null
+  return `+${digits}`
+}
+
+export function formatSmsPhoneDisplay(e164: string): string {
+  const usMatch = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164)
+  if (usMatch) {
+    return `+1 (${usMatch[1]}) ${usMatch[2]}-${usMatch[3]}`
+  }
+  return e164
+}
+
+export function nextSmsRotationEntryId(existing: readonly { id: string }[]): string {
+  const used = new Set(existing.map(item => item.id))
+  let maxNum = 0
+  for (const id of used) {
+    const match = /^sms_(\d+)$/.exec(id)
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10)
+      if (Number.isSafeInteger(parsed) && parsed > maxNum) {
+        maxNum = parsed
+      }
+    }
+  }
+  let candidate = maxNum + 1
+  while (used.has(`sms_${candidate}`)) {
+    candidate += 1
+  }
+  return `sms_${candidate}`
+}
+
+export function readSmsRotationDraft(
+  value: Record<string, unknown> | null | undefined
+): SmsRotationDraft {
+  const data = isPlainObject(value) && isPlainObject(value.data) ? value.data : isPlainObject(value) ? value : {}
+  const raw = isPlainObject(data.sms_rotation) ? data.sms_rotation : null
+  const cookieDays =
+    raw && typeof raw.cookie_days === 'number' && Number.isFinite(raw.cookie_days)
+      ? String(Math.trunc(raw.cookie_days))
+      : raw && typeof raw.cookie_days === 'string'
+        ? raw.cookie_days
+        : String(SMS_ROTATION_DEFAULT_COOKIE_DAYS)
+
+  if (!raw || !Array.isArray(raw.numbers) || raw.numbers.length === 0) {
+    return {
+      enabled: raw?.enabled === true,
+      cookie_days: cookieDays,
+      numbers: [
+        {
+          id: 'sms_1',
+          phone: DEFAULT_PRIMARY_SMS_DISPLAY,
+          label: '',
+          enabled: true,
+        },
+      ],
+      seededFromDefault: true,
+    }
+  }
+
+  const numbers: SmsRotationDraftEntry[] = []
+  for (const entry of raw.numbers) {
+    if (!isPlainObject(entry)) continue
+    const id =
+      typeof entry.id === 'string' && SMS_ID_PATTERN.test(entry.id)
+        ? entry.id
+        : nextSmsRotationEntryId(numbers)
+    const rawDisplay = typeof entry.display === 'string' ? entry.display.trim() : ''
+    const rawPhone = typeof entry.phone === 'string' ? entry.phone : ''
+    const normalizedPhone = normalizeSmsPhone(rawPhone)
+    const phoneInput = rawDisplay
+      ? rawDisplay
+      : normalizedPhone
+        ? formatSmsPhoneDisplay(normalizedPhone)
+        : rawPhone
+    numbers.push({
+      id,
+      phone: phoneInput,
+      label: typeof entry.label === 'string' ? entry.label : '',
+      enabled: entry.enabled === true,
+    })
+  }
+
+  if (numbers.length === 0) {
+    return {
+      enabled: raw.enabled === true,
+      cookie_days: cookieDays,
+      numbers: [
+        {
+          id: 'sms_1',
+          phone: DEFAULT_PRIMARY_SMS_DISPLAY,
+          label: '',
+          enabled: true,
+        },
+      ],
+      seededFromDefault: true,
+    }
+  }
+
+  return {
+    enabled: raw.enabled === true,
+    cookie_days: cookieDays,
+    numbers,
+    seededFromDefault: false,
+  }
+}
+
+export function areSmsRotationDraftsEqual(a: SmsRotationDraft, b: SmsRotationDraft): boolean {
+  if (a.enabled !== b.enabled) return false
+  if (a.cookie_days.trim() !== b.cookie_days.trim()) return false
+  if (a.numbers.length !== b.numbers.length) return false
+  for (let i = 0; i < a.numbers.length; i++) {
+    const x = a.numbers[i]
+    const y = b.numbers[i]
+    if (
+      x.id !== y.id ||
+      x.phone !== y.phone ||
+      x.label !== y.label ||
+      x.enabled !== y.enabled
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export function validateSmsRotationDraft(
+  draft: SmsRotationDraft,
+  locale: AdminLocale = 'zh-CN'
+): SmsRotationValidationResult {
+  const isEn = locale === 'en'
+  const rowErrors: Record<string, { phone?: string; label?: string }> = {}
+  let cookieDaysError: string | undefined
+  let masterError: string | undefined
+  let firstError: string | undefined
+
+  const recordFirst = (msg: string) => {
+    if (!firstError) firstError = msg
+  }
+
+  const trimmedDays = draft.cookie_days.trim()
+  const parsedDays = /^\d+$/.test(trimmedDays) ? Number.parseInt(trimmedDays, 10) : Number.NaN
+  if (
+    !Number.isInteger(parsedDays) ||
+    parsedDays < SMS_ROTATION_MIN_COOKIE_DAYS ||
+    parsedDays > SMS_ROTATION_MAX_COOKIE_DAYS
+  ) {
+    cookieDaysError = isEn
+      ? `Enter a whole number of days between ${SMS_ROTATION_MIN_COOKIE_DAYS} and ${SMS_ROTATION_MAX_COOKIE_DAYS}.`
+      : `请输入 ${SMS_ROTATION_MIN_COOKIE_DAYS} 至 ${SMS_ROTATION_MAX_COOKIE_DAYS} 之间的整数天数。`
+    recordFirst(cookieDaysError)
+  }
+
+  if (draft.numbers.length > SMS_ROTATION_MAX_NUMBERS) {
+    masterError = isEn
+      ? `At most ${SMS_ROTATION_MAX_NUMBERS} SMS rotation numbers are allowed.`
+      : `最多支持配置 ${SMS_ROTATION_MAX_NUMBERS} 个轮询号码。`
+    recordFirst(masterError)
+  }
+
+  const seenIds = new Set<string>()
+  const phoneFirstRowId = new Map<string, string>()
+  const normalizedEntries: SmsRotationEntry[] = []
+
+  for (let i = 0; i < draft.numbers.length; i++) {
+    const row = draft.numbers[i]
+    const rowKey = row.id || `row_${i}`
+    const errs: { phone?: string; label?: string } = {}
+
+    if (!SMS_ID_PATTERN.test(row.id) || seenIds.has(row.id)) {
+      const msg = isEn
+        ? `Phone row #${i + 1} has an invalid or duplicate identifier.`
+        : `第 ${i + 1} 条号码标识无效或重复。`
+      masterError ||= msg
+      recordFirst(msg)
+    } else {
+      seenIds.add(row.id)
+    }
+
+    const rawPhone = row.phone.trim()
+    const normalizedPhone = normalizeSmsPhone(rawPhone)
+    if (!rawPhone) {
+      errs.phone = isEn
+        ? 'Enter a phone number with country code, e.g. +1 (929) 872-7151.'
+        : '请输入含国际区号的号码，如 +1 (929) 872-7151。'
+      recordFirst(errs.phone)
+    } else if (!normalizedPhone) {
+      errs.phone = isEn
+        ? 'Invalid phone format. Start with + followed by 7–15 digits (e.g. +1 (929) 872-7151).'
+        : '号码格式无效，需以 + 开头并包含 7–15 位数字（如 +1 (929) 872-7151）。'
+      recordFirst(errs.phone)
+    } else {
+      const earlierKey = phoneFirstRowId.get(normalizedPhone)
+      if (earlierKey) {
+        const dupMsg = isEn
+          ? 'Duplicate phone number (same E.164 digits). Please remove or change it.'
+          : '存在重复号码（格式化后相同），请删除或修改。'
+        errs.phone = dupMsg
+        rowErrors[earlierKey] = { ...rowErrors[earlierKey], phone: dupMsg }
+        recordFirst(dupMsg)
+      } else {
+        phoneFirstRowId.set(normalizedPhone, rowKey)
+      }
+    }
+
+    const trimmedLabel = row.label.trim()
+    if (trimmedLabel.length > SMS_ROTATION_MAX_LABEL_LENGTH) {
+      errs.label = isEn
+        ? `Internal remark must be ${SMS_ROTATION_MAX_LABEL_LENGTH} characters or fewer.`
+        : `内部备注不能超过 ${SMS_ROTATION_MAX_LABEL_LENGTH} 个字符。`
+      recordFirst(errs.label)
+    } else if (CONTROL_CHAR_PATTERN.test(trimmedLabel) || ACTIVE_SCRIPT_PATTERN.test(trimmedLabel)) {
+      errs.label = isEn
+        ? 'Internal remark contains disallowed script or control characters.'
+        : '内部备注包含不允许的脚本或控制字符。'
+      recordFirst(errs.label)
+    }
+
+    if (errs.phone || errs.label) {
+      rowErrors[rowKey] = { ...rowErrors[rowKey], ...errs }
+    } else if (normalizedPhone) {
+      normalizedEntries.push({
+        id: row.id,
+        phone: normalizedPhone,
+        display: formatSmsPhoneDisplay(normalizedPhone),
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        enabled: row.enabled === true,
+      })
+    }
+  }
+
+  const enabledRowCount = draft.numbers.filter(entry => entry.enabled).length
+  if (draft.enabled && enabledRowCount === 0) {
+    const msg = isEn
+      ? 'Enable at least one phone number before turning on SMS rotation.'
+      : '开启随机号码分流前，请至少启用 1 个有效号码。'
+    masterError ||= msg
+    recordFirst(msg)
+  }
+
+  if (firstError || cookieDaysError || masterError || Object.keys(rowErrors).length > 0) {
+    return {
+      ok: false,
+      error: firstError,
+      cookieDaysError,
+      masterError,
+      rowErrors,
+    }
+  }
+
+  return {
+    ok: true,
+    normalized: {
+      enabled: draft.enabled === true,
+      cookie_days: parsedDays,
+      numbers: normalizedEntries,
+    },
+    rowErrors: {},
+  }
+}
+
+export function applySmsRotationToHomepage(
+  value: Record<string, unknown> | null | undefined,
+  config: SmsRotationConfig
+): Record<string, unknown> {
+  const cleanConfig: SmsRotationConfig = {
+    enabled: config.enabled === true,
+    cookie_days: config.cookie_days,
+    numbers: config.numbers.map(entry => ({
+      id: entry.id,
+      phone: entry.phone,
+      display: entry.display || formatSmsPhoneDisplay(entry.phone),
+      ...(entry.label ? { label: entry.label } : {}),
+      enabled: entry.enabled === true,
+    })),
+  }
+  if (isPlainObject(value) && isPlainObject(value.data)) {
+    const next = { ...value }
+    delete next.sms_rotation
+    return {
+      ...next,
+      data: {
+        ...value.data,
+        sms_rotation: cleanConfig,
+      },
+    }
+  }
+  if (
+    isPlainObject(value) &&
+    !Object.prototype.hasOwnProperty.call(value, 'data') &&
+    Object.keys(value).length > 0
+  ) {
+    return {
+      ...value,
+      sms_rotation: cleanConfig,
+    }
+  }
+  return {
+    data: {
+      sms_rotation: cleanConfig,
+    },
+  }
 }
 
 export function readLivestreamSettings(value: Record<string, unknown>): LivestreamSettings {
