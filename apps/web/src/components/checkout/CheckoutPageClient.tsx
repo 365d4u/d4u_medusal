@@ -37,13 +37,17 @@ import { readBrowserAttribution } from '@/lib/attribution'
 import {
   bindCartToAccount,
   cancelCheckoutPayment,
+  checkoutAddressError,
+  checkoutEmailError,
   clearCart,
   createCheckoutPayment,
   describeCheckoutError,
   fetchCheckoutPaymentMethods,
   fetchCheckoutStatus,
+  hasFreeDelivery,
   isSafePayPalRedirectUrl,
   prepareCheckoutPayment,
+  quoteCheckoutDelivery,
   saveCheckoutAddress,
   selectCheckoutShippingOption,
   type PublicCheckoutAttemptView,
@@ -100,21 +104,9 @@ function toAddressForm(addr?: StorefrontCartAddress | null): AddressFormState {
     city: addr.city || '',
     province: addr.province || '',
     postal_code: addr.postal_code || '',
-    country_code: (addr.country_code || 'US').toUpperCase(),
+    country_code: (addr.country_code || '').toUpperCase(),
     phone: addr.phone || '',
   }
-}
-
-function hasCompleteShippingAddress(addr?: StorefrontCartAddress | null): boolean {
-  if (!addr) return false
-  return Boolean(
-    addr.first_name &&
-      addr.last_name &&
-      addr.address_1 &&
-      addr.city &&
-      addr.country_code &&
-      addr.phone
-  )
 }
 
 function buildShippingAddressKey(addr?: StorefrontCartAddress | null): string {
@@ -198,9 +190,11 @@ export function CheckoutPageClient() {
   const [addressSaving, setAddressSaving] = useState(false)
   const [addressSavedMessage, setAddressSavedMessage] = useState<string | null>(null)
   const [addressError, setAddressError] = useState<string | null>(null)
+  const [reviewed, setReviewed] = useState(false)
 
   // Delivery Method State
   const [shippingError, setShippingError] = useState<string | null>(null)
+  const [shippingLoading, setShippingLoading] = useState(false)
 
   // Payment Methods & Attempt State
   const [paymentPolicy, setPaymentPolicy] =
@@ -344,6 +338,7 @@ export function CheckoutPageClient() {
     setAddressSavedMessage(null)
     setAddressError(null)
     setShippingError(null)
+    setShippingLoading(false)
     setSelectedProvider(null)
     setPaymentSubmitting(false)
     setSdkSubmitting(false)
@@ -564,6 +559,8 @@ export function CheckoutPageClient() {
     if (!cart) return
     if (initializedFormCartIdRef.current === cart.id) return
     initializedFormCartIdRef.current = cart.id
+    setReviewed(false)
+    setShippingError(null)
     setEmail(cart.email || '')
     setIncludeNote(false)
     setNote('')
@@ -587,9 +584,72 @@ export function CheckoutPageClient() {
     return COUNTRY_OPTIONS.map((c) => ({ iso_2: c.code, display_name: c.name }))
   }, [cart?.region_countries])
 
-  const isAddressReady = Boolean(
-    cart?.email && hasCompleteShippingAddress(cart.shipping_address)
-  )
+  const emailError = checkoutEmailError(email)
+  const shippingIssue = checkoutAddressError('shipping', shipping, countryList)
+  const billingIssue = !sameAsShipping && checkoutAddressError('billing', billing, countryList)
+  const deliveryReady = !!cart && hasFreeDelivery(cart, shipping) && !shippingError && !shippingLoading
+  const firstIssue = (emailError && { id: 'checkout-email', message: emailError }) ||
+    shippingIssue || billingIssue || (!deliveryReady && {
+      id: 'checkout-delivery', message: shippingError || 'Waiting for delivery confirmation.',
+    })
+  const formReady = !firstIssue && !ownershipConflictError && initializedFormCartIdRef.current === cart?.id
+  const invalidId = reviewed && firstIssue ? firstIssue.id : undefined
+  const reviewFields = () => {
+    if (!firstIssue || typeof document === 'undefined') return
+    setReviewed(true)
+    const field = document.getElementById(firstIssue.id)
+    field?.focus({ preventScroll: true })
+    field?.scrollIntoView({ block: 'center', behavior: 'instant' })
+  }
+
+  // Shipping is a prerequisite for payment, so resolve it independently of
+  // email, billing and provider selection. Never save account details here.
+  const { country_code, province, postal_code, city } = shipping
+  const destination = useMemo(() => ({ country_code, province, postal_code, city }),
+    [country_code, province, postal_code, city])
+  const canQuote = !!country_code && !!city.trim() &&
+    (!['US', 'CA'].includes(country_code) || !!(province.trim() && postal_code.trim()))
+  const needsDelivery = !!cart?.items.length && canQuote && !hasFreeDelivery(cart, destination)
+  const deliveryPaused = cartLoading || cartMutating || addressSaving || paymentSubmitting ||
+    sdkSubmitting || recovering || !!pending || !!activeAttempt || !!ownershipConflictError
+  useEffect(() => {
+    if (!needsDelivery || deliveryPaused || shippingError || !cart) return
+    let stopped = false
+    const timer = setTimeout(async () => {
+      const epoch = beginCartWrite()
+      const identity = identityVersionRef.current
+      const stale = () => stopped || sessionChanged(epoch, identity)
+      setShippingLoading(true)
+      try {
+        const result = await quoteCheckoutDelivery(cart, destination)
+        if (stale()) return
+        const free = result.shipping_options.find(o => o.is_free && Number(o.amount) === 0)
+        if (!free || result.cart.id !== cart.id) {
+          setShippingError('Free shipping is unavailable for this address. Check your address or contact us.')
+          return
+        }
+        const selected = hasFreeDelivery(result.cart, destination, free.id)
+          ? result : await selectCheckoutShippingOption(free.id)
+        if (stale()) return
+        if (selected.cart.id !== cart.id || !hasFreeDelivery(selected.cart, destination, free.id)) {
+          setShippingError('We could not confirm free shipping. Check your address and retry.')
+          return
+        }
+        setCartDirect(selected.cart, epoch)
+      } catch (error) {
+        if (stale()) return
+        if (error instanceof StoreApiError && error.code === 'SESSION_REVOKED') handleSessionRevoked()
+        else setShippingError(describeCheckoutError(error))
+      } finally {
+        if (!stale()) setShippingLoading(false)
+      }
+    }, 400)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      setShippingLoading(false)
+    }
+  }, [needsDelivery, deliveryPaused, shippingError, cart, destination, beginCartWrite, sessionChanged, setCartDirect, handleSessionRevoked])
 
   const billingCountry = (sameAsShipping ? shipping : billing).country_code
   const enabledPaymentMethods = useMemo(() => {
@@ -622,7 +682,7 @@ export function CheckoutPageClient() {
 
   const applySavedAddress = (addr: AccountAddress) => {
     const allowedSet = new Set(countryList.map((c) => c.iso_2.toUpperCase()))
-    const code = (addr.country_code || 'US').toUpperCase()
+    const code = (addr.country_code || '').toUpperCase()
     setShipping({
       first_name: addr.first_name || '',
       last_name: addr.last_name || '',
@@ -632,11 +692,12 @@ export function CheckoutPageClient() {
       city: addr.city || '',
       province: addr.province || '',
       postal_code: addr.postal_code || '',
-      country_code: allowedSet.has(code) ? code : countryList[0]?.iso_2 ?? 'US',
+      country_code: allowedSet.has(code) ? code : '',
       phone: addr.phone || '',
     })
     setAddressSavedMessage(null)
     setAddressError(null)
+    setShippingError(null)
   }
 
   const restoreAttempt = useCallback((attempt: PublicCheckoutAttemptView) => {
@@ -746,6 +807,7 @@ export function CheckoutPageClient() {
   }
 
   const recover = async (action: 'resume' | 'check' | 'cancel', next?: StorefrontProviderId) => {
+    if (action === 'resume' && !formReady) return
     const original = pending ?? activeAttempt
     if (!original || !cart || recovering || paymentSubmitting || sdkSubmitting) return
     const seq = ++recoveryRead.current
@@ -806,7 +868,8 @@ export function CheckoutPageClient() {
 
   const handleCheckoutSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (!cart || addressSaving || paymentSubmitting || sdkSubmitting || cartMutating || pending || recovering) return
+    if (!formReady) return reviewFields()
+    if (!cart || processing || paymentMethodsLoading || pending) return
     if (activeAttempt) {
       if (activeAttempt.provider_id === 'pp_oceanpayment_oceanpayment' &&
           activeAttempt.cart_revision === cart.cart_revision && inlineCard) {
@@ -843,7 +906,6 @@ export function CheckoutPageClient() {
       const autoSelectId = free && !res.cart.shipping_methods.some(m=>m.shipping_option_id===free.id)
         ? free.id : null
       let readyCart = res.cart
-      setCartDirect(res.cart, epoch)
       setAddressSavedMessage(null)
 
       if (signedIn && saveAddressToAccount) {
@@ -884,7 +946,6 @@ export function CheckoutPageClient() {
         try {
           const shipSelected = await selectCheckoutShippingOption(autoSelectId)
           if (selectionStale()) return
-          setCartDirect(shipSelected.cart, epoch)
           readyCart = shipSelected.cart
         } catch (shipErr) {
           if (selectionStale()) return
@@ -896,12 +957,14 @@ export function CheckoutPageClient() {
             handleSessionRevoked()
             return
           }
+          setCartDirect(res.cart, epoch)
           setShippingError(describeCheckoutError(shipErr))
           return
         }
       }
       if (selectionStale()) return
-      if (!free || !readyCart.shipping_methods.some(m=>m.shipping_option_id===free.id) || Number(readyCart.shipping_total)!==0) {
+      setCartDirect(readyCart, epoch)
+      if (!free || !hasFreeDelivery(readyCart, shipping, free.id)) {
         setShippingError('Free shipping is unavailable for this address. Check your address or contact us.')
         return
       }
@@ -959,7 +1022,7 @@ export function CheckoutPageClient() {
   }
 
   const handleInitiatePayment = async (cart: StorefrontCartView, selectedProvider: StorefrontProviderId) => {
-    if (!cart.shipping_methods.length || !selectedProvider || paymentSubmitting) return
+    if (!formReady || !hasFreeDelivery(cart, shipping) || !selectedProvider || paymentSubmitting) return
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
     setPaymentSubmitting(true)
@@ -982,7 +1045,7 @@ export function CheckoutPageClient() {
         if (!bound.cart) return
         emitBeginCheckoutOnce(bound.cart, identityCycle)
         if (bound.cart.total !== cart.total || bound.cart.currency_code !== cart.currency_code ||
-            !bound.cart.shipping_methods.length || Number(bound.cart.shipping_total)!==0) {
+            !hasFreeDelivery(bound.cart, shipping)) {
           setPaymentError('Your shopping bag changed. Review the delivery address and total before continuing.')
           return
         }
@@ -1157,7 +1220,7 @@ export function CheckoutPageClient() {
     )
   }
 
-  const processing = addressSaving || paymentSubmitting || sdkSubmitting || cartMutating || recovering
+  const processing = addressSaving || paymentSubmitting || sdkSubmitting || cartLoading || cartMutating || recovering
   const busy = processing || !!pending || !!activeAttempt
   const openAttempt = pending ?? activeAttempt
   const canChange = !!openAttempt && ['awaiting_provider','expired'].includes(openAttempt.state) &&
@@ -1167,8 +1230,8 @@ export function CheckoutPageClient() {
   const pendingName = pendingPlan ?? (pending?.provider_id === 'pp_paypal_paypal' ? 'PayPal'
     : pending?.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'Apple Pay' : 'card')
   const canPayPal = enabledPaymentMethods.some(method=>method.id==='pp_paypal_paypal')
-  const savedShipping = isAddressReady && buildShippingAddressKey(shipping)===buildShippingAddressKey(cart.shipping_address)
-  const savedBilling = hasCompleteShippingAddress(cart.billing_address) &&
+  const savedShipping = !shippingIssue && buildShippingAddressKey(shipping)===buildShippingAddressKey(cart.shipping_address)
+  const savedBilling = !billingIssue &&
     buildShippingAddressKey(billing)===buildShippingAddressKey(cart.billing_address)
   const price = formatMajorDecimalCurrency(cart.total,cart.currency_code)
   return (
@@ -1234,7 +1297,7 @@ export function CheckoutPageClient() {
                   <legend className="text-center px-3 text-xs font-medium">Express Checkout</legend>
                   <button type="submit" form="checkout-form" id="express-paypal"
                     onClick={()=>{ setSelectedProvider('pp_paypal_paypal'); setActiveAttempt(null); setPaymentError(null) }}
-                    disabled={busy} className="mt-2 block w-full rounded-md bg-[#ffc439] text-black py-2.5 text-sm cursor-pointer hover:bg-[#ffb92d] disabled:opacity-60">
+                    disabled={!formReady || busy || paymentMethodsLoading} className="mt-2 block w-full rounded-md bg-[#ffc439] text-black py-2.5 text-sm cursor-pointer hover:bg-[#ffb92d] disabled:opacity-60">
                     Pay with <strong className="text-base font-bold italic text-[#003087]">Pay<span className="text-[#0070ba]">Pal</span></strong>
                   </button>
                 </fieldset>
@@ -1259,7 +1322,7 @@ export function CheckoutPageClient() {
                         <button
                           key={addr.id}
                           type="button"
-                          onClick={() => applySavedAddress(addr)}
+                          disabled={busy} onClick={() => applySavedAddress(addr)}
                           className="rounded-full border border-[#d4d4d4] bg-white px-3.5 py-1.5 text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
                         >
                           {addr.address_name ||
@@ -1274,7 +1337,7 @@ export function CheckoutPageClient() {
               </div>
             )}
 
-            <form id="checkout-form" onSubmit={handleCheckoutSubmit} onChange={()=>setActiveAttempt(null)}>
+            <form id="checkout-form" noValidate onSubmit={handleCheckoutSubmit} onChange={()=>setActiveAttempt(null)}>
               <fieldset disabled={busy} className="space-y-8 lg:space-y-12 min-w-0">
                 <section className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -1282,13 +1345,16 @@ export function CheckoutPageClient() {
                     {!signedIn && <Link href="/account/login?next=%2Faccount%2Fcheckout-resume" data-testid="checkout-signin-link" className="text-sm underline">Sign in</Link>}
                   </div>
                   <p className="text-[13px] lg:text-base">We'll use this email to send you details and updates about your order.</p>
-                  <CheckoutField id="checkout-email" label="Email address" type="email" required autoComplete="email"
+                  <CheckoutField id="checkout-email" label="Email address *" type="email" required autoComplete="email"
+                    aria-invalid={invalidId === 'checkout-email' || undefined}
+                    aria-describedby={invalidId === 'checkout-email' ? 'checkout-required-message' : undefined}
                     value={email} onChange={e=>setEmail(e.target.value)} />
                   {!signedIn && <p className="m-0 text-sm">You are currently checking out as a guest.</p>}
                   {addressSavedMessage && <Alert variant="success">{addressSavedMessage}</Alert>}
                 </section>
                 <div className="space-y-4">
-                  <CheckoutAddress kind="shipping" value={shipping} countries={countryList} onChange={setShipping} saved={savedShipping} />
+                  <CheckoutAddress key={cart.id} kind="shipping" value={shipping} countries={countryList} invalidId={invalidId}
+                    onChange={next => { setShipping(next); setShippingError(null) }} saved={savedShipping} />
                   <SameBillingAddress checked={sameAsShipping} onChange={setSameAsShipping} />
                   {signedIn ? (
                     <label className="flex items-center gap-2.5 text-sm text-[#404040] cursor-pointer">
@@ -1305,16 +1371,20 @@ export function CheckoutPageClient() {
                   ) : null}
                 </div>
 
-                {!sameAsShipping && <CheckoutAddress kind="billing" value={billing} countries={countryList}
+                {!sameAsShipping && <CheckoutAddress kind="billing" value={billing} countries={countryList} invalidId={invalidId}
                   onChange={setBilling} saved={savedBilling} />}
                 {addressError && <Alert variant="danger" title="Address Verification">{addressError}</Alert>}
                 <section className="flex flex-col gap-3 lg:gap-5">
-                  <h2 className={checkoutUI.heading}>Delivery options</h2>
-                  {shippingError && <Alert variant="danger" title="Delivery Option">{shippingError}</Alert>}
-                  <div data-testid="checkout-shipping-options" className="flex items-center gap-6 p-2.5 lg:p-4 border border-[#111] rounded-sm text-sm lg:text-base">
-                    <input type="radio" checked readOnly aria-label="Free shipping" className="size-4 accent-black" />
-                    <span>Free shipping</span>
-                    <strong className="ml-auto">FREE</strong>
+                  <h2 className={checkoutUI.heading}>Delivery options *</h2>
+                  {shippingError && <Alert variant="danger" title="Delivery Option">{shippingError}{' '}
+                    <button type="button" className="underline" onClick={() => setShippingError(null)}>Retry delivery</button>
+                  </Alert>}
+                  <div id="checkout-delivery" tabIndex={-1} data-testid="checkout-shipping-options" aria-live="polite"
+                    className="flex items-center gap-6 p-2.5 lg:p-4 border border-[#111] rounded-sm text-sm lg:text-base">
+                    <input type="radio" checked={deliveryReady} disabled={!deliveryReady} readOnly required aria-label="Free shipping" className="size-4 accent-black" />
+                    <span>{deliveryReady ? 'Free shipping' : !canQuote ? 'Enter your delivery address to confirm shipping.'
+                      : shippingError ? 'Delivery unconfirmed' : 'Checking free shipping…'}</span>
+                    {deliveryReady && <strong className="ml-auto">FREE</strong>}
                   </div>
                 </section>
               </fieldset>
@@ -1332,7 +1402,7 @@ export function CheckoutPageClient() {
                     : 'We are checking your previous payment automatically. If you have already paid, please do not pay again.'}</p>
                   <div className="flex flex-wrap gap-3">
                     {pending.state === 'awaiting_provider' && pending.action && pending.cart_revision === cart.cart_revision && (
-                      <Button type="button" size="sm" disabled={recovering} onClick={() => void recover('resume')}>
+                      <Button type="button" size="sm" disabled={!formReady || processing} onClick={() => void recover('resume')}>
                         Continue with {pendingName}
                       </Button>
                     )}
@@ -1407,7 +1477,9 @@ export function CheckoutPageClient() {
                           {paypal ? 'Continue to PayPal to complete your purchase.'
                             : plan ? 'Continue to '+plan+' to view your payment options.'
                             : apple ? 'Pay with Apple Pay on a compatible Apple device.'
-                            : <><span className="block mb-2"><InstallmentBadge provider={method.id} /></span>Enter your card details below to pay securely.</>}
+                            : <><span className="block mb-2"><InstallmentBadge provider={method.id} /></span>
+                              {formReady ? 'Enter your card details below to pay securely.'
+                                : 'Complete the required details and confirm delivery to enter your card.'}</>}
                         </span>}
                       </button>
                     )
@@ -1430,7 +1502,7 @@ export function CheckoutPageClient() {
                 <Link target="_blank" href="/privacy-policy" className="text-[#2257b5]">Privacy Policy</Link> and{' '}
                 <Link target="_blank" href="/refund_returns" className="text-[#2257b5]">Refund &amp; Warranty</Link>.
               </p>
-              {!pending && cardSelected && paymentPolicy && (
+              {formReady && !pending && cardSelected && paymentPolicy && (
                 <div id="checkout-secure-form"><OceanEmbeddedPanel
                   attemptRef={'card-'+cart.id+'-'+identityCycle}
                   method="Credit Card" sandbox={paymentPolicy.ocean_sandbox} fields={{}}
@@ -1442,7 +1514,13 @@ export function CheckoutPageClient() {
                   }}
                 /></div>
               )}
-              {!cardSelected && activeAttempt?.state === 'awaiting_provider' &&
+              {firstIssue && !openAttempt && (
+                <p className="text-sm text-[#595959]">
+                  <span id="checkout-required-message">{firstIssue.message}</span>{' '}
+                  <button type="button" className="underline cursor-pointer" onClick={reviewFields}>Review required fields</button>
+                </p>
+              )}
+              {formReady && !cardSelected && activeAttempt?.state === 'awaiting_provider' &&
               activeAttempt.action?.kind === 'ocean_embedded' ? (
                 <div id="checkout-secure-form"><OceanEmbeddedPanel
                   attemptRef={activeAttempt.attempt_ref}
@@ -1455,10 +1533,11 @@ export function CheckoutPageClient() {
               ) : pending ? null : (
                 <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-4">
                   <Link href="/cart" className="text-sm hover:underline">← Return to Cart</Link>
-                  <Button type="submit" form="checkout-form" size="lg" loading={processing} disabled={processing || !selectedProvider || (cardSelected && !inlineCard)}
+                  <Button type="submit" form="checkout-form" size="lg" loading={processing}
+                    disabled={!formReady || processing || paymentMethodsLoading || !enabledPaymentMethods.some(m => m.id === selectedProvider) || (cardSelected && !inlineCard)}
                     data-testid="checkout-pay-button" className={'w-full sm:w-1/2 ' + checkoutUI.action}
                     aria-label={sdkSubmitting?'Processing Secure Payment…':(cardSelected?'Pay Securely':selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':'Place order')+' · '+price}>
-                    {cardSelected ? (inlineCard?'Pay Securely':'Loading card form…') : selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':
+                    {cardSelected ? (formReady && !inlineCard ? 'Loading card form…' : 'Pay Securely') : selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':
                       installmentMethod(selectedProvider)?'Continue to '+installmentMethod(selectedProvider):
                       selectedProvider==='pp_oceanpayment-applepay_oceanpayment'?'Continue with Apple Pay':'Place order'}
                   </Button>

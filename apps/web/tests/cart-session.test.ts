@@ -58,6 +58,7 @@ function component(t: TestContext, name: string, modules: Record<string, unknown
   const imports: Record<string, unknown> = {
     '@/content/pages/contact-config': contactConfig,
     '@/lib/installments': installments,
+    './CheckoutLayout': { checkoutUI: {} },
     react: hooks, '@/lib/store-api': store, '@/lib/format': format, '@/lib/countries': { COUNTRY_OPTIONS: [] },
     '@/lib/attribution': { isPrivateAttributionPath: () => true, readBrowserAttribution: () => null }, ...modules,
   }
@@ -267,7 +268,8 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
     '@/lib/cart-api': {
       ...api, fetchCheckoutPaymentMethods: async () => ({ methods: [{ id: 'pp_paypal_paypal', enabled: true }], ocean: {} }),
       bindCartToAccount: async () => ({ cart: initial }),
-      saveCheckoutAddress: async () => { calls.push('address'); return { cart: initial, shipping_options: options } },
+      quoteCheckoutDelivery: async () => { calls.push('quote'); return { cart: initial, shipping_options: options } },
+      saveCheckoutAddress: async () => { calls.push('address'); return { cart: ctx().cart, shipping_options: options } },
       selectCheckoutShippingOption: async (id: string) => { calls.push(id); return { cart: local, shipping_options: options } },
       prepareCheckoutPayment: async (input: any) => { calls.push('prepare-' + input.cart_revision) },
       createCheckoutPayment: async (input: any) => {
@@ -321,13 +323,19 @@ test('checkout keeps all eligible payment methods selectable at and above the ol
 })
 
 for (const sync of [false, true]) {
-  test('checkout submission selects free shipping before preparing payment (save to account ' + sync + ')', async t => {
+  test('checkout confirms free shipping before enabling payment (save to account ' + sync + ')', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { save, calls, ctx, pay } = await checkout(t, {}, false)
-    assert.equal(pay().props.disabled, false)
+    assert.equal(pay().props.disabled, true)
+    await save(false)
     assert.deepEqual(calls, [])
+    t.mock.timers.tick(500)
+    await tick()
+    assert.deepEqual(calls, ['quote', 'ship'])
+    assert.equal(pay().props.disabled, false)
     await save(sync)
     assert.deepEqual(calls, [
-      'address', ...(sync ? ['sync'] : []), 'ship',
+      'quote', 'ship', 'address', ...(sync ? ['sync'] : []),
       'prepare-' + local.cart_revision, 'pay-' + local.cart_revision, '/checkout/success',
     ])
     assert.equal(ctx().cart?.shipping_methods[0].shipping_option_id, 'ship')
@@ -335,6 +343,59 @@ for (const sync of [false, true]) {
     assert.equal(ctx().getSessionEpoch(), 0)
   })
 }
+
+test('a stale delivery quote cannot select shipping or enable payment for a new destination', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const old = deferred<void>()
+  const requests: string[] = []
+  const { render, pay, ctx, calls, save } = await checkout(t, {
+    quoteCheckoutDelivery: async (cart: api.StorefrontCartView, destination: Partial<typeof address>) => {
+      requests.push(destination.city!)
+      if (destination.city === address.city) await old.promise
+      return {
+        cart: { ...cart, shipping_address: { ...cart.shipping_address, ...destination } },
+        shipping_options: [{ id: destination.city, amount: '0.00', is_free: true }],
+      }
+    },
+    selectCheckoutShippingOption: async (id: string) => {
+      requests.push('selected-' + id)
+      return { cart: { ...local, shipping_address: { ...local.shipping_address, city: id },
+        shipping_methods: [{ shipping_option_id: id }] } }
+    },
+  }, false)
+  const edit = () => find(render(), n => n.props.kind === 'shipping').props
+  assert.ok(pay().props.disabled)
+  t.mock.timers.tick(500)
+  await tick()
+  edit().onChange({ ...edit().value, city:'New York', phone:'' })
+  find(render(), n => n.props.id === 'checkout-email').props.onChange({ target: { value: '' } })
+  render()
+  t.mock.timers.tick(500)
+  await tick()
+  old.resolve()
+  await tick()
+  assert.deepEqual(requests, [address.city, 'New York', 'selected-New York'])
+  assert.equal(ctx().cart?.shipping_address?.city, 'New York')
+  assert.ok(pay().props.disabled)
+  await save(false)
+  assert.deepEqual(calls, [])
+})
+
+test('required fields are checked in display order for shipping and separate billing', () => {
+  for (const kind of ['shipping', 'billing'] as const) {
+    for (const country_code of ['US','CA']) {
+      const valid = { ...address, company:'', address_2:'', country_code }
+      for (const key of ['country_code','first_name','last_name','address_1','city','province','postal_code','phone']) {
+        const invalid = { ...valid, [key]:'   ' }
+        assert.equal(api.checkoutAddressError(kind, invalid, [])?.id,
+          kind + '-' + (key === 'country_code' ? 'country' : key.replaceAll('_', '-')))
+      }
+      assert.equal(api.checkoutAddressError(kind, {...valid, country_code:'HK', province:'', postal_code:''}, []), undefined)
+    }
+  }
+  for (const value of [' ', 'a..b@example.test', 'buyer@example', 'test@-invalid.test']) assert.ok(api.checkoutEmailError(value))
+  assert.equal(api.checkoutEmailError(' buyer@example.test '), null)
+})
 
 for (const outcome of ['success', 'error', 'logout']) {
   test('first payment click after a transient bind failure handles ' + outcome, async t => {
@@ -363,21 +424,22 @@ for (const outcome of ['success', 'error', 'logout']) {
   })
 }
 
-test('checkout cannot silently substitute paid delivery or a changed cart amount', async t => {
+for (const paidOnly of [true, false]) test('checkout holds payment after ' + (paidOnly ? 'paid-only delivery' : 'a total change'), async t => {
   const paid = {id:'paid',name:'Express',amount:'1.00',currency_code:'usd',is_free:false}
   const free = {id:'ship',name:'Free shipping',amount:'0.00',currency_code:'usd',is_free:true}
-  let paidOnly=true
+  let checked = false
   const {save,calls}=await checkout(t,{
-    saveCheckoutAddress:async()=>({cart:bag('cart_local'),shipping_options:paidOnly?[paid]:[paid,free]}),
+    saveCheckoutAddress:async()=>{
+      checked = true
+      return {cart:bag('cart_local'),shipping_options:paidOnly?[paid]:[paid,free]}
+    },
     selectCheckoutShippingOption:async (id:string)=>{
       assert.equal(id,'ship')
       return {cart:{...local,total:'11.00'},shipping_options:[paid,free]}
     },
-  },false)
+  })
   await save(false)
-  assert.deepEqual(calls,[])
-  paidOnly=false
-  await save(false)
+  assert.equal(checked, true)
   assert.deepEqual(calls,[])
 })
 
@@ -385,7 +447,7 @@ test('logout during address synchronization cancels automatic shipping', async t
   const { save, calls, ctx } = await checkout(t, { createAccountAddress: async () => {
     store.notifySessionChanged('logout')
     return { address }
-  } }, false)
+  } })
   await save(true)
   assert.deepEqual(calls, ['address'])
   assert.equal(ctx().cart, null)
