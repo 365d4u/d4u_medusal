@@ -33,12 +33,12 @@ export const orderReportCTE=`WITH scoped AS (
  LEFT JOIN collection_totals pc ON pc.id=b.id LEFT JOIN native_evidence e ON e.id=b.id
  LEFT JOIN LATERAL(SELECT p.provider_id,COALESCE(p.data->>'capture_id',p.data->>'ocean_payment_id',r.payload->>'payment_id') AS transaction_id FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id AND p.deleted_at IS NULL LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||p.payment_session_id AND r.deleted_at IS NULL WHERE l.order_id=o.id AND l.deleted_at IS NULL ORDER BY p.captured_at DESC NULLS LAST,p.created_at DESC LIMIT 1) pay ON true
  LEFT JOIN LATERAL (
-   SELECT ps.status NOT IN ('authorized','captured') AND ${oceanDeclinedSql('r.payload')} AND NOT EXISTS (
+   SELECT ps.status NOT IN ('authorized','captured') AND ${oceanDeclinedSql('r.payload','ps.id')} AND NOT EXISTS (
      SELECT 1 FROM order_payment_collection bound
      JOIN payment_session winner ON winner.payment_collection_id=bound.payment_collection_id
      LEFT JOIN d4u_content_record receipt ON receipt.key='ocean-receipt:'||winner.id AND receipt.deleted_at IS NULL
      WHERE bound.order_id=o.id AND bound.deleted_at IS NULL
-       AND ${oceanCapturedSql('receipt.payload')}
+       AND ${oceanCapturedSql('receipt.payload','winner.id')}
    ) AS failed
    FROM order_payment_collection l JOIN payment_session ps ON ps.payment_collection_id=l.payment_collection_id
    LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||ps.id AND r.deleted_at IS NULL

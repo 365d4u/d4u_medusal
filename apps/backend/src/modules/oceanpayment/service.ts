@@ -1,4 +1,5 @@
 import { recordNativeCapture, recordOceanNotice } from '../payment-shared/native-receipts'
+import { managedInvoice, oceanInvoiceReference, oceanSessionId } from '../payment-shared/invoice-reference'
 import { oceanFinality } from '../payment-shared/ocean-finality'
 import {assertMethodEnabled} from '../../lib/store-management'
 import {assertCatalogSession} from '../../lib/catalog-checkout'
@@ -34,27 +35,21 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const profile = await bindStorefrontProfile(this.options.database_url,this.options.session_secret,id,input.data)
     await assertCatalogSession(this.options.database_url,id,!!profile,true)
     await assertOceanSessionAllowed(this.options.database_url, id, input.amount, input.currency_code)
+    const invoice = profile ? null : await managedInvoice(this.options.database_url,id,this.providerId,input.data)
+    if (this.plan && !profile && !invoice) throw new Error('Managed invoice required')
+    if (this.plan && options.environment!=='production') throw new Error('Live installment terminal not available')
+    const orderNumber = invoice ? await oceanInvoiceReference(this.options.database_url,invoice,id) : id
+    const reference = invoice ? {order_number:orderNumber} : {}
     const customer = input.context?.customer, address: any = input.data?.billing_address || customer?.billing_address || {}
     if (this.plan) {
-      if (options.environment!=='production') throw new Error('Live installment terminal not available')
-      if (!profile) {
-        // Reject the generic Store session API. Only the selected managed
-        // invoice on this collection can supply the installment item list.
-        const result = await database(this.options.database_url).query(`SELECT 1 FROM payment_session s
-          JOIN d4u_content_record i ON i.payload->>'payment_collection_id'=s.payment_collection_id
-          WHERE s.id=$1 AND s.provider_id=$2 AND s.deleted_at IS NULL AND i.key=$3
-            AND i.payload->>'payment_provider'=$2 AND i.payload->>'payment_version'=$4 AND i.deleted_at IS NULL`,
-          [id,this.providerId,'invoice:'+input.data?.invoice_number,String(input.data?.invoice_payment_version)])
-        if (!result.rows.length) throw new Error('Managed invoice required')
-      }
       const credentials = this.credentials(options)
-      const fields = installmentRequest(credentials, { id,address,method:this.method,amount:decimal(input.amount),
+      const fields = installmentRequest(credentials, { id:orderNumber,address,method:this.method,amount:decimal(input.amount),
         currency_code:input.currency_code,email:input.data?.email || customer?.email,ip:input.data?.ip_address,
         storefront:this.options.storefront_url,backUrl:profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.back_path,'/checkout/'),
         noticeUrl:this.options.backend_url+'/webhooks/oceanpayment' },this.plan.method,
         input.data?.shipping_address as Record<string,string>,input.data?.installment_items as any)
       const {paymentId,approval_url} = await sendTrade(fields,credentials.code)
-      const binding = {session_id:id,...(profile && {attempt_ref:profile.ref}),amount:fields.order_amount,
+      const binding = {session_id:id,...reference,...(profile && {attempt_ref:profile.ref}),amount:fields.order_amount,
         currency:fields.order_currency,method:this.plan.method,trade_id:paymentId,config_revision:options.config_revision}
       const action = {kind:'ocean_redirect' as const,method:this.plan.method,sandbox:false,approval_url}
       if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,action,binding)
@@ -63,11 +58,11 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     // The WooCommerce Ocean Apple Pay terminal uses the hosted protocol, which signs backUrl.
     const hosted = this.method === 'ApplePay' && process.env.OCEAN_APPLEPAY_MODE === 'hosted'
     const buildFields = hosted ? oceanHostedSessionFields : oceanSessionFields
-    const fields = buildFields(this.credentials(options), { id, address, method: this.method, amount: decimal(input.amount),
+    const fields = buildFields(this.credentials(options), { id: orderNumber, address, method: this.method, amount: decimal(input.amount),
       currency_code: input.currency_code, email: input.data?.email || customer?.email, ip: input.data?.ip_address,
       storefront: this.options.storefront_url, backUrl: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"),
       noticeUrl: this.options.backend_url + "/webhooks/oceanpayment", publicKey: options.public_key })
-    const binding = { session_id: id, ...(profile && {attempt_ref:profile.ref}), amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
+    const binding = { session_id: id, ...reference, ...(profile && {attempt_ref:profile.ref}), amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,{
       kind:hosted ? 'ocean_hosted' : 'ocean_embedded',method:this.method === 'ApplePay' ? 'ApplePay' : 'Credit Card',sandbox:options.environment !== 'production',fields,
     },binding)
@@ -85,7 +80,7 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const receipt = rows[0].payload
     verifyNotification(receipt, credentials.account, credentials.terminal, credentials.code)
     verifyPlanIdentity(this.method,binding,receipt)
-    if (decimal(receipt.order_amount) !== binding.amount || receipt.order_currency !== binding.currency || receipt.order_number !== binding.session_id) throw new Error("Receipt does not match the signed session")
+    if (decimal(receipt.order_amount) !== binding.amount || receipt.order_currency !== binding.currency || receipt.order_number !== (binding.order_number ?? binding.session_id)) throw new Error("Receipt does not match the signed session")
     return {receipt,binding,state:oceanFinality('notification',receipt,binding)}
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
@@ -121,17 +116,18 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
       const xml = typeof fields === "string" ? fields : String(payload.rawData)
       fields = oceanXml(xml)
     }
-    const session = await verifySession(this.options.database_url, fields.order_number, this.providerId, fields.order_amount, fields.order_currency)
+    const sessionId = await oceanSessionId(this.options.database_url, fields.order_number)
+    const session = await verifySession(this.options.database_url, sessionId, this.providerId, fields.order_amount, fields.order_currency)
     const credentials = this.credentials(await configuredPaymentOptions(this.method === 'ApplePay' ? 'applepay' : 'ocean', this.options, session.data))
     verifyNotification(fields, credentials.account, credentials.terminal, credentials.code)
     if (fields.notice_type && fields.notice_type !== "transaction") return { action: "not_supported" }
     const binding = this.binding(session.data)
     verifyPlanIdentity(this.method,binding,fields)
-    if (binding.session_id !== fields.order_number) throw new Error("Session mismatch")
+    if (binding.session_id !== sessionId || (binding.order_number ?? binding.session_id) !== fields.order_number) throw new Error("Session mismatch")
     if (decimal(fields.order_amount)!==binding.amount || fields.order_currency!==binding.currency)
       throw new Error('Receipt does not match the signed session')
     if (!await recordOceanNotice(this.options.database_url,binding,fields)) return {action:'not_supported'}
-    return { action: "captured", data: { session_id: fields.order_number, amount: new BigNumber(fields.order_amount) } }
+    return { action: "captured", data: { session_id: sessionId, amount: new BigNumber(fields.order_amount) } }
   }
 }
 

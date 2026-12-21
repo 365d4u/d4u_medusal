@@ -3,11 +3,30 @@ import { toSafeHttpUrl } from './format.ts'
 
 export { toSafeHttpUrl }
 
-export type CustomProvider =
+export type PaymentCardChannel =
   | 'paypal_ppcp'
-  | 'paypal_pay_in_4'
   | 'ocean_card'
   | 'ocean_applepay'
+  | 'klarna'
+  | 'afterpay'
+
+export type CustomProvider =
+  | PaymentCardChannel
+  | 'paypal_pay_in_4'
+
+export interface PaymentCardPolicy {
+  methods: Record<PaymentCardChannel, { enabled: boolean }>
+  applepay_hosted: boolean
+  ocean_sandbox: boolean
+  ocean: { enabled: boolean; threshold: number; currency: string }
+  installment_currencies: string[]
+  installment_countries: string[]
+}
+
+export interface ResolvedCardChannel {
+  id: PaymentCardChannel
+  blocked: boolean
+}
 
 export type PaymentMode = 'full' | 'partial' | 'installment'
 
@@ -376,6 +395,18 @@ export function resolvePaymentCardItemTitle(
   return item.custom_order_no
 }
 
+export function isInternalCustomOrderNo(orderNo?: string | null): boolean {
+  const trimmed = typeof orderNo === 'string' ? orderNo.trim() : ''
+  if (!trimmed) return true
+  return (
+    /^CO[_-][0-9a-f-]{16,}$/i.test(trimmed) ||
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      trimmed
+    ) ||
+    /^[0-9a-f]{32}$/i.test(trimmed)
+  )
+}
+
 export function formatPaymentCardItemKind(
   kind?: PublicPaymentCardItem['item_kind'] | string
 ): string {
@@ -383,7 +414,8 @@ export function formatPaymentCardItemKind(
     case 'shipping_fee_bill':
       return 'Shipping Fee'
     case 'new_draft_deposit':
-      return 'Draft Deposit'
+    case 'draft_deposit':
+      return 'Design Deposit'
     case 'active_order_installment':
       return 'Order Installment'
     case 'active_order_balance':
@@ -427,6 +459,7 @@ export interface PaymentCardReceipt {
 }
 
 export interface PublicPaymentCard {
+  payment_policy?: PaymentCardPolicy
   card_no: string
   status: PaymentCardEffectiveStatus
   effective_status: PaymentCardEffectiveStatus
@@ -447,14 +480,15 @@ export interface PublicPaymentCard {
 }
 
 export interface PaymentIntentSession {
-  mode?: 'hosted' | string
+  kind?: 'ocean_redirect' | string
+  mode?: 'hosted' | 'installment' | string
   action_url?: string
   order_id?: string
   approval_url?: string
   funding_source?: 'paypal' | 'paylater'
   fields?: Record<string, string>
   sandbox?: boolean
-  method?: 'Credit Card' | 'ApplePay'
+  method?: 'Credit Card' | 'ApplePay' | 'Klarna' | 'Afterpay' | string
 }
 
 export type PaymentIntentStatus =
@@ -518,6 +552,7 @@ export interface StatelessPaymentReturnRequest {
   return_ref: string
   provider_token?: string
   payer_id?: string
+  cancelled?: true
 }
 
 export type StatelessPaymentReturnResult =
@@ -571,6 +606,10 @@ export function formatPaymentMethodLabel(method?: string | null): string {
     case 'applepay':
     case 'apple pay':
       return 'Apple Pay'
+    case 'klarna':
+      return 'Klarna'
+    case 'afterpay':
+      return 'Afterpay'
     case 'bank_wire':
       return 'Bank Wire'
     case 'manual_recorded':
@@ -777,8 +816,130 @@ function getPublishableApiKey(): string {
   return process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY?.trim() || ''
 }
 
+export function isOceanInstallmentProvider(provider: CustomProvider): boolean {
+  return provider === 'klarna' || provider === 'afterpay'
+}
+
 export function isOceanProvider(provider: CustomProvider): boolean {
-  return provider === 'ocean_card' || provider === 'ocean_applepay'
+  return (
+    provider === 'ocean_card' ||
+    provider === 'ocean_applepay' ||
+    isOceanInstallmentProvider(provider)
+  )
+}
+
+export function isPaymentCardOceanAllowed(params: {
+  amountCents: number
+  currencyCode: string
+  oceanExempt?: boolean
+  policy?: PaymentCardPolicy | null
+}): boolean {
+  const ocean = params.policy?.ocean
+  if (!ocean || !ocean.enabled || params.oceanExempt) return true
+  const thresholdCents = Math.round(ocean.threshold * 100)
+  return (
+    params.currencyCode.toLowerCase() === ocean.currency.toLowerCase() &&
+    params.amountCents < thresholdCents
+  )
+}
+
+export function resolvePaymentCardChannels(params: {
+  policy?: PaymentCardPolicy | null
+  currencyCode?: string
+  billingCountry?: string
+  oceanBlocked?: boolean
+  applePaySupported?: boolean
+}): ResolvedCardChannel[] {
+  const {
+    policy,
+    currencyCode = 'usd',
+    billingCountry = 'US',
+    oceanBlocked = false,
+    applePaySupported = false,
+  } = params
+
+  const normalizedCurrency = currencyCode.trim().toUpperCase()
+  const normalizedCountry = (billingCountry.trim() || 'US').toUpperCase()
+  const applePayHosted = policy ? policy.applepay_hosted : true
+
+  const methodEnabled = (channel: PaymentCardChannel): boolean => {
+    if (!policy) {
+      return (
+        channel === 'paypal_ppcp' ||
+        channel === 'ocean_card' ||
+        channel === 'ocean_applepay'
+      )
+    }
+    return policy.methods?.[channel]?.enabled === true
+  }
+
+  const installmentEligible = (channel: 'klarna' | 'afterpay'): boolean => {
+    if (!policy) return false
+    if (!methodEnabled(channel)) return false
+    if (policy.ocean_sandbox) return false
+    if (oceanBlocked) return false
+    const currencies = (policy.installment_currencies ?? []).map((c) =>
+      c.trim().toUpperCase()
+    )
+    const countries = (policy.installment_countries ?? []).map((c) =>
+      c.trim().toUpperCase()
+    )
+    return (
+      currencies.includes(normalizedCurrency) &&
+      countries.includes(normalizedCountry)
+    )
+  }
+
+  const channels: ResolvedCardChannel[] = []
+
+  if (methodEnabled('paypal_ppcp')) {
+    channels.push({ id: 'paypal_ppcp', blocked: false })
+  }
+  if (methodEnabled('ocean_card')) {
+    channels.push({ id: 'ocean_card', blocked: oceanBlocked })
+  }
+  if (
+    methodEnabled('ocean_applepay') &&
+    (applePayHosted || applePaySupported)
+  ) {
+    channels.push({ id: 'ocean_applepay', blocked: oceanBlocked })
+  }
+  if (installmentEligible('klarna')) {
+    channels.push({ id: 'klarna', blocked: false })
+  }
+  if (installmentEligible('afterpay')) {
+    channels.push({ id: 'afterpay', blocked: false })
+  }
+
+  return channels
+}
+
+export function resolveFallbackCardProvider(
+  channels: ResolvedCardChannel[]
+): PaymentCardChannel | null {
+  const selectable = channels.filter((c) => !c.blocked)
+  if (selectable.length === 0) return null
+  return (
+    selectable.find((c) => c.id === 'paypal_ppcp')?.id ?? selectable[0].id
+  )
+}
+
+export function isAllowedOceanRedirectUrl(rawUrl: unknown): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.origin === 'https://secure.oceanpayment.com' &&
+      parsed.port === '' &&
+      !parsed.username &&
+      !parsed.password
+    )
+  } catch {
+    return false
+  }
 }
 
 export function resolveOceanCheckoutUrl(sandbox = false): string {
@@ -993,9 +1154,9 @@ export type BillingValidationErrors = Partial<
  */
 export function validateBillingAddressFields(
   input: Partial<BillingAddressInput>,
-  options: { requireEmail?: boolean } = {}
+  options: { requireEmail?: boolean; requireCityAndPostal?: boolean } = {}
 ): BillingValidationErrors {
-  const { requireEmail = false } = options
+  const { requireEmail = false, requireCityAndPostal = false } = options
   const clean = sanitizeBillingAddress(input, { includeEmail: true })
   const errors: BillingValidationErrors = {}
 
@@ -1059,11 +1220,15 @@ export function validateBillingAddressFields(
     errors.province = 'State / Province must be 100 characters or fewer.'
   }
 
-  if (clean.city && codePointLength(clean.city) > 500) {
+  if (requireCityAndPostal && !(clean.city ?? '').trim()) {
+    errors.city = 'Enter your billing city.'
+  } else if (clean.city && codePointLength(clean.city) > 500) {
     errors.city = 'City must be 500 characters or fewer.'
   }
 
-  if (clean.postal_code && codePointLength(clean.postal_code) > 50) {
+  if (requireCityAndPostal && !(clean.postal_code ?? '').trim()) {
+    errors.postal_code = 'Enter your ZIP / postal code.'
+  } else if (clean.postal_code && codePointLength(clean.postal_code) > 50) {
     errors.postal_code = 'ZIP / Postal code must be 50 characters or fewer.'
   }
 
@@ -1283,6 +1448,51 @@ export function clearPaymentContext(
     }
   } catch {
     // Ignore storage removal errors.
+  }
+}
+
+export interface CardPaymentHandoff {
+  ref: string
+  intentId: string
+  attemptRef: string
+}
+
+export function saveCardPaymentHandoff(
+  cardToken: string,
+  handoff: CardPaymentHandoff,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  try {
+    storage?.setItem('d4u_card_handoff:' + cardToken, JSON.stringify(handoff))
+  } catch {
+    // The checkout page can still verify a return restored from the back-forward cache.
+  }
+}
+
+export function readCardPaymentHandoff(
+  cardToken: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): CardPaymentHandoff | null {
+  try {
+    const saved = JSON.parse(storage?.getItem('d4u_card_handoff:' + cardToken) ?? 'null')
+    return typeof saved?.ref === 'string' && typeof saved?.intentId === 'string' &&
+      typeof saved?.attemptRef === 'string' ? saved : null
+  } catch {
+    return null
+  }
+}
+
+export function clearCardPaymentHandoff(
+  cardToken: string,
+  intentId: string,
+  storage: StorageLike | null = defaultSessionStorage()
+): void {
+  try {
+    if (readCardPaymentHandoff(cardToken, storage)?.intentId === intentId) {
+      storage?.removeItem('d4u_card_handoff:' + cardToken)
+    }
+  } catch {
+    // Ignore an unavailable browser store.
   }
 }
 
@@ -1959,7 +2169,7 @@ export async function captureCardPaymentIntent(
  * Stateless cross-WebView payment return confirmation (`POST /store/payment-cards/returns/confirm`).
  * Requires ONLY `x-publishable-api-key` and the server-issued `return_ref` (`rt_...`) —
  * zero `card_token`, zero customer Bearer JWT, zero `sessionStorage` dependency!
- * Strictly allowlists `{ return_ref, provider_token?, payer_id? }` and deduplicates concurrent StrictMode calls.
+ * Allowlists the return fields and deduplicates concurrent StrictMode calls.
  */
 export async function confirmStatelessPaymentReturn(
   payload: StatelessPaymentReturnRequest,
@@ -1974,13 +2184,16 @@ export async function confirmStatelessPaymentReturn(
   const payerId =
     typeof payload.payer_id === 'string' ? payload.payer_id.trim() : ''
 
+  const cancelled = payload.cancelled === true
   const body: Record<string, unknown> = {
     return_ref: returnRef,
-    ...(providerToken ? { provider_token: providerToken } : {}),
-    ...(payerId ? { payer_id: payerId } : {}),
+    ...(cancelled ? { cancelled: true } : {
+      ...(providerToken ? { provider_token: providerToken } : {}),
+      ...(payerId ? { payer_id: payerId } : {}),
+    }),
   }
 
-  const dedupeKey = `${returnRef}|${providerToken}|${payerId}`
+  const dedupeKey = cancelled ? `${returnRef}|cancelled` : `${returnRef}|${providerToken}|${payerId}`
   const existing = inFlightStatelessReturns.get(dedupeKey)
   if (existing) {
     return existing
@@ -2003,9 +2216,6 @@ export async function confirmStatelessPaymentReturn(
   return requestPromise
 }
 
-export const CANCELLED_CARD_RETURN_MESSAGE =
-  "You returned before completing checkout. If you didn't approve the payment, you can return to your payment link to try again, or check the payment status below."
-
 export const CANCELLED_ORDER_RETURN_MESSAGE =
   "You returned before completing checkout. If you didn't approve the payment, you can return to your custom order to try again or check your latest order balance."
 
@@ -2014,19 +2224,17 @@ export const CANCELLED_NO_REF_RETURN_MESSAGE =
 
 /**
  * Builds the allowlisted payload for `POST /store/payment-cards/returns/confirm`.
- * When `readOnly` is true (e.g. PayPal `cancelled=1` return), deliberately omits
- * `provider_token` and `payer_id` so the backend observes status (`mayCapture=false`)
- * without triggering a new capture.
+ * A cancellation return only sends the return reference and the cancellation request.
  */
 export function buildStatelessReturnConfirmPayload(input: {
   returnRef: string
   providerToken?: string | null
   payerId?: string | null
-  readOnly?: boolean
+  cancelled?: boolean
 }): StatelessPaymentReturnRequest {
   const return_ref = input.returnRef.trim()
-  if (input.readOnly) {
-    return { return_ref }
+  if (input.cancelled) {
+    return { return_ref, cancelled: true }
   }
   const providerToken = input.providerToken?.trim() || ''
   const payerId = input.payerId?.trim() || ''
@@ -2060,14 +2268,14 @@ export async function runStatelessReturnCheck(
   } = {}
 ): Promise<StatelessReturnCheckOutcome> {
   const confirmFn = deps.confirmFn ?? confirmStatelessPaymentReturn
-  const readOnly = Boolean(input.isExplicitlyCancelled)
+  const cancelled = Boolean(input.isExplicitlyCancelled)
   deps.onRetryingChange?.(true)
   try {
     const payload = buildStatelessReturnConfirmPayload({
       returnRef: input.returnRef,
       providerToken: input.providerToken,
       payerId: input.payerId,
-      readOnly,
+      cancelled,
     })
     const result = await confirmFn(payload)
 
@@ -2091,19 +2299,12 @@ export async function runStatelessReturnCheck(
       }
     }
 
-    if (readOnly) {
-      return {
-        kind: 'cancelled',
-        message: CANCELLED_CARD_RETURN_MESSAGE,
-        cleanupLocal: result.status === 'cancelled',
-      }
-    }
-
     if (result.status === 'pending') {
       return {
         kind: 'pending',
-        message:
-          'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.',
+        message: cancelled
+          ? 'Your previous payment is still being confirmed. Check its status before choosing another payment method.'
+          : 'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.',
         cleanupLocal: false,
       }
     }
@@ -2111,8 +2312,7 @@ export async function runStatelessReturnCheck(
     if (result.status === 'cancelled') {
       return {
         kind: 'cancelled',
-        message:
-          'This payment session was cancelled or expired before settlement.',
+        message: 'This payment session has ended. Use your original payment link to choose a payment method.',
         cleanupLocal: true,
       }
     }
@@ -2150,14 +2350,6 @@ export async function runStatelessReturnCheck(
       return {
         kind: 'unallocated',
         message: describeStoreError(err, { phase: 'capture' }),
-        cleanupLocal: false,
-      }
-    }
-
-    if (readOnly) {
-      return {
-        kind: 'cancelled',
-        message: CANCELLED_CARD_RETURN_MESSAGE,
         cleanupLocal: false,
       }
     }

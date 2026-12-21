@@ -724,6 +724,10 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       APP_ORIGIN: 'http://127.0.0.1',
       NEXT_PUBLIC_SITE_URL: 'http://127.0.0.1',
       ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+      R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
+      NEXT_PUBLIC_R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
+      R2_UPLOAD_PATH_PREFIX: '/d4u-media/c365/medusa/pending-video/',
+      NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: '/d4u-media/c365/medusa/pending-video/',
     }
 
     const cli = path.join(WEB_ROOT, 'node_modules/next/dist/bin/next')
@@ -893,16 +897,47 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
         }),
       })
     )
-    await p.route('**/account/api/review-media', async (route) => {
+    await p.route('**/account/api/review-media-upload/prepare', async (route) => {
       uploadCallCount += 1
       const callIdx = uploadCallCount
       if (callIdx === 2) {
         await new Promise<void>((resolve) => { delayedUpload.release = resolve })
       }
+      const reqBody = JSON.parse(route.request().postData() || '{}') as { content_type?: string }
+      const mime = reqBody.content_type || 'image/webp'
+      const extMap: Record<string, string> = {
+        'image/webp': 'webp',
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/gif': 'gif',
+      }
+      const ext = extMap[mime] || 'webp'
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ type: 'image', url: `https://img.365d4u.com/wp-content/uploads/test-${callIdx}.png` }),
+        body: JSON.stringify({
+          upload_url: `https://acct123.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-media/store-review-11111111-2222-4333-8444-55555555555${callIdx}.${ext}?X-Amz-Signature=item203`,
+          method: 'PUT',
+          headers: { 'Content-Type': mime },
+          upload_ticket: `eyJpZHgiOiIke2NhbGxJZHh9In0.${'D'.repeat(42)}${callIdx}`,
+          expires_in_seconds: 300,
+        }),
+      })
+    })
+    await p.route('https://acct123.r2.cloudflarestorage.com/**', async (route) => {
+      await route.fulfill({ status: 200, body: '' })
+    })
+    await p.route('**/account/api/review-media-upload/complete', async (route) => {
+      const idx = uploadCallCount
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          url: `https://img.365d4u.com/c365/medusa/review-test-${idx}.webp`,
+          key: `c365/medusa/review-test-${idx}.webp`,
+          content_type: 'image/webp',
+          size_bytes: 16,
+        }),
       })
     })
     await p.route('**/account/api/discussion', async (route) => {
@@ -1373,7 +1408,8 @@ describe('Item 203: Real Next.js SSR/RSC + Playwright Chromium lifecycle & timin
       const processStrip = p.locator('main [data-testid="pdp-custom-process-strip"]')
       await processStrip.waitFor({ state: 'visible' })
       const processText = (await processStrip.textContent()) ?? ''
-      assert.ok(processText.includes('HOW CUSTOM ORDERS WORK'))
+      assert.ok(processText.includes('4 Simple Steps to Your Custom Piece'))
+      assert.equal(processText.includes('HOW CUSTOM ORDERS WORK'), false)
       assert.ok(processText.includes('01') && processText.includes('2D Sketch'))
       assert.ok(processText.includes('02') && processText.includes('3D CAD'))
       assert.ok(processText.includes('03') && processText.includes('Crafting'))

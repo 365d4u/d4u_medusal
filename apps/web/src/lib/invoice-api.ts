@@ -24,6 +24,7 @@ export interface InvoiceLineItem {
 export interface InvoiceAddress {
   first_name?: string | null
   last_name?: string | null
+  company?: string | null
   address_1?: string | null
   address_2?: string | null
   city?: string | null
@@ -416,6 +417,9 @@ export function describeInvoiceError(err: unknown): string {
     }
     if (isInvoiceTerminalError(err)) {
       return 'This invoice is closed for payment. Please check the latest order status.'
+    }
+    if (/cancellation has not been confirmed/i.test(err.message)) {
+      return 'Cancellation has not been confirmed. Check the payment status before paying again.'
     }
     if (/payment method is no longer available/i.test(err.message)) {
       return 'This payment method is unavailable. Please select another method.'

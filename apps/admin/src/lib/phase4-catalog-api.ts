@@ -20,6 +20,7 @@ export interface AdminSalesChannel {
   name: string
   description?: string | null
   is_disabled?: boolean
+  deleted_at?: string | null
 }
 
 export interface AdminStoreRecord {
@@ -844,21 +845,163 @@ export function resolveStoreDefaults(
   }
 }
 
+export function isSalesChannelSelectable(
+  channel: Pick<AdminSalesChannel, 'id' | 'is_disabled' | 'deleted_at'> | null | undefined
+): boolean {
+  return Boolean(channel?.id) && channel?.is_disabled !== true && !channel?.deleted_at
+}
+
+export function filterSelectableSalesChannels(
+  salesChannels: readonly AdminSalesChannel[] | null | undefined
+): AdminSalesChannel[] {
+  if (!Array.isArray(salesChannels)) return []
+  const seen = new Set<string>()
+  const out: AdminSalesChannel[] = []
+  for (const sc of salesChannels) {
+    if (!isSalesChannelSelectable(sc)) continue
+    if (seen.has(sc.id)) continue
+    seen.add(sc.id)
+    out.push(sc)
+  }
+  return out
+}
+
+export type SalesChannelMode =
+  | { kind: 'empty'; selectableChannels: AdminSalesChannel[]; soleChannel: null }
+  | {
+      kind: 'single_locked'
+      selectableChannels: [AdminSalesChannel]
+      soleChannel: AdminSalesChannel
+    }
+  | { kind: 'multi_select'; selectableChannels: AdminSalesChannel[]; soleChannel: null }
+
+export function resolveSalesChannelMode(
+  salesChannels: readonly AdminSalesChannel[] | null | undefined
+): SalesChannelMode {
+  const selectable = filterSelectableSalesChannels(salesChannels)
+  if (selectable.length === 0) {
+    return { kind: 'empty', selectableChannels: [], soleChannel: null }
+  }
+  if (selectable.length === 1) {
+    return {
+      kind: 'single_locked',
+      selectableChannels: [selectable[0]],
+      soleChannel: selectable[0],
+    }
+  }
+  return { kind: 'multi_select', selectableChannels: selectable, soleChannel: null }
+}
+
 /**
- * Selects the store's configured `default_sales_channel_id` (e.g., 365D4U Storefront) for
- * product creation. Never falls back to an unrelated "Default Sales Channel" when the store's
- * default sales channel is explicitly configured or absent.
+ * Selects the default sales channel(s) for product creation:
+ * - Excludes disabled/soft-deleted channels first.
+ * - When exactly 1 enabled channel exists, automatically selects that sole channel.
+ * - When multiple enabled channels exist, selects the store's configured default channel
+ *   only if enabled; never guesses an unrelated channel.
+ * - When 0 enabled channels exist, returns [].
  */
 export function resolveDefaultCreateSalesChannelIds(
   stores: readonly AdminStoreRecord[] | null | undefined,
   salesChannels: readonly AdminSalesChannel[] | null | undefined
 ): string[] {
+  const channelMode = resolveSalesChannelMode(salesChannels)
+  if (channelMode.kind === 'single_locked') {
+    return [channelMode.soleChannel.id]
+  }
+  if (channelMode.kind === 'empty') {
+    return []
+  }
   const { defaultSalesChannelId } = resolveStoreDefaults(stores)
   if (!defaultSalesChannelId) return []
-  const channels = Array.isArray(salesChannels) ? salesChannels : []
-  if (channels.length === 0) return [defaultSalesChannelId]
-  const matched = channels.find(sc => sc.id === defaultSalesChannelId && sc.is_disabled !== true)
+  const matched = channelMode.selectableChannels.find(sc => sc.id === defaultSalesChannelId)
   return matched ? [matched.id] : []
+}
+
+/**
+ * Returns disabled or unavailable channels currently bound to an existing product
+ * so the UI can display read-only migration notices without allowing new selection.
+ */
+export function resolveProductBoundDisabledSalesChannels(
+  productSalesChannels: readonly AdminSalesChannel[] | null | undefined,
+  selectableChannels: readonly AdminSalesChannel[] | null | undefined
+): AdminSalesChannel[] {
+  if (!Array.isArray(productSalesChannels) || productSalesChannels.length === 0) return []
+  const selectableIds = new Set(filterSelectableSalesChannels(selectableChannels).map(sc => sc.id))
+  const seen = new Set<string>()
+  const out: AdminSalesChannel[] = []
+  for (const sc of productSalesChannels) {
+    if (!sc?.id || seen.has(sc.id)) continue
+    if (!isSalesChannelSelectable(sc) || !selectableIds.has(sc.id)) {
+      seen.add(sc.id)
+      out.push(sc)
+    }
+  }
+  return out
+}
+
+export type SalesChannelSubmitResolution =
+  | { ok: true; includeInPayload: boolean; salesChannelIds: string[] }
+  | { ok: false; reason: 'no_enabled_channels' | 'empty_selection' }
+
+/**
+ * Resolves the `sales_channels` write payload for product creation and basic updates:
+ * - 0 enabled channels -> blocks saving (`no_enabled_channels`).
+ * - 1 enabled channel -> always locks and submits `[soleChannel.id]` on create and edit.
+ * - >1 enabled channels -> restores multi-select while requiring at least 1 enabled channel
+ *   on create, on any channel modification, or when an existing product explicitly carries 0 enabled channels.
+ */
+export function resolveSalesChannelSubmitPayload(params: {
+  mode: 'create' | 'edit'
+  salesChannels: readonly AdminSalesChannel[] | null | undefined
+  selectedSalesChannelIds: readonly string[]
+  dirty: boolean
+  hasExplicitProductChannels?: boolean
+}): SalesChannelSubmitResolution {
+  const channelMode = resolveSalesChannelMode(params.salesChannels)
+  if (channelMode.kind === 'empty') {
+    return { ok: false, reason: 'no_enabled_channels' }
+  }
+  if (channelMode.kind === 'single_locked') {
+    return {
+      ok: true,
+      includeInPayload: true,
+      salesChannelIds: [channelMode.soleChannel.id],
+    }
+  }
+
+  const selectableIdSet = new Set(channelMode.selectableChannels.map(sc => sc.id))
+  const uniqueSelected = Array.from(new Set(params.selectedSalesChannelIds.filter(Boolean)))
+  const selectedEnabledIds = uniqueSelected.filter(id => selectableIdSet.has(id))
+
+  if (params.mode === 'create') {
+    if (selectedEnabledIds.length === 0) {
+      return { ok: false, reason: 'empty_selection' }
+    }
+    return {
+      ok: true,
+      includeInPayload: true,
+      salesChannelIds: selectedEnabledIds,
+    }
+  }
+
+  const mustHaveEnabledChannel = params.dirty || Boolean(params.hasExplicitProductChannels)
+  if (mustHaveEnabledChannel && selectedEnabledIds.length === 0) {
+    return { ok: false, reason: 'empty_selection' }
+  }
+
+  if (!params.dirty) {
+    return {
+      ok: true,
+      includeInPayload: false,
+      salesChannelIds: uniqueSelected,
+    }
+  }
+
+  return {
+    ok: true,
+    includeInPayload: true,
+    salesChannelIds: uniqueSelected,
+  }
 }
 
 export function parseCommaSeparatedOptionValues(raw: string): string[] {
@@ -1325,14 +1468,15 @@ export const phase4CatalogApi = {
       if (!direct?.sales_channel?.id) {
         throw new AdminApiError(
           502,
-          `无法解析店铺默认销售渠道（${defaultSalesChannelId}），请重试 / Default sales channel (${defaultSalesChannelId}) could not be resolved.`,
+          '无法获取店铺默认销售渠道，请点击重试 / Unable to load the store default sales channel. Please retry.',
           'DEFAULT_SALES_CHANNEL_UNRESOLVED'
         )
       }
       channels.unshift(direct.sales_channel)
     }
 
-    return { sales_channels: channels, count: Math.max(paged.count, channels.length) }
+    const selectableChannels = filterSelectableSalesChannels(channels)
+    return { sales_channels: selectableChannels, count: selectableChannels.length }
   },
 
   listStockLocations(

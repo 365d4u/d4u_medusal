@@ -1,0 +1,23 @@
+{
+  "mode": "custom_quote",
+  "handle": "bespoke-star-pendant",
+  "title": "Bespoke Star Pendant",
+  "description": "Choose the stone and finish with our designer.",
+  "categories": [
+    "high-custom"
+  ],
+  "tags": [
+    "Gold"
+  ],
+  "images": [
+    "https://img.365d4u.com/examples/pendant-front.webp",
+    "https://img.365d4u.com/examples/pendant-back.webp"
+  ],
+  "catalog_cover_video": "https://img.365d4u.com/examples/pendant-cover.mp4",
+  "video": "https://img.365d4u.com/examples/pendant-detail.mp4",
+  "deposit_cents": 10000,
+  "estimated_total_min_cents": 80000,
+  "estimated_total_max_cents": 120000,
+  "estimated_price_note": "Final price depends on stone and setting.",
+  "self_serve_deposit_enabled": true
+}

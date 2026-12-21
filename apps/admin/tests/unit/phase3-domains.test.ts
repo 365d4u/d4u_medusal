@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { AdminApiError } from '../../src/lib/api-client'
 import {
   CUSTOM_ORDER_ROLES,
   EMAIL_LOG_STATES,
@@ -13,22 +17,28 @@ import {
   TRACKING_ORDER_TYPES,
   TRACKING_PAYMENT_STAGES,
   TRACKING_STATUSES,
+  applyCrispEnabledToHomepage,
   applyTopAdsToHomepage,
+  buildCrispToggleSavePayload,
   buildStaffAccessSubmitPayload,
   checkSelfLockoutGuard,
   collectAttributionClickIds,
   evaluateTrackingReadiness,
+  extractCrispEnabledFromHomepage,
   extractTopAdsFromHomepage,
+  readLivestreamSettings,
   filterByTimeWindow,
   formatLocaleNumber,
   formatSuccessRatePercent,
   getAttributionLockState,
   isSafeStorefrontInternalHref,
   isTrackingEventReplayable,
+  isWebsiteVersionConflictError,
   looksLikeMaskedSecret,
   normalizeBlockedWords,
   normalizeStorePaymentSettings,
   parseTrackingOverviewStrict,
+  reconcileHomepageNonCrispFields,
   reorderTopAds,
   sortIamIdentities,
   translateCustomOrderRole,
@@ -49,6 +59,7 @@ import {
   validateStaffUserIntegrity,
   validateStorePaymentSettings,
   validateTopAds,
+  validateLivestreamSettings,
   validateTrackingFilterInput,
   validateWebsiteRecord,
   type StaffIamIdentityRecord,
@@ -329,6 +340,24 @@ test('Phase 3 Staff IAM: integrity validation (P0-2), sorting, self-lockout, and
   }
 })
 
+test('Store Settings: livestream starts hidden, preserves homepage fields and rejects invalid links', () => {
+  const defaults = readLivestreamSettings({})
+  assert.deepEqual(defaults, { enabled: false, label: 'Livestream', url: '' })
+  assert.equal(validateLivestreamSettings(defaults, 'en'), null)
+  const live = { enabled: true, label: 'Watch live', url: 'https://live.example.test/watch?id=1' }
+  assert.equal(validateLivestreamSettings(live, 'en'), null)
+  for (const url of ['', 'javascript:alert(1)', 'http://example.test/', 'https://user:pass@example.test/']) {
+    assert.ok(validateLivestreamSettings({ ...live, url }, 'en'))
+  }
+  assert.ok(validateLivestreamSettings({ ...live, label: ' ' }, 'zh-CN'))
+  const base = { data: { contact_email: 'info@example.test', livestream: { extra: 42 } } }
+  const saved = applyTopAdsToHomepage(base, [], live)
+  assert.deepEqual(readLivestreamSettings(saved), live)
+  const disabled = { ...live, enabled: false }
+  const updated = applyTopAdsToHomepage(saved, [], disabled)
+  assert.deepEqual(updated.data, { ...base.data, top_ads: [], livestream: { extra: 42, ...disabled } })
+})
+
 test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra field preservation, P2-1/P2-2 guards', () => {
   // P0-3: Website record validation
   assert.equal(validateWebsiteRecord({ key: 'homepage_settings', version: 'abc123', value: {} }).valid, true)
@@ -476,4 +505,156 @@ test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra fi
   }
   assert.equal(translateEmailType('Invoice', 'zh-CN'), '发票与收款链接')
   assert.equal(translateEmailType('Payment received - customer', 'en'), 'Payment Received (Customer)')
+})
+
+test('Item 314: Crisp runtime toggle helpers in Store Settings (enveloped, flat, conflict, no-backdrop guard)', () => {
+  // 1. Strict boolean extraction across enveloped & flat records
+  assert.equal(
+    extractCrispEnabledFromHomepage({ status: 200, msg: 'success', data: { crisp_enabled: true } }),
+    true
+  )
+  assert.equal(
+    extractCrispEnabledFromHomepage({ status: 200, msg: 'success', data: { crisp_enabled: false } }),
+    false
+  )
+  assert.equal(extractCrispEnabledFromHomepage({ crisp_enabled: true }), true)
+  assert.equal(extractCrispEnabledFromHomepage({ crisp_enabled: false }), false)
+  // `data` takes precedence over root
+  assert.equal(
+    extractCrispEnabledFromHomepage({ data: { crisp_enabled: false }, crisp_enabled: true }),
+    false
+  )
+  for (const invalid of [
+    null,
+    undefined,
+    {},
+    { data: {} },
+    { data: { crisp_enabled: 'true' } },
+    { data: { crisp_enabled: 1 } },
+    { data: { crisp_enabled: null } },
+    { crisp_enabled: 'true' },
+  ]) {
+    assert.equal(
+      extractCrispEnabledFromHomepage(invalid as Record<string, unknown> | null | undefined),
+      false
+    )
+  }
+
+  // 2. Minimal Wave 1 contract payload builder (enveloped, empty, legacy flat)
+  assert.deepEqual(
+    buildCrispToggleSavePayload({ status: 200, data: { top_ads: [], crisp_enabled: false } }, true),
+    { data: { crisp_enabled: true } }
+  )
+  assert.deepEqual(buildCrispToggleSavePayload({}, true), { data: { crisp_enabled: true } })
+  assert.deepEqual(
+    buildCrispToggleSavePayload({ hero_title: '365D4U', crisp_enabled: false }, true),
+    { crisp_enabled: true }
+  )
+  assert.deepEqual(
+    buildCrispToggleSavePayload({ hero_title: '365D4U', crisp_enabled: true }, false),
+    { crisp_enabled: false }
+  )
+
+  // 3. applyCrispEnabledToHomepage preserves sibling fields and stores crisp_enabled in one place
+  const envelopedUpdated = applyCrispEnabledToHomepage(
+    { status: 200, crisp_enabled: false, data: { top_ads: [{ text: 'Hi' }], crisp_enabled: false } },
+    true
+  )
+  assert.equal(Object.prototype.hasOwnProperty.call(envelopedUpdated, 'crisp_enabled'), false)
+  assert.deepEqual(envelopedUpdated.data, { top_ads: [{ text: 'Hi' }], crisp_enabled: true })
+
+  const flatUpdated = applyCrispEnabledToHomepage({ hero_title: '365D4U', crisp_enabled: false }, true)
+  assert.deepEqual(flatUpdated, { hero_title: '365D4U', crisp_enabled: true })
+
+  // 4. Version conflict classifier
+  assert.equal(
+    isWebsiteVersionConflictError(new AdminApiError(400, 'This section changed. Reload it first.')),
+    true
+  )
+  assert.equal(
+    isWebsiteVersionConflictError(new AdminApiError(400, 'crisp_enabled must be a boolean.')),
+    false
+  )
+  assert.equal(
+    isWebsiteVersionConflictError(new AdminApiError(500, 'This section changed. Reload it first.')),
+    false
+  )
+
+  // 5. P1 Field-level reconciliation for non-Crisp homepage fields
+  const baseDoc = {
+    status: 200,
+    msg: 'success',
+    data: {
+      top_ads: [{ id: 'b1', text: 'Original Banner', link_url: '/shop' }],
+      contact_email: 'support@365d4u.com',
+      whatsapp: '+1-212-555-0199',
+      crisp_enabled: false,
+    },
+  }
+  const postDoc = {
+    ...baseDoc,
+    data: { ...baseDoc.data, crisp_enabled: true },
+  }
+  // 5a. Non-overlapping: local edited top_ads, remote edited contact_email -> adopt remote email, keep local top_ads, NO conflict
+  const remoteEmailChangedDoc = {
+    ...postDoc,
+    data: { ...postDoc.data, contact_email: 'other-admin@365d4u.com' },
+  }
+  const nonOverlap = reconcileHomepageNonCrispFields({
+    baseValue: baseDoc,
+    referenceValue: postDoc,
+    workingValue: baseDoc,
+    workingTopAds: [{ text: 'Local Edited Banner', link_url: '/shop', rawExtra: { id: 'b1' } }],
+    remoteValue: remoteEmailChangedDoc,
+  })
+  assert.equal(nonOverlap.hasNonCrispConflict, false)
+  assert.equal(nonOverlap.hasDirtyNonCrispDrafts, true)
+  assert.equal(nonOverlap.mergedTopAds[0].text, 'Local Edited Banner')
+  assert.equal((nonOverlap.mergedWorkingValue.data as Record<string, unknown>).contact_email, 'other-admin@365d4u.com')
+  assert.equal((nonOverlap.mergedWorkingValue.data as Record<string, unknown>).crisp_enabled, true)
+
+  // 5b. Overlapping: BOTH local and remote edited contact_email -> preserve local draft AND flag conflict!
+  const overlap = reconcileHomepageNonCrispFields({
+    baseValue: baseDoc,
+    referenceValue: postDoc,
+    workingValue: { ...baseDoc, data: { ...baseDoc.data, contact_email: 'local@365d4u.com' } },
+    workingTopAds: extractTopAdsFromHomepage(baseDoc),
+    remoteValue: remoteEmailChangedDoc,
+  })
+  assert.equal(overlap.hasNonCrispConflict, true)
+  assert.deepEqual(overlap.conflictingFields, ['contact_email'])
+  assert.equal((overlap.mergedWorkingValue.data as Record<string, unknown>).contact_email, 'local@365d4u.com')
+
+  // 5c. Overlapping top_ads edit -> preserve local top_ads AND flag conflict!
+  const remoteBannerChangedDoc = {
+    ...postDoc,
+    data: {
+      ...postDoc.data,
+      top_ads: [{ id: 'b1', text: 'Remote Banner', link_url: '/shop' }],
+    },
+  }
+  const topAdsOverlap = reconcileHomepageNonCrispFields({
+    baseValue: baseDoc,
+    referenceValue: postDoc,
+    workingValue: baseDoc,
+    workingTopAds: [{ text: 'Local Banner', link_url: '/shop', rawExtra: { id: 'b1' } }],
+    remoteValue: remoteBannerChangedDoc,
+  })
+  assert.equal(topAdsOverlap.hasNonCrispConflict, true)
+  assert.deepEqual(topAdsOverlap.conflictingFields, ['top_ads'])
+  assert.equal(topAdsOverlap.mergedTopAds[0].text, 'Local Banner')
+
+  // 6. Solid surface / zero backdrop-blur guardrail
+  const adminRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+  for (const rel of [
+    'src/components/settings/store-settings-panel.tsx',
+    'src/components/ui/switch.tsx',
+  ]) {
+    const src = readFileSync(path.join(adminRoot, rel), 'utf8')
+    assert.equal(
+      /backdrop-(?:blur|filter)/i.test(src),
+      false,
+      `${rel} must not contain backdrop-blur or backdrop-filter`
+    )
+  }
 })

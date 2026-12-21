@@ -2,6 +2,10 @@
 
 import { useRef, useState } from 'react'
 import type { HomepageVideoItem } from '@/lib/storefront-api'
+import {
+  LazyAmbientVideo,
+  useViewportMediaPreferences,
+} from './LazyAmbientVideo'
 
 export interface VideoShowcaseSectionProps {
   videos: HomepageVideoItem[]
@@ -11,10 +15,13 @@ export interface VideoShowcaseSectionProps {
  * 1:1 faithful replica of the original `.video` + `.video-indicators` showcase:
  * - Desktop: 3-column 1:1 square rounded-16px looping videos inside max-w-1200px
  * - Mobile: Full-bleed horizontal snap-scroll carousel with bottom indicator bars
+ * - Defers video `src` loading via `IntersectionObserver` (`rootMargin: 250px`),
+ *   pauses off-screen, and only activates the visible slide on mobile.
  */
 export function VideoShowcaseSection({ videos }: VideoShowcaseSectionProps) {
   const listRef = useRef<HTMLDivElement | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  const mediaPrefs = useViewportMediaPreferences()
 
   if (videos.length === 0) return null
 
@@ -34,32 +41,30 @@ export function VideoShowcaseSection({ videos }: VideoShowcaseSectionProps) {
           onScroll={handleScroll}
           className="flex md:grid md:grid-cols-3 gap-0 md:gap-[16px] overflow-x-auto md:overflow-visible snap-x snap-mandatory md:snap-none no-scrollbar pb-[4px]"
         >
-          {videos.map((v) => (
-            <div
-              key={v.id}
-              title={v.title}
-              className="relative cursor-pointer shrink-0 flex-[0_0_100%] md:flex-auto snap-start"
-            >
-              <video
-                src={v.videoUrl}
-                poster={v.posterUrl || undefined}
-                playsInline
-                muted
-                autoPlay
-                loop
-                preload="metadata"
-                onClick={(e) => {
-                  const vid = e.currentTarget
-                  if (vid.paused) {
-                    vid.play().catch(() => {})
-                  } else {
-                    vid.pause()
-                  }
-                }}
-                className="w-full aspect-square object-cover rounded-none md:rounded-[16px] block bg-black"
-              />
-            </div>
-          ))}
+          {videos.map((v, idx) => {
+            const isSlideActive =
+              mediaPrefs.isDesktop === true
+                ? true
+                : mediaPrefs.isDesktop === false
+                  ? idx === activeIndex
+                  : false
+            return (
+              <div
+                key={v.id}
+                title={v.title}
+                className="relative cursor-pointer shrink-0 flex-[0_0_100%] md:flex-auto snap-start"
+              >
+                <LazyAmbientVideo
+                  src={v.videoUrl}
+                  poster={v.posterUrl || undefined}
+                  active={isSlideActive}
+                  allowClickToggle
+                  preferences={mediaPrefs}
+                  className="w-full aspect-square object-cover rounded-none md:rounded-[16px] block bg-black"
+                />
+              </div>
+            )
+          })}
         </div>
       </div>
 

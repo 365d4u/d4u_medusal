@@ -21,12 +21,30 @@ export async function orderPdf(details:any[]){
   doc.text(billing,44,y,{width:238});doc.text(shipping,310,y,{width:238});y+=h+28
   function tableHead(){doc.fillColor('#f1f5f9').rect(44,y,506,28).fill();doc.fillColor('#142235').fontSize(10).text('Item',52,y+8,{width:280}).text('Qty',345,y+8,{width:40,align:'right'}).text('Unit price',389,y+8,{width:72,align:'right'}).text('Total',465,y+8,{width:77,align:'right'});y+=36}
   if(y>650){doc.addPage();y=44}tableHead()
-  for(const item of o.items||[]){const title=String(item.title||item.name||''),rowHeight=Math.max(34,doc.fontSize(10).heightOfString(title,{width:280})+16);if(y+rowHeight>750){doc.addPage();y=44;tableHead()}doc.fillColor('#334155').text(title,52,y,{width:280}).text(String(item.quantity),345,y,{width:40,align:'right'}).text(money(item.unit_price,currency),389,y,{width:72,align:'right'}).text(money(Number(item.quantity)*Number(item.unit_price),currency),465,y,{width:77,align:'right'});y+=rowHeight;doc.moveTo(44,y-8).lineTo(550,y-8).strokeColor('#e2e8f0').stroke()}
+  for(const item of o.items||[]){
+    const title=String(item.title||item.name||'')
+    const rowHeight=Math.max(34,doc.fontSize(10).heightOfString(title,{width:280})+16)
+    if(y+rowHeight>750){doc.addPage();y=44;tableHead()}
+    const total=detail.bill_payment ? item.total : Number(item.quantity)*Number(item.unit_price)
+    const lineMoney=(amount:unknown)=>detail.bill_payment && amount==null ? '-' : money(amount,currency)
+    doc.fillColor('#334155').text(title,52,y,{width:280})
+      .text(String(item.quantity),345,y,{width:40,align:'right'})
+      .text(lineMoney(item.unit_price),389,y,{width:72,align:'right'})
+      .text(lineMoney(total),465,y,{width:77,align:'right'})
+    y+=rowHeight
+    doc.moveTo(44,y-8).lineTo(550,y-8).strokeColor('#e2e8f0').stroke()
+  }
   if(y>660){doc.addPage();y=44}doc.fillColor('#142235').fontSize(14).text('Order total',310,y+12,{width:130}).text(money(o.total,currency),440,y+12,{width:110,align:'right'});y+=48
   if(detail.refunded_amount){doc.fontSize(10).text('Refunded: '+money(detail.refunded_amount,currency),310,y);y+=24}
   const notes=invoice?.customer_note||detail.note
   doc.x=44;doc.y=y;doc.fontSize(10)
   if(notes){doc.text('Note',{width:506});doc.fillColor('#475569').text(String(notes),{width:506});doc.moveDown()}
+  if(detail.bill_payment){
+    const p=detail.bill_payment
+    doc.fillColor('#475569').text([`Payment: ${p.gateway||'-'}`,`Transaction: ${p.transaction_id||'-'}`,
+      ...(p.paypal_order_id ? [`PayPal order: ${p.paypal_order_id}`] : []),
+      `Paid: ${date(p.paid_at)}`,`Recipient: ${p.recipient||'-'}`,`Payer: ${p.payer||'-'}`].join('\n'),{width:506})
+  }
   for(const p of detail.payments||[]){if(!p.transaction_id)continue;doc.fillColor('#475569').text(`Payment: ${p.provider_id||''}\nTransaction: ${p.transaction_id}\nPaid: ${date(p.captured_at)}`,{width:506});doc.moveDown()}
   if(o.metadata?.delivery_no)doc.text('Delivery number: '+o.metadata.delivery_no,{width:506})
  }

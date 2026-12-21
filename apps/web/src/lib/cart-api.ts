@@ -501,8 +501,8 @@ export async function fetchCheckoutStatus(
   )
 }
 
-export async function cancelCheckoutInstallment(ref: string): Promise<PublicCheckoutAttemptView> {
-  return cartBffRequest('/account/api/checkout/cancel', { method: 'POST', body: { ref } })
+export async function cancelCheckoutPayment(ref: string, provider: string): Promise<PublicCheckoutAttemptView> {
+  return cartBffRequest('/account/api/checkout/cancel', { method: 'POST', body: { ref, provider_id: provider } })
 }
 
 export async function completeCheckoutAttempt(

@@ -118,9 +118,13 @@ for (const plan of plans) {
       if(sql.startsWith('UPDATE d4u_content_record'))saved=JSON.parse(args[1])
       if(sql.includes('d4u_order_action a'))return {rows:[order]}
       if(sql.includes('s.provider_id FROM payment_session'))return {rows:[{...order,provider_id:saved.payment_provider}]}
-      if(sql.includes('SELECT 1 FROM payment_session s')){
-        assert.deepEqual(args,[input.id,plan.id,'invoice:195385','1'])
-        return {rows:[{exists:1}]}
+      if(sql.includes("AS sessions")) {
+        assert.deepEqual(args,['ocean-invoice-refs:195385',input.id])
+        return {rows:[{sessions:[input.id]}]}
+      }
+      if(sql.includes("AS issuer")){
+        assert.deepEqual(args,[input.id,plan.id,'195385','1'])
+        return {rows:[{issuer:saved.created_by}]}
       }
       if(sql.includes('INSERT INTO d4u_payment_contact')){contacts++;return {rows:[{session_id:input.id}]}}
       return {rows:[]}
@@ -139,7 +143,8 @@ for (const plan of plans) {
       assert.equal(fields.get('order_amount'),'1200.00')
       assert.equal(fields.get('noticeUrl'),input.noticeUrl)
       assert.equal(JSON.parse(fields.get('itemList')!)[0].total_amount,'1200.00')
-      return new Response(response({order_amount:'1200.00'}))
+      assert.equal(fields.get('order_number'),'195385-01')
+      return new Response(response({order_number:'195385-01',order_amount:'1200.00'}))
     })
     const scope={resolve:()=>({
       execute:async(_k:string,fn:()=>unknown)=>fn(),graph:async()=>({data:[order]}),listPaymentSessions:async()=>[],
@@ -175,9 +180,13 @@ for (const plan of plans) {
     }
     let managed=false,sends=0
     t.mock.method(database(dbUrl),'query',async(sql:string,values:unknown[])=>{
-      if (sql.includes('SELECT 1 FROM payment_session s')) {
-        assert.deepEqual(values,[input.id,plan.id,'invoice:200123','1'])
-        if (managed) return {rows:[{exists:1}]}
+      if (sql.includes("AS sessions")) {
+        assert.deepEqual(values,['ocean-invoice-refs:200123',input.id])
+        return {rows:[{sessions:[input.id]}]}
+      }
+      if (sql.includes("AS issuer")) {
+        assert.deepEqual(values,[input.id,plan.id,'200123','1'])
+        if (managed) return {rows:[{issuer:'staff'}]}
       }
       return {rows:[]}
     })
@@ -185,7 +194,8 @@ for (const plan of plans) {
       sends++
       assert.equal(url,'https://secure.oceanpayment.com/gateway/service/sendTrade')
       assert.equal((init.body as URLSearchParams).get('methods'),method)
-      return new Response(response())
+      assert.equal((init.body as URLSearchParams).get('order_number'),'200123')
+      return new Response(response({order_number:'200123'}))
     })
     const Provider=method==='Klarna'?OceanKlarnaProvider:OceanAfterpayProvider
     const provider=new Provider({},{

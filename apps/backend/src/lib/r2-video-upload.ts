@@ -1,35 +1,24 @@
-import {
-  CopyObjectCommand,
-  DeleteObjectCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  PutObjectCommand,
-  S3Client,
-} from '@aws-sdk/client-s3'
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import { GetObjectCommand } from '@aws-sdk/client-s3'
 import type { MedusaResponse } from '@medusajs/framework/http'
 import { generateEntityId } from '@medusajs/framework/utils'
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { reviewMediaType } from './cos-media'
-import { r2FileOptions } from './media-storage'
+import {
+  alreadyPublished, discardInvalid, openStorage, presignPut, publish, storageStatus, UploadError, type Storage,
+} from './r2-direct-upload'
 
 type UploadOwner = { kind: 'review' | 'admin'; actorId: string }
+  | { kind: 'guest-store-review'; actorId: string; guestToken?: string }
 type Receipt = { filename: string; bytes: number; expires: number }
 const contentType = 'video/mp4'
 const uploadLifetime = 15 * 60
 const videoLimits = { review: 10 * 1024 ** 2, admin: 50 * 1024 ** 2 }
 const filenamePattern = /^(review|video)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9A-HJKMNP-TV-Z]{26}\.mp4$/
 
-class UploadError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message)
-  }
-}
-
 function validBytes(bytes: unknown, owner: UploadOwner): bytes is number {
   return typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 12 &&
-    bytes <= videoLimits[owner.kind]
+    bytes <= (owner.kind === 'admin' ? videoLimits.admin : videoLimits.review)
 }
 
 function sign(value: string, owner: UploadOwner): Buffer {
@@ -51,51 +40,20 @@ function readReceipt(value: unknown, owner: UploadOwner): Receipt {
   return receipt
 }
 
-function openStorage() {
-  if ((process.env.MEDUSA_MEDIA_PROVIDER || 'r2') !== 'r2') {
-    throw new UploadError(503, 'R2 video uploads are currently unavailable.')
-  }
-  const { publicFiles: config } = r2FileOptions()
-  if (!config.endpoint || !config.access_key_id || !config.secret_access_key || !config.prefix) {
-    throw new UploadError(503, 'R2 video uploads are currently unavailable.')
-  }
-  const client = new S3Client({
-    endpoint: config.endpoint,
-    region: 'auto',
-    forcePathStyle: true,
-    credentials: { accessKeyId: config.access_key_id, secretAccessKey: config.secret_access_key },
-    requestChecksumCalculation: 'WHEN_REQUIRED',
-    responseChecksumValidation: 'WHEN_REQUIRED',
-    maxAttempts: 1,
-  })
-  return { client, bucket: config.bucket, prefix: config.prefix, origin: config.file_url }
-}
-
-type Storage = ReturnType<typeof openStorage>
-
 function stagingKey(storage: Storage, filename: string) {
   return storage.prefix + 'pending-video/' + filename
 }
 
-async function prepare(storage: Storage, bytes: number, owner: UploadOwner) {
-  const filename = [owner.kind === 'review' ? 'review' : 'video', randomUUID(), generateEntityId()].join('-') + '.mp4'
-  const body = Buffer.from(JSON.stringify({ filename, bytes, expires: Date.now() + uploadLifetime * 1000 })).toString('base64url')
-  const url = await getSignedUrl(storage.client, new PutObjectCommand({
-    Bucket: storage.bucket,
-    Key: stagingKey(storage, filename),
-    ContentType: contentType,
-    ContentLength: bytes,
-  }), { expiresIn: uploadLifetime, signableHeaders: new Set(['content-type', 'content-length']) })
+async function prepare(storage: Storage, bytes: number, owner: UploadOwner, lifetime: number) {
+  const filename = [owner.kind === 'admin' ? 'video' : 'review', randomUUID(), generateEntityId()].join('-') + '.mp4'
+  const body = Buffer.from(JSON.stringify({ filename, bytes, expires: Date.now() + lifetime * 1000 })).toString('base64url')
+  const url = await presignPut(storage, stagingKey(storage, filename), contentType, bytes, lifetime)
   return {
     url,
     headers: { 'content-type': contentType },
     receipt: body + '.' + sign(body, owner).toString('base64url'),
+    ...(owner.kind === 'guest-store-review' ? { guest_token:owner.guestToken } : {}),
   }
-}
-
-function missing(error: unknown) {
-  const failure = error as { $metadata?: { httpStatusCode?: number } } | undefined
-  return failure?.$metadata?.httpStatusCode === 404
 }
 
 async function complete(storage: Storage, receipt: Receipt) {
@@ -103,57 +61,55 @@ async function complete(storage: Storage, receipt: Receipt) {
   const key = prefix + receipt.filename
   const options = { abortSignal: AbortSignal.timeout(30_000) }
   const result = { url: origin + '/' + key, type: 'video' as const }
-  try {
-    const published = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }), options)
-    if (published.ContentLength !== receipt.bytes || published.ContentType !== contentType) {
-      throw new UploadError(409, 'Uploaded video does not match the selected file.')
-    }
-    return result
-  } catch (error) {
-    if (!missing(error)) throw error
-  }
-
   const staging = stagingKey(storage, receipt.filename)
+  if (await alreadyPublished(storage, key, staging, contentType, receipt.bytes, options.abortSignal)) return result
+
   const object = await client.send(new GetObjectCommand({
     Bucket: bucket,
     Key: staging,
     Range: 'bytes=0-11',
   }), options).catch(error => {
-    if (missing(error)) throw new UploadError(409, 'R2 has not received this video. Please upload it again.')
+    if (storageStatus(error) === 404) throw new UploadError(409, 'The video was not received. Please upload it again.')
     throw error
   })
   if (!object.Body || !object.ETag || object.ContentLength !== 12 ||
       object.ContentRange !== 'bytes 0-11/' + receipt.bytes || object.ContentType !== contentType) {
     if (object.Body instanceof Readable) object.Body.destroy()
+    await discardInvalid(storage, staging)
     throw new UploadError(409, 'Uploaded video does not match the selected file.')
   }
   const header = Buffer.from(await object.Body.transformToByteArray())
   const isMp4 = receipt.filename.startsWith('review-')
     ? reviewMediaType(header)?.type === 'video'
     : header.toString('ascii', 4, 8) === 'ftyp'
-  if (!isMp4) throw new UploadError(400, 'Uploaded file is not an MP4 video.')
+  if (!isMp4) {
+    await discardInvalid(storage, staging)
+    throw new UploadError(400, 'Uploaded file is not an MP4 video.')
+  }
 
-  // Publish inside R2. A still-valid browser URL can only write to the staging key.
-  await client.send(new CopyObjectCommand({
-    Bucket: bucket,
-    Key: key,
-    CopySource: '/' + bucket + '/' + staging,
-    CopySourceIfMatch: object.ETag,
-    MetadataDirective: 'REPLACE',
-    ContentType: contentType,
-  }), options)
-  await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: staging }), options).catch(() => undefined)
+  await publish(storage, key, staging, contentType, object.ETag, options.abortSignal)
   return result
 }
 
-export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res: MedusaResponse) {
+export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res: MedusaResponse, format: 'native' | 'catalog' = 'native') {
   res.setHeader('Cache-Control', 'no-store')
   const data = body as { action?: unknown; bytes?: unknown; receipt?: unknown } | null
   let storage: Storage | undefined
   try {
+    if (owner.kind === 'guest-store-review' && data) {
+      const allowed = data.action === 'prepare' ? ['action','bytes'] : ['action','receipt']
+      if (Object.keys(data).some(key => !allowed.includes(key))) {
+        throw new UploadError(400, 'Please select your video again.')
+      }
+    }
     if (data?.action === 'prepare' && validBytes(data.bytes, owner)) {
       storage = openStorage()
-      return res.json(await prepare(storage, data.bytes, owner))
+      const lifetime = format === 'catalog' ? 300 : uploadLifetime
+      const signed = await prepare(storage, data.bytes, owner, lifetime)
+      return res.json(format === 'catalog' ? {
+        upload_url: signed.url, method: 'PUT', headers: signed.headers,
+        upload_ticket: signed.receipt, expires_in_seconds: lifetime,
+      } : signed)
     }
     if (data?.action === 'complete') {
       const receipt = readReceipt(data.receipt, owner)
@@ -163,7 +119,7 @@ export async function handleR2VideoUpload(body: unknown, owner: UploadOwner, res
     throw new UploadError(400, 'Please select an MP4 within the upload size limit.')
   } catch (error) {
     if (error instanceof UploadError) return res.status(error.status).json({ message: error.message })
-    return res.status(502).json({ message: 'R2 video upload could not be confirmed. Please try again.' })
+    return res.status(502).json({ message: 'Video upload could not be confirmed. Please try again.' })
   } finally {
     storage?.client.destroy()
   }

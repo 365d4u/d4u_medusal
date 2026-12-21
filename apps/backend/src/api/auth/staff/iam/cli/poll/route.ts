@@ -1,0 +1,5 @@
+import { pollCli } from '../../../../../../modules/staff-iam/cli'
+import { endpoint } from '../../../../../../modules/staff-iam/http'
+
+export const AUTHENTICATE = false
+export const POST = endpoint(pollCli)

@@ -20,7 +20,13 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { adminApi, AdminApiError } from '@/lib/api-client'
+import {
+  adminApi,
+  AdminApiError,
+  mapAdminMediaUploadError,
+  putBlobToPresignedR2Url,
+  type AdminMediaUploadStage,
+} from '@/lib/api-client'
 import type {
   AdminProductCategory,
   AdminProductImage,
@@ -40,6 +46,8 @@ import {
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import {
+  areProductVideoUrlsDuplicate,
+  buildProductAttributesSavePayload,
   buildProductPricingFormState,
   buildVariantPriceUpdatePayload,
   formatVariantPriceSummary,
@@ -51,6 +59,7 @@ import {
   PRODUCT_ATTRIBUTE_TEXT_KEYS,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
+  resolveSavedProductAttributesFromResponse,
   updateProductPricingDeposit,
   updateProductPricingMode,
   updateProductPricingSelfServe,
@@ -58,11 +67,16 @@ import {
   validateR2PresignedPutUrl,
   validateVideoFileForR2,
   type ProductPricingFormState,
+  type ProductVideoBaseline,
 } from '@/lib/phase2-domains'
+import { extractSingleR2ContentType, validatePublishedAdminCdnUrl } from '@/lib/r2-upload-url'
 import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
   phase4CatalogApi,
+  resolveProductBoundDisabledSalesChannels,
+  resolveSalesChannelMode,
+  resolveSalesChannelSubmitPayload,
   validateProductDetailIntegrity,
   type AdminSalesChannel,
   type Phase4ProductDetail,
@@ -117,7 +131,7 @@ const inFlightPricingSaves = new Map<
   string,
   Promise<{ product_id: string; spec: CustomProductPricingSpec }>
 >()
-const inFlightAttrSaves = new Map<string, Promise<ProductAttributesRecord>>()
+const inFlightAttrSaves = new Map<string, Promise<unknown>>()
 const inFlightMediaSaves = new Map<string, Promise<AdminProductSummary>>()
 // P1-6: Track in-flight variant price saves across sheet close/reopen by `${productId}:${variantId}`
 const inFlightVariantSaves = new Map<string, Promise<AdminProductSummary | undefined>>()
@@ -170,38 +184,25 @@ interface ProductEditorSheetProps {
   onPricingSaved: (productId: string, spec: CustomProductPricingSpec) => void
 }
 
+type VideoSlotKey = 'catalog_cover_video' | 'video'
+
 function putFileToPresignedUrl(
   url: string,
-  file: File,
+  file: Blob,
   headers: Record<string, string> | undefined,
   signal: AbortSignal,
-  onProgress: (percent: number) => void
+  expectedContentType?: string
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new Error('Upload aborted'))
-      return
-    }
-    const xhr = new XMLHttpRequest()
-    const abortHandler = () => xhr.abort()
-    xhr.open('PUT', url)
-    xhr.timeout = 5 * 60 * 1000
-    xhr.setRequestHeader('Content-Type', headers?.['content-type'] || 'video/mp4')
-    xhr.upload.onprogress = e => {
-      if (e.lengthComputable && e.total > 0) {
-        onProgress(Math.min(100, Math.floor((e.loaded * 100) / e.total)))
-      }
-    }
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve()
-      else reject(new Error(`Storage rejected upload (${xhr.status})`))
-    }
-    xhr.onerror = () => reject(new Error('Storage upload network error'))
-    xhr.ontimeout = () => reject(new Error('Storage upload timed out'))
-    xhr.onabort = () => reject(new Error('Upload canceled'))
-    signal.addEventListener('abort', abortHandler, { once: true })
-    xhr.onloadend = () => signal.removeEventListener('abort', abortHandler)
-    xhr.send(file)
+  const resolvedContentType =
+    extractSingleR2ContentType(headers, expectedContentType) ||
+    (expectedContentType ? expectedContentType.trim().toLowerCase() : null) ||
+    (file.type ? file.type.trim().toLowerCase() : null)
+  if (!resolvedContentType) {
+    return Promise.reject(new Error('Missing verified file format for upload'))
+  }
+  return putBlobToPresignedR2Url(url, file, resolvedContentType, {
+    signal,
+    timeoutMs: 5 * 60 * 1000,
   })
 }
 
@@ -267,7 +268,23 @@ export function ProductEditorSheet({
 
   const reqSeqRef = React.useRef(0)
   const abortRef = React.useRef<AbortController | null>(null)
-  const uploadAbortRef = React.useRef<AbortController | null>(null)
+  const uploadAbortRefs = React.useRef<Record<VideoSlotKey, AbortController | null>>({
+    catalog_cover_video: null,
+    video: null,
+  })
+  const uploadingVideoSlotsRef = React.useRef<Record<VideoSlotKey, boolean>>({
+    catalog_cover_video: false,
+    video: false,
+  })
+  const imageUploadAbortRef = React.useRef<AbortController | null>(null)
+  const uploadingImageRef = React.useRef(false)
+  const savingMediaRef = React.useRef(false)
+  const savingAttrsRef = React.useRef(false)
+  const mediaDraftVersionRef = React.useRef(0)
+  const attrsVideoBaselineRef = React.useRef<ProductVideoBaseline>({
+    catalog_cover_video: '',
+    video: '',
+  })
   const mountedRef = React.useRef(true)
 
   React.useEffect(() => {
@@ -322,7 +339,7 @@ export function ProductEditorSheet({
   const [variantPriceInputs, setVariantPriceInputs] = React.useState<Record<string, string>>({})
   const [savingVariantIds, setSavingVariantIds] = React.useState<Set<string>>(new Set())
 
-  // Section 3: Images (P0-2 preserve id+url), R2 Video & Extended Attributes (P0-3 hard lock)
+  // Section 3: Images (P0-2 preserve id+url), Product Videos & Extended Attributes (P0-3 hard lock)
   const [thumbnail, setThumbnail] = React.useState('')
   const [images, setImages] = React.useState<AdminProductImage[]>([])
   const [newImageUrl, setNewImageUrl] = React.useState('')
@@ -338,9 +355,28 @@ export function ProductEditorSheet({
   const [attrsDirty, setAttrsDirty] = React.useState(false)
   const [savingAttrs, setSavingAttrs] = React.useState(false)
 
-  const [videoUploadStatus, setVideoUploadStatus] = React.useState<string | null>(null)
-  const [videoUploadError, setVideoUploadError] = React.useState<string | null>(null)
-  const videoFileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const [videoUploadStatusBySlot, setVideoUploadStatusBySlot] = React.useState<
+    Record<VideoSlotKey, string | null>
+  >({
+    catalog_cover_video: null,
+    video: null,
+  })
+  const [videoUploadErrorBySlot, setVideoUploadErrorBySlot] = React.useState<
+    Record<VideoSlotKey, string | null>
+  >({
+    catalog_cover_video: null,
+    video: null,
+  })
+  const [videoConflictMessage, setVideoConflictMessage] = React.useState<string | null>(null)
+  const coverVideoFileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const detailVideoFileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const anyVideoUploading = Boolean(
+    videoUploadStatusBySlot.catalog_cover_video || videoUploadStatusBySlot.video
+  )
+  const isDuplicateVideoUrl = React.useMemo(
+    () => Boolean(attrs && areProductVideoUrlsDuplicate(attrs.catalog_cover_video, attrs.video)),
+    [attrs]
+  )
 
   const categoryTree = React.useMemo(() => projectCategoryTree(categories), [categories])
 
@@ -438,8 +474,14 @@ export function ProductEditorSheet({
     try {
       const res = await adminApi.getProductAttributes(targetId, signal)
       if (signal?.aborted || seq !== reqSeqRef.current) return
-      setAttrs(normalizeProductAttributes(res.attributes))
+      const normalized = normalizeProductAttributes(res.attributes)
+      attrsVideoBaselineRef.current = {
+        catalog_cover_video: normalized.catalog_cover_video,
+        video: normalized.video,
+      }
+      setAttrs(normalized)
       setAttrsDirty(false)
+      setVideoConflictMessage(null)
       setAttrsLoadState({ status: 'loaded', loadedProductId: targetId })
     } catch (err) {
       if (signal?.aborted || seq !== reqSeqRef.current) return
@@ -531,6 +573,9 @@ export function ProductEditorSheet({
 
   React.useEffect(() => {
     setActiveId(productId)
+    setVideoUploadStatusBySlot({ catalog_cover_video: null, video: null })
+    setVideoUploadErrorBySlot({ catalog_cover_video: null, video: null })
+    setVideoConflictMessage(null)
     if (!open) return
     if (productId) {
       void loadAll(productId)
@@ -565,12 +610,18 @@ export function ProductEditorSheet({
       setPricingDirty(false)
       setAttrsLoadState({ status: 'idle', loadedProductId: null })
       setAttrs(null)
+      attrsVideoBaselineRef.current = { catalog_cover_video: '', video: '' }
       setAttrsDirty(false)
       setDrawerTab('basic')
     }
     return () => {
       abortRef.current?.abort()
-      uploadAbortRef.current?.abort()
+      uploadAbortRefs.current.catalog_cover_video?.abort()
+      uploadAbortRefs.current.video?.abort()
+      imageUploadAbortRef.current?.abort()
+      uploadingImageRef.current = false
+      uploadingVideoSlotsRef.current.catalog_cover_video = false
+      uploadingVideoSlotsRef.current.video = false
     }
   }, [productId, open, loadAll])
 
@@ -606,13 +657,56 @@ export function ProductEditorSheet({
     attrsLoadState.loadedProductId === activeId &&
     attrs !== null
 
-  React.useEffect(() => {
-    if (!open || activeId || salesChannelsDirty) return
-    if (
+  const salesChannelMode = React.useMemo(
+    () => resolveSalesChannelMode(salesChannels),
+    [salesChannels]
+  )
+  const selectableSalesChannels = salesChannelMode.selectableChannels
+  const selectableSalesChannelIdSet = React.useMemo(
+    () => new Set(selectableSalesChannels.map(sc => sc.id)),
+    [selectableSalesChannels]
+  )
+  const selectedEnabledSalesChannelIds = React.useMemo(
+    () => selectedSalesChannelIds.filter(id => selectableSalesChannelIdSet.has(id)),
+    [selectedSalesChannelIds, selectableSalesChannelIdSet]
+  )
+  const productBoundDisabledSalesChannels = React.useMemo(
+    () =>
+      salesChannelsStatus === 'loaded'
+        ? resolveProductBoundDisabledSalesChannels(
+            product?.sales_channels,
+            selectableSalesChannels
+          )
+        : [],
+    [salesChannelsStatus, product?.sales_channels, selectableSalesChannels]
+  )
+  const activeBoundDisabledSalesChannels = React.useMemo(
+    () =>
+      productBoundDisabledSalesChannels.filter(sc =>
+        selectedSalesChannelIds.includes(sc.id)
+      ),
+    [productBoundDisabledSalesChannels, selectedSalesChannelIds]
+  )
+  const productWasUnassignedInSingleMode = Boolean(
+    activeId &&
+      product &&
       salesChannelsStatus === 'loaded' &&
-      defaultCreateSalesChannelIds.length > 0 &&
-      selectedSalesChannelIds.length === 0
-    ) {
+      salesChannelMode.kind === 'single_locked' &&
+      !product.sales_channels?.some(sc => sc.id === salesChannelMode.soleChannel.id) &&
+      productBoundDisabledSalesChannels.length === 0
+  )
+
+  React.useEffect(() => {
+    if (!open || salesChannelsStatus !== 'loaded') return
+    if (salesChannelMode.kind === 'single_locked') {
+      const soleId = salesChannelMode.soleChannel.id
+      setSelectedSalesChannelIds(prev =>
+        prev.length === 1 && prev[0] === soleId ? prev : [soleId]
+      )
+      return
+    }
+    if (activeId || salesChannelsDirty) return
+    if (defaultCreateSalesChannelIds.length > 0 && selectedSalesChannelIds.length === 0) {
       setSelectedSalesChannelIds(defaultCreateSalesChannelIds)
     }
   }, [
@@ -620,20 +714,40 @@ export function ProductEditorSheet({
     activeId,
     salesChannelsDirty,
     salesChannelsStatus,
+    salesChannelMode,
     defaultCreateSalesChannelIds,
     selectedSalesChannelIds.length,
   ])
 
-  const defaultChannelUnresolved = Boolean(
-    !activeId &&
-      salesChannelsStatus === 'loaded' &&
-      defaultSalesChannelId &&
-      !salesChannels.some(sc => sc.id === defaultSalesChannelId)
+  const basicBlockedByChannelsLoading = salesChannelsStatus === 'loading'
+  // P1-C: Strictly keep Create locked until sales channels resolve (retry only; no bypass!)
+  const createBlockedByChannelsError = !activeId && salesChannelsStatus === 'error'
+  const blockedByZeroSalesChannels =
+    salesChannelsStatus === 'loaded' && salesChannelMode.kind === 'empty'
+  const salesChannelSubmitCheck = React.useMemo(() => {
+    if (salesChannelsStatus !== 'loaded') return null
+    return resolveSalesChannelSubmitPayload({
+      mode: activeId ? 'edit' : 'create',
+      salesChannels: selectableSalesChannels,
+      selectedSalesChannelIds,
+      dirty: salesChannelsDirty,
+      hasExplicitProductChannels: Boolean(activeId && Array.isArray(product?.sales_channels)),
+    })
+  }, [
+    salesChannelsStatus,
+    activeId,
+    selectableSalesChannels,
+    selectedSalesChannelIds,
+    salesChannelsDirty,
+    product?.sales_channels,
+  ])
+  const blockedByEmptyMultiChannelSelection = Boolean(
+    salesChannelsStatus === 'loaded' &&
+      salesChannelMode.kind === 'multi_select' &&
+      salesChannelSubmitCheck &&
+      !salesChannelSubmitCheck.ok &&
+      salesChannelSubmitCheck.reason === 'empty_selection'
   )
-  const createBlockedByChannelsLoading = !activeId && salesChannelsStatus === 'loading'
-  // P1-C: Strictly keep Create locked until default sales channel resolves (retry only; no bypass!)
-  const createBlockedByChannelsError =
-    !activeId && (salesChannelsStatus === 'error' || defaultChannelUnresolved)
 
   React.useEffect(() => {
     if (!lastDeletedTagId) return
@@ -669,11 +783,19 @@ export function ProductEditorSheet({
   }
 
   const handleToggleSalesChannel = (channelId: string, checked: boolean) => {
+    if (salesChannelMode.kind !== 'multi_select') return
+    if (!selectableSalesChannelIdSet.has(channelId)) return
     setSalesChannelsDirty(true)
     setSelectedSalesChannelIds(prev => {
       if (checked) return prev.includes(channelId) ? prev : [...prev, channelId]
       return prev.filter(id => id !== channelId)
     })
+  }
+
+  const handleRemoveDisabledSalesChannel = (channelId: string) => {
+    if (salesChannelMode.kind !== 'multi_select') return
+    setSalesChannelsDirty(true)
+    setSelectedSalesChannelIds(prev => prev.filter(id => id !== channelId))
   }
 
   const handleSaveBasic = async (e: React.FormEvent) => {
@@ -694,22 +816,49 @@ export function ProductEditorSheet({
 
     const seq = reqSeqRef.current
 
-    if (!activeId) {
-      // P1-4: Never submit create while default store sales channels are still loading or failed unconfirmed!
-      if (salesChannelsStatus === 'loading') {
-        toast.error(
-          t(
-            '正在加载店铺默认销售渠道，请稍候后再创建商品',
-            'Still loading store default sales channel; please wait before creating.'
-          )
+    if (salesChannelsStatus === 'loading') {
+      toast.error(
+        t(
+          '正在加载可用销售渠道，请稍候后再保存商品',
+          'Still loading available sales channels; please wait before saving.'
         )
-        return
-      }
-      if (createBlockedByChannelsError) {
+      )
+      return
+    }
+
+    const channelSubmitResolution =
+      salesChannelsStatus === 'loaded'
+        ? resolveSalesChannelSubmitPayload({
+            mode: activeId ? 'edit' : 'create',
+            salesChannels: selectableSalesChannels,
+            selectedSalesChannelIds,
+            dirty: salesChannelsDirty,
+            hasExplicitProductChannels: Boolean(activeId && Array.isArray(product?.sales_channels)),
+          })
+        : null
+
+    if (channelSubmitResolution && !channelSubmitResolution.ok) {
+      toast.error(
+        channelSubmitResolution.reason === 'no_enabled_channels'
+          ? t(
+              '当前站点暂无可用销售渠道，已暂停保存以防商品无法在前台展示，请重试或联系管理员',
+              'No active sales channels are available. Saving is paused; retry or contact an administrator.'
+            )
+          : t(
+              '请至少勾选 1 个启用中的销售渠道后再保存',
+              'Select at least 1 active sales channel before saving.'
+            )
+      )
+      return
+    }
+
+    if (!activeId) {
+      // P1-4: Never submit create while sales channels failed unconfirmed!
+      if (createBlockedByChannelsError || !channelSubmitResolution || !channelSubmitResolution.ok) {
         toast.error(
           t(
-            '店铺默认销售渠道未能解析，请先点击「重试」加载成功后再创建商品',
-            'Store default sales channel could not be resolved. Retry loading before creating.'
+            '销售渠道尚未加载成功，请先点击「重试」后再创建商品',
+            'Sales channels could not be loaded. Retry before creating.'
           )
         )
         return
@@ -753,9 +902,7 @@ export function ProductEditorSheet({
         description: description.trim() || null,
         categories: selectedCategoryIds.map(id => ({ id })),
         tags: selectedTagIds.map(id => ({ id })),
-        ...(selectedSalesChannelIds.length > 0 || salesChannelsDirty
-          ? { sales_channels: selectedSalesChannelIds.map(id => ({ id })) }
-          : {}),
+        sales_channels: channelSubmitResolution.salesChannelIds.map(id => ({ id })),
         options: [{ title: builtVariants.optionTitle, values: builtVariants.values }],
         variants: builtVariants.variants,
       }
@@ -780,9 +927,16 @@ export function ProductEditorSheet({
       return
     }
 
-    // Update existing product (P1-2: preserve 4-state status; P0-5: omit untouched categories/tags/sales_channels!)
+    // Update existing product (P1-2: preserve 4-state status; P0-5: omit untouched categories/tags;
+    // single-channel mode always enforces the sole active channel!)
     const targetId = activeId
     if (inFlightBasicSaves.has(targetId)) return
+
+    const includeSalesChannels = Boolean(
+      channelSubmitResolution?.ok && channelSubmitResolution.includeInPayload
+    )
+    const nextSalesChannelIds =
+      channelSubmitResolution?.ok ? channelSubmitResolution.salesChannelIds : selectedSalesChannelIds
 
     const payload: Record<string, unknown> = {
       title: cleanTitle,
@@ -792,8 +946,8 @@ export function ProductEditorSheet({
       description: description.trim() || null,
       ...(categoriesDirty ? { categories: selectedCategoryIds.map(id => ({ id })) } : {}),
       ...(tagsDirty ? { tags: selectedTagIds.map(id => ({ id })) } : {}),
-      ...(salesChannelsDirty
-        ? { sales_channels: selectedSalesChannelIds.map(id => ({ id })) }
+      ...(includeSalesChannels
+        ? { sales_channels: nextSalesChannelIds.map(id => ({ id })) }
         : {}),
     }
 
@@ -827,10 +981,12 @@ export function ProductEditorSheet({
             }),
           }
         : {}),
-      ...(salesChannelsDirty
+      ...(includeSalesChannels
         ? {
-            sales_channels: selectedSalesChannelIds.map(id => {
-              const found = salesChannels.find(sc => sc.id === id)
+            sales_channels: nextSalesChannelIds.map(id => {
+              const found =
+                selectableSalesChannels.find(sc => sc.id === id) ||
+                (product?.sales_channels || []).find(sc => sc.id === id)
               return found ? { id: found.id, name: found.name } : { id, name: id }
             }),
           }
@@ -1024,12 +1180,13 @@ export function ProductEditorSheet({
   }
 
   const handleAddImageUrl = () => {
-    if (!canWriteNative) return
+    if (!canWriteNative || uploadingImageRef.current || savingMediaRef.current) return
     const clean = newImageUrl.trim()
     if (!clean || !/^https?:\/\//i.test(clean)) {
       toast.error(t('请输入以 http:// 或 https:// 开头的图片 URL', 'Enter a valid http(s) image URL'))
       return
     }
+    mediaDraftVersionRef.current += 1
     setImages(prev => (prev.some(i => i.url === clean) ? prev : [...prev, { url: clean }]))
     if (!thumbnail) setThumbnail(clean)
     setNewImageUrl('')
@@ -1038,32 +1195,66 @@ export function ProductEditorSheet({
   const handleUploadImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.currentTarget.files?.[0]
     e.currentTarget.value = ''
-    if (!file || !canWriteNative) return
+    if (
+      !file ||
+      !canWriteNative ||
+      uploadingImageRef.current ||
+      savingMediaRef.current ||
+      (activeId && inFlightMediaSaves.has(activeId))
+    ) {
+      return
+    }
+    imageUploadAbortRef.current?.abort()
+    const controller = new AbortController()
+    imageUploadAbortRef.current = controller
     const seq = reqSeqRef.current
+    uploadingImageRef.current = true
     setUploadingImage(true)
     try {
-      const { url } = await adminApi.uploadAdminImage(file)
-      if (!mountedRef.current || seq !== reqSeqRef.current) return
+      const { url } = await adminApi.uploadAdminImage(file, controller.signal)
+      if (!mountedRef.current || controller.signal.aborted || seq !== reqSeqRef.current) return
       // New image omits id; existing images retain their id
+      mediaDraftVersionRef.current += 1
       setImages(prev => (prev.some(i => i.url === url) ? prev : [...prev, { url }]))
       setThumbnail(prev => prev || url)
       toast.success(t('图片已上传，请点击「保存图片」生效', 'Image uploaded — click Save Media to persist'))
     } catch (err) {
+      if (controller.signal.aborted || seq !== reqSeqRef.current) return
       if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : t('图片上传失败', 'Image upload failed'))
+        toast.error(
+          mapAdminMediaUploadError(err, {
+            mediaKind: 'image',
+            stage: 'upload',
+            locale,
+          })
+        )
       }
     } finally {
-      if (mountedRef.current) setUploadingImage(false)
+      if (imageUploadAbortRef.current === controller) {
+        uploadingImageRef.current = false
+        if (mountedRef.current) setUploadingImage(false)
+      }
     }
   }
 
-  // P0-2: Preserve `{ id, url }` for all existing images when saving media!
+  // P0-2 + P1-3: Preserve `{ id, url }` for all existing images and enforce bidirectional mutex with image upload!
   const handleSaveMedia = async () => {
-    if (!activeId || !canWriteNative || !isProductLoaded || savingMedia) return
+    if (
+      !activeId ||
+      !canWriteNative ||
+      !isProductLoaded ||
+      savingMedia ||
+      savingMediaRef.current ||
+      uploadingImage ||
+      uploadingImageRef.current
+    ) {
+      return
+    }
     const targetId = activeId
     if (inFlightMediaSaves.has(targetId)) return
 
     const seq = reqSeqRef.current
+    const capturedDraftVersion = mediaDraftVersionRef.current
     const payload = {
       thumbnail: thumbnail.trim() || null,
       images: images.map(img => (img.id ? { id: img.id, url: img.url } : { url: img.url })),
@@ -1075,6 +1266,7 @@ export function ProductEditorSheet({
       }
     })
     inFlightMediaSaves.set(targetId, savePromise)
+    savingMediaRef.current = true
     setSavingMedia(true)
 
     try {
@@ -1087,73 +1279,128 @@ export function ProductEditorSheet({
         ) || (updated as Phase4ProductDetail)
       onProductSaved(merged, false, sheetInstanceId)
       if (!mountedRef.current || seq !== reqSeqRef.current) return
-      applyProductRecord(merged)
+      if (mediaDraftVersionRef.current === capturedDraftVersion) {
+        applyProductRecord(merged)
+      }
       toast.success(t('商品图片与主图已保存', 'Product images saved'))
     } catch (err) {
       if (mountedRef.current) {
         toast.error(err instanceof Error ? err.message : t('保存图片失败', 'Failed to save images'))
       }
     } finally {
+      const stillInFlight = inFlightMediaSaves.has(targetId)
+      savingMediaRef.current = stillInFlight
       if (mountedRef.current) {
-        setSavingMedia(inFlightMediaSaves.has(targetId))
+        setSavingMedia(stillInFlight)
       }
     }
   }
 
-  const handleUploadR2Video = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadProductVideo = async (
+    slot: VideoSlotKey,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.currentTarget.files?.[0]
     e.currentTarget.value = ''
-    if (!file || !canWriteAttrs || !isAttrsLoaded) return
+    if (
+      !file ||
+      !canWriteAttrs ||
+      !isAttrsLoaded ||
+      uploadingVideoSlotsRef.current[slot] ||
+      savingAttrsRef.current ||
+      (activeId && inFlightAttrSaves.has(activeId))
+    ) {
+      return
+    }
 
     const fileErr = validateVideoFileForR2(file, locale)
     if (fileErr) {
-      setVideoUploadError(fileErr)
+      setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: fileErr }))
       toast.error(fileErr)
       return
     }
 
-    uploadAbortRef.current?.abort()
+    uploadAbortRefs.current[slot]?.abort()
     const controller = new AbortController()
-    uploadAbortRef.current = controller
+    uploadAbortRefs.current[slot] = controller
     const seq = reqSeqRef.current
 
-    setVideoUploadError(null)
-    setVideoUploadStatus(t('正在申请 R2 直传凭证...', 'Preparing R2 upload...'))
+    uploadingVideoSlotsRef.current[slot] = true
+    setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: null }))
+    setVideoUploadStatusBySlot(prev => ({
+      ...prev,
+      [slot]: t('正在准备视频上传…', 'Preparing video upload…'),
+    }))
 
+    let stage: AdminMediaUploadStage = 'prepare'
     try {
       const prep = await adminApi.prepareR2VideoUpload(file.size, controller.signal)
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      if (!prep.url || !prep.receipt || !validateR2PresignedPutUrl(prep.url)) {
-        throw new Error(t('R2 上传地址校验失败，请重试', 'Invalid R2 presigned upload URL'))
+      if (!prep.url || !prep.receipt || !validateR2PresignedPutUrl(prep.url, 'video')) {
+        throw new AdminApiError(502, '', 'INVALID_UPLOAD_RESPONSE')
       }
 
-      setVideoUploadStatus(t('正在上传视频至 R2 (0%)...', 'Uploading video to R2 (0%)...'))
-      await putFileToPresignedUrl(prep.url, file, prep.headers, controller.signal, pct => {
-        if (mountedRef.current && seq === reqSeqRef.current) {
-          setVideoUploadStatus(
-            t(`正在上传视频至 R2 (${pct}%)...`, `Uploading video to R2 (${pct}%)...`)
-          )
-        }
-      })
+      stage = 'upload'
+      setVideoUploadStatusBySlot(prev => ({
+        ...prev,
+        [slot]: t('视频上传中，请勿关闭窗口…', 'Uploading video…'),
+      }))
+      await putFileToPresignedUrl(
+        prep.url,
+        file,
+        prep.headers,
+        controller.signal,
+        'video/mp4'
+      )
 
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      setVideoUploadStatus(t('正在确认 R2 视频发布...', 'Confirming R2 video publish...'))
+      stage = 'complete'
+      setVideoUploadStatusBySlot(prev => ({
+        ...prev,
+        [slot]: t('正在完成视频处理…', 'Finalizing video…'),
+      }))
       const completed = await adminApi.completeR2VideoUpload(prep.receipt, controller.signal)
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
 
-      setAttrs(prev => (prev ? { ...prev, video: completed.url } : prev))
+      const verifiedVideoUrl = validatePublishedAdminCdnUrl(completed?.url, 'video', {
+        stagingPrefix: process.env.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX,
+        expectedContentType: 'video/mp4',
+      })
+      if (!verifiedVideoUrl) {
+        throw new AdminApiError(502, '', 'INVALID_UPLOAD_RESPONSE')
+      }
+
+      setAttrs(prev => (prev ? { ...prev, [slot]: verifiedVideoUrl } : prev))
       setAttrsDirty(true)
-      setVideoUploadStatus(null)
+      setVideoUploadStatusBySlot(prev => ({ ...prev, [slot]: null }))
       toast.success(
-        t('R2 视频直传成功，请点击「保存扩展属性与视频」生效', 'R2 video uploaded — save attributes to persist')
+        slot === 'catalog_cover_video'
+          ? t('封面视频已上传，请点击「保存视频」生效', 'Cover video uploaded — click Save Videos to apply.')
+          : t('详情展示视频已上传，请点击「保存视频」生效', 'Detail video uploaded — click Save Videos to apply.')
       )
     } catch (err) {
       if (controller.signal.aborted || seq !== reqSeqRef.current) return
-      const msg = err instanceof Error ? err.message : t('R2 视频上传失败', 'R2 video upload failed')
-      setVideoUploadError(msg)
-      setVideoUploadStatus(null)
+      const msg = mapAdminMediaUploadError(err, {
+        mediaKind: 'video',
+        stage,
+        locale,
+      })
+      setVideoUploadErrorBySlot(prev => ({ ...prev, [slot]: msg }))
+      setVideoUploadStatusBySlot(prev => ({ ...prev, [slot]: null }))
       toast.error(msg)
+    } finally {
+      if (uploadAbortRefs.current[slot] === controller) {
+        uploadingVideoSlotsRef.current[slot] = false
+      }
     }
+  }
+
+  const updateVideoField = (slot: VideoSlotKey, value: string) => {
+    if (!isAttrsLoaded || !canWriteAttrs) return
+    setVideoUploadErrorBySlot(prev => (prev[slot] ? { ...prev, [slot]: null } : prev))
+    setVideoConflictMessage(null)
+    setAttrs(prev => (prev ? { ...prev, [slot]: value } : prev))
+    setAttrsDirty(true)
   }
 
   const updateAttrField = <K extends keyof ProductAttributesRecord>(
@@ -1172,19 +1419,41 @@ export function ProductEditorSheet({
     setAttrsDirty(true)
   }
 
-  const handleSaveAttributes = async (e: React.FormEvent) => {
-    e.preventDefault()
-    // P0-3 HARD LOCK: Never submit attributes unless GET succeeded for the exact current activeId!
+  const persistAttributes = async (source: 'videos' | 'attributes') => {
+    // P0-3 HARD LOCK + P1-3 mutex: Never submit attributes unless GET succeeded and no video upload is active!
     if (!activeId || !isAttrsLoaded || !attrs) return
-    if (!canWriteAttrs || savingAttrs || inFlightAttrSaves.has(activeId)) return
+    if (
+      !canWriteAttrs ||
+      savingAttrs ||
+      savingAttrsRef.current ||
+      anyVideoUploading ||
+      uploadingVideoSlotsRef.current.catalog_cover_video ||
+      uploadingVideoSlotsRef.current.video ||
+      inFlightAttrSaves.has(activeId)
+    ) {
+      return
+    }
+
+    if (areProductVideoUrlsDuplicate(attrs.catalog_cover_video, attrs.video)) {
+      toast.error(
+        t(
+          '首页/目录封面视频不能与商品详情展示视频使用同一地址，请更换其中一个视频链接',
+          'Home & catalog cover video cannot use the same URL as the product detail showcase video.'
+        )
+      )
+      return
+    }
 
     const seq = reqSeqRef.current
     const targetId = activeId
-    const normalized = normalizeProductAttributes(attrs)
+    const previousBaseline = { ...attrsVideoBaselineRef.current }
+    const payload = buildProductAttributesSavePayload(attrs, previousBaseline)
 
     const savePromise = adminApi
-      .updateProductAttributes(targetId, normalized)
-      .then(() => normalized)
+      .updateProductAttributes(targetId, payload)
+      .then(res =>
+        resolveSavedProductAttributesFromResponse(attrs, previousBaseline, res.product)
+      )
       .finally(() => {
         if (inFlightAttrSaves.get(targetId) === savePromise) {
           inFlightAttrSaves.delete(targetId)
@@ -1192,23 +1461,52 @@ export function ProductEditorSheet({
       })
 
     inFlightAttrSaves.set(targetId, savePromise)
+    savingAttrsRef.current = true
     setSavingAttrs(true)
+    setVideoConflictMessage(null)
 
     try {
-      const saved = await savePromise
+      const resolved = await savePromise
       if (!mountedRef.current || seq !== reqSeqRef.current) return
-      setAttrs(saved)
+      attrsVideoBaselineRef.current = resolved.baseline
+      setAttrs(resolved.attrs)
       setAttrsDirty(false)
-      toast.success(t('扩展属性与商品视频已保存', 'Extended attributes & video saved'))
+      setVideoConflictMessage(null)
+      toast.success(
+        source === 'videos'
+          ? t('商品视频已保存', 'Product videos saved')
+          : t('扩展属性与商品视频已保存', 'Extended attributes & videos saved')
+      )
     } catch (err) {
-      if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : t('保存扩展属性失败', 'Failed to save attributes'))
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
+      if (err instanceof AdminApiError && err.status === 409) {
+        const conflictMsg = t(
+          '该商品的视频配置刚被其他页面更新，您的当前编辑已保留。请点击「刷新最新配置」确认最新内容后再重新保存。',
+          'This product’s video configuration was updated by another session. Your current draft has been kept — refresh to load the latest version before saving again.'
+        )
+        setVideoConflictMessage(conflictMsg)
+        toast.error(conflictMsg)
+      } else {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : source === 'videos'
+              ? t('保存商品视频失败', 'Failed to save videos')
+              : t('保存扩展属性失败', 'Failed to save attributes')
+        )
       }
     } finally {
+      const stillInFlight = inFlightAttrSaves.has(targetId)
+      savingAttrsRef.current = stillInFlight
       if (mountedRef.current) {
-        setSavingAttrs(inFlightAttrSaves.has(targetId))
+        setSavingAttrs(stillInFlight)
       }
     }
+  }
+
+  const handleSaveAttributes = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await persistAttributes('attributes')
   }
 
   // P2-3: Clean human-readable bilingual labels without raw internal keys
@@ -1542,29 +1840,42 @@ export function ProductEditorSheet({
 
                       <Separator />
 
-                      {/* Sales Channels Multi-Select (Auto-defaults to Store's default_sales_channel_id on create) */}
+                      {/* Sales Channels (Single-channel read-only lock, multi-channel guarded select, 0-channel block) */}
                       <div className="space-y-2" data-testid="product-sales-channels-section">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-1.5">
                             <Store className="h-3.5 w-3.5 text-muted-foreground" />
                             <Label>{t('销售渠道', 'Sales Channels')}</Label>
                           </div>
-                          <span className="text-xs text-muted-foreground tabular-nums">
-                            {t(`已选 ${selectedSalesChannelIds.length} 个`, `${selectedSalesChannelIds.length} selected`)}
-                          </span>
+                          {salesChannelsStatus === 'loaded' &&
+                            salesChannelMode.kind === 'single_locked' && (
+                              <span
+                                className="text-xs text-muted-foreground"
+                                data-testid="sales-channel-mode-label"
+                              >
+                                {t('默认锁定', 'Default Locked')}
+                              </span>
+                            )}
+                          {salesChannelsStatus === 'loaded' &&
+                            salesChannelMode.kind === 'multi_select' && (
+                              <span className="text-xs text-muted-foreground tabular-nums">
+                                {t(
+                                  `已选 ${selectedEnabledSalesChannelIds.length} 个`,
+                                  `${selectedEnabledSalesChannelIds.length} selected`
+                                )}
+                              </span>
+                            )}
                         </div>
 
                         {salesChannelsStatus === 'loading' ? (
                           <div className="space-y-2" data-testid="sales-channels-loading-hint">
                             <Skeleton className="h-14 w-full" />
-                            {!activeId && (
-                              <p className="text-xs text-muted-foreground">
-                                {t(
-                                  '正在解析店铺默认销售渠道，加载完成后即可创建商品...',
-                                  'Resolving store default sales channel before product creation...'
-                                )}
-                              </p>
-                            )}
+                            <p className="text-xs text-muted-foreground">
+                              {t(
+                                '正在加载可用销售渠道，加载完成后即可保存商品...',
+                                'Loading available sales channels before saving...'
+                              )}
+                            </p>
                           </div>
                         ) : salesChannelsStatus === 'error' ? (
                           <Alert variant="destructive" data-testid="editor-sales-channels-error">
@@ -1572,7 +1883,10 @@ export function ProductEditorSheet({
                             <AlertDescription className="flex items-center justify-between gap-2">
                               <span>
                                 {salesChannelsError ||
-                                  t('销售渠道加载失败，请重试后创建商品', 'Failed to load sales channels; retry before creating.')}
+                                  t(
+                                    '销售渠道加载失败，请重试后再操作',
+                                    'Failed to load sales channels; please retry.'
+                                  )}
                               </span>
                               <Button
                                 type="button"
@@ -1586,14 +1900,141 @@ export function ProductEditorSheet({
                               </Button>
                             </AlertDescription>
                           </Alert>
-                        ) : salesChannels.length === 0 ? (
-                          <div className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
-                            {t('暂无可用销售渠道。', 'No sales channels available.')}
+                        ) : salesChannelMode.kind === 'empty' ? (
+                          <div className="space-y-2">
+                            <Alert
+                              variant="destructive"
+                              data-testid="editor-sales-channels-empty-error"
+                            >
+                              <AlertTriangle className="h-4 w-4" />
+                              <AlertTitle>
+                                {t('暂无可用销售渠道', 'No Active Sales Channel Available')}
+                              </AlertTitle>
+                              <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  {t(
+                                    '当前站点未找到启用中的销售渠道，已暂停保存以防商品归属空渠道而无法在前台展示。请重试或联系管理员检查渠道配置。',
+                                    'No active sales channels are available. Saving is paused so products are not left unlisted. Retry or contact an administrator.'
+                                  )}
+                                </span>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={onRetrySalesChannels}
+                                  data-testid="editor-sales-channels-retry-btn"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  {t('重试', 'Retry')}
+                                </Button>
+                              </AlertDescription>
+                            </Alert>
+                            {productBoundDisabledSalesChannels.length > 0 && (
+                              <div
+                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3.5 py-2.5 space-y-1.5"
+                                data-testid="sales-channel-disabled-bound-notice"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {productBoundDisabledSalesChannels.map(sc => (
+                                    <span
+                                      key={sc.id}
+                                      data-testid={`sales-channel-disabled-item-${sc.id}`}
+                                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-xs text-muted-foreground"
+                                    >
+                                      <span>{sc.name}</span>
+                                      <Badge variant="muted" className="text-[10px] px-1.5 py-0">
+                                        {t('已停用', 'Disabled')}
+                                      </Badge>
+                                    </span>
+                                  ))}
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                  {t(
+                                    '该商品仅关联已停用渠道，待站点启用正式渠道后即可重新保存迁移。',
+                                    'This product is linked only to disabled channel(s) and can be migrated once an active channel is available.'
+                                  )}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        ) : salesChannelMode.kind === 'single_locked' ? (
+                          <div className="space-y-2">
+                            <div
+                              className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-3"
+                              data-testid="sales-channel-single-locked"
+                              data-channel-id={salesChannelMode.soleChannel.id}
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Lock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                                <span
+                                  className="text-sm font-medium text-foreground"
+                                  data-testid="sales-channel-locked-name"
+                                >
+                                  {salesChannelMode.soleChannel.name}
+                                </span>
+                                <Badge
+                                  variant="secondary"
+                                  className="border border-[#E5E2DC] bg-[#FFFFFF] text-[10px] font-medium text-foreground px-1.5 py-0"
+                                  data-testid={`sales-channel-default-badge-${salesChannelMode.soleChannel.id}`}
+                                >
+                                  {t('默认渠道', 'Default Channel')}
+                                </Badge>
+                              </div>
+                              <p
+                                className="mt-1 text-xs text-muted-foreground"
+                                data-testid="sales-channel-locked-hint"
+                              >
+                                {t(
+                                  '当前站点默认归属此渠道',
+                                  'This storefront assigns all products to this channel by default.'
+                                )}
+                              </p>
+                            </div>
+
+                            {productWasUnassignedInSingleMode && (
+                              <p
+                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-2 text-xs text-muted-foreground"
+                                data-testid="sales-channel-auto-assign-notice"
+                              >
+                                {t(
+                                  '该商品此前未归属渠道，保存基础信息时将自动归属至当前默认渠道。',
+                                  'This product had no assigned channel and will be linked to this default channel on save.'
+                                )}
+                              </p>
+                            )}
+
+                            {productBoundDisabledSalesChannels.length > 0 && (
+                              <div
+                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3.5 py-2.5 space-y-1.5"
+                                data-testid="sales-channel-disabled-bound-notice"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {productBoundDisabledSalesChannels.map(sc => (
+                                    <span
+                                      key={sc.id}
+                                      data-testid={`sales-channel-disabled-item-${sc.id}`}
+                                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-xs text-muted-foreground"
+                                    >
+                                      <span>{sc.name}</span>
+                                      <Badge variant="muted" className="text-[10px] px-1.5 py-0">
+                                        {t('已停用', 'Disabled')}
+                                      </Badge>
+                                    </span>
+                                  ))}
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                  {t(
+                                    '该商品曾绑定以上已停用渠道，保存基础信息后将自动迁移至当前默认渠道并移除停用绑定。',
+                                    'This product was linked to the disabled channel(s) above. Saving basic info will migrate it to the default channel and remove disabled links.'
+                                  )}
+                                </p>
+                              </div>
+                            )}
                           </div>
                         ) : (
-                          <div className="space-y-2">
-                            <div className="rounded-lg border border-border bg-muted/40 p-2 space-y-1">
-                              {salesChannels.map(sc => {
+                          <div className="space-y-2" data-testid="sales-channel-multi-list">
+                            <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-2 space-y-1">
+                              {selectableSalesChannels.map(sc => {
                                 const checked = selectedSalesChannelIds.includes(sc.id)
                                 const isStoreDefault = Boolean(
                                   defaultSalesChannelId && sc.id === defaultSalesChannelId
@@ -1601,7 +2042,7 @@ export function ProductEditorSheet({
                                 return (
                                   <label
                                     key={sc.id}
-                                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent cursor-pointer"
+                                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-[#FFFFFF] cursor-pointer"
                                   >
                                     <Checkbox
                                       checked={checked}
@@ -1620,27 +2061,72 @@ export function ProductEditorSheet({
                                         className="text-[10px] px-1.5 py-0"
                                         data-testid={`sales-channel-default-badge-${sc.id}`}
                                       >
-                                        {t('店铺主渠道', 'Store Default')}
-                                      </Badge>
-                                    )}
-                                    {sc.is_disabled && (
-                                      <Badge variant="muted" className="ml-auto text-[10px] px-1.5 py-0">
-                                        {t('已停用', 'Disabled')}
+                                        {t('默认渠道', 'Default Channel')}
                                       </Badge>
                                     )}
                                   </label>
                                 )
                               })}
                             </div>
-                            {selectedSalesChannelIds.length === 0 && (
+
+                            {activeBoundDisabledSalesChannels.length > 0 && (
+                              <div
+                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-2.5 space-y-2"
+                                data-testid="sales-channel-disabled-bound-notice"
+                              >
+                                <p className="text-xs text-muted-foreground">
+                                  {t(
+                                    '历史关联的已停用渠道（仅展示以便移除，不可新增勾选）',
+                                    'Previously linked disabled channel(s) — read-only, remove to migrate'
+                                  )}
+                                </p>
+                                <div className="space-y-1.5">
+                                  {activeBoundDisabledSalesChannels.map(sc => (
+                                    <div
+                                      key={sc.id}
+                                      data-testid={`sales-channel-disabled-item-${sc.id}`}
+                                      className="flex items-center justify-between gap-2 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 py-1.5 text-xs"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="truncate text-muted-foreground">
+                                          {sc.name}
+                                        </span>
+                                        <Badge variant="muted" className="text-[10px] px-1.5 py-0">
+                                          {t('已停用', 'Disabled')}
+                                        </Badge>
+                                      </div>
+                                      {canWriteNative && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-6 px-2 text-[11px] bg-[#FFFFFF]"
+                                          data-testid={`remove-disabled-sales-channel-${sc.id}`}
+                                          onClick={() => handleRemoveDisabledSalesChannel(sc.id)}
+                                        >
+                                          {t('移除', 'Remove')}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {selectedEnabledSalesChannelIds.length === 0 && (
                               <p
                                 className="text-xs text-amber-700"
                                 data-testid="sales-channel-empty-warning"
                               >
-                                {t(
-                                  '未挂靠任何销售渠道时，前台商店无法检索该商品。',
-                                  'Storefront cannot display this product unless linked to a sales channel.'
-                                )}
+                                {blockedByEmptyMultiChannelSelection
+                                  ? t(
+                                      '请至少勾选 1 个启用中的销售渠道后再保存，避免商品从前台下架。',
+                                      'Select at least 1 active sales channel before saving so the product remains visible on the storefront.'
+                                    )
+                                  : t(
+                                      '未归属任何启用中的销售渠道时，前台商店无法展示该商品。',
+                                      'Storefront cannot display this product unless linked to an active sales channel.'
+                                    )}
                               </p>
                             )}
                           </div>
@@ -1857,18 +2343,20 @@ export function ProductEditorSheet({
                           disabled={
                             savingBasic ||
                             !isProductLoaded ||
-                            createBlockedByChannelsLoading ||
-                            createBlockedByChannelsError
+                            basicBlockedByChannelsLoading ||
+                            createBlockedByChannelsError ||
+                            blockedByZeroSalesChannels ||
+                            blockedByEmptyMultiChannelSelection
                           }
                           data-testid="save-product-basic-btn"
                         >
-                          {(savingBasic || createBlockedByChannelsLoading) && (
+                          {(savingBasic || basicBlockedByChannelsLoading) && (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           )}
-                          {activeId
-                            ? t('保存基础信息', 'Save Basic Info')
-                            : createBlockedByChannelsLoading
-                              ? t('等待渠道加载...', 'Loading Channels...')
+                          {basicBlockedByChannelsLoading
+                            ? t('等待渠道加载...', 'Loading Channels...')
+                            : activeId
+                              ? t('保存基础信息', 'Save Basic Info')
                               : t('创建商品', 'Create Product')}
                         </Button>
                       )}
@@ -2436,7 +2924,7 @@ export function ProductEditorSheet({
                   )}
                 </TabsContent>
 
-                {/* TAB 3: IMAGES (P0-2), R2 VIDEO & EXTENDED ATTRIBUTES (P0-3) */}
+                {/* TAB 3: IMAGES (P0-2), PRODUCT VIDEOS & EXTENDED ATTRIBUTES (P0-3) */}
                 <TabsContent value="media" className="mt-0 space-y-6">
                   {/* Product Images & Thumbnail */}
                   <div className="rounded-lg border border-border bg-card p-4 space-y-4">
@@ -2450,6 +2938,7 @@ export function ProductEditorSheet({
                             ref={imageFileInputRef}
                             type="file"
                             accept="image/jpeg,image/png,image/webp,image/gif"
+                            disabled={uploadingImage || savingMedia || !isProductLoaded}
                             className="sr-only"
                             onChange={e => void handleUploadImageFile(e)}
                             data-testid="product-image-file-input"
@@ -2458,20 +2947,23 @@ export function ProductEditorSheet({
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={uploadingImage || !isProductLoaded}
+                            disabled={uploadingImage || savingMedia || !isProductLoaded}
                             onClick={() => imageFileInputRef.current?.click()}
+                            data-testid="upload-product-image-btn"
                           >
                             {uploadingImage ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
                               <ImagePlus className="h-3.5 w-3.5" />
                             )}
-                            {t('上传图片', 'Upload Image')}
+                            {uploadingImage
+                              ? t('图片处理并上传中…', 'Uploading image…')
+                              : t('上传图片', 'Upload Image')}
                           </Button>
                           <Button
                             type="button"
                             size="sm"
-                            disabled={savingMedia || !isProductLoaded}
+                            disabled={savingMedia || uploadingImage || !isProductLoaded}
                             onClick={() => void handleSaveMedia()}
                             data-testid="save-product-media-btn"
                           >
@@ -2520,8 +3012,11 @@ export function ProductEditorSheet({
                               <div className="flex items-center justify-between gap-1 p-1.5 bg-card border-t border-border">
                                 <button
                                   type="button"
-                                  disabled={!canWriteNative}
-                                  onClick={() => setThumbnail(img.url)}
+                                  disabled={!canWriteNative || uploadingImage || savingMedia}
+                                  onClick={() => {
+                                    mediaDraftVersionRef.current += 1
+                                    setThumbnail(img.url)
+                                  }}
                                   className={
                                     isThumb
                                       ? 'inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 cursor-pointer disabled:cursor-default'
@@ -2534,12 +3029,14 @@ export function ProductEditorSheet({
                                 {canWriteNative && (
                                   <button
                                     type="button"
+                                    disabled={uploadingImage || savingMedia}
                                     aria-label={t('移除图片', 'Remove image')}
                                     onClick={() => {
+                                      mediaDraftVersionRef.current += 1
                                       setImages(prev => prev.filter((_, i) => i !== idx))
                                       if (isThumb) setThumbnail('')
                                     }}
-                                    className="text-muted-foreground hover:text-red-600 cursor-pointer"
+                                    className="text-muted-foreground hover:text-red-600 cursor-pointer disabled:opacity-50"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
@@ -2552,11 +3049,270 @@ export function ProductEditorSheet({
                     )}
                   </div>
 
-                  {/* R2 Video & Extended Attributes Form (P0-3 HARD LOCK) */}
-                  <div className="rounded-lg border border-border bg-card p-4 space-y-5">
+                  {/* Product Videos Card (Independent Dual Slots, P0-3 Write Lock) */}
+                  <div
+                    className="rounded-lg border border-border bg-card p-4 space-y-4"
+                    data-testid="product-videos-card"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          {t('商品视频', 'Product Videos')}
+                        </h3>
+                        {attrsDirty && isAttrsLoaded && (
+                          <Badge variant="warning">{t('有未保存修改', 'Unsaved')}</Badge>
+                        )}
+                      </div>
+                      {isAttrsLoaded &&
+                        attrs &&
+                        (canWriteAttrs ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={savingAttrs || anyVideoUploading || !isAttrsLoaded}
+                            onClick={() => void persistAttributes('videos')}
+                            data-testid="save-product-videos-btn"
+                          >
+                            {savingAttrs && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            {t('保存视频', 'Save Videos')}
+                          </Button>
+                        ) : (
+                          <Badge variant="muted" className="text-[11px]">
+                            <Lock className="h-3 w-3" />
+                            {t('仅限查看', 'Read-only')}
+                          </Badge>
+                        ))}
+                    </div>
+
+                    {attrsLoadState.status === 'loading' || attrsLoadState.status === 'idle' ? (
+                      <div className="space-y-3" data-testid="videos-loading">
+                        <Skeleton className="h-24 w-full" />
+                        <Skeleton className="h-24 w-full" />
+                      </div>
+                    ) : attrsLoadState.status === 'error' || !isAttrsLoaded || !attrs ? (
+                      <Alert variant="destructive" data-testid="videos-load-error">
+                        <AlertTriangle className="h-4 w-4" />
+                        <AlertTitle>
+                          {t('商品视频加载失败（已禁止写入以防覆盖）', 'Product Videos Load Failed (Write Locked)')}
+                        </AlertTitle>
+                        <AlertDescription className="mt-2 flex flex-col gap-3">
+                          <span>
+                            {attrsLoadState.errorMessage ||
+                              t('无法读取当前商品视频配置，请先重试加载成功后再修改。', 'Could not load current product videos. Retry before editing.')}
+                          </span>
+                          {activeId && (
+                            <div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void loadAttrsSection(activeId)}
+                                data-testid="videos-retry-btn"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                {t('重新加载视频配置', 'Retry Loading Videos')}
+                              </Button>
+                            </div>
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    ) : (
+                      <div className="space-y-4">
+                        {videoConflictMessage && (
+                          <Alert variant="warning" data-testid="videos-conflict-alert">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertTitle>
+                              {t('视频配置存在并发更新冲突', 'Concurrent Video Update Detected')}
+                            </AlertTitle>
+                            <AlertDescription className="mt-1.5 flex flex-col gap-2.5">
+                              <span>{videoConflictMessage}</span>
+                              {activeId && (
+                                <div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => void loadAttrsSection(activeId)}
+                                    data-testid="videos-conflict-refresh-btn"
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                    {t('刷新最新配置', 'Refresh Latest')}
+                                  </Button>
+                                </div>
+                              )}
+                            </AlertDescription>
+                          </Alert>
+                        )}
+                        {isDuplicateVideoUrl && (
+                          <Alert variant="destructive" data-testid="videos-same-url-error">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertDescription>
+                              {t(
+                                '首页/目录封面视频不能与商品详情展示视频使用同一地址，请更换其中一个视频链接。',
+                                'Home & catalog cover video cannot use the same URL as the product detail showcase video. Please use different video links.'
+                              )}
+                            </AlertDescription>
+                          </Alert>
+                        )}
+                        {(
+                          [
+                            {
+                              slot: 'catalog_cover_video' as const,
+                              prefix: 'cover-video',
+                              inputId: 'attr-cover-video-url',
+                              title: t('首页 / 目录封面视频', 'Home & Catalog Cover Video'),
+                              description: t(
+                                '上传后，首页、目录瀑布流、收藏与分享商品卡片将仅展示此视频；商品详情页不展示',
+                                'When set, product cards across home, catalog waterfall, wishlist, and shared collections show only this video. Not shown on product detail pages.'
+                              ),
+                              placeholder: 'https://img.365d4u.com/cover-video.mp4',
+                              fileInputRef: coverVideoFileInputRef,
+                            },
+                            {
+                              slot: 'video' as const,
+                              prefix: 'detail-video',
+                              inputId: 'attr-detail-video-url',
+                              title: t('商品详情展示视频', 'Product Detail Showcase Video'),
+                              description: t(
+                                '展示在商品详情页画廊；未上传封面视频时目录卡片沿用此视频',
+                                'Shown in the product detail gallery. Catalog cards also fall back to this video when no cover video is set.'
+                              ),
+                              placeholder: 'https://img.365d4u.com/showcase-video.mp4',
+                              fileInputRef: detailVideoFileInputRef,
+                            },
+                          ] as const
+                        ).map(cfg => {
+                          const slotUrl = attrs[cfg.slot]
+                          const slotStatus = videoUploadStatusBySlot[cfg.slot]
+                          const slotError = videoUploadErrorBySlot[cfg.slot]
+                          const hasVideo = Boolean(slotUrl.trim())
+                          return (
+                            <div
+                              key={cfg.slot}
+                              data-testid={`${cfg.prefix}-slot`}
+                              className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="space-y-1 min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <Film className="h-4 w-4 text-muted-foreground shrink-0" />
+                                    <Label htmlFor={cfg.inputId} className="text-sm font-medium text-foreground">
+                                      {cfg.title}
+                                    </Label>
+                                  </div>
+                                  <p
+                                    className="text-xs text-muted-foreground leading-relaxed"
+                                    data-testid={`${cfg.prefix}-desc`}
+                                  >
+                                    {cfg.description}
+                                  </p>
+                                </div>
+
+                                {canWriteAttrs && (
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <input
+                                      ref={cfg.fileInputRef}
+                                      type="file"
+                                      accept="video/mp4,video/quicktime,.mp4,.m4v,.mov"
+                                      disabled={Boolean(slotStatus) || savingAttrs}
+                                      className="sr-only"
+                                      onChange={e => void handleUploadProductVideo(cfg.slot, e)}
+                                      data-testid={`${cfg.prefix}-file-input`}
+                                    />
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={Boolean(slotStatus) || savingAttrs}
+                                      onClick={() => cfg.fileInputRef.current?.click()}
+                                      data-testid={`${cfg.prefix}-upload-btn`}
+                                    >
+                                      {slotStatus ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Upload className="h-3.5 w-3.5" />
+                                      )}
+                                      {hasVideo
+                                        ? t('替换视频', 'Replace Video')
+                                        : t('上传视频 (MP4)', 'Upload Video (MP4)')}
+                                    </Button>
+                                    {hasVideo && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={Boolean(slotStatus) || savingAttrs}
+                                        onClick={() => updateVideoField(cfg.slot, '')}
+                                        data-testid={`${cfg.prefix}-clear-btn`}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        {t('清除', 'Clear')}
+                                      </Button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              <Input
+                                id={cfg.inputId}
+                                data-testid={`${cfg.prefix}-url-input`}
+                                disabled={!canWriteAttrs || savingAttrs || Boolean(slotStatus)}
+                                className="font-mono text-xs bg-background"
+                                value={slotUrl}
+                                onChange={e => updateVideoField(cfg.slot, e.target.value)}
+                                placeholder={cfg.placeholder}
+                              />
+
+                              {slotStatus && (
+                                <p
+                                  className="text-xs text-foreground/85"
+                                  role="status"
+                                  data-testid={`${cfg.prefix}-status`}
+                                >
+                                  {slotStatus}
+                                </p>
+                              )}
+                              {slotError && (
+                                <p
+                                  className="text-xs text-red-600"
+                                  role="alert"
+                                  data-testid={`${cfg.prefix}-error`}
+                                >
+                                  {slotError}
+                                </p>
+                              )}
+
+                              {hasVideo && (
+                                <div
+                                  className="flex items-center gap-3 rounded-md border border-border bg-card p-2"
+                                  data-testid={`${cfg.prefix}-preview`}
+                                >
+                                  <video
+                                    src={slotUrl}
+                                    controls
+                                    preload="metadata"
+                                    className="h-20 w-36 rounded bg-zinc-900 object-cover shrink-0"
+                                  />
+                                  <span className="text-xs font-mono text-muted-foreground break-all">
+                                    {slotUrl}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Extended Attributes Form (P0-3 HARD LOCK) */}
+                  <div
+                    className="rounded-lg border border-border bg-card p-4 space-y-5"
+                    data-testid="product-attrs-card"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-foreground">
-                        {t('R2 商品视频与扩展属性', 'R2 Product Video & Extended Attributes')}
+                        {t('扩展属性', 'Extended Attributes')}
                       </h3>
                       {attrsDirty && isAttrsLoaded && (
                         <Badge variant="warning">{t('有未保存修改', 'Unsaved')}</Badge>
@@ -2597,91 +3353,6 @@ export function ProductEditorSheet({
                       </Alert>
                     ) : (
                       <form onSubmit={e => void handleSaveAttributes(e)} className="space-y-5">
-                        {/* R2 Video Uploader */}
-                        <div className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <Film className="h-4 w-4 text-muted-foreground" />
-                              <Label htmlFor="attr-video-url">
-                                {t('Cloudflare R2 展示视频链接', 'R2 Video URL')}
-                              </Label>
-                            </div>
-                            {canWriteAttrs && (
-                              <div className="flex items-center gap-2">
-                                <input
-                                  ref={videoFileInputRef}
-                                  type="file"
-                                  accept="video/mp4,video/quicktime,.mp4,.m4v,.mov"
-                                  className="sr-only"
-                                  onChange={e => void handleUploadR2Video(e)}
-                                  data-testid="r2-video-file-input"
-                                />
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={Boolean(videoUploadStatus) || savingAttrs}
-                                  onClick={() => videoFileInputRef.current?.click()}
-                                  data-testid="r2-video-upload-btn"
-                                >
-                                  {videoUploadStatus ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : (
-                                    <Upload className="h-3.5 w-3.5" />
-                                  )}
-                                  {t('直传 R2 视频 (MP4)', 'Upload R2 Video')}
-                                </Button>
-                                {attrs.video && (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => updateAttrField('video', '')}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                    {t('清除', 'Clear')}
-                                  </Button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <Input
-                            id="attr-video-url"
-                            data-testid="r2-video-url-input"
-                            disabled={!canWriteAttrs || savingAttrs}
-                            className="font-mono text-xs bg-background"
-                            value={attrs.video}
-                            onChange={e => updateAttrField('video', e.target.value)}
-                            placeholder="https://img.3654u.top/video-....mp4"
-                          />
-
-                          {videoUploadStatus && (
-                            <p className="text-xs text-foreground/85" role="status" data-testid="r2-video-status">
-                              {videoUploadStatus}
-                            </p>
-                          )}
-                          {videoUploadError && (
-                            <p className="text-xs text-red-600" role="alert">
-                              {videoUploadError}
-                            </p>
-                          )}
-
-                          {attrs.video && (
-                            <div className="flex items-center gap-3 rounded-md border border-border bg-card p-2">
-                              <video
-                                src={attrs.video}
-                                controls
-                                preload="metadata"
-                                className="h-20 w-36 rounded bg-zinc-900 object-cover shrink-0"
-                              />
-                              <span className="text-xs font-mono text-muted-foreground break-all">
-                                {attrs.video}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
                         {/* Text Attributes */}
                         <div className="grid grid-cols-1 gap-4">
                           {PRODUCT_ATTRIBUTE_TEXT_KEYS.map(key => (
@@ -2744,17 +3415,41 @@ export function ProductEditorSheet({
                               onChange={e => updateAttrField('sort', Number(e.target.value) || 0)}
                             />
                           </div>
+
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2">
+                            <Label htmlFor="attr-fresh-drops-weight" className="text-xs">
+                              {t('Fresh Drops 权重', 'Fresh Drops weight')}
+                            </Label>
+                            <Input
+                              id="attr-fresh-drops-weight"
+                              aria-describedby="fresh-drops-weight-hint"
+                              type="number"
+                              min={0}
+                              max={Number.MAX_SAFE_INTEGER}
+                              step={1}
+                              disabled={!canWriteAttrs || savingAttrs}
+                              className="h-8 w-24 text-xs tabular-nums bg-background"
+                              value={attrs.fresh_drops_weight}
+                              onChange={e => updateAttrField('fresh_drops_weight', Number(e.target.value))}
+                            />
+                          </div>
+                          <p id="fresh-drops-weight-hint" className="text-xs text-muted-foreground sm:col-span-2">
+                            {t(
+                              '仅影响首页 Fresh Drops 和「查看全部」。默认 0，整数越大越靠前，同权重按创建时间从新到旧排列。现货商品不参与。',
+                              'Applies only to Fresh Drops and View All. Higher numbers appear first, newest first on ties. Default 0. Ready-to-ship items are excluded.'
+                            )}
+                          </p>
                         </div>
 
                         {canWriteAttrs && (
                           <div className="flex items-center justify-end border-t border-border pt-3">
                             <Button
                               type="submit"
-                              disabled={savingAttrs || Boolean(videoUploadStatus) || !isAttrsLoaded}
+                              disabled={savingAttrs || anyVideoUploading || !isAttrsLoaded}
                               data-testid="save-product-attrs-btn"
                             >
                               {savingAttrs && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                              {t('保存扩展属性与视频', 'Save Attributes & Video')}
+                              {t('保存扩展属性与视频', 'Save Attributes & Videos')}
                             </Button>
                           </div>
                         )}

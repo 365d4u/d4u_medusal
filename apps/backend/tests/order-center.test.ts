@@ -41,6 +41,12 @@ test('order center reconciles workflows and native ledgers without duplicating o
     assert.equal(bill.order_no,'INV-17')
     assert.equal(bill.amounts.captured_minor,15000)
     assert.equal(bill.fulfillment_status,'manual')
+    assert.equal(bill.payment_status,'settled')
+    assert.equal(bill.risk_status,'clear')
+    await pg.exec(`INSERT INTO d4u_content_record(id,key,payload) VALUES
+      ('review','order:17','{"legacy_receipt_review":true,"medusa_invoice_id":"bill"}')`)
+    assert.ok((await detail('bill')).review_reasons.includes('LEGACY_RECEIPT_REVIEW'))
+    await pg.exec("DELETE FROM d4u_content_record WHERE id='review'")
     assert.deepEqual(bill.allowed_actions,[])
     assert.equal((await list({},buyer)).count,1)
     assert.deepEqual((await list({offset:'10'},buyer)).orders,[])

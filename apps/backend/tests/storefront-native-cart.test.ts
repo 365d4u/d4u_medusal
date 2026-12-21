@@ -104,7 +104,10 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 native addToCartWorkflow, lin
     assert.deepEqual(computed.map(c=>Number(c.calculated_amount)).sort((a,b)=>a-b),amounts)
     const result = await runCustomProductPricingMigration({products,pricing,db:pool,apply:true})
     assert.equal(result.counts.removed_prices,2)
-    assert.deepEqual((await pool.query('SELECT deposit_cents FROM d4u_custom_product_spec ORDER BY 1')).rows.map(r=>r.deposit_cents),[5000,10000])
+    assert.deepEqual((await pool.query('SELECT deposit_cents,self_serve_deposit_enabled FROM d4u_custom_product_spec ORDER BY 1')).rows,[
+      {deposit_cents:5000,self_serve_deposit_enabled:true},
+      {deposit_cents:10000,self_serve_deposit_enabled:true},
+    ])
     const again = await readMigrationProducts(pool,container)
     assert.deepEqual(again.flatMap(p=>p.prices.map(price=>Number(price.amount))),[750])
     assert.equal((await pricing.listPriceSets({id:rows.map(r=>r.price_set_id)})).length,3)

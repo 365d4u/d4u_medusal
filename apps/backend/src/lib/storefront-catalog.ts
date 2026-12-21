@@ -5,7 +5,9 @@ import type { IPricingModuleService, MedusaContainer } from '@medusajs/framework
 import type { Pool } from 'pg'
 import { saleHoldUsage } from '../modules/storefront-checkout/holds'
 import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
+import { storefrontProductVideoUrl } from '../shared/contracts'
 import { managementDb } from './store-management'
+import { freshDropsWeight } from './catalog-pricing'
 import { catalogCardVideo } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
 import { catalogOffer, comparePrice, priceAmount, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
@@ -28,6 +30,7 @@ function candidate(p: any) {
     product:p, id:String(p.id), createdAt:new Date(p.created_at).toISOString(), handles:handles.sort(),
     ready:(p.metadata?.is_ready_to_ship ?? legacy.is_ready_to_ship) === true,
     rank:finite(legacy.sort ?? p.metadata?.menu_order),
+    freshWeight:freshDropsWeight(legacy.fresh_drops_weight),
     sales:legacy.total_sales ?? p.metadata?.total_sales,
     favorites:legacyFavorites(p.favorites_count ?? legacy.favorites_count),
     reviewIds, reviewCount:0, rating:null as number | null, card:undefined as CatalogProductCard | undefined,
@@ -106,10 +109,12 @@ function productCard(entry: Candidate, variants: any[], holds: any[], currency: 
     price:majorPrice.format(price),compare_at_price:original != null && original>price ? majorPrice.format(original) : null,
     in_stock:availableIn(channel),sale:saleView(offer),
   }))
+  const coverVideo = storefrontProductVideoUrl(p.catalog_cover_video ?? p.metadata?.catalog_cover_video)
   return {
     id:entry.id,sales_channel_id:channel,region_id:p.region_id,handle:p.handle, title:p.title, subtitle:p.subtitle ?? null, thumbnail,
     hover_image:p.images?.find(img=>img.url && img.url !== thumbnail)?.url ?? null,
-    ...catalogCardVideo(p.metadata),
+    ...(!detail && {cover_video_url:coverVideo}),
+    ...catalogCardVideo(p.metadata, detail ? {excludeCover:coverVideo} : undefined),
     currency_code:currency, from_price:first ? majorPrice.format(first.price) : null,
     compare_at_price:first?.original != null && first.original > first.price ? majorPrice.format(first.original) : null,
     has_price_range:new Set(pool.map(v=>v.price)).size > 1, is_ready_to_ship:entry.ready,
@@ -127,6 +132,7 @@ function selectPage(entries: Candidate[], input: CatalogProductsQuery) {
   const sort = input.feed === 'fresh' ? 'date' : input.sort ?? 'menu_order'
   if (saleFeed(input)) entries = entries.filter(e=>e.card?.sale?.is_live === (input.feed === 'live'))
   entries.sort((a,b)=>{
+    if (input.feed === 'fresh' && a.freshWeight !== b.freshWeight) return b.freshWeight-a.freshWeight
     let primary = 0
     if (sort === 'date') primary = b.createdAt.localeCompare(a.createdAt)
     if (sort === 'menu_order') primary = b.rank-a.rank
@@ -137,8 +143,8 @@ function selectPage(entries: Candidate[], input: CatalogProductsQuery) {
     }
     return primary || b.id.localeCompare(a.id)
   })
-  const count = input.feed === 'fresh' ? Math.min(12,entries.length) : entries.length
-  return {count,page:entries.slice(input.offset,Math.min(count,input.offset+input.limit))}
+  // The homepage requests 12 fresh items. The shop needs the full filtered count to keep scrolling.
+  return {count:entries.length,page:entries.slice(input.offset,input.offset+input.limit)}
 }
 
 export function catalogPage(products: any[], reviews: any[], currency: string, input: CatalogProductsQuery, now = Date.now()): CatalogProductsResponse {

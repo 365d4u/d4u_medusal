@@ -2,19 +2,21 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { sha256 } from '../payment-shared/security'
 import { iamClient } from './client'
+import { claimCli, cliPage, completeCli } from './cli'
 import { iamConfig, iamEnabled, passwordEnabled, type IamConfig } from './config'
 import { login, open, randomToken, seal, validateSession } from './sessions'
 import { pool, revoke } from './store'
 
-const SID = 'd4u_staff_iam_sid', TX = 'd4u_staff_iam_tx'
+const SID = 'd4u_staff_iam_sid', TX = 'd4u_staff_iam_tx', CLI_TX = 'd4u_staff_iam_cli_tx'
 const cookie = (config: IamConfig) => ({
   httpOnly: true, sameSite: 'lax' as const, secure: config.appOrigin.startsWith('https:'), path: '/',
 })
 
 function sessionCookie(config: IamConfig, localSessionExpiresAt?: string, accessOnlyExpiresAt?: string) {
   const now = Date.now()
-  const remaining = accessOnlyExpiresAt ? Date.parse(accessOnlyExpiresAt) - now :
-    Math.min(config.cookieMaxAgeMs, localSessionExpiresAt ? Date.parse(localSessionExpiresAt) - now : Infinity)
+  const remaining = Math.min(config.cookieMaxAgeMs,
+    accessOnlyExpiresAt ? Date.parse(accessOnlyExpiresAt) - now : Infinity,
+    localSessionExpiresAt ? Date.parse(localSessionExpiresAt) - now : Infinity)
   // Express serializes Max-Age in whole seconds.
   return { ...cookie(config), maxAge: Math.max(1000,remaining) }
 }
@@ -94,9 +96,16 @@ export function safeConsoleReturn(value: unknown): string {
 }
 
 export const start = endpoint(async (req,res,config) => {
-  const { client = 'medusa_admin', console_tx, returnTo } = req.query
+  const { client = 'medusa_admin', console_tx, cli_tx, returnTo } = req.query
+  const cli = client === 'cli'
+  const state = (cli ? 'cli.' : '') + randomToken(), hash = sha256(state)
   let consoleTxHash: string | null = null
-  if (client === 'console') {
+  if (cli) {
+    // The existing transaction column holds a client-specific hash, never the poll secret.
+    const idHash = await claimCli(config, cli_tx, hash)
+    if (!idHash) return cliPage(res)
+    consoleTxHash = idHash
+  } else if (client === 'console') {
     if (!config.consoleOrigin)
       return res.status(400).json({ code: 'CONSOLE_IAM_DISABLED', message: 'Console IAM is not configured' })
     if (typeof console_tx !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(console_tx))
@@ -106,8 +115,7 @@ export const start = endpoint(async (req,res,config) => {
     return res.status(400).json({ code: 'INVALID_CLIENT', message: 'Invalid client' })
   }
   const url = new URL((await iamClient(config).discover()).authorization_endpoint)
-  const state = randomToken(), tx = randomToken(), verifier = randomToken(), nonce = randomToken()
-  const hash = sha256(state)
+  const tx = randomToken(), verifier = randomToken(), nonce = randomToken()
   await pool().query(`WITH expired AS (
       DELETE FROM d4u_staff_iam_login_state WHERE state_hash IN
         (SELECT state_hash FROM d4u_staff_iam_login_state WHERE expires_at<=now() LIMIT 100)
@@ -115,41 +123,50 @@ export const start = endpoint(async (req,res,config) => {
     (state_hash,tx_hash,code_verifier_enc,nonce,return_to,target,console_tx_hash,expires_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '10 minutes')`,
     [hash,sha256(tx),seal(config.key,'pkce:'+hash,verifier),nonce,
-      client === 'console' ? safeConsoleReturn(returnTo) : safeReturn(returnTo,config),client,consoleTxHash])
+      cli ? '/' : client === 'console' ? safeConsoleReturn(returnTo) : safeReturn(returnTo,config),client,consoleTxHash])
   url.search = new URLSearchParams({
     response_type: 'code', client_id: config.clientId, redirect_uri: config.redirect,
     resource: config.resource, scope: config.scopes, state, nonce,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-    ...(req.query.reauth === '1' ? { prompt: 'login', max_age: '0' } : {}),
+    ...(cli || req.query.reauth === '1' ? { prompt: 'login', max_age: '0' } : {}),
   }).toString()
-  res.cookie(TX,tx,{ ...cookie(config), maxAge: 600000 })
+  res.cookie(cli ? CLI_TX : TX,tx,{ ...cookie(config), maxAge: cli ? 300000 : 600000 })
   res.redirect(302,url.href)
 })
 
 export const callback = endpoint(async (req,res,config) => {
-  res.clearCookie(TX,cookie(config))
+  const { state, code } = req.query
+  const cli = typeof state === 'string' && state.startsWith('cli.')
+  const txName = cli ? CLI_TX : TX, tx = req.cookies?.[txName]
+  res.clearCookie(txName,cookie(config))
   const fail = (reason: string) => res.redirect(302,(config.consoleLoginUrl || '/app/login')+'?iam_error='+reason)
-  const invalid = () => fail('invalid_state')
-  const { state, code } = req.query, tx = req.cookies?.[TX]
+  const invalid = () => cli ? cliPage(res) : fail('invalid_state')
   if (typeof state !== 'string' || typeof tx !== 'string' || !tx) return invalid()
   const hash = sha256(state)
   const { rows: [flow] } = await pool().query(`UPDATE d4u_staff_iam_login_state SET consumed_at=now()
     WHERE state_hash=$1 AND tx_hash=$2 AND consumed_at IS NULL AND expires_at>now() RETURNING *`, [hash,sha256(tx)])
-  if (!flow || !['medusa_admin','console'].includes(flow.target)) return invalid()
+  if (!flow || (cli ? flow.target !== 'cli' || !flow.console_tx_hash : !['medusa_admin','console'].includes(flow.target)))
+    return invalid()
+  async function authenticate() {
+    if (req.query.error !== undefined || typeof code !== 'string' || !code) return null
+    const client = iamClient(config)
+    const tokens = await client.exchange(code,open(config.key,'pkce:'+hash,flow.code_verifier_enc))
+    if (!tokens) return null
+    const data = await client.validate(tokens.access_token,true)
+    if (!data) return null
+    const sid = await login(req.scope,config,data,tokens)
+    if (!sid) return null
+    return { sid, options: sessionCookie(config,data.localSessionExpiresAt,tokens.refresh_token ? undefined : data.expiresAt) }
+  }
+  if (cli) return completeCli(res,config,flow.console_tx_hash,hash,async () => (await authenticate())?.sid ?? null)
   // Only a consumed console transaction can issue a handoff.
   const consoleBaseUrl = flow.target === 'console' ? config.consoleBaseUrl : undefined
   if (flow.target === 'console' && (!consoleBaseUrl || !flow.console_tx_hash)) return invalid()
   if (req.query.error !== undefined) return fail('access_denied')
   if (typeof code !== 'string' || !code) return invalid()
-  const client = iamClient(config)
-  const tokens = await client.exchange(code,open(config.key,'pkce:'+hash,flow.code_verifier_enc))
-  if (!tokens) return fail('access_denied')
-  const data = await client.validate(tokens.access_token)
-  if (!data) return fail('access_denied')
-  const sid = await login(req.scope,config,data,tokens)
-  if (!sid) return fail('access_denied')
-  if (sid === 'pending') return fail('access_pending')
-  const options = sessionCookie(config,data.localSessionExpiresAt,tokens.refresh_token ? undefined : data.expiresAt)
+  const result = await authenticate()
+  if (!result) return fail('access_denied')
+  const { sid, options } = result
   if (consoleBaseUrl) {
     const handoffCode = randomToken(), codeHash = sha256(handoffCode)
     await pool().query(`WITH expired AS (
@@ -310,11 +327,6 @@ export async function authenticateStaffIam(req: any, res: MedusaResponse, next: 
     if (!result) {
       res.clearCookie(SID,cookie(config))
       return res.status(401).json({ message: 'Sign in with IAM' })
-    }
-    if (result.refreshed) {
-      const options = sessionCookie(config,result.localSessionExpiresAt)
-      res.cookie(SID,sid,options)
-      res.setHeader('X-D4U-Staff-Iam-Max-Age-Ms',String(options.maxAge))
     }
     verified.set(req,result)
     req.auth_context = result.context

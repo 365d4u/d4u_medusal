@@ -247,7 +247,8 @@ export function ProductShelfCarousel({
                     product={product}
                     activeTab={activeTab}
                     fallbackMicroTag={fallbackMicroTag}
-                    priority={priorityImages || idx < 4}
+                    priority={priorityImages}
+                    order={idx}
                     sectionKey={sectionKey}
                   />
                 ))}

@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
 import { POST as retired } from '../src/api/wp-json/cus365d/v1/auto_create_order/route'
 import { test } from 'node:test'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateWoo,createInput,listOptions,statusIds,legacyOrder,nativeOrder,orderSource } from '../src/lib/woocommerce-contract'
@@ -76,6 +76,7 @@ test('Source flags, token aliases and existing Medusa links remain consistent',(
   assert.equal(invoiceCompatKey(r.token),key)
   const old='wc_order_'+createHash('sha256').update('woocommerce:'+r.token).digest('hex').slice(0,32)
   assert.ok(validInvoiceKey(r,old))
+  assert.equal(validInvoiceKey({token:'b'.repeat(64)},old),false)
   for(const invalid of [old.slice(0,22),key.slice(0,-1),key+'a','wc_order_'+ 'a'.repeat(13)])
     assert.equal(validInvoiceKey(r,invalid),false)
   assert.ok(validInvoiceKey(r,key));assert.ok(validInvoiceKey(r,invoiceShortKey(r.token)));assert.ok(validInvoiceKey(r,r.token))

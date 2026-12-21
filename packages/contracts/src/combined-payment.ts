@@ -224,7 +224,20 @@ export interface PaymentCardReceipt {
   items: (({ item_type?: 'custom_order' } | ShippingCardMetadata) & { order_no: string; title: string; amount_cents: Cents })[]
 }
 
+export type PaymentCardChannel = 'paypal_ppcp' | 'ocean_card' | 'ocean_applepay' | 'klarna' | 'afterpay'
+
+export interface PaymentCardPolicy {
+  methods: Record<PaymentCardChannel, { enabled: boolean }>
+  applepay_hosted: boolean
+  ocean_sandbox: boolean
+  ocean: { enabled: boolean; threshold: number; currency: string }
+  installment_currencies: ['USD']
+  installment_countries: ['US']
+}
+
 export interface PublicPaymentCard {
+  /** Current checkout settings on the token endpoint, never part of the saved receipt. */
+  payment_policy?: PaymentCardPolicy
   card_no: string
   status: 'open' | 'processing' | 'paid' | 'expired' | 'cancelled'
   effective_status: PublicPaymentCard['status']
@@ -244,7 +257,7 @@ export interface PublicPaymentCard {
   settled_ocean_over_limit?: boolean | null
 }
 
-export interface PaymentReturnRequest { return_ref: string; provider_token?: string; payer_id?: string }
+export interface PaymentReturnRequest { return_ref: string; provider_token?: string; payer_id?: string; cancelled?: boolean }
 export type PaymentReturnResult =
   | { status: 'settled'; receipt: PaymentCardReceipt }
   | { status: 'pending' | 'cancelled' | 'failed' | 'unallocated_needs_refund' }

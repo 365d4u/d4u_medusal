@@ -1,0 +1,536 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { after, before, test, type TestContext } from 'node:test'
+import { createHash } from 'node:crypto'
+import { PGlite } from '@electric-sql/pglite'
+import { Migration20261214150000 as Initial } from '../src/modules/staff-iam/migrations/Migration20261214150000'
+import { Migration20261214210000 as Lifetime } from '../src/modules/staff-iam/migrations/Migration20261214210000'
+import { Migration20261216210000 as Console } from '../src/modules/staff-iam/migrations/Migration20261216210000'
+import { Migration20261220180000 as Directory } from '../src/modules/staff-iam/migrations/Migration20261220180000'
+import { database, sha256 } from '../src/modules/payment-shared/security'
+import { iamConfig } from '../src/modules/staff-iam/config'
+import { iamClient } from '../src/modules/staff-iam/client'
+import { cliBearer } from '../src/modules/staff-iam/cli'
+import { randomToken, seal, validateSession } from '../src/modules/staff-iam/sessions'
+import { revoke } from '../src/modules/staff-iam/store'
+import { POST as startCli } from '../src/api/auth/staff/iam/cli/start/route'
+import { POST as pollCli } from '../src/api/auth/staff/iam/cli/poll/route'
+import { POST as logoutCli } from '../src/api/auth/staff/iam/cli/logout/route'
+import { GET as start } from '../src/api/auth/staff/iam/start/route'
+import { GET as callback } from '../src/api/auth/staff/iam/callback/route'
+import { CopyObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import middlewares from '../src/api/middlewares'
+import { catalogAccess, cliActor, requireCliStaffAuth } from '../src/lib/catalog-cli/auth'
+import { flows } from '../src/lib/catalog-cli/variants'
+import { authenticateStaffIam } from '../src/modules/staff-iam/http'
+import { adminIntegrationAccess } from '../src/lib/crm-integration-auth'
+import { GET as whoami } from '../src/api/admin/catalog-cli/whoami/route'
+import { GET as taxonomy } from '../src/api/admin/catalog-cli/taxonomy/route'
+import { POST as prepare } from '../src/api/admin/catalog-cli/media/prepare/route'
+import { POST as complete } from '../src/api/admin/catalog-cli/media/complete/route'
+import { POST as upsert } from '../src/api/admin/catalog-cli/products/upsert/route'
+import { POST as publish } from '../src/api/admin/catalog-cli/products/publish/route'
+import { GET as status } from '../src/api/admin/catalog-cli/products/status/route'
+
+const example = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../packages/cli/examples', name, 'product.json'), 'utf8'))
+const ring = example('standard-ring'), pendant = example('custom-pendant')
+const routes = { whoami, taxonomy, 'media/prepare': prepare, 'media/complete': complete,
+  'products/upsert': upsert, 'products/publish': publish, 'products/status': status }
+
+const env = {
+  NODE_ENV: 'test', BUSINESS_ENVIRONMENT: 'test', COOKIE_SECRET: 'fixture-cookie', MEDUSA_MEDIA_PROVIDER: 'r2',
+  R2_ENDPOINT: 'https://' + '0'.repeat(32) + '.r2.cloudflarestorage.com', R2_BUCKET: 'test-direct',
+  R2_ACCESS_KEY_ID: 'fixture', R2_SECRET_ACCESS_KEY: 'fixture', DATABASE_URL: 'postgres://local-catalog-cli-fixture',
+  STAFF_IAM_ENABLED: 'true', STAFF_IAM_UPSTREAM_APP_ID: 'app', IAM_ISSUER: 'https://iam.test/auth',
+  IAM_CLIENT_ID: 'ops', IAM_CLIENT_SECRET: 'fixture', IAM_SCOPES: 'openid profile',
+  IAM_RESOURCE: 'https://backend.test/resource', IAM_INTERNAL_RESOURCE: 'https://iam.test/internal',
+  IAM_REDIRECT_URI: 'https://backend.test/auth/staff/iam/callback',
+}
+const config = iamConfig(env)
+const pg = new PGlite()
+const sid = randomToken(), other = randomToken()
+const one = cliBearer(config, sid), two = cliBearer(config, other)
+before(async () => {
+  await pg.exec('CREATE TABLE "user"(id text PRIMARY KEY,email text,metadata jsonb,deleted_at timestamptz)')
+  for (const Migration of [Initial, Lifetime, Console, Directory]) {
+    const migration = new Migration(null!, null!)
+    await migration.up()
+    for (const sql of migration.getQueries()) await pg.query(String(sql))
+  }
+  await pg.exec(`INSERT INTO d4u_staff_directory_state(upstream_provider,upstream_app_id,directory_fresh,last_trusted_at)
+    VALUES ('feishu','app',true,now());
+    INSERT INTO d4u_staff_directory_department VALUES
+      ('feishu','app','parent','Operations',null,0,1), ('feishu','app','child','Catalog','parent',1,1);
+    INSERT INTO d4u_staff_directory_employee(upstream_provider,upstream_app_id,open_id,name,listed,memberships_known)
+      VALUES ('feishu','app','open-employee','Lin',true,true);
+    INSERT INTO d4u_staff_directory_membership VALUES ('feishu','app','open-employee','child');
+    INSERT INTO d4u_staff_role VALUES ('feishu','app','manager','Products','');
+    INSERT INTO d4u_staff_role_subject VALUES ('feishu','app','manager','department','parent');
+    INSERT INTO d4u_staff_role_permission VALUES ('feishu','app','manager','products');
+    INSERT INTO d4u_staff_direct_grant VALUES ('feishu','app','open-employee',false,'{orders}')`)
+  for (const [id, name, secret] of [['alice','Alice',sid], ['bob','Bob',other]]) {
+    await pg.query('INSERT INTO "user"(id,email) VALUES($1,$2)', [id, id+'@staff.test'])
+    await pg.query(`INSERT INTO d4u_staff_directory_employee(upstream_provider,upstream_app_id,open_id,name,listed)
+      VALUES ('feishu','app',$1,$2,true)`, [id,name])
+    await pg.query("INSERT INTO d4u_staff_direct_grant VALUES ('feishu','app',$1,false,'{products}')", [id])
+    await pg.query(`INSERT INTO d4u_staff_iam_binding
+      (id,issuer,subject,user_id,upstream_provider,upstream_app_id,upstream_subject,display_name)
+      VALUES ($1,$2,$1,$1,'feishu','app',$1,$1)`, [id, config.issuer])
+    await pg.query(`INSERT INTO d4u_staff_iam_session
+      (id,session_token_hash,issuer,subject,iam_session_id,client_id,user_id,access_token_enc,scopes_json,expires_at)
+      VALUES ($1,$2,$3,$1,$1,'ops',$1,$4,'[]',now()+interval '1 hour')`,
+      [id,sha256(secret),config.issuer,seal(config.key,'session:'+id,id)])
+  }
+})
+after(() => pg.close())
+
+function setup(t: TestContext, active: { id: string; name: string }[] = []) {
+  const original = process.env
+  process.env = { ...env }
+  t.after(() => { process.env = original })
+  const db = database(env.DATABASE_URL)
+  t.mock.method(db, 'query', async (sql: string, params: any[]) => {
+    if (sql.includes('FROM sales_channel')) return { rows: active }
+    if (sql.includes('FROM region ')) return { rows: [{ id: 'reg', currency_code: 'usd' }] }
+    if (sql.includes('high_custom')) return { rows: [] }
+    return pg.query(sql, params)
+  })
+  t.mock.method(db, 'connect', async () => ({ query: pg.query.bind(pg), release() {} }))
+}
+
+function response() {
+  return { code: 200, data: undefined as any, cookies: {} as Record<string,string>, headers: {} as Record<string,string>,
+    setHeader(key: string, value: string) { this.headers[key.toLowerCase()] = value },
+    cookie(key: string, value: string) { this.cookies[key] = value }, clearCookie() {},
+    status(n: number) { this.code = n; return this }, type() { return this },
+    send(data: any) { this.data = data }, json(data: any) { this.data = data; return this },
+    redirect(n: number, url: string) { this.code = n; this.data = url } }
+}
+
+async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.3.0') {
+  const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
+    method: ['whoami','taxonomy','products/status'].includes(path) ? 'GET' : 'POST',
+    get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
+      name === 'Authorization' && token ? 'Bearer ' + token : undefined }
+  const res = response()
+  let allowed = false
+  await requireCliStaffAuth(req, res as any, () => catalogAccess(req, res as any, () => { allowed = true }))
+  if (allowed) await routes[path](req, res as any)
+  assert.equal(req.auth_context, undefined)
+  return res
+}
+
+test('catalog rejects old or missing versions before IAM and reports the configured release policy', async t => {
+  setup(t)
+  for (const version of [null, '0.1.0', '0.2.0', 'v0.3.0', '1.0.0-pre']) {
+    const res = await call('whoami', {}, {}, '', version)
+    assert.equal(res.code, 426)
+    assert.deepEqual(res.data, {
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.3.0', latest_version: '0.3.0',
+      message: '当前 d4u CLI 版本过低（需 >= 0.3.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
+    })
+  }
+  process.env.D4U_CLI_LATEST_VERSION = '0.10.0'
+  const allowed = await call('whoami')
+  assert.equal(allowed.code, 200)
+  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.3.0')
+  assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.10.0')
+  process.env.D4U_CLI_MIN_VERSION = '0.4.0'
+  assert.equal((await call('products/upsert')).code, 426)
+  assert.equal((await call('whoami', {}, {}, one, '0.10.0')).code, 200)
+})
+
+test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolation and logout', async t => {
+  setup(t)
+  const client = iamClient(config)
+  const scope = { resolve: () => ({
+    async createUsers({ email }: any) {
+      await pg.query('INSERT INTO "user"(id,email) VALUES ($1,$2)', ['staff-1',email])
+      return { id: 'staff-1' }
+    },
+    async updateUsers() {},
+  }) }
+  let challenge = ''
+  t.mock.method(client, 'discover', async () => ({ authorization_endpoint: 'https://iam.test/authorize' }))
+  t.mock.method(client, 'exchange', async (code: string, verifier: string) => {
+    assert.equal(code, 'fixture-code')
+    assert.equal(createHash('sha256').update(verifier).digest('base64url'), challenge)
+    return { access_token: 'upstream-only', expires_in: 3600 }
+  })
+  const validate = t.mock.method(client, 'validate', async () => ({
+    user: { name: 'Lin' }, upstreamIdentity: { provider: 'feishu', subject: 'open-employee' },
+    expiresAt: new Date(Date.now() + 3600000).toISOString(), clientId: config.clientId,
+    subject: 'subject', scopes: [], sessionId: 'iam-session',
+  }))
+  async function request(handler: any, body = {}, query = {}, cookies = {}, token = '') {
+    const res = response()
+    await handler({ scope, body, query, cookies, headers: {}, get: () => 'Bearer ' + token }, res)
+    return res
+  }
+  const poll = async (tx: any) => (await request(pollCli, tx)).data
+  async function begin() {
+    const tx = (await request(startCli)).data
+    assert.equal(tx.expires_in, 300)
+    assert.equal(tx.authorize_url, config.appOrigin + '/auth/staff/iam/start?client=cli&cli_tx=' + tx.poll_id)
+    assert.deepEqual(await poll(tx), { status: 'pending' })
+    const query = Object.fromEntries(new URL(tx.authorize_url).searchParams)
+    const started = await request(start, {}, query)
+    assert.equal(started.code, 302)
+    assert.equal((await request(start, {}, query)).code, 400)
+    const params = new URL(started.data).searchParams
+    assert.equal(params.get('redirect_uri'), config.redirect)
+    assert.equal(params.get('code_challenge_method'), 'S256')
+    challenge = params.get('code_challenge')!
+    const callbackQuery = { state: params.get('state'), code: 'fixture-code' }
+    assert.equal((await request(callback, {}, callbackQuery)).code, 400)
+    const finish = () => request(callback, {}, callbackQuery, started.cookies)
+    return { tx, finish }
+  }
+  const { tx, finish } = await begin()
+  const page = await finish()
+  assert.equal(page.code, 200)
+  assert.match(page.data, /CLI 登录成功/)
+  assert.deepEqual(page.cookies, {})
+  assert.ok(!page.data.includes(tx.poll_secret) && !page.data.includes('upstream-only'))
+  assert.equal((await finish()).code, 400)
+  assert.equal((await poll({ ...tx, poll_secret: randomToken() })).status, 'expired')
+  const pair = await Promise.all([poll(tx),poll(tx)])
+  assert.deepEqual(pair.map(x => x.status).sort(), ['approved','expired'])
+  const { access_token: token, user, expires_at } = pair.find(x => x.status === 'approved')
+  assert.ok(Date.parse(expires_at) > Date.now())
+  assert.deepEqual(user, { user_id: 'staff-1', open_id: 'open-employee', name: 'Lin', department_names: ['Catalog'],
+    is_super_admin: false, permissions: ['orders','products'], cli_domains: ['catalog'] })
+  assert.equal(await validateSession(config, token, false, true), null)
+  const me = () => call('whoami', {}, {}, token)
+  assert.deepEqual((await me()).data.cli_domains, ['catalog'])
+  assert.equal((await call('products/publish', {}, {}, token)).code, 400)
+  await pg.exec('DELETE FROM d4u_staff_role_permission')
+  assert.deepEqual((await me()).data.cli_domains, [])
+  for (const path of Object.keys(routes) as (keyof typeof routes)[]) if (path !== 'whoami') {
+    const denied = await call(path, {}, {}, token)
+    assert.equal(denied.code, 403)
+    assert.equal(denied.data.permission, 'products')
+  }
+  await pg.exec("UPDATE d4u_staff_direct_grant SET is_super_admin=true WHERE open_id='open-employee'")
+  assert.equal((await me()).data.is_super_admin, true)
+  assert.equal((await call('products/publish', {}, {}, token)).code, 400)
+  await pg.exec("UPDATE d4u_staff_directory_employee SET listed=false,departed=true WHERE open_id='open-employee'")
+  assert.equal((await me()).code, 401)
+  const denied = await begin()
+  assert.match((await denied.finish()).data, /登录失败/)
+  assert.equal((await poll(denied.tx)).status, 'failed')
+  assert.equal((await poll(denied.tx)).status, 'expired')
+  await pg.exec("UPDATE d4u_staff_directory_employee SET listed=true,departed=false WHERE open_id='open-employee'")
+  assert.equal((await me()).code, 200)
+  assert.equal(validate.mock.callCount(), 2)
+  const second = await begin()
+  await second.finish()
+  const another = (await poll(second.tx)).access_token
+  assert.equal((await request(logoutCli, {}, {}, {}, sid)).code, 401)
+  assert.equal((await request(logoutCli, {}, {}, {}, token)).data.logged_out, true)
+  assert.equal((await me()).code, 401)
+  assert.equal((await call('whoami', {}, {}, another)).code, 200)
+  await revoke(config.issuer, 'iam-session', 'push')
+  assert.equal((await call('whoami', {}, {}, another)).code, 401)
+})
+
+test('no browser SID, invalid signatures, expired sessions or disabled IAM', async t => {
+  setup(t)
+  for (const token of ['',sid,'invalid',one.slice(0,-1) + (one.endsWith('a') ? 'b' : 'a')])
+    assert.equal((await call('whoami', {}, {}, token)).code, 401)
+  assert.equal((await call('whoami')).data.user_id, 'alice')
+  await pg.exec("UPDATE d4u_staff_iam_session SET expires_at=now() WHERE id='alice'")
+  assert.equal((await call('whoami')).code, 401)
+  await pg.exec("UPDATE d4u_staff_iam_session SET expires_at=now()+interval '1 hour' WHERE id='alice'")
+  process.env.STAFF_IAM_ENABLED = 'false'
+  assert.equal((await call('whoami')).code, 401)
+})
+
+test('login expires after five minutes, callback failure is consumable for only two minutes', async t => {
+  setup(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(iamClient(config), 'discover', async () => ({ authorization_endpoint: 'https://iam.test/authorize' }))
+  async function request(handler: any, body = {}, query = {}, cookies = {}) {
+    const res = response()
+    await handler({ headers: {}, body, query, cookies }, res)
+    return res
+  }
+  const tx = (await request(startCli)).data
+  now += 300000
+  assert.equal((await request(pollCli, tx)).data.status, 'expired')
+  assert.equal((await request(start, {}, { client: 'cli', cli_tx: tx.poll_id })).code, 400)
+  const pending = (await request(startCli)).data
+  const flow = await request(start, {}, { client: 'cli', cli_tx: pending.poll_id })
+  const state = new URL(flow.data).searchParams.get('state')
+  const page = await request(callback, {}, { state, error: 'access_denied' }, flow.cookies)
+  assert.equal(page.code, 400)
+  now += 120000
+  assert.equal((await request(pollCli, pending)).data.status, 'expired')
+})
+
+test('catalog principal stays isolated and other admin routes retain both staff guards', () => {
+  const config = middlewares.routes!
+  const staff = config.find(r => r.middlewares?.includes(authenticateStaffIam))!
+  assert.deepEqual(staff.middlewares, [authenticateStaffIam, adminIntegrationAccess])
+  assert.deepEqual(config.filter(r => r.middlewares?.includes(catalogAccess)).map(r => r.matcher), ['/admin/catalog-cli/*'])
+  assert.deepEqual(config.filter(r => r.middlewares?.includes(requireCliStaffAuth)).map(r => r.matcher), ['/admin/catalog-cli/*'])
+  assert.deepEqual(config.find(r => r.matcher === '/admin/catalog-cli/*')?.middlewares, [requireCliStaffAuth, catalogAccess])
+  assert.equal((staff.matcher as RegExp).test('/admin/catalog-cli/whoami'), false)
+  for (const path of ['orders','customers','payment-bills','invoices','staff','staff-access','settings','products','catalog-cli-other']) {
+    const originalUrl = '/admin/' + path + '/123'
+    assert.match(originalUrl, staff.matcher as RegExp)
+    const req: any = { originalUrl, get: () => one }
+    const res: any = { setHeader() {}, status(n: number) { assert.equal(n, 403); return this }, json() {} }
+    catalogAccess(req, res, () => assert.fail('catalog actor escaped scope'))
+    assert.equal(cliActor(req), undefined)
+  }
+})
+
+for (const kind of ['image','video']) test(kind + ' signed 300s PUT, actor binding, magic bytes and immutable copy', async t => {
+  setup(t)
+  const type = kind === 'image' ? 'image/webp' : 'video/mp4'
+  const data = { kind, content_type: type, filename: 'file.webp', content_length: 64 }
+  const signed = (await call('media/prepare', data)).data
+  assert.equal(new URL(signed.upload_url).searchParams.get('X-Amz-Expires'), '300')
+  const ticket = { kind, upload_ticket: signed.upload_ticket }
+  const claims = JSON.parse(Buffer.from(ticket.upload_ticket.split('.')[0], 'base64url').toString())
+  if (kind === 'image') assert.equal(claims.actor_id, 'catalog-cli:alice')
+  const replay = await call('media/complete', ticket, {}, two)
+  assert.equal(replay.code, kind === 'image' ? 403 : 400)
+  let valid = false, copies = 0
+  t.mock.method(S3Client.prototype, 'send', async (cmd: any) => {
+    const file = { ContentLength: 64, ContentType: type, ETag: '"etag"' }
+    if (cmd instanceof HeadObjectCommand) {
+      if (!cmd.input.Key?.includes('pending-')) throw { $metadata: { httpStatusCode: 404 } }
+      return file
+    }
+    if (cmd instanceof GetObjectCommand) {
+      const bytes = Buffer.alloc(kind === 'image' ? 32 : 12)
+      assert.equal(cmd.input.Range, 'bytes=0-' + (bytes.length - 1))
+      if (valid) bytes.write(kind === 'image' ? 'RIFF....WEBP' : '....ftypisom')
+      return { ...file, ContentLength: bytes.length, ContentRange: 'bytes 0-' + (bytes.length - 1) + '/64',
+        Body: { transformToByteArray: async () => bytes } }
+    }
+    if (cmd instanceof CopyObjectCommand) {
+      assert.match(cmd.input.CacheControl!, /31536000, immutable/)
+      assert.equal(cmd.input.CopySourceIfMatch, file.ETag)
+      copies++
+    }
+    return {}
+  })
+  assert.equal((await call('media/complete', ticket)).code, 400)
+  assert.equal(copies, 0)
+  valid = true
+  const result = await call('media/complete', { kind, upload_ticket: (await call('media/prepare', data)).data.upload_ticket })
+  assert.equal(result.code, 200)
+  assert.match(result.data.url, /^https:\/\/img\.3654u\.top\/test_c365\/medusa\//)
+  assert.equal(copies, 1)
+})
+
+function catalog(t: TestContext) {
+  const products: any[] = [], lists: any[] = [], logs: string[] = []
+  const specs = new Map(), levels = new Map(), prices = new Map()
+  const channel = { id: 'sc_1', name: '365D4U Storefront' }
+  const active = [channel]
+  setup(t, active)
+  function update(id: string, data: any) {
+    const p = products.find(row => row.id === id)
+    const metadata = { ...p.metadata, ...data.metadata }
+    Object.assign(p, data, { metadata })
+  }
+  function addVariant(v: any) {
+    prices.set(v.sku, v.prices[0].amount)
+    return { ...v, id: 'variant_' + v.sku, price_set: { id: v.sku },
+      inventory_items: [{ inventory_item_id: v.sku, required_quantity: 1 }] }
+  }
+  function workflow(name: keyof typeof flows, run: (input: any) => any) {
+    t.mock.method(flows, name, () => ({ run: async ({ input }: any) => ({ result: run(input) }) }))
+  }
+  workflow('createProductsWorkflow', ({ products: [input] }) => {
+    const item = { images: [], ...input, id: 'prod_' + input.handle, variants: input.variants.map(addVariant),
+      options: input.options.map((o: any) => ({ ...o, id: o.title, values: o.values.map((value: string) => ({ value })) })) }
+    products.push(item)
+    return [item]
+  })
+  workflow('updateProductsWorkflow', ({ products: [input] }) => update(input.id, input))
+  workflow('updateProductVariantsWorkflow', ({ product_variants }) => {
+    for (const v of product_variants) Object.assign(products.flatMap(p => p.variants).find(row => row.id === v.id), v)
+  })
+  workflow('createProductVariantsWorkflow', ({ product_variants }) => {
+    for (const v of product_variants) products.find(p => p.id === v.product_id).variants.push(addVariant(v))
+  })
+  for (const name of ['createInventoryLevelsWorkflow','updateInventoryLevelsWorkflow'] as const)
+    workflow(name, ({ updates, inventory_levels }) => {
+      for (const level of updates || inventory_levels) {
+        assert.equal(level.location_id, 'loc')
+        assert.equal(levels.has(level.inventory_item_id), Boolean(updates))
+        levels.set(level.inventory_item_id, level)
+      }
+    })
+  const locks = new Map<string, Promise<unknown>>()
+  const services: any = {
+    locking: { execute(key: string, job: () => Promise<unknown>) {
+      const done = (locks.get(key) ?? Promise.resolve()).then(job, job)
+      locks.set(key, done)
+      return done
+    } },
+    query: { graph: ({ entity, filters }: any) => {
+      assert.equal(entity, 'product')
+      const data = structuredClone(products.filter(p => filters.handle?.includes(p.handle) || filters.id?.includes(p.id)))
+      // The native graph expands the write-side option dictionary into value rows.
+      for (const p of data) for (const v of p.variants)
+        v.options = Object.entries(v.options).map(([option_id, value]) => ({ option_id, value }))
+      return { data }
+    } },
+    logger: { info: (value: string) => logs.push(value) },
+    product: {
+      listProductCategories: () => ['rings','high-custom'].map(handle => ({ id: 'cat_' + handle, handle, name: handle, parent_category_id: 'parent' })),
+      listProductTags: () => [{ id: 'gold', value: 'Gold' }],
+      listProductCollections: () => [{ id: 'col', handle: 'aurora', title: 'Aurora' }],
+      updateProducts: update,
+    },
+    customization: {
+      upsertProductSpec: (spec: any) => specs.set(spec.product_id, spec),
+      listProductSpecsByProductIds: () => specs,
+    },
+    sales_channel: { listSalesChannels: () => [channel] },
+    store: { listStores: () => [{ default_location_id: 'loc' }] },
+    stock_location: { retrieveStockLocation: (id: string) => ({ id, name: 'Warehouse' }) },
+    fulfillment: { listShippingProfiles: () => [{ id: 'shipping' }] },
+    inventory: { listInventoryLevels: () => Array.from(levels.values()) },
+    pricing: {
+      addPrices: (data: any[]) => data.forEach(p => prices.set(p.priceSetId, p.prices[0].amount)),
+      listPriceLists: () => lists, createPriceLists: ([list]: any[]) => { lists.push({ ...list, id: 'pl' }); return lists },
+      updatePriceLists: ([list]: any[]) => Object.assign(lists[0], list),
+      addPriceListPrices: ([list]: any[]) => { lists[0].prices = list.prices },
+      removePrices: () => { lists[0].prices = [] },
+      calculatePrices: ({ id }: any) => id.map((key: string) => ({ id: key,
+        calculated_amount: lists.find(l => l.status === 'active')?.prices.find((p: any) => p.price_set_id === key)?.amount ?? prices.get(key) })),
+    },
+  }
+  const scope = { resolve: (key: string) => services[key] }
+  return { scope, products, lists, levels, prices, specs, logs, active,
+    push: (data: unknown) => call('products/upsert', data, scope), live: (data: unknown) => call('products/publish', data, scope) }
+}
+
+test('taxonomy includes hierarchy, store warehouse and only the active named channel', async t => {
+  const { scope, active } = catalog(t)
+  const { data } = await call('taxonomy', {}, scope)
+  assert.equal(data.categories[0].parent_category_id, 'parent')
+  assert.equal(data.tags[0].value, 'Gold')
+  assert.equal(data.collections[0].handle, 'aurora')
+  assert.equal(data.default_location.id, 'loc')
+  assert.deepEqual(data.sales_channel, active[0])
+  active.length = 0
+  assert.equal((await call('taxonomy', {}, scope)).code, 400)
+})
+
+test('standard upsert preserves SKU ids, sale list, draft/live status and default-location stock', async t => {
+  const { push, live, products, lists, levels, prices, logs, scope } = catalog(t)
+  assert.equal((await push({ ...ring, status: 'published' })).code, 400)
+  assert.equal((await push({ ...ring, categories: ['missing'] })).code, 400)
+  const first = (await push(ring)).data
+  assert.equal(first.action, 'created')
+  assert.equal(first.status, 'draft')
+  assert.equal(first.price_usd, 249)
+  assert.equal(first.variant_count, 2)
+  assert.equal(first.image_count, 2)
+  assert.ok(first.has_cover_video && first.has_detail_video)
+  const p = products[0]
+  assert.equal(p.metadata.legacy.fresh_drops_weight, 12)
+  assert.deepEqual(p.category_ids, ['cat_rings'])
+  assert.deepEqual(p.tag_ids, ['gold'])
+  assert.equal(p.collection_id, 'col')
+  assert.equal(p.metadata.legacy.sale_price_list_id, 'pl')
+  assert.equal(prices.get('AUR-YG-6'), 299)
+  assert.equal(lists[0].prices[0].amount, 249)
+  p.sales_channels.push({ id: 'unrelated' })
+  const change = structuredClone(ring)
+  change.variants[0].stocked_quantity = 4
+  change.variants[0].sale_price_usd = 245
+  const edited = (await push(change)).data
+  assert.equal(edited.product_id, first.product_id)
+  assert.equal(edited.action, 'updated')
+  assert.equal(edited.status, 'draft')
+  assert.deepEqual(p.sales_channels, [{ id: 'sc_1' }])
+  assert.equal(products.length, 1)
+  assert.equal(lists.length, 1)
+  assert.equal(levels.get('AUR-YG-6').stocked_quantity, 4)
+  assert.equal((await live({ handles: [p.handle] })).code, 400)
+  assert.equal(p.status, 'draft')
+  const result = (await live({ handles: [p.handle], product_ids: [p.id], confirm: true })).data
+  assert.equal(result.published.length, 1)
+  assert.equal(result.published[0].storefront_url, 'https://www.365d4u.com/product/' + ring.handle)
+  assert.equal((await push(change)).data.status, 'published')
+  assert.equal(p.metadata.cli_audit.last_published_by, 'alice')
+  assert.ok(p.metadata.cli_audit.last_pushed_at)
+  assert.equal((await push({ ...change, status: 'draft' })).data.status, 'draft')
+  const summary = (await call('products/status', { handles: p.handle + ',absent' }, scope)).data
+  assert.deepEqual(summary.missing, ['absent'])
+  assert.equal(summary.products[0].price_usd, 245)
+  assert.equal(summary.products[0].status, 'draft')
+  assert.equal(p.metadata.cli_audit.actor_id, 'alice')
+  assert.equal(p.metadata.cli_audit.actor_name, 'Alice')
+  assert.equal(JSON.parse(logs[0]).actor_id, 'alice')
+  assert.equal(JSON.parse(logs[0]).actor_name, 'Alice')
+  assert.ok(!logs.join('').includes(one))
+})
+
+test('concurrent retries create once, preserve consumed quota and disable exhausted sales', async t => {
+  const { push, products, lists } = catalog(t)
+  const results = await Promise.all([push(ring), push(ring)])
+  assert.deepEqual(results.map(r => r.data.action), ['created', 'updated'])
+  assert.equal(products.length, 1)
+  assert.equal(lists.length, 1)
+  const p = products[0]
+  Object.assign(p.metadata.legacy.seckill, { total: 3, sold: 5 })
+  await push(ring)
+  assert.equal(p.metadata.legacy.seckill.total, 3)
+  Object.assign(p.metadata.legacy.seckill, { total: 0, sold: 8, enabled: false })
+  assert.equal((await push(ring)).data.price_usd, 299)
+  assert.equal(lists[0].status, 'draft')
+  assert.equal(p.metadata.legacy.seckill.total, 0)
+})
+
+test('quote upserts a normalized specification with no fake price or retail variant', async t => {
+  const { push, live, products, specs, prices } = catalog(t)
+  const created = (await push(pendant)).data
+  const result = (await push({ ...pendant, deposit_cents: 15000 })).data
+  assert.equal(created.product_id, result.product_id)
+  assert.equal(result.mode, 'custom_quote')
+  assert.equal(result.status, 'draft')
+  assert.equal(result.deposit_cents, 15000)
+  assert.equal(result.price_usd, null)
+  assert.equal(products.length, 1)
+  assert.equal(specs.size, 1)
+  assert.equal(prices.size, 0)
+  assert.equal(specs.get(result.product_id).self_serve_deposit_enabled, true)
+  assert.equal(specs.get(result.product_id).estimated_total_max_cents, 120000)
+  const item = (await live({ product_ids: [result.product_id], confirm: true })).data.published[0]
+  assert.equal(item.status, 'published')
+})
+
+test('publish returns per-item failures for missing title/media/price/spec or unknown handle', async t => {
+  const { push, live, products, specs, prices } = catalog(t)
+  await push(ring)
+  await push(pendant)
+  const [p,q] = products
+  const request = { handles: [p.handle, q.handle, 'absent'], confirm: true }
+  p.title = ' '
+  specs.clear()
+  const failed = (await live(request)).data.failed
+  assert.equal(failed.length, 3)
+  assert.match(JSON.stringify(failed), /specification/)
+  assert.match(JSON.stringify(failed), /title/)
+  p.title = 'Ring'
+  p.images = []
+  p.thumbnail = null
+  assert.match(JSON.stringify((await live(request)).data.failed), /image/)
+  p.thumbnail = ring.images[0]
+  prices.clear()
+  p.variants = []
+  assert.match(JSON.stringify((await live(request)).data.failed), /USD/)
+  assert.ok(products.every(product => product.status === 'draft'))
+})

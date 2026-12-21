@@ -1749,7 +1749,16 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
           memo(() => effects.push(() => { old?.cleanup?.(); slots[i].cleanup = run() }), deps)
         },
       }
-      t.after(() => { for (const slot of slots) slot?.cleanup?.() })
+      const unmount = () => {
+        for (const slot of slots) {
+          const fn = slot?.cleanup
+          if (typeof fn === 'function') {
+            slot.cleanup = undefined
+            fn()
+          }
+        }
+      }
+      t.after(unmount)
       const imports: Record<string, unknown> = {
         react: hooks,
         '@/content/pages/contact-config': contactConfig,
@@ -1768,12 +1777,15 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
         element,
         'fragment'
       )
-      return () => {
-        index = 0
-        const tree = exports[name.split('/').at(-1)!]({})
-        for (const run of effects.splice(0)) run()
-        return tree
-      }
+      return Object.assign(
+        () => {
+          index = 0
+          const tree = exports[name.split('/').at(-1)!]({})
+          for (const run of effects.splice(0)) run()
+          return tree
+        },
+        { unmount }
+      )
     }
 
     function findNode(tree: any, matches: (node: any) => boolean): any {
@@ -1796,17 +1808,19 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
         localStorage: { setItem: () => {}, getItem: () => null, removeItem: () => {} },
       })
       Object.defineProperty(globalThis, 'window', { configurable: true, value: tab })
+      let renderProvider: ReturnType<typeof mountComponent> | undefined
+      let renderCheckout: ReturnType<typeof mountComponent> | undefined
       try {
-        const renderProvider = mountComponent('cart/CartProvider', {
+        renderProvider = mountComponent('cart/CartProvider', {
           'next/navigation': { usePathname: () => '/checkout' },
           '@/lib/cart-api': { ...cartApi, fetchCart: async () => ({ cart: localBag }) },
         })
-        const ctx = () => renderProvider().props.value
+        const ctx = () => renderProvider!().props.value
         ctx()
 
         const syncedCartIds: string[] = []
         const beginCheckoutCartIds: string[] = []
-        const renderCheckout = mountComponent('checkout/CheckoutPageClient', {
+        renderCheckout = mountComponent('checkout/CheckoutPageClient', {
           '@/components/cart/CartProvider': { useCart: ctx },
           'next/navigation': { useRouter: () => ({ replace: () => {}, push: () => {} }), useSearchParams: () => new URLSearchParams() },
           '@/lib/account-api': {
@@ -1861,6 +1875,8 @@ describe('Item 237 Wave 2B R2: Remaining 3 P1 & 4 Web P2 Regressions', () => {
           beginCheckoutCartIds,
         }
       } finally {
+        renderCheckout?.unmount()
+        renderProvider?.unmount()
         if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
         else delete (globalThis as Record<string, unknown>).window
       }
@@ -2614,7 +2630,16 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
           memo(() => effects.push(() => { old?.cleanup?.(); slots[i].cleanup = run() }), deps)
         },
       }
-      t.after(() => { for (const slot of slots) slot?.cleanup?.() })
+      const unmount = () => {
+        for (const slot of slots) {
+          const fn = slot?.cleanup
+          if (typeof fn === 'function') {
+            slot.cleanup = undefined
+            fn()
+          }
+        }
+      }
+      t.after(unmount)
       const imports: Record<string, unknown> = {
         react: hooks,
         '@/content/pages/contact-config': contactConfig,
@@ -2633,12 +2658,15 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
         element,
         'fragment'
       )
-      return () => {
-        index = 0
-        const tree = exports[name.split('/').at(-1)!]({})
-        for (const run of effects.splice(0)) run()
-        return tree
-      }
+      return Object.assign(
+        () => {
+          index = 0
+          const tree = exports[name.split('/').at(-1)!]({})
+          for (const run of effects.splice(0)) run()
+          return tree
+        },
+        { unmount }
+      )
     }
 
     const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
@@ -2647,9 +2675,11 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
       localStorage: { setItem: () => {}, getItem: () => null, removeItem: () => {} },
     })
     Object.defineProperty(globalThis, 'window', { configurable: true, value: tab })
+    let renderProvider: ReturnType<typeof mountComponent> | undefined
+    let renderCheckout: ReturnType<typeof mountComponent> | undefined
     try {
       let fetchCartAttempt = 0
-      const renderProvider = mountComponent('cart/CartProvider', {
+      renderProvider = mountComponent('cart/CartProvider', {
         'next/navigation': { usePathname: () => '/checkout' },
         '@/lib/cart-api': {
           ...cartApi,
@@ -2661,7 +2691,7 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
           },
         },
       })
-      const ctx = () => renderProvider().props.value
+      const ctx = () => renderProvider!().props.value
       // Pre-load cached cart_local
       ctx()
       await tick()
@@ -2669,7 +2699,7 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
 
       const syncedCartIds: string[] = []
       const beginCheckoutCartIds: string[] = []
-      const renderCheckout = mountComponent('checkout/CheckoutPageClient', {
+      renderCheckout = mountComponent('checkout/CheckoutPageClient', {
         '@/components/cart/CartProvider': { useCart: ctx },
         'next/navigation': { useRouter: () => ({ replace: () => {}, push: () => {} }), useSearchParams: () => new URLSearchParams() },
         '@/lib/account-api': {
@@ -2714,6 +2744,8 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
       assert.deepEqual(syncedCartIds, ['cart_guest_refreshed'])
       assert.deepEqual(beginCheckoutCartIds, ['cart_guest_refreshed'])
     } finally {
+      renderCheckout?.unmount()
+      renderProvider?.unmount()
       if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
       else delete (globalThis as Record<string, unknown>).window
     }

@@ -187,6 +187,11 @@ describe('Item 301 Unit: Footer artwork and production checkout compatibility', 
         .map(m => m.id)
     assert.deepEqual(plans(bnplInvoice), installmentIds)
     assert.deepEqual(plans({ ...bnplInvoice, ocean_allowed: false }), [])
+    const legacy = { ...bnplInvoice, ocean_allowed: false, payment_config: { ...bnplInvoice.payment_config, legacy_installments: true } }
+    assert.deepEqual(plans(legacy), installmentIds)
+    assert.deepEqual(plans(legacy, 'CA'), [])
+    assert.equal(resolveInvoicePaymentMethods(legacy, false, 'US')
+      .find(m => m.id === 'pp_oceanpayment_oceanpayment')?.available, false)
     assert.deepEqual(plans(bnplInvoice, 'CA'), [])
     assert.deepEqual(plans({ ...bnplInvoice, currency_code: 'cad' }), [])
     for (const id of installmentIds) assert.equal(isInvoiceOceanProvider(id), true)
@@ -297,9 +302,11 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     payment_methods: [
       { id: 'pp_paypal_paypal', label: 'PayPal', enabled: true },
       { id: 'pp_oceanpayment_oceanpayment', label: 'Credit or Debit Card', enabled: true },
+      { id: 'pp_oceanpayment-applepay_oceanpayment', label: 'Apple Pay', enabled: true },
       { id: 'pp_oceanpayment-klarna_oceanpayment', label: 'Klarna', enabled: true },
       { id: 'pp_oceanpayment-afterpay_oceanpayment', label: 'Cash App Afterpay', enabled: true },
     ],
+    payment_config: { ocean_sandbox: true, applepay_enabled: true, applepay_hosted: true },
     payment_path: `/pay/${INVOICE_TOKEN_BNPL}`,
   }
 
@@ -549,54 +556,29 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     const page = await context.newPage()
     await stubCdnBadges(page)
 
-    // 1. Default active invoice (PayPal + Credit Card, 0 BNPL)
+    // The expanded card option displays the full set of card brands.
     await page.route('**/vendor/oceanpayment-*.js', route => route.fulfill({
       contentType: 'application/javascript',
-      body: `window.Oceanpayment={init(){
-        document.getElementById('oceanpayment-element').innerHTML='<iframe id="oceanpayment-iframe-card" srcdoc="test"></iframe>'
-      }}`,
+      body: `window.Oceanpayment = { init() {
+        const frame = document.createElement('iframe')
+        frame.id = 'oceanpayment-iframe-card'
+        frame.srcdoc = '<!doctype html><body>Local card form</body>'
+        document.getElementById('oceanpayment-element').replaceChildren(frame)
+      } }`,
     }))
     await page.goto(`${origin}/pay/${INVOICE_TOKEN_ACTIVE}`, { waitUntil: 'networkidle' })
-    const cardOption = page.getByTestId('invoice-method-pp_oceanpayment_oceanpayment')
-    await cardOption.check()
-    await page.locator('#invoice-ocean-panel img').first().waitFor()
-    await page.locator('#invoice-ocean-panel img').evaluateAll(images =>
-      Promise.all(images.map(image => (image as HTMLImageElement).decode())))
-
-    const activeState = await page.evaluate(() => {
-      const cardBtn = document.querySelector(
-        '[data-testid="invoice-method-pp_oceanpayment_oceanpayment"]'
-      )
-      const cardImgs = Array.from(
-        document.querySelectorAll<HTMLImageElement>(
-          '#invoice-ocean-panel img'
-        )
-      )
-      return {
-        cardText: cardBtn?.closest('label')?.textContent || '',
-        cardBadgeAlts: cardImgs.map((img) => img.getAttribute('alt') || ''),
-        cardBadgesLoaded: cardImgs.every((img) => img.complete && img.naturalWidth > 0),
-        hasKlarna: Boolean(
-          document.querySelector('[data-testid="invoice-method-pp_oceanpayment-klarna_oceanpayment"]')
-        ),
-        hasAfterpay: Boolean(
-          document.querySelector('[data-testid="invoice-method-pp_oceanpayment-afterpay_oceanpayment"]')
-        ),
-      }
-    })
-
-    assert.match(activeState.cardText, /Debit or Credit Card Payment/)
-    assert.deepEqual(activeState.cardBadgeAlts, [
+    assert.equal(await page.locator('footer').count(), 0)
+    assert.equal(await page.getByTestId('invoice-total-due').innerText(), '$650.00')
+    for (const id of installmentIds) assert.equal(await page.getByTestId('invoice-method-' + id).count(), 0)
+    const card = page.getByRole('radio', { name: 'Debit or Credit Card Payment' })
+    await card.check()
+    await page.getByRole('button', { name: 'Pay for order' }).waitFor()
+    assert.ok(await card.isChecked())
+    const badges = page.locator('#invoice-ocean-panel img')
+    assert.deepEqual(await badges.evaluateAll(images => images.map(img => img.getAttribute('alt'))), [
       'VISA', 'Mastercard', 'Maestro', 'American', 'Electron', 'JCB', 'Diners', 'Discover', 'UnionPay',
     ])
-    assert.equal(activeState.cardBadgesLoaded, true)
-    assert.equal(activeState.hasKlarna, false)
-    assert.equal(activeState.hasAfterpay, false)
-
-    assert.equal(await cardOption.isChecked(), true)
-    await page.locator('#oceanpayment-iframe-card').waitFor()
-    await page.getByTestId('invoice-pay-button').filter({ hasText: 'Pay for order' }).waitFor()
-    assert.match(await page.locator('main').innerText(), /\$650\.00/)
+    await badges.evaluateAll(images => Promise.all(images.map(img => (img as HTMLImageElement).decode())))
 
     // 2. Eligible BNPL-enabled backend payload
     await page.goto(`${origin}/pay/${INVOICE_TOKEN_BNPL}`, { waitUntil: 'networkidle' })
@@ -617,19 +599,105 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     assert.equal(await afterpayBtn.isDisabled(), false)
     for (const [button, name] of [[klarnaBtn, 'Klarna'], [afterpayBtn, 'Afterpay']] as const) {
       await button.check()
-      assert.match(await button.locator('..').innerText(), new RegExp(name))
-      await page.getByText('Continue with ' + name + ' to view your payment options.').waitFor()
-      assert.equal(await button.isChecked(), true)
+      await page.getByText(`Continue with ${name} to view your payment options.`, { exact: true }).waitFor()
+      await page.getByRole('button', { name: 'Pay for order' }).waitFor()
+      assert.ok(await button.isChecked())
+    }
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const [provider, asset] of [
+        ['pp_paypal_paypal', '/brand/checkout/paypal.svg'],
+        ['pp_oceanpayment_oceanpayment', '/brand/checkout/VISA.png'],
+        ['pp_oceanpayment-applepay_oceanpayment', '/brand/checkout/applepay.svg'],
+        ['pp_oceanpayment-klarna_oceanpayment', '/brand/klarna.svg'],
+        ['pp_oceanpayment-afterpay_oceanpayment', '/brand/checkout/cash.svg'],
+      ]) {
+        const option = page.locator('label').filter({ has: page.getByTestId('invoice-method-' + provider) })
+        const logo = option.locator(`img[src="${asset}"]`)
+        await logo.scrollIntoViewIfNeeded()
+        assert.equal(await logo.isVisible(), true)
+        await logo.evaluate(image => (image as HTMLImageElement).decode())
+        const rowBounds = (await option.boundingBox())!
+        const logoBounds = (await logo.boundingBox())!
+        assert.ok(logoBounds.x >= rowBounds.x && logoBounds.x + logoBounds.width <= rowBounds.x + rowBounds.width)
+      }
     }
 
     // 3. The custom payment card keeps its own supported methods and copy.
     await page.goto(`${origin}/pay/${CARD_TOKEN}`, { waitUntil: 'networkidle' })
     const selectorCard = page.getByRole('button', { name: /Credit or Debit Card/ })
     await selectorCard.waitFor()
-    assert.match(await selectorCard.innerText(), /Visa, Mastercard, American Express/)
+    assert.match(await selectorCard.innerText(), /Visa, Mastercard, and American Express/)
     assert.equal(await page.locator('text=Klarna').count(), 0)
     assert.equal(await page.locator('text=Afterpay').count(), 0)
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const [label, asset] of [
+        [/PayPal.*Pay in full or Pay in 4 with PayPal/, '/brand/checkout/paypal.svg'],
+        [/Credit or Debit Card/, '/brand/checkout/VISA.png'],
+        [/Apple Pay/, '/brand/checkout/applepay.svg'],
+      ] as const) {
+        const logo = page.getByRole('button', { name: label }).locator(`img[src="${asset}"]`)
+        assert.equal(await logo.isVisible(), true)
+        await logo.evaluate(image => (image as HTMLImageElement).decode())
+      }
+    }
 
+    await context.close()
+  })
+
+  it('checks cancellation on browser Back and PayPal return before another payment can start', async () => {
+    const context = await browser!.newContext({ viewport: { width: 1280, height: 900 } })
+    const page = await context.newPage()
+    await stubCdnBadges(page)
+    const paymentPage = `${origin}/pay/${CARD_TOKEN}`
+    const approvalPage = 'https://www.sandbox.paypal.com/checkoutnow?token=local-test'
+    const refs = ['rt_' + 'A'.repeat(43), 'rt_' + 'B'.repeat(43)]
+    const attempts: string[] = []
+    const returnChecks: unknown[] = []
+    let status = 'pending'
+    await page.route(approvalPage, route => route.fulfill({ contentType: 'text/html', body: '<h1>PayPal test checkout</h1>' }))
+    await page.route(`**/store/payment-cards/${CARD_TOKEN}/payment-intents`, async route => {
+      if (route.request().method() === 'OPTIONS') return route.fallback()
+      const ref = refs[attempts.length]
+      attempts.push(route.request().postDataJSON().idempotency_key)
+      await route.fulfill({ json: {
+        id: 'test-intent-' + attempts.length, return_ref: ref, status: 'pending_gateway',
+        payment_provider: 'paypal_ppcp', session: { approval_url: approvalPage },
+      }, headers: { 'access-control-allow-origin': '*' } })
+    })
+    await page.route('**/store/payment-cards/returns/confirm', async route => {
+      if (route.request().method() === 'OPTIONS') return route.fallback()
+      returnChecks.push(route.request().postDataJSON())
+      await route.fulfill({ json: { status }, headers: { 'access-control-allow-origin': '*' } })
+    })
+
+    await page.goto(paymentPage)
+    const pay = page.getByRole('button', { name: 'Pay $450.00 Securely' })
+    const cardMethod = page.getByRole('button', { name: /Credit or Debit Card/ })
+    await pay.click()
+    await page.waitForURL(approvalPage)
+    await page.goBack()
+    await page.getByText(/Your previous payment is still being confirmed/).waitFor()
+    assert.equal(await pay.isDisabled(), true)
+    assert.equal(await cardMethod.isDisabled(), true)
+    assert.deepEqual(returnChecks, [{ return_ref: refs[0], cancelled: true }])
+
+    status = 'cancelled'
+    await page.getByRole('button', { name: 'Refresh Status' }).click()
+    await cardMethod.click()
+    await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
+    await page.getByRole('button', { name: /PayPal.*Pay in full or Pay in 4 with PayPal/ }).click()
+    await pay.click()
+    await page.waitForURL(approvalPage)
+    assert.equal(new Set(attempts).size, 2)
+
+    await page.goto(`${origin}/pay/return?ref=${refs[1]}&target=card&cancelled=1&token=local-test`)
+    await page.waitForURL(paymentPage)
+    await cardMethod.click()
+    await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
+    assert.deepEqual(returnChecks.at(-1), { return_ref: refs[1], cancelled: true })
     await context.close()
   })
 })

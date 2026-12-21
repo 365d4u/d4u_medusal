@@ -1,12 +1,15 @@
 import Image from 'next/image'
 import { installmentMethod } from '@/lib/installments'
 
-export function InstallmentBadge({ provider }: { provider: string }) {
+const cardBrands = ['VISA', 'Mastercard', 'Maestro', 'American', 'Electron', 'JCB', 'Diners', 'Discover', 'UnionPay']
+const compactCardBrands = ['VISA', 'Mastercard', 'American']
+
+export function InstallmentBadge({ provider, compact = false }: { provider: string; compact?: boolean }) {
   const method = installmentMethod(provider)
   if (provider === 'pp_oceanpayment_oceanpayment') return (
     <span className="inline-flex flex-wrap gap-1.5 items-center">
-      {['VISA','Mastercard','Maestro','American','Electron','JCB','Diners','Discover','UnionPay'].map(name=>
-        <Image key={name} src={`/brand/checkout/${name}.png`} alt={name} unoptimized width={25} height={16} className="h-3.5 w-auto" />)}
+      {(compact ? compactCardBrands : cardBrands).map(name =>
+        <Image key={name} src={`/brand/checkout/${name}.png`} alt={compact ? '' : name} unoptimized width={25} height={16} className="h-3.5 w-auto" />)}
     </span>
   )
   if (provider === 'pp_oceanpayment-applepay_oceanpayment') return <Image alt="" unoptimized width={38} height={24} src="/brand/checkout/applepay.svg" />

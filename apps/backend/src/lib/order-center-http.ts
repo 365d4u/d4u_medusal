@@ -42,10 +42,12 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
         return res.status(202).json(replay)
       }
       if (mode==='action') {
+        if (area==='admin' && !access.manage)
+          throw new ContractValidationError('ORDER_ACCESS_DENIED','Order access denied')
         if (Object.keys(req.query).length) throw new ContractValidationError('INVALID_ORDER_ACTION','Unexpected query')
         const grant=req.staff_grant
         const actor: Actor=area==='store' ? {type:'customer',id:access.customerId!}
-          : {type:'staff',id:req.auth_context.actor_id,is_superadmin:grant?.super_admin===true,
+          : {type:'staff',id:req.auth_context.actor_id,is_superadmin:grant?.super_admin===true,can_supervise:grant?.can_supervise,
             role:grant?.super_admin?'admin':grant?.custom_order_role??'staff'}
         const result=await executeOrderCommand(customizationRuntime(req.scope),req.scope,actor,access,req.params.id,req.body,req.ip)
         return res.status(result.status==='pending'?202:200).json({receipt:result})
@@ -55,7 +57,9 @@ export function orderCenterEndpoint(area: Area, mode: 'list' | 'detail' | 'actio
         throw new ContractValidationError('INVALID_ORDER_QUERY', 'Expected an order ID only')
       const query = parseOrderQuery(req.query)
       const { reader } = customizationRuntime(req.scope)
-      const result = await readOrderCenter(reader, access, query, id)
+      // This additional scope is only passed to reads. Commands retain their original kinds.
+      const result = await readOrderCenter(reader, area==='admin' && !access.manage
+        ? {...access,readSelfServe:true} : access, query, id)
       return res.status(200).json(result)
     } catch (error) {
       if (error instanceof UnpaidShippingBills) return res.status(409).json(error.response())

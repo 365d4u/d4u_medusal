@@ -81,20 +81,18 @@ export default function TermsConditionsPage() {
 
           {section.id === 'messaging-terms' ? (
             <p className="m-0 pt-1">
-              By providing your phone number during conversations with 365D4U through
-              Instagram, WhatsApp, or customer support channels, you explicitly agree to
-              receive SMS messages from 365D4U regarding your inquiry, order updates, design
-              updates, shipping updates, and customer support. Review our dedicated{' '}
+              SMS consent is optional and is not a condition of purchase or service. You
+              may manage your messaging preferences on our dedicated{' '}
               <Link
                 href="/sms-consent"
                 prefetch={false}
                 className="font-medium text-[#0B0B0B] underline underline-offset-4"
               >
-                SMS Consent Policy
+                SMS Consent
               </Link>{' '}
-              and{' '}
+              page and review our{' '}
               <Link
-                href="/privacy-policy"
+                href="/privacy-policy#section-10"
                 prefetch={false}
                 className="font-medium text-[#0B0B0B] underline underline-offset-4"
               >

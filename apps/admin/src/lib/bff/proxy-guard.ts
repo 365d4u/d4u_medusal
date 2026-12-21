@@ -14,6 +14,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'order-management',
   'legacy-orders',
   'invoices',
+  'payment-bills',
   'shipping-fee-bills',
   'payment-reconciliation',
   'customers',
@@ -24,6 +25,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'inventory-items',
   'stock-locations',
   'r2-video-upload',
+  'r2-media-upload',
   'staff-access',
   'users',
   'stores',
@@ -44,6 +46,7 @@ export type ProxyPathValidationResult =
 const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f\\]/
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i
 const PROTOCOL_LIKE_RE = /^[a-z][a-z0-9+.-]*:/i
+const SELF_SERVE_BILL_KEY_RE = /^self_serve_deposit:co_[A-Za-z0-9_-]{1,125}$/
 
 export function validateAdminProxySegments(
   segments: readonly string[] | undefined | null
@@ -76,6 +79,10 @@ export function validateAdminProxySegments(
         message: 'Empty path segment is not allowed.',
       }
     }
+    const isAllowedDepositBillKey =
+      normalized.length === 1 &&
+      normalized[0] === 'payment-bills' &&
+      SELF_SERVE_BILL_KEY_RE.test(seg)
     if (
       seg === '.' ||
       seg === '..' ||
@@ -86,7 +93,7 @@ export function validateAdminProxySegments(
       seg.includes('@') ||
       CONTROL_OR_SPACE_RE.test(seg) ||
       ENCODED_TRAVERSAL_RE.test(seg) ||
-      PROTOCOL_LIKE_RE.test(seg)
+      (!isAllowedDepositBillKey && PROTOCOL_LIKE_RE.test(seg))
     ) {
       return {
         ok: false,
@@ -105,6 +112,27 @@ export function validateAdminProxySegments(
       status: 403,
       code: 'PROXY_PREFIX_FORBIDDEN',
       message: `Upstream admin prefix "${prefix}" is not allowlisted.`,
+    }
+  }
+
+  if (prefix === 'r2-media-upload') {
+    const action = normalized[1]
+    if (normalized.length !== 2 || (action !== 'prepare' && action !== 'complete')) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Only POST r2-media-upload/prepare and r2-media-upload/complete are allowlisted.',
+      }
+    }
+  }
+
+  if (prefix === 'r2-video-upload' && normalized.length !== 1) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'PROXY_PREFIX_FORBIDDEN',
+      message: 'Only exact POST r2-video-upload is allowlisted.',
     }
   }
 

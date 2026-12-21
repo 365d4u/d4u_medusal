@@ -48,6 +48,7 @@ module.exports = defineConfig({
     { resolve: '@medusajs/medusa/file', options: { providers: [mediaFileProvider()] } },
     { resolve: "./src/modules/staff-iam" },
     { resolve: "./src/modules/legacy-content" },
+    { resolve: "./src/modules/sms-consent" },
     { resolve: "./src/modules/customization" },
     { resolve: "./src/modules/tracking" },
     { resolve: "./src/modules/customer-account" },

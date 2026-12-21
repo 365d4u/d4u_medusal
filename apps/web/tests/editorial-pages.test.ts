@@ -392,6 +392,14 @@ describe('Step 2B-2a strict R2 media allowlist and zero raw HTML injection', () 
 })
 
 describe('Step 2B-2a FAQPage JSON-LD XSS escaping and robots.ts rules', () => {
+  it('includes installment options and eligibility in the payment FAQ and its structured answer', () => {
+    const payment = FAQ_ITEMS.find(item => item.id === 'payment-methods')!
+    const answer = buildFaqJsonLd().mainEntity.find(item => item.name === payment.question)!.acceptedAnswer.text
+    for (const term of ['Klarna', 'Cash App Afterpay', 'Pay in 4', 'eligible U.S. orders in USD', 'provider approval']) {
+      assert.ok(answer.includes(term))
+    }
+  })
+
   it('generates valid FAQPage JSON-LD and escapes HTML/script breakouts cleanly', () => {
     const faqLd = buildFaqJsonLd()
     assert.equal(faqLd['@context'], 'https://schema.org')

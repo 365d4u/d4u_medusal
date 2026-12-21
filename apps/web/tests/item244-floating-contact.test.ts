@@ -111,8 +111,8 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     assert.equal(SITE_CONTACT_CONFIG.email.displayValue, 'support@365d4u.com')
     assert.equal(SITE_CONTACT_CONFIG.email.href, 'mailto:support@365d4u.com')
 
-    assert.equal(SITE_CONTACT_CONFIG.instagram.displayValue, '@custom365d')
-    assert.equal(SITE_CONTACT_CONFIG.instagram.href, 'https://instagram.com/custom365d')
+    assert.equal(SITE_CONTACT_CONFIG.instagram.displayValue, '@365d4u')
+    assert.equal(SITE_CONTACT_CONFIG.instagram.href, 'https://www.instagram.com/365d4u/')
 
     // Floating widget channels ordered: iMessage/SMS, WhatsApp, Call Us
     assert.deepEqual(
@@ -129,7 +129,7 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     assert.equal(byId.get('phone')?.href, 'tel:+16173097891')
     assert.equal(byId.get('phone')?.value, '+1 (617) 309-7891')
     assert.equal(byId.get('email')?.href, 'mailto:support@365d4u.com')
-    assert.equal(byId.get('instagram')?.href, 'https://instagram.com/custom365d')
+    assert.equal(byId.get('instagram')?.href, 'https://www.instagram.com/365d4u/')
   })
 
   it('enforces silent route hiding and layout mode classification across storefront routes', () => {
@@ -1977,7 +1977,8 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.match(bodyText, /\+1 \(617\) 309-7363/)
     assert.match(bodyText, /\+1 \(617\) 309-7891/)
     assert.match(bodyText, /support@365d4u\.com/)
-    assert.match(bodyText, /@custom365d/)
+    assert.equal(await page.locator('main a[href="https://www.instagram.com/365d4u/"]').getByText('@365d4u', { exact: true }).count(), 1)
+    assert.equal(await page.locator('footer a[href="https://www.instagram.com/365d4u/"]').count(), 1)
     assert.equal(await page.locator('main a[href="mailto:support@365d4u.com"]').count(), 1)
     assert.equal(await page.locator('footer a[href="mailto:support@365d4u.com"]').innerText(), 'support@365d4u.com')
 

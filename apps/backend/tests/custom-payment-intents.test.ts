@@ -7,7 +7,7 @@ import { clerk, finance, admin, fixture } from './customization-fixture'
 import { verifyInterruptedRecovery, verifyConcurrentCapture } from './custom-recovery-cases'
 import { billing, protocolFixture } from './custom-gateway-fixture'
 import { oceanHostedSessionFields, oceanSessionFields } from '../src/modules/oceanpayment/session'
-import { createPaymentIntent, capturePaymentIntent, confirmCustomWebhook, getIntent, recoverCapturedIntents } from '../src/workflows/customization/intents'
+import { createPaymentIntent, capturePaymentIntent, confirmCustomWebhook, confirmPaymentReturn, getIntent, recoverCapturedIntents } from '../src/workflows/customization/intents'
 import { refundOrder, refundUnallocatedIntent, recoverPendingRefunds, closePendingRefund } from '../src/workflows/customization/refunds'
 import { recordCustomPayment } from '../src/workflows/customization/payments'
 import { orderDetail } from '../src/modules/customization/queries'
@@ -150,6 +150,80 @@ test('Only issued prices reach the gateway, with required items and a single set
   assert.deepEqual(paid.deselected_order_ids,[b.id])
   await assert.rejects(session(issued.access_token,'again',{},holder),{httpStatus:409})
   assert.equal(psp.orders.size,1)
+})
+
+test('Returning from unapproved PayPal retires only that intent and allows a fresh card checkout', async t => {
+  const { rt, pg, draft, card, session, capture, psp } = await setup(t)
+  const order = await draft()
+  const issued = await card([{ custom_order_id: order.id, amount_cents: 500 }])
+  const intent = await session(issued.access_token, 'paypal-return', {}, holder)
+  const paypal = psp.orders.get(intent.session!.order_id)!
+  paypal.status = 'CREATED'
+  const cancel = () => confirmPaymentReturn(rt, { actor: holder, body: { return_ref: intent.return_ref, cancelled: true } })
+  assert.deepEqual(await cancel(), { status: 'cancelled' })
+  assert.deepEqual(await cancel(), { status: 'cancelled' })
+  assert.equal((await getIntent(pg, intent.id)).failure_code, 'CUSTOMER_CANCELLED')
+
+  paypal.status = 'APPROVED'
+  await assert.rejects(capture(intent.id, holder, issued.access_token), { httpStatus: 409 })
+  assert.equal(psp.operations.filter(path => path.endsWith('/capture')).length, 0)
+  const replacement = await session(issued.access_token, 'card-return', { payment_provider: 'ocean_card', billing_address: billing }, holder)
+  assert.equal(replacement.session?.method, 'Credit Card')
+  assert.equal(replacement.amount_cents, 500)
+  assert.equal((await getOrder(pg, order.id)).paid_total_cents, 0)
+})
+
+test('Cancellation does not supersede a concurrent or completed PayPal capture', async t => {
+  const { rt, pg, draft, card, session, psp } = await setup(t)
+  const order = await draft()
+  const issued = await card([{ custom_order_id: order.id, amount_cents: 500 }])
+  const intent = await session(issued.access_token, 'race-return', {}, holder)
+  const paypal = psp.orders.get(intent.session!.order_id)!
+  paypal.status = 'CREATED'
+  rt.intentGateway = {
+    ...psp.gateway,
+    async cancelUnpaid(row) {
+      const unpaid = await psp.gateway.cancelUnpaid(row)
+      paypal.status = 'APPROVED'
+      await pg.query(`UPDATE d4u_custom_payment_intent
+        SET capture_lease_until=now()+interval '1 minute',version=version+1 WHERE id=$1`, [row.id])
+      return unpaid
+    },
+  }
+  const cancel = () => confirmPaymentReturn(rt, { actor: holder,
+    body: { return_ref: intent.return_ref, provider_token: paypal.id, cancelled: true } })
+  assert.deepEqual(await cancel(), { status: 'pending' })
+  assert.equal((await getIntent(pg, intent.id)).status, 'pending_gateway')
+  psp.paypalNotice(paypal.id)
+  assert.equal((await cancel()).status, 'settled')
+  assert.equal((await getOrder(pg, order.id)).paid_total_cents, 500)
+  assert.equal(psp.operations.filter(path => path.endsWith('/capture')).length, 0)
+})
+
+test('A returned Oceanpayment session requires a verified result to release the payment card', async t => {
+  const { rt, pg, draft, card, session, psp } = await setup(t)
+  const order = await draft()
+  const issued = await card([{ custom_order_id: order.id, amount_cents: 500 }])
+  for (const provider of ['ocean_card', 'ocean_applepay']) {
+    const intent = await session(issued.access_token, provider, { payment_provider: provider, billing_address: billing }, holder)
+    const cancel = () => confirmPaymentReturn(rt, { actor: holder, body: { return_ref: intent.return_ref, cancelled: true } })
+    assert.deepEqual(await cancel(), { status: 'pending' })
+    const { account, terminal, order_number } = intent.session!.fields
+    psp.oceanOrders.set(order_number, { account, terminal, order_number, payment_results: '2', payment_id: '' })
+    psp.calls.forgedQuery = true
+    await assert.rejects(cancel(), { code: 'GATEWAY_UNAVAILABLE' })
+    assert.equal((await getIntent(pg, intent.id)).status, 'pending_gateway')
+    psp.calls.forgedQuery = false
+    assert.deepEqual(await cancel(), { status: 'cancelled' })
+    assert.equal((await getIntent(pg, intent.id)).status, 'cancelled')
+  }
+  const declined = await session(issued.access_token, 'declined-return', { payment_provider: 'ocean_card', billing_address: billing }, holder)
+  const { account, terminal, order_number } = declined.session!.fields
+  psp.oceanOrders.set(order_number, { account, terminal, order_number, order_currency: 'USD', order_amount: '5.00',
+    payment_results: '0', auth_status: '0', payment_id: 'test-declined' })
+  assert.deepEqual(await confirmPaymentReturn(rt, { actor: holder, body: { return_ref: declined.return_ref } }),
+    { status: 'cancelled' })
+  assert.equal((await getIntent(pg, declined.id)).status, 'cancelled')
 })
 
 test('Pre-upgrade edited intents cannot start a debit but verified historical receipts retain their allocation', async t => {

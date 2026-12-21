@@ -4,6 +4,11 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
 import type { HomepageCategoryBanner } from '@/lib/storefront-api'
+import { CardNavigationFeedback } from './CardNavigationFeedback'
+import {
+  LazyAmbientVideo,
+  useViewportMediaPreferences,
+} from './LazyAmbientVideo'
 
 export interface CategoryShowcaseProps {
   banners: HomepageCategoryBanner[]
@@ -12,9 +17,12 @@ export interface CategoryShowcaseProps {
 /**
  * 1:1 faithful replica of the original `.category` stacked full-width cinematic banner
  * showcase (`Chain`, `Multiple Letters`, `Full&Semi Rings`).
+ * Keeps SSR `<picture>` posters (`loading="lazy"`), defers video src attachment to
+ * near-viewport via `IntersectionObserver`, and avoids loading desktop video on mobile.
  */
 export function CategoryShowcase({ banners }: CategoryShowcaseProps) {
   const [failedVideos, setFailedVideos] = useState<Record<string, boolean>>({})
+  const mediaPrefs = useViewportMediaPreferences()
 
   if (banners.length === 0) return null
 
@@ -33,8 +41,21 @@ export function CategoryShowcase({ banners }: CategoryShowcaseProps) {
         {banners.map((banner) => {
           const desktopPoster = banner.desktopImage || PLACEHOLDER_JEWELRY_IMAGE
           const mobilePoster = banner.mobileImage || desktopPoster
-          const videoUrl = banner.desktopVideo || banner.mobileVideo
+          const videoUrl =
+            mediaPrefs.isDesktop === true
+              ? banner.desktopVideo
+              : mediaPrefs.isDesktop === false
+                ? banner.mobileVideo
+                : null
+          const activePoster =
+            mediaPrefs.isDesktop === true ? desktopPoster : mobilePoster
           const videoFailed = Boolean(failedVideos[banner.id])
+          const shouldMountVideo = Boolean(
+            videoUrl &&
+              !videoFailed &&
+              !mediaPrefs.saveData &&
+              !mediaPrefs.prefersReducedMotion
+          )
 
           return (
             <div
@@ -45,8 +66,9 @@ export function CategoryShowcase({ banners }: CategoryShowcaseProps) {
                 href={banner.href}
                 prefetch={false}
                 aria-label={banner.name}
-                className="relative block overflow-hidden rounded-none md:rounded-[16px] bg-black"
+                className="relative block overflow-hidden rounded-none md:rounded-[16px] bg-black transition-transform duration-150 active:scale-[0.995] motion-reduce:active:scale-100"
               >
+                <CardNavigationFeedback />
                 {/* Crisp responsive banner artwork underneath */}
                 <picture className="block w-full">
                   <source media="(max-width: 767px)" srcSet={mobilePoster} />
@@ -54,26 +76,23 @@ export function CategoryShowcase({ banners }: CategoryShowcaseProps) {
                   <img
                     src={desktopPoster}
                     alt={banner.name}
-                    loading="eager"
+                    loading="lazy"
                     decoding="async"
                     className="w-full h-auto block object-cover"
                   />
                 </picture>
 
-                {/* Subtle looping banner video overlay when available */}
-                {videoUrl && !videoFailed ? (
-                  <video
+                {/* Near-viewport lazy looping banner video overlay when available */}
+                {shouldMountVideo && videoUrl ? (
+                  <LazyAmbientVideo
+                    key={`${banner.id}-${mediaPrefs.isDesktop ? 'pc' : 'mb'}`}
                     src={videoUrl}
-                    poster={desktopPoster}
-                    playsInline
-                    muted
-                    autoPlay
-                    loop
-                    preload="metadata"
+                    poster={activePoster}
+                    preferences={mediaPrefs}
                     onError={() =>
                       setFailedVideos((prev) => ({ ...prev, [banner.id]: true }))
                     }
-                    className="absolute inset-0 w-full h-full object-cover"
+                    className="absolute inset-0 w-full h-full object-cover block"
                   />
                 ) : null}
               </Link>

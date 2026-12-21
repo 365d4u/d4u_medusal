@@ -4,8 +4,10 @@ import type { GatewayNotification, GatewaySession, PaymentIntent, VerifiedCaptur
 import { customProviders } from '../../adapters/custom-payment-gateway'
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
 import { oceanHostedBillingFields } from '../../modules/oceanpayment/session'
+import { installmentItems } from '../../modules/oceanpayment/installments'
+import { intentProviderSql, isOceanInstallment, storedProvider } from '../../modules/customization/payment-provider'
 import { sha256, sameOriginReturnPath } from '../../modules/payment-shared/security'
-import { assertNonEmptyString, isSimpleEmail, type PaymentReturnResult, ContractErrorCode, ContractValidationError } from '../../shared/contracts'
+import { assertNonEmptyString, formatCentsToMajorString, isSimpleEmail, paymentTargetId, type PaymentReturnResult, ContractErrorCode, ContractValidationError } from '../../shared/contracts'
 import { assertMutable, conflict, CustomizationError, forbidden, getCard, getOrder, insert, newId, notFound, requireDirectPaymentAccess, update,
   type Connection, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
 import { requirePaidReceipt, progress } from '../../modules/customization/queries'
@@ -18,7 +20,10 @@ export function intentGateway(rt: CustomizationRuntime) {
   if (!rt.intentGateway) throw new CustomizationError(503, 'GATEWAY_UNAVAILABLE', 'Payment gateway is unavailable')
   return rt.intentGateway
 }
-function normalized(row: PaymentIntent): PaymentIntent { return { ...row, amount_cents: Number(row.amount_cents) } }
+function normalized(row: PaymentIntent): PaymentIntent {
+  const provider = row.payment_provider === 'ocean_card' && isOceanInstallment(row.payment_method) ? row.payment_method : row.payment_provider
+  return { ...row, payment_provider: provider, amount_cents: Number(row.amount_cents) }
+}
 export async function getIntent(db: Connection, id: string, lock = false) {
   const row = (await db.query<PaymentIntent>('SELECT * FROM d4u_custom_payment_intent WHERE id=$1 AND deleted_at IS NULL' +
     (lock ? ' FOR UPDATE' : ''), [id])).rows[0] ?? notFound()
@@ -108,7 +113,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   if (!customProviders.includes(provider)) invalid('Unsupported payment provider')
   const key = assertNonEmptyString(body.idempotency_key, 'idempotency_key', ContractErrorCode.IDEMPOTENCY_KEY_REQUIRED)
   if (key.length > 200) invalid('Invalid idempotency key')
-  const mode = body.payment_mode === undefined ? (provider === 'paypal_pay_in_4' ? 'installment' : 'partial') : body.payment_mode
+  const plan = isOceanInstallment(provider)
+  const mode = body.payment_mode === undefined ? (provider === 'paypal_pay_in_4' || plan ? 'installment' : 'partial') : body.payment_mode
   const path = returnPath(body.return_path)
   if (card && decodeURIComponent(path).includes(card.access_token)) invalid('Return path contains a private credential')
   const hostedOcean = isOcean(provider)
@@ -117,6 +123,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   const billingEmail = card ? billing.email : target.customer_email
   if (hostedOcean && (!isSimpleEmail(billingEmail) || !oceanHostedBillingFields(billing, billingEmail, ip)))
     invalid('Invalid Oceanpayment billing details')
+  if (plan && (target.currency_code.toLowerCase() !== 'usd' || billing.country_code.toUpperCase() !== 'US'))
+    invalid('Installments require USD and a US billing address')
   const amount = card ? undefined : body.amount_cents
   if (card && (body.amount_cents !== undefined || body.expected_version !== undefined)) invalid('Use card allocations for this target')
   if (!card && (body.selected_order_ids !== undefined || body.amount_overrides_cents !== undefined)) invalid('Selection requires a payment card')
@@ -165,7 +173,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
       return normalized(await insert<PaymentIntent>(tx, 'payment_intent', { id, return_token_hash: sha256(returnRef(rt, id)), intent_no: newId('d4u_ci'),
         target_type: card ? 'payment_card' : 'custom_order', [targetColumn]: target.id, customer_id: target.customer_id,
         customer_email: target.customer_email, amount_cents: total, raw_amount_cents: JSON.stringify({ value: String(total), precision: 20 }),
-        currency_code: target.currency_code, payment_provider: provider, payment_mode: mode, payment_method: provider,
+        currency_code: target.currency_code, payment_provider: storedProvider(provider), payment_mode: mode, payment_method: provider,
         selected_order_ids_json: selected, amount_overrides_json: overrides, order_versions_json: versions, return_path: path,
         idempotency_key: key, request_fingerprint: fingerprint, payment_config_version: config.version, environment_config_json: config.environmentSnapshot ?? null,
         expires_at: new Date(Math.min(Date.now() + 30*60_000, card?.expires_at ? new Date(card.expires_at).getTime() : Infinity)) }))
@@ -180,13 +188,30 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     }
     return intentView(rt, intent)
   }
-  // All concurrent/retried creations use the same PSP request ID and pinned revision.
+  // sendTrade creates a payable trade. Only one caller may issue it for this
+  // intent, without holding a database transaction during the network call.
+  if (plan) {
+    const lease = await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent
+      SET capture_lease_until=clock_timestamp()+interval '1 minute',version=version+1,updated_at=now()
+      WHERE id=$1 AND status IN ('created','failed') AND provider_session_id IS NULL
+      AND (capture_lease_until IS NULL OR capture_lease_until<=clock_timestamp()) RETURNING id`, [intent!.id]))
+    if (!lease.rows.length) throw new CustomizationError(409, 'SESSION_NOT_READY', 'The gateway session is being created')
+  }
   let session
-  try { session = await gateway.createSession(sessionIntent(rt, intent), billing, ip) }
-  catch (error) {
-    if (error instanceof CustomizationError && error.code === 'PAYMENT_CONFIG_UNAVAILABLE') throw error
+  try {
+    const items = plan && card ? installmentItems({ items: card.items_json
+      .filter(item => selected.includes(paymentTargetId(item)))
+      .map(item => ({ id: item.item_type === 'shipping_fee_bill' ? item.bill_no : item.custom_order_no,
+        title: item.label, quantity: 1, unit_price: formatCentsToMajorString(item.suggested_amount_cents) })) }) : undefined
+    session = await gateway.createSession(sessionIntent(rt, intent), billing, ip, items)
+  } catch (error) {
+    if (error instanceof CustomizationError && error.code === 'PAYMENT_CONFIG_UNAVAILABLE') {
+      if (plan) await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET capture_lease_until=NULL
+        WHERE id=$1 AND status IN ('created','failed')`, [intent!.id]))
+      throw error
+    }
     await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET status='failed',failure_code='SESSION_FAILED',
-      failure_reason='Gateway session unavailable',version=version+1,updated_at=now() WHERE id=$1 AND status IN ('created','failed')`, [intent!.id]))
+      failure_reason='Gateway session unavailable',capture_lease_until=NULL,version=version+1,updated_at=now() WHERE id=$1 AND status IN ('created','failed')`, [intent!.id]))
     const saved = await getIntent(rt.reader, intent.id)
     const current = await checkoutIntent(rt, saved)
     if (current.provider_session_id && !hasLegacyOceanSession(current)) return intentView(rt, current)
@@ -243,6 +268,7 @@ async function saveSession(rt: CustomizationRuntime, id: string, session: Gatewa
       session = { ...session, checkout: { ...session.checkout, fields: { ...session.checkout.fields, backUrl: url.href } } }
     }
     return normalized(await update<PaymentIntent>(tx, 'payment_intent', current.id, { status: 'pending_gateway',
+      ...(isOceanInstallment(current.payment_provider) && { capture_lease_until: null }),
       provider_session_id: session.id, gateway_session_json: session, failure_code: null, failure_reason: null }))
   })
 }
@@ -288,7 +314,7 @@ async function allocate(rt: CustomizationRuntime, tx: Transaction, i: PaymentInt
 }
 
 async function markUnallocated(tx: Transaction, i: PaymentIntent, code: string) {
-  await updateCustomEvidence(tx,i,'manual_resolution_required',code)
+  await updateCustomEvidence(tx,{ ...i, payment_provider: storedProvider(i.payment_provider) },'manual_resolution_required',code)
   const failed = await update<PaymentIntent>(tx, 'payment_intent', i.id, { status: 'unallocated_needs_refund',
     failure_code: code, failure_reason: 'Captured payment could not be allocated to its original target' })
   await tx.eventSink.append(tx, [paymentEvent('custom_payment_intent', i.id, 'custom_payment_intent.unallocated_needs_refund',
@@ -330,7 +356,7 @@ async function rememberCapture(rt: CustomizationRuntime, id: string, capture: Ve
       const exception = await insert<PaymentIntent>(tx, 'payment_intent', { id: exceptionId, intent_no: newId('exception'),
         source_intent_no: i.intent_no, target_type: i.target_type, custom_order_id: i.custom_order_id, payment_card_id: i.payment_card_id,
         customer_id: i.customer_id, customer_email: i.customer_email, currency_code: i.currency_code,
-        amount_cents: i.amount_cents, raw_amount_cents: i.raw_amount_cents, payment_provider: i.payment_provider, payment_mode: i.payment_mode,
+        amount_cents: i.amount_cents, raw_amount_cents: i.raw_amount_cents, payment_provider: storedProvider(i.payment_provider), payment_mode: i.payment_mode,
         selected_order_ids_json: i.selected_order_ids_json, amount_overrides_json: i.amount_overrides_json, order_versions_json: i.order_versions_json,
         return_path: i.return_path, request_fingerprint: i.request_fingerprint, idempotency_key: exceptionId,
         payment_config_version: i.payment_config_version, environment_config_json: i.environment_config_json, expires_at: i.expires_at, ...evidence })
@@ -423,8 +449,27 @@ export async function capturePaymentIntent(rt: CustomizationRuntime, { actor, id
   return confirm(rt, i)
 }
 
+async function cancelReturnedIntent(rt: CustomizationRuntime, i: PaymentIntent, closePending = true): Promise<boolean> {
+  if (!['pending_gateway','expired'].includes(i.status) || !i.provider_session_id ||
+      i.provider_payment_id || i.capture_lease_until) return false
+  try {
+    if (!await intentGateway(rt).cancelUnpaid(i, closePending)) return false
+  } catch (error) {
+    if (error instanceof CustomizationError) throw error
+    throw new CustomizationError(502, 'GATEWAY_UNAVAILABLE', 'Could not verify the payment cancellation')
+  }
+  // A concurrent capture starts under reserveCapture's lock and changes the version.
+  const result = await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent
+    SET status='cancelled',failure_code='CUSTOMER_CANCELLED',failure_reason=NULL,version=version+1,updated_at=now()
+    WHERE id=$1 AND version=$2 AND deleted_at IS NULL AND status IN ('pending_gateway','expired')
+    AND provider_payment_id IS NULL AND capture_lease_until IS NULL RETURNING id`, [i.id,i.version]))
+  return result.rows.length > 0
+}
+
 export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: Command): Promise<PaymentReturnResult> {
   if (typeof body.return_ref !== 'string' || !/^rt_[A-Za-z0-9_-]{43}$/.test(body.return_ref)) notFound()
+  if (body.cancelled !== undefined && typeof body.cancelled !== 'boolean') invalid('Invalid cancellation request')
+  const cancelling = body.cancelled === true
   for (const value of [body.provider_token, body.payer_id]) {
     if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > 200)) invalid('Invalid provider reference')
   }
@@ -434,7 +479,7 @@ export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: C
     throw new CustomizationError(401, 'AUTH_REQUIRED', 'Sign in to confirm this order')
   const settled = async () => ({ status: 'settled' as const, receipt: requirePaidReceipt(await getCard(rt.reader, row.payment_card_id!)) })
   if (row.status === 'settled') return settled()
-  if (['cancelled','expired'].includes(row.status)) return { status: 'cancelled' }
+  if (row.status === 'cancelled' || (!cancelling && row.status === 'expired')) return { status: 'cancelled' }
   if (row.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }
   if (row.status === 'failed') return { status: 'failed' }
   if (row.status === 'created') return { status: 'pending' }
@@ -442,19 +487,25 @@ export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: C
   if (paypal && body.provider_token !== undefined && body.provider_token !== row.provider_session_id)
     throw new CustomizationError(422, 'INVALID_PAYMENT_REFERENCE', 'Provider reference does not match')
   try {
+    if (cancelling && await cancelReturnedIntent(rt, normalized(row))) return { status: 'cancelled' }
     // Without PayPal's matching order token, observe only. A verified capture or
     // a signed Ocean sale can still be allocated after a WebView switch.
-    await confirm(rt, normalized(row), !paypal || body.provider_token === row.provider_session_id, true)
+    await confirm(rt, normalized(row), !cancelling && (!paypal || body.provider_token === row.provider_session_id), true)
     return settled()
   } catch (error) {
     if (!(error instanceof CustomizationError)) throw error
     if (error.code === 'PAYMENT_CANCELLED') return { status: 'cancelled' }
     if (error.code === 'UNALLOCATED_NEEDS_REFUND') return { status: 'unallocated_needs_refund' }
+    // Oceanpayment uses one browser return URL for both completed and declined checkouts.
+    if (!paypal && !cancelling && error.code === 'PAYMENT_FAILED' && await cancelReturnedIntent(rt, normalized(row), false))
+      return { status: 'cancelled' }
     if (['PAYMENT_FAILED','CAPTURE_REFUNDED'].includes(error.code)) return { status: 'failed' }
     if (!['PAYMENT_PENDING','SESSION_NOT_READY','PAYMENT_CONFLICT'].includes(error.code)) throw error
     const current = await getIntent(rt.reader, row.id)
     if (current.status === 'settled') return settled()
+    if (current.status === 'cancelled') return { status: 'cancelled' }
     if (current.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }
+    if (cancelling) return { status: 'pending' }
     const card = await getCard(rt.reader, row.payment_card_id)
     if (card.status !== 'open' || new Date(current.expires_at).getTime() <= Date.now()) return { status: 'cancelled' }
     return { status: 'pending' }
@@ -480,7 +531,7 @@ export async function confirmCustomWebhook(rt: CustomizationRuntime, kind: 'payp
 export async function confirmReferencedIntent(rt: CustomizationRuntime, target: string, card: boolean, body: Row, reference: string) {
   const column = card ? 'payment_card_id' : 'custom_order_id'
   const row = (await rt.reader.query<PaymentIntent>('SELECT * FROM d4u_custom_payment_intent WHERE ' + column +
-    '=$1 AND idempotency_key=$2 AND payment_provider=$3 AND deleted_at IS NULL', [target, body.idempotency_key, body.payment_provider])).rows[0]
+    `=$1 AND idempotency_key=$2 AND ${intentProviderSql}=$3 AND deleted_at IS NULL`, [target, body.idempotency_key, body.payment_provider])).rows[0]
   if (!row || ![row.id,row.intent_no,row.provider_session_id,row.provider_payment_id].includes(reference))
     throw new CustomizationError(422, 'INVALID_PAYMENT_REFERENCE', 'A bound payment session is required')
   if ((!card && Number(row.amount_cents) !== body.amount_cents) || (body.payment_mode && body.payment_mode !== row.payment_mode) ||

@@ -1267,7 +1267,7 @@ const STAFF_PAGE_LABELS: Record<string, { zh: string; en: string }> = {
   reviews: { zh: '店铺评价管理', en: 'Store Reviews' },
   'product-reviews': { zh: '商品问答与评论', en: 'Product Comments' },
   'store-settings': { zh: '店铺与支付配置', en: 'Store Settings' },
-  invoices: { zh: '历史发票归档', en: 'Invoices' },
+  invoices: { zh: '支付账单', en: 'Payment Bills' },
   'custom-orders': { zh: '定制订单与收款卡', en: 'Custom Orders' },
   orders: { zh: '全部订单与履约', en: 'Orders' },
   products: { zh: '商品与分类管理', en: 'Products' },
@@ -1573,6 +1573,271 @@ export function isSafeStorefrontInternalHref(raw: string): boolean {
   }
 }
 
+export interface LivestreamSettings {
+  enabled: boolean
+  label: string
+  url: string
+}
+
+export function readLivestreamSettings(value: Record<string, unknown>): LivestreamSettings {
+  const data = isPlainObject(value.data) ? value.data : value
+  const link = isPlainObject(data.livestream) ? data.livestream : {}
+  return {
+    enabled: link.enabled === true,
+    label: typeof link.label === 'string' ? link.label : 'Livestream',
+    url: typeof link.url === 'string' ? link.url : '',
+  }
+}
+
+export function validateLivestreamSettings(link: LivestreamSettings, locale: AdminLocale): string | null {
+  const label = link.label.trim()
+  const url = link.url.trim()
+  if ((link.enabled && !label) || label.length > 32 || /[<>\x00-\x1f]/.test(label) || ACTIVE_SCRIPT_PATTERN.test(label)) {
+    return locale === 'en' ? 'Enter a livestream label of 1–32 characters.' : '直播入口文案请填写 1 至 32 个字符的纯文本。'
+  }
+  if (!link.enabled && !url) return null
+  try {
+    const parsed = new URL(url)
+    if (/^https:\/\/[^/\s]/i.test(url) && !/[\s\\\x00-\x1f]/.test(url) && url.length <= 2048 &&
+        !parsed.username && !parsed.password && !ACTIVE_SCRIPT_PATTERN.test(url)) return null
+  } catch { /* Show the same field error for missing and malformed URLs. */ }
+  return locale === 'en' ? 'Enter a valid HTTPS livestream URL.' : '请填写以 https:// 开头的有效直播地址。'
+}
+
+/**
+ * Extracts `crisp_enabled` strictly from `homepage_settings` value.
+ * - Enveloped records (`{ data: { ... } }`): reads ONLY `data.crisp_enabled`.
+ * - Legacy flat records (no `data` key): reads root `crisp_enabled`.
+ * - Only strict boolean `true` evaluates to enabled; missing/non-boolean fail closed to `false`.
+ */
+export function extractCrispEnabledFromHomepage(
+  value: Record<string, unknown> | null | undefined
+): boolean {
+  if (!isPlainObject(value)) return false
+  if (Object.prototype.hasOwnProperty.call(value, 'data')) {
+    if (!isPlainObject(value.data)) return false
+    return value.data.crisp_enabled === true
+  }
+  return value.crisp_enabled === true
+}
+
+/**
+ * Builds the minimal `value` payload for `POST /admin/store-management/website`
+ * (`key: "homepage_settings"`) per Wave 1 contract:
+ * - Standard enveloped records (or empty `{}`): `{ data: { crisp_enabled: boolean } }`
+ * - Legacy flat records (non-empty object without `data` key): `{ crisp_enabled: boolean }`
+ * Never specifies `crisp_enabled` in more than one location.
+ */
+export function buildCrispToggleSavePayload(
+  currentValue: Record<string, unknown> | null | undefined,
+  enabled: boolean
+): Record<string, unknown> {
+  const nextFlag = enabled === true
+  if (
+    isPlainObject(currentValue) &&
+    !Object.prototype.hasOwnProperty.call(currentValue, 'data') &&
+    Object.keys(currentValue).length > 0
+  ) {
+    return { crisp_enabled: nextFlag }
+  }
+  return { data: { crisp_enabled: nextFlag } }
+}
+
+/**
+ * Applies `crisp_enabled` onto an existing `homepage_settings` working object while
+ * preserving all sibling fields and ensuring `crisp_enabled` is only stored in one location.
+ */
+export function applyCrispEnabledToHomepage(
+  value: Record<string, unknown> | null | undefined,
+  enabled: boolean
+): Record<string, unknown> {
+  const nextFlag = enabled === true
+  if (isPlainObject(value) && isPlainObject(value.data)) {
+    const next = { ...value }
+    delete next.crisp_enabled
+    return {
+      ...next,
+      data: {
+        ...value.data,
+        crisp_enabled: nextFlag,
+      },
+    }
+  }
+  if (
+    isPlainObject(value) &&
+    !Object.prototype.hasOwnProperty.call(value, 'data') &&
+    Object.keys(value).length > 0
+  ) {
+    return {
+      ...value,
+      crisp_enabled: nextFlag,
+    }
+  }
+  return {
+    data: {
+      crisp_enabled: nextFlag,
+    },
+  }
+}
+
+export function isWebsiteVersionConflictError(err: unknown): boolean {
+  if (!(err instanceof AdminApiError) || err.status !== 400) {
+    return false
+  }
+  return /section changed|reload it first|revision|version|冲突/i.test(err.message)
+}
+
+function canonicalJson(val: unknown): string {
+  if (val === undefined) return '__undefined__'
+  if (val === null || typeof val !== 'object') {
+    return JSON.stringify(val)
+  }
+  if (Array.isArray(val)) {
+    return `[${val.map(canonicalJson).join(',')}]`
+  }
+  const obj = val as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`
+}
+
+function splitHomepageDocument(value: Record<string, unknown> | null | undefined): {
+  enveloped: boolean
+  envelope: Record<string, unknown>
+  node: Record<string, unknown>
+} {
+  if (isPlainObject(value) && isPlainObject(value.data)) {
+    const { data, crisp_enabled: _rootCrisp, ...envelope } = value
+    return {
+      enveloped: true,
+      envelope: structuredClone(envelope),
+      node: structuredClone(data),
+    }
+  }
+  if (isPlainObject(value) && Object.keys(value).length > 0 && !Object.prototype.hasOwnProperty.call(value, 'data')) {
+    return {
+      enveloped: false,
+      envelope: {},
+      node: structuredClone(value),
+    }
+  }
+  return {
+    enveloped: true,
+    envelope: {},
+    node: {},
+  }
+}
+
+export interface HomepageReconcileInput {
+  baseValue: Record<string, unknown>
+  /** Exact server value immediately after a successful Crisp POST, if applicable (defaults to baseValue). */
+  referenceValue?: Record<string, unknown>
+  workingValue: Record<string, unknown>
+  workingTopAds: TopAdItem[]
+  remoteValue: Record<string, unknown>
+}
+
+export interface HomepageReconcileResult {
+  mergedWorkingValue: Record<string, unknown>
+  mergedTopAds: TopAdItem[]
+  hasNonCrispConflict: boolean
+  conflictingFields: string[]
+  hasDirtyNonCrispDrafts: boolean
+  remoteNonCrispChanged: boolean
+}
+
+/**
+ * Field-level reconciliation for `homepage_settings` non-Crisp fields when syncing with a
+ * newer remote record (after saving the Crisp toggle or reloading from a 400/503 sync recovery):
+ * - Unmodified non-Crisp fields adopt the latest remote value (never reverting other admins' edits).
+ * - Locally modified non-Crisp fields untouched on remote are preserved cleanly as dirty drafts.
+ * - Fields modified BOTH locally and remotely keep the local dirty draft AND report an explicit
+ *   conflict (`hasNonCrispConflict = true`) so the UI enters conflict state and blocks overwrite.
+ */
+export function reconcileHomepageNonCrispFields(
+  input: HomepageReconcileInput
+): HomepageReconcileResult {
+  const baseParts = splitHomepageDocument(input.baseValue)
+  const refParts = splitHomepageDocument(input.referenceValue ?? input.baseValue)
+  const workingParts = splitHomepageDocument(input.workingValue)
+  const remoteParts = splitHomepageDocument(input.remoteValue)
+
+  const baseTopAds = extractTopAdsFromHomepage(input.baseValue)
+  const remoteTopAds = extractTopAdsFromHomepage(input.remoteValue)
+  const localTopAdsChanged = canonicalJson(input.workingTopAds) !== canonicalJson(baseTopAds)
+  const remoteTopAdsChanged =
+    canonicalJson(refParts.node.top_ads ?? []) !== canonicalJson(remoteParts.node.top_ads ?? [])
+
+  const conflictingFields: string[] = []
+  let hasDirtyNonCrispDrafts = false
+  let remoteNonCrispChanged = remoteTopAdsChanged
+
+  let mergedTopAds: TopAdItem[]
+  if (localTopAdsChanged && remoteTopAdsChanged) {
+    conflictingFields.push('top_ads')
+    hasDirtyNonCrispDrafts = true
+    mergedTopAds = structuredClone(input.workingTopAds)
+  } else if (localTopAdsChanged) {
+    hasDirtyNonCrispDrafts = true
+    mergedTopAds = structuredClone(input.workingTopAds)
+  } else {
+    mergedTopAds = structuredClone(remoteTopAds)
+  }
+
+  const allFieldKeys = new Set<string>([
+    ...Object.keys(baseParts.node),
+    ...Object.keys(refParts.node),
+    ...Object.keys(workingParts.node),
+    ...Object.keys(remoteParts.node),
+  ])
+  allFieldKeys.delete('top_ads')
+  allFieldKeys.delete('crisp_enabled')
+
+  const mergedNode: Record<string, unknown> = {}
+  if (Object.prototype.hasOwnProperty.call(remoteParts.node, 'top_ads')) {
+    mergedNode.top_ads = structuredClone(remoteParts.node.top_ads)
+  }
+
+  for (const key of allFieldKeys) {
+    const localChanged = canonicalJson(baseParts.node[key]) !== canonicalJson(workingParts.node[key])
+    const remoteChanged = canonicalJson(refParts.node[key]) !== canonicalJson(remoteParts.node[key])
+    if (remoteChanged) {
+      remoteNonCrispChanged = true
+    }
+    if (localChanged && remoteChanged) {
+      conflictingFields.push(key)
+      hasDirtyNonCrispDrafts = true
+      if (Object.prototype.hasOwnProperty.call(workingParts.node, key)) {
+        mergedNode[key] = structuredClone(workingParts.node[key])
+      }
+    } else if (localChanged) {
+      hasDirtyNonCrispDrafts = true
+      if (Object.prototype.hasOwnProperty.call(workingParts.node, key)) {
+        mergedNode[key] = structuredClone(workingParts.node[key])
+      }
+    } else if (Object.prototype.hasOwnProperty.call(remoteParts.node, key)) {
+      mergedNode[key] = structuredClone(remoteParts.node[key])
+    }
+  }
+
+  mergedNode.crisp_enabled = extractCrispEnabledFromHomepage(input.remoteValue)
+
+  const mergedWorkingValue: Record<string, unknown> = remoteParts.enveloped
+    ? {
+        ...remoteParts.envelope,
+        data: mergedNode,
+      }
+    : mergedNode
+
+  return {
+    mergedWorkingValue,
+    mergedTopAds,
+    hasNonCrispConflict: conflictingFields.length > 0,
+    conflictingFields,
+    hasDirtyNonCrispDrafts,
+    remoteNonCrispChanged,
+  }
+}
+
 /**
  * Extracts `top_ads` items from `homepage_settings`, preserving all unknown extra fields
  * (e.g. `id`, `color`, `badge`) so edits and reordering never drop CMS attributes (P1-8).
@@ -1617,7 +1882,8 @@ export function extractTopAdsFromHomepage(value: Record<string, unknown> | null 
  */
 export function applyTopAdsToHomepage(
   value: Record<string, unknown> | null | undefined,
-  items: readonly TopAdItem[]
+  items: readonly TopAdItem[],
+  livestream?: LivestreamSettings
 ): Record<string, unknown> {
   const base = isPlainObject(value) ? { ...value } : {}
   const serialized = items.map(item => ({
@@ -1625,19 +1891,20 @@ export function applyTopAdsToHomepage(
     text: item.text.trim(),
     link_url: item.link_url.trim(),
   }))
-  if (isPlainObject(base.data)) {
-    return {
-      ...base,
-      data: {
-        ...base.data,
-        top_ads: serialized,
-      },
-    }
-  }
+  const data = isPlainObject(base.data) ? base.data : {}
   return {
     ...base,
     data: {
+      ...data,
       top_ads: serialized,
+      ...(livestream && {
+        livestream: {
+          ...(isPlainObject(data.livestream) ? data.livestream : {}),
+          enabled: livestream.enabled,
+          label: livestream.label.trim(),
+          url: livestream.url.trim(),
+        },
+      }),
     },
   }
 }

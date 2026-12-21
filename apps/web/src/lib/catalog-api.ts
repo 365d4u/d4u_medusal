@@ -27,6 +27,7 @@ import {
   sanitizePublicDisplayName,
 } from './pdp-reviews-qa.ts'
 import {
+  isHiddenReadyToShipGroup,
   projectProductCard,
   resolveStorefrontUpstreamConfig,
   type CatalogProductCard,
@@ -812,7 +813,10 @@ export function buildCategoryIndex(
       pathSegments,
       href: `/product-category/${pathSegments.map(encodeURIComponent).join('/')}`,
       count: legacyCountBySlug.get(raw.handle) ?? null,
-      children,
+      // Hide the empty group in category menus, keeping direct lookups intact.
+      children: pathKey === 'ready-to-ship'
+        ? children.filter((child) => !isHiddenReadyToShipGroup(child.handle, child.name))
+        : children,
     }
 
     byId.set(node.id, node)
@@ -1571,20 +1575,31 @@ export async function fetchCatalogProductsPage(
 }
 
 export async function fetchShopFacets(
-  options: StorefrontFetchOptions & { categoryIndex?: CategoryIndex } = {}
+  options: StorefrontFetchOptions & {
+    categoryIndex?: CategoryIndex | Promise<CategoryIndex>
+  } = {}
 ): Promise<ShopFacets> {
+  const categoryIndexPromise = options.categoryIndex
+    ? Promise.resolve(options.categoryIndex)
+    : fetchCategoryIndex(options)
+
+  const settingsPromise = fetchStoreJson(
+    '/store/legacy?action=homepage_settings&is_mobile=0',
+    {
+      ...options,
+      revalidate: 300,
+    }
+  )
+
+  const allTagsPromise = fetchStoreJson('/store/legacy?action=all_tags', {
+    ...options,
+    revalidate: 300,
+  })
+
   const [categoryIndex, settingsRaw, allTagsRaw] = await Promise.all([
-    options.categoryIndex
-      ? Promise.resolve(options.categoryIndex)
-      : fetchCategoryIndex(options),
-    fetchStoreJson('/store/legacy?action=homepage_settings&is_mobile=0', {
-      ...options,
-      revalidate: 300,
-    }),
-    fetchStoreJson('/store/legacy?action=all_tags', {
-      ...options,
-      revalidate: 300,
-    }),
+    categoryIndexPromise,
+    settingsPromise,
+    allTagsPromise,
   ])
 
   const settingsRoot = asRecord(settingsRaw)
@@ -1654,6 +1669,90 @@ export async function fetchShopFacets(
     hotTags,
     allTags,
     collections,
+  }
+}
+
+export const FILTER_DRAWER_MAX_TAGS = 14
+
+function pruneTagListPreservingSelected(
+  primaryTags: CuratedTagLink[],
+  fallbackPool: CuratedTagLink[],
+  activeTagSlug: string | null | undefined,
+  maxTags: number
+): CuratedTagLink[] {
+  const limit = Math.max(1, maxTags)
+  const trimmed = primaryTags.slice(0, limit)
+  const normalizedActive = activeTagSlug?.trim().toLowerCase()
+  if (!normalizedActive) {
+    return trimmed
+  }
+
+  if (trimmed.some((t) => t.slug.toLowerCase() === normalizedActive)) {
+    return trimmed
+  }
+
+  const matched =
+    primaryTags.find((t) => t.slug.toLowerCase() === normalizedActive) ??
+    fallbackPool.find((t) => t.slug.toLowerCase() === normalizedActive)
+  if (!matched) {
+    return trimmed
+  }
+
+  if (trimmed.length < limit) {
+    return [...trimmed, matched]
+  }
+  return [...trimmed.slice(0, limit - 1), matched]
+}
+
+function pruneCategoryTreeToTwoLevels(nodes: CategoryNode[]): CategoryNode[] {
+  return nodes.map((root) => ({
+    ...root,
+    children: root.children.map((child) => ({
+      ...child,
+      children: [],
+    })),
+  }))
+}
+
+/**
+ * Trims server-computed `ShopFacets` before crossing the RSC boundary into the
+ * closed client filter drawer:
+ * - Caps the rendered tag list to `maxTags` (14), preserving any active URL `tag`
+ *   selection even when it falls outside the top 14 (or only exists in `allTags`).
+ * - Empties unused `allTags` when `hotTags` is populated.
+ * - Trims the category tree to the 2 visible hierarchy levels rendered by `CatalogFilterList`.
+ */
+export function pruneFacetsForFilterDrawer(
+  facets: ShopFacets,
+  activeTagSlug?: string | null,
+  maxTags = FILTER_DRAWER_MAX_TAGS
+): ShopFacets {
+  const categories = pruneCategoryTreeToTwoLevels(facets.categories)
+
+  if (facets.hotTags.length > 0) {
+    return {
+      categories,
+      hotTags: pruneTagListPreservingSelected(
+        facets.hotTags,
+        facets.allTags,
+        activeTagSlug,
+        maxTags
+      ),
+      allTags: [],
+      collections: facets.collections,
+    }
+  }
+
+  return {
+    categories,
+    hotTags: [],
+    allTags: pruneTagListPreservingSelected(
+      facets.allTags,
+      facets.allTags,
+      activeTagSlug,
+      maxTags
+    ),
+    collections: facets.collections,
   }
 }
 
@@ -3104,6 +3203,7 @@ export function projectHydratedWishlistProduct(
     title,
     subtitle: rec.subtitle ?? null,
     thumbnail: rec.thumbnail ?? legacy?.image ?? null,
+    cover_video_url: rec.cover_video_url ?? metadata?.catalog_cover_video ?? null,
     video_url: legacy?.video ?? metadata?.video ?? null,
     video_width: legacy?.video_width ?? metadata?.video_width ?? null,
     video_height: legacy?.video_height ?? metadata?.video_height ?? null,

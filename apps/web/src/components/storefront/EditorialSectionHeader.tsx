@@ -1,6 +1,7 @@
 'use client'
 
-import Link from 'next/link'
+import Link, { useLinkStatus } from 'next/link'
+import { isHighIntentPublicPrefetchHref } from '@/lib/site-header-layout'
 
 export interface EditorialSectionHeaderProps {
   eyebrow: string
@@ -10,6 +11,18 @@ export interface EditorialSectionHeaderProps {
   viewAllLabel?: string
   sectionKey: 'fresh-drops' | 'whats-hot' | 'collections' | 'customer-says'
   marginClassName?: string
+}
+
+function ViewAllPendingDot() {
+  const { pending } = useLinkStatus()
+  if (!pending) return null
+  return (
+    <span
+      aria-hidden="true"
+      data-editorial-view-all-pending="true"
+      className="inline-block h-1.5 w-1.5 rounded-full bg-[#111111] animate-pulse motion-reduce:animate-none"
+    />
+  )
 }
 
 /**
@@ -29,6 +42,8 @@ export function EditorialSectionHeader({
   sectionKey,
   marginClassName = 'mb-7 sm:mb-8',
 }: EditorialSectionHeaderProps) {
+  const allowPrefetch = isHighIntentPublicPrefetchHref(viewAllHref)
+
   return (
     <div
       data-editorial-header={sectionKey}
@@ -51,12 +66,13 @@ export function EditorialSectionHeader({
       <div className="flex items-center justify-end shrink-0 pb-0.5">
         <Link
           href={viewAllHref}
-          prefetch={false}
+          prefetch={allowPrefetch ? undefined : false}
           data-editorial-view-all={sectionKey}
           data-whats-hot-view-all={sectionKey === 'whats-hot' ? 'true' : undefined}
           className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[#111111] no-underline hover:text-[#525252] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white rounded"
         >
           <span>{viewAllLabel}</span>
+          <ViewAllPendingDot />
           <span aria-hidden="true">→</span>
         </Link>
       </div>

@@ -37,7 +37,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   Object.assign(process.env, { DATABASE_URL: url, STAFF_ACCESS_ENABLED: 'true', FEISHU_DEFAULT_ROLE: 'manual', STOREFRONT_URL: origin })
   delete process.env.CUSTOM_STOREFRONT_URL
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key]; Object.assign(process.env, original) })
-  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance', 'finance-only': 'finance' }
+  const orderRoles: Record<string,string> = { manager: 'supervisor', finance: 'finance', 'finance-only': 'finance', 'order-admin': 'admin' }
   const grant = (id: string) => ({ enabled: true, super_admin: id === 'admin', create_invoices: false, manage_payment_limit: id === 'limit-manager',
     pages: id === 'viewer' ? ['orders'] : id === 'finance-only' ? [] : ['custom-orders'], custom_order_role: orderRoles[id] ?? 'staff' })
   await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY, deleted_at timestamptz);
@@ -281,17 +281,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   })
   await request(admin,401)
   await request(admin,403,'viewer')
-  await t.test('Super administrators can assign and retain a non-superadmin custom order admin role', async () => {
+  await t.test('A custom order admin is not a staff super administrator and cannot allocate access', async () => {
     const path = '/admin/staff-access'
-    const assignment = { user_id: 'order-admin', enabled: true, super_admin: false, pages: ['custom-orders'] }
-    const saved = await request(path, 200, 'admin', { ...assignment, custom_order_role: 'admin' })
-    assert.equal(saved.grant.custom_order_role, 'admin')
-    assert.equal(saved.grant.super_admin, false)
-    assert.deepEqual((await request(path + '/me', 200, 'order-admin')).grant, saved.grant)
-    await request(path, 403, 'order-admin', assignment)
-    const revised = await request(path, 200, 'admin', { ...assignment, create_invoices: true })
-    assert.equal(revised.grant.custom_order_role, 'admin')
-    assert.deepEqual((await request(path + '/me', 200, 'order-admin')).grant, revised.grant)
+    const { grant } = await request(path + '/me', 200, 'order-admin')
+    assert.equal(grant.custom_order_role, 'admin')
+    assert.equal(grant.super_admin, false)
+    await request(path + '/roles', 403, 'order-admin', { role: {}, revision: 'stale' })
   })
   const policies = await request(admin + '/policies',200,'employee')
   assert.deepEqual(policies.policies.map(p => p.code), ['policy_b_default','policy_a_cumulative'])

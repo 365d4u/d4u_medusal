@@ -8,6 +8,7 @@ import {
   CreditCard,
   FolderKanban,
   LayoutDashboard,
+  ReceiptText,
   Scale,
   Search,
   ShoppingBag,
@@ -36,7 +37,7 @@ export function CommandSearch({
 }) {
   const router = useRouter()
   const { t } = useAdminI18n()
-  const { permissions } = useStaffSession()
+  const { permissions, paymentCardsWorkbenchEnabled } = useStaffSession()
   const [query, setQuery] = React.useState('')
   const [results, setResults] = React.useState<OrderCenterSummary[]>([])
   const [searching, setSearching] = React.useState(false)
@@ -95,9 +96,13 @@ export function CommandSearch({
     router.push(href)
   }
 
-  // P1-08: Resolve true custom_order_id for custom orders & exact display_id/order_id for invoices
+  // P1-08 + Wave 2: Respect paymentCardsWorkbenchEnabled & permissions before routing to hidden custom workbench
   const routeToOrder = async (order: OrderCenterSummary) => {
     if (order.order_kind === 'custom') {
+      if (!paymentCardsWorkbenchEnabled || !permissions.canAccessCustomOrders) {
+        go(`/orders/${encodeURIComponent(order.order_id)}`)
+        return
+      }
       setResolvingId(order.order_id)
       try {
         const customId = await resolveCustomOrderId({
@@ -105,12 +110,7 @@ export function CommandSearch({
           orderNo: order.order_no,
         })
         if (!customId) {
-          toast.error(
-            t(
-              `未能解析定制单 ${order.order_no} 的定制主键，请先在全部订单核查。`,
-              `Could not resolve custom_order_id for ${order.order_no}`
-            )
-          )
+          go(`/orders/${encodeURIComponent(order.order_id)}`)
           return
         }
         go(`/orders/custom?orderId=${encodeURIComponent(customId)}`)
@@ -120,8 +120,12 @@ export function CommandSearch({
       return
     }
     if (order.order_kind === 'invoice') {
-      const searchParam = buildLegacyInvoiceSearchParam(order.order_no, order.order_id)
-      go(`/orders/legacy?tab=invoices&search=${encodeURIComponent(searchParam)}`)
+      const invoiceRef = buildLegacyInvoiceSearchParam(order.order_no, order.order_id)
+      if (/^\d+$/.test(invoiceRef)) {
+        go(`/payment-bills?bill=${encodeURIComponent(`medusa_invoice:${invoiceRef}`)}`)
+      } else {
+        go(`/payment-bills?q=${encodeURIComponent(order.order_no)}`)
+      }
       return
     }
     go(`/orders?q=${encodeURIComponent(order.order_no)}&openId=${encodeURIComponent(order.order_id)}`)
@@ -146,7 +150,15 @@ export function CommandSearch({
         icon: <ShoppingBag className="h-4 w-4 text-muted-foreground" />,
       })
     }
-    if (permissions.canAccessCustomOrders) {
+    if (permissions.canAccessPaymentBills) {
+      items.push({
+        label: t('支付账单', 'Payment Bills'),
+        keywords: 'payment bills invoices 支付账单 账单 收款',
+        href: '/payment-bills',
+        icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders) {
       items.push(
         {
           label: t('定制履约看板', 'Custom Order Kanban'),
@@ -182,7 +194,7 @@ export function CommandSearch({
     return items.filter(
       i => i.label.toLowerCase().includes(trimmedQuery) || i.keywords.toLowerCase().includes(trimmedQuery)
     )
-  }, [permissions, t, trimmedQuery])
+  }, [permissions, paymentCardsWorkbenchEnabled, t, trimmedQuery])
 
   return (
     <CommandDialog
@@ -244,9 +256,11 @@ export function CommandSearch({
                     {resolvingId === order.order_id
                       ? t('解析中...', 'Resolving...')
                       : order.order_kind === 'custom'
-                        ? t('定制单 → 履约看板', 'Custom → Kanban')
+                        ? paymentCardsWorkbenchEnabled && permissions.canAccessCustomOrders
+                          ? t('定制单 → 履约看板', 'Custom → Kanban')
+                          : t('高定订单 → 订单详情', 'Custom → Detail')
                         : order.order_kind === 'invoice'
-                          ? t('老账单 → 历史归档', 'Invoice → Legacy')
+                          ? t('支付账单 → 账单详情', 'Payment Bill → Detail')
                           : t('现货单 → 订单详情', 'Standard → Detail')}
                   </span>
                 </div>

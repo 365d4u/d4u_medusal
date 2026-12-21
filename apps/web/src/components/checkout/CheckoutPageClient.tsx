@@ -26,7 +26,7 @@ import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { CheckoutField, CheckoutAddress, CheckoutPerks, CheckoutReviews } from './CheckoutForm'
 import { useCart } from '@/components/cart/CartProvider'
-import { OceanEmbeddedPanel } from './OceanEmbeddedPanel'
+import { OceanEmbeddedPanel, type InlineCardControl } from './OceanEmbeddedPanel'
 import {
   createAccountAddress,
   fetchAccountAddresses,
@@ -35,7 +35,7 @@ import {
 import { readBrowserAttribution } from '@/lib/attribution'
 import {
   bindCartToAccount,
-  cancelCheckoutInstallment,
+  cancelCheckoutPayment,
   clearCart,
   createCheckoutPayment,
   describeCheckoutError,
@@ -218,6 +218,9 @@ export function CheckoutPageClient() {
   const pending = pendingAttempt && pendingAttempt.cart_id === cart?.id ? pendingAttempt : null
   const [activeAttempt, setActiveAttempt] =
     useState<PublicCheckoutAttemptView | null>(null)
+  const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
+  const [sdkSubmitting, setSdkSubmitting] = useState(false)
+  const sentCardRef = useRef<string | null>(null)
 
   // Promo code state
   const [promoCode, setPromoCode] = useState('')
@@ -342,6 +345,8 @@ export function CheckoutPageClient() {
     setShippingError(null)
     setSelectedProvider(null)
     setPaymentSubmitting(false)
+    setSdkSubmitting(false)
+    sentCardRef.current = null
     setPaymentError(null)
     setPendingRecoveryHint(false)
     recoveryRead.current++
@@ -659,17 +664,35 @@ export function CheckoutPageClient() {
     } else if (attempt.state === 'captured_order_pending') {
       router.replace('/checkout/return?ref=' + encodeURIComponent(attempt.attempt_ref))
     } else if (attempt.safe_to_retry) {
-      if (installmentMethod(attempt.provider_id)) {
-        setSelectedProvider(current => current === attempt.provider_id ? null : current)
-      }
+      setSelectedProvider(current => current === attempt.provider_id ? null : current)
+      sentCardRef.current = null
       setPendingAttempt(null)
       setActiveAttempt(null)
       setPaymentError(null)
     } else {
+      setActiveAttempt(null)
       setPendingAttempt(attempt)
       setPaymentError(null)
     }
   }, [cart?.id, router])
+
+  // Browsers may restore a frozen SDK and the old submit lock after a hosted
+  // redirect or 3-D Secure challenge. Re-read the same attempt without replaying it.
+  useEffect(() => {
+    const onBack = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      if (activeAttempt) {
+        setPendingAttempt(activeAttempt)
+        setActiveAttempt(null)
+      }
+      setSdkSubmitting(false)
+      setPaymentSubmitting(false)
+      setRecoveryAction(null)
+      setPendingRecoveryHint(true)
+    }
+    window.addEventListener('pageshow', onBack)
+    return () => window.removeEventListener('pageshow', onBack)
+  }, [activeAttempt])
 
   // Read the browser-bound attempt before re-saving an address or starting
   // another provider. A dropped redirect must not strand a returning shopper.
@@ -691,7 +714,7 @@ export function CheckoutPageClient() {
     const resume = () => {
       if (document.visibilityState === 'visible') { clearTimeout(timer); void read() }
     }
-    if (pendingRef) timer = setTimeout(read, 12000)
+    if (pendingRef && !pendingRecoveryHint) timer = setTimeout(read, 12000)
     else void read()
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('pageshow', resume)
@@ -739,21 +762,23 @@ export function CheckoutPageClient() {
     setActiveAttempt(attempt)
   }
 
-  const recover = async (action: 'resume' | 'check' | 'cancel') => {
-    if (!pending || !cart || recovering || paymentSubmitting) return
+  const recover = async (action: 'resume' | 'check' | 'cancel', next?: StorefrontProviderId) => {
+    const original = pending ?? activeAttempt
+    if (!original || !cart || recovering || paymentSubmitting || sdkSubmitting) return
     const seq = ++recoveryRead.current
     setRecoveryAction(action)
     setPaymentError(null)
     try {
       const latest = action === 'cancel'
-        ? await cancelCheckoutInstallment(pending.attempt_ref)
-        : await fetchCheckoutStatus(pending.attempt_ref)
-      if (seq !== recoveryRead.current || latest.attempt_ref !== pending.attempt_ref ||
-          latest.cart_id !== cart.id || latest.provider_id !== pending.provider_id) return
+        ? await cancelCheckoutPayment(original.attempt_ref, original.provider_id)
+        : await fetchCheckoutStatus(original.attempt_ref)
+      if (seq !== recoveryRead.current || latest.attempt_ref !== original.attempt_ref ||
+          latest.cart_id !== cart.id || latest.provider_id !== original.provider_id) return
       restoreAttempt(latest)
+      if (action === 'cancel' && latest.safe_to_retry && next) setSelectedProvider(next)
       if (action === 'resume' && !latest.safe_to_retry && latest.state === 'awaiting_provider' &&
           latest.cart_revision === cart.cart_revision && latest.action) {
-        continueAttempt(latest, pending.provider_id)
+        continueAttempt(latest, original.provider_id)
       }
     } catch (err) {
       if (seq !== recoveryRead.current) return
@@ -765,25 +790,52 @@ export function CheckoutPageClient() {
           if (seq !== recoveryRead.current) return
           if (current.cart_id === cart.id) {
             restoreAttempt(current)
-            if (current.attempt_ref !== pending.attempt_ref || current.safe_to_retry ||
+            if (current.attempt_ref !== original.attempt_ref || current.safe_to_retry ||
                 current.state === 'completed' || current.state === 'captured_order_pending') return
           }
         } catch { /* No verified result. Keep the payment locked. */ }
         if (seq === recoveryRead.current) {
           setPaymentError('We could not confirm this payment. Refresh checkout to check again. If you already paid, do not pay again.')
         }
-      } else setPaymentError(describeCheckoutError(err))
+      } else {
+        if (action === 'cancel' && activeAttempt) {
+          setActiveAttempt(null)
+          setPendingAttempt(original)
+        }
+        setPaymentError(describeCheckoutError(err))
+      }
     } finally {
       if (seq === recoveryRead.current) setRecoveryAction(null)
     }
   }
 
+  const submitCard = (attempt: PublicCheckoutAttemptView) => {
+    const action = attempt.action
+    if (action?.kind !== 'ocean_embedded' || action.method !== 'Credit Card' ||
+        action.sandbox !== paymentPolicy?.ocean_sandbox) throw new Error('Invalid card session')
+    sentCardRef.current = attempt.attempt_ref
+    setActiveAttempt(attempt)
+    if (!inlineCard?.submit(action.fields, action.sandbox)) {
+      restoreAttempt(attempt)
+      setPaymentError('The secure card form changed. Please review your details and try again.')
+    }
+  }
+
   const handleCheckoutSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (!cart || addressSaving || paymentSubmitting || cartMutating || activeAttempt || pending || recovering) return
+    if (!cart || addressSaving || paymentSubmitting || sdkSubmitting || cartMutating || pending || recovering) return
+    if (activeAttempt) {
+      if (activeAttempt.provider_id === 'pp_oceanpayment_oceanpayment' &&
+          activeAttempt.cart_revision === cart.cart_revision && inlineCard) {
+        setPaymentError(null)
+        submitCard(activeAttempt)
+      }
+      return
+    }
     const express = (e.nativeEvent as SubmitEvent)?.submitter?.id === 'express-paypal'
     const provider = express ? 'pp_paypal_paypal' : selectedProvider
     if (!provider || !enabledPaymentMethods.some(m=>m.id===provider)) return
+    if (provider === 'pp_oceanpayment_oceanpayment' && !inlineCard) return
     if (express) setSelectedProvider(provider)
     const epoch = beginCartWrite()
     const identityVersion = identityVersionRef.current
@@ -1006,6 +1058,7 @@ export function CheckoutPageClient() {
       if (attempt.state === 'awaiting_provider' && attempt.action) {
         if (attempt.provider_id !== selectedProvider || attempt.cart_revision !== activeCartRevision)
           restoreAttempt(attempt)
+        else if (selectedProvider === 'pp_oceanpayment_oceanpayment') submitCard(attempt)
         else continueAttempt(attempt, selectedProvider)
       }
     } catch (err) {
@@ -1042,6 +1095,7 @@ export function CheckoutPageClient() {
       setPaymentError(msg)
       if (options?.clearAttempt) {
         setActiveAttempt(null)
+        setPendingRecoveryHint(true)
       }
     },
     []
@@ -1115,7 +1169,12 @@ export function CheckoutPageClient() {
     )
   }
 
-  const busy = addressSaving || paymentSubmitting || cartMutating || recovering || !!pending
+  const processing = addressSaving || paymentSubmitting || sdkSubmitting || cartMutating || recovering
+  const busy = processing || !!pending || !!activeAttempt
+  const openAttempt = pending ?? activeAttempt
+  const canChange = !!openAttempt && ['awaiting_provider','expired'].includes(openAttempt.state) &&
+    ['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment'].includes(openAttempt.provider_id)
+  const cardSelected = selectedProvider === 'pp_oceanpayment_oceanpayment'
   const pendingPlan = installmentMethod(pending?.provider_id)
   const pendingName = pendingPlan ?? (pending?.provider_id === 'pp_paypal_paypal' ? 'PayPal'
     : pending?.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'Apple Pay' : 'card')
@@ -1172,10 +1231,8 @@ export function CheckoutPageClient() {
         ) : null}
 
         {cancelledBanner && !pending ? (
-          <Alert variant="info" title="Payment Cancelled">
-            Your previous payment redirect was cancelled before completion. Your
-            shopping bag is intact — review your details and choose a payment
-            method when ready.
+          <Alert variant="info" title="Back to checkout">
+            Your shopping bag is saved. If you did not pay, choose another payment method below.
           </Alert>
         ) : null}
 
@@ -1283,7 +1340,9 @@ export function CheckoutPageClient() {
               <div id="checkout-payment-notice" className="empty:hidden space-y-3">
               {pending && (
                 <Alert variant="info" title={'Pending ' + pendingName + ' payment'} className="break-words">
-                  <p className="mb-3">{pendingPlan && pending.state === 'expired'
+                  <p className="mb-3">{canChange
+                    ? 'If you cancelled, select another method below. We will check the previous payment before switching. If you already paid, check the status instead.'
+                    : pendingPlan && pending.state === 'expired'
                     ? 'The payment window has closed. If you did not pay, cancel this payment to choose another method. If you paid, check the status before continuing.'
                     : 'We are checking your previous payment automatically. If you have already paid, please do not pay again.'}</p>
                   <div className="flex flex-wrap gap-3">
@@ -1295,12 +1354,11 @@ export function CheckoutPageClient() {
                     <Button type="button" size="sm" variant="secondary" disabled={recovering} onClick={() => void recover('check')}>
                       Check payment status
                     </Button>
-                    {pendingPlan && ['awaiting_provider', 'expired'].includes(pending.state) &&
+                    {(pendingPlan || canChange) && ['awaiting_provider', 'expired'].includes(pending.state) &&
                       <button type="button" className="underline" disabled={recovering} onClick={() => {
-                        if (window.confirm('Cancel the unfinished ' + pendingPlan + ' payment and choose another method?')) void recover('cancel')
-                      }}>{recoveryAction === 'cancel' ? 'Confirming cancellation…' : 'Cancel ' + pendingPlan + ' and change payment method'}</button>}
+                        if (window.confirm('Cancel the unfinished ' + pendingName + ' payment and choose another method?')) void recover('cancel')
+                      }}>{recoveryAction === 'cancel' ? 'Confirming cancellation…' : 'Cancel ' + pendingName + ' and change payment method'}</button>}
                   </div>
-                  {!pendingPlan && pending.state === 'expired' && <p className="mt-2">The payment window has expired. Contact {SITE_CONTACT_CONFIG.email.displayValue} if the status does not update.</p>}
                 </Alert>
               )}
               {paymentError ? (
@@ -1355,14 +1413,19 @@ export function CheckoutPageClient() {
                 >
                   {enabledPaymentMethods.map(method => {
                     const plan=installmentMethod(method.id)
-                    const selected=(pending?.provider_id ?? selectedProvider)===method.id
-                    const disabled=busy || (method.id.startsWith('pp_oceanpayment') && oceanBlockedByLimit)
+                    const selected=(openAttempt?.provider_id ?? selectedProvider)===method.id
+                    const disabled=processing || (!!openAttempt && (!canChange || selected)) ||
+                      (method.id.startsWith('pp_oceanpayment') && oceanBlockedByLimit)
                     const paypal=method.id==='pp_paypal_paypal'
                     const apple=method.id==='pp_oceanpayment-applepay_oceanpayment'
                     return (
                       <button key={method.id} type="button" role="radio" aria-checked={selected}
                         data-testid={'payment-method-'+method.id} disabled={disabled}
-                        onClick={()=>{setSelectedProvider(method.id);setPaymentError(null);setActiveAttempt(null)}}
+                        onClick={()=>{
+                          if (openAttempt) return void recover('cancel',method.id)
+                          setSelectedProvider(method.id)
+                          setPaymentError(null)
+                        }}
                         className={'block w-full py-3 px-2.5 lg:p-4 text-left bg-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer '+
                           (selected?'relative z-[1] rounded-sm outline-1 outline-[#111] -outline-offset-1':'hover:bg-[#fafafa]')}>
                         <span className="flex items-center gap-6">
@@ -1400,8 +1463,19 @@ export function CheckoutPageClient() {
                 <Link target="_blank" href="/privacy-policy" className="text-[#2257b5]">Privacy Policy</Link> and{' '}
                 <Link target="_blank" href="/refund_returns" className="text-[#2257b5]">Refund &amp; Warranty</Link>.
               </p>
-              {/* Dynamically mounted Ocean Embedded SDK ONLY during awaiting_provider */}
-              {activeAttempt?.state === 'awaiting_provider' &&
+              {!pending && cardSelected && paymentPolicy && (
+                <div id="checkout-secure-form"><OceanEmbeddedPanel
+                  attemptRef={'card-'+cart.id+'-'+identityCycle}
+                  method="Credit Card" sandbox={paymentPolicy.ocean_sandbox} fields={{}}
+                  onInlineCardChange={setInlineCard}
+                  onProcessingChange={setSdkSubmitting}
+                  onDeclinedOrError={handleOceanError}
+                  onPaymentComplete={() => {
+                    if (sentCardRef.current) window.location.assign('/checkout/return?ref='+encodeURIComponent(sentCardRef.current))
+                  }}
+                /></div>
+              )}
+              {!cardSelected && activeAttempt?.state === 'awaiting_provider' &&
               activeAttempt.action?.kind === 'ocean_embedded' ? (
                 <div id="checkout-secure-form"><OceanEmbeddedPanel
                   attemptRef={activeAttempt.attempt_ref}
@@ -1409,15 +1483,15 @@ export function CheckoutPageClient() {
                   sandbox={activeAttempt.action.sandbox}
                   fields={activeAttempt.action.fields}
                   onDeclinedOrError={handleOceanError}
-                  onProcessingChange={setPaymentSubmitting}
+                  onProcessingChange={setSdkSubmitting}
                 /></div>
               ) : pending ? null : (
                 <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-4">
                   <Link href="/cart" className="text-sm hover:underline">← Return to Cart</Link>
-                  <Button type="submit" form="checkout-form" size="lg" loading={busy} disabled={!selectedProvider}
+                  <Button type="submit" form="checkout-form" size="lg" loading={processing} disabled={processing || !selectedProvider || (cardSelected && !inlineCard)}
                     data-testid="checkout-pay-button" className="w-full sm:w-1/2 !rounded-[5px] !py-2.5 lg:!py-4 !text-sm !font-semibold"
-                    aria-label={(selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':'Place order')+' · '+price}>
-                    {selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':
+                    aria-label={sdkSubmitting?'Processing Secure Payment…':(cardSelected?'Pay Securely':selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':'Place order')+' · '+price}>
+                    {cardSelected ? (inlineCard?'Pay Securely':'Loading card form…') : selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':
                       installmentMethod(selectedProvider)?'Continue to '+installmentMethod(selectedProvider):
                       selectedProvider==='pp_oceanpayment-applepay_oceanpayment'?'Continue with Apple Pay':'Place order'}
                   </Button>

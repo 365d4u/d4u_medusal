@@ -17,6 +17,7 @@ import {
   CANCELLED_ORDER_RETURN_MESSAGE,
   captureCardPaymentIntent,
   clearCapturedReviewLock,
+  clearCardPaymentHandoff,
   clearPaymentAttempt,
   clearPaymentContext,
   describeStoreError,
@@ -79,6 +80,7 @@ function cleanupMatchedPayment(
   const attemptRef = ctx.attempt_ref ?? ctx.ref
   if (ctx.target === 'card' && ctx.card_no) {
     clearPaymentAttempt(`card:${ctx.card_no}`, { returnRef: attemptRef })
+    if (ctx.card_token) clearCardPaymentHandoff(ctx.card_token, ctx.intent_id)
   } else if (ctx.target === 'order' && ctx.order_id) {
     clearPaymentAttempt(`order:${ctx.order_id}`, { returnRef: attemptRef })
   }
@@ -233,6 +235,9 @@ export function PaymentReturnClient() {
               ref: queryRef,
               orderId: queryOrderId,
             })
+            if (isExplicitlyCancelled && localCtx?.target === 'card' && localCtx.card_token) {
+              window.location.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
+            }
           }
           return
         }
@@ -892,7 +897,7 @@ export function PaymentReturnClient() {
           </h1>
           <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
             {message ||
-              'This payment session was cancelled or expired before completion. You can return to your payment link whenever you are ready.'}
+              'This payment session was cancelled or expired before completion. Choose another payment method on your original link.'}
           </p>
           <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
             {savedCardToken ? (
@@ -901,7 +906,7 @@ export function PaymentReturnClient() {
                 variant="primary"
                 className="w-full sm:w-auto"
               >
-                Return to Payment Card
+                Change payment method
               </ButtonLink>
             ) : savedOrderId ? (
               <ButtonLink

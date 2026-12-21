@@ -29,7 +29,7 @@ const cardColumns = `p.id,p.title,p.subtitle,p.handle,p.thumbnail,p.created_at,v
 
 const cardMetadata = `LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p.metadata)='object' THEN p.metadata END) m(legacy jsonb,is_ready_to_ship jsonb,
       requires_quote jsonb,menu_order jsonb,total_sales jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true
-    LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.legacy)='object' THEN m.legacy END) l(id jsonb,sort jsonb,total_sales jsonb,favorites_count jsonb,
+    LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.legacy)='object' THEN m.legacy END) l(id jsonb,sort jsonb,fresh_drops_weight jsonb,total_sales jsonb,favorites_count jsonb,
       is_ready_to_ship jsonb,category_slugs jsonb,seckill jsonb,sale_price_list_id jsonb,video jsonb,video_width jsonb,video_height jsonb) ON true`
 
 export async function productHeaders(db: Pool, channels: string[], input: CatalogProductsQuery) {
@@ -42,7 +42,8 @@ export async function productHeaders(db: Pool, channels: string[], input: Catalo
     WHERE sc.sales_channel_id=ANY($1::text[]) AND sc.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT c.is_disabled
     GROUP BY sc.product_id
   )
-  SELECT ${cardColumns},visible.channel_ids[1] AS sales_channel_id
+  SELECT ${cardColumns},visible.channel_ids[1] AS sales_channel_id,
+    p.metadata->'catalog_cover_video' AS catalog_cover_video
   FROM visible JOIN product p ON p.id=visible.product_id
     LEFT JOIN LATERAL (SELECT array_agg(c.handle) FILTER (WHERE c.is_active AND NOT c.is_internal) AS handles,
       bool_or(c.id IN (SELECT id FROM high_custom)) AS is_high_custom FROM product_category_product pc
@@ -77,6 +78,7 @@ export async function productDetail(db: Pool, channels: string[], handle: string
     p.description,coalesce(p.metadata->>'specifications',p.metadata#>>'{legacy,specifications}') AS specifications,
     p.metadata#>'{legacy,gallery_images}' AS gallery,p.metadata#>>'{legacy,image}' AS legacy_image,
     p.metadata#>>'{legacy,video}' AS video,
+    p.metadata->'catalog_cover_video' AS catalog_cover_video,
     ARRAY(SELECT i.url FROM image i WHERE i.product_id=p.id AND i.deleted_at IS NULL ORDER BY i.rank,i.id) AS images,
     ARRAY(SELECT jsonb_build_object('id',o.id,'title',o.title,'values',ARRAY(
       SELECT DISTINCT val.value FROM product_variant v JOIN product_variant_option vo ON vo.variant_id=v.id

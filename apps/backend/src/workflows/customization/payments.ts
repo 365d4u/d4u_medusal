@@ -1,4 +1,5 @@
 import { customProviders } from '../../adapters/custom-payment-gateway'
+import { isOceanInstallment } from '../../modules/customization/payment-provider'
 import { confirmReferencedIntent } from './intents'
 import { isDeepStrictEqual } from 'node:util'
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
@@ -15,7 +16,8 @@ export const onlineProviders: ReadonlySet<PaymentProviderCode> = new Set([
 ])
 
 export function requiresBoundIntent(actor: Actor, provider: PaymentProviderCode) {
-  return actor.type === 'staff' ? customProviders.some(channel => channel === provider) : onlineProviders.has(provider)
+  // Finance can still record external BNPL receipts with merchant evidence.
+  return actor.type === 'staff' ? !isOceanInstallment(provider) && customProviders.some(channel => channel === provider) : onlineProviders.has(provider)
 }
 
 export function requirePaymentAccess(rt: CustomizationRuntime, actor: Actor) {

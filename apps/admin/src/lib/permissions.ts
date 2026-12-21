@@ -10,6 +10,7 @@ export interface NavPermissions {
   canAccessCustomOrders: boolean
   canAccessShippingBills: boolean
   canRefundShippingBills: boolean
+  canAccessPaymentBills: boolean
   canAccessManualInvoices: boolean
   canCreateManualInvoices: boolean
   canAccessPaymentWorkbench: boolean
@@ -68,6 +69,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessCustomOrders: false,
       canAccessShippingBills: false,
       canRefundShippingBills: false,
+      canAccessPaymentBills: false,
       canAccessManualInvoices: false,
       canCreateManualInvoices: false,
       canAccessPaymentWorkbench: false,
@@ -107,6 +109,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const shippingBills = superAdmin || pages.has('orders') || pages.has('custom-orders')
   const legacyWp = superAdmin || pages.has('orders')
   const legacyInvoices = superAdmin || pages.has('invoices')
+  const paymentBills = superAdmin || pages.has('invoices') || pages.has('orders') || pages.has('custom-orders')
   const createManualInvoices = superAdmin || (pages.has('invoices') && grant.create_invoices === true)
   const paymentWorkbench = customOrders || shippingBills || legacyInvoices
   const orders = superAdmin || pages.has('orders') || pages.has('custom-orders') || pages.has('invoices')
@@ -123,6 +126,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessCustomOrders: customOrders,
     canAccessShippingBills: shippingBills,
     canRefundShippingBills: finance,
+    canAccessPaymentBills: paymentBills,
     canAccessManualInvoices: legacyInvoices,
     canCreateManualInvoices: createManualInvoices,
     canAccessPaymentWorkbench: paymentWorkbench,

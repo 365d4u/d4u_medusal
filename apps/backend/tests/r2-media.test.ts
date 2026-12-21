@@ -88,6 +88,7 @@ function response() {
   let status = 200
   let value: any
   const res: any = {
+    setHeader() {},
     status: (current: number) => { status = current; return res },
     json: (data: unknown) => { value = data; return res },
   }
@@ -144,32 +145,32 @@ test('Native admin gallery upload uses R2 signed path-style traffic and returns 
   assert.equal(objects.get(sent.path)!.mime, 'image/png')
 })
 
-test('Review route uploads to the active namespace and rejects cross-environment feedback', async () => {
-  const { scope, requests, objects } = storage(production)
+test('R2 rejects binary review uploads without touching storage, including when R2 is implicit', async t => {
+  const old = process.env
+  t.after(() => { process.env = old })
+  const { scope, requests } = storage(production)
   const auth_context = { actor_type: 'customer', actor_id: 'r2-customer' }
-  const result = response()
-  await uploadReviewMedia({ auth_context, scope, body: png } as any, result.res)
-  assert.equal(result.status(), 200)
-  const media = result.value()
-  assert.match(media.url, /^https:\/\/img\.3654u\.top\/c365\/medusa\/review-/)
+  const mp4 = Buffer.from('000000146674797069736f6d0000020069736f6d', 'hex')
+  for (const settings of [production, { ...env, MEDUSA_MEDIA_PROVIDER: 'r2' },
+    { ...production, MEDUSA_MEDIA_PROVIDER: 'cos', ALLOW_REVIEW_MEDIA_RELAY: 'true' }]) {
+    process.env = { ...settings }
+    for (const body of [png, mp4]) {
+      const result = response()
+      await uploadReviewMedia({ auth_context, scope, body } as any, result.res)
+      assert.equal(result.status(), 410)
+      assert.equal(result.value().code, 'DIRECT_UPLOAD_REQUIRED')
+    }
+  }
+  assert.equal(requests.length, 0)
+})
+
+test('review publications reject cross-environment and mismatched feedback', () => {
+  const media = { type: 'image', url: 'https://img.3654u.top/c365/medusa/review-11111111-1111-4111-8111-111111111111-01K5HAXGE5E8RXRDA0E07DW96K.png' }
   assert.equal(validReviewMedia(media, production), true)
   assert.equal(validReviewMedia(media, env), false)
   assert.equal(validReviewMedia({ ...media, url: media.url.replace('/review-', '/via/%2e%2e/review-') }, production), false)
   assert.equal(validReviewMedia({ ...media, url: media.url + '?x=1' }, production), false)
   assert.equal(validReviewMedia({ ...media, type: 'video' }, production), false)
-  assert.equal(digest(objects.get(requests[0].path)!.body), digest(png))
-  const video = Buffer.from('000000146674797069736f6d0000020069736f6d', 'hex')
-  const videoResult = response()
-  await uploadReviewMedia({ auth_context, scope, body: video } as any, videoResult.res)
-  assert.equal(videoResult.status(), 200)
-  assert.equal(videoResult.value().type, 'video')
-  assert.equal(validReviewMedia(videoResult.value(), production), true)
-  assert.equal(objects.get(requests[1].path)!.mime, 'video/mp4')
-  assert.equal(digest(objects.get(requests[1].path)!.body), digest(video))
-  const invalid = response()
-  await uploadReviewMedia({ auth_context, scope, body: Buffer.from('<html>invalid content</html>') } as any, invalid.res)
-  assert.equal(invalid.status(), 400)
-  assert.equal(requests.length, 2)
 })
 
 test('R2 prevents writes and deletes outside the environment and keeps non-public bytes in the private bucket', async () => {
@@ -192,7 +193,7 @@ test('R2 prevents writes and deletes outside the environment and keeps non-publi
   await assert.rejects(provider.upload({filename:'product.csv', mimeType:'text/csv', content:'data', access:'public'}), /image or video/)
   await assert.rejects(provider.getPresignedUploadUrl({
     filename: '../forbidden.png', mimeType: 'image/png', access: 'public',
-  }), /Invalid R2 upload filename/)
+  }), /Invalid upload filename/)
   await assert.rejects(provider.delete([{ fileKey: privateKey }, { fileKey: 'c365/medusa/other.png' }]), /outside/)
   await assert.rejects(provider.getAsBuffer({ fileKey: 'test_c365/other-project/file.png' }), /outside/)
   assert.equal(requests.length, 1)

@@ -1,5 +1,6 @@
 import { Suspense } from 'react'
 import type { Metadata } from 'next'
+import { WaterfallVideoProvider } from '@/components/catalog/WaterfallVideoContext'
 import { BrandScrollMarquee } from '@/components/storefront/BrandScrollMarquee'
 import { CategoryShowcase } from '@/components/storefront/CategoryShowcase'
 import { HeroBanner } from '@/components/storefront/HeroBanner'
@@ -92,45 +93,46 @@ export default async function StorefrontHomePage() {
       {/* 2. Scrolling Craftsmanship / Setting Styles Marquee */}
       {!hasLiveSaleProducts ? <BrandScrollMarquee /> : null}
 
-      {/* 3. Live Ad & Live Sale Picks (conditional when active) */}
-      <LiveSaleSection
-        liveAd={data.liveAd}
-        products={data.liveSaleProducts}
-      />
-
-      {/* 4. Fresh Drops (Unified Pure-White Editorial Showcase) */}
-      <ProductShelfCarousel
-        sectionKey="fresh-drops"
-        eyebrow="JUST LANDED"
-        title="Fresh Drops"
-        defaultMoreHref="/shop?feed=fresh"
-        initialProducts={data.freshDrops}
-        fallbackMicroTag="NEW ARRIVAL"
-        priorityImages
-      />
-
-      {/* 5. What's Hot (Unified Pure-White Editorial Showcase) */}
-      {hotTagTabs.length > 0 ? (
-        <WhatsHotShowcase
-          tabs={hotTagTabs}
-          initialProducts={data.initialHotTagProducts}
-          defaultMoreHref={hotTagTabs[0]?.moreHref || '/shop'}
+      <WaterfallVideoProvider>
+        {/* 3. Live Ad & Live Sale Picks (conditional when active) */}
+        <LiveSaleSection
+          liveAd={data.liveAd}
+          products={data.liveSaleProducts}
         />
-      ) : null}
 
-      {/* 6. Collections (Unified Pure-White Editorial Showcase with Single-Row Pill Rail) */}
-      {collectionTabs.length > 0 ? (
+        {/* 4. Fresh Drops (Unified Pure-White Editorial Showcase) */}
         <ProductShelfCarousel
-          sectionKey="collections"
-          eyebrow="SIGNATURE STYLES"
-          title="Collections"
-          defaultMoreHref={collectionTabs[0]?.moreHref || '/shop'}
-          initialProducts={data.initialCollectionProducts}
-          tabs={collectionTabs}
-          shelfKind="collection"
-          showTopDivider
+          sectionKey="fresh-drops"
+          eyebrow="JUST LANDED"
+          title="Fresh Drops"
+          defaultMoreHref="/shop?feed=fresh"
+          initialProducts={data.freshDrops}
+          fallbackMicroTag="NEW ARRIVAL"
         />
-      ) : null}
+
+        {/* 5. What's Hot (Unified Pure-White Editorial Showcase) */}
+        {hotTagTabs.length > 0 ? (
+          <WhatsHotShowcase
+            tabs={hotTagTabs}
+            initialProducts={data.initialHotTagProducts}
+            defaultMoreHref={hotTagTabs[0]?.moreHref || '/shop'}
+          />
+        ) : null}
+
+        {/* 6. Collections (Unified Pure-White Editorial Showcase with Single-Row Pill Rail) */}
+        {collectionTabs.length > 0 ? (
+          <ProductShelfCarousel
+            sectionKey="collections"
+            eyebrow="SIGNATURE STYLES"
+            title="Collections"
+            defaultMoreHref={collectionTabs[0]?.moreHref || '/shop'}
+            initialProducts={data.initialCollectionProducts}
+            tabs={collectionTabs}
+            shelfKind="collection"
+            showTopDivider
+          />
+        ) : null}
+      </WaterfallVideoProvider>
 
       {/* 7. Category (Stacked Full-Width Cinematic Banners) */}
       <CategoryShowcase banners={data.categoryBanners} />

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -11,7 +10,7 @@ import { chromium } from 'playwright'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
-const BASE_PATH = '/test-admin'
+const BASE_PATH = process.env.TEST_BASE_PATH || process.env.ADMIN_E2E_BASE_PATH || '/test-admin'
 const EXPECTED_BFF_SECRET = 'e2e-basepath-bff-secret-264'
 const MEDUSA_ADMIN_EXTERNAL_URL = 'https://testmedusa.365d4u.com/app'
 
@@ -68,19 +67,10 @@ function sha256Hex(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value ?? {})).digest('hex')
 }
 
-function ensureSubpathProductionBuild(): void {
-  const routesManifestPath = path.join(ADMIN_ROOT, '.next', 'routes-manifest.json')
-  if (existsSync(routesManifestPath)) {
-    try {
-      const manifest = JSON.parse(readFileSync(routesManifestPath, 'utf8')) as { basePath?: string }
-      if (manifest.basePath === BASE_PATH) {
-        return
-      }
-    } catch {
-      // Fall through to build
-    }
-  }
+const R2_BP_ORIGIN = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com'
+const R2_BP_PREFIX = '/d4u-media/c365/medusa/pending-video/'
 
+function ensureSubpathProductionBuild(): void {
   const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
   const build = spawnSync(nextBin, ['build'], {
     cwd: ADMIN_ROOT,
@@ -90,6 +80,8 @@ function ensureSubpathProductionBuild(): void {
       NEXT_PUBLIC_MEDUSA_BACKEND_URL: 'http://127.0.0.1:19000',
       NEXT_PUBLIC_STOREFRONT_URL: 'http://127.0.0.1:13001',
       NEXT_PUBLIC_MEDUSA_ADMIN_URL: MEDUSA_ADMIN_EXTERNAL_URL,
+      NEXT_PUBLIC_R2_UPLOAD_ORIGIN: R2_BP_ORIGIN,
+      NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: R2_BP_PREFIX,
     },
     stdio: 'inherit',
   })
@@ -116,6 +108,8 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       origin: string
     }>,
     capturedUploads: [] as Array<{ contentType: string; cookie: string; bffSecret: string }>,
+    capturedR2ImagePrepares: [] as Array<{ contentType: string; cookie: string; bffSecret: string }>,
+    capturedR2ImageCompletes: [] as Array<{ cookie: string; bffSecret: string }>,
     capturedLogouts: [] as Array<{ cookie: string; bffSecret: string; origin: string }>,
   }
 
@@ -349,6 +343,77 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       return sendJson(200, { anomalies: [], count: 0, limit: 20, offset: 0 })
     }
 
+    if (pathname === '/admin/payment-bills' && method === 'GET') {
+      return sendJson(200, {
+        items: [
+          {
+            source: 'medusa_invoice',
+            ref: '200099',
+            bill_key: 'medusa_invoice:200099',
+            origin: 'manual',
+            display_number: '200099',
+            title: 'Subpath Verified Bill',
+            currency_code: 'usd',
+            gross_cents: 15000,
+            captured_cents: 15000,
+            refunded_cents: 0,
+            net_cents: 15000,
+            payment_status: 'paid',
+            risk_status: 'clear',
+            risk_reasons: [],
+            gateway: 'pp_paypal_paypal',
+            transaction_id: 'PP-BP-99',
+            paypal_order_id: null,
+            recipient_email: 'bp@example.com',
+            payer_email: 'bp@example.com',
+            customer_name: 'Subpath Buyer',
+            created_at: '2026-12-20T01:00:00.000Z',
+            paid_at: '2026-12-20T01:10:00.000Z',
+            time_basis: 'capture_settled_at',
+            created_by: 'usr_wilson_bp',
+            medusa_order_id: 'order_bp_200099',
+            woo_order_number: null,
+            capabilities: {
+              can_copy_payment_url: false,
+              can_edit_contact: false,
+              can_resend: false,
+              can_void: false,
+              can_manage_payment_limit: false,
+              can_export_pdf: true,
+            },
+          },
+        ],
+        total: 1,
+        limit: 50,
+        offset: 0,
+        visible_sources: ['medusa_invoice', 'woo_legacy'],
+        summary: {
+          shanghai_date: '2026-12-20',
+          today_paid_count: 1,
+          today_paid_gross_cents: 15000,
+          today_by_source: {
+            medusa_invoice: { count: 1, gross_cents: 15000 },
+            woo_legacy: { count: 0, gross_cents: 0 },
+          },
+          filtered_count: 1,
+          filtered_paid_count: 1,
+          filtered_paid_gross_cents: 15000,
+          filtered_refunded_cents: 0,
+          filtered_review_count: 0,
+        },
+      })
+    }
+
+    if (pathname === '/admin/payment-bills/pdf' && method === 'POST') {
+      const pdfBytes = Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8')
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'attachment; filename="365d4u-payment-bills.pdf"',
+      })
+      res.end(pdfBytes)
+      return
+    }
+
     // Products & Upload endpoints
     if (pathname === '/admin/stores' && method === 'GET') {
       return sendJson(200, {
@@ -411,6 +476,44 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       })
     }
 
+    if (pathname === '/admin/r2-media-upload/prepare' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const mime = String(body.content_type || 'image/webp')
+      const extMap: Record<string, string> = {
+        'image/webp': 'webp',
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/gif': 'gif',
+      }
+      const ext = extMap[mime] || 'webp'
+      state.capturedR2ImagePrepares.push({
+        contentType: String(req.headers['content-type'] || ''),
+        cookie: cookieHeader,
+        bffSecret,
+      })
+      return sendJson(200, {
+        upload_url: `https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-media/admin-product-11111111-2222-4333-8444-555555555555.${ext}?X-Amz-Signature=bpmock`,
+        method: 'PUT',
+        headers: { 'Content-Type': mime },
+        upload_ticket: `eyJzY29wZSI6ImFkbWluLXByb2R1Y3QifQ.${'C'.repeat(43)}`,
+        expires_in_seconds: 300,
+      })
+    }
+
+    if (pathname === '/admin/r2-media-upload/complete' && method === 'POST') {
+      await readJsonBody(req)
+      state.capturedR2ImageCompletes.push({
+        cookie: cookieHeader,
+        bffSecret,
+      })
+      return sendJson(200, {
+        url: 'https://img.3654u.top/c365/medusa/subpath-test-01J00000000000000000000000.webp',
+        key: 'c365/medusa/subpath-test-01J00000000000000000000000.webp',
+        content_type: 'image/webp',
+        size_bytes: 100,
+      })
+    }
+
     if (pathname === '/admin/uploads' && method === 'POST') {
       const chunks: Buffer[] = []
       await new Promise<void>(resolve => {
@@ -467,29 +570,115 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       return sendJson(200, { attributions: [], count: 0, limit: 25, offset: 0 })
     }
 
-    // Staff Access endpoints
-    if (pathname === '/admin/staff-access' && method === 'GET') {
+    // Staff Access endpoints (Wave 1 local directory RBAC)
+    const staffDirectoryPayload = {
+      revision: 'rev_bp_01',
+      sync: {
+        upstreamProvider: 'feishu',
+        upstreamAppId: 'cli_bp_app',
+        directoryFresh: true,
+        departmentAccessEnabled: true,
+        snapshotAt: '2026-12-20T09:00:00.000Z',
+        lastSyncedAt: '2026-12-20T09:00:00.000Z',
+        lastTrustedAt: '2026-12-20T09:00:00.000Z',
+        nextSyncAt: '2026-12-20T09:15:00.000Z',
+        manualSyncAfter: null,
+        consecutiveFailures: 0,
+        lastError: null,
+        maxAgeSeconds: 2700,
+      },
+      departments: [
+        {
+          id: '0',
+          name: '365D 总部',
+          parentId: null,
+          directMemberCount: 1,
+          totalMemberCount: 1,
+          children: [],
+        },
+      ],
+      people: [
+        {
+          openId: 'ou_wilson_bp',
+          name: 'Wilson Subpath',
+          avatarUrl: null,
+          membershipsKnown: true,
+          departmentIds: ['0'],
+          ancestorDepartmentIds: [],
+        },
+      ],
+    }
+
+    if (pathname === '/admin/staff-access/directory' && method === 'GET') {
+      return sendJson(200, staffDirectoryPayload)
+    }
+
+    if (pathname === '/admin/staff-access/roles' && method === 'GET') {
       return sendJson(200, {
-        mode: 'manual',
-        pages: staffPages,
-        users: [
+        revision: 'rev_bp_01',
+        roles: [
           {
-            id: 'usr_wilson_bp',
-            email: 'wilson.iam@365d4u.com',
-            first_name: 'Wilson',
-            last_name: 'Subpath',
-            grant: superadminGrant,
-            auth_provider: 'staff_iam',
-            iam_identity: {
-              id: 'iam_id_wilson',
-              subject: 'iam_sub_wilson_bp',
-              email: 'wilson.iam@365d4u.com',
-              display_name: 'Wilson Subpath',
-              status: 'active',
+            id: 'role_ops_bp',
+            name: '运营专员',
+            description: '订单与商品日常维护',
+            permissions: ['orders', 'products'],
+            subjects: [{ type: 'department', id: '0' }],
+          },
+        ],
+        permissionCodes: [
+          'tracking',
+          'email-log',
+          'reviews',
+          'product-reviews',
+          'store-settings',
+          'invoices',
+          'custom-orders',
+          'orders',
+          'products',
+          'customers',
+          'inventory',
+          'create_invoices',
+          'manage_payment_limit',
+          'custom_order.supervisor',
+          'custom_order.finance',
+          'custom_order.admin',
+        ],
+      })
+    }
+
+    if (
+      (pathname === '/admin/staff-access/employees' || pathname === '/admin/staff-access') &&
+      method === 'GET'
+    ) {
+      return sendJson(200, {
+        revision: 'rev_bp_01',
+        self: 'usr_wilson_bp',
+        employees: [
+          {
+            openId: 'ou_wilson_bp',
+            name: 'Wilson Subpath',
+            avatarUrl: null,
+            membershipsKnown: true,
+            departmentIds: ['0'],
+            ancestorDepartmentIds: [],
+            roleIds: [],
+            directGrant: { isSuperAdmin: true, permissions: [] },
+            userId: 'usr_wilson_bp',
+            lastLoginAt: '2026-12-20T08:50:00.000Z',
+            permissionVersion: 1,
+            status: 'active',
+            effective: {
+              enabled: true,
+              isSuperAdmin: true,
+              permissions: ['orders', 'products', 'customers'],
+              sources: {
+                orders: [{ type: 'super_admin' }],
+                products: [{ type: 'super_admin' }],
+                customers: [{ type: 'super_admin' }],
+              },
             },
           },
         ],
-        iam_identities: [],
       })
     }
 
@@ -501,6 +690,19 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
         version: sha256Hex(value),
       }))
       return sendJson(200, { records })
+    }
+
+    if (pathname === '/admin/store-management/website' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const key = String(body.key || '')
+      const current = websiteStore[key] || {}
+      if (body.revision !== sha256Hex(current)) {
+        return sendJson(400, { message: 'This section changed. Reload it first.' })
+      }
+      const incoming = (body.value as Record<string, unknown>) || {}
+      websiteStore[key] =
+        key === 'homepage_settings' ? { ...current, ...incoming } : incoming
+      return sendJson(200, { value: websiteStore[key] })
     }
 
     if (pathname === '/admin/store-management/payments' && method === 'GET') {
@@ -596,6 +798,10 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         NEXT_PUBLIC_STOREFRONT_URL: 'https://testmedusa.365d4u.com',
         STAFF_CONSOLE_ORIGIN: consoleOrigin,
         STAFF_CONSOLE_BFF_SECRET: EXPECTED_BFF_SECRET,
+        R2_UPLOAD_ORIGIN: R2_BP_ORIGIN,
+        NEXT_PUBLIC_R2_UPLOAD_ORIGIN: R2_BP_ORIGIN,
+        R2_UPLOAD_PATH_PREFIX: R2_BP_PREFIX,
+        NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: R2_BP_PREFIX,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -637,7 +843,8 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         `${consoleOrigin}${BASE_PATH}/login?iam_error=invalid_state`
       )
       const badCbSetCookie = badCbRes.headers.get('set-cookie') || ''
-      assert.match(badCbSetCookie, /d4u_console_iam_tx=;.*Path=\/test-admin;.*Max-Age=0/)
+      const escapedBasePath = BASE_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      assert.match(badCbSetCookie, new RegExp(`d4u_console_iam_tx=;.*Path=${escapedBasePath};.*Max-Age=0`))
     })
 
     // Create Playwright context with network telemetry for zero root /api/* leaks
@@ -649,6 +856,16 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
     const consoleErrors: string[] = []
     const seenApiRequests: Array<{ method: string; pathname: string; status: number }> = []
     const leakedRootApiRequests: Array<{ method: string; url: string; status: number }> = []
+    const capturedR2Puts: Array<{ method: string; contentType: string | null }> = []
+
+    await page.route('https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/**', async route => {
+      const req = route.request()
+      capturedR2Puts.push({
+        method: req.method(),
+        contentType: req.headers()['content-type'] ?? null,
+      })
+      await route.fulfill({ status: 200, body: '' })
+    })
 
     page.on('pageerror', err => pageErrors.push(err.message))
     page.on('console', msg => {
@@ -766,14 +983,31 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
       )
     })
 
-    // 3. Visit all core pages + product upload under /test-admin and verify 0 root /api/* leaks
-    await t.test('3. Orders, Products (+ /test-admin/api/admin-upload), Tracking, Staff, and Store Settings all hit /test-admin/api/* with 0 errors', async () => {
-      // 3a. Products page + real PNG upload through /test-admin/api/admin-upload
+    // 3. Visit all core pages + direct R2 product image upload under /test-admin and verify 0 root /api/* leaks
+    await t.test('3. Orders, Products (+ /test-admin/api/admin/r2-media-upload/*), Tracking, Staff, and Store Settings all hit /test-admin/api/* with 0 errors', async () => {
+      // Verify retired /test-admin/api/admin-upload returns 410 DIRECT_UPLOAD_REQUIRED
+      const retiredRes = await fetch(`${subpathBaseUrl}/api/admin-upload`, {
+        method: 'POST',
+        headers: { Origin: consoleOrigin, Cookie: `d4u_console_iam_sid=${loggedInSid}` },
+      })
+      assert.equal(retiredRes.status, 410)
+      assert.equal(((await retiredRes.json()) as { code?: string }).code, 'DIRECT_UPLOAD_REQUIRED')
+
+      // 3a. Products page + real PNG direct R2 upload through /test-admin/api/admin/r2-media-upload/{prepare,complete}
       await page.goto(`${subpathBaseUrl}/products`, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/products`)
       await page.waitForSelector('[data-testid="edit-product-btn-prod_bp_01"]')
       await page.click('[data-testid="edit-product-btn-prod_bp_01"]')
       await page.waitForSelector('[data-testid="product-editor-sheet"]')
+      await page.waitForSelector('[data-testid="sales-channel-single-locked"]')
+      assert.equal(
+        await page.locator('[data-testid="sales-channel-locked-name"]').textContent(),
+        'Subpath Storefront'
+      )
+      assert.equal(
+        await page.locator('[data-testid="product-sales-channels-section"] button[role="checkbox"]').count(),
+        0
+      )
       await page.click('[data-testid="product-sheet-tab-media"]')
       await page.waitForSelector('[data-testid="product-image-file-input"]')
       await page.setInputFiles('[data-testid="product-image-file-input"]', {
@@ -781,15 +1015,23 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         mimeType: 'image/png',
         buffer: VALID_PNG_BYTES,
       })
-      // Wait for upload call to reach mock Medusa backend
+      // Wait for complete call to reach mock Medusa backend
       const uploadDeadline = Date.now() + 8_000
-      while (state.capturedUploads.length === 0 && Date.now() < uploadDeadline) {
+      while (state.capturedR2ImageCompletes.length === 0 && Date.now() < uploadDeadline) {
         await new Promise(r => setTimeout(r, 100))
       }
-      assert.equal(state.capturedUploads.length, 1, 'Expected /test-admin/api/admin-upload to forward to /admin/uploads')
+      assert.equal(state.capturedR2ImagePrepares.length, 1, 'Expected /test-admin/api/admin/r2-media-upload/prepare')
+      assert.equal(state.capturedR2ImageCompletes.length, 1, 'Expected /test-admin/api/admin/r2-media-upload/complete')
+      assert.equal(capturedR2Puts.length, 1, 'Expected direct browser PUT to R2')
+      assert.equal(capturedR2Puts[0].method, 'PUT')
+      assert.equal(state.capturedUploads.length, 0, 'Must NEVER relay image binaries to /admin/uploads')
       assert.ok(
-        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin-upload` && r.status === 200),
-        'Expected 200 response from /test-admin/api/admin-upload'
+        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/r2-media-upload/prepare` && r.status === 200),
+        'Expected 200 response from /test-admin/api/admin/r2-media-upload/prepare'
+      )
+      assert.ok(
+        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/r2-media-upload/complete` && r.status === 200),
+        'Expected 200 response from /test-admin/api/admin/r2-media-upload/complete'
       )
 
       // 3b. Tracking & Attribution page
@@ -800,20 +1042,68 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         'Expected /test-admin/api/admin/tracking/overview 200'
       )
 
-      // 3c. Staff Access page
+      // 3c. Staff Access page (Wave 1 local directory RBAC)
       await page.goto(`${subpathBaseUrl}/settings/staff`, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/settings/staff`)
+      await page.waitForSelector('[data-testid="directory-sync-bar"]')
       assert.ok(
-        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/staff-access` && r.status === 200),
-        'Expected /test-admin/api/admin/staff-access 200'
+        seenApiRequests.some(
+          r => r.pathname === `${BASE_PATH}/api/admin/staff-access/directory` && r.status === 200
+        ),
+        'Expected /test-admin/api/admin/staff-access/directory 200'
+      )
+      assert.ok(
+        seenApiRequests.some(
+          r => r.pathname === `${BASE_PATH}/api/admin/staff-access/roles` && r.status === 200
+        ),
+        'Expected /test-admin/api/admin/staff-access/roles 200'
+      )
+      assert.ok(
+        seenApiRequests.some(
+          r => r.pathname === `${BASE_PATH}/api/admin/staff-access/employees` && r.status === 200
+        ),
+        'Expected /test-admin/api/admin/staff-access/employees 200'
       )
 
-      // 3d. Store Settings & Email Log page
+      // 3d. Store Settings & Email Log page (including Crisp Live Chat toggle under basePath)
       await page.goto(`${subpathBaseUrl}/settings/store`, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/settings/store`)
       assert.ok(
         seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200),
-        'Expected /test-admin/api/admin/store-management/website 200'
+        `Expected ${BASE_PATH}/api/admin/store-management/website 200`
+      )
+      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
+      await page.click('[data-testid="crisp-enabled-switch"]')
+      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      await page.waitForFunction(() => {
+        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
+        return /已开启|Enabled/.test(badge)
+      })
+      assert.ok(
+        seenApiRequests.some(
+          r => r.method === 'POST' && r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200
+        ),
+        `Expected POST ${BASE_PATH}/api/admin/store-management/website 200 for Crisp toggle`
+      )
+
+      // 3e. Payment Bills workbench + PDF export under basePath (/payment-bills, leaving /invoices free for legacy Nginx)
+      await page.goto(`${subpathBaseUrl}/payment-bills`, { waitUntil: 'networkidle' })
+      assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/payment-bills`)
+      await page.waitForSelector('[data-testid="payment-bills-table"]')
+      assert.ok(
+        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/payment-bills` && r.status === 200),
+        `Expected ${BASE_PATH}/api/admin/payment-bills 200`
+      )
+      await page.click('[data-testid="bill-checkbox-medusa_invoice:200099"]')
+      await page.waitForSelector('[data-testid="bills-export-pdf-btn"]')
+      const [pdfDownload] = await Promise.all([
+        page.waitForEvent('download'),
+        page.click('[data-testid="bills-export-pdf-btn"]'),
+      ])
+      assert.equal(pdfDownload.suggestedFilename(), '365d4u-payment-bills.pdf')
+      assert.ok(
+        seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/payment-bills/pdf` && r.status === 200),
+        `Expected ${BASE_PATH}/api/admin/payment-bills/pdf 200`
       )
 
       // Assert zero root /api/* leaks, zero API errors, zero pageerror, zero console.error
@@ -859,6 +1149,12 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
 
       await page.goto(subpathBaseUrl, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/login`)
+
+      // Verify ?sso_error=1 alert renders under basePath login route
+      await page.goto(`${subpathBaseUrl}/login?sso_error=1`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="login-sso-error"]')
+      const ssoText = await page.locator('[data-testid="login-sso-error"]').textContent()
+      assert.ok(ssoText?.includes('飞书账号尚未开通运营台访问权限'), `Expected SSO error text, got ${ssoText}`)
 
       assert.deepEqual(leakedRootApiRequests, [])
       assert.deepEqual(pageErrors, [])

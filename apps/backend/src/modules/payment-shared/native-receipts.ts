@@ -11,14 +11,14 @@ type Binding = Record<string,string>
 
 // Retain the first terminal receipt for the provider's status API. Independent
 // successful transaction IDs are recorded separately, even on a reused session.
-async function saveOcean(db: Connection, fields: Row) {
+async function saveOcean(db: Connection, fields: Row, session: string) {
   const {rows:[saved]} = await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at)
     VALUES ($1,$2,$3,NOW(),NOW()) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET
-    payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload')}
-      OR (${oceanDeclinedSql('d4u_content_record.payload')} AND EXCLUDED.payload->>'payment_status'='-1')
+    payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload',"split_part(d4u_content_record.key,':',2)")}
+      OR (${oceanDeclinedSql('d4u_content_record.payload',"split_part(d4u_content_record.key,':',2)")} AND EXCLUDED.payload->>'payment_status'='-1')
       THEN d4u_content_record.payload
       ELSE EXCLUDED.payload END,updated_at=NOW() RETURNING payload`,
-    ['ocean_'+fields.order_number,'ocean-receipt:'+fields.order_number,JSON.stringify(fields)])
+    ['ocean_'+session,'ocean-receipt:'+session,JSON.stringify(fields)])
   return saved.payload
 }
 
@@ -26,7 +26,7 @@ export async function recordOceanNotice(url: string, binding: Binding, fields: R
   if (oceanFinality('notification',fields,binding)==='captured')
     return recordNativeCapture(url,binding,'ocean',fields.payment_id,fields)
   await accountDatabase(database(url)).run(work=>work.transaction(async db=>{
-    const saved = await saveOcean(db,fields)
+    const saved = await saveOcean(db,fields,binding.session_id)
     if (binding.attempt_ref && oceanFinality('notification',saved,binding)==='declined')
       await applyCheckoutReceipt(db,binding.attempt_ref,binding.session_id,false)
   }))
@@ -66,7 +66,7 @@ export async function recordNativeCapture(url: string, binding: Binding, family:
     const status = await recordEvidence(db,{family,id,session,targetType:target.invoice_id?'invoice':'storefront_checkout',
       targetRef,amount:minorUnits(binding.amount),currency:binding.currency,extra})
     if (status!=='allocated') return false
-    if (fields) await saveOcean(db,fields)
+    if (fields) await saveOcean(db,fields,session)
     if (binding.attempt_ref && !await applyCheckoutReceipt(db,binding.attempt_ref,session,true)) return false
     return !target.deleted_at
   }))

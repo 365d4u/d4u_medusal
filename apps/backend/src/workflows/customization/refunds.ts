@@ -7,6 +7,7 @@ import type { GatewayRefund, PaymentIntent } from '../../adapters/custom-payment
 import { domainEvent } from '../../modules/customization/events'
 import { paymentEvent } from '../../modules/customization/outbox'
 import { refundProviderFamily } from '../../modules/customization/refund-provider'
+import { intentProviderSql, isOceanInstallment, storedProvider } from '../../modules/customization/payment-provider'
 import { eligibleForRefundClosure, orderRefundableCents } from '../../modules/customization/refund-eligibility'
 import { conflict, CustomizationError, forbidden, staff, staffCapabilities, getOrder, insert, newId, notFound, requireFinance, resolveCustomOrderId, update,
   type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
@@ -23,7 +24,13 @@ function publicRefund(r: Refund) {
     ...(r.metadata_json.shipping_fee_bill_id && { shipping_fee_bill_id: r.metadata_json.shipping_fee_bill_id }),
     custom_order_id: r.custom_order_id, tranche_id: r.tranche_id,
     payment_intent_id: r.payment_intent_id, amount_cents: Number(r.amount_cents), currency_code: r.currency_code,
-    provider: r.provider, provider_refund_id: r.provider_refund_id, status: r.status, failure_reason: r.failure_reason, completed_at: r.completed_at }
+    provider: r.metadata_json.payment_method ?? r.provider, provider_refund_id: r.provider_refund_id, status: r.status, failure_reason: r.failure_reason, completed_at: r.completed_at }
+}
+// Only bound gateway refunds share Ocean's unique transaction namespace.
+// Historical external receipts keep their original provider and family.
+function refundChannel(provider: string, origin?: PaymentIntent) {
+  const channel = origin ? storedProvider(provider) : provider
+  return { provider: channel, provider_family: refundProviderFamily(channel) }
 }
 async function lockTarget(tx: Transaction, target: Target, id: string) {
   return target === 'order' ? { order: await getOrder(tx, id, true) } : { intent: await getIntent(tx, id, true) }
@@ -87,7 +94,7 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
         if (currency!==order.currency_code) conflict('Refund currency mismatch')
         if (provider!=='manual_recorded' && !tranche.provider_payment_id) conflict('Missing original payment reference')
         const linked = (await tx.query(`SELECT id FROM d4u_custom_payment_intent WHERE status='settled'
-          AND payment_provider=$1 AND provider_payment_id=$2
+          AND ${intentProviderSql}=$1 AND provider_payment_id=$2
           AND (custom_order_id=$3 OR payment_card_id=$4) AND deleted_at IS NULL`, [provider, tranche.provider_payment_id, id, tranche.payment_card_id])).rows[0]
         if (linked) origin = await getIntent(tx, linked.id)
       } else {
@@ -107,7 +114,8 @@ async function executeRefund(rt: CustomizationRuntime, { actor, id: identifier, 
       refund = await insert<Refund>(tx, 'refund', { id: newId('rf'), refund_no: newId('d4u_rf'), custom_order_id: order?.id ?? null,
         tranche_id: trancheId, payment_intent_id: origin?.id ?? null, idempotency_key: key, amount_cents: amount,
         raw_amount_cents: JSON.stringify({ value: String(amount), precision: 20 }), currency_code: currency,
-        provider, provider_family: refundProviderFamily(provider), provider_refund_id: offline, reason, actor_staff_id: actor.id, metadata_json: { offline_reference: offline, authorization } })
+        ...refundChannel(provider, origin), provider_refund_id: offline, reason, actor_staff_id: actor.id,
+        metadata_json: { offline_reference: offline, authorization, ...(origin && isOceanInstallment(provider) && { payment_method: provider }) } })
     }
     refund = await leaseRefund(tx, refund, token)
     return { refund, origin, retry, execute: true }
@@ -125,7 +133,7 @@ export async function refundShippingFeeBill(rt: CustomizationRuntime, { actor, i
     const bill = await getBill(tx,id!,true)
     const key = JSON.stringify(['shipping',bill.id,idempotency_key])
     const linked = (await tx.query(`SELECT id FROM d4u_custom_payment_intent WHERE status='settled'
-      AND payment_card_id=$1 AND payment_provider=$2 AND provider_payment_id=$3 AND currency_code=$4
+      AND payment_card_id=$1 AND ${intentProviderSql}=$2 AND provider_payment_id=$3 AND currency_code=$4
       AND selected_order_ids_json ? $5 AND deleted_at IS NULL`,
       [bill.paid_payment_card_id,bill.provider,bill.provider_payment_id,bill.currency_code,bill.id])).rows[0]
     if (!linked) conflict('A settled original payment is required')
@@ -147,8 +155,9 @@ export async function refundShippingFeeBill(rt: CustomizationRuntime, { actor, i
         conflict('Refund exceeds available shipping payment')
       refund = await insert<Refund>(tx,'refund',{ id: newId('rf'), refund_no: newId('d4u_rf'), payment_intent_id: origin.id,
         idempotency_key: key, amount_cents: amount, raw_amount_cents: rawCents(amount), currency_code: bill.currency_code,
-        provider: origin.payment_provider, provider_family: refundProviderFamily(origin.payment_provider), reason,
-        actor_staff_id: actor.id, metadata_json: { shipping_fee_bill_id: bill.id } })
+        ...refundChannel(origin.payment_provider, origin), reason,
+        actor_staff_id: actor.id, metadata_json: { shipping_fee_bill_id: bill.id,
+          ...(isOceanInstallment(origin.payment_provider) && { payment_method: origin.payment_provider }) } })
     }
     return { refund: await leaseRefund(tx,refund,randomUUID()), origin, retry, execute: true }
   })
@@ -190,7 +199,8 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
     if (r.status !== 'pending' || r.metadata_json.lease_token !== reservation.metadata_json.lease_token) return publicRefund(r)
     const complete = result.status === 'succeeded'
     const refund = await update<Refund>(tx, 'refund', r.id, { status: result.status, provider_refund_id: result.id,
-      metadata_json: { offline_reference: offline, authorization:r.metadata_json.authorization, shipping_fee_bill_id: billId }, completed_at: complete ? new Date().toISOString() : null,
+      metadata_json: { offline_reference: offline, authorization:r.metadata_json.authorization, shipping_fee_bill_id: billId,
+        payment_method: r.metadata_json.payment_method }, completed_at: complete ? new Date().toISOString() : null,
       failure_reason: result.failure_reason ?? unconfirmed ?? (result.status === 'failed' ? 'Gateway declined refund' : null) })
     if (complete && order) {
       if (amount > orderRefundableCents(order, 0)) conflict('Refund exceeds approved amount')
@@ -211,7 +221,7 @@ async function completeReservedRefund(rt: CustomizationRuntime, reservation: Ref
           refunded_cents: total, currency_code: bill.currency_code })])
     } else if (complete && intent) {
       const paidBack = Number((await tx.query("SELECT sum(amount_cents) AS n FROM d4u_custom_refund WHERE payment_intent_id=$1 AND status='succeeded'", [intent.id])).rows[0].n)
-      if (paidBack === intent.amount_cents) await updateCustomEvidence(tx,intent,'resolved','CAPTURE_REFUNDED')
+      if (paidBack === intent.amount_cents) await updateCustomEvidence(tx,{ ...intent, payment_provider: storedProvider(intent.payment_provider) },'resolved','CAPTURE_REFUNDED')
       if (paidBack === intent.amount_cents) await update(tx, 'payment_intent', intent.id, { status: 'cancelled', failure_code: 'CAPTURE_REFUNDED',
         failure_reason: 'Unallocated capture fully refunded', settlement_receipt_json: { refunded_cents: paidBack } })
       await tx.eventSink.append(tx, [paymentEvent('custom_payment_intent', intent.id, 'custom_payment_intent.refund_recorded', 'refund:' + r.id,

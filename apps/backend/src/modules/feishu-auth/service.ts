@@ -1,8 +1,8 @@
 import { AbstractAuthModuleProvider } from '@medusajs/framework/utils'
 import type { AuthenticationInput, AuthenticationResponse, AuthIdentityProviderService } from '@medusajs/framework/types'
 import { database } from '../payment-shared/security'
-import { feishuIdentity, feishuPermissions, verifyFeishuBridge, FeishuUser } from '../../lib/feishu-access'
-import { currentFeishuPermissions,writeAccessRecord,ensureFeishuStaff } from '../../lib/staff-access'
+import { feishuIdentity, verifyFeishuBridge, FeishuUser } from '../../lib/feishu-access'
+import { currentFeishuPermissions } from '../../lib/staff-access'
 
 export default class FeishuAuth extends AbstractAuthModuleProvider {
   static identifier='feishu'
@@ -28,11 +28,6 @@ export default class FeishuAuth extends AbstractAuthModuleProvider {
       const data=result.data
       const user:FeishuUser={tenant_key:data.tenant_key,open_id:data.open_id,union_id:data.union_id,user_id:data.user_id,name:data.name}
       const id=feishuIdentity(user)
-      if(!adminOnly){
-        feishuPermissions(user)
-        await writeAccessRecord('feishu-seen:'+id,{identity:id,user,last_seen:new Date().toISOString()})
-        await ensureFeishuStaff(user)
-      }
       const permissions=await currentFeishuPermissions(user)
       if(actor==='user'?!permissions.admin_id:!permissions.invoice)throw new Error('Your Feishu account has not been granted access. Contact the administrator.')
       const db=database(process.env.DATABASE_URL!)
@@ -40,12 +35,10 @@ export default class FeishuAuth extends AbstractAuthModuleProvider {
         const admin=await db.query('SELECT id FROM "user" WHERE id=$1 AND deleted_at IS NULL',[permissions.admin_id])
         if(!admin.rows.length)throw new Error('The linked administrator account is unavailable')
       }
-      let identity
-      try{identity=await identities.retrieve({entity_id:id})}catch(error:any){if(error.type!=='not_found')throw error;identity=await identities.create({entity_id:id,user_metadata:{feishu:user}})}
-      identity=await identities.update(id,{user_metadata:{feishu:user}})
+      // Legacy sign-in may only reopen a previously established identity.
+      await identities.retrieve({entity_id:id})
+      const identity=await identities.update(id,{user_metadata:{feishu:user}})
       const metadata={invoice_staff_id:permissions.invoice?id:null,user_id:permissions.admin_id}
-      // Persist actor links so standard Medusa session/refresh handling works.
-      await db.query('UPDATE auth_identity SET app_metadata=$2,updated_at=now() WHERE id=$1 AND deleted_at IS NULL',[identity.id,JSON.stringify(metadata)])
       return {success:true,authIdentity:{...identity,app_metadata:metadata}}
     }catch(error:any){return {success:false,error:error.message||'Feishu sign-in failed'}}
   }

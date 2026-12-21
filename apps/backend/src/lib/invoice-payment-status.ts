@@ -35,10 +35,10 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
 
   const receipts = order.invoice_receipts ?? {}
   const sessions = collections.flatMap(collection => collection.payment_sessions ?? [])
-  // An installment authorization may settle asynchronously. A second
-  // payment must not be offered while that decision is outstanding.
+  // A verified card, wallet or installment receipt can arrive before Medusa
+  // records the capture, including for a previous selection.
   if (sessions.some(session => {
-    if (session.data?.mode!=='installment') return false
+    if (!session.provider_id.startsWith('pp_oceanpayment')) return false
     const receipt = receipts[invoiceAttemptKey(session)]
     return receipt && oceanFinality('notification',receipt,session.data?.binding)!=='declined'
   })) return {status:'on_hold'}

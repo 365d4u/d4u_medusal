@@ -16,11 +16,11 @@ import {
 import {
   extractClientIpAddress,
   handleLegacyInvoiceRedirect,
-  resolveLegacyInvoicePath,
   proxyInvoiceComplete,
   proxyInvoiceGet,
   proxyInvoiceMethod,
   proxyInvoicePayment,
+  resolveLegacyInvoicePath,
 } from '../src/lib/invoice-bff.ts'
 import {
   describeInvoiceError,
@@ -114,8 +114,8 @@ describe('Item 186 Wave 2: Unified invoice token routing & lookup parsing', () =
   })
 })
 
-describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', () => {
-  it('resolves payit internally and keeps private redirects for the order-pay alias', async () => {
+describe('Item 186 Wave 2: Verified rewrites, legacy redirects and gateway returns', () => {
+  it('resolves /payit in place and redirects /checkout/order-pay without forwarding private credentials', async () => {
     const capturedCalls: Array<{ url: string; headers: Record<string, string> }> = []
     const mockFetch: typeof fetch = async (input, init) => {
       capturedCalls.push({
@@ -134,8 +134,9 @@ describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', (
       )
     }
 
+    const shareKey = 'wc_order_A1bcDeF23gh45'
     const payitPath = await resolveLegacyInvoicePath(
-      { number: '200005', key: 'mo_1a2b3c4' },
+      { number: '200005', key: shareKey },
       { fetchImpl: mockFetch, env: TEST_ENV }
     )
     assert.equal(payitPath, TEST_INVOICE_PATH)
@@ -143,7 +144,8 @@ describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', (
     // 2. /checkout/order-pay/:number/?pay_for_order=true&key=wc_order_...&payment_return=1
     const wcKey = `wc_order_${'b'.repeat(32)}`
     const orderPayReq = new Request(
-      `https://www.365d4u.com/checkout/order-pay/200005/?pay_for_order=true&key=${wcKey}&payment_return=1&extra=drop`
+      `https://www.365d4u.com/checkout/order-pay/200005/?pay_for_order=true&key=${wcKey}&payment_return=1&extra=drop`,
+      { headers: { Cookie: 'd4u_cust_at=secret_jwt; d4u_web_cart_v1=cart_cookie', Authorization: 'Bearer should_never_forward' } }
     )
     const orderPayRes = await handleLegacyInvoiceRedirect(
       orderPayReq,
@@ -157,6 +159,7 @@ describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', (
     )
     assert.equal(orderPayRes.headers.get('Cache-Control'), 'private, no-store')
     assert.equal(orderPayRes.headers.get('Referrer-Policy'), 'no-referrer')
+    assert.equal(orderPayRes.headers.get('X-Robots-Tag'), 'noindex, nofollow')
 
     // Verify upstream Medusa requests carried publishable key + x-invoice-key and ZERO customer cookies/auth
     assert.equal(capturedCalls.length, 2)
@@ -168,11 +171,18 @@ describe('Item 186 Wave 2: Legacy 302 redirects & gateway POST 303 fallbacks', (
       capturedCalls[0].headers['x-publishable-api-key'],
       'pk_test_unified_186'
     )
-    assert.equal(capturedCalls[0].headers['x-invoice-key'], 'mo_1a2b3c4')
-    assert.equal('Cookie' in capturedCalls[0].headers, false)
-    assert.equal('cookie' in capturedCalls[0].headers, false)
-    assert.equal('Authorization' in capturedCalls[0].headers, false)
+    assert.equal(capturedCalls[0].headers['x-invoice-key'], shareKey)
+    for (const call of capturedCalls) {
+      assert.equal(new Headers(call.headers).has('cookie'), false)
+      assert.equal(new Headers(call.headers).has('authorization'), false)
+    }
     assert.equal(capturedCalls[1].headers['x-invoice-key'], wcKey)
+    const mismatch = await resolveLegacyInvoicePath(
+      { number: '200006', key: shareKey },
+      { fetchImpl: mockFetch, env: TEST_ENV }
+    )
+    assert.ok(mismatch instanceof Response)
+    assert.equal(mismatch.status, 404)
   })
 
   it('rejects open-redirect payment_path or invalid legacy keys with clean 404 + privacy headers', async () => {

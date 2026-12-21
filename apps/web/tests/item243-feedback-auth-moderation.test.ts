@@ -37,6 +37,8 @@ import {
 import {
   handleDiscussionSubmit,
   handleReviewMediaUpload,
+  handleReviewMediaUploadComplete,
+  handleReviewMediaUploadPrepare,
   handleReviewVideoUpload,
   handleStoreReviewSubmit,
 } from '../src/lib/shop-feedback-bff.ts'
@@ -91,7 +93,7 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
     }
 
     const resReview = await handleStoreReviewSubmit(
-      new Request('https://www.365d4u.com/shop/api/reviews', {
+      new Request('https://www.365d4u.com/account/api/reviews', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
@@ -124,7 +126,28 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
       message: 'Please sign in to continue.',
     })
 
-    const resMedia = await handleReviewMediaUpload(
+    const resMedia = await handleReviewMediaUploadPrepare(
+      new Request('https://www.365d4u.com/shop/api/review-media-upload/prepare', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://www.365d4u.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          filename: 'photo.webp',
+          content_type: 'image/webp',
+          content_length: 1024,
+        }),
+      }),
+      { env: TEST_ENV, fetchImpl: countingFetch }
+    )
+    assert.equal(resMedia.status, 401)
+    assert.deepEqual(await resMedia.json(), {
+      code: 'AUTH_REQUIRED',
+      message: 'Please sign in to continue.',
+    })
+
+    const resRetiredMedia = await handleReviewMediaUpload(
       new Request('https://www.365d4u.com/shop/api/review-media', {
         method: 'POST',
         headers: {
@@ -135,11 +158,8 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
       }),
       { env: TEST_ENV, fetchImpl: countingFetch }
     )
-    assert.equal(resMedia.status, 401)
-    assert.deepEqual(await resMedia.json(), {
-      code: 'AUTH_REQUIRED',
-      message: 'Please sign in to continue.',
-    })
+    assert.equal(resRetiredMedia.status, 410)
+    assert.equal(((await resRetiredMedia.json()) as { code?: string }).code, 'DIRECT_UPLOAD_REQUIRED')
 
     const resVideo = await handleReviewVideoUpload(
       new Request('https://www.365d4u.com/shop/api/review-video-upload', {
@@ -222,15 +242,19 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
           { env: TEST_ENV, nowMs: () => nowMs, fetchImpl: failingRefreshFetch }
         ),
       () =>
-        handleReviewMediaUpload(
-          new Request('https://www.365d4u.com/account/api/review-media', {
+        handleReviewMediaUploadPrepare(
+          new Request('https://www.365d4u.com/account/api/review-media-upload/prepare', {
             method: 'POST',
             headers: {
               Origin: 'https://www.365d4u.com',
-              'Content-Type': 'application/octet-stream',
+              'Content-Type': 'application/json',
               Cookie: expiredCookieWithRt,
             },
-            body: PNG_HEADER,
+            body: JSON.stringify({
+              filename: 'photo.webp',
+              content_type: 'image/webp',
+              content_length: 1024,
+            }),
           }),
           { env: TEST_ENV, nowMs: () => nowMs, fetchImpl: failingRefreshFetch }
         ),
@@ -506,15 +530,19 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
     assert.equal(disc429.status, 429)
     assert.equal(disc429.headers.get('retry-after'), '120')
 
-    const media429 = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/account/api/review-media', {
+    const media429 = await handleReviewMediaUploadPrepare(
+      new Request('https://www.365d4u.com/account/api/review-media-upload/prepare', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
-          'Content-Type': 'application/octet-stream',
+          'Content-Type': 'application/json',
           Cookie: authCookie,
         },
-        body: PNG_HEADER,
+        body: JSON.stringify({
+          filename: 'photo.webp',
+          content_type: 'image/webp',
+          content_length: 1024,
+        }),
       }),
       {
         env: TEST_ENV,
@@ -528,15 +556,17 @@ describe('Item 243 Wave 2: BFF Mandatory Customer Auth, Strict 2xx, Pre-Flight E
     assert.equal(media429.status, 429)
     assert.equal(media429.headers.get('retry-after'), '65')
 
-    const media401 = await handleReviewMediaUpload(
-      new Request('https://www.365d4u.com/account/api/review-media', {
+    const media401 = await handleReviewMediaUploadComplete(
+      new Request('https://www.365d4u.com/account/api/review-media-upload/complete', {
         method: 'POST',
         headers: {
           Origin: 'https://www.365d4u.com',
-          'Content-Type': 'application/octet-stream',
+          'Content-Type': 'application/json',
           Cookie: authCookie,
         },
-        body: PNG_HEADER,
+        body: JSON.stringify({
+          upload_ticket: `eyJzY29wZSI6InN0b3JlLXJldmlldyJ9.${'E'.repeat(43)}`,
+        }),
       }),
       {
         env: TEST_ENV,
@@ -1207,8 +1237,37 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
           return
         }
 
-        if (url.pathname === '/store/review-media' && req.method === 'POST') {
+        if (url.pathname === '/store/review-media-upload/prepare' && req.method === 'POST') {
           recordedMediaCalls.push({ auth: req.headers.authorization ?? null })
+          const auth = req.headers.authorization ?? ''
+          const token = auth.replace(/^Bearer\s+/i, '')
+          if (!token || !activeTokens.has(token)) {
+            res.statusCode = 401
+            res.end(JSON.stringify({ message: 'Please sign in to submit a review or question.' }))
+            return
+          }
+          const parsed = JSON.parse(rawBody || '{}') as { content_type?: string }
+          const mime = parsed.content_type || 'image/webp'
+          const extMap: Record<string, string> = {
+            'image/webp': 'webp',
+            'image/jpeg': 'jpg',
+            'image/png': 'png',
+            'image/gif': 'gif',
+          }
+          const ext = extMap[mime] || 'webp'
+          res.end(
+            JSON.stringify({
+              upload_url: `https://acct123.r2.cloudflarestorage.com/d4u-media/c365/medusa/pending-media/store-review-11111111-2222-4333-8444-555555555555.${ext}?X-Amz-Signature=item243`,
+              method: 'PUT',
+              headers: { 'Content-Type': mime },
+              upload_ticket: `eyJzY29wZSI6InN0b3JlLXJldmlldyJ9.${'F'.repeat(43)}`,
+              expires_in_seconds: 300,
+            })
+          )
+          return
+        }
+
+        if (url.pathname === '/store/review-media-upload/complete' && req.method === 'POST') {
           const auth = req.headers.authorization ?? ''
           const token = auth.replace(/^Bearer\s+/i, '')
           if (!token || !activeTokens.has(token)) {
@@ -1218,8 +1277,21 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
           }
           res.end(
             JSON.stringify({
-              url: 'https://img.365d4u.com/wp-content/uploads/uploaded-243.png',
-              type: 'image',
+              url: 'https://img.365d4u.com/c365/medusa/review-243-01J00000000000000000000000.webp',
+              key: 'c365/medusa/review-243-01J00000000000000000000000.webp',
+              content_type: 'image/webp',
+              size_bytes: 16,
+            })
+          )
+          return
+        }
+
+        if (url.pathname === '/store/review-media' && req.method === 'POST') {
+          res.statusCode = 410
+          res.end(
+            JSON.stringify({
+              code: 'DIRECT_UPLOAD_REQUIRED',
+              message: 'Direct R2 upload required.',
             })
           )
           return
@@ -1310,6 +1382,10 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: 'pk_test_item243',
       STOREFRONT_COOKIE_SECRET: 'item243_test_secret_at_least_32_characters_long',
       ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
+      R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
+      NEXT_PUBLIC_R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
+      R2_UPLOAD_PATH_PREFIX: '/d4u-media/c365/medusa/pending-video/',
+      NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: '/d4u-media/c365/medusa/pending-video/',
     }
     delete env.APP_ORIGIN
     delete env.NEXT_PUBLIC_SITE_URL
@@ -1435,7 +1511,14 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
     assert.deepEqual(metrics.blurredNodes, [], `${label}: expected zero backdrop-blur on feedback modal/overlay`)
   }
 
-  it('Item 247: unauthenticated clicks across /customer-says & PDP (Write a Review, Ask a Question, Reply) show button loading with 0 modals, redirect directly to /account/login?next=..., and direct ?open=... visits clean URL without loop', async () => {
+  async function expectGuestReview(page: Page, search = '') {
+    await page.locator('[data-review-submission-mode="guest"] #pdp-review-email').waitFor({ state: 'visible', timeout: 13000 })
+    assert.equal(page.url(), origin + '/customer-says' + search)
+    assert.equal(await page.locator('[role="dialog"]').count(), 1)
+    assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
+  }
+
+  it('Item 247: guests can write store reviews, PDP actions redirect to login and direct ?open=... visits clean URL without a loop', async () => {
     for (const [label, viewport] of [
       ['desktop', { width: 1440, height: 900 }],
       ['mobile', { width: 390, height: 844 }],
@@ -1444,7 +1527,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       try {
         const { page } = session
 
-        // 1. /customer-says?rating=5 -> delayed first session probe -> button shows loading/disabled with ZERO modal -> direct redirect
+        // 1. Keep the modal closed during the probe, then open the guest form in place.
         const firstProbeBarrier = { release: null as (() => void) | null }
         let firstProbeIntercepted = false
         await page.route('**/account/api/auth/session', async (route) => {
@@ -1475,14 +1558,8 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
 
         firstProbeBarrier.release?.()
-        await page.waitForURL(
-          (u) =>
-            u.pathname === '/account/login' &&
-            u.searchParams.get('next') === '/customer-says?rating=5&open=review'
-        )
-        assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
-        assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
-        await assertCleanVisualInvariants(page, `${label} /account/login after /customer-says click`)
+        await expectGuestReview(page, '?rating=5')
+        await assertCleanVisualInvariants(page, `${label} /customer-says guest form`)
 
         if (label === 'desktop') {
           await page.waitForTimeout(260)
@@ -1603,18 +1680,12 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
   })
 
   it('Item 247: signing in from direct-login redirects smoothly auto-opens the intended writable modal (/customer-says review, PDP review, PDP question, PDP reply target) and strips temporary URL params', async () => {
-    // Flow A: /customer-says?rating=5 Write a Review -> real login -> auto-opens WriteStoreReviewModal + cleans URL + reload stays closed
+    // Flow A: explicit sign-in with a store review return intent -> modal opens once.
     {
       const session = await createIsolatedPage({ width: 1440, height: 900 })
       try {
         const { page } = session
-        await page.goto('/customer-says?rating=5', { waitUntil: 'load' })
-        await page.locator('[data-customer-says-write-review-trigger="true"]').click()
-        await page.waitForURL(
-          (u) =>
-            u.pathname === '/account/login' &&
-            u.searchParams.get('next') === '/customer-says?rating=5&open=review'
-        )
+        await page.goto('/account/login?next=' + encodeURIComponent('/customer-says?rating=5&open=review'))
 
         await page.locator('#account-email').waitFor({ state: 'visible' })
         await page.locator('#account-email').fill('marcus@example.com')
@@ -1838,13 +1909,11 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       feedbackMode = 'expired_401'
       await page.locator('[data-pdp-write-review-modal="true"] button[type="submit"]').click()
       await page.locator('[data-feedback-reauth-alert="true"]').waitFor({ state: 'visible' })
-      assert.equal(
-        await page.locator('[data-feedback-reauth-cta="true"]').getAttribute('href'),
-        '/account/login?next=%2Fcustomer-says%3Frating%3D5%26open%3Dreview'
-      )
+      const reauthHref = await page.locator('[data-feedback-reauth-cta="true"]').getAttribute('href')
+      assert.equal(reauthHref, '/account/login?next=%2Fcustomer-says%3Frating%3D5%26open%3Dreview')
       assert.equal(await page.locator('#pdp-review-content').inputValue(), draftText)
 
-      // 3. P1-2 + Item 247: Closing & re-clicking after 401 MUST re-probe session (strictly 1 request from /customer-says) and redirect straight to /account/login (zero modal)
+      // 3. Reopening after 401 probes once. A new guest form must not inherit the account draft.
       let customerSaysSessionProbesAfter401 = 0
       await page.route('**/account/api/auth/session', async (route) => {
         const referer = route.request().headers()['referer'] ?? ''
@@ -1862,14 +1931,11 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
 
       feedbackMode = 'pending'
       await page.locator('[data-customer-says-write-review-trigger="true"]').click()
-      await page.waitForURL(
-        (u) =>
-          u.pathname === '/account/login' &&
-          u.searchParams.get('next') === '/customer-says?rating=5&open=review'
-      )
+      await expectGuestReview(page, '?rating=5')
       await page.unroute('**/account/api/auth/session')
-      assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
-      assert.equal(await page.locator('[data-feedback-auth-gate="true"]').count(), 0)
+      assert.equal(await page.locator('#pdp-review-content').inputValue(), '')
+      assert.equal(await page.locator('#pdp-review-name').inputValue(), '')
+      assert.equal(await page.locator('button[aria-label="Remove attachment"]').count(), 0)
       assert.equal(
         customerSaysSessionProbesAfter401,
         1,
@@ -1877,6 +1943,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       )
 
       // 4. P1-1 + Item 247: Sign in as SAME account on real /account/login -> return to /customer-says?rating=5 -> modal AUTO-OPENS with draft restored & URL cleaned!
+      await page.goto(reauthHref)
       await page.locator('#account-email').waitFor({ state: 'visible' })
       await page.locator('#account-email').fill('marcus@example.com')
       await page.locator('button', { hasText: 'Sign in with password' }).click()
@@ -2233,12 +2300,12 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
     }
   })
 
-  it('Item 247 R2 (P2-1 + P2-2): deduplicates cached-guest double-clicks to 1 login request across all 4 entries and cleans temporary URL params when intent probe turns stale', async () => {
+  it('Item 247 R2 (P2-1 + P2-2): cached guest double-clicks open one store modal or one PDP login and stale intents clean URL params', async () => {
     const session = await createIsolatedPage({ width: 1440, height: 900 })
     try {
       const { page } = session
 
-      // --- Part A (P2-1): Cached guest double-click across all 4 entry points emits strictly 1 /account/login navigation request ---
+      // --- Part A (P2-1): Cached guest double-click across all 4 entry points ---
       // Seed shared cache as guest via direct ?open=review visit on /customer-says
       await page.goto('/customer-says?open=review', { waitUntil: 'load' })
       await page.waitForFunction(
@@ -2278,12 +2345,8 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         ;(el as HTMLButtonElement).click()
         ;(el as HTMLButtonElement).click()
       })
-      await page.waitForURL(
-        (u) =>
-          u.pathname === '/account/login' &&
-          u.searchParams.get('next') === '/customer-says?open=review'
-      )
-      assert.equal(loginNavRequests, 1, '/customer-says cached double-click must emit strictly 1 login nav request')
+      await expectGuestReview(page)
+      assert.equal(loginNavRequests, 0, 'A store review must not trigger login')
       assert.equal(sourceSessionProbes, 0)
 
       // 2. Navigate via SPA to PDP (use goBack + link or fresh seed on PDP)
@@ -2414,7 +2477,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
   })
 
   it('Item 247 R2 (P1-2): hung session probe aborts after overall timeout, unlocks button on both same-page and cross-page SPA navigation, and succeeds on retry', async () => {
-    // 1. Same-page hang on /customer-says -> real timeout unlocks button & shows inline retry -> retry redirects to /account/login
+    // 1. A timed-out probe unlocks the button and opens a guest form. Reopening probes again.
     {
       const session = await createIsolatedPage({ width: 1440, height: 900 })
       const releaseHangs: Array<() => void> = []
@@ -2445,20 +2508,12 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         assert.equal(await page.locator('[role="dialog"]').count(), 0)
 
         // Wait for the real 8000ms AbortController timeout to release the slot & button
-        await page
-          .locator('[data-feedback-auth-probe-error="true"]')
-          .waitFor({ state: 'visible', timeout: 13000 })
+        await expectGuestReview(page, '?rating=5')
         assert.equal(await btn.isDisabled(), false)
         assert.equal(await btn.getAttribute('aria-busy'), 'false')
-        assert.equal(await page.locator('[role="dialog"]').count(), 0)
-
-        // Retry succeeds immediately and redirects to /account/login?next=...
-        await page.locator('[data-feedback-auth-probe-retry="true"]').click()
-        await page.waitForURL(
-          (u) =>
-            u.pathname === '/account/login' &&
-            u.searchParams.get('next') === '/customer-says?rating=5&open=review'
-        )
+        await page.keyboard.press('Escape')
+        await btn.click()
+        await expectGuestReview(page, '?rating=5')
         assert.ok(attempt >= 2)
         assert.deepEqual(session.pageErrors, [])
       } finally {
@@ -2467,7 +2522,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       }
     }
 
-    // 2. Cross-page hang: PDP probe hangs -> SPA link to /customer-says -> click Write a Review -> timeout unlocks & retry redirects to /customer-says login target
+    // 2. Cross-page hang: share the PDP probe, then allow a guest review on /customer-says.
     {
       const session = await createIsolatedPage({ width: 1440, height: 900 })
       const releaseHangs: Array<() => void> = []
@@ -2511,27 +2566,230 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         )
 
         // Shared probe times out cleanly instead of hanging forever
-        await page
-          .locator('[data-feedback-auth-probe-error="true"]')
-          .waitFor({ state: 'visible', timeout: 13000 })
+        await expectGuestReview(page)
         assert.equal(await csBtn.isDisabled(), false)
         assert.equal(await csBtn.getAttribute('aria-busy'), 'false')
         assert.equal(sourceAttempts, 1)
 
-        // Retry on /customer-says initiates a fresh probe and redirects straight to /account/login?next=%2Fcustomer-says%3Fopen%3Dreview
+        // Retry on /customer-says initiates a fresh probe.
+        await page.keyboard.press('Escape')
         await csBtn.click()
-        await page.waitForURL(
-          (u) =>
-            u.pathname === '/account/login' &&
-            u.searchParams.get('next') === '/customer-says?open=review'
-        )
+        await expectGuestReview(page)
         assert.equal(sourceAttempts, 2)
-        assert.equal(await page.locator('[role="dialog"]').count(), 0)
         assert.deepEqual(session.pageErrors, [])
       } finally {
         for (const fn of releaseHangs) fn()
         await session.close()
       }
+    }
+  })
+
+  it('Item 313 P1-4 + P2-2: deleting an attachment during an in-flight upload never resurrects it (review & Q&A + 401 draft), and closing modal during R2 PUT aborts before complete', async () => {
+    const session = await createIsolatedPage({ width: 1440, height: 900 })
+    try {
+      const { page } = session
+
+      await page.goto(`/product/${PRODUCT_HANDLE}`, { waitUntil: 'load' })
+      const loginStatus = await page.evaluate(async () => {
+        const res = await fetch('/account/api/auth/password/login', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ email: 'marcus@example.com', password: 'Password123' }),
+        })
+        return res.status
+      })
+      assert.equal(loginStatus, 200)
+
+      // Route overrides to deterministically control upload B's complete, 401, and PUT pause
+      let completeSeq = 0
+      const pauseGate: {
+        complete: (() => void) | null
+        put: (() => void) | null
+      } = {
+        complete: null,
+        put: null,
+      }
+      const releaseComplete = () => {
+        const fn = pauseGate.complete
+        pauseGate.complete = null
+        fn?.()
+      }
+      const releasePut = () => {
+        const fn = pauseGate.put
+        pauseGate.put = null
+        fn?.()
+      }
+      let pauseNextComplete = false
+      let failNextComplete401 = false
+      let completeCallCount = 0
+      let pauseNextR2Put = false
+
+      await page.route('**/account/api/review-media-upload/complete', async (route) => {
+        completeCallCount += 1
+        completeSeq += 1
+        const idx = completeSeq
+        if (pauseNextComplete) {
+          pauseNextComplete = false
+          await new Promise<void>((resolve) => {
+            pauseGate.complete = resolve
+          })
+        }
+        if (failNextComplete401) {
+          failNextComplete401 = false
+          await route.fulfill({
+            status: 401,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'AUTH_REQUIRED', message: 'Please sign in to continue.' }),
+          })
+          return
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            url: `https://img.365d4u.com/c365/medusa/review-p14-${idx}-01J00000000000000000000000.webp`,
+            key: `c365/medusa/review-p14-${idx}-01J00000000000000000000000.webp`,
+            content_type: 'image/webp',
+            size_bytes: 16,
+          }),
+        })
+      })
+
+      await page.route('https://acct123.r2.cloudflarestorage.com/**', async (route) => {
+        if (pauseNextR2Put) {
+          pauseNextR2Put = false
+          await new Promise<void>((resolve) => {
+            pauseGate.put = resolve
+          })
+        }
+        await route.fulfill({ status: 200, body: '' })
+      })
+
+      const section = page.locator('main [data-pdp-reviews-qa-section="true"]')
+      await section.waitFor({ state: 'visible' })
+
+      // 1) Review modal: upload A -> pause B complete -> delete A -> release B -> only B remains & submits!
+      await section.locator('[data-pdp-write-review-trigger="true"]').click()
+      const reviewModal = page.locator('[data-pdp-write-review-modal="true"]')
+      await reviewModal.locator('#pdp-review-content').waitFor({ state: 'visible' })
+      await reviewModal.locator('input[type="file"]').setInputFiles({
+        name: 'a.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await reviewModal.locator('button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
+
+      pauseNextComplete = true
+      await reviewModal.locator('input[type="file"]').setInputFiles({
+        name: 'b.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      // Wait until B reached complete and is paused
+      await page.waitForFunction(() => document.querySelector('[data-pdp-write-review-modal="true"] input[type="file"]')?.hasAttribute('disabled'))
+      const revCompleteDeadline = Date.now() + 5000
+      while (!pauseGate.complete && Date.now() < revCompleteDeadline) {
+        await page.waitForTimeout(25)
+      }
+      assert.ok(pauseGate.complete, 'Expected review upload B complete to be paused')
+      // Delete A while B is still uploading!
+      await reviewModal.locator('button[aria-label="Remove attachment"]').click()
+      assert.equal(await reviewModal.locator('button[aria-label="Remove attachment"]').count(), 0)
+      // Release B -> ONLY B should appear (A MUST NOT resurrect!)
+      releaseComplete()
+      await reviewModal.locator('button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
+      assert.equal(
+        await reviewModal.locator('button[aria-label="Remove attachment"]').count(),
+        1,
+        'Deleted attachment A MUST NOT reappear when upload B finishes'
+      )
+
+      await reviewModal.locator('#pdp-review-content').fill('Review keeping only attachment B.')
+      await reviewModal.locator('button[type="submit"]').click()
+      await reviewModal.locator('[data-feedback-moderation-receipt="pending"]').waitFor({ state: 'visible' })
+      const submittedReviewMedia = (recordedFeedbackCalls[recordedFeedbackCalls.length - 1]?.body.media ?? []) as Array<{ url: string }>
+      assert.equal(submittedReviewMedia.length, 1)
+      assert.ok(submittedReviewMedia[0].url.includes('review-p14-2'), `Expected only B, got ${submittedReviewMedia[0].url}`)
+      await page.locator('[data-feedback-receipt-done="true"]').click()
+      await reviewModal.waitFor({ state: 'hidden' })
+
+      // 2) Q&A modal: upload A -> pause B complete (will 401) -> delete A -> release B -> saved draft MUST have 0 attachments!
+      await section.locator('[data-pdp-tab="qa"]').click()
+      await section.locator('[data-pdp-ask-question-trigger="true"]').click()
+      const qaModal = page.locator('[data-pdp-qa-modal="true"]')
+      await qaModal.locator('#pdp-qa-content').waitFor({ state: 'visible' })
+      await qaModal.locator('#pdp-qa-content').fill('QA draft after deleting attachment A')
+      await qaModal.locator('input[type="file"]').setInputFiles({
+        name: 'qa-a.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await qaModal.locator('button[aria-label="Remove attachment"]').waitFor({ state: 'visible' })
+
+      pauseNextComplete = true
+      failNextComplete401 = true
+      await qaModal.locator('input[type="file"]').setInputFiles({
+        name: 'qa-b.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      await page.waitForFunction(() => document.querySelector('[data-pdp-qa-modal="true"] input[type="file"]')?.hasAttribute('disabled'))
+      const qaCompleteDeadline = Date.now() + 5000
+      while (!pauseGate.complete && Date.now() < qaCompleteDeadline) {
+        await page.waitForTimeout(25)
+      }
+      assert.ok(pauseGate.complete, 'Expected QA upload B complete to be paused')
+      await qaModal.locator('button[aria-label="Remove attachment"]').click()
+      assert.equal(await qaModal.locator('button[aria-label="Remove attachment"]').count(), 0)
+      releaseComplete()
+      await qaModal.locator('[data-feedback-reauth-alert="true"]').waitFor({ state: 'visible' })
+      const savedDraftAttachments = await page.evaluate(() => {
+        for (let i = 0; i < sessionStorage.length; i += 1) {
+          const k = sessionStorage.key(i)
+          if (k && k.includes('draft')) {
+            const raw = sessionStorage.getItem(k)
+            if (raw && raw.includes('QA draft after deleting attachment A')) {
+              return (JSON.parse(raw) as { attachments?: unknown[] }).attachments ?? []
+            }
+          }
+        }
+        return null
+      })
+      assert.deepEqual(savedDraftAttachments, [], '401 draft MUST NOT contain attachment A deleted during upload B')
+      await page.keyboard.press('Escape')
+      await qaModal.waitFor({ state: 'hidden' })
+
+      // 3) P2-2: Pause R2 PUT -> press Escape to close modal -> release PUT -> complete MUST NOT be called!
+      await section.locator('[data-pdp-tab="reviews"]').click()
+      await section.locator('[data-pdp-write-review-trigger="true"]').click()
+      await reviewModal.locator('#pdp-review-content').waitFor({ state: 'visible' })
+      const completesBeforeClose = completeCallCount
+      pauseNextR2Put = true
+      await reviewModal.locator('input[type="file"]').setInputFiles({
+        name: 'cancel-put.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(PNG_HEADER),
+      })
+      // Wait until PUT is paused in flight
+      const putWaitDeadline = Date.now() + 5000
+      while (!pauseGate.put && Date.now() < putWaitDeadline) {
+        await page.waitForTimeout(25)
+      }
+      assert.ok(pauseGate.put, 'Expected R2 PUT to be intercepted and paused')
+      await page.keyboard.press('Escape')
+      await reviewModal.waitFor({ state: 'hidden' })
+      releasePut()
+      await page.waitForTimeout(250)
+      assert.equal(
+        completeCallCount,
+        completesBeforeClose,
+        'P2-2: Closing modal during in-flight R2 PUT MUST abort and NEVER call /complete'
+      )
+
+      assert.deepEqual(session.pageErrors, [])
+    } finally {
+      await session.close()
     }
   })
 })

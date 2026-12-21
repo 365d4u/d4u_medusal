@@ -1829,7 +1829,7 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     await page.locator('[data-testid="order-detail-sheet"]').waitFor({ state: 'hidden' })
     await page.locator('a[href="/"]').first().click()
     await page.waitForURL(u => u.pathname === '/')
-    await page.locator('a[href="/orders"]').first().click()
+    await page.locator('[data-testid="nav-orders-all"]').click()
     await page.waitForURL(u => u.pathname === '/orders')
     await page.waitForSelector('[data-testid="order-row-#9101"]')
     await page.click('[data-testid="order-row-#9101"]')
@@ -1846,7 +1846,7 @@ test('Phase 4 Lane 4A E2E (All P0 & P1 Regressions): cross-order stale-response 
     // Browser Back to Home while refund POST is in flight (unmounts /orders & dialog/sheet!), then re-enter /orders and reopen #9101
     await page.goBack()
     await page.waitForURL(u => u.pathname === '/')
-    await page.locator('a[href="/orders"]').first().click()
+    await page.locator('[data-testid="nav-orders-all"]').click()
     await page.waitForSelector('[data-testid="order-row-#9101"]')
     await page.click('[data-testid="order-row-#9101"]')
     await page.waitForSelector('[data-testid="native-payment-row-pay_9101_paypal"]')

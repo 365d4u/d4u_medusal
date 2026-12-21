@@ -1,5 +1,6 @@
-import { guardedPayPalRefund } from '../payment-shared/refund-guard'
 import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
+import { guardedPayPalRefund } from '../payment-shared/refund-guard'
+import { managedInvoice } from '../payment-shared/invoice-reference'
 import { paymentCurrency } from '../payment-shared/money-amount'
 import { recordNativeCapture } from '../payment-shared/native-receipts'
 import { beginStorefrontCapture } from '../storefront-checkout/receipts'
@@ -38,8 +39,10 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     const profile = await bindStorefrontProfile(this.options.database_url,this.options.session_secret,sessionId,input.data)
     await assertCatalogSession(this.options.database_url,sessionId,!!profile,true)
     const amount = decimal(input.amount), currency = paymentCurrency(input.currency_code)
-    const order = await this.request("/v2/checkout/orders", "POST", { intent: "CAPTURE", purchase_units: [{ custom_id: sessionId, amount: { currency_code: currency, value: amount } }], payment_source: { paypal: { experience_context: { brand_name: "365D4U", user_action: "PAY_NOW", return_url: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.return_path,"/payment/return/"), cancel_url: profile?.cancel ?? paymentReturnUrl(this.options.storefront_url,input.data?.cancel_path,"/checkout/") } } } }, sessionId, options)
-    const binding = { session_id: sessionId, order_id: order.id, ...(profile && {attempt_ref:profile.ref}), amount, currency, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
+    const invoice = profile ? null : await managedInvoice(this.options.database_url,sessionId,'pp_paypal_paypal',input.data)
+    const reference = invoice ? {invoice_id:invoice.number} : {}
+    const order = await this.request("/v2/checkout/orders", "POST", { intent: "CAPTURE", purchase_units: [{ custom_id: sessionId, ...reference, amount: { currency_code: currency, value: amount } }], payment_source: { paypal: { experience_context: { brand_name: "365D4U", user_action: "PAY_NOW", return_url: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.return_path,"/payment/return/"), cancel_url: profile?.cancel ?? paymentReturnUrl(this.options.storefront_url,input.data?.cancel_path,"/checkout/") } } } }, sessionId, options)
+    const binding = { session_id: sessionId, order_id: order.id, ...reference, ...(profile && {attempt_ref:profile.ref}), amount, currency, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     const approval_url = order.links?.find((link: any) => ["payer-action","approve"].includes(link.rel))?.href
     if (profile) {
       const approval = new URL(approval_url)
@@ -53,6 +56,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     const binding = this.binding(data), options = await configuredPaymentOptions('paypal', this.options, data)
     const order = await this.request("/v2/checkout/orders/" + encodeURIComponent(binding.order_id), 'GET', undefined, undefined, options)
     const unit = order.purchase_units?.[0]
+    if (binding.invoice_id && unit?.invoice_id && unit.invoice_id !== binding.invoice_id) throw new Error("PayPal invoice mismatch")
     if ((order.id && order.id !== binding.order_id) || order.purchase_units?.length !== 1 || unit.custom_id !== binding.session_id || decimal(unit.amount.value) !== binding.amount || paymentCurrency(unit.amount.currency_code) !== binding.currency) throw new Error("PayPal order does not match the saved session")
     return { binding, order, options }
   }

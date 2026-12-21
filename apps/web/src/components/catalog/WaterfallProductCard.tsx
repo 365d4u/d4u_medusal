@@ -6,7 +6,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ReactNode,
   type SyntheticEvent,
 } from 'react'
 import Link from 'next/link'
@@ -22,12 +21,13 @@ import {
   normalizeFavoritesCount,
 } from '@/lib/format'
 import type { CatalogProductCard } from '@/lib/storefront-api'
-import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
+import { PLACEHOLDER_JEWELRY_IMAGE, toSafeCoverVideoUrl } from '@/lib/media-url'
 import {
   computeWaterfallAspectRatio,
   type WaterfallAspectRatio,
 } from '@/lib/waterfall-layout'
 import { useWaterfallVideoCoordinator } from './WaterfallVideoContext'
+import { CardCoverVideo } from '@/components/storefront/CardCoverVideo'
 import { CardNavigationFeedback } from '@/components/storefront/CardNavigationFeedback'
 import { useIntentPrefetch } from '@/components/storefront/useIntentPrefetch'
 
@@ -43,14 +43,16 @@ export interface WaterfallProductCardProps {
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
-function QuoteLink({ title, children }: { title: string; children: ReactNode }) {
+function QuoteLink({ title, secondary = false }: { title: string; secondary?: boolean }) {
   return (
     <a
       href="/contact"
       aria-label={`Request a quote for ${title}`}
       aria-haspopup="dialog"
       data-floating-contact-external-trigger="true"
-      className="relative block w-fit max-w-full rounded-sm text-inherit underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-1"
+      data-card-price-primary={secondary ? undefined : 'true'}
+      data-card-price-secondary={secondary ? 'true' : undefined}
+      className="relative mt-1 flex h-6 w-fit max-w-full items-center gap-1 rounded-full border border-[#dfd4bf] bg-[#faf7f1] px-2 text-[11px] font-medium leading-none text-[#674d26] no-underline transition-colors hover:border-[#ad9369] hover:bg-[#f3ecdf] focus-visible:outline-2 focus-visible:outline-offset-1 sm:gap-1.5 sm:px-2.5 sm:text-[12px]"
       onClick={(event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         // Keep the native Contact link if the floating menu isn't ready yet.
@@ -63,43 +65,36 @@ function QuoteLink({ title, children }: { title: string; children: ReactNode }) 
         }
       }}
     >
-      {children}
+      <MessageCircle aria-hidden="true" className="size-3 shrink-0" />
+      Request a quote
     </a>
   )
 }
 
 function CustomCardPrice({ display, title }: { display: CustomProductPricingDisplay; title: string }) {
   const quotePrimary = display.kind === 'quote_only' || display.kind === 'deposit_only'
-  const quoteSecondary = !display.deposit_label
-  const primary = (
-    <span
-      data-card-price-primary="true"
-      className="block text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
-    >
-      {display.primary_label}
-      {quotePrimary && <MessageCircle aria-hidden="true" className="ml-1 inline-block size-3 align-[-1px]" />}
-    </span>
-  )
-  const secondary = (
-    <span
-      data-card-price-secondary="true"
-      className="block mt-[1px] sm:mt-[2px] text-[10px] sm:text-[11.5px] tracking-[-0.015em] sm:tracking-normal leading-[1.22] sm:leading-[1.28] font-normal text-[#595959]"
-    >
-      {display.card_secondary_label}
-    </span>
-  )
-
-  // One tab stop for adjacent quote labels. Amounts still lead to the product.
   return (
     <div className="min-w-0 w-full tabular-nums" data-custom-pricing-kind={display.kind}>
-      {!quotePrimary && primary}
-      {(quotePrimary || quoteSecondary) && (
-        <QuoteLink title={title}>
-          {quotePrimary && primary}
-          {quoteSecondary && secondary}
-        </QuoteLink>
+      {quotePrimary ? (
+        <QuoteLink title={title} />
+      ) : (
+        <span
+          data-card-price-primary="true"
+          className="block text-[13px] sm:text-[13.5px] leading-[1.24] sm:leading-[1.3] font-semibold text-[#111111]"
+        >
+          {display.primary_label}
+        </span>
       )}
-      {!quoteSecondary && secondary}
+      {!quotePrimary && !display.deposit_label ? (
+        <QuoteLink title={title} secondary />
+      ) : (
+        <span
+          data-card-price-secondary="true"
+          className="block mt-[2px] text-[10px] sm:text-[11.5px] tracking-[-0.015em] sm:tracking-normal leading-[1.22] sm:leading-[1.28] font-normal text-[#595959]"
+        >
+          {display.kind === 'quote_only' ? 'Made to order' : display.card_secondary_label}
+        </span>
+      )}
     </div>
   )
 }
@@ -161,10 +156,25 @@ export function WaterfallProductCard({
   const hoverImgRef = useRef<HTMLImageElement | null>(null)
   const videoElRef = useRef<HTMLVideoElement | null>(null)
 
-  const videoUrl = product.video_url ?? product.video ?? null
-  const hasVideo = Boolean(videoUrl)
+  const coverVideoUrl = toSafeCoverVideoUrl(product.cover_video_url)
+  const hasCoverVideo = Boolean(coverVideoUrl)
+  const videoUrl = hasCoverVideo ? null : (product.video_url ?? product.video ?? null)
+  const hasLegacyVideo = Boolean(videoUrl)
+  const hasVideo = hasCoverVideo || hasLegacyVideo
   const aspect = providedAspect ?? computeWaterfallAspectRatio(product)
   const activeVideoKey = videoUrl ? `${product.id}:${videoUrl}` : null
+  const [coverPlaybackState, setCoverPlaybackState] = useState<{
+    isPlaying: boolean
+    failed: boolean
+  }>({ isPlaying: false, failed: false })
+  const handleCoverPlaybackStateChange = useCallback(
+    (next: { isPlaying: boolean; failed: boolean }) => {
+      setCoverPlaybackState((prev) =>
+        prev.isPlaying === next.isPlaying && prev.failed === next.failed ? prev : next
+      )
+    },
+    []
+  )
 
   // Poster image readiness keyed by URL so recycled slots NEVER flash Product A's
   // photo under Product B's title. Initial mount starts ready so SSR HTML paints crisp.
@@ -221,7 +231,7 @@ export function WaterfallProductCard({
   const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null)
 
   const shouldMountVideo =
-    hasVideo &&
+    hasLegacyVideo &&
     videoState.productId === product.id &&
     videoState.shouldMount &&
     failedVideoKey !== activeVideoKey
@@ -230,10 +240,14 @@ export function WaterfallProductCard({
     shouldMountVideo &&
     activeVideoKey !== null &&
     readyVideoKey === activeVideoKey
-  const isPlaying =
-    shouldPlayVideo &&
-    activeVideoKey !== null &&
-    playingVideoKey === activeVideoKey
+  const isPlaying = hasCoverVideo
+    ? coverPlaybackState.isPlaying
+    : shouldPlayVideo &&
+      activeVideoKey !== null &&
+      playingVideoKey === activeVideoKey
+  const isVideoFailed = hasCoverVideo
+    ? coverPlaybackState.failed
+    : failedVideoKey === activeVideoKey
 
   // Synchronously reveal cached poster & hover images before paint when recycling back to seen items
   useIsomorphicLayoutEffect(() => {
@@ -286,10 +300,11 @@ export function WaterfallProductCard({
     markHoverReady,
   ])
 
-  // Register video cards with the shared dual-zone IntersectionObserver coordinator.
+  // Register legacy video cards with the shared dual-zone IntersectionObserver coordinator.
+  // Cover video cards register themselves inside CardCoverVideo to avoid double registration.
   // Cleanup runs immediately whenever product.id changes on a recycled slot.
   useEffect(() => {
-    if (!hasVideo || failedVideoKey === activeVideoKey || !coordinator) return
+    if (!hasLegacyVideo || failedVideoKey === activeVideoKey || !coordinator) return
     const el = cardRef.current
     if (!el) return
     const registeredProductId = product.id
@@ -306,7 +321,7 @@ export function WaterfallProductCard({
             }
       )
     })
-  }, [coordinator, hasVideo, index, product.id, activeVideoKey, failedVideoKey])
+  }, [coordinator, hasLegacyVideo, index, product.id, activeVideoKey, failedVideoKey])
 
   // Bind video ref and deterministically release hardware decoder when removed or swapped
   const bindVideoRef = useCallback((el: HTMLVideoElement | null) => {
@@ -406,11 +421,11 @@ export function WaterfallProductCard({
     if (hoverImageUrl) {
       setWarmedHoverSrc(hoverImageUrl)
     }
-    if (hasVideo && coordinator) {
+    if (hasLegacyVideo && coordinator) {
       coordinator.setCardHovered(product.id, true)
     }
     onHoverStart()
-  }, [product.id, hoverImageUrl, hasVideo, coordinator, onHoverStart])
+  }, [product.id, hoverImageUrl, hasLegacyVideo, coordinator, onHoverStart])
 
   const isQuoteOnly = product.requiresQuote
   const customPricingDisplay = isQuoteOnly
@@ -450,6 +465,7 @@ export function WaterfallProductCard({
     <div
       ref={cardRef}
       data-waterfall-card={product.id}
+      data-has-cover-video={hasCoverVideo ? 'true' : undefined}
       data-has-video={hasVideo ? 'true' : 'false'}
       data-has-hover-image={hoverImageUrl ? 'true' : undefined}
       onMouseEnter={activateHover}
@@ -458,7 +474,7 @@ export function WaterfallProductCard({
       }}
       onMouseLeave={() => {
         setHoveredProductId((prev) => (prev === product.id ? null : prev))
-        if (hasVideo && coordinator) {
+        if (hasLegacyVideo && coordinator) {
           coordinator.setCardHovered(product.id, false)
         }
         onHoverEnd()
@@ -490,7 +506,7 @@ export function WaterfallProductCard({
           ) : null}
 
           {/* Subtle luxury video indicator (top-right) */}
-          {hasVideo && failedVideoKey !== activeVideoKey ? (
+          {hasVideo && !isVideoFailed ? (
             <span
               aria-hidden="true"
               className={`pointer-events-none absolute top-[10px] right-[10px] z-10 inline-flex items-center justify-center rounded-full bg-[#111111] text-white transition-all duration-300 ${
@@ -521,77 +537,90 @@ export function WaterfallProductCard({
           ) : null}
 
           <div className="relative w-full h-full transform-gpu backface-hidden transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
-            {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              ref={posterImgRef}
-              src={resolvedPosterSrc}
-              alt={product.title}
-              loading={priority ? 'eager' : 'lazy'}
-              fetchPriority={priority ? 'high' : 'auto'}
-              decoding="async"
-              onLoad={handlePosterLoad}
-              onError={handlePosterError}
-              className={posterClassName}
-            />
-
-            {/* Smooth ready-gated hover image overlay for photo-only cards */}
-            {shouldMountHover && hoverImageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                ref={hoverImgRef}
-                src={hoverImageUrl}
-                alt=""
-                aria-hidden="true"
-                loading="eager"
-                decoding="async"
-                data-hover-image="true"
-                onLoad={(event) => {
-                  markHoverReady(hoverImageUrl, event.currentTarget)
-                }}
-                onError={() => {
-                  setFailedHoverSrc(hoverImageUrl)
-                }}
-                className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
-                  isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
-                }`}
+            {hasCoverVideo && coverVideoUrl ? (
+              <CardCoverVideo
+                productId={product.id}
+                coverVideoUrl={coverVideoUrl}
+                posterUrl={resolvedPosterSrc}
+                order={index}
+                hovered={isCardHovered}
+                onPlaybackStateChange={handleCoverPlaybackStateChange}
               />
-            ) : null}
+            ) : (
+              <>
+                {/* Poster-first crisp R2 thumbnail underlay (zero ghost flash on slot recycle) */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  ref={posterImgRef}
+                  src={resolvedPosterSrc}
+                  alt={product.title}
+                  loading={priority ? 'eager' : 'lazy'}
+                  fetchPriority={priority ? 'high' : 'auto'}
+                  decoding="async"
+                  onLoad={handlePosterLoad}
+                  onError={handlePosterError}
+                  className={posterClassName}
+                />
 
-            {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
-            {shouldMountVideo && videoUrl && activeVideoKey ? (
-              <video
-                ref={bindVideoRef}
-                muted
-                playsInline
-                loop
-                preload="none"
-                disablePictureInPicture
-                disableRemotePlayback
-                aria-hidden="true"
-                tabIndex={-1}
-                onPlaying={() => {
-                  setReadyVideoKey(activeVideoKey)
-                  setPlayingVideoKey(activeVideoKey)
-                }}
-                onPause={() => {
-                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                }}
-                onEmptied={() => {
-                  setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                }}
-                onError={() => {
-                  setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                  setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-                  setFailedVideoKey(activeVideoKey)
-                  releaseVideoElement(videoElRef.current)
-                }}
-                className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
-                  isFrameReady ? 'opacity-100' : 'opacity-0'
-                }`}
-              />
-            ) : null}
+                {/* Smooth ready-gated hover image overlay for photo-only cards */}
+                {shouldMountHover && hoverImageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    ref={hoverImgRef}
+                    src={hoverImageUrl}
+                    alt=""
+                    aria-hidden="true"
+                    loading="eager"
+                    decoding="async"
+                    data-hover-image="true"
+                    onLoad={(event) => {
+                      markHoverReady(hoverImageUrl, event.currentTarget)
+                    }}
+                    onError={() => {
+                      setFailedHoverSrc(hoverImageUrl)
+                    }}
+                    className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${
+                      isCardHovered && isHoverImageReady ? 'md:opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                ) : null}
+
+                {/* Coordinated video overlay (mounted ONLY while inside +-240px mount zone) */}
+                {shouldMountVideo && videoUrl && activeVideoKey ? (
+                  <video
+                    ref={bindVideoRef}
+                    muted
+                    playsInline
+                    loop
+                    preload="none"
+                    disablePictureInPicture
+                    disableRemotePlayback
+                    aria-hidden="true"
+                    tabIndex={-1}
+                    onPlaying={() => {
+                      setReadyVideoKey(activeVideoKey)
+                      setPlayingVideoKey(activeVideoKey)
+                    }}
+                    onPause={() => {
+                      setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                    }}
+                    onEmptied={() => {
+                      setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                      setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                    }}
+                    onError={() => {
+                      setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                      setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+                      setFailedVideoKey(activeVideoKey)
+                      releaseVideoElement(videoElRef.current)
+                    }}
+                    className={`pointer-events-none absolute inset-0 h-full w-full object-cover backface-hidden transition-opacity duration-300 ease-out ${
+                      isFrameReady ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                ) : null}
+              </>
+            )}
           </div>
         </div>
       </Link>
@@ -715,9 +744,7 @@ export function WaterfallProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#666666] tracking-[0.01em]">
-                  <QuoteLink title={product.title}>Custom Quote</QuoteLink>
-                </div>
+                <QuoteLink title={product.title} />
               ) : (
                 <div className="text-[13px] leading-[1.24] sm:leading-[1.3] font-medium text-[#737373] tracking-[0.01em]">
                   Unavailable
@@ -750,9 +777,7 @@ export function WaterfallProductCard({
                   ) : null}
                 </div>
               ) : isQuoteOnly ? (
-                <div className="text-[13px] leading-[1.35] font-medium text-[#666666] tracking-[0.01em]">
-                  <QuoteLink title={product.title}>Custom Quote</QuoteLink>
-                </div>
+                <QuoteLink title={product.title} />
               ) : (
                 <div className="text-[13px] leading-[1.35] font-medium text-[#737373] tracking-[0.01em]">
                   Unavailable

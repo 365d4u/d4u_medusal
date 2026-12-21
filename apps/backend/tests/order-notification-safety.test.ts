@@ -1,3 +1,4 @@
+import PayPal from '../src/modules/paypal/service'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -5,6 +6,7 @@ import { Modules } from '@medusajs/framework/utils'
 import { fixture } from './customization-fixture'
 import { nativeReadFixture } from './order-center-fixture'
 import { database, seal, sha256 } from '../src/modules/payment-shared/security'
+import { oceanInvoiceReference } from '../src/modules/payment-shared/invoice-reference'
 import { freezeCartContact, freezePaymentContact, receiptContact } from '../src/modules/payment-shared/payment-contact'
 import { OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
@@ -40,7 +42,7 @@ async function setup(t:TestContext) {
   return {pg,rt,sent,logger}
 }
 
-async function heldInvoice(t:TestContext, provider:string) {
+async function heldInvoice(t:TestContext, provider:string, numbered=false) {
   const {pg,logger,sent}=await setup(t)
   const pool=database(process.env.DATABASE_URL!)
   delete process.env.CUSTOMER_PAID_EMAIL_START_AT
@@ -55,7 +57,9 @@ async function heldInvoice(t:TestContext, provider:string) {
     return Response.json({routed:true,message_id:body.properties.message_id})
   })
   const id='payses_test', trade='invoice-trade'
-  const binding={session_id:id,method:'Klarna',trade_id:trade,amount:'150.00',currency:'USD'}
+  const reference=numbered ? await oceanInvoiceReference(process.env.DATABASE_URL!,{number:'17',legacy:false},id) : id
+  const binding={session_id:id,method:'Klarna',trade_id:trade,amount:'150.00',currency:'USD',
+    ...(numbered && {order_number:reference})}
   const data={invoice_number:17,invoice_payment_version:1,mode:'installment',binding,seal:seal(binding,'test-secret')}
   const address={first_name:'Buyer',address_1:'<Main>',city:'Boston',country_code:'us'}
   await pg.exec(`ALTER TABLE payment_session ADD COLUMN amount numeric DEFAULT 150, ADD COLUMN currency_code text DEFAULT 'usd';
@@ -71,17 +75,18 @@ async function heldInvoice(t:TestContext, provider:string) {
     metadata:{is_invoice:true,is_crm_order:1},created_at:'2026-12-19T09:00:00Z',total:150,payment_collections:[collection]}
   const scope={resolve:(name:string)=>name==='query'?{graph:async()=>({data:[structuredClone(order)]})}:logger}
   const tasks=async()=>(await pg.query<Row>(`SELECT payload FROM d4u_content_record WHERE key LIKE 'paid-notification:%' ORDER BY key`)).rows.map(r=>r.payload)
-  return {pg,scope,sent,requests,tasks,data,id,trade,collection}
+  return {pg,scope,sent,requests,tasks,data,id,trade,collection,reference}
 }
 
-test('verified installment hold → full capture sends two distinct internal emails and just one paid event',async t=>{
+for (const numbered of [false,true]) test('verified installment hold → full capture sends two distinct internal emails and just one paid event ('+
+  (numbered?'invoice number':'legacy session')+')',async t=>{
   const provider='pp_oceanpayment-klarna_oceanpayment'
-  const {pg,scope,sent,requests,tasks,data,id,trade,collection}=await heldInvoice(t,provider)
+  const {pg,scope,sent,requests,tasks,data,id,trade,collection,reference}=await heldInvoice(t,provider,numbered)
   const ocean=new OceanKlarnaProvider({},{database_url:process.env.DATABASE_URL!,session_secret:'test-secret',
     account:'unused',terminal:'unused',secure_code:'unused',environment:'production',storefront_url:'',backend_url:''})
   const notice=(status:string,extra:Row={})=>{
     const fields:Row={account:'acc',terminal:'term',methods:'Klarna',response_type:'1',notice_type:'transaction',
-      order_number:id,order_amount:'150.0',order_currency:'USD',payment_authType:'1',payment_status:status,
+      order_number:reference,order_amount:'150.0',order_currency:'USD',payment_authType:'1',payment_status:status,
       payment_details:'80000:Transaction Approved',payment_id:trade,...extra}
     fields.signValue=sha256(RESPONSE_FIELDS.map(k=>fields[k]??'').join('')+'test-key')
     return ocean.getWebhookActionAndData({data:fields,headers:{},rawData:''})
@@ -167,6 +172,7 @@ test('unposted installment confirmation stays on hold until the native payment i
 test('old capture after a method and invitation change uses only the winning receipt and freezes before return',async t=>{
   const {pg,sent,logger}=await setup(t)
   const paypal='pp_paypal_paypal',ocean='pp_oceanpayment_oceanpayment'
+  const check = t.mock.method(PayPal.prototype,'checkoutEvidence',async ()=>'pending' as const)
   const email='payer@example.test'
   const record={...await invoiceRecord('17'),token:'a'.repeat(64),email,invoice_email_recipient:email,
     created_at:new Date().toISOString()}
@@ -180,7 +186,10 @@ test('old capture after a method and invitation change uses only the winning rec
     if (name===Modules.LOCKING) return {execute:async(_key:string,run:()=>Promise<any>)=>run()}
     if (name===Modules.PAYMENT) return {listPaymentSessions:async()=>sessions,
       createPaymentSession:async(_collection:string,data:Row)=>{
-        const session={...data,id:sessions.length?'new':'ip'}
+        const id=sessions.length?'new':'ip'
+        const session={...data,id,status:'pending',data:{...data.data,
+          binding:{session_id:id,amount:'150.00',currency:'USD',
+            ...(data.provider_id===paypal?{invoice_id:'17'}:{order_number:'17'})}}}
         sessions.push(session)
         return session
       }}
@@ -194,6 +203,7 @@ test('old capture after a method and invitation change uses only the winning rec
     billing_address:{...address,address_1:'New billing'},payment_version:1,provider_id:ocean}
   await beginInvoicePayment(scope,record,old,'127.0.0.1')
   await changeInvoicePaymentMethod(scope,record,{payment_version:0,provider_id:ocean})
+  assert.equal(check.mock.callCount(),1)
   await updateInvoiceContact(scope,record,{contact_version:0,email:next.email},'employee')
   await beginInvoicePayment(scope,record,next,'127.0.0.1')
   const latest=await invoiceRecord('17')

@@ -13,6 +13,27 @@ import { crmIntegrationAccess, adminIntegrationAccess } from '../lib/crm-integra
 import { authenticateStaffIam, guardPassword, legacyFeishu, logoutOnNativeSessionDelete } from '../modules/staff-iam/http'
 import { limitPaymentReturns } from '../lib/payment-return-limit'
 import { limitTrackingIp } from '../lib/tracking/store-http'
+import { readSmsConsent } from '../lib/sms-consent-http'
+import { allowReviewMediaRelay } from '../lib/media-storage'
+import { storeReviewScope } from '../lib/feedback-access'
+import { validateNativeProductVideos } from '../lib/admin-product-video'
+import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
+
+const reviewMediaBytes = express.raw({ type:'application/octet-stream', limit:'10mb', inflate:false })
+const imageUploadJson = express.json({ limit:'4kb', inflate:false })
+
+const customerBearer = authenticate('customer',['bearer'])
+function reviewAuth(methods: ('bearer'|'session')[], allowGuest: (body:unknown)=>boolean): express.RequestHandler {
+  const required = authenticate('customer',methods)
+  const optional = authenticate('customer',methods,{ allowUnauthenticated:true, requireMfa:true })
+  return (req,res,next) => {
+    // Explicit credentials must trigger a 401 on failure, even alongside a valid cookie.
+    if (req.headers?.authorization !== undefined) return customerBearer(req,res,next)
+    // Store-wide auth may already have populated a session identity. Recheck it against this route's methods.
+    if (('auth_context' in req && req.auth_context) || !allowGuest(req.body)) return required(req,res,next)
+    return optional(req,res,next)
+  }
+}
 
 const privateAccountHeaders: express.RequestHandler = (_req,res,next) => {
   res.setHeader('Cache-Control','private, no-store, max-age=0')
@@ -35,6 +56,8 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 
 export default defineMiddlewares({ routes: [
   { matcher: '/', middlewares: [crmIntegrationAccess] },
+  { matcher: '/store/sms-consent', method: 'POST', bodyParser: false, middlewares: [privateStoreHeaders, readSmsConsent] },
+  { matcher: '/admin/sms-consent-submissions', method: 'GET', middlewares: [privateStoreHeaders] },
   { matcher: '/store/tracking/*', method:'POST', bodyParser:{sizeLimit:'32kb'}, middlewares:[privateStoreHeaders,limitTrackingIp,validateCartBearer] },
   { matcher: '/store/carts', middlewares: [validateCartBearer] },
   { matcher: '/store/carts/:id', middlewares: [requireCartAccess('path')] },
@@ -77,19 +100,30 @@ export default defineMiddlewares({ routes: [
   { matcher: '/wp-json/cus365d/v1/*', bodyParser: {sizeLimit:'256kb'}, middlewares: [express.urlencoded({extended:false,limit:'256kb'})] },
   { matcher: '/admin/store-management/*', bodyParser: {sizeLimit:'10mb'} },
   { matcher: '/store/feedback', method: 'POST', middlewares: [
-    // Only newsletter subscriptions may proceed without a customer in the handler.
-    authenticate('customer',['bearer','session'],{ allowUnauthenticated:true, requireMfa:true }), validateAccountAccess(),
+    // The handler permits guests only for newsletters and store reviews.
+    reviewAuth(['bearer','session'],()=>true), validateAccountAccess(),
   ] },
   { matcher: '/store/review-media', method: 'POST', bodyParser: false, middlewares: [
-    authenticate('customer',['bearer','session']), validateAccountAccess(),
-    express.raw({type:'application/octet-stream',limit:'10mb'}),
+    authenticate('customer',['bearer','session']), privateStoreHeaders, validateAccountAccess(),
+    // Leave the stream untouched in direct-upload mode. The route returns 410.
+    (req,res,next) => allowReviewMediaRelay() ? reviewMediaBytes(req,res,next) : next(),
+  ] },
+  { matcher: '/store/review-media-upload/*', method: 'POST', bodyParser: false, middlewares: [
+    privateStoreHeaders, imageUploadJson, reviewAuth(['bearer'],storeReviewScope), validateAccountAccess(),
   ] },
   { matcher: '/store/review-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'}, middlewares: [
-    authenticate('customer',['bearer','session']), validateAccountAccess(),
+    reviewAuth(['bearer','session'],storeReviewScope), validateAccountAccess(),
   ] },
   { matcher: '/admin/r2-video-upload', method: 'POST', bodyParser: {sizeLimit:'4kb'} },
+  { matcher: '/admin/r2-media-upload/*', method: 'POST', bodyParser: false, middlewares: [
+    privateAccountHeaders, imageUploadJson,
+  ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
-  { matcher: '/admin/*', middlewares: [authenticateStaffIam, adminIntegrationAccess] },
+  { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
+  { matcher: '/admin/catalog-cli/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
+  { matcher: /^\/admin(?!\/catalog-cli(?:\/|$))(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
+  { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [validateNativeProductVideos] },
+  { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/staff/iam/console/exchange', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/user/emailpass', method: ['GET','POST'], middlewares: [guardPassword] },
   { matcher: '/api/staff/feishu/*', middlewares: [legacyFeishu] },

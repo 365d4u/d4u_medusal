@@ -52,6 +52,7 @@ export interface StaffSession {
   public_config?: {
     medusa_admin_url: string | null
     storefront_url: string | null
+    enable_payment_cards_workbench?: boolean
   }
 }
 
@@ -948,6 +949,8 @@ export interface ProductAttributesRecord {
   semi_full_payment_only: boolean
   show_on_checkout: boolean
   sort: number
+  fresh_drops_weight: number
+  catalog_cover_video: string
   video: string
   [key: string]: unknown
 }

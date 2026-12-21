@@ -1,15 +1,17 @@
 'use client'
 
 import {
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
+  type MouseEvent,
 } from 'react'
-import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import Link, { useLinkStatus } from 'next/link'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   ArrowRight,
   ChevronLeft,
@@ -38,6 +40,8 @@ import {
   getMegaMenuGridClass,
   getMegaMenuSubtitle,
   isCompactMegaMenu,
+  isHighIntentPublicPrefetchHref,
+  resolveDirectPrimaryNavHref,
   resolveHeaderAnnouncements,
 } from '@/lib/site-header-layout'
 import {
@@ -65,19 +69,95 @@ export interface SiteHeaderProps {
   navItems?: NavMenuItem[]
 }
 
+const HEADER_NAV_PROGRESS_SAFETY_MS = 8000
+
+function isUnmodifiedPrimaryClick(e: MouseEvent<HTMLAnchorElement>): boolean {
+  return (
+    !e.defaultPrevented &&
+    e.button === 0 &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey
+  )
+}
+
+function isDifferentInternalDestination(href: string): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const target = new URL(href, window.location.origin)
+    if (target.origin !== window.location.origin) return false
+    return (
+      target.pathname !== window.location.pathname ||
+      target.search !== window.location.search
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Reports Next.js `<Link>` pending status immediately to the parent sticky header
+ * and draws a solid active indicator on the clicked primary nav item.
+ */
+function HeaderLinkPendingBridge({
+  linkKey,
+  onPendingChange,
+  showUnderline = false,
+}: {
+  linkKey: string
+  onPendingChange: (linkKey: string, pending: boolean) => void
+  showUnderline?: boolean
+}) {
+  const { pending } = useLinkStatus()
+
+  useEffect(() => {
+    onPendingChange(linkKey, pending)
+    return () => {
+      onPendingChange(linkKey, false)
+    }
+  }, [linkKey, pending, onPendingChange])
+
+  if (!pending || !showUnderline) return null
+
+  return (
+    <span
+      aria-hidden="true"
+      data-nav-link-pending={linkKey}
+      className="pointer-events-none absolute inset-x-1 bottom-0 h-[2px] bg-[#111111] animate-pulse motion-reduce:animate-none"
+    />
+  )
+}
+
+/**
+ * Zero-DOM watcher inside `<Suspense fallback={null}>` that clears mobile-drawer /
+ * mega-menu pending progress as soon as either `pathname` or `searchParams` settles.
+ */
+function HeaderRouteSettleWatcher({ onSettled }: { onSettled: () => void }) {
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const searchKey = searchParams?.toString() ?? ''
+
+  useEffect(() => {
+    onSettled()
+  }, [pathname, searchKey, onSettled])
+
+  return null
+}
+
 function MegaMenuColumn({
   group,
   onNavigate,
 }: {
   group: NavSubItem
-  onNavigate: () => void
+  onNavigate: (href: string, e: MouseEvent<HTMLAnchorElement>) => void
 }) {
   return (
     <div data-testid="mega-menu-column" className="min-w-0 flex flex-col">
       <Link
         href={group.href}
         prefetch={false}
-        onClick={onNavigate}
+        onClick={(e) => onNavigate(group.href, e)}
         className="block text-[12px] font-semibold uppercase tracking-[0.08em] text-[#111111] pb-2 mb-2.5 border-b border-[#ece9e2] hover:text-[#666057] transition-colors no-underline"
       >
         {group.name}
@@ -89,7 +169,7 @@ function MegaMenuColumn({
               <Link
                 href={gc.href}
                 prefetch={false}
-                onClick={onNavigate}
+                onClick={(e) => onNavigate(gc.href, e)}
                 className="block py-0.5 text-[13.5px] leading-snug text-[#4b4843] hover:text-[#111111] hover:translate-x-[2px] transition-[color,transform] duration-150 no-underline"
               >
                 {gc.name}
@@ -101,7 +181,7 @@ function MegaMenuColumn({
         <Link
           href={group.href}
           prefetch={false}
-          onClick={onNavigate}
+          onClick={(e) => onNavigate(group.href, e)}
           className="inline-flex items-center gap-1 py-0.5 text-[13.5px] leading-snug text-[#6e6a63] hover:text-[#111111] hover:translate-x-[2px] transition-[color,transform] duration-150 no-underline"
         >
           <span>Explore {group.name}</span>
@@ -138,15 +218,71 @@ export function SiteHeader({
   const [hasAdTransitioned, setHasAdTransitioned] = useState(false)
   const [isAdHovered, setIsAdHovered] = useState(false)
   const [isAdFocused, setIsAdFocused] = useState(false)
+  const [drawerNavPending, setDrawerNavPending] = useState(false)
+  const [linkPendingKeys, setLinkPendingKeys] = useState<Record<string, boolean>>({})
 
   const headerRef = useRef<HTMLElement | null>(null)
   const closeMenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const navPendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const adsList = resolveHeaderAnnouncements(announcements, announcement)
   const hasMultipleAds = adsList.length > 1
   const isAdPaused = isAdHovered || isAdFocused
 
-  const menuItems = sanitizeNavMenuItems(navItems)
+  const menuItems = sanitizeNavMenuItems(navItems).map((item) => ({
+    ...item,
+    href: resolveDirectPrimaryNavHref(item.href),
+  }))
+
+  const clearPendingNavigation = useCallback(() => {
+    if (navPendingTimerRef.current !== null) {
+      clearTimeout(navPendingTimerRef.current)
+      navPendingTimerRef.current = null
+    }
+    setDrawerNavPending(false)
+  }, [])
+
+  const triggerDetachedNavProgress = useCallback(
+    (href: string, e: MouseEvent<HTMLAnchorElement>) => {
+      if (!isUnmodifiedPrimaryClick(e) || !isDifferentInternalDestination(href)) {
+        return
+      }
+      if (navPendingTimerRef.current !== null) {
+        clearTimeout(navPendingTimerRef.current)
+      }
+      setDrawerNavPending(true)
+      navPendingTimerRef.current = setTimeout(() => {
+        navPendingTimerRef.current = null
+        setDrawerNavPending(false)
+      }, HEADER_NAV_PROGRESS_SAFETY_MS)
+    },
+    []
+  )
+
+  const handleLinkPendingChange = useCallback((linkKey: string, pending: boolean) => {
+    setLinkPendingKeys((prev) => {
+      if (Boolean(prev[linkKey]) === pending) return prev
+      const next = { ...prev }
+      if (pending) {
+        next[linkKey] = true
+      } else {
+        delete next[linkKey]
+      }
+      return next
+    })
+  }, [])
+
+  const isHeaderNavPending =
+    drawerNavPending || Object.keys(linkPendingKeys).length > 0
+
+  useEffect(() => {
+    return () => {
+      if (navPendingTimerRef.current !== null) {
+        clearTimeout(navPendingTimerRef.current)
+        navPendingTimerRef.current = null
+      }
+    }
+  }, [])
 
   const activeMenu =
     activeMenuKey !== null
@@ -166,6 +302,22 @@ export function SiteHeader({
     cancelCloseMenu()
     setActiveMenuKey(null)
   }, [cancelCloseMenu])
+
+  const handleMegaMenuNavigate = useCallback(
+    (href: string, e: MouseEvent<HTMLAnchorElement>) => {
+      triggerDetachedNavProgress(href, e)
+      closeMenuImmediately()
+    },
+    [triggerDetachedNavProgress, closeMenuImmediately]
+  )
+
+  const handleMobileDrawerNavigate = useCallback(
+    (href: string, e: MouseEvent<HTMLAnchorElement>) => {
+      triggerDetachedNavProgress(href, e)
+      setMobileMenuOpen(false)
+    },
+    [triggerDetachedNavProgress]
+  )
 
   const openMenu = useCallback(
     (key: string) => {
@@ -340,6 +492,9 @@ export function SiteHeader({
 
   return (
     <>
+      <Suspense fallback={null}>
+        <HeaderRouteSettleWatcher onSettled={clearPendingNavigation} />
+      </Suspense>
       <header
         ref={headerRef}
         className="sticky top-0 z-40 shrink-0 bg-white border-b border-[#ece9e2]"
@@ -505,6 +660,7 @@ export function SiteHeader({
                 {menuItems.map((item) => {
                   const hasChildren = item.children.length > 0
                   const isActive = hasChildren && activeMenu?.key === item.key
+                  const allowPrefetch = isHighIntentPublicPrefetchHref(item.href)
                   return (
                     <li
                       key={item.key}
@@ -519,7 +675,7 @@ export function SiteHeader({
                     >
                       <Link
                         href={item.href}
-                        prefetch={false}
+                        prefetch={allowPrefetch ? undefined : false}
                         aria-haspopup={hasChildren ? 'true' : undefined}
                         aria-expanded={hasChildren ? isActive : undefined}
                         aria-controls={isActive ? `mega-menu-${item.key}` : undefined}
@@ -538,6 +694,11 @@ export function SiteHeader({
                         }`}
                       >
                         {item.name}
+                        <HeaderLinkPendingBridge
+                          linkKey={`primary:${item.key}`}
+                          onPendingChange={handleLinkPendingChange}
+                          showUnderline
+                        />
                       </Link>
                     </li>
                   )
@@ -752,8 +913,12 @@ export function SiteHeader({
                       {!activeMenu.hideShopAll ? (
                         <Link
                           href={activeMenu.href}
-                          prefetch={false}
-                          onClick={closeMenuImmediately}
+                          prefetch={
+                            isHighIntentPublicPrefetchHref(activeMenu.href)
+                              ? undefined
+                              : false
+                          }
+                          onClick={(e) => handleMegaMenuNavigate(activeMenu.href, e)}
                           className="mt-1 inline-flex w-fit items-center gap-1.5 text-[13px] font-medium text-[#111111] border-b border-[#111111] pb-0.5 hover:opacity-70 transition-opacity no-underline"
                         >
                           <span>Shop All {activeMenu.name}</span>
@@ -770,7 +935,7 @@ export function SiteHeader({
                         <MegaMenuColumn
                           key={ch.slug}
                           group={ch}
-                          onNavigate={closeMenuImmediately}
+                          onNavigate={handleMegaMenuNavigate}
                         />
                       ))}
                     </div>
@@ -791,8 +956,12 @@ export function SiteHeader({
                       {!activeMenu.hideShopAll ? (
                         <Link
                           href={activeMenu.href}
-                          prefetch={false}
-                          onClick={closeMenuImmediately}
+                          prefetch={
+                            isHighIntentPublicPrefetchHref(activeMenu.href)
+                              ? undefined
+                              : false
+                          }
+                          onClick={(e) => handleMegaMenuNavigate(activeMenu.href, e)}
                           className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#111111] hover:opacity-70 transition-opacity no-underline whitespace-nowrap shrink-0"
                         >
                           <span>Shop All {activeMenu.name}</span>
@@ -809,7 +978,7 @@ export function SiteHeader({
                         <MegaMenuColumn
                           key={ch.slug}
                           group={ch}
-                          onNavigate={closeMenuImmediately}
+                          onNavigate={handleMegaMenuNavigate}
                         />
                       ))}
                     </div>
@@ -817,6 +986,19 @@ export function SiteHeader({
                 )}
               </div>
             </div>
+          </div>
+        ) : null}
+
+        {/* Persistent solid hairline navigation progress bar (remains visible after mobile drawer or mega-menu closes) */}
+        {isHeaderNavPending ? (
+          <div
+            role="progressbar"
+            aria-label="Loading page"
+            aria-busy="true"
+            data-testid="header-nav-progress"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-50 h-[2px] bg-[#ece9e2] overflow-hidden"
+          >
+            <div className="h-full w-2/3 bg-[#111111] animate-pulse motion-reduce:animate-none" />
           </div>
         ) : null}
       </header>
@@ -906,46 +1088,49 @@ export function SiteHeader({
           {/* Mobile Category Tree */}
           <nav aria-label="Mobile navigation" className="mt-1">
             <ul className="flex flex-col gap-[6px] m-0 p-0 list-none">
-              {menuItems.map((item) => (
-                <li key={item.key}>
-                  <Link
-                    href={item.href}
-                    prefetch={false}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="block px-[25px] py-[10px] text-[14px] font-bold text-[#111] rounded-[8px] hover:bg-[#f5f5f5]"
-                  >
-                    {item.name}
-                  </Link>
-                  {!item.hideShopAll ? (
+              {menuItems.map((item) => {
+                const allowPrefetch = isHighIntentPublicPrefetchHref(item.href)
+                return (
+                  <li key={item.key}>
                     <Link
                       href={item.href}
-                      prefetch={false}
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="block px-[25px] py-[8px] text-[14px] font-normal text-[#4d4d4d] rounded-[8px] hover:bg-[#f5f5f5]"
+                      prefetch={allowPrefetch ? undefined : false}
+                      onClick={(e) => handleMobileDrawerNavigate(item.href, e)}
+                      className="block px-[25px] py-[10px] text-[14px] font-bold text-[#111] rounded-[8px] hover:bg-[#f5f5f5]"
                     >
-                      Shop All
+                      {item.name}
                     </Link>
-                  ) : null}
-                  {item.children.map((ch) => (
-                    <Link
-                      key={ch.slug}
-                      href={ch.href}
-                      prefetch={false}
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="block px-[25px] py-[8px] text-[14px] font-normal text-[#4d4d4d] rounded-[8px] hover:bg-[#f5f5f5]"
-                    >
-                      {ch.name}
-                    </Link>
-                  ))}
-                </li>
-              ))}
+                    {!item.hideShopAll ? (
+                      <Link
+                        href={item.href}
+                        prefetch={allowPrefetch ? undefined : false}
+                        onClick={(e) => handleMobileDrawerNavigate(item.href, e)}
+                        className="block px-[25px] py-[8px] text-[14px] font-normal text-[#4d4d4d] rounded-[8px] hover:bg-[#f5f5f5]"
+                      >
+                        Shop All
+                      </Link>
+                    ) : null}
+                    {item.children.map((ch) => (
+                      <Link
+                        key={ch.slug}
+                        href={ch.href}
+                        prefetch={false}
+                        onClick={(e) => handleMobileDrawerNavigate(ch.href, e)}
+                        className="block px-[25px] py-[8px] text-[14px] font-normal text-[#4d4d4d] rounded-[8px] hover:bg-[#f5f5f5]"
+                      >
+                        {ch.name}
+                      </Link>
+                    ))}
+                  </li>
+                )
+              })}
             </ul>
           </nav>
 
           <div className="mt-6 mx-[25px] pt-4 border-t border-[#eeeeee] flex flex-col gap-2 text-[13px]">
             <Link
               href="/account"
-              onClick={() => setMobileMenuOpen(false)}
+              onClick={(e) => handleMobileDrawerNavigate('/account', e)}
               className="py-1.5 font-medium text-[#111] hover:underline"
             >
               My Account
@@ -953,7 +1138,9 @@ export function SiteHeader({
             <Link
               href="/account/custom-orders"
               prefetch={false}
-              onClick={() => setMobileMenuOpen(false)}
+              onClick={(e) =>
+                handleMobileDrawerNavigate('/account/custom-orders', e)
+              }
               className="py-1.5 font-medium text-[#4d4d4d] hover:text-[#111]"
             >
               My Custom Orders

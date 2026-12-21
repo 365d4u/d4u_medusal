@@ -106,11 +106,12 @@
 .options { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr) }
 .option { border: 1px solid #ddd; border-radius: 4px; font-size: 15px; line-height: 21px }
 .option[data-selected="true"] { border: 2px solid #000; box-shadow: 0 2px 5px #0001 }
-.option label { display: flex; align-items: center; cursor: pointer; font-weight: 600; padding: 12px 15px; color: #333 }
+.option label { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; cursor: pointer; font-weight: 600; padding: 12px 15px; color: #333 }
 .option[data-selected="true"] label { color: #000 }
-.option input { flex: none; cursor: inherit; accent-color: black; width: 18px; height: 18px; margin-right: 12px }
+.option input { margin: 0; cursor: inherit; accent-color: black; width: 18px; height: 18px }
 .option label:has(input:disabled) { cursor: default }
-.option label small { font-size: 12px; line-height: 1.4; font-weight: 400; margin-left: auto; padding-left: 8px }
+.option label small { grid-column: 2 / -1; font-size: 12px; line-height: 1.4; font-weight: 400 }
+.methodLogo { display: flex; justify-content: flex-end }
 .detail { padding: 5px 15px 12px 45px; font-size: 13px; line-height: 1.45; font-weight: 400 }
 .brands > span { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 5px }
 .brands img { height: 17px; max-width: 40px; width: auto; object-fit: contain }

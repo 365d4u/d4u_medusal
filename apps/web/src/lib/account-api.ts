@@ -1,4 +1,6 @@
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
+import type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
+export type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
 import {
   clearLegacyCustomerSessionStorage,
   describeStoreError,
@@ -477,7 +479,8 @@ export function sanitizeAccountNextPath(
   const isAllowedAccountPath =
     parsed.search === '' &&
     (ALLOWED_EXACT_ACCOUNT_PATHS.has(pathname) ||
-      /^\/account\/custom-orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname))
+      /^\/account\/custom-orders\/[A-Za-z0-9_-]{1,128}$/.test(pathname) ||
+      /^\/account\/custom-orders\/studio\/[A-Z0-9](?:[A-Z0-9_-]|%20|%2F){0,79}$/.test(pathname))
 
   const isAllowedStorefrontPath =
     (parsed.search === '' && ALLOWED_EXACT_STOREFRONT_PATHS.has(pathname)) ||
@@ -1303,6 +1306,20 @@ export async function fetchStandardOrders(
 
 // --- BFF Custom Orders & Single-Order Payment Proxies ---
 
+export async function fetchStudioOrder(orderNo: string, signal?: AbortSignal): Promise<StudioOrderDetail> {
+  const result = await bffRequest<{ order: StudioOrderDetail }>(
+    '/account/api/studio-orders/detail?order_no=' + encodeURIComponent(orderNo), { signal }
+  )
+  if (result.order?.order_no !== orderNo) throw new Error('Invalid studio order response')
+  return result.order
+}
+
+export async function fetchStudioOrders(signal?: AbortSignal): Promise<StudioOrder[]> {
+  const result = await bffRequest<{ orders: StudioOrder[] }>('/account/api/studio-orders', { signal })
+  if (!Array.isArray(result.orders)) throw new Error('Invalid studio orders response')
+  return result.orders
+}
+
 export async function fetchBffCustomOrders(
   params?: { limit?: number; offset?: number },
   fetchImpl?: typeof fetch
@@ -1424,6 +1441,7 @@ export interface AccountWishlistResponse {
     href: string
     image: string | null
     hoverImage: string | null
+    cover_video_url?: string | null
     video: string | null
     video_url: string | null
     video_width: number | null

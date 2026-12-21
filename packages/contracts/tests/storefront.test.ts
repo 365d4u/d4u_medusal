@@ -94,6 +94,18 @@ test('inconsistent or invalid card pricing always raises a storefront input erro
     (error:unknown)=>error instanceof StorefrontInputError && error.message==='Invalid custom_pricing')
 })
 
+test('catalog covers are optional, trusted MP4s independent of the original video and dimensions',()=>{
+  const cover_video_url='https://img.365d4u.com/catalog/cover.MP4'
+  const both={...card,cover_video_url,video_url:'https://img.3654u.top/detail.webm',video_width:720,video_height:1280}
+  const page={products:[both,{...card,cover_video_url:null},card],count:3,offset:0,limit:10}
+  assert.deepEqual(parseCatalogProductsResponse(page),page)
+  assert.deepEqual(parseCatalogProductCard({...card,cover_video_url,video_width:64,video_height:64}),{...card,cover_video_url})
+  for(const value of ['',false,[],{},'http://img.3654u.top/x.mp4','https://other.test/x.mp4','https://u@img.3654u.top/x.mp4',
+    'https://img.365d4u.com/a.mov',cover_video_url+'?token=1',cover_video_url+'#player','https://img.365d4u.com/%2e%2e/x.mp4']) {
+    assert.throws(()=>parseCatalogProductCard({...card,cover_video_url:value}),/cover_video_url/)
+  }
+})
+
 test('catalog cards accept legacy responses and expose only complete video dimensions',()=>{
   assert.deepEqual(parseCatalogProductCard(legacyCard),card)
   assert.deepEqual(parseCatalogProductCard({...card,video_width:1080,video_height:1920}),card)

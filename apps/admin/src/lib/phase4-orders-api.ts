@@ -1230,9 +1230,29 @@ export function translateNativeProviderId(
     return isEn ? 'Payment Gateway' : '支付通道'
   }
   const normalized = providerId.trim().toLowerCase()
-  if (normalized.includes('paypal')) return 'PayPal'
+  if (normalized === 'paypal_pay_in_4') return 'PayPal Pay in 4'
+  if (normalized.includes('paypal') || normalized === 'ppcp-gateway') return 'PayPal'
   if (normalized.includes('stripe')) return 'Stripe'
-  if (normalized.includes('oceanpayment') || normalized.includes('ocean')) return 'Oceanpayment'
+  if (
+    normalized.includes('applepay') ||
+    normalized.includes('apple pay') ||
+    normalized.includes('apple_pay')
+  ) {
+    return 'Apple Pay'
+  }
+  if (normalized.includes('klarna') || normalized.includes('klarana')) return 'Klarna'
+  if (normalized.includes('afterpay')) return 'Afterpay'
+  if (normalized.includes('affirm')) return 'Affirm'
+  if (normalized === 'ocean_card') return isEn ? 'Card' : '银行卡'
+  if (normalized === 'bank_wire') return isEn ? 'Bank Transfer' : '银行转账'
+  if (normalized === 'manual_recorded') return isEn ? 'Offline Payment' : '线下付款'
+  if (
+    normalized.includes('oceanpayment') ||
+    normalized.includes('ocean') ||
+    normalized === 'credit card'
+  ) {
+    return isEn ? 'Oceanpayment Card' : 'Oceanpayment 银行卡'
+  }
   if (normalized.includes('system_default') || normalized === 'manual') {
     return isEn ? 'System Default' : '系统默认通道'
   }
@@ -2124,13 +2144,22 @@ export function formatPhase4OrderError(err: unknown, locale: AdminLocale = 'zh-C
         ? 'Order state conflict (409). Reload order details before retrying.'
         : '订单状态或库存/金额校验冲突（409），请刷新详情后核对。'
     }
-    if (err.message && err.message.trim()) {
-      return err.message.trim()
+    if (err.status === 404 || err.code === 'ORDER_NOT_FOUND' || err.code === 'NOT_FOUND') {
+      return isEn ? 'Order record not found.' : '未找到对应订单记录。'
     }
-    return isEn ? `Request failed (${err.status}).` : `请求失败（${err.status}）。`
-  }
-  if (err instanceof Error && err.message) {
-    return err.message
+    if (err.code === 'INVALID_ORDER_QUERY') {
+      return isEn
+        ? 'Invalid order query parameters. Please check your filters.'
+        : '订单查询参数无效，请检查筛选条件。'
+    }
+    if (err.status >= 500) {
+      return isEn
+        ? 'Order service encountered a temporary error. Please try again shortly.'
+        : '订单服务暂时异常，请稍后重试。'
+    }
+    return isEn
+      ? 'Order request could not be completed. Please refresh and try again.'
+      : '订单请求失败，请刷新后重试。'
   }
   return isEn ? 'Network request failed.' : '网络请求失败，请检查服务连接。'
 }

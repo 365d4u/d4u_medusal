@@ -10,9 +10,10 @@ import {
   lookupLegacyCustomCategoryPath,
   resolveStaticCanonicalCustomSegments,
 } from './custom-taxonomy-map.ts'
-import { normalizeFavoritesCount } from './format.ts'
+import { normalizeFavoritesCount, toSafeHttpUrl } from './format.ts'
 import {
   decodeHtmlEntities,
+  toSafeCoverVideoUrl,
   toSafeImageUrl,
   toSafeInternalHref,
   toSafeVideoUrl,
@@ -26,6 +27,11 @@ export const DEFAULT_TOP_ANNOUNCEMENT =
 export interface TopAnnouncement {
   text: string
   href: string | null
+}
+
+export interface LivestreamLink {
+  label: string
+  url: string
 }
 
 export interface NavSubItem {
@@ -121,6 +127,7 @@ export interface CatalogProductCard {
   href: string
   image: string | null
   hoverImage: string | null
+  cover_video_url?: string | null
   video: string | null
   video_url: string | null
   video_width: number | null
@@ -235,13 +242,13 @@ export const DEFAULT_NAV_MENU: NavMenuItem[] = [
   {
     key: 'full-custom',
     name: 'Custom',
-    href: '/full-custom',
+    href: '/product-category/high-custom',
     children: CANONICAL_CUSTOM_NAV_CHILDREN,
   },
   {
     key: 'ready-to-ship',
     name: 'Ready To Ship',
-    href: '/ready-to-ship',
+    href: '/product-category/ready-to-ship',
     children: [],
   },
   {
@@ -408,6 +415,10 @@ function sanitizeCustomChildrenList(rawChildren: NavSubItem[]): NavSubItem[] {
     }))
 }
 
+export function isHiddenReadyToShipGroup(slug: string, name: string): boolean {
+  return /^(ready-to-ship-113|group-product)$/i.test(slug.trim()) || /^group[\s_-]+product$/i.test(name.trim())
+}
+
 function sanitizeReadyToShipChildrenList(rawChildren: NavSubItem[]): NavSubItem[] {
   const out: NavSubItem[] = []
   const seenSlugs = new Set<string>()
@@ -415,6 +426,7 @@ function sanitizeReadyToShipChildrenList(rawChildren: NavSubItem[]): NavSubItem[
     const slug = (child.slug ?? '').trim().toLowerCase()
     const name = (child.name ?? '').trim()
     if (!slug || !name || seenSlugs.has(slug)) continue
+    if (isHiddenReadyToShipGroup(slug, name)) continue
     if (isDirtyNavEntry({ slug, name, href: child.href })) continue
     seenSlugs.add(slug)
 
@@ -498,13 +510,13 @@ export function sanitizeNavMenuItems(items?: NavMenuItem[]): NavMenuItem[] {
     {
       key: 'full-custom',
       name: 'Custom',
-      href: '/full-custom',
+      href: '/product-category/high-custom',
       children: sanitizeCustomChildrenList(customChildren),
     },
     {
       key: 'ready-to-ship',
       name: 'Ready To Ship',
-      href: '/ready-to-ship',
+      href: '/product-category/ready-to-ship',
       children: sanitizeReadyToShipChildrenList(readyToShipChildren),
     },
     womanItem ?? {
@@ -736,6 +748,7 @@ export function projectProductCard(
     explicitHover && explicitHover !== image
       ? explicitHover
       : candidateImages.find((img) => img !== image) ?? null
+  const coverVideoUrl = toSafeCoverVideoUrl(rec.cover_video_url)
   const videoUrl = toSafeVideoUrl(rec.video_url) ?? toSafeVideoUrl(rec.video)
   let videoWidth: number | null = null
   let videoHeight: number | null = null
@@ -866,6 +879,7 @@ export function projectProductCard(
     href,
     image,
     hoverImage,
+    cover_video_url: coverVideoUrl,
     video: videoUrl,
     video_url: videoUrl,
     video_width: videoWidth,
@@ -1168,13 +1182,13 @@ export function projectNavCategoryTree(raw: unknown): NavMenuItem[] {
     {
       key: 'full-custom',
       name: 'Custom',
-      href: '/full-custom',
+      href: '/product-category/high-custom',
       children: customChildren,
     },
     {
       key: 'ready-to-ship',
       name: 'Ready To Ship',
-      href: '/ready-to-ship',
+      href: '/product-category/ready-to-ship',
       children: readyToShipChildren,
     },
     {
@@ -1242,10 +1256,9 @@ export function projectHomepageSettings(raw: unknown): {
       toSafeImageUrl(rec.pc_image_url) ?? toSafeImageUrl(rec.image_url)
     const mobileImage =
       toSafeImageUrl(rec.mobile_image_url) ?? desktopImage
-    const desktopVideo =
-      toSafeVideoUrl(rec.pc_video_url) ?? toSafeVideoUrl(rec.video_url)
-    const mobileVideo =
-      toSafeVideoUrl(rec.mobile_video_url) ?? desktopVideo
+    const genericVideo = toSafeVideoUrl(rec.video_url)
+    const desktopVideo = toSafeVideoUrl(rec.pc_video_url) ?? genericVideo
+    const mobileVideo = toSafeVideoUrl(rec.mobile_video_url) ?? genericVideo
 
     if (!desktopImage && !mobileImage && !desktopVideo) return
 
@@ -1289,10 +1302,9 @@ export function projectHomepageSettings(raw: unknown): {
       toSafeImageUrl(rec.pc_image_url) ?? toSafeImageUrl(rec.image_url)
     const mobileImage =
       toSafeImageUrl(rec.mobile_image_url) ?? desktopImage
-    const desktopVideo =
-      toSafeVideoUrl(rec.pc_video_url) ?? toSafeVideoUrl(rec.video_url)
-    const mobileVideo =
-      toSafeVideoUrl(rec.mobile_video_url) ?? desktopVideo
+    const genericVideo = toSafeVideoUrl(rec.video_url)
+    const desktopVideo = toSafeVideoUrl(rec.pc_video_url) ?? genericVideo
+    const mobileVideo = toSafeVideoUrl(rec.mobile_video_url) ?? genericVideo
     const image = desktopImage ?? mobileImage
     const href = toSafeInternalHref(
       rec.link_url ?? rec.url,
@@ -1794,6 +1806,25 @@ export function extractProductsArray(raw: unknown): { items: unknown[]; total: n
     parsePositiveInt(payload?.count) ??
     items.length
   return { items, total }
+}
+
+export async function fetchLivestreamLink(
+  options: StorefrontFetchOptions = {}
+): Promise<LivestreamLink | null> {
+  const config = resolveStorefrontUpstreamConfig(options.env)
+  if (!config) return null
+  const root = asRecord(await fetchStoreJson(config, '/store/legacy?action=homepage_settings&is_mobile=0', {
+    fetchImpl: options.fetchImpl ?? fetch,
+    timeoutMs: options.timeoutMs ?? 2000,
+    noStore: true,
+  }))
+  const settings = asRecord((asRecord(root?.data) ?? root)?.livestream)
+  if (settings?.enabled !== true || typeof settings.label !== 'string') return null
+  const label = settings.label.trim()
+  const url = toSafeHttpUrl(settings.url)
+  if (!label || label.length > 32 || /[<>\x00-\x1f]/.test(label) ||
+      !url?.startsWith('https://') || url.length > 2048) return null
+  return { label, url }
 }
 
 /**

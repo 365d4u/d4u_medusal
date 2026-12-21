@@ -42,14 +42,15 @@ export default async function RootLayout({
       <body className="min-h-screen flex flex-col bg-white text-[#111111] antialiased">
         <CartProvider>
           <TrackingProvider />
-          <CrispChatProvider />
-          <StorefrontChrome
-            announcement={announcements[0]}
-            announcements={announcements}
-            navItems={navItems}
-          >
-            {children}
-          </StorefrontChrome>
+          <CrispChatProvider>
+            <StorefrontChrome
+              announcement={announcements[0]}
+              announcements={announcements}
+              navItems={navItems}
+            >
+              {children}
+            </StorefrontChrome>
+          </CrispChatProvider>
         </CartProvider>
       </body>
     </html>

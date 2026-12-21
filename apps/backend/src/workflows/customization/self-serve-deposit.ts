@@ -1,3 +1,4 @@
+import { referenceSku } from '../../lib/deposit-bill'
 import { validInvoiceEmail } from '../../lib/invoice-note'
 import { selfServeIssuer } from '../../modules/customization/crm'
 import { getProductSpecByProductId } from '../../modules/customization/product-specs'
@@ -61,7 +62,7 @@ export async function startSelfServeDeposit(rt: CustomizationRuntime, { actor, b
       SELECT 1 FROM product_sales_channel sc JOIN sales_channel c ON c.id=sc.sales_channel_id
       WHERE sc.product_id=p.id AND sc.deleted_at IS NULL AND c.id=ANY($2::text[])
         AND c.deleted_at IS NULL AND NOT c.is_disabled)`
-    const [product] = (await tx.query(`SELECT p.title, p.handle, p.thumbnail FROM product p
+    const [product] = (await tx.query(`SELECT p.title, p.handle, p.thumbnail, ${referenceSku('p.id')} AS sku FROM product p
       WHERE p.id=$1 AND p.deleted_at IS NULL AND p.status='published' ${channelFilter}`,
       salesChannelIds === undefined ? [product_id] : [product_id, salesChannelIds])).rows
     if (!product) notFound()
@@ -90,7 +91,7 @@ export async function startSelfServeDeposit(rt: CustomizationRuntime, { actor, b
     })
     const order = await insertCustomDraft(tx, draft, { ...selfServeIssuer, reference: {
       source: selfServeIssuer.audit.source, product_handle: product.handle, product_title: product.title,
-      thumbnail: product.thumbnail, ...brief,
+      thumbnail: product.thumbnail, product_sku: product.sku, ...brief,
     } })
     return checkout(await issueDepositCard(tx, rt, policy, cardId, order, deposit), product_id, false)
   })
