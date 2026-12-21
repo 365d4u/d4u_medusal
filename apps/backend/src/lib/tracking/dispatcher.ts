@@ -7,14 +7,16 @@ import { submittedCardContact } from '../../modules/customization/card-contact'
 import { invoiceOrderSnapshot } from '../invoices'
 import { Quarantine } from '../notification-scan'
 import { purchaseEventId } from './authoritative'
-import { MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { isServerPurchase, MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { Ga4MpTrackingAdapter } from './ga4-mp'
 import { ZernioTrackingAdapter } from './zernio'
 
 type Claimed = TrackingOutboxEvent & { lease_token: string }
 type Attempt = Delivery & { adapter: TrackingDestinationAdapter; duration: number }
 type Registry = Record<TrackingAdapterName,TrackingDestinationAdapter | undefined>
-export function destinations(): Registry {
-  return {zernio:new ZernioTrackingAdapter(),meta_capi:undefined,google_ads:undefined,ga4_mp:undefined}
+export function destinations() {
+  return {zernio:new ZernioTrackingAdapter(),meta_capi:undefined,google_ads:undefined,
+    ga4_mp:new Ga4MpTrackingAdapter()} satisfies Registry
 }
 
 function invoicePurchase(row: TrackingOutboxEvent) {
@@ -74,6 +76,11 @@ export class TrackingDispatcher {
   // token cannot finalize a newer attempt. Replay claims the same row atomically.
   private async claim(id?: string) {
     const token = randomUUID()
+    // With only a purchase subscriber running, leave all other rows available
+    // for Zernio when it resumes. Apply this to explicit replay as well.
+    const subscription = this.adapters.every(a=>a.subscription==='server_purchase')
+      ? `AND source='server' AND (event_name='purchase' OR (event_name='custom_payment_received'
+          AND coalesce(payload_json->'metadata'->>'payment_card_id','')<>''))` : ''
     const filter = id ? `id=$2 AND status IN ('failed','partial_failed','skipped_dry_run')
         AND (lease_token IS NULL OR next_retry_at<=now())
         AND (next_retry_at IS NULL OR next_retry_at<=now() OR NOT EXISTS (
@@ -83,7 +90,7 @@ export class TrackingDispatcher {
     return (await this.db.query<Claimed>(`UPDATE d4u_tracking_outbox_event SET
         lease_token=$1, next_retry_at=now()+interval '2 minutes', updated_at=now(), dispatched_at=NULL,
         status='pending',retry_count=${id ? '0' : 'retry_count'}
-      WHERE id=(SELECT id FROM d4u_tracking_outbox_event WHERE ${filter}
+      WHERE id=(SELECT id FROM d4u_tracking_outbox_event WHERE ${filter} ${subscription}
         ORDER BY (source <> 'server'), next_retry_at, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING *`,id ? [token,id] : [token])).rows[0]
   }
@@ -91,20 +98,25 @@ export class TrackingDispatcher {
   private async deliver(row: Claimed) {
     const previous = await this.db.query(`SELECT adapter,mode FROM d4u_tracking_delivery_log
       WHERE outbox_event_id=$1 AND status IN ('sent','not_supported_by_platform')`,[row.id])
-    const pending = this.adapters.filter(a=>!previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode))
+    const pending = this.adapters.filter(a=>(!a.subscription || isServerPurchase(row.payload_json)) &&
+      !previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode))
     let blocked: Delivery | undefined
-    const identity = await this.identify(row).catch(error=>{
+    // Preserve receipt binding checks on payment links. A GA-only retry on a
+    // standard order needs no customer or billing information.
+    const needsIdentity = pending.some(a=>a.name!=='ga4_mp') || invoicePurchase(row) || cardPurchase(row)
+    const identity = needsIdentity ? await this.identify(row).catch(error=>{
       if (!invoicePurchase(row) && !cardPurchase(row)) return {externalId:row.customer_id ?? undefined}
       const retry = !(error instanceof Quarantine) || error.message==='MISSING_SESSION_CONTACT'
       const subject = cardPurchase(row) ? 'Card payer' : 'Invoice payer'
       blocked = {status:'failed',request:{},retry,
         error:subject + (retry ? ' lookup unavailable' : ' binding conflict')}
       return {}
-    })
+    }) : {}
     const attempts = await Promise.all(pending.map(async (adapter): Promise<Attempt>=>{
       const start = Date.now()
       let delivery: Delivery
-      try { delivery = blocked ?? await adapter.deliver(row.payload_json,identity) }
+      const recipient = adapter.name==='ga4_mp' ? {externalId:row.customer_id ?? undefined} : identity
+      try { delivery = blocked ?? await adapter.deliver(row.payload_json,recipient) }
       catch { delivery = {status:'failed',error:'Adapter failed',request:{},retry:true} }
       return {...delivery,adapter,duration:Date.now()-start}
     }))
@@ -156,7 +168,8 @@ export class TrackingDispatcher {
 
 export function dispatcher(scope: MedusaContainer) {
   const registry: Registry = destinations()
-  const adapters = Object.values(registry).filter((a): a is TrackingDestinationAdapter=>!!a && (a.enabled || a.mode==='dry_run'))
+  const adapters = Object.values(registry).filter((a): a is TrackingDestinationAdapter=>
+    !!a && (a.enabled || (a.name==='zernio' && a.mode==='dry_run')))
   const db = scope.resolve<TrackingService>('tracking').db
   return new TrackingDispatcher(db,adapters,async row=>{
     // Resolve contact details just in time. They never enter the outbox.

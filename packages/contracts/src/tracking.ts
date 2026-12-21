@@ -38,6 +38,7 @@ export const TOUCH_LIMITS = {
   utm_source:128, utm_medium:128, utm_campaign:256, utm_content:256, utm_term:256,
   fbclid:512, gclid:512, gbraid:512, wbraid:512, ttclid:512, ad_id:128, adset_id:128, campaign_id:128,
   fbp:256, fbc:532, ttp:256, landing_page:1024, referrer:1024, captured_at:40,
+  ga_client_id:41, ga_session_id:16,
 } as const
 export type AttributionTouch = Partial<Record<keyof typeof TOUCH_LIMITS,string | null>>
 export interface AttributionSnapshot {
@@ -148,6 +149,13 @@ export interface AdminTrackingEventsResponse extends TrackingPage { events: Trac
 export interface AdminTrackingAttributionsResponse extends TrackingPage { attributions: TrackingAttributionRecord[]; count: number }
 export interface AdminTrackingEventParams { id: string }
 export interface AdminTrackingEventResponse { event: TrackingOutboxEvent; deliveries: TrackingDeliveryLog[] }
+export type TrackingAdapterCard =
+  | { key: 'zernio'; status: 'active' | 'dry_run' | 'test' | 'disabled'; mode: TrackingMode; enabled: boolean
+      implemented: true; covers: ['meta_capi_relay']; missing_env: string[]; note: string }
+  | { key: 'ga4_mp'; status: 'active' | 'dry_run' | 'test' | 'unconfigured' | 'disabled'; mode: TrackingMode
+      enabled: boolean; implemented: true; measurement_id?: string; supported_events: ['purchase']; missing_env: string[] }
+  | { key: 'meta_capi'; status: 'delegated'; delegated_to: 'zernio'; implemented: false; enabled: false; note: string }
+
 export interface AdminTrackingOverviewResponse {
   mode: TrackingMode
   enabled_adapters: TrackingAdapterName[]
@@ -155,6 +163,8 @@ export interface AdminTrackingOverviewResponse {
   test_code_configured: boolean
   success_rate_24h: number | null
   warnings: string[]
+  adapter_cards: TrackingAdapterCard[]
+  browser_tracking_note: string
 }
 export interface AdminTrackingDispatchRequest { limit?: number }
 export interface AdminTrackingDispatchResponse { processed: number }
@@ -209,6 +219,13 @@ export function isMetaClickId(value: unknown): value is string {
 
 export function isMetaFbc(value: unknown): value is string {
   return typeof value==='string' && /^fb\.[012]\.\d{13}\.[a-zA-Z0-9_.-]{1,512}$/.test(value)
+}
+
+export function isGaClientId(value: unknown): value is string {
+  return typeof value==='string' && /^\d{1,20}\.\d{1,20}$/.test(value)
+}
+export function isGaSessionId(value: unknown): value is string {
+  return typeof value==='string' && /^[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value))
 }
 
 // Only synthesize a missing/mismatched cookie. Preserve the exact case and
@@ -276,6 +293,12 @@ export function parseAttributionTouch(value: unknown): AttributionTouch {
   for (const key of Object.keys(TOUCH_LIMITS) as (keyof AttributionTouch)[]) {
     if (input[key] == null) continue
     const limit = TOUCH_LIMITS[key]
+    if (key==='ga_client_id' || key==='ga_session_id') {
+      const id = input[key]
+      if (typeof id!=='string' || !(key==='ga_client_id' ? isGaClientId(id) : isGaSessionId(id))) invalid(key)
+      result[key] = id
+      continue
+    }
     if (key==='fbclid' && !isMetaClickId(input[key])) invalid(key)
     if (key==='fbc' && !isMetaFbc(input[key])) invalid(key)
     if (key === 'landing_page' || key === 'referrer') result[key] = publicPage(input[key],limit)
