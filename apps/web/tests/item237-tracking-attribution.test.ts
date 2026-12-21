@@ -28,6 +28,7 @@ import {
   AID_COOKIE_NAME,
   ATTR_COOKIE_MAX_AGE_SECONDS,
   ATTR_COOKIE_NAME,
+  ATTR_ISO_COOKIE_NAME,
   BIND_COOKIE_NAME,
   GA_COOKIE_NAME,
   MAX_ATTR_COOKIE_ENCODED_BYTES,
@@ -2983,6 +2984,46 @@ describe('Item 402 Wave 2: surgical _ga client_id attribution forwarding (zero m
     )
     assert.equal((sentPayloads[1].last_touch as Record<string, unknown>)?.utm_campaign, 'pendants')
     assert.equal((sentPayloads[1].first_touch as Record<string, unknown>)?.ga_client_id, undefined)
+  })
+
+  it('never joins _ga to a revoked anonymous ID after logout, marker expiry or cross-tab rotation', async () => {
+    const cookies = createMemoryCookieStore({ initial: { [GA_COOKIE_NAME]: 'GA1.1.1234.5678' } })
+    const { snapshot } = captureAttribution({ pathname: '/shop', search: '?utm_source=first', cookies })
+    const sent: Array<ReturnType<typeof parseStoreTrackingAttribution>> = []
+    const sync = {
+      cookies, cartId: 'cart_next', pathname: '/checkout', gaEnabled: true,
+      fetchImpl: (async (_url, init) => {
+        const body = parseStoreTrackingAttribution(JSON.parse(String(init?.body)))
+        sent.push(body)
+        return Response.json({ entity_type: 'cart', entity_id: body.cart_id, source_locked: false })
+      }) satisfies typeof fetch,
+    }
+    markCustomerAttributionLoggedOut(cookies)
+    await syncAttributionToBackend({ ...sync, snapshot })
+    assert.equal(sent.length, 0)
+
+    // A later tab has neither the 90-day isolation marker nor a live bind.
+    // The 400-day device ID and the Google cookie can both still exist.
+    resetAttributionSyncCacheForTests()
+    cookies.jar.delete(ATTR_ISO_COOKIE_NAME)
+    cookies.jar.delete(ATTR_COOKIE_NAME)
+    assert.equal(cookies.jar.get(AID_COOKIE_NAME), snapshot.anonymous_id)
+    assert.equal(cookies.jar.has(BIND_COOKIE_NAME), false)
+    assert.deepEqual(captureAttribution({ pathname: '/shop', search: '', cookies }).snapshot, {})
+    await syncAttributionToBackend(sync)
+    await syncAttributionToBackend({ ...sync, snapshot })
+    assert.equal(sent.length, 0)
+    assert.equal(buildSyncRequestPayload(snapshot, sync.cartId, null, sync)?.payload.last_touch?.ga_client_id, undefined)
+
+    const fresh = captureAttribution({ pathname: '/shop', search: '?utm_source=second', cookies })
+    assert.notEqual(fresh.snapshot.anonymous_id, snapshot.anonymous_id)
+    await syncAttributionToBackend({ ...sync, snapshot })
+    assert.equal(sent.length, 0)
+    await syncAttributionToBackend(sync)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].anonymous_id, fresh.snapshot.anonymous_id)
+    assert.equal(sent[0].first_touch?.utm_source, 'second')
+    assert.equal(sent[0].last_touch?.ga_client_id, '1234.5678')
   })
 
   it('enforces zero ga_client_id leakage when GA is disabled, opt-out/consent revoked, on /pay* or /payit* routes, on customer auth, during logout isolation, or in vendor events', () => {

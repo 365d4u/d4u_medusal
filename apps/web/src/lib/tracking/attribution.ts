@@ -1400,12 +1400,24 @@ function isCrossTabIsolatedByCookie(parsedCookies: Record<string, string>): bool
   return parsedCookies[ATTR_ISO_COOKIE_NAME] === '1'
 }
 
-function readCrossTabIsolationCookie(cookies?: CookieStoreAdapter): boolean {
+function hasRevokedAttributionBinding(
+  parsedCookies: Record<string, string>,
+  snapshotId?: string
+): boolean {
+  if (isCrossTabIsolatedByCookie(parsedCookies)) return true
+  const aid = parsedCookies[AID_COOKIE_NAME]
+  const bind = parsedCookies[BIND_COOKIE_NAME]
+  // The device and Google cookies can outlive a revoked 90-day bind. A stale
+  // snapshot may also predate a fresh campaign in another tab.
+  return Boolean((aid && aid !== bind) || (bind && snapshotId && bind !== snapshotId))
+}
+
+function isSyncIsolated(cookies?: CookieStoreAdapter, snapshotId?: string): boolean {
   const adapter = cookies ?? createBrowserCookieAdapter()
   if (!adapter) return false
   const read = safeReadCookieHeader(adapter)
   if (!read.ok) return false
-  return isCrossTabIsolatedByCookie(parseDocumentCookies(read.header))
+  return hasRevokedAttributionBinding(parseDocumentCookies(read.header), snapshotId)
 }
 
 function resolveActiveSessionSnapshot(
@@ -1783,7 +1795,7 @@ export async function bindCustomerAttributionOnAuth(
   // If isolated from a previous customer (in this tab or across tabs via `_d4u_attr_iso=1`)
   // and NO fresh campaign arrived since, do NOT re-bind old ad!
   if (
-    readCrossTabIsolationCookie(options.cookies) ||
+    isSyncIsolated(options.cookies) ||
     (customerSessionState.isolatedFromPreviousCustomer &&
       !customerSessionState.postLogoutSnapshot)
   ) {
@@ -1935,6 +1947,7 @@ function isEligibleStandardStorefrontGaRoute(
 
 function readEligibleGaClientIdForSync(
   entityType: 'cart' | 'customer' | 'session',
+  snapshotId: string | undefined,
   options?: BuildSyncRequestPayloadOptions
 ): { eligible: boolean; gaClientId?: string } {
   if (!isGaConsentAndEnabledForSync(options)) {
@@ -1960,7 +1973,7 @@ function readEligibleGaClientIdForSync(
     return { eligible: false }
   }
   const parsedCookies = parseDocumentCookies(read.header)
-  if (isCrossTabIsolatedByCookie(parsedCookies)) {
+  if (hasRevokedAttributionBinding(parsedCookies, snapshotId)) {
     return { eligible: false }
   }
   return {
@@ -2005,7 +2018,7 @@ export function buildSyncRequestPayload(
   const firstTouch = sanitizeAttributionTouch(snapshot.first_touch)
   const lastTouch = sanitizeAttributionTouch(snapshot.last_touch)
 
-  const gaResolution = readEligibleGaClientIdForSync(expectedEntityType, options)
+  const gaResolution = readEligibleGaClientIdForSync(expectedEntityType, cleanAnonId, options)
   if (!gaResolution.eligible) {
     delete firstTouch.ga_client_id
     delete firstTouch.ga_session_id
@@ -2079,10 +2092,9 @@ export async function syncAttributionToBackend(
     // never sync the previous customer's consumed anonymous_id or A/A attribution to session,
     // customer, or cart targets.
     if (
-      !options.snapshot &&
-      (readCrossTabIsolationCookie(options.cookies) ||
-        (customerSessionState.isolatedFromPreviousCustomer &&
-          !customerSessionState.postLogoutSnapshot))
+      isSyncIsolated(options.cookies, options.snapshot?.anonymous_id ?? undefined) ||
+      (customerSessionState.isolatedFromPreviousCustomer &&
+        !customerSessionState.postLogoutSnapshot)
     ) {
       return null
     }
