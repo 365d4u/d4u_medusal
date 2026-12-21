@@ -11,6 +11,7 @@
     "test:unit": "node --import ./tests/ts-resolve-hook.mjs --experimental-strip-types --test tests/unit/*.test.ts",
     "test:e2e": "node --import ./tests/ts-resolve-hook.mjs --experimental-strip-types --test tests/e2e/admin-console.e2e.test.ts tests/e2e/phase2-console.e2e.test.ts tests/e2e/phase3-console.e2e.test.ts tests/e2e/phase4-orders.e2e.test.ts tests/e2e/phase4-products.e2e.test.ts tests/e2e/phase4-marketing.e2e.test.ts tests/e2e/shipping-bills-invoices.e2e.test.ts tests/e2e/payment-bills.e2e.test.ts tests/e2e/self-serve-deposit-lite.e2e.test.ts",
     "test:e2e:self-serve-deposit": "node --import ./tests/ts-resolve-hook.mjs --experimental-strip-types --test tests/e2e/self-serve-deposit-lite.e2e.test.ts",
+    "test:e2e:card-contact": "node --import ./tests/ts-resolve-hook.mjs --experimental-strip-types --test tests/e2e/item378-card-payment-contact.e2e.test.ts",
     "test:e2e:basepath": "node --import ./tests/ts-resolve-hook.mjs --experimental-strip-types --test tests/e2e/basepath-console.e2e.test.ts",
     "test": "npm run test:unit && npm run test:e2e"
   },
