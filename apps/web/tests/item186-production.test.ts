@@ -1314,6 +1314,16 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     if (embedded) {
       if (provider === apple) {
         await page.waitForFunction('typeof window.opApplepay === "function"')
+        const appleOption = page.getByTestId('payment-option-' + apple)
+        const applePanel = appleOption.getByTestId('ocean-embedded-panel')
+        assert.equal(await applePanel.count(), 1)
+        assert.ok(await applePanel.isVisible())
+        const panelBox = await applePanel.boundingBox()
+        const noteBox = await page.getByText('Add a note to your order').boundingBox()
+        const termsBox = await page.getByText(/By proceeding with your purchase/).boundingBox()
+        assert.ok(panelBox && noteBox && termsBox)
+        assert.ok(panelBox.y + panelBox.height < noteBox.y)
+        assert.ok(panelBox.y + panelBox.height < termsBox.y)
         await page.evaluate('window.oceanpaymentApplePayCallBack({code:2})')
       }
       await waitForSubmission()
@@ -1422,4 +1432,94 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(standardCalls, ['address', 'prepare', 'payment'])
     assert.deepEqual(apiPaths(), [])
   })
+
+  for (const [device, viewport] of [
+    ['desktop', { width: 1440, height: 900 }],
+    ['mobile', { width: 390, height: 844 }],
+  ] as const) {
+    it(`places /checkout card iframe inside the selected card drawer above order note and hides duplicate card logos on ${device} (Item 391)`, async () => {
+      const cart = {
+        id: 'cart_item391', cart_revision: 'rev1', currency_code: 'usd', email: invoice.email,
+        shipping_address: address, billing_address: address, item_count: 1, promotions: [],
+        items: [{ id: 'line', product_title: 'Test ring', quantity: 1, line_total: '59.97', unit_price: '59.97' }],
+        shipping_methods: [{ shipping_option_id: 'standard' }],
+        item_subtotal: '59.97', total: '59.97', shipping_total: '0.00', discount_total: '0.00', tax_total: '0.00',
+      }
+      await page.setViewportSize(viewport)
+      await page.route('**/account/api/**', route => {
+        const path = new URL(route.request().url()).pathname
+        if (path === '/account/api/cart') return route.fulfill({ json: { cart } })
+        if (path === '/account/api/addresses') return route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
+        if (path === '/account/api/checkout/payment-methods') {
+          return route.fulfill({
+            json: {
+              methods: [
+                { id: paypal, label: 'PayPal', enabled: true },
+                { id: card, label: 'Debit or Credit Card Payment', enabled: true },
+                { id: apple, label: 'Apple Pay', enabled: true },
+                { id: 'pp_oceanpayment-klarna_oceanpayment', label: 'Klarna', enabled: true },
+                { id: 'pp_oceanpayment-afterpay_oceanpayment', label: 'Afterpay', enabled: true },
+              ],
+              applepay_enabled: true,
+              applepay_hosted: true,
+              ocean_sandbox: true,
+              ocean: { enabled: true, threshold: 1000 },
+            },
+          })
+        }
+        return route.fulfill({ status: 404, json: {} })
+      })
+
+      await page.goto('/checkout')
+      const cardHeader = page.getByTestId('payment-method-' + card)
+      const cardOption = page.getByTestId('payment-option-' + card)
+      const paypalHeader = page.getByTestId('payment-method-' + paypal)
+      const payButton = page.getByTestId('checkout-pay-button')
+
+      await paypalHeader.waitFor()
+      assert.equal(await paypalHeader.getAttribute('aria-checked'), 'true')
+      assert.equal(await cardHeader.locator('img').count(), 3)
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0)
+
+      await cardHeader.click()
+      const panelInCardOption = cardOption.getByTestId('ocean-embedded-panel')
+      await cardOption.locator('#oceanpayment-iframe-card').waitFor()
+      assert.equal(await cardOption.getAttribute('data-selected'), 'true')
+      assert.equal(await panelInCardOption.count(), 1)
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 1)
+      assert.equal(await page.getByText('Enter your card details below to pay securely.').count(), 0)
+
+      // Hide right-side 3 compact logos while Card is selected; show only the 9-brand strip inside drawer.
+      assert.equal(await cardHeader.locator('img').count(), 0)
+      assert.equal(await cardOption.locator('img').count(), 9)
+
+      const optionBox = await cardOption.boundingBox()
+      const panelBox = await panelInCardOption.boundingBox()
+      const noteBox = await page.getByText('Add a note to your order').boundingBox()
+      const termsBox = await page.getByText(/By proceeding with your purchase/).boundingBox()
+      assert.ok(optionBox && panelBox && noteBox && termsBox)
+      assert.ok(panelBox.y + panelBox.height < noteBox.y, 'Card panel must sit strictly above Add a note')
+      assert.ok(panelBox.y + panelBox.height < termsBox.y, 'Card panel must sit strictly above Terms')
+      assert.ok(panelBox.x >= optionBox.x - 1, 'Card panel left edge must fit inside Card option')
+      assert.ok(panelBox.x + panelBox.width <= optionBox.x + optionBox.width + 1, 'Card panel right edge must fit inside Card option')
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'No horizontal overflow')
+
+      // Switching back to PayPal restores the compact 3-logo badge on the Card row and unmounts the card panel.
+      await paypalHeader.click()
+      assert.equal(await cardOption.getAttribute('data-selected'), 'false')
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0)
+      assert.equal(await cardHeader.locator('img').count(), 3)
+
+      // Item 388 gate remains enforced: incomplete form keeps #oceanpayment-element unmounted and Pay disabled.
+      await cardHeader.click()
+      await cardOption.locator('#oceanpayment-iframe-card').waitFor()
+      await page.locator('#checkout-email').fill('')
+      assert.equal(await page.locator('#oceanpayment-element').count(), 0)
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0)
+      await blocked(payButton)
+      assert.equal(await cardHeader.locator('img').count(), 0)
+      assert.equal(await cardOption.locator('img').count(), 9)
+      assert.ok(await cardOption.getByText('Complete the required details and confirm delivery to enter your card.').isVisible())
+    })
+  }
 })

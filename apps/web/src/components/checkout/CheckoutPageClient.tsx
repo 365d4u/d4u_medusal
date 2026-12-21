@@ -93,6 +93,8 @@ const EMPTY_ADDRESS: AddressFormState = {
   phone: '',
 }
 
+const EMPTY_OCEAN_FIELDS: Record<string, string> = {}
+
 function toAddressForm(addr?: StorefrontCartAddress | null): AddressFormState {
   if (!addr) return { ...EMPTY_ADDRESS }
   return {
@@ -1226,6 +1228,16 @@ export function CheckoutPageClient() {
   const canChange = !!openAttempt && ['awaiting_provider','expired'].includes(openAttempt.state) &&
     ['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment'].includes(openAttempt.provider_id)
   const cardSelected = selectedProvider === 'pp_oceanpayment_oceanpayment'
+  const activeApplePay =
+    formReady &&
+    !pending &&
+    !cardSelected &&
+    activeAttempt?.state === 'awaiting_provider' &&
+    activeAttempt.provider_id === 'pp_oceanpayment-applepay_oceanpayment' &&
+    activeAttempt.action?.kind === 'ocean_embedded' &&
+    activeAttempt.action.method === 'ApplePay'
+      ? activeAttempt
+      : null
   const pendingPlan = installmentMethod(pending?.provider_id)
   const pendingName = pendingPlan ?? (pending?.provider_id === 'pp_paypal_paypal' ? 'PayPal'
     : pending?.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'Apple Pay' : 'card')
@@ -1451,37 +1463,108 @@ export function CheckoutPageClient() {
                   className={checkoutUI.methods}
                 >
                   {enabledPaymentMethods.map(method => {
-                    const plan=installmentMethod(method.id)
-                    const selected=(openAttempt?.provider_id ?? selectedProvider)===method.id
-                    const disabled=processing || (!!openAttempt && (!canChange || selected))
-                    const paypal=method.id==='pp_paypal_paypal'
-                    const apple=method.id==='pp_oceanpayment-applepay_oceanpayment'
+                    const plan = installmentMethod(method.id)
+                    const selected = (openAttempt?.provider_id ?? selectedProvider) === method.id
+                    const disabled = processing || (!!openAttempt && (!canChange || selected))
+                    const paypal = method.id === 'pp_paypal_paypal'
+                    const isCard = method.id === 'pp_oceanpayment_oceanpayment'
+                    const apple = method.id === 'pp_oceanpayment-applepay_oceanpayment'
                     return (
-                      <button key={method.id} type="button" role="radio" aria-checked={selected}
-                        data-testid={'payment-method-'+method.id} disabled={disabled}
-                        onClick={()=>{
-                          if (openAttempt) return void recover('cancel',method.id)
-                          setSelectedProvider(method.id)
-                          setPaymentError(null)
-                        }}
-                        className={'block w-full py-3 px-2.5 lg:p-4 text-left bg-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer '+
-                          (selected?'relative z-[1] rounded-lg outline-1 outline-[#111] -outline-offset-1':'hover:bg-[#fafafa]')}>
-                        <span className="flex items-center gap-3">
-                          <span className={'size-4 shrink-0 rounded-full border '+(selected?'border-[#111] bg-[radial-gradient(circle,#fff_3px,#111_3.5px)]':'border-[#aaa]')} />
-                          <span className="flex-1 min-w-0 text-sm lg:text-base font-medium">
-                            {apple?'Apple Pay':plan==='Klarna'?'Pay with Klarna':plan ?? method.label}
+                      <div
+                        key={method.id}
+                        data-selected={selected}
+                        data-testid={'payment-option-' + method.id}
+                        className={
+                          'bg-white ' +
+                          (selected
+                            ? 'relative z-[1] rounded-lg outline-1 outline-[#111] -outline-offset-1'
+                            : 'first:rounded-t-lg last:rounded-b-lg hover:bg-[#fafafa]')
+                        }
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          data-testid={'payment-method-' + method.id}
+                          disabled={disabled}
+                          onClick={() => {
+                            if (openAttempt) return void recover('cancel', method.id)
+                            setSelectedProvider(method.id)
+                            setPaymentError(null)
+                          }}
+                          className={
+                            'flex w-full items-center gap-3 p-3 sm:p-4 text-left disabled:cursor-not-allowed cursor-pointer ' +
+                            (!selected || processing ? 'disabled:opacity-50' : '')
+                          }
+                        >
+                          <span
+                            className={
+                              'size-4 shrink-0 rounded-full border ' +
+                              (selected
+                                ? 'border-[#111] bg-[radial-gradient(circle,#fff_3px,#111_3.5px)]'
+                                : 'border-[#aaa]')
+                            }
+                          />
+                          <span className="flex-1 min-w-0 text-sm sm:text-base font-medium">
+                            {apple ? 'Apple Pay' : plan === 'Klarna' ? 'Pay with Klarna' : plan ?? method.label}
                           </span>
-                          <InstallmentBadge provider={method.id} compact />
-                        </span>
-                        {selected && <span className="block mt-2 pl-7 text-sm text-[#595959] leading-5">
-                          {paypal ? 'Continue to PayPal to complete your purchase.'
-                            : plan ? 'Continue to '+plan+' to view your payment options.'
-                            : apple ? 'Pay with Apple Pay on a compatible Apple device.'
-                            : <><span className="block mb-2"><InstallmentBadge provider={method.id} /></span>
-                              {formReady ? 'Enter your card details below to pay securely.'
-                                : 'Complete the required details and confirm delivery to enter your card.'}</>}
-                        </span>}
-                      </button>
+                          {(!isCard || !selected) && (
+                            <span className="flex shrink-0 justify-end" aria-hidden="true">
+                              <InstallmentBadge provider={method.id} compact />
+                            </span>
+                          )}
+                        </button>
+                        {selected && (
+                          <div className="min-w-0 px-2.5 pb-4 sm:px-4 sm:pb-4 sm:pl-11 text-sm text-[#595959] leading-5">
+                            {isCard ? (
+                              <div id="checkout-secure-form" tabIndex={-1} className="min-w-0">
+                                <div className="mb-2 [&_span]:flex [&_span]:flex-wrap [&_span]:items-center [&_span]:gap-x-2 [&_span]:gap-y-1 [&_img]:h-[17px] [&_img]:w-auto [&_img]:max-w-[40px] [&_img]:object-contain">
+                                  <InstallmentBadge provider={method.id} />
+                                </div>
+                                {formReady && !pending && paymentPolicy ? (
+                                  <OceanEmbeddedPanel
+                                    attemptRef={'card-' + cart.id + '-' + identityCycle}
+                                    method="Credit Card"
+                                    sandbox={paymentPolicy.ocean_sandbox}
+                                    fields={EMPTY_OCEAN_FIELDS}
+                                    onInlineCardChange={setInlineCard}
+                                    onProcessingChange={setSdkSubmitting}
+                                    onDeclinedOrError={handleOceanError}
+                                    onPaymentComplete={() => {
+                                      if (sentCardRef.current) window.location.assign('/checkout/return?ref=' + encodeURIComponent(sentCardRef.current))
+                                    }}
+                                  />
+                                ) : (
+                                  <p className="m-0">
+                                    {pending
+                                      ? 'Use the pending payment actions above to continue, check status, or cancel.'
+                                      : 'Complete the required details and confirm delivery to enter your card.'}
+                                  </p>
+                                )}
+                              </div>
+                            ) : apple && activeApplePay && activeApplePay.action?.kind === 'ocean_embedded' ? (
+                              <div id="checkout-secure-form" tabIndex={-1} className="min-w-0">
+                                <OceanEmbeddedPanel
+                                  attemptRef={activeApplePay.attempt_ref}
+                                  method={activeApplePay.action.method}
+                                  sandbox={activeApplePay.action.sandbox}
+                                  fields={activeApplePay.action.fields}
+                                  onDeclinedOrError={handleOceanError}
+                                  onProcessingChange={setSdkSubmitting}
+                                />
+                              </div>
+                            ) : (
+                              <p className="m-0">
+                                {paypal
+                                  ? 'Continue to PayPal to complete your purchase.'
+                                  : plan
+                                    ? 'Continue to ' + plan + ' to view your payment options.'
+                                    : 'Pay with Apple Pay on a compatible Apple device.'}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )
                   })}
                 </div>
@@ -1502,35 +1585,13 @@ export function CheckoutPageClient() {
                 <Link target="_blank" href="/privacy-policy" className="text-[#2257b5]">Privacy Policy</Link> and{' '}
                 <Link target="_blank" href="/refund_returns" className="text-[#2257b5]">Refund &amp; Warranty</Link>.
               </p>
-              {formReady && !pending && cardSelected && paymentPolicy && (
-                <div id="checkout-secure-form"><OceanEmbeddedPanel
-                  attemptRef={'card-'+cart.id+'-'+identityCycle}
-                  method="Credit Card" sandbox={paymentPolicy.ocean_sandbox} fields={{}}
-                  onInlineCardChange={setInlineCard}
-                  onProcessingChange={setSdkSubmitting}
-                  onDeclinedOrError={handleOceanError}
-                  onPaymentComplete={() => {
-                    if (sentCardRef.current) window.location.assign('/checkout/return?ref='+encodeURIComponent(sentCardRef.current))
-                  }}
-                /></div>
-              )}
               {firstIssue && !openAttempt && (
                 <p className="text-sm text-[#595959]">
                   <span id="checkout-required-message">{firstIssue.message}</span>{' '}
                   <button type="button" className="underline cursor-pointer" onClick={reviewFields}>Review required fields</button>
                 </p>
               )}
-              {formReady && !cardSelected && activeAttempt?.state === 'awaiting_provider' &&
-              activeAttempt.action?.kind === 'ocean_embedded' ? (
-                <div id="checkout-secure-form"><OceanEmbeddedPanel
-                  attemptRef={activeAttempt.attempt_ref}
-                  method={activeAttempt.action.method}
-                  sandbox={activeAttempt.action.sandbox}
-                  fields={activeAttempt.action.fields}
-                  onDeclinedOrError={handleOceanError}
-                  onProcessingChange={setSdkSubmitting}
-                /></div>
-              ) : pending ? null : (
+              {!activeApplePay && !pending && (
                 <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-4">
                   <Link href="/cart" className="text-sm hover:underline">← Return to Cart</Link>
                   <Button type="submit" form="checkout-form" size="lg" loading={processing}
