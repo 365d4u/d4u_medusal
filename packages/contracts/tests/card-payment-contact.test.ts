@@ -1,0 +1,41 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { assertCardPaymentContact, ContractValidationError } from '../src'
+
+const address = { first_name:'C',last_name:'Receiver',address_1:' 1 Main ',city:'Queens',province:'NY',
+  country_code:'US',phone:'123456',postal_code:'11101' }
+const input = {contact_version:1,email:'  B@EXAMPLE.TEST ',shipping_address:address}
+test('card v1 derives the hidden billing address, normalizes stable retry fields and excludes legacy requests',()=>{
+  for (const provider of ['ocean_applepay','ocean_card','paypal_ppcp','klarna','afterpay'] as const) {
+    const v = assertCardPaymentContact(input,provider)!
+    assert.equal(v.email,'b@example.test')
+    assert.equal(v.same_address,true)
+    assert.equal(v.billing_address.address_1,'1 Main')
+    assert.equal(v.billing_address.country_code,'us')
+    assert.deepEqual(v.billing_address,v.shipping_address)
+    assert.equal(assertCardPaymentContact({billing_address:{...address,email:input.email}},provider),undefined)
+    assert.equal(assertCardPaymentContact({},provider),undefined)
+    for (const change of [{email:'a@e.test,b@e.test'},{email:'a@example.test,b'},{email:'a..b@example.test'},
+      {contact_version:'1'},{contact_version:null},{contact_version:undefined},{same_address:0},{same_address:false},
+      {shipping_address:{...address,province:''}},{shipping_address:{...address,country_code:'CA',province:''}},
+      {shipping_address:{...address,first_name:9}},{shipping_address:{...address,phone:' '}},
+      {billing_address:{...address,email:'other@example.test'}},{billing_address:{...address,city:'Other'}},
+      {shipping_address:{...address,ip:'127.0.0.1'}},{email:'x'.repeat(246)+'@test.org'}])
+      assert.throws(()=>assertCardPaymentContact({...input,...change},provider),ContractValidationError)
+  }
+})
+
+test('limits apply to each Ocean address, with independent US installment billing and optional PayPal postal code',()=>{
+  const ca = {...address,country_code:'ca',province:'ON',postal_code:'A1A 1A1'}
+  for (const provider of ['ocean_card','ocean_applepay','klarna','afterpay'] as const) {
+    for (const patch of [{postal_code:''},{postal_code:' --- '},{phone:'1'.repeat(51)},{address_1:'a'.repeat(499),address_2:'X'},
+      {first_name:'a'.repeat(51)},{province:'b'.repeat(101)},{city:'c'.repeat(501)}]) {
+      assert.throws(()=>assertCardPaymentContact({...input,shipping_address:{...address,...patch}},provider))
+      assert.throws(()=>assertCardPaymentContact({...input,same_address:false,billing_address:{...address,...patch}},provider))
+    }
+    assert.throws(()=>assertCardPaymentContact({...input,email:'a'.repeat(42)+'@test.org'},provider))
+    assert.equal(assertCardPaymentContact({...input,shipping_address:ca,same_address:false,billing_address:address},provider)?.shipping_address.country_code,'ca')
+  }
+  assert.throws(()=>assertCardPaymentContact({...input,same_address:false,billing_address:ca},'klarna'))
+  assert.equal(assertCardPaymentContact({...input,shipping_address:{...address,postal_code:''}},'paypal_ppcp')?.billing_address.postal_code,'')
+})

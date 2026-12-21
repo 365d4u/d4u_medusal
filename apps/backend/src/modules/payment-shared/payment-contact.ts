@@ -3,6 +3,8 @@ import { Quarantine, reviewNotification } from '../../lib/notification-scan'
 import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from './environment'
 import { decimal } from './money-amount'
+import { sha256 } from './security'
+import { assertCardPaymentContact, formatCentsToMajorString, type CardPaymentChannel, type CardPaymentContactV1 } from '../../shared/contracts'
 
 const email = (value:unknown) => String(value ?? '').trim().toLowerCase()
 function address(input: Row) {
@@ -12,15 +14,17 @@ function address(input: Row) {
 
 type Contact = {
   session_id:string; collection_id:string; provider_id:string
-  target_type:'invoice'|'cart'; target_id:string; payment_version:string
+  target_id:string; payment_version:string
   customer_id?:string|null; owner_email?:string|null; email:string; shipping_address:Row; billing_address:Row
   amount:unknown; currency_code:string
-}
+} & ({target_type:'invoice'|'cart'} | {target_type:'payment_card';same_address:boolean})
 
 // Immutable even on a provider retry or after the native session is removed.
 export async function freezePaymentContact(db: Connection, c: Contact) {
   const data={customer_id:c.customer_id??null,owner_email:email(c.owner_email),email:email(c.email),
-    shipping_address:address(c.shipping_address),billing_address:address(c.billing_address),
+    ...(c.target_type==='payment_card'
+      ? {shipping_address:c.shipping_address,billing_address:c.billing_address,same_address:c.same_address}
+      : {shipping_address:address(c.shipping_address),billing_address:address(c.billing_address)}),
     amount:decimal(c.amount),currency_code:c.currency_code.toLowerCase()}
   const {rows}=await db.query(`INSERT INTO d4u_payment_contact AS f
     (business_env,session_id,collection_id,target_type,target_id,provider_id,payment_version,contact_json)
@@ -30,6 +34,37 @@ export async function freezePaymentContact(db: Connection, c: Contact) {
     RETURNING session_id`,[businessEnvironment(),c.session_id,c.collection_id,c.target_type,c.target_id,
       c.provider_id,c.payment_version,JSON.stringify(data)])
   if (!rows.length) throw new Quarantine('SESSION_CONTACT_CONFLICT')
+}
+
+type CardBinding = {
+  id:string; intent_no:string; payment_card_id:string|null; customer_id:string; customer_email:string
+  payment_provider:CardPaymentChannel; currency_code:string; amount_cents:number
+  selected_order_ids_json:string[]; payment_mode:string; return_path:string; request_fingerprint:string
+}
+
+// Canonical v1 only. The normalized contact includes the effective billing address.
+export function cardContactFingerprint(target:string, provider:CardPaymentChannel, mode:string, selected:string[],
+  currency:string, path:string, contact:CardPaymentContactV1) {
+  return sha256(JSON.stringify({target,provider,mode,selected:[...selected].sort(),currency,path,contact}))
+}
+
+// Reconstruct a whitelisted contact only after binding it to the exact payment attempt.
+export async function readCardPaymentContact(db:Connection, i:CardBinding) {
+  const {rows:[f]}=await db.query(`SELECT * FROM d4u_payment_contact WHERE business_env=$1 AND session_id=$2`,
+    [businessEnvironment(),i.intent_no])
+  if (!f) return undefined
+  const c=f.contact_json
+  if (!i.payment_card_id || f.business_env!==businessEnvironment() || f.session_id!==i.intent_no ||
+      f.target_type!=='payment_card' || f.target_id!==i.payment_card_id ||
+      f.collection_id!=='card/'+i.payment_card_id || f.payment_version!=='v1/'+i.id || f.provider_id!==i.payment_provider ||
+      c?.customer_id!==i.customer_id || c.owner_email!==email(i.customer_email) ||
+      c.amount!==formatCentsToMajorString(Number(i.amount_cents)) || c.currency_code!==i.currency_code ||
+      typeof c.same_address!=='boolean' || !c.billing_address)
+    throw new Quarantine('SESSION_BINDING_CONFLICT')
+  const contact = assertCardPaymentContact({...c,contact_version:1},i.payment_provider)
+  if (!contact || cardContactFingerprint(i.payment_card_id,i.payment_provider,i.payment_mode,i.selected_order_ids_json,
+    i.currency_code,i.return_path,contact)!==i.request_fingerprint) throw new Quarantine('SESSION_CONTACT_CONFLICT')
+  return contact
 }
 
 // Both native cart API and managed checkout reach this before a gateway action is returned.
@@ -72,7 +107,7 @@ export async function receiptContact(db:Connection, order:Row) {
   if (!f) throw new Quarantine('MISSING_SESSION_CONTACT')
   const c=f.contact_json
   const invoice=f.target_type==='invoice'
-  if (f.conflict || f.provider_id!==p.provider_id || f.collection_id!==p.collection_id ||
+  if (f.target_type==='payment_card' || f.conflict || f.provider_id!==p.provider_id || f.collection_id!==p.collection_id ||
     invoice!==(order.metadata?.is_invoice===true) || (invoice ? f.target_id!==order.id : !f.cart_match) ||
     c.currency_code!==order.currency_code || !f.payment_version ||
     (invoice && String(p.data?.invoice_payment_version??0)!==f.payment_version) ||

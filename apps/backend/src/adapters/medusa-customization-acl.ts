@@ -1,4 +1,7 @@
 import { bestEffort } from '../lib/tracking/authoritative'
+import { canAttachShipping, contactSavepoint } from '../modules/customization/card-contact'
+import type { CardPaymentAddress } from '../shared/contracts'
+import { newId } from '../modules/customization/store'
 import { recordOrderEvents } from '../modules/customization/order-events'
 import { checkCustomOrder } from '../modules/customization/order-authority'
 import { Modules } from '@medusajs/framework/utils'
@@ -161,7 +164,39 @@ async function findNativeOrder(db: Connection, order: CustomOrder) {
   return matches[0]
 }
 
-async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IOrderModuleService, order: CustomOrder, db: Connection) {
+// The Medusa createOrders service commits independently. Link a new address on
+// the native order using the ledger connection so failed allocations leave no
+// address on an orphaned anchor. A new id also invalidates prior verification.
+export async function attachCardShipping(db:Connection, order:CustomOrder, nativeId:string, address:CardPaymentAddress) {
+  if (order.shipped_at || !['draft','active'].includes(order.status)) return
+  await contactSavepoint(db, async () => {
+    const {rows:[native]} = await db.query(`SELECT o.shipping_address_id FROM "order" o
+      WHERE o.id=$1 AND o.deleted_at IS NULL AND o.status='pending' AND o.customer_id=$2
+        AND o.metadata->>'custom_order_id'=$3 AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true'
+        AND NOT EXISTS (SELECT 1 FROM order_fulfillment l JOIN fulfillment f ON f.id=l.fulfillment_id
+          WHERE l.order_id=o.id AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.canceled_at IS NULL
+            AND (f.shipped_at IS NOT NULL OR f.delivered_at IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM order_item line WHERE line.order_id=o.id AND line.version=o.version
+          AND line.deleted_at IS NULL AND (line.shipped_quantity>0 OR line.delivered_quantity>0))
+        AND NOT EXISTS (SELECT 1 FROM d4u_order_action a WHERE a.order_id=o.id AND a.state IN ('running','uncertain'))
+      FOR UPDATE OF o NOWAIT`,[nativeId,order.customer_id,order.id])
+    if (!native) return
+    if (native.shipping_address_id) {
+      const {rows:[prior]} = await db.query('SELECT * FROM order_address WHERE id=$1 AND deleted_at IS NULL FOR UPDATE NOWAIT',
+        [native.shipping_address_id])
+      if (!prior || !canAttachShipping(prior,address)) return
+    }
+    const id = newId('ordaddr')
+    await db.query(`INSERT INTO order_address
+      (id,first_name,last_name,address_1,address_2,city,province,postal_code,country_code,phone)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[id,address.first_name,address.last_name,address.address_1,
+      address.address_2,address.city,address.province,address.postal_code,address.country_code,address.phone])
+    await db.query('UPDATE "order" SET shipping_address_id=$2,updated_at=now() WHERE id=$1',[nativeId,id])
+  })
+}
+
+async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IOrderModuleService, order: CustomOrder, db: Connection,
+  shipping?: CardPaymentAddress) {
   await currentPhysicalAnchor(acl, order)
   const found=await findNativeOrder(db,order)
   if (order.medusa_order_id && found?.id!==order.medusa_order_id) conflict('Native order identity changed')
@@ -181,6 +216,7 @@ async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IO
       UNION ALL SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 AND id<>$2 LIMIT 1`,[existing.id,order.id])
     if (rows.length) conflict('Native anchor already in use')
     await tagNativeOrder(orders, existing, order.id)
+    if (shipping) await attachCardShipping(db, order, existing.id, shipping)
     return existing.id
   }
   // The public service commits independently. On ledger rollback retain this
@@ -190,6 +226,7 @@ async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IO
     items: [{ title: order.title, product_id: order.product_id, variant_id: order.variant_id, variant_sku: order.sku,
       quantity: 1, requires_shipping: true, unit_price: formatCentsToMajorString(order.product_total_cents) }],
     shipping_methods: [{ name: 'Custom jewelry shipping', amount: formatCentsToMajorString(order.shipping_fee_cents) }] })
+  if (shipping) await attachCardShipping(db, order, native.id, shipping)
   return native.id
 }
 
@@ -232,7 +269,7 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
         const changed=new Set<string>()
         const result=await run({ query: db.query.bind(db), eventSink, afterCommit: work=>observers.push(work), observeOrder:id=>changed.add(id),
           checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
-          promoteDraftToMedusaOrder: order => promoteDraftToMedusaOrder(acl, orders, order, db) })
+          promoteDraftToMedusaOrder: (order,shipping) => promoteDraftToMedusaOrder(acl, orders, order, db, shipping) })
         for (const id of [...changed].sort()) await recordOrderEvents(db,id)
         return result
       })

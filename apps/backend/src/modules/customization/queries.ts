@@ -1,8 +1,9 @@
 import { summary } from './order-center'
+import { currentShippingAddress, submittedCardContact } from './card-contact'
 import { authoritativeOrder, internalAccess } from './order-authority'
 import { purchaseEventId, recentCapture } from '../../lib/tracking/authoritative'
 import { depositOrderNumbers } from '../../lib/deposit-bill'
-import { purchaseSignals, cardTargetType, paymentTargetId } from '../../shared/contracts'
+import { purchaseSignals, cardTargetType, paymentTargetId, type CardPaymentSubmittedContact } from '../../shared/contracts'
 import { crmCustomerFilter } from './crm'
 import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO, PublicPaymentCard, PaymentCardReceipt } from '../../shared/contracts'
 import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
@@ -204,12 +205,23 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
     WHERE t.custom_order_id=$1 AND t.deleted_at IS NULL ORDER BY t.created_at,t.id`, [id])
   const pending = await db.query("SELECT COALESCE(sum(amount_cents),0) AS cents FROM d4u_custom_refund WHERE custom_order_id=$1 AND status='pending'", [id])
   const order_refundable_cents = orderRefundableCents(o, Number(pending.rows[0].cents))
-  return { can_ship: p.can_ship, ship_blocked_reason: p.ship_blocked_reason, order_refundable_cents, order: o, progress: p, cancellation_preview: o.cancellation_summary_json ?? calculateCancellationRefund({
+  // The CRM integration can be represented by a staff actor but is not an Admin reader.
+  const staffOnly = !actor.crm
+  const shipping_address = staffOnly && o.medusa_order_id ? await currentShippingAddress(db,id) : null
+  const contacts = new Map<string,CardPaymentSubmittedContact>()
+  if (staffOnly) for (const t of payments) {
+    if (t.status!=='captured') continue
+    contacts.set(t.id, t.payment_card_id && t.metadata_json?.payment_intent_id
+      ? await submittedCardContact(db,id,t.id,shipping_address) : {source:'unavailable'})
+  }
+  return { can_ship: p.can_ship, ship_blocked_reason: p.ship_blocked_reason, order_refundable_cents,
+    order: { ...o, ...(staffOnly && { shipping_address }) }, progress: p, cancellation_preview: o.cancellation_summary_json ?? calculateCancellationRefund({
     custom_order_id: id, highest_started_stage_no: p.current_unlocked_stage, total_paid_cents: p.total_paid_cents, thresholds: p.thresholds }),
     artifacts, quote_revisions: await history('quote_revision'), stage_overrides: await history('stage_override'),
     payments: payments.map(({ metadata_json, refunded_cents, pending_refund_cents, ...t }) => {
       const refundable = t.status === 'captured' ? Math.max(0, Number(t.amount_cents) - Number(refunded_cents) - Number(pending_refund_cents)) : 0
-      return { ...t, metadata_json: metadata_json.details, refunded_cents: Number(refunded_cents), pending_refund_cents: Number(pending_refund_cents),
+      return { ...t, ...(contacts.has(t.id) && { submitted_contact:contacts.get(t.id) }),
+        metadata_json: metadata_json.details, refunded_cents: Number(refunded_cents), pending_refund_cents: Number(pending_refund_cents),
         refundable_cents: refundable, effective_refundable_cents: Math.min(refundable, order_refundable_cents) }
     }) }
 }

@@ -48,7 +48,7 @@ export interface Transaction extends Connection {
   observeOrder?: (id:string)=>void
   /** The production adapter verifies the native link and financial snapshot under the custom order lock. */
   checkOrder?: (order: CustomOrder, action: string, amount?: number, exceptIntent?: string) => Promise<void | CustomRefundAuthorization>
-  promoteDraftToMedusaOrder(order: CustomOrder): Promise<string>
+  promoteDraftToMedusaOrder(order: CustomOrder, shipping?: import('../../shared/contracts').CardPaymentAddress): Promise<string>
   eventSink: CustomDomainEventSink
 }
 export interface CustomizationRuntime {

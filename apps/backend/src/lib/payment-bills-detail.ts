@@ -1,4 +1,5 @@
 import { MedusaError } from '@medusajs/framework/utils'
+import { currentShippingAddress, submittedCardContact } from '../modules/customization/card-contact'
 import type { Row } from '../modules/customization/store'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { database } from '../modules/payment-shared/security'
@@ -61,8 +62,15 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
     attempts:[],payments:[],captures:[],refunds:[],ocean_verified_receipt:null,notifications:[],receipt_events:[],
     legacy_receipt_review:item.risk_reasons.includes('LEGACY_RECEIPT_REVIEW'),audit_history:[],audit_next_cursor:null,
   }
-  if (item.source==='self_serve_deposit') return detail
   const db = database(process.env.DATABASE_URL!)
+  if (item.source==='self_serve_deposit') {
+    // selectedBills has already authorized this exact deposit via billAccess.
+    detail.shipping_address = await currentShippingAddress(db,row.ref)
+    detail.submitted_contact = row.info.card_tranche_id
+      ? await submittedCardContact(db,row.ref,row.info.card_tranche_id,detail.shipping_address)
+      : {source:'unavailable'}
+    return detail
+  }
   if (item.source==='woo_legacy') {
     const events = await db.query(`SELECT method,transaction_id,state,amount,created_at FROM public.d4u_woo_receipt
       WHERE order_number=$1 ORDER BY created_at,method,transaction_id,state`,[row.number])

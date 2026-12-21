@@ -1,3 +1,5 @@
+export * from './card-payment-contact'
+import type { CardPaymentChannel, CardPaymentContactInput } from './card-payment-contact'
 import type { ShippingFeeBillDTO } from './shipping-fee-bill'
 import type { PhysicalJewelryAnchor } from './compliance'
 import {
@@ -278,6 +280,16 @@ export interface CombinedPaymentCardDTO {
   created_by_staff_id: string
   created_at: string
   expires_at?: string
+}
+
+/** Store card intent only. The token is in the route, the amount comes from the selected targets. */
+export type CardPaymentIntentRequest = CardPaymentContactInput & {
+  payment_provider: CardPaymentChannel
+  idempotency_key: string
+  payment_mode?: PaymentMode
+  selected_order_ids?: string[]
+  currency_code?: CurrencyCode
+  return_path?: string
 }
 
 export interface ExecuteCombinedPaymentCardRequest {

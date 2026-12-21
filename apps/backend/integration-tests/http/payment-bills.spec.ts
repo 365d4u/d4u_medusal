@@ -23,6 +23,9 @@ medusaIntegrationTestRunner({
 
     it('reconciles both staff scopes, replays, migration, refunds and mixed PDFs against the Medusa schema',async ()=>{
       const db = database(dbConfig.clientUrl), scope = getContainer()
+      // Required even for the empty-list query, before the billing fixtures are inserted.
+      await db.query(`CREATE TABLE IF NOT EXISTS d4u_invoice_audit(id bigserial PRIMARY KEY, invoice_number text, actor_name_snapshot text,
+        provenance text, actor text, source text, operation text, before_value jsonb, after_value jsonb, occurred_at timestamptz DEFAULT now())`)
       async function staff(pages: string[], super_admin = false) {
         const user = await scope.resolve(Modules.USER).createUsers({email:randomUUID()+'@example.test'})
         await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',
@@ -116,8 +119,6 @@ medusaIntegrationTestRunner({
               jsonb_build_object('address_type','shipping','address_1','Second St')),
             'items','[{"type":"line_item","name":"Ring","metadata":{"_qty":"2","_line_total":"150.00"}}]'::jsonb)
           FROM generate_series(1,17) i;
-        CREATE TABLE d4u_invoice_audit(id bigserial PRIMARY KEY,invoice_number text,actor_name_snapshot text,
-          actor text,source text,operation text,before_value jsonb,after_value jsonb,occurred_at timestamptz DEFAULT now());
         CREATE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE SQL AS $$ SELECT 'Operator'::text $$;
         INSERT INTO d4u_invoice_audit(invoice_number,actor,source,operation,before_value,after_value)
           SELECT '200027','staff','invoice','UPDATE','{"email":"old","token":"NEVER-SEARCH"}','{"email":"new"}'

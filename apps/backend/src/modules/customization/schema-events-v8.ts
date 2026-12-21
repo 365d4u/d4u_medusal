@@ -2,7 +2,7 @@
 export const eventSchemaV8 = [
   `CREATE TABLE IF NOT EXISTS d4u_payment_contact (
     business_env text NOT NULL, session_id text NOT NULL, collection_id text NOT NULL,
-    target_type text NOT NULL CHECK(target_type IN ('invoice','cart')), target_id text NOT NULL,
+    target_type text NOT NULL CONSTRAINT chk_d4u_payment_contact_target_type CHECK (target_type IN ('invoice', 'cart', 'payment_card')), target_id text NOT NULL,
     provider_id text NOT NULL, payment_version text NOT NULL, contact_json jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(business_env,session_id)
   )`,

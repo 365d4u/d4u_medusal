@@ -21,6 +21,7 @@ import { Migration20261209000001 } from '../src/modules/customization/migrations
 import { Migration20261209082011 } from '../src/modules/customization/migrations/Migration20261209082011'
 import { Migration20261209093345 } from '../src/modules/customization/migrations/Migration20261209093345'
 import { Migration20261210091500 } from '../src/modules/customization/migrations/Migration20261210091500'
+import { Migration20261221120000 } from '../src/modules/customization/migrations/Migration20261221120000'
 import { verifyCheckoutCatalog } from '../tests/checkout-catalog'
 import { verifyConcurrentCapture, verifyInterruptedRecovery } from '../tests/custom-recovery-cases'
 
@@ -69,6 +70,18 @@ async function roundTripMigrations(sql: Client, fixture: {orderId:string;refundI
     assert.deepEqual([await run('down'),await run('up')],[0,10])
     console.log('V4 rollback restored the v3 refund index; upgrade backfilled the refund family and known capture timestamp, retaining the ambiguous retry for PSP time lookup.')
     console.log('All customization migrations up / down / up: 10 / 0 / 10 tables.')
+    await sql.query(`CREATE TABLE d4u_payment_contact(target_type text NOT NULL CHECK(target_type IN ('invoice','cart')));
+      INSERT INTO d4u_payment_contact VALUES ('cart'),('invoice')`)
+    const upgrade = new Migration20261221120000(null!,null!)
+    await upgrade.up()
+    for (const q of upgrade.getQueries()) await sql.query(String(q))
+    await sql.query("INSERT INTO d4u_payment_contact VALUES ('payment_card')")
+    assert.equal((await sql.query('SELECT target_type FROM d4u_payment_contact')).rowCount,3)
+    await sql.query('SAVEPOINT invalid_contact')
+    await assert.rejects(sql.query("INSERT INTO d4u_payment_contact VALUES ('custom_order')"),
+      {code:'23514',constraint:'chk_d4u_payment_contact_target_type'})
+    await sql.query('ROLLBACK TO SAVEPOINT invalid_contact')
+    console.log('Upgraded the two-target contact CHECK, preserved original rows and rejected an invalid target.')
   } finally { await sql.query('ROLLBACK') }
 }
 

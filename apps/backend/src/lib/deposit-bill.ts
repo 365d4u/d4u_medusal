@@ -37,6 +37,7 @@ export function depositSql(mode: 'list' | 'selected' | 'notice') {
     t.amount_cents::numeric/100 AS gross,coalesce(r.amount,0)::numeric/100 AS refunded,
     jsonb_build_object(
       'currency_code',t.currency_code,'order_status',o.status,'custom_order_no',o.order_no,
+      'card_tranche_id',CASE WHEN t.payment_card_id IS NOT NULL AND t.metadata_json->>'payment_intent_id' IS NOT NULL THEN t.id END,
       'customer_name',nullif(trim(concat_ws(' ',u.first_name,u.last_name)),''),
       'customer_email',o.customer_email,'customer_phone',nullif(trim(u.phone),''),
       'reference_product_id',o.spec_json->>'reference_product_id',
@@ -51,7 +52,7 @@ export function depositSql(mode: 'list' | 'selected' | 'notice') {
     FROM d4u_custom_order o
     LEFT JOIN "order" n ON ${nativeLink}
     JOIN LATERAL (
-      SELECT id,amount_cents,currency_code,provider,provider_payment_id,paid_at
+      SELECT id,amount_cents,currency_code,provider,provider_payment_id,paid_at,payment_card_id,metadata_json
       FROM d4u_custom_payment_tranche
       WHERE custom_order_id=o.id AND status='captured' AND deleted_at IS NULL
       ORDER BY paid_at,created_at,id LIMIT 1

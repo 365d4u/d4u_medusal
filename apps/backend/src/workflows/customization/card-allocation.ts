@@ -1,4 +1,5 @@
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
+import { contactSavepoint, resolveSettledCardContact } from '../../modules/customization/card-contact'
 import type { PaymentIntent } from '../../adapters/custom-payment-gateway'
 import { billsById, changeBill, rawCents, requirePayable, shippingMetadata } from '../../modules/customization/shipping-bills'
 import { paymentTargetId, assertExecuteCombinedPaymentCardRequest, ContractErrorCode, ContractValidationError, type CombinedPaymentConflictItem } from '../../shared/contracts'
@@ -80,16 +81,22 @@ export async function prepareCard(rt: CustomizationRuntime, db: Connection, card
 }
 
 export async function postCard(tx: Transaction, card: PaymentCard, actor: Actor, req: CardRequest,
-  prepared: Awaited<ReturnType<typeof prepareCard>>, method: string, reference: string | null, fingerprint: string, note?: string, intentId?: string, paidAt = new Date().toISOString()) {
+  prepared: Awaited<ReturnType<typeof prepareCard>>, method: string, reference: string | null, fingerprint: string, note?: string,
+  intent?: PaymentIntent, paidAt = new Date().toISOString()) {
   const { orders, plan, overLimit } = prepared
   const key = req.idempotency_key
   const byId = new Map(orders.map(o => [o.id, o]))
   const receipts: Awaited<ReturnType<typeof postTranche>>[] = []
+  const intentId = intent?.id
+  const contact = intent && intent.payment_card_id===card.id && plan.allocations.length
+    ? await contactSavepoint(tx,()=>resolveSettledCardContact(tx,intent)) : undefined
+  if (contact?.source==='conflict') console.warn('Card contact binding conflict. Address not attached.')
   for (const a of plan.allocations) {
     const o = byId.get(a.custom_order_id)!
     const p = paymentInput(o, { ...req, note, paid_at: paidAt, amount_cents: a.allocated_amount_cents, idempotency_key: a.tranche_idempotency_key })
     receipts.push(await postTranche(tx, o, actor.type === 'card' ? { type: 'card', id: card.id } : actor, p, method, reference,
-      { cardId: card.id, cardNo: card.card_no, intentId }))
+      { cardId: card.id, cardNo: card.card_no, intentId,
+        shipping: contact?.source==='payment_card_frozen' ? contact.shipping_address : undefined }))
   }
   for (const b of plan.selectedBills) {
     await changeBill(tx,b.id,{ status: 'paid', paid_total_cents: b.amount_cents, raw_paid_total_cents: rawCents(b.amount_cents),

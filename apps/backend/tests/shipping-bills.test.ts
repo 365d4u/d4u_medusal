@@ -19,12 +19,14 @@ test('mixed allocation rolls back all writes on interruption, then recovery and 
   const psp=protocolFixture()
   rt.intentGateway=psp.gateway
   const order=await draft()
-  const {bill}=await createShippingFeeBill(rt,{actor:clerk,body:{...input,source_order_type:'custom_order',
+  const originalAddress={address_1:'Existing shipping bill address'}
+  const {bill}=await createShippingFeeBill(rt,{actor:clerk,body:{...input,source_order_type:'custom_order',shipping_address_json:originalAddress,
     source_order_id:order.id,source_order_no:order.order_no}})
   assert.deepEqual(assertShippingFeeBillDTO(bill),bill)
   const issued=await card([{custom_order_id:order.id,amount_cents:5000},{shipping_fee_bill_id:bill.id,allow_customer_deselect:false}])
   const start=(selected_order_ids?:string[])=>createPaymentIntent(rt,{actor:holder,id:issued.access_token,
-    body:{payment_provider:'paypal_ppcp',idempotency_key:'batch',selected_order_ids}})
+    body:{payment_provider:'paypal_ppcp',idempotency_key:'batch',selected_order_ids,contact_version:1,email:'other@example.test',
+      shipping_address:{first_name:'Gift',last_name:'Recipient',address_1:'New delivery',city:'Seattle',country_code:'us',province:'WA',phone:'5550100'}}})
   await assert.rejects(start([order.id]),{code:'COMBINED_CARD_ITEM_INVALID'})
   await assert.rejects(start(['not-on-card',bill.id]),{code:'COMBINED_CARD_ITEM_INVALID'})
   const session=await start()
@@ -49,6 +51,7 @@ test('mixed allocation rolls back all writes on interruption, then recovery and 
   assert.equal(paid.paid_total_cents,950)
   assert.equal(paid.version,bill.version+1)
   assert.equal(paid.paid_payment_card_id,issued.id)
+  assert.deepEqual(paid.shipping_address_json,originalAddress)
   assert.equal(paid.provider_payment_id,notice.body.resource.id)
   assert.equal(paid.provider,'paypal_ppcp')
   assert.ok(paid.paid_at)

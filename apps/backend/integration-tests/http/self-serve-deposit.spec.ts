@@ -30,6 +30,9 @@ medusaIntegrationTestRunner({
     it('authenticates a concurrent deposit checkout and settles exactly one physical Medusa order through the public card', async () => {
       const scope = getContainer()
       const db = database(dbConfig.clientUrl)
+      // The order projection also reads the invoice audit sink installed by operations.
+      await db.query(`CREATE TABLE IF NOT EXISTS d4u_invoice_audit(id bigserial PRIMARY KEY, invoice_number text, actor_name_snapshot text,
+        provenance text, actor text, source text, operation text, before_value jsonb, after_value jsonb, occurred_at timestamptz DEFAULT now())`)
       // Local provider transport only. Keep the real account, SKU, order and outbox adapters.
       const provider = protocolFixture()
       scope.register('customPaymentGateway', asValue(provider.gateway))
@@ -153,8 +156,13 @@ medusaIntegrationTestRunner({
       }
       const card = '/store/payment-cards/' + result.card_token
       expect((await api.get(card, store)).data).toMatchObject({ status: 'open', total_amount_cents: 12500 })
-      const intent = await api.post(card + '/payment-intents', payment, store)
+      const delivery = {first_name:'Recipient',last_name:'C',address_1:'3 Shipping Road',city:'Seattle',
+        province:'WA',country_code:'us',postal_code:'98101',phone:'2065550123'}
+      const contact = {contact_version:1,email:'proxy@example.test',same_address:false,shipping_address:delivery,
+        billing_address:{...delivery,first_name:'Payer',address_1:'2 Billing Road'}}
+      const intent = await api.post(card + '/payment-intents', {...payment,...contact}, store)
       expect(intent.status).toBe(201)
+      expect((await orders())[0].medusa_order_id).toBeNull()
       expect(intent.data.amount_cents).toBe(12500)
       provider.paypalNotice(intent.data.session.order_id)
       const capture = () => api.post(card + '/payment-intents/' + intent.data.id + '/capture', {}, store)
@@ -169,7 +177,15 @@ medusaIntegrationTestRunner({
       expect([changedReceipt.status, changedReceipt.data.code]).toEqual([409, 'PAYMENT_CONFLICT'])
       const [promoted] = await orders()
       expect(promoted).toMatchObject({ status: 'active', paid_total_cents: 12500, medusa_order_id: expect.any(String) })
-      const native = await scope.resolve(Modules.ORDER).retrieveOrder(promoted.medusa_order_id, { relations: ['items'] })
+      const native = await scope.resolve(Modules.ORDER).retrieveOrder(promoted.medusa_order_id, { relations: ['items','shipping_address'] })
+      expect(native.shipping_address).toMatchObject(delivery)
+      expect(native.email).toBe(customer.email)
+      expect(promoted.customer_email).toBe(customer.email)
+      expect((await scope.resolve(Modules.CUSTOMER).retrieveCustomer(customer.id)).email).toBe(customer.email)
+      expect((await db.query('SELECT customer_email FROM d4u_custom_payment_card WHERE id=$1',[result.card_id])).rows[0].customer_email).toBe(customer.email)
+      const privateValues = /Billing Road|Shipping Road|proxy@example|2065550123|submitted_contact/
+      expect(JSON.stringify([settled.data,(await api.get(card,store)).data,
+        (await api.get('/store/custom-orders/'+result.draft_id,member)).data])).not.toMatch(privateValues)
       expect(native).toMatchObject({ customer_id: customer.id, metadata: { custom_order_id: result.draft_id, order_kind: 'custom_bespoke' },
         items: [{ requires_shipping: true, variant_id: promoted.variant_id, product_id: promoted.product_id }] })
       expect((await db.query(`SELECT id FROM "order" WHERE metadata->>'custom_order_id'=$1`, [result.draft_id])).rows).toEqual([{ id: native.id }])
@@ -223,6 +239,12 @@ medusaIntegrationTestRunner({
           reference_product_thumbnail_url:design.thumbnail,customer_email:customer.email,customer_phone:'+12125550123',
           customization_notes:'Round stone',preferred_contact:'Email',size_note:'7',metal_preference:'Gold'}})
       expect(JSON.stringify(bill)).not.toContain(result.card_token)
+      const submitted = {source:'payment_card_frozen',email:contact.email,provider_id:'paypal_ppcp',payment_intent_id:intent.data.id,
+        same_address:false,billing_address:contact.billing_address,shipping_address:delivery,shipping_address_differs:false}
+      expect(bill).toMatchObject({shipping_address:delivery,submitted_contact:submitted})
+      const staffDetail = async () => (await api.get('/admin/custom-orders/'+result.draft_id,admin)).data
+      expect(await staffDetail()).toMatchObject({order:{shipping_address:delivery},payments:[{submitted_contact:submitted}]})
+      expect(JSON.stringify([bill,await staffDetail()])).not.toMatch(/gateway_session_json|billing_ip|return_ref|signValue/)
       for (const page of ['orders','invoices','custom-orders']) {
         const operator = await scope.resolve(Modules.USER).createUsers({email:page+'@example.test'})
         await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',
@@ -239,6 +261,28 @@ medusaIntegrationTestRunner({
           if (page!=='custom-orders') expect(detail.data.order.allowed_actions).toEqual([])
         }
       }
+
+      const later = async (street:string) => {
+        const issued = await api.post('/admin/payment-cards',{items:[{custom_order_id:result.draft_id,amount_cents:2000}]},admin)
+        const path = '/store/payment-cards/'+issued.data.access_token+'/payment-intents'
+        const next = await api.post(path,{...payment,...contact,idempotency_key:randomUUID(),
+          shipping_address:{...delivery,address_1:street}},store)
+        expect(next.status).toBe(201)
+        provider.paypalNotice(next.data.session.order_id)
+        expect((await api.post(path+'/'+next.data.id+'/capture',{},store)).data.status).toBe('settled')
+      }
+      await later('4 Different Road')
+      const afterInstallment = await staffDetail()
+      expect(afterInstallment.order.shipping_address).toMatchObject(delivery)
+      expect(afterInstallment.payments[1].submitted_contact).toMatchObject({shipping_address_differs:true,shipping_address:{address_1:'4 Different Road'}})
+      expect((await api.get('/admin/payment-bills/self_serve_deposit/'+result.draft_id,admin)).data.submitted_contact).toMatchObject(submitted)
+      await db.query('UPDATE "order" SET shipping_address_id=NULL WHERE id=$1',[native.id])
+      await later('5 Later Road')
+      const filled = await staffDetail()
+      expect(filled.order.shipping_address.address_1).toBe('5 Later Road')
+      expect(filled.payments[2].submitted_contact.shipping_address_differs).toBe(false)
+      expect(filled.payments[0].submitted_contact.shipping_address_differs).toBe(true)
+      expect((await db.query("SELECT id FROM d4u_order_action WHERE action='verify_address' AND order_id=$1",[native.id])).rows).toHaveLength(0)
 
       // Authentication and session revocation run before the per-account limiter.
       let limited = await start()

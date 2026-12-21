@@ -39,7 +39,8 @@ export type GatewayNotification = { body: Row; headers: Row }
 export interface CustomPaymentGatewayAdapter {
   lockConfig(provider: CustomProvider): Promise<{ version: number; environmentSnapshot?: ReturnType<typeof encryptConnections> }>
   validateConfig(i: PaymentIntent): Promise<void>
-  createSession(i: PaymentIntent, billing: Row, ip?: string, items?: Parameters<typeof installmentRequest>[4]): Promise<GatewaySession>
+  createSession(i: PaymentIntent, billing: Row, ip?: string, items?: Parameters<typeof installmentRequest>[4],
+    shipping?: Parameters<typeof installmentRequest>[3]): Promise<GatewaySession>
   cancelUnpaid(i: PaymentIntent, closePending?: boolean): Promise<boolean>
   // Without authorizeCapture this operation can only observe the PSP.
   capture(i: PaymentIntent, options?: { returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void> }): Promise<VerifiedCapture | null>
@@ -179,7 +180,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       return { version: 0, environmentSnapshot: encryptConnections(pinned) }
     },
     async validateConfig(i) { await pinnedConnections(i) },
-    async createSession(i, billing, ip, items) {
+    async createSession(i, billing, ip, items, shipping) {
       const c = await pinnedConnections(i)
       const amount = formatCentsToMajorString(i.amount_cents)
       const storefront = resolveCustomStorefrontUrl(options.storefront)
@@ -212,7 +213,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         email: i.payment_card_id ? billing.email : i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl: returnUrl.href,
         noticeUrl: backend + '/webhooks/oceanpayment' }
       if (plan) {
-        const fields = installmentRequest(credentials, input, plan.method, billing, items ?? [
+        const fields = installmentRequest(credentials, input, plan.method, shipping ?? billing, items ?? [
           { type: '1', title: '365D4U Jewelry', sku: i.intent_no, quantity: 1, cents: i.amount_cents, tax: 0 },
         ])
         const { paymentId, approval_url } = await sendTrade(fields, credentials.code, transport)

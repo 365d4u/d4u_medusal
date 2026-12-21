@@ -97,6 +97,19 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   await assert.rejects(start('limited'), { code: 'OCEAN_LIMIT_EXCEEDED' })
   assert.equal(routes.length, 0)
   rt.oceanPolicy = async () => ({ enabled: true, threshold: 6, currency: 'usd' })
+  const {email,...payer} = billing
+  const address = {...payer,city:'New York',postal_code:'10001'}
+  const recipient = {...address,first_name:'Recipient',address_1:'2 Real Road',city:'Toronto',province:'ON',
+    country_code:'CA',postal_code:'M5V 2T6',phone:'4161234567'}
+  const v1 = await createPaymentIntent(rt,{actor:holder,id:issued.access_token,ip:'192.0.2.1',body:{
+    payment_provider:provider,idempotency_key:'separate',selected_order_ids:[a.id],
+    contact_version:1,email,same_address:false,billing_address:address,shipping_address:recipient,
+  }})
+  const outbound = trades.get(v1.intent_no)!
+  assert.deepEqual([outbound.billing_firstName,outbound.billing_email,outbound.billing_country,outbound.billing_address,
+    outbound.ship_firstName,outbound.ship_country,outbound.ship_addr,outbound.ship_city,outbound.ship_phone,outbound.ship_zip],
+    ['Ada',email,'US',address.address_1,'Recipient','CA',recipient.address_1,'Toronto',recipient.phone,recipient.postal_code])
+  assert.equal((await pg.query<Row>('SELECT provider_id FROM d4u_payment_contact WHERE session_id=$1',[v1.intent_no])).rows[0].provider_id,provider)
   invalidRedirect = true
   await assert.rejects(start('invalid-url'), { code: 'SESSION_FAILED' })
   invalidRedirect = false

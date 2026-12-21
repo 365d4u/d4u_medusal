@@ -1,4 +1,6 @@
 import { customReceipt } from '../../lib/tracking/authoritative'
+import { attachCardShipping } from '../../adapters/medusa-customization-acl'
+import type { CardPaymentAddress } from '../../shared/contracts'
 import { enqueueDepositNotice, enqueueReceipt } from '../../modules/customization/outbox'
 import { sha256 } from '../../modules/payment-shared/security'
 import { oceanAllowed } from '../../lib/payment-policy'
@@ -49,7 +51,7 @@ export function paymentInput(o: CustomOrder, b: Row) {
 
 // The caller owns the card (if present) and all affected order locks.
 export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor, p: ReturnType<typeof paymentInput>,
-  method: string, providerPaymentId: string | null, origin: ({ fingerprint: string } | { cardId: string; cardNo: string }) & { intentId?: string }) {
+  method: string, providerPaymentId: string | null, origin: ({ fingerprint: string } | { cardId: string; cardNo: string; shipping?:CardPaymentAddress }) & { intentId?: string }) {
   assertMutable(o)
   const cardId = 'cardId' in origin ? origin.cardId : null
   const state = await progressInput(tx, o)
@@ -61,7 +63,9 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
   const promoted = o.status === 'draft'
   const now = new Date().toISOString()
   const paidAt = p.paid_at ? new Date(p.paid_at).toISOString() : now
-  const medusaId = promoted ? await tx.promoteDraftToMedusaOrder(o) : o.medusa_order_id
+  const shipping = 'cardId' in origin ? origin.shipping : undefined
+  const medusaId = promoted ? await tx.promoteDraftToMedusaOrder(o,shipping) : o.medusa_order_id
+  if (!promoted && medusaId && shipping) await attachCardShipping(tx,o,medusaId,shipping)
   const order = await update<CustomOrder>(tx, 'order', o.id, { paid_total_cents: captured, status: 'active',
     medusa_order_id: medusaId, promoted_at: promoted ? now : o.promoted_at,
     stage_started: evaluation.current_unlocked_stage > 0, current_stage: evaluation.current_unlocked_stage || 1 })

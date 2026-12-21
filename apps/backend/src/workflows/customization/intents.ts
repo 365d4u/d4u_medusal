@@ -1,4 +1,6 @@
 import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
+import { cardContactFingerprint, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
+import { assertCardPaymentContact } from '../../shared/contracts'
 import { createHmac } from 'node:crypto'
 import type { GatewayNotification, GatewaySession, PaymentIntent, VerifiedCapture } from '../../adapters/custom-payment-gateway'
 import { customProviders } from '../../adapters/custom-payment-gateway'
@@ -118,7 +120,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   const path = returnPath(body.return_path)
   if (card && decodeURIComponent(path).includes(card.access_token)) invalid('Return path contains a private credential')
   const hostedOcean = isOcean(provider)
-  const billing = billingAddress(body.billing_address, hostedOcean)
+  const contact = card ? assertCardPaymentContact(body, provider) : undefined
+  const billing = contact ? { ...contact.billing_address, email: contact.email } : billingAddress(body.billing_address, hostedOcean)
   if (billing.email !== undefined && !isSimpleEmail(billing.email)) invalid('Invalid billing email')
   const billingEmail = card ? billing.email : target.customer_email
   if (hostedOcean && (!isSimpleEmail(billingEmail) || !oceanHostedBillingFields(billing, billingEmail, ip)))
@@ -133,8 +136,9 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
   const selected = cardInput ? [...cardInput.selected_order_ids].sort() : [target.id]
   // Preserve the fixed-amount fingerprint and non-null JSON column for idempotent retries.
   const overrides = {}
-  const fingerprint = requestFingerprint({ target: target.id, provider, mode, amount, selected, overrides, currency: target.currency_code,
-    expected_version: body.expected_version, path, billing })
+  const fingerprint = contact ? cardContactFingerprint(target.id,provider,mode,selected,target.currency_code,path,contact)
+    : requestFingerprint({ target: target.id, provider, mode, amount, selected, overrides, currency: target.currency_code,
+      expected_version: body.expected_version, path, billing })
   const targetColumn = card ? 'payment_card_id' : 'custom_order_id'
   const prior = async (db: Connection) => {
     const previous = (await db.query<PaymentIntent>('SELECT * FROM d4u_custom_payment_intent WHERE ' + targetColumn + '=$1 AND idempotency_key=$2',
@@ -142,7 +146,10 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
     if (!previous) return null
     if (previous.deleted_at || previous.request_fingerprint !== fingerprint) conflict('Idempotency key already used')
     if (!previous.return_token_hash) conflict('This checkout predates payment returns. Refresh the payment target.')
-    return normalized(previous)
+    const saved = normalized(previous)
+    if (contact && !(await readCardPaymentContact(db,saved)))
+      conflict('Saved payment contact differs')
+    return saved
   }
   let intent = await prior(rt.reader)
   if (!intent) {
@@ -170,13 +177,20 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
         versions = { [current.id]: current.version }
       }
       const id = newId('pi')
-      return normalized(await insert<PaymentIntent>(tx, 'payment_intent', { id, return_token_hash: sha256(returnRef(rt, id)), intent_no: newId('d4u_ci'),
-        target_type: card ? 'payment_card' : 'custom_order', [targetColumn]: target.id, customer_id: target.customer_id,
-        customer_email: target.customer_email, amount_cents: total, raw_amount_cents: JSON.stringify({ value: String(total), precision: 20 }),
+      const created = normalized(await insert<PaymentIntent>(tx, 'payment_intent', { id, return_token_hash: sha256(returnRef(rt, id)), intent_no: newId('d4u_ci'),
+        target_type: card ? 'payment_card' : 'custom_order', [targetColumn]: target.id, customer_id: locked.customer_id,
+        customer_email: locked.customer_email, amount_cents: total, raw_amount_cents: JSON.stringify({ value: String(total), precision: 20 }),
         currency_code: target.currency_code, payment_provider: storedProvider(provider), payment_mode: mode, payment_method: provider,
         selected_order_ids_json: selected, amount_overrides_json: overrides, order_versions_json: versions, return_path: path,
         idempotency_key: key, request_fingerprint: fingerprint, payment_config_version: config.version, environment_config_json: config.environmentSnapshot ?? null,
         expires_at: new Date(Math.min(Date.now() + 30*60_000, card?.expires_at ? new Date(card.expires_at).getTime() : Infinity)) }))
+      if (card && contact) await freezePaymentContact(tx, {
+        session_id: created.intent_no, collection_id: 'card/' + locked.id, target_type: 'payment_card', target_id: locked.id,
+        provider_id: provider, payment_version: 'v1/' + created.id, customer_id: locked.customer_id, owner_email: locked.customer_email,
+        email: contact.email, shipping_address: contact.shipping_address, billing_address: contact.billing_address,
+        same_address: contact.same_address, amount: formatCentsToMajorString(total), currency_code: created.currency_code,
+      })
+      return created
     })
   }
   intent = await checkoutIntent(rt, intent)
@@ -203,7 +217,8 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
       .filter(item => selected.includes(paymentTargetId(item)))
       .map(item => ({ id: item.item_type === 'shipping_fee_bill' ? item.bill_no : item.custom_order_no,
         title: item.label, quantity: 1, unit_price: formatCentsToMajorString(item.suggested_amount_cents) })) }) : undefined
-    session = await gateway.createSession(sessionIntent(rt, intent), billing, ip, items)
+    session = await gateway.createSession(sessionIntent(rt, intent), billing, ip, items,
+      contact ? { ...contact.shipping_address } : undefined)
   } catch (error) {
     if (error instanceof CustomizationError && error.code === 'PAYMENT_CONFIG_UNAVAILABLE') {
       if (plan) await rt.transaction(tx => tx.query(`UPDATE d4u_custom_payment_intent SET capture_lease_until=NULL
@@ -307,7 +322,7 @@ async function allocate(rt: CustomizationRuntime, tx: Transaction, i: PaymentInt
   await claimCapture(tx, i.payment_provider, capture.provider_payment_id, i.id)
   if (target.kind === 'card') {
     return postCard(tx, target.card, { type: 'card', id: target.card.id }, target.req, target.prepared,
-      capture.payment_method, capture.provider_payment_id, i.request_fingerprint, undefined, i.id, new Date(i.captured_at).toISOString())
+      capture.payment_method, capture.provider_payment_id, i.request_fingerprint, undefined, i, new Date(i.captured_at).toISOString())
   }
   return postTranche(tx, target.order, target.actor, target.payment, capture.payment_method, capture.provider_payment_id,
     { fingerprint: i.request_fingerprint, intentId: i.id })

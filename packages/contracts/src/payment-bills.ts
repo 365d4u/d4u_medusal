@@ -172,6 +172,8 @@ export type PaymentBillAuditValue = Record<string, string | number | boolean | n
   Array<{ title: string; quantity: number; unit_price: number }>>
 
 export interface PaymentBillDetail extends PaymentBillListItem {
+  /** Authorized self-serve deposit detail only. Current shipping_address remains separate. */
+  submitted_contact?: import('./card-payment-contact').CardPaymentSubmittedContact
   note: string | null
   creator_name: string | null
   order_status: string | null

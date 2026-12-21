@@ -459,7 +459,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     allow_amount_edit: false, allow_customer_deselect: true }])
   assert.doesNotMatch(JSON.stringify(preview), /"customer_email"|actor|access_token|staff_id|spec_json|cancellation_summary_json|notes?|physical_anchor|private-/)
   await request(tokenPath + '/payment-intents',400,undefined,{approved_refund_cents:10})
-  const cardPay = {idempotency_key:'card-pay',payment_provider:'paypal_ppcp'}
+  const contact = { contact_version:1,email:'proxy@example.test',shipping_address:{first_name:'Receiver',last_name:'Test',
+    address_1:'43 Private Street',city:'Seattle',province:'WA',postal_code:'98101',country_code:'US',phone:'2065550100'} }
+  const cardPay = {idempotency_key:'card-pay',payment_provider:'paypal_ppcp',...contact}
+  for (const patch of [{ip:'192.0.2.3'},{customer_email:'other@example.test'},{customer_id:'x'},{expected_version:1},
+    {billing_address:{...contact.shipping_address,email:'x@example.test'}}])
+    await request(tokenPath+'/payment-intents',400,undefined,{...cardPay,...patch})
   for (const amount of [1,500,999]) {
     const err = await request(tokenPath + '/payment-intents',400,undefined,{...cardPay,amount_overrides_cents:{[draft.id]:amount}})
     assert.equal(err.code,'COMBINED_CARD_ITEM_INVALID')
@@ -480,6 +485,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const settledView = await request(tokenPath,200)
   assert.deepEqual(settledView.receipt, settle.receipt)
   assert.equal(settledView.settled_items[0].allocated_amount_cents,500)
+  assert.doesNotMatch(JSON.stringify([settle,settledView]), /proxy@example|Receiver|Private Street|2065550100|submitted_contact/)
+  const submitted = (await request(a,200,'employee')).payments.find(p=>p.payment_card_id===open.id).submitted_contact
+  assert.equal(submitted.source,'payment_card_frozen')
+  assert.equal(submitted.email,contact.email)
+  assert.equal(submitted.shipping_address.address_1,contact.shipping_address.address_1)
+  assert.doesNotMatch(JSON.stringify(submitted), /return_ref|signValue|gateway_session|billing_ip/)
   assert.doesNotMatch(JSON.stringify(settledView), /fingerprint|receipt_reference|staff_id/)
   await t.test('Payment card lists filter live state and share only open cards', async t => {
     const cards = '/admin/payment-cards'
@@ -567,6 +578,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const draft2 = await request(admin,201,'employee',{ product_total_cents:150000,customer_id:'cus_a',customer_email:'a@example.test' })
   const newSession = store + '/' + draft2.id + '/payment-intents'
   const sessionBody = {payment_provider:'paypal_ppcp',amount_cents:100,idempotency_key:'api'}
+  await request(newSession,400,'cus_a',{...sessionBody,...contact})
   await request(newSession,401,undefined,sessionBody)
   await request(newSession,401,undefined,sessionBody,'POST',true)
   await request(newSession,404,'cus_b',sessionBody)
