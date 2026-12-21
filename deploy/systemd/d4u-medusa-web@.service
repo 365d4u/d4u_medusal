@@ -1,0 +1,20 @@
+# Install in /etc/systemd/system/ and run systemctl daemon-reload.
+# Do not enable individual slots. The d4u-medusa-web.service wrapper selects
+# one at boot and /usr/local/sbin/d4u-web-switch manages its lifecycle.
+[Unit]
+Description=365D4U Next.js storefront on port %i
+After=network.target
+
+[Service]
+Type=simple
+User=d4umedusa
+WorkingDirectory=/data/d4u_medusal/slots/web-%i/apps/web
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+EnvironmentFile=/data/d4u_medusal/slots/web-%i/apps/web/.env.production.local
+ExecStart=/data/d4u_medusal/shared/runtime/node-v22.22.2-linux-x64/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port %i
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=2

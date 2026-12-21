@@ -2,13 +2,56 @@
 
 Use publish for a reviewed update without migrations, or stage, status RELEASE,
 activate RELEASE and rollback RELEASE. Offline bootstrap requires --stage-full.
+
+web-health checks the active storefront slot. switch-web restarts only the
+already selected release (legacy restart on hosts without d4u-web-switch).
+For installation and the incremental deploy handoff see deploy/web-bluegreen.md.
 """
-import json, shlex, subprocess, sys, tempfile
+import json, re, shlex, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/data/d4u_medusal'
 RUNTIME=REMOTE+'/shared/runtime/node-v22.22.2-linux-x64/bin'
+WEB_SWITCH = '/usr/local/sbin/d4u-web-switch'
+WEB_UPSTREAM = '/etc/nginx/conf.d/d4u-medusa-web-upstream.conf'
+
+
+def web_health(client, port=None):
+    if port is None:
+        config = run(client, f'if test -f {WEB_UPSTREAM}; then cat {WEB_UPSTREAM}; else echo legacy; fi')
+        if config.strip() == 'legacy':
+            port = '3001'
+        else:
+            servers = re.findall(r'\bserver\s+127\.0\.0\.1:(\d+)\b', re.sub(r'#[^\n]*', '', config))
+            if len(servers) != 1:
+                raise RuntimeError('Cannot identify the active web upstream')
+            port = servers[0]
+    if port not in ('3001', '3011'):
+        raise RuntimeError('Unexpected active web port')
+    status = run(client, 'curl -fsS --retry 8 --retry-delay 1 --retry-connrefused --max-time 3 '
+                 f'-o /dev/null -w "%{{http_code}}" http://127.0.0.1:{port}/')
+    if status.strip() != '200':
+        raise RuntimeError(f'Web health check failed on {port}')
+    print(f'ACTIVE_SLOT={port}')
+
+
+def switch_web(client):
+    # A failed switch must never fall through to another restart. Resolve the
+    # current release under the server lock, exactly as the systemd wrapper does.
+    result = run(client, f"""set -eu
+if test -x {WEB_SWITCH}; then
+    {WEB_SWITCH} --from-current --skip-current-symlink
+else
+    systemctl restart d4u-medusa-web.service
+    echo ACTIVE_SLOT=3001
+fi""")
+    ports = re.findall(r'^ACTIVE_SLOT=(\d+)$', result, re.M)
+    if len(ports) != 1:
+        raise RuntimeError('Expected one ACTIVE_SLOT from the web switch')
+    web_health(client, ports[0])
+
+
 def connect():
     import paramiko
     cfg=json.loads((ROOT/'.private/production-deployment.json').read_text(encoding='utf8'))
@@ -139,6 +182,12 @@ def main(argv=None):
     action = args[0]
     if args == ['--stage-full']:
         return stage_full(release_commit())
+    if args in (['switch-web'], ['web-health']):
+        client, _ = connect()
+        try:
+            return (switch_web if action == 'switch-web' else web_health)(client)
+        finally:
+            client.close()
     if action not in ('plan', 'publish', 'stage', 'status', 'activate', 'rollback', '--help', '-h'):
         raise SystemExit(__doc__)
     scripts = Path.home() / '.codex' / 'skills' / 'd4u-medusa-prod-deploy' / 'scripts'
@@ -149,6 +198,9 @@ def main(argv=None):
         commit = release_commit()
         if action == 'activate' and (len(args) < 2 or args[1].split('-')[1:2] != [commit[:9]]):
             raise SystemExit('Release ID does not match the verified main commit.')
+    # The workstation tool owns the release link, changed-service list, restart
+    # order and rollback. Its existing web restart invokes the server oneshot.
+    # Never append another switch here (including on backend-only publishes).
     return subprocess.call([sys.executable, str(entry), *args], cwd=ROOT)
 
 
