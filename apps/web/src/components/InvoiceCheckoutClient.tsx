@@ -715,7 +715,7 @@ export function InvoiceCheckoutClient({
           <p className="text-sm text-[#595959]">Order #{invoice.display_id} · {formattedTotal}</p>
           {invoice.status === 'on_hold' ? (
             <>
-              <h1 className="text-2xl font-bold">Payment Pending</h1>
+              <h1 className="text-2xl font-bold">On Hold</h1>
               <p className="text-sm text-[#595959]">
                 {invoice.payment_reason === 'echeck'
                   ? 'Your PayPal eCheck is still clearing.'

@@ -369,6 +369,35 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
 
   const thankYou = link + '/thank-you'
 
+  it('shows On Hold after Klarna preauthorization and opens the receipt only after a paid read', async () => {
+    const klarna = 'pp_oceanpayment-klarna_oceanpayment'
+    const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 } }
+    const held = { body: { invoice: { ...order, status: 'on_hold' } } }
+    const confirmed = { body: { invoice: {
+      ...order, status: 'paid', receipt_payment: { provider_id: klarna, paid_at: '2026-12-20T06:00:17Z' },
+    } } }
+    replies.push(held, held, confirmed, confirmed)
+    const connection = page.waitForResponse(r => r.url().endsWith('/events') && r.ok())
+    await page.goto(returning)
+    const status = page.getByTestId('invoice-payment-status')
+    const heading = status.getByRole('heading', { name: 'On Hold', exact: true })
+    await heading.waitFor()
+    assert.match(await status.innerText(), /Please do not pay again/)
+    assert.equal(await pay.count(), 0)
+    assert.equal(await choosePaypal.count(), 0)
+    await connection
+    assert.ok(notifyStatus)
+    const recheck = page.waitForResponse(r => r.url().endsWith('/pay/api/invoices/' + token))
+    notifyStatus('paid')
+    await recheck
+    assert.ok(await heading.isVisible())
+    assert.equal(await receipt.count(), 0)
+    notifyStatus('paid')
+    await receipt.waitFor()
+    assert.equal(page.url(), origin + thankYou)
+    assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET'])
+  })
+
   it('recovers an early return by verifying an event with GET, then locks the original link', async () => {
     replies.push({ ...failure, status: 400 }, unpaid, paid, { body: { invoice: {
       ...paid.body.invoice, receipt_payment: { provider_id: card, paid_at: '2026-12-01T15:15:25Z' },
