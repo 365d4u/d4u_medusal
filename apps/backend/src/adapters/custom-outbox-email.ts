@@ -48,7 +48,7 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
   const ordersUrl = origin + '/account/custom-orders'
   if (receipt.self_serve_deposit) {
     const item = receipt.items[0]
-    const title = 'Order #'+item.order_no
+    const title = 'Order '+item.order_no
     const design = 'Reference design: '+item.label
     const heading = 'Your custom jewelry deposit is confirmed'
     const note = 'Thank you for your deposit. Your designer will contact you to review your ideas and confirm the next steps for your piece.'

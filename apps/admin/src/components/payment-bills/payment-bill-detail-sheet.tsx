@@ -43,6 +43,7 @@ import {
   formatAuditEventTitle,
   formatAuditFieldValue,
   formatBillMoneyOrDash,
+  formatBillNumber,
   formatPaymentBillPdfError,
   formatPaymentBillsError,
   formatShanghaiDateTime,
@@ -757,7 +758,7 @@ export function PaymentBillDetailSheet({
     setVoidDialogTarget({
       sessionToken: sessionTokenRef.current,
       ref: { source: matchedDetail.source, ref: matchedDetail.ref },
-      displayNumber: matchedDetail.display_number,
+      displayNumber: formatBillNumber(matchedDetail.source, matchedDetail.display_number),
       grossCents: matchedDetail.gross_cents,
       currencyCode: matchedDetail.currency_code,
     })
@@ -786,7 +787,7 @@ export function PaymentBillDetailSheet({
       // P1-2: Immediately strip payment_url and revoke ALL write capabilities before awaiting follow-up GET!
       revokeActiveBillCapabilities(opTarget, 'canceled')
       setVoidDialogTarget(null)
-      toast.success(t(`账单 #${displayNumber} 已作废`, `Bill #${displayNumber} voided`))
+      toast.success(t(`账单 ${displayNumber} 已作废`, `Bill ${displayNumber} voided`))
       await loadDetail(opTarget, { expectedToken: activeToken, preserveOnError: true })
     } catch (err) {
       // P1-2: Void status-change 409 closes dialog, immediately revokes copy/writes, & refreshes!
@@ -1066,14 +1067,8 @@ export function PaymentBillDetailSheet({
               <div className="min-w-0 flex items-center gap-2 flex-wrap">
                 <SheetTitle className="text-base font-semibold text-foreground tabular-nums">
                   {matchedDetail
-                    ? isPathC
-                      ? matchedDetail.display_number
-                      : `#${matchedDetail.display_number}`
-                    : billRef
-                      ? billRef.source === 'self_serve_deposit'
-                        ? billRef.ref
-                        : `#${billRef.ref}`
-                      : t('账单详情', 'Bill Detail')}
+                    ? formatBillNumber(matchedDetail.source, matchedDetail.display_number)
+                    : t('账单详情', 'Bill Detail')}
                 </SheetTitle>
                 {matchedDetail && isPathC ? (
                   <Badge
@@ -1197,7 +1192,7 @@ export function PaymentBillDetailSheet({
                               className="text-sm font-semibold text-foreground tabular-nums"
                               data-testid="detail-self-serve-order-no"
                             >
-                              {deposit?.custom_order_no || matchedDetail.display_number}
+                              {formatBillNumber(matchedDetail.source, matchedDetail.display_number)}
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
                               <StatusDotPill
@@ -1505,7 +1500,7 @@ export function PaymentBillDetailSheet({
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
                         <div className="text-sm font-semibold text-foreground break-words">
-                          {matchedDetail.title || `#${matchedDetail.display_number}`}
+                          {matchedDetail.title || formatBillNumber(matchedDetail.source, matchedDetail.display_number)}
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <StatusDotPill
@@ -2296,8 +2291,8 @@ export function PaymentBillDetailSheet({
             <DialogDescription>
               {voidDialogTarget
                 ? t(
-                    `确认作废账单 #${voidDialogTarget.displayNumber}（${formatMoney(voidDialogTarget.grossCents, voidDialogTarget.currencyCode)}）？作废后客户将无法通过原支付链接付款。`,
-                    `Void bill #${voidDialogTarget.displayNumber} (${formatMoney(voidDialogTarget.grossCents, voidDialogTarget.currencyCode)})? The customer will no longer be able to pay via this link.`
+                    `确认作废账单 ${voidDialogTarget.displayNumber}（${formatMoney(voidDialogTarget.grossCents, voidDialogTarget.currencyCode)}）？作废后客户将无法通过原支付链接付款。`,
+                    `Void bill ${voidDialogTarget.displayNumber} (${formatMoney(voidDialogTarget.grossCents, voidDialogTarget.currencyCode)})? The customer will no longer be able to pay via this link.`
                   )
                 : ''}
             </DialogDescription>

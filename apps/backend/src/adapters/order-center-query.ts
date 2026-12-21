@@ -74,8 +74,10 @@ WITH duplicate_anchors AS (
 ),
 numbered AS (
   SELECT i.*,
-    CASE WHEN order_kind='custom' THEN coalesce(custom_number,'#'||display_id)
-      WHEN order_kind='invoice' THEN 'INV-'||display_id ELSE '#'||display_id END AS order_no,
+    CASE WHEN order_kind='invoice' OR (custom_source='storefront_self_serve' AND valid_owner AND promoted_at IS NOT NULL)
+        THEN 'INV-'||display_id
+      WHEN order_kind='custom' THEN coalesce(custom_number,'#'||display_id)
+      ELSE '#'||display_id END AS order_no,
     CASE WHEN order_kind='standard' THEN 'storefront' WHEN order_kind='invoice' THEN 'manual_invoice'
       WHEN custom_source IN ('crm_inbox','admin_workbench','storefront_self_serve') THEN custom_source ELSE 'customization' END AS source
   FROM identities i
@@ -86,7 +88,7 @@ numbered AS (
 ),
 scoped AS (
   SELECT * FROM numbered
-  WHERE ($6::text IS NULL OR id=$6 OR order_no=$6 OR ($2 IS NULL AND $6 IN (display_id,custom_id,cd_no)))
+  WHERE ($6::text IS NULL OR id=$6 OR order_no=$6 OR custom_number=$6 OR ($2 IS NULL AND $6 IN (display_id,custom_id,cd_no)))
     AND ($7::text IS NULL OR source=$7)
 )`
 

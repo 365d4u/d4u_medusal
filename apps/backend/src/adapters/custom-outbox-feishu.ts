@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { depositFields, depositSql } from '../lib/deposit-bill'
+import { depositBillNumber, depositFields, depositSql } from '../lib/deposit-bill'
 import type { Connection, Row } from '../modules/customization/store'
 import { formatCentsToMajorString } from '../shared/contracts'
 
@@ -17,9 +17,10 @@ export function depositCard(row: Row, origin: string) {
   const beijing = date.toLocaleString('sv-SE',{timeZone:'Asia/Shanghai'})
   const utc = date.toISOString().slice(0,19).replace('T',' ')
   const amount = formatCentsToMajorString(Math.round(Number(row.gross)*100))
-  const url = origin + '/app/payment-bills?source=self_serve_deposit&q=' + encodeURIComponent(d.custom_order_no)
+  const number = depositBillNumber(row)
+  const url = origin + '/app/payment-bills?source=self_serve_deposit&q=' + encodeURIComponent(row.number ? number : d.custom_order_no)
   const lines = [
-    '订单号  '+plain(d.custom_order_no),
+    '订单号  '+number,
     '实付定金  '+amount+' '+row.info.currency_code.toUpperCase(),
     '支付方式  '+d.payment_method_label,
     '参考款式  '+plain(d.reference_product_title)+'  ·  SKU '+plain(d.reference_product_sku),

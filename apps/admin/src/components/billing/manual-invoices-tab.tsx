@@ -22,7 +22,7 @@ import type {
   ManualInvoiceSummary,
 } from '@/lib/admin-types'
 import { formatDateTime, formatMajorMoney, formatMoney, parseMajorToCents } from '@/lib/format'
-import { translateBillGateway } from '@/lib/payment-bills-helpers'
+import { formatBillNumber, translateBillGateway } from '@/lib/payment-bills-helpers'
 import {
   canChangeManualInvoice,
   generateLowercaseUuid,
@@ -433,9 +433,8 @@ export function ManualInvoicesTab() {
     try {
       const { invoice } = await adminApi.createManualInvoice(check.payload, idempotencyKey)
       createIdempRef.current = null
-      toast.success(
-        t(`已创建人工账单 #${invoice.display_id}`, `Created invoice #${invoice.display_id}`)
-      )
+      const number = formatBillNumber('medusa_invoice', invoice.display_id)
+      toast.success(t(`已创建人工账单 ${number}`, `Created invoice ${number}`))
       setCreateOpen(false)
       resetCreateForm()
       setOffset(0)
@@ -655,7 +654,8 @@ export function ManualInvoicesTab() {
       setContactLockedByConflict(false)
       setContactRefreshError(null)
       setDetailRefreshError(null)
-      toast.success(t(`已作废账单 #${invoice.display_id}`, `Voided invoice #${invoice.display_id}`))
+      const number = formatBillNumber('medusa_invoice', invoice.display_id)
+      toast.success(t(`已作废账单 ${number}`, `Voided invoice ${number}`))
       const refreshRes = await loadInvoiceDetail(displayId, detailSessionRef.current, {
         preserveExistingDetailOnError: true,
       })
@@ -681,7 +681,7 @@ export function ManualInvoicesTab() {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     setOffset(0)
-    setSubmittedSearch(searchInput.trim())
+    setSubmittedSearch(searchInput.trim().replace(/^INV-(?=\d+$)/i, ''))
   }
 
   if (!permissions.canAccessManualInvoices) return null
@@ -759,7 +759,7 @@ export function ManualInvoicesTab() {
               <Input
                 value={searchInput}
                 onChange={e => setSearchInput(e.target.value)}
-                placeholder={t('精确账单号 (#display_id) 或 Order ID', 'Exact display ID or order ID')}
+                placeholder={t('输入完整账单号（如 INV-200169）或订单 ID', 'Invoice number (e.g. INV-200169) or order ID')}
                 className="pl-8 h-9 text-xs"
                 data-testid="manual-invoices-search-input"
               />
@@ -854,7 +854,7 @@ export function ManualInvoicesTab() {
                       data-testid={`manual-invoice-row-${inv.display_id}`}
                     >
                       <TableCell className="font-semibold tabular-nums">
-                        #{inv.display_id}
+                        {formatBillNumber('medusa_invoice', inv.display_id)}
                       </TableCell>
                       <TableCell className="text-xs max-w-[240px] truncate">
                         {inv.items?.map(i => `${i.title} × ${i.quantity}`).join(', ') || '—'}
@@ -1132,11 +1132,9 @@ export function ManualInvoicesTab() {
           <SheetHeader>
             <div className="flex items-center gap-2 flex-wrap">
               <SheetTitle className="tabular-nums">
-                {detailInvoice
-                  ? `#${detailInvoice.display_id}`
-                  : selectedNumber
-                    ? `#${selectedNumber}`
-                    : t('人工账单详情', 'Invoice Detail')}
+                {selectedNumber
+                  ? formatBillNumber('medusa_invoice', selectedNumber)
+                  : t('人工账单详情', 'Invoice Detail')}
               </SheetTitle>
               {detailInvoice && (
                 <StatusDotPill
@@ -1592,8 +1590,8 @@ export function ManualInvoicesTab() {
             <DialogDescription className="tabular-nums" data-testid="void-manual-invoice-description">
               {voidSnapshot
                 ? t(
-                    `将作废账单 #${voidSnapshot.displayId}（${formatMajorMoney(voidSnapshot.amount, voidSnapshot.currencyCode)}），作废后支付链接将失效。`,
-                    `Void invoice #${voidSnapshot.displayId} (${formatMajorMoney(voidSnapshot.amount, voidSnapshot.currencyCode)}). Its payment link will stop working.`
+                    `将作废账单 ${formatBillNumber('medusa_invoice', voidSnapshot.displayId)}（${formatMajorMoney(voidSnapshot.amount, voidSnapshot.currencyCode)}），作废后支付链接将失效。`,
+                    `Void invoice ${formatBillNumber('medusa_invoice', voidSnapshot.displayId)} (${formatMajorMoney(voidSnapshot.amount, voidSnapshot.currencyCode)}). Its payment link will stop working.`
                   )
                 : ''}
             </DialogDescription>

@@ -128,7 +128,7 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
   const tranches = (await db.query('SELECT id FROM d4u_custom_payment_tranche WHERE payment_card_id=$1', [card.id])).rows
   assert.equal(tranches.length, 1)
   assert.deepEqual(result, { status: 'settled', receipt: { amount_cents: 320, currency_code: 'usd', masked_customer_email: 'o***@shop.test',
-    tracking_purchases: [{ event_id: 'cst_pay_' + tranches[0].id, value_cents: 320, currency: 'USD', content_ids: ['CUSTOM-JEWELRY-GENERIC'] }],
+    tracking_purchases: [{ event_id: 'cst_pay_' + tranches[0].id, value_cents: 320, currency: 'USD', content_ids: [draft.sku] }],
     paid_at: result.receipt.paid_at, payment_method: 'paypal_ppcp', items: [{ order_no: draft.order_no, title: input.title, amount_cents: 320 }] } })
   assert.ok(Number.isFinite(Date.parse(result.receipt.paid_at)))
   assert.equal(psp.operations.filter(x => x.endsWith('/capture')).length - before, 1)

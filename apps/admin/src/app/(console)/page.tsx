@@ -28,6 +28,7 @@ import {
   billStatusTone,
   encodeBillQueryParam,
   formatPaymentBillsError,
+  formatBillNumber,
   formatShanghaiDateTime,
   formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
@@ -481,9 +482,7 @@ function PaymentBillsFocusedDashboard() {
                       <TableCell className="min-w-[180px] max-w-[250px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-semibold text-foreground tabular-nums">
-                            {bill.source === 'self_serve_deposit'
-                              ? bill.display_number
-                              : `#${bill.display_number}`}
+                            {formatBillNumber(bill.source, bill.display_number)}
                           </span>
                           {bill.source === 'self_serve_deposit' ? (
                             <Badge

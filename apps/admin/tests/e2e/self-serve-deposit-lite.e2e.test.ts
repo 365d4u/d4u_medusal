@@ -143,7 +143,7 @@ function createWave2MockMedusa(mockPort: number) {
     ref: 'co_ss_001',
     bill_key: 'self_serve_deposit:co_ss_001',
     origin: 'self_serve_deposit',
-    display_number: 'CO_20261220_0001',
+    display_number: 'INV-200175',
     title: '18K Rose Gold Emerald-Cut Diamond Ring',
     currency_code: 'usd',
     gross_cents: 50000,
@@ -223,7 +223,7 @@ function createWave2MockMedusa(mockPort: number) {
     ref: 'co_ss_002',
     bill_key: 'self_serve_deposit:co_ss_002',
     origin: 'self_serve_deposit',
-    display_number: 'CO_20261220_0002',
+    display_number: 'INV-200176',
     title: 'Platinum Cushion Halo Pendant',
     currency_code: 'usd',
     gross_cents: 50000,
@@ -497,7 +497,7 @@ function createWave2MockMedusa(mockPort: number) {
     const canManage = role === 'superadmin' || role === 'custom_only'
     return {
       order_id: 'order_ss_001',
-      order_no: 'CO_20261220_0001',
+      order_no: 'INV-200175',
       order_kind: 'custom' as const,
       source: 'storefront_self_serve',
       order_status: 'active',
@@ -680,6 +680,7 @@ function createWave2MockMedusa(mockPort: number) {
         if (q) {
           const hay = [
             b.display_number,
+            b.self_serve_deposit?.custom_order_no,
             b.ref,
             b.title,
             b.customer_name,
@@ -805,7 +806,7 @@ function createWave2MockMedusa(mockPort: number) {
             {
               ...selfServeOrderCenterSummary('orders_only'),
               order_id: 'order_ss_ship',
-              order_no: 'CO_20261220_SHIP',
+              order_no: 'INV-200177',
               order_status: 'shipped',
               fulfillment_status: 'shipped',
               payment_status: 'settled',
@@ -814,7 +815,7 @@ function createWave2MockMedusa(mockPort: number) {
             {
               ...selfServeOrderCenterSummary('orders_only'),
               order_id: 'order_ss_rev',
-              order_no: 'CO_20261220_REV',
+              order_no: 'INV-200178',
               risk_status: 'review',
               allowed_actions: [],
             },
@@ -1077,7 +1078,7 @@ function createWave2MockMedusa(mockPort: number) {
       return sendJson(200, {
         order: {
           id: 'order_ss_001',
-          display_id: 9001,
+          display_id: 200175,
           status: 'pending',
           fulfillment_status: 'not_fulfilled',
           payment_status: 'captured',
@@ -1150,8 +1151,8 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', resolve))
 
-  const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
-  const adminProc: ChildProcess = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(adminPort)], {
+  const nextBin = path.join(ADMIN_ROOT, 'node_modules/next/dist/bin/next')
+  const adminProc: ChildProcess = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(adminPort)], {
     cwd: ADMIN_ROOT,
     env: {
       ...process.env,
@@ -1252,6 +1253,8 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
       await page.waitForSelector('[data-testid="bill-row-self_serve_deposit:co_ss_001"]')
       await page.waitForSelector('[data-testid="bill-row-medusa_invoice:200025"]')
       await page.waitForSelector('[data-testid="bill-row-woo_legacy:189760"]')
+      assert.match(await page.getByTestId('bill-row-self_serve_deposit:co_ss_001').innerText(), /INV-200175/)
+      assert.match(await page.getByTestId('bill-row-medusa_invoice:200025').innerText(), /INV-200025/)
 
       // Verify deposit badge & disabled checkbox & zero invoice write buttons
       const depositBadge = await page
@@ -1308,7 +1311,7 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
       assert.ok(state.capturedDetailGets.includes('self_serve_deposit:co_ss_001'))
       assert.equal(
         (await page.locator('[data-testid="detail-self-serve-order-no"]').textContent())?.trim(),
-        'CO_20261220_0001'
+        'INV-200175'
       )
       assert.equal(
         (await page.locator('[data-testid="detail-self-serve-gross"]').textContent())?.trim(),
@@ -1446,9 +1449,12 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
       state.actorRole = 'orders_only'
       state.capturedCustomOrderGets.length = 0
       await page.goto(`${origin}${p('/orders')}`, { waitUntil: 'networkidle' })
-      await page.waitForSelector('[data-testid="order-row-CO_20261220_0001"]')
-      await page.click('[data-testid="order-row-CO_20261220_0001"]')
+      const orderRow = page.getByTestId('order-row-INV-200175')
+      assert.match(await orderRow.innerText(), /INV-200175/)
+      assert.doesNotMatch(await orderRow.innerText(), /CO_20261220_0001/)
+      await orderRow.click()
       await page.waitForSelector('[data-testid="order-self-serve-readonly-panel"]')
+      assert.match(await page.getByTestId('order-detail-sheet').innerText(), /INV-200175/)
 
       assert.equal(
         (await page.locator('[data-testid="order-self-serve-ref-title"]').textContent())?.trim(),
@@ -1661,9 +1667,9 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
       state.actorRole = 'superadmin'
       state.capturedShippingBillGets.length = 0
       await page.goto(`${origin}${p('/orders')}`, { waitUntil: 'networkidle' })
-      await page.waitForSelector('[data-testid="order-action-CO_20261220_0001"]')
+      await page.waitForSelector('[data-testid="order-action-INV-200175"]')
       assert.equal(
-        (await page.locator('[data-testid="order-action-CO_20261220_0001"]').textContent())?.trim(),
+        (await page.locator('[data-testid="order-action-INV-200175"]').textContent())?.trim(),
         '查看详情',
         'P1-5: Stage-3 managed self-serve row must show 查看详情 (never 发尾款卡)'
       )
@@ -1672,6 +1678,14 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
         '查看详情',
         'P1-5: Ordinary custom order with flag=false must show 查看详情'
       )
+
+      await page.getByTestId('order-row-INV-200175').click()
+      await page.getByTestId('order-self-serve-readonly-panel').waitFor()
+      const depositSheet = page.getByTestId('order-detail-sheet')
+      assert.match(await depositSheet.innerText(), /INV-200175/)
+      assert.doesNotMatch(await depositSheet.innerText(), /CO_20261220_0001/)
+      await page.keyboard.press('Escape')
+      await depositSheet.waitFor({ state: 'detached' })
 
       await page.click('[data-testid="order-row-#9010"]')
       await page.waitForSelector('[data-testid="order-detail-sheet"]')
@@ -1814,13 +1828,13 @@ test(`Item 326 Wave 2 E2E (basePath="${BASE_PATH || '/'}"): self-serve deposits 
         // R2-3: Shipped & review self-serve deposit rows in /orders show unified 查看详情 button
         state.includeExtraSelfServeStatusRows = true
         await page.goto(`${origin}${p('/orders')}`, { waitUntil: 'networkidle' })
-        await page.waitForSelector('[data-testid="order-action-CO_20261220_SHIP"]')
+        await page.waitForSelector('[data-testid="order-action-INV-200177"]')
         assert.equal(
-          (await page.locator('[data-testid="order-action-CO_20261220_SHIP"]').textContent())?.trim(),
+          (await page.locator('[data-testid="order-action-INV-200177"]').textContent())?.trim(),
           '查看详情'
         )
         assert.equal(
-          (await page.locator('[data-testid="order-action-CO_20261220_REV"]').textContent())?.trim(),
+          (await page.locator('[data-testid="order-action-INV-200178"]').textContent())?.trim(),
           '查看详情'
         )
         state.includeExtraSelfServeStatusRows = false

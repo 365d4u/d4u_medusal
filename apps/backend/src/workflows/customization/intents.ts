@@ -477,7 +477,8 @@ export async function confirmPaymentReturn(rt: CustomizationRuntime, { body }: C
     [sha256(body.return_ref)])).rows[0] ?? notFound()
   if (row.target_type !== 'payment_card' || !row.payment_card_id)
     throw new CustomizationError(401, 'AUTH_REQUIRED', 'Sign in to confirm this order')
-  const settled = async () => ({ status: 'settled' as const, receipt: requirePaidReceipt(await getCard(rt.reader, row.payment_card_id!)) })
+  const settled = async () => ({ status: 'settled' as const,
+    receipt: await requirePaidReceipt(rt.reader,await getCard(rt.reader, row.payment_card_id!)) })
   if (row.status === 'settled') return settled()
   if (row.status === 'cancelled' || (!cancelling && row.status === 'expired')) return { status: 'cancelled' }
   if (row.status === 'unallocated_needs_refund') return { status: 'unallocated_needs_refund' }

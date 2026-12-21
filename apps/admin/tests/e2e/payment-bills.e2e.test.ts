@@ -1315,14 +1315,14 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
   const { server: mockServer, state } = createPaymentBillsMockMedusa()
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
-  const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
+  const nextBin = path.join(ADMIN_ROOT, 'node_modules/next/dist/bin/next')
   let defaultProc: ChildProcess | null = null
   let flagOnProc: ChildProcess | null = null
   const browser = await chromium.launch({ headless: true })
 
   try {
     const defaultOrigin = `http://127.0.0.1:${defaultPort}`
-    defaultProc = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(defaultPort)], {
+    defaultProc = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(defaultPort)], {
       cwd: ADMIN_ROOT,
       env: {
         ...process.env,
@@ -1794,7 +1794,7 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
       state.releaseHeldPolicy?.()
       await page.waitForTimeout(300)
       const otherASheetText = await page.locator('[data-testid="payment-bill-detail-sheet"]').textContent()
-      assert.ok(otherASheetText?.includes('#200025'), `Expected sheet to remain on #200025, got ${otherASheetText}`)
+      assert.ok(otherASheetText?.includes('INV-200025'), `Expected sheet to remain on INV-200025, got ${otherASheetText}`)
       assert.equal(state.capturedDetailGets.slice(getsBeforeOtherA).includes('medusa_invoice:200031'), false)
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="payment-bill-detail-sheet"]').length === 0)
@@ -1985,7 +1985,7 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
         await page.click('[data-testid="create-bill-submit"]')
         await page.waitForSelector('[data-testid="created-bill-payment-url"]')
         const receiptText = (await page.locator('[data-testid="created-bill-receipt"]').textContent()) || ''
-        const m = /#(\d+)/.exec(receiptText)
+        const m = /INV-(\d+)/.exec(receiptText)
         assert.ok(m, `Expected created bill number in receipt, got ${receiptText}`)
         const num = m[1]
         await page.keyboard.press('Escape')
@@ -2330,7 +2330,7 @@ test('Item 308 E2E: Default Payment Bills focus workbench, Path A/B flows, SSO e
 
     await t.test('6. NEXT_PUBLIC_ENABLE_PAYMENT_CARDS_WORKBENCH=true restores hidden nav & dashboard cards', async () => {
       const flagOnOrigin = `http://127.0.0.1:${flagOnPort}`
-      flagOnProc = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(flagOnPort)], {
+      flagOnProc = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(flagOnPort)], {
         cwd: ADMIN_ROOT,
         env: {
           ...process.env,

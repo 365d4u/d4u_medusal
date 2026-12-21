@@ -15,8 +15,15 @@ import {
 } from '@d4u/contracts'
 import { formatMajorMoney, formatMoney } from './format'
 import type { AdminLocale } from './i18n'
+import type { OrderCenterDetail } from './admin-types'
 
 export type StatusPillTone = 'amber' | 'blue' | 'emerald' | 'zinc' | 'red'
+
+export function formatBillNumber(source: PaymentBillSource, value: string | number): string {
+  if (source === 'woo_legacy') return `#${value}`
+  const match = /^(?:INV-)?(\d+)$/.exec(String(value))
+  return match ? `INV-${match[1]}` : '—'
+}
 
 /**
  * Formats an ISO 8601 timestamp strictly in Asia/Shanghai (UTC+8).
@@ -535,6 +542,18 @@ export function formatPaymentBillsError(
     return raw
   }
   return isEn ? fallback.en : fallback.zh
+}
+
+// A deposit's displayed INV number and its immutable custom order number are distinct.
+export function customOrderIdentity(
+  order: Pick<OrderCenterDetail, 'order_id' | 'order_no' | 'aliases'>,
+  customOrderId: string
+) {
+  return {
+    orderId: order.order_id,
+    customOrderId,
+    orderNo: order.aliases?.find(alias => alias.source === 'custom_number')?.value || order.order_no,
+  }
 }
 
 /**
