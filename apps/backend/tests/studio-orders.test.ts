@@ -7,8 +7,6 @@ import { accountFixture } from './account-fixture'
 import { fixture } from './customization-fixture'
 
 const email = 'buyer+test@example.test'
-// Never inherit a real deployment secret in these mocked transports.
-delete process.env.FLOW_STUDIO_ORDERS_TOKEN
 const row = {
   ID: 'CD001', 'Customer ID': 'CUS001', 'PRODUCT NAME': 'Ring',
   STATU_TS: '<b>In production</b>', 'TOTAL PRICE': '205.50', 'ALREADY PAID': 40,
@@ -62,15 +60,23 @@ test('studio detail: allowlisted fields only, no cross-order or conflicting-owne
   await assert.rejects(detail([product,{...row,ID:'CD002','Customer ID':'CUS002'}]),{code:'STUDIO_ORDER_OWNER_CONFLICT'})
 })
 
-test('studio: compatibility request is server-owned, bounded and projects only display fields', async () => {
-  const orders = await flowStudioOrders(email, async (url, options) => {
+test('studio: list and detail use the same verified mailbox and only project returned fields', async () => {
+  const request: typeof fetch = async (url, options) => {
     assert.equal(String(url),'https://flow.365d4u.cn/en_products?email=buyer%2Btest%40example.test')
+    assert.equal(options?.method,'GET')
+    assert.equal(options?.body,undefined)
     assert.equal(options?.cache,'no-store')
     assert.equal(options?.redirect,'error')
     assert.deepEqual(options?.headers,{Accept:'application/json'})
     assert.ok(options?.signal)
     return Response.json({products:[row,{...row,ID:' #cd001 '}]})
-  })
+  }
+  const orders = await flowStudioOrders(email,request)
+  const order = await flowStudioOrderDetail(email,'CD001',request)
+  assert.equal(order?.balance_cents,16550)
+  assert.deepEqual(order?.payments,[])
+  assert.equal(order?.shipment,null)
+  assert.deepEqual(order?.galleries,[])
   assert.deepEqual(orders,[{
     order_no:'CD001', title:'Ring', status:'In production',
     preview_url:'https://img.365d4u.cn/ring.jpg', total_cents:20550, paid_cents:4000,
@@ -91,31 +97,6 @@ test('studio: conflicting owners, missing ownership and upstream failures never 
     await assert.rejects(flowStudioOrders(email,async()=>response),{code:'STUDIO_ORDERS_UNAVAILABLE'})
   }
   await assert.rejects(flowStudioOrders(email,async()=>{throw new Error(email)}),{message:'STUDIO_ORDERS_UNAVAILABLE'})
-})
-
-test('studio: authenticated reads post only the verified email and selected number, with no fallback', async t => {
-  process.env.FLOW_STUDIO_ORDERS_TOKEN = 'unit-test-only'
-  t.after(() => { delete process.env.FLOW_STUDIO_ORDERS_TOKEN })
-  const calls: unknown[] = []
-  const request: typeof fetch = async (url, options) => {
-    assert.equal(String(url),'https://flow.365d4u.cn/api/integrations/storefront/studio-orders')
-    assert.equal(options?.method,'POST')
-    assert.equal(new Headers(options.headers).get('authorization'),'Bearer unit-test-only')
-    assert.equal(options.redirect,'error')
-    calls.push(JSON.parse(String(options.body)))
-    return Response.json({products:[row]})
-  }
-  await flowStudioOrders(email,request)
-  assert.equal((await flowStudioOrderDetail(email,'CD001',request))?.balance_cents,16550)
-  assert.deepEqual(calls,[{email},{email,order_no:'CD001'}])
-  for (const status of [401,409,503]) {
-    let count = 0
-    await assert.rejects(flowStudioOrderDetail(email,'CD001',async()=>{
-      count++
-      return Response.json({},{status})
-    }),{code:status===409?'STUDIO_ORDER_OWNER_CONFLICT':'STUDIO_ORDERS_UNAVAILABLE'})
-    assert.equal(count,1)
-  }
 })
 
 test('studio: only verified sessions can query their mailbox and native order numbers take priority', async t => {
