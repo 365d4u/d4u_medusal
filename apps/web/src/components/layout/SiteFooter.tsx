@@ -37,6 +37,7 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
     defaultMobileOpen: false,
     links: [
       { label: 'About', href: '/about' },
+      { label: 'Custom365D Notice', href: '/custom365d' },
       { label: 'Terms & Conditions', href: '/terms-conditions' },
       { label: 'INTELLECTUAL PROPERTY RIGHTS', href: '/intellectual-property-rights' },
       { label: 'Privacy Policy', href: '/privacy-policy' },
@@ -204,7 +205,15 @@ export function SiteFooter() {
             © 2026 365D4U · Custom365D
           </p>
           <p className="m-0 mt-1 text-[12px] leading-[1.6] text-white/50">
-            365d4u.com & custom365d.com are operated by Masterpiece Innovation Design Co., Limited.
+            365d4u.com &amp;{' '}
+            <Link
+              href="/custom365d"
+              prefetch={false}
+              className="text-white/70 underline decoration-white/30 underline-offset-[3px] hover:text-white hover:decoration-white transition-colors"
+            >
+              custom365d.com
+            </Link>{' '}
+            are operated by Masterpiece Innovation Design Co., Limited.
           </p>
         </div>
 

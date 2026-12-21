@@ -110,6 +110,7 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
       '/shipping-policy',
       '/custom-jewelry-process',
       '/about',
+      '/custom365d',
       '/terms-conditions',
       '/intellectual-property-rights',
       '/privacy-policy',
@@ -144,12 +145,10 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
       true,
       'SiteFooter.tsx bottom bar must display unified © 2026 365D4U · Custom365D heading'
     )
-    assert.equal(
-      bottomBarSource.includes(
-        '365d4u.com & custom365d.com are operated by Masterpiece Innovation Design Co., Limited.'
-      ),
-      true,
-      'SiteFooter.tsx bottom bar must state 365d4u.com & custom365d.com are operated by Masterpiece Innovation Design Co., Limited.'
+    assert.match(
+      bottomBarSource,
+      /365d4u\.com\s+(?:&|&amp;)\s*(?:\{' '\}\s*)?<Link[\s\S]*?href="\/custom365d"[\s\S]*?>\s*custom365d\.com\s*<\/Link>\s*(?:\{' '\}\s*)?are operated by Masterpiece Innovation Design Co\., Limited\./,
+      'SiteFooter.tsx bottom bar must state 365d4u.com & custom365d.com (linked to /custom365d) are operated by Masterpiece Innovation Design Co., Limited.'
     )
     assert.equal(
       bottomBarSource.includes('{SITE_CONTACT_CONFIG.email.displayValue}'),

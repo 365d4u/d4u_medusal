@@ -55,6 +55,11 @@ export const EDITORIAL_CANONICAL_ROUTES: readonly EditorialRouteSpec[] = [
     title: 'About 365D4U | Custom365D',
   },
   {
+    path: '/custom365d',
+    category: 'information',
+    title: 'A Note to Our Custom365D Customers',
+  },
+  {
     path: '/terms-conditions',
     category: 'information',
     title: 'Terms & Conditions',
