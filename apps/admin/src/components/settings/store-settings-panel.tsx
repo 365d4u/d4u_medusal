@@ -1,16 +1,17 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Check,
   Copy,
   CreditCard,
   Globe,
-  Info,
   Lock,
   Megaphone,
   MessageSquare,
@@ -26,31 +27,18 @@ import {
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import {
-  SMS_ROTATION_MAX_LABEL_LENGTH,
-  SMS_ROTATION_MAX_NUMBERS,
-  applyCrispEnabledToHomepage,
-  applySmsRotationToHomepage,
   applyTopAdsToHomepage,
-  areSmsRotationDraftsEqual,
-  buildCrispToggleSavePayload,
-  extractCrispEnabledFromHomepage,
   extractTopAdsFromHomepage,
   formatLocaleNumber,
   formatPhase3Error,
-  formatSmsPhoneDisplay,
-  isWebsiteVersionConflictError,
   looksLikeMaskedSecret,
-  nextSmsRotationEntryId,
-  normalizeSmsPhone,
+  omitFrozenContactChannelsFromHomepage,
   phase3Api,
   readLivestreamSettings,
-  readSmsRotationDraft,
-  reconcileHomepageNonCrispFields,
   reorderTopAds,
   translateWebsiteSectionKey,
   validateBlockedWords,
   validateLivestreamSettings,
-  validateSmsRotationDraft,
   validateStorePaymentSettings,
   validateTopAds,
   validateWebsiteRecord,
@@ -58,7 +46,6 @@ import {
   type PaymentConnectionsResponse,
   type RedactedPaymentConnections,
   type ReviewModerationSettings,
-  type SmsRotationDraft,
   type StorePaymentSettings,
   type TopAdItem,
   type WebsiteContentRecord,
@@ -103,8 +90,6 @@ interface WebsiteSectionEntry {
   /** Unified per-section draft state (P1-9) */
   topAds: TopAdItem[]
   livestream?: LivestreamSettings
-  smsRotation?: SmsRotationDraft
-  smsRotationTouched?: boolean
   workingValue: Record<string, unknown>
   rawJsonDraft: string
   dirty: boolean
@@ -170,8 +155,6 @@ function buildSectionEntryFromRaw(raw: unknown, idx: number): WebsiteSectionEntr
     savedRecord: structuredClone(rec),
     topAds: rec.key === 'homepage_settings' ? extractTopAdsFromHomepage(rec.value) : [],
     livestream: rec.key === 'homepage_settings' ? readLivestreamSettings(rec.value) : undefined,
-    smsRotation: rec.key === 'homepage_settings' ? readSmsRotationDraft(rec.value) : undefined,
-    smsRotationTouched: false,
     workingValue: structuredClone(rec.value),
     rawJsonDraft: JSON.stringify(rec.value, null, 2),
     dirty: false,
@@ -202,21 +185,6 @@ export function StoreSettingsPanel() {
   const [websiteKeyOrder, setWebsiteKeyOrder] = React.useState<string[]>([])
   const [selectedWebsiteKey, setSelectedWebsiteKey] = React.useState<string>('homepage_settings')
   const [websiteSaving, setWebsiteSaving] = React.useState(false)
-  // P2-1: Track explicit local Crisp switch draft independently (`null` = untouched, tracks server value)
-  const [crispDraftOverride, setCrispDraftOverride] = React.useState<boolean | null>(null)
-  const [crispSaving, setCrispSaving] = React.useState(false)
-  const [crispActionError, setCrispActionError] = React.useState<string | null>(null)
-  const [crispConflict, setCrispConflict] = React.useState(false)
-  // P1-B: Post-POST follow-up GET sync failure state (keeps drafts mounted and blocks overwrite until resynced)
-  const [crispSyncPending, setCrispSyncPending] = React.useState(false)
-  const [crispSyncErrorObj, setCrispSyncErrorObj] = React.useState<unknown>(null)
-  const [crispSyncing, setCrispSyncing] = React.useState(false)
-  const crispPendingPostRef = React.useRef<{
-    submittedEnabled: boolean
-    postValue: Record<string, unknown>
-  } | null>(null)
-  const crispDraftOverrideRef = React.useRef<boolean | null>(null)
-  crispDraftOverrideRef.current = crispDraftOverride
 
   // ---- 2. Payments independent state machine (P1-5) ----
   const [paymentsStatus, setPaymentsStatus] = React.useState<SectionLoadStatus>('idle')
@@ -266,33 +234,19 @@ export function StoreSettingsPanel() {
   const storeReviewsSeqRef = React.useRef(0)
   const productReviewsSeqRef = React.useRef(0)
 
-  // P1-9, P1-B, Item 314 P1 & P2-1: Zero `locale` dependency in ANY load function!
-  // Supports:
-  // - Full initial/manual load (default)
-  // - `preserveDirtyExceptKey`: after saving a non-Crisp section, replaces saved & clean sections while
-  //   preserving dirty sections (and surfacing remote conflicts), WITHOUT clearing untouched/dirty Crisp switch drafts.
-  // - `reconcileHomepageWithRemote`: after saving the Crisp toggle OR reloading from a 400 conflict / 503 resync,
-  //   reconciles `homepage_settings` non-Crisp fields one-by-one: unmodified fields adopt remote latest,
-  //   locally edited non-overlapping fields stay preserved as drafts, and overlapping edits enter explicit conflict
-  //   state while pinning `savedRecord` to the original base revision to hard-block silent overwrite.
+  // P1-9, P1-B: Zero `locale` dependency in ANY load function!
+  // `preserveDirtyExceptKey`: after saving one section, replaces saved & clean sections while
+  // preserving dirty drafts in other sections and surfacing remote conflicts cleanly.
   const loadWebsite = React.useCallback(
     async (options?: {
       preserveDirtyExceptKey?: string
-      reconcileHomepageWithRemote?: {
-        mode: 'after_crisp_save' | 'conflict_reload'
-        postSavedValue?: Record<string, unknown>
-        submittedEnabled?: boolean
-      }
       preserveUiOnFailure?: boolean
     }): Promise<{
       ok: boolean
       error?: unknown
-      homepageNonCrispConflict?: boolean
-      crispChangedConcurrently?: boolean
     }> => {
       const seq = ++websiteSeqRef.current
-      const preserveUiOnFailure =
-        options?.preserveUiOnFailure === true || Boolean(options?.reconcileHomepageWithRemote)
+      const preserveUiOnFailure = options?.preserveUiOnFailure === true
       if (!preserveUiOnFailure) {
         setWebsiteStatus('loading')
         setWebsiteLoadErrorObj(null)
@@ -311,7 +265,6 @@ export function StoreSettingsPanel() {
           return { ok: false, error: invalidErr }
         }
         const preserveExcept = options?.preserveDirtyExceptKey
-        const reconcileOpts = options?.reconcileHomepageWithRemote
         const freshMap: Record<string, WebsiteSectionEntry> = {}
         const keys: string[] = []
         rawList.forEach((raw, idx) => {
@@ -319,166 +272,15 @@ export function StoreSettingsPanel() {
           freshMap[entry.key] = entry
           keys.push(entry.key)
         })
-        const freshHomepage = freshMap['homepage_settings']
-        // P2: During post-Crisp-POST sync or conflict reload, treat a 200 response with a
-        // missing/malformed `homepage_settings` value as a draft-preserving sync failure rather
-        // than replacing the editor with the corrupted card (which would wipe unsaved drafts).
-        if (reconcileOpts && (!freshHomepage || !freshHomepage.valid || !freshHomepage.savedRecord)) {
-          return {
-            ok: false,
-            error: new Error(
-              freshHomepage?.invalidReason || 'Incomplete homepage_settings payload during sync.'
-            ),
-          }
-        }
-        const nextCrispSaved =
-          freshHomepage?.valid && freshHomepage.savedRecord
-            ? extractCrispEnabledFromHomepage(freshHomepage.savedRecord.value)
-            : false
-
-        let homepageNonCrispConflict = false
-        let crispChangedConcurrently = false
-        let crispRemoteConflictForDraft = false
 
         setWebsiteEntries(prev => {
-          const prevHomepage = prev['homepage_settings']
-          const prevCrispSavedRecord = prevHomepage?.remoteConflictRecord ?? prevHomepage?.savedRecord
-          const prevCrispSaved =
-            prevHomepage?.valid && prevCrispSavedRecord
-              ? extractCrispEnabledFromHomepage(prevCrispSavedRecord.value)
-              : false
-
-          if (
-            !reconcileOpts &&
-            crispDraftOverrideRef.current !== null &&
-            freshHomepage?.valid &&
-            freshHomepage.savedRecord &&
-            nextCrispSaved !== prevCrispSaved
-          ) {
-            crispRemoteConflictForDraft = true
-          }
-
-          if (!preserveExcept && !reconcileOpts) {
+          if (!preserveExcept) {
             return freshMap
           }
-
           const merged: Record<string, WebsiteSectionEntry> = {}
           for (const key of keys) {
             const fresh = freshMap[key]
             const existing = prev[key]
-
-            if (reconcileOpts && key === 'homepage_settings') {
-              if (!fresh.valid || !fresh.savedRecord) {
-                merged[key] = fresh
-                continue
-              }
-              if (
-                reconcileOpts.mode === 'after_crisp_save' &&
-                typeof reconcileOpts.submittedEnabled === 'boolean' &&
-                nextCrispSaved !== reconcileOpts.submittedEnabled
-              ) {
-                crispChangedConcurrently = true
-              }
-
-              if (existing?.valid && existing.savedRecord && (existing.dirty || existing.remoteConflictRecord)) {
-                const baseLivestream = readLivestreamSettings(existing.savedRecord.value)
-                const localLivestreamChanged = Boolean(
-                  existing.livestream &&
-                    (existing.livestream.enabled !== baseLivestream.enabled ||
-                      existing.livestream.label !== baseLivestream.label ||
-                      existing.livestream.url !== baseLivestream.url)
-                )
-                const baseSmsRotation = readSmsRotationDraft(existing.savedRecord.value)
-                const localSmsRotationChanged = Boolean(
-                  existing.smsRotation &&
-                    (existing.smsRotationTouched ||
-                      (!baseSmsRotation.seededFromDefault &&
-                        !areSmsRotationDraftsEqual(existing.smsRotation, baseSmsRotation)))
-                )
-                const workingValueForReconcile =
-                  localLivestreamChanged || localSmsRotationChanged
-                    ? (() => {
-                        const cloned = structuredClone(existing.workingValue)
-                        const targetNode =
-                          cloned.data && typeof cloned.data === 'object' && !Array.isArray(cloned.data)
-                            ? (cloned.data as Record<string, unknown>)
-                            : cloned
-                        if (localLivestreamChanged && existing.livestream) {
-                          const existingRawLive =
-                            targetNode.livestream &&
-                            typeof targetNode.livestream === 'object' &&
-                            !Array.isArray(targetNode.livestream)
-                              ? (targetNode.livestream as Record<string, unknown>)
-                              : {}
-                          targetNode.livestream = {
-                            ...existingRawLive,
-                            enabled: existing.livestream.enabled,
-                            label: existing.livestream.label,
-                            url: existing.livestream.url,
-                          }
-                        }
-                        if (localSmsRotationChanged && existing.smsRotation) {
-                          const smsValidated = validateSmsRotationDraft(existing.smsRotation, localeRef.current)
-                          targetNode.sms_rotation = smsValidated.ok && smsValidated.normalized
-                            ? smsValidated.normalized
-                            : {
-                                enabled: existing.smsRotation.enabled,
-                                cookie_days: existing.smsRotation.cookie_days,
-                                numbers: existing.smsRotation.numbers,
-                              }
-                        }
-                        return cloned
-                      })()
-                    : existing.workingValue
-                // P1: Always compare against the original base snapshot (`existing.savedRecord.value`)
-                // so prior remote non-Crisp edits can never be masked by an intermediate POST response.
-                const reconciled = reconcileHomepageNonCrispFields({
-                  baseValue: existing.savedRecord.value,
-                  referenceValue: existing.savedRecord.value,
-                  workingValue: workingValueForReconcile,
-                  workingTopAds: existing.topAds,
-                  remoteValue: fresh.savedRecord.value,
-                })
-                const nextSmsRotation =
-                  localSmsRotationChanged && existing.smsRotation
-                    ? existing.smsRotation
-                    : readSmsRotationDraft(reconciled.mergedWorkingValue)
-                if (reconciled.hasNonCrispConflict) {
-                  homepageNonCrispConflict = true
-                  // Keep original base savedRecord + version and surface fresh remote record as explicit conflict!
-                  merged[key] = {
-                    ...existing,
-                    remoteConflictRecord: structuredClone(fresh.savedRecord),
-                    topAds: reconciled.mergedTopAds,
-                    livestream: readLivestreamSettings(reconciled.mergedWorkingValue),
-                    smsRotation: nextSmsRotation,
-                    smsRotationTouched: localSmsRotationChanged,
-                    workingValue: reconciled.mergedWorkingValue,
-                    rawJsonDraft: JSON.stringify(reconciled.mergedWorkingValue, null, 2),
-                    dirty: true,
-                  }
-                } else {
-                  // Zero overlapping non-Crisp conflicts: advance savedRecord to fresh version while
-                  // adopting remote values for unmodified fields and preserving locally modified drafts.
-                  merged[key] = {
-                    ...existing,
-                    savedRecord: structuredClone(fresh.savedRecord),
-                    remoteConflictRecord: undefined,
-                    topAds: reconciled.mergedTopAds,
-                    livestream: readLivestreamSettings(reconciled.mergedWorkingValue),
-                    smsRotation: nextSmsRotation,
-                    smsRotationTouched: localSmsRotationChanged,
-                    workingValue: reconciled.mergedWorkingValue,
-                    rawJsonDraft: JSON.stringify(reconciled.mergedWorkingValue, null, 2),
-                    dirty: reconciled.hasDirtyNonCrispDrafts,
-                  }
-                }
-              } else {
-                merged[key] = fresh
-              }
-              continue
-            }
-
             if (key !== preserveExcept && existing?.valid && existing.dirty) {
               if (!fresh.valid) {
                 merged[key] = fresh
@@ -500,41 +302,12 @@ export function StoreSettingsPanel() {
           return merged
         })
 
-        if (reconcileOpts) {
-          setCrispDraftOverride(null)
-          setCrispConflict(false)
-          setCrispSyncPending(false)
-          setCrispSyncErrorObj(null)
-          crispPendingPostRef.current = null
-          setCrispActionError(
-            crispChangedConcurrently
-              ? localeRef.current === 'en'
-                ? 'Crisp Live Chat was changed by another admin right after your save. Synced to the latest state.'
-                : '开关保存后已被其他管理员修改，已同步为最新状态。'
-              : null
-          )
-        } else if (!preserveExcept) {
-          setCrispDraftOverride(null)
-          setCrispActionError(null)
-          setCrispConflict(false)
-          setCrispSyncPending(false)
-          setCrispSyncErrorObj(null)
-          crispPendingPostRef.current = null
-        } else if (crispRemoteConflictForDraft) {
-          // P2-1: Local user had an explicit unsaved Crisp switch draft AND remote Crisp changed!
-          setCrispConflict(true)
-        }
-
         setWebsiteKeyOrder(keys)
         setSelectedWebsiteKey(prev =>
           keys.includes(prev) ? prev : keys.includes('homepage_settings') ? 'homepage_settings' : keys[0] || 'homepage_settings'
         )
         setWebsiteStatus('loaded')
-        return {
-          ok: true,
-          homepageNonCrispConflict,
-          crispChangedConcurrently,
-        }
+        return { ok: true }
       } catch (err) {
         if (seq !== websiteSeqRef.current) return { ok: false, error: err }
         if (!preserveUiOnFailure) {
@@ -674,143 +447,6 @@ export function StoreSettingsPanel() {
   ])
 
   const activeEntry = websiteEntries[selectedWebsiteKey] || null
-  const homepageEntry = websiteEntries['homepage_settings'] || null
-  const homepageHasConflict = Boolean(homepageEntry?.valid && homepageEntry.remoteConflictRecord)
-  // Display status badge reflects latest known remote Crisp state, while mutations strictly require
-  // an unconflicted `homepageEntry.savedRecord` (never submitting `remoteConflictRecord.version`).
-  const crispDisplayRecord =
-    homepageEntry?.valid ? (homepageEntry.remoteConflictRecord ?? homepageEntry.savedRecord ?? null) : null
-  const homepageCrispReady = websiteStatus === 'loaded' && Boolean(crispDisplayRecord)
-  const crispSavedEnabled = crispDisplayRecord
-    ? extractCrispEnabledFromHomepage(crispDisplayRecord.value)
-    : false
-  const crispDisplayedEnabled = crispDraftOverride ?? crispSavedEnabled
-  const crispDirty =
-    homepageCrispReady && crispDraftOverride !== null && crispDraftOverride !== crispSavedEnabled
-  const canWriteCrisp =
-    canWriteWebsite &&
-    homepageCrispReady &&
-    !homepageHasConflict &&
-    !crispSaving &&
-    !crispSyncing &&
-    !crispSyncPending &&
-    !websiteSaving
-
-  const handleResyncCrispAfterError = async () => {
-    if (crispSyncing || crispSaving || websiteSaving) return
-    setCrispSyncing(true)
-    try {
-      const pending = crispPendingPostRef.current
-      const result = await loadWebsite({
-        reconcileHomepageWithRemote: pending
-          ? {
-              mode: 'after_crisp_save',
-              postSavedValue: pending.postValue,
-              submittedEnabled: pending.submittedEnabled,
-            }
-          : { mode: 'conflict_reload' },
-        preserveUiOnFailure: true,
-      })
-      if (!result.ok) {
-        setCrispSyncErrorObj(result.error ?? new Error('Failed to sync latest revision'))
-        return
-      }
-      if (result.homepageNonCrispConflict) {
-        toast.warning(
-          t(
-            '已同步最新版本，但检测到未保存的首页字段存在并发冲突，请先查看提示。',
-            'Synced latest revision, but unsaved homepage edits have a concurrent conflict.'
-          )
-        )
-      } else {
-        toast.success(t('已同步最新配置版本', 'Synced latest configuration revision'))
-      }
-    } finally {
-      setCrispSyncing(false)
-    }
-  }
-
-  const handleSaveCrispToggle = async () => {
-    // P1: Hard-block Crisp toggle submission whenever homepage_settings has an unresolved conflict
-    // or pending sync, and only ever submit against the clean base `homepageEntry.savedRecord`.
-    if (
-      !canWriteWebsite ||
-      websiteStatus !== 'loaded' ||
-      !homepageEntry?.valid ||
-      !homepageEntry.savedRecord ||
-      Boolean(homepageEntry.remoteConflictRecord) ||
-      !crispDirty ||
-      crispSaving ||
-      crispSyncing ||
-      crispSyncPending ||
-      crispConflict ||
-      websiteSaving
-    ) {
-      return
-    }
-    const baseRecord = homepageEntry.savedRecord
-    const targetEnabled = crispDisplayedEnabled
-    setCrispActionError(null)
-    setCrispConflict(false)
-    setCrispSaving(true)
-    try {
-      const payloadValue = buildCrispToggleSavePayload(
-        baseRecord.value,
-        targetEnabled
-      )
-      const postRes = await phase3Api.saveWebsiteContent({
-        key: 'homepage_settings',
-        revision: baseRecord.version,
-        value: payloadValue,
-      })
-      const postValue =
-        postRes && typeof postRes.value === 'object' && postRes.value !== null
-          ? postRes.value
-          : applyCrispEnabledToHomepage(baseRecord.value, targetEnabled)
-      crispPendingPostRef.current = {
-        submittedEnabled: targetEnabled,
-        postValue,
-      }
-      const syncResult = await loadWebsite({
-        reconcileHomepageWithRemote: {
-          mode: 'after_crisp_save',
-          postSavedValue: postValue,
-          submittedEnabled: targetEnabled,
-        },
-        preserveUiOnFailure: true,
-      })
-      if (!syncResult.ok) {
-        // P1-B: Do NOT fire a misleading "saved" toast or wipe drafts when follow-up GET fails (e.g. 503).
-        setCrispSyncPending(true)
-        setCrispSyncErrorObj(syncResult.error ?? new Error('Failed to sync latest revision'))
-        return
-      }
-      if (syncResult.homepageNonCrispConflict) {
-        toast.warning(
-          t(
-            'Crisp 开关已保存，但检测到其他未保存首页字段与远端存在冲突，已保留您的草稿并阻止覆盖。',
-            'Crisp toggle saved, but unsaved homepage edits conflict with remote changes. Drafts preserved; overwrite blocked.'
-          )
-        )
-      } else if (!syncResult.crispChangedConcurrently) {
-        toast.success(
-          targetEnabled
-            ? t('Crisp 在线聊天已开启', 'Crisp Live Chat enabled')
-            : t('Crisp 在线聊天已关闭', 'Crisp Live Chat disabled')
-        )
-      }
-    } catch (err) {
-      if (isWebsiteVersionConflictError(err)) {
-        setCrispConflict(true)
-        setCrispActionError(null)
-      } else {
-        setCrispConflict(false)
-        setCrispActionError(formatPhase3Error(err, localeRef.current))
-      }
-    } finally {
-      setCrispSaving(false)
-    }
-  }
 
   const updateActiveWebsiteEntry = (updater: (entry: WebsiteSectionEntry) => WebsiteSectionEntry) => {
     setWebsiteEntries(prev => {
@@ -830,21 +466,8 @@ export function StoreSettingsPanel() {
       : curr)
   }
 
-  function updateSmsRotation(updater: (curr: SmsRotationDraft) => SmsRotationDraft) {
-    updateActiveWebsiteEntry(curr =>
-      curr.smsRotation
-        ? {
-            ...curr,
-            smsRotation: updater(curr.smsRotation),
-            smsRotationTouched: true,
-            dirty: true,
-          }
-        : curr
-    )
-  }
-
   const handleSaveWebsite = async () => {
-    // P0-3, P1-4, P1-5 & Item 314 P1: Hard guard in submit handler (also block when conflict or Crisp sync unresolved)!
+    // P0-3, P1-4, P1-5: Hard guard in submit handler (also block when conflict unresolved)
     if (
       !canWriteWebsite ||
       websiteStatus !== 'loaded' ||
@@ -852,10 +475,7 @@ export function StoreSettingsPanel() {
       !activeEntry.valid ||
       !activeEntry.savedRecord ||
       Boolean(activeEntry.remoteConflictRecord) ||
-      (activeEntry.key === 'homepage_settings' && crispSyncPending) ||
-      websiteSaving ||
-      crispSaving ||
-      crispSyncing
+      websiteSaving
     ) {
       return
     }
@@ -872,31 +492,15 @@ export function StoreSettingsPanel() {
         setWebsiteActionError(liveError)
         return
       }
-      const shouldPersistSmsRotation = Boolean(
-        activeEntry.smsRotation && activeEntry.smsRotationTouched
+      // Omit frozen contact channel fields (`crisp_enabled`, `sms_rotation`) so unrelated
+      // website saves never trigger `409 CONTACT_CHANNELS_MOVED`.
+      nextValue = omitFrozenContactChannelsFromHomepage(
+        applyTopAdsToHomepage(
+          activeEntry.workingValue,
+          activeEntry.topAds,
+          activeEntry.livestream
+        )
       )
-      let normalizedSmsRotation = undefined
-      if (shouldPersistSmsRotation && activeEntry.smsRotation) {
-        const smsCheck = validateSmsRotationDraft(activeEntry.smsRotation, localeRef.current)
-        if (!smsCheck.ok || !smsCheck.normalized) {
-          setWebsiteActionError(
-            smsCheck.error ||
-              t('请修正 iMessage / SMS 号码轮询配置中的错误后再保存。', 'Please fix validation errors in SMS Number Rotation before saving.')
-          )
-          return
-        }
-        normalizedSmsRotation = smsCheck.normalized
-      }
-      let homepageNext = applyTopAdsToHomepage(
-        activeEntry.workingValue,
-        activeEntry.topAds,
-        activeEntry.livestream
-      )
-      if (normalizedSmsRotation) {
-        homepageNext = applySmsRotationToHomepage(homepageNext, normalizedSmsRotation)
-      }
-      // P2-1: Never publish an unsaved Crisp toggle override when saving non-Crisp homepage fields.
-      nextValue = applyCrispEnabledToHomepage(homepageNext, crispSavedEnabled)
     } else {
       try {
         const parsed = JSON.parse(activeEntry.rawJsonDraft)
@@ -950,8 +554,6 @@ export function StoreSettingsPanel() {
       remoteConflictRecord: undefined,
       topAds: targetRecord.key === 'homepage_settings' ? extractTopAdsFromHomepage(targetRecord.value) : [],
       livestream: targetRecord.key === 'homepage_settings' ? readLivestreamSettings(targetRecord.value) : undefined,
-      smsRotation: targetRecord.key === 'homepage_settings' ? readSmsRotationDraft(targetRecord.value) : undefined,
-      smsRotationTouched: false,
       workingValue: structuredClone(targetRecord.value),
       rawJsonDraft: JSON.stringify(targetRecord.value, null, 2),
       dirty: false,
@@ -1147,16 +749,6 @@ export function StoreSettingsPanel() {
       ? extractScalarFields(activeEntry.workingValue)
       : []
 
-  const activeSmsRotation =
-    activeEntry?.valid && activeEntry.key === 'homepage_settings' ? activeEntry.smsRotation ?? null : null
-  const activeSmsEnabledCount = activeSmsRotation
-    ? activeSmsRotation.numbers.filter(entry => entry.enabled).length
-    : 0
-  const activeSmsValidation =
-    activeSmsRotation && (!activeSmsRotation.seededFromDefault || activeEntry?.smsRotationTouched)
-      ? validateSmsRotationDraft(activeSmsRotation, locale)
-      : null
-
   return (
     <div className="space-y-5" data-testid="store-settings-panel">
       {/* Sub-navigation Pills */}
@@ -1240,131 +832,103 @@ export function StoreSettingsPanel() {
             </Card>
           ) : websiteStatus === 'loaded' ? (
             <div className="space-y-4">
-              {homepageCrispReady && (
-                <Card data-testid="crisp-toggle-card">
-                  <CardContent className="pt-5 pb-5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                        <MessageSquare className="h-4 w-4 shrink-0 text-foreground" />
-                        <Label
-                          htmlFor="crisp-enabled-switch"
-                          className="text-sm font-semibold text-foreground cursor-pointer"
-                        >
+              {/* Compact Solid-Surface Jump Cards for Retired Contact Channel Editors */}
+              <div
+                className="grid grid-cols-1 gap-3 md:grid-cols-2"
+                data-testid="store-contact-channels-migration-cards"
+              >
+                <Card
+                  className="border-[#E5E2DC] bg-[#FFFFFF] dark:border-zinc-800 dark:bg-zinc-950"
+                  data-testid="store-contact-live-chat-jump-card"
+                >
+                  <CardContent className="flex flex-col justify-between gap-3 pt-4 pb-4 sm:flex-row sm:items-center">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <MessageSquare className="h-4 w-4 shrink-0 text-[#0B0B0B] dark:text-zinc-100" />
+                        <span className="text-sm font-semibold text-[#0B0B0B] dark:text-zinc-100">
                           {t('Crisp 在线聊天', 'Crisp Live Chat')}
-                        </Label>
-                        <Badge
-                          variant={crispSavedEnabled ? 'success' : 'muted'}
-                          data-testid="crisp-toggle-status-badge"
-                        >
-                          {crispSavedEnabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled')}
+                        </span>
+                        <Badge variant="outline" className="border-[#E5E2DC] bg-[#F7F6F3] text-[11px] dark:border-zinc-700 dark:bg-zinc-900">
+                          {t('已迁移至联系渠道', 'Moved to Contact Channels')}
                         </Badge>
-                        {crispDirty && (
-                          <Badge variant="warning" data-testid="crisp-toggle-dirty-badge">
-                            {t('未保存', 'Unsaved')}
-                          </Badge>
+                      </div>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t(
+                          '在线聊天开关与支付路径安全隔离说明现已统一归口至「联系渠道」页面管理。',
+                          'Crisp Live Chat toggle and payment-route isolation now live in the unified Contact Channels console.'
                         )}
-                      </div>
-
-                      <div className="flex items-center gap-3 shrink-0">
-                        <Switch
-                          id="crisp-enabled-switch"
-                          checked={crispDisplayedEnabled}
-                          disabled={!canWriteCrisp || crispConflict}
-                          aria-label={t('Crisp 在线聊天开关', 'Toggle Crisp Live Chat')}
-                          onCheckedChange={next => {
-                            setCrispDraftOverride(next === crispSavedEnabled ? null : next)
-                            setCrispActionError(null)
-                          }}
-                          data-testid="crisp-enabled-switch"
-                        />
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={!canWriteCrisp || !crispDirty || crispConflict}
-                          onClick={() => void handleSaveCrispToggle()}
-                          data-testid="crisp-toggle-save-btn"
-                        >
-                          <Save className="h-3.5 w-3.5" />
-                          {crispSaving ? t('保存中...', 'Saving...') : t('保存开关', 'Save Toggle')}
-                        </Button>
-                      </div>
+                      </p>
                     </div>
-
-                    {homepageHasConflict && (
-                      <Alert variant="warning" data-testid="crisp-homepage-conflict-notice">
-                        <AlertTriangle className="h-4 w-4" />
-                        <AlertDescription>
-                          {t(
-                            '首页配置存在未解决的并发冲突，请先同步最新配置后再修改 Crisp 开关。',
-                            'Resolve the homepage settings conflict before updating the Crisp toggle.'
-                          )}
-                        </AlertDescription>
-                      </Alert>
-                    )}
-
-                    {crispSyncPending && (
-                      <Alert variant="warning" data-testid="crisp-toggle-sync-error">
-                        <AlertTriangle className="h-4 w-4" />
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                          <AlertDescription>
-                            {t(
-                              '开关已提交，但回读最新配置版本失败。您的其他未保存草稿已保留，请先重新同步版本后再继续保存。',
-                              'Toggle was submitted, but syncing the latest revision failed. Unsaved drafts are preserved; resync before saving again.'
-                            )}
-                            {crispSyncErrorObj
-                              ? ` (${formatPhase3Error(crispSyncErrorObj, locale)})`
-                              : ''}
-                          </AlertDescription>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="bg-background shrink-0"
-                            disabled={crispSyncing}
-                            onClick={() => void handleResyncCrispAfterError()}
-                            data-testid="crisp-toggle-resync-btn"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            {crispSyncing
-                              ? t('同步中...', 'Syncing...')
-                              : t('重新同步版本', 'Resync Revision')}
-                          </Button>
-                        </div>
-                      </Alert>
-                    )}
-
-                    {(crispConflict || crispActionError) && (
-                      <Alert variant="destructive" data-testid="crisp-toggle-error">
-                        <AlertTriangle className="h-4 w-4" />
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                          <AlertDescription>
-                            {crispConflict
-                              ? t(
-                                  '配置版本已变更，请先刷新最新配置后再保存（未保存的公告与联系草稿将被保留）。',
-                                  'This section changed. Reload the latest settings before saving (unsaved drafts will be preserved).'
-                                )
-                              : crispActionError}
-                          </AlertDescription>
-                          {crispConflict && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="bg-background shrink-0"
-                              disabled={crispSyncing}
-                              onClick={() => void handleResyncCrispAfterError()}
-                              data-testid="crisp-toggle-conflict-reload-btn"
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                              {t('刷新最新配置', 'Reload Latest')}
-                            </Button>
-                          )}
-                        </div>
-                      </Alert>
+                    {permissions.canReadContactChannels ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        asChild
+                        className="shrink-0 border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] hover:bg-[#E5E2DC]/70 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      >
+                        <Link
+                          href="/settings/contact-channels#live-chat"
+                          data-testid="store-jump-contact-live-chat"
+                        >
+                          {t('前往管理', 'Manage Live Chat')}
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
+                      </Button>
+                    ) : (
+                      <Badge variant="muted" className="shrink-0">
+                        {t('需联系渠道权限', 'Requires Contact Access')}
+                      </Badge>
                     )}
                   </CardContent>
                 </Card>
-              )}
+
+                <Card
+                  className="border-[#E5E2DC] bg-[#FFFFFF] dark:border-zinc-800 dark:bg-zinc-950"
+                  data-testid="store-contact-sms-jump-card"
+                >
+                  <CardContent className="flex flex-col justify-between gap-3 pt-4 pb-4 sm:flex-row sm:items-center">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Smartphone className="h-4 w-4 shrink-0 text-[#0B0B0B] dark:text-zinc-100" />
+                        <span className="text-sm font-semibold text-[#0B0B0B] dark:text-zinc-100">
+                          {t('iMessage / SMS 号码轮询', 'iMessage / SMS Rotation')}
+                        </span>
+                        <Badge variant="outline" className="border-[#E5E2DC] bg-[#F7F6F3] text-[11px] dark:border-zinc-700 dark:bg-zinc-900">
+                          {t('已迁移至联系渠道', 'Moved to Contact Channels')}
+                        </Badge>
+                      </div>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t(
+                          'SMS 号码池已与 WhatsApp、电话、邮箱及社媒配置整合至「联系渠道」，支持统一排序与粘性分流。',
+                          'SMS pool management is now consolidated with WhatsApp, phone, email, and social profiles in Contact Channels.'
+                        )}
+                      </p>
+                    </div>
+                    {permissions.canReadContactChannels ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        asChild
+                        className="shrink-0 border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] hover:bg-[#E5E2DC]/70 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      >
+                        <Link
+                          href="/settings/contact-channels#sms"
+                          data-testid="store-jump-contact-sms"
+                        >
+                          {t('前往管理', 'Manage SMS Pool')}
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
+                      </Button>
+                    ) : (
+                      <Badge variant="muted" className="shrink-0">
+                        {t('需联系渠道权限', 'Requires Contact Access')}
+                      </Badge>
+                    )}
+                  </CardContent>
+                </Card>
+              </div>
 
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-[230px_minmax(0,1fr)]">
               {/* Website Section Picker */}
@@ -1507,9 +1071,6 @@ export function StoreSettingsPanel() {
                           disabled={
                             !canWriteWebsite ||
                             websiteSaving ||
-                            crispSaving ||
-                            crispSyncing ||
-                            crispSyncPending ||
                             Boolean(activeEntry.remoteConflictRecord) ||
                             !activeEntry.dirty
                           }
@@ -1519,394 +1080,6 @@ export function StoreSettingsPanel() {
                           <Save className="h-3.5 w-3.5" />
                           {websiteSaving ? t('保存中...', 'Saving...') : t('保存官网配置', 'Save Settings')}
                         </Button>
-                      </div>
-                    </CardContent>
-                  </Card>
-                )}
-
-                {activeSmsRotation && (
-                  <Card data-testid="sms-rotation-editor">
-                    <CardHeader className="pb-3">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2 min-w-0">
-                          <CardTitle className="flex items-center gap-2 text-base">
-                            <Smartphone className="h-4 w-4 shrink-0" />
-                            {t('iMessage / SMS 号码轮询分流', 'iMessage / SMS Number Rotation')}
-                          </CardTitle>
-                          <Badge
-                            variant={activeSmsRotation.enabled ? 'success' : 'muted'}
-                            data-testid="sms-rotation-status-badge"
-                          >
-                            {activeSmsRotation.enabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled')}
-                          </Badge>
-                          <Badge variant="outline" className="tabular-nums" data-testid="sms-rotation-active-count">
-                            {t(`${activeSmsEnabledCount} 个启用号码`, `${activeSmsEnabledCount} active`)}
-                          </Badge>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Label htmlFor="sms-rotation-enabled" className="text-xs font-medium cursor-pointer">
-                            {t('开启随机号码分流', 'Enable random SMS number rotation')}
-                          </Label>
-                          <Switch
-                            id="sms-rotation-enabled"
-                            checked={activeSmsRotation.enabled}
-                            disabled={!canWriteWebsite || websiteSaving}
-                            aria-label={t('开启随机号码分流', 'Enable random SMS number rotation')}
-                            onCheckedChange={enabled =>
-                              updateSmsRotation(curr => ({
-                                ...curr,
-                                enabled,
-                                seededFromDefault: false,
-                              }))
-                            }
-                            data-testid="sms-rotation-enabled-switch"
-                          />
-                        </div>
-                      </div>
-                      <CardDescription>
-                        {t(
-                          '开启后，官网 iMessage / SMS 入口将为新访客随机分配一个启用号码，并在 Cookie 粘性期内保持一致。',
-                          'When enabled, storefront iMessage / SMS contact links randomly assign an active number per visitor and keep it sticky via cookie.'
-                        )}
-                      </CardDescription>
-                    </CardHeader>
-
-                    <CardContent className="space-y-4">
-                      {activeSmsRotation.seededFromDefault && !activeEntry?.smsRotationTouched && (
-                        <div
-                          className="rounded-lg border border-border bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground"
-                          data-testid="sms-rotation-seeded-note"
-                        >
-                          {t(
-                            '已预填当前官网主号码（尚未写入配置）；添加备用号码并开启分流开关后，点击保存即可热生效。',
-                            'Pre-filled with the current storefront primary number (not yet saved). Add backup numbers, enable rotation, and save to activate.'
-                          )}
-                        </div>
-                      )}
-
-                      {activeSmsValidation?.masterError && (
-                        <Alert variant="destructive" data-testid="sms-rotation-master-error">
-                          <AlertTriangle className="h-4 w-4" />
-                          <AlertDescription>{activeSmsValidation.masterError}</AlertDescription>
-                        </Alert>
-                      )}
-
-                      {/* Sticky Cookie Duration */}
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-start">
-                        <div className="space-y-1">
-                          <Label htmlFor="sms-rotation-cookie-days" className="text-xs font-medium text-foreground">
-                            {t('Cookie 粘性天数', 'Sticky cookie duration (days)')}
-                          </Label>
-                          <Input
-                            id="sms-rotation-cookie-days"
-                            type="number"
-                            min={1}
-                            max={365}
-                            step={1}
-                            value={activeSmsRotation.cookie_days}
-                            disabled={!canWriteWebsite || websiteSaving}
-                            className="max-w-[160px] tabular-nums"
-                            onChange={e => {
-                              const val = e.target.value
-                              updateSmsRotation(curr => ({
-                                ...curr,
-                                cookie_days: val,
-                                seededFromDefault: false,
-                              }))
-                            }}
-                            data-testid="sms-rotation-cookie-days"
-                          />
-                        </div>
-                        <div className="space-y-1 sm:pt-6">
-                          <p className="text-xs text-muted-foreground">
-                            {t(
-                              '支持 1–365 天（默认 30 天）。在此粘性周期内，同一访客刷新页面或再次访问将持续看到同一分配号码。',
-                              '1–365 days (default 30). Visitors keep seeing the same assigned number across refreshes and repeat visits during this window.'
-                            )}
-                          </p>
-                          {activeSmsValidation?.cookieDaysError && (
-                            <p
-                              className="text-xs font-medium text-red-600"
-                              data-testid="sms-rotation-cookie-days-error"
-                            >
-                              {activeSmsValidation.cookieDaysError}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <Separator />
-
-                      {/* Editable Numbers List */}
-                      <div className="space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="text-xs font-semibold text-foreground">
-                            {t('轮询号码列表', 'Rotation Phone Numbers')}{' '}
-                            <span className="font-normal text-muted-foreground tabular-nums">
-                              ({activeSmsRotation.numbers.length}/{SMS_ROTATION_MAX_NUMBERS})
-                            </span>
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={
-                              !canWriteWebsite ||
-                              websiteSaving ||
-                              activeSmsRotation.numbers.length >= SMS_ROTATION_MAX_NUMBERS
-                            }
-                            onClick={() => {
-                              updateSmsRotation(curr => {
-                                if (curr.numbers.length >= SMS_ROTATION_MAX_NUMBERS) return curr
-                                return {
-                                  ...curr,
-                                  seededFromDefault: false,
-                                  numbers: [
-                                    ...curr.numbers,
-                                    {
-                                      id: nextSmsRotationEntryId(curr.numbers),
-                                      phone: '',
-                                      label: '',
-                                      enabled: true,
-                                    },
-                                  ],
-                                }
-                              })
-                            }}
-                            data-testid="sms-rotation-add-btn"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            {t('添加号码', 'Add Number')}
-                          </Button>
-                        </div>
-
-                        {activeSmsRotation.numbers.length === 0 ? (
-                          <div className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
-                            {t(
-                              '暂无轮询号码，点击「添加号码」开始配置。',
-                              'No rotation numbers yet. Click "Add Number" to add one.'
-                            )}
-                          </div>
-                        ) : (
-                          <div className="space-y-3">
-                            {activeSmsRotation.numbers.map((item, idx) => {
-                              const rowError = activeSmsValidation?.rowErrors[item.id]
-                              const normalizedPreview = normalizeSmsPhone(item.phone)
-                              const isLastActiveNumber =
-                                activeSmsRotation.enabled && item.enabled && activeSmsEnabledCount <= 1
-
-                              return (
-                                <div
-                                  key={item.id}
-                                  className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3"
-                                  data-testid={`sms-rotation-row-${idx}`}
-                                >
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <Badge variant="outline" className="tabular-nums">
-                                        #{idx + 1}
-                                      </Badge>
-                                      <Badge variant="muted" className="font-mono text-[11px]">
-                                        {item.id}
-                                      </Badge>
-                                      <Badge variant={item.enabled ? 'success' : 'muted'}>
-                                        {item.enabled ? t('启用中', 'Active') : t('已停用', 'Disabled')}
-                                      </Badge>
-                                    </div>
-
-                                    <div className="flex items-center gap-3">
-                                      <div className="flex items-center gap-2">
-                                        <Label
-                                          htmlFor={`sms-rotation-row-enabled-${idx}`}
-                                          className="text-xs text-muted-foreground cursor-pointer"
-                                        >
-                                          {t('启用', 'Enabled')}
-                                        </Label>
-                                        <Switch
-                                          id={`sms-rotation-row-enabled-${idx}`}
-                                          checked={item.enabled}
-                                          disabled={!canWriteWebsite || websiteSaving}
-                                          aria-label={t(`启用第 ${idx + 1} 个号码`, `Enable phone #${idx + 1}`)}
-                                          onCheckedChange={checked => {
-                                            updateSmsRotation(curr => ({
-                                              ...curr,
-                                              seededFromDefault: false,
-                                              numbers: curr.numbers.map((entry, j) =>
-                                                j === idx ? { ...entry, enabled: checked } : entry
-                                              ),
-                                            }))
-                                          }}
-                                          data-testid={`sms-rotation-row-enabled-${idx}`}
-                                        />
-                                      </div>
-
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        disabled={!canWriteWebsite || websiteSaving || isLastActiveNumber}
-                                        title={
-                                          isLastActiveNumber
-                                            ? t(
-                                                '开启分流时不能删除最后一个启用号码',
-                                                'Cannot remove the last enabled number while rotation is active'
-                                              )
-                                            : t('删除号码', 'Remove number')
-                                        }
-                                        aria-label={t('删除号码', 'Remove number')}
-                                        onClick={() => {
-                                          if (isLastActiveNumber) return
-                                          updateSmsRotation(curr => ({
-                                            ...curr,
-                                            seededFromDefault: false,
-                                            numbers: curr.numbers.filter((_, j) => j !== idx),
-                                          }))
-                                        }}
-                                        data-testid={`sms-rotation-row-delete-${idx}`}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5 text-red-600" />
-                                      </Button>
-                                    </div>
-                                  </div>
-
-                                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                                    <div className="space-y-1">
-                                      <Label
-                                        htmlFor={`sms-rotation-phone-${idx}`}
-                                        className="text-xs text-muted-foreground"
-                                      >
-                                        {t('手机号码（含国际区号）', 'Phone Number (E.164)')}
-                                      </Label>
-                                      <Input
-                                        id={`sms-rotation-phone-${idx}`}
-                                        value={item.phone}
-                                        disabled={!canWriteWebsite || websiteSaving}
-                                        placeholder="+1 (929) 872-7151"
-                                        aria-invalid={Boolean(rowError?.phone)}
-                                        onChange={e => {
-                                          const val = e.target.value
-                                          updateSmsRotation(curr => ({
-                                            ...curr,
-                                            seededFromDefault: false,
-                                            numbers: curr.numbers.map((entry, j) =>
-                                              j === idx ? { ...entry, phone: val } : entry
-                                            ),
-                                          }))
-                                        }}
-                                        data-testid={`sms-rotation-phone-${idx}`}
-                                      />
-                                      {rowError?.phone ? (
-                                        <p
-                                          className="text-xs font-medium text-red-600"
-                                          data-testid={`sms-rotation-phone-error-${idx}`}
-                                        >
-                                          {rowError.phone}
-                                        </p>
-                                      ) : normalizedPreview ? (
-                                        <p className="font-mono text-[11px] text-muted-foreground">
-                                          {formatSmsPhoneDisplay(normalizedPreview)} · sms:{normalizedPreview}
-                                        </p>
-                                      ) : null}
-                                    </div>
-
-                                    <div className="space-y-1">
-                                      <Label
-                                        htmlFor={`sms-rotation-label-${idx}`}
-                                        className="text-xs text-muted-foreground"
-                                      >
-                                        {t('内部备注（可选，仅后台可见）', 'Internal Remark (Optional, Admin-Only)')}
-                                      </Label>
-                                      <Input
-                                        id={`sms-rotation-label-${idx}`}
-                                        value={item.label}
-                                        maxLength={SMS_ROTATION_MAX_LABEL_LENGTH}
-                                        disabled={!canWriteWebsite || websiteSaving}
-                                        placeholder={t(
-                                          '仅后台可见备注，如：客服1号机',
-                                          'Admin-only note, e.g. Support Phone #1'
-                                        )}
-                                        aria-invalid={Boolean(rowError?.label)}
-                                        onChange={e => {
-                                          const val = e.target.value
-                                          updateSmsRotation(curr => ({
-                                            ...curr,
-                                            seededFromDefault: false,
-                                            numbers: curr.numbers.map((entry, j) =>
-                                              j === idx ? { ...entry, label: val } : entry
-                                            ),
-                                          }))
-                                        }}
-                                        data-testid={`sms-rotation-label-${idx}`}
-                                      />
-                                      {rowError?.label && (
-                                        <p
-                                          className="text-xs font-medium text-red-600"
-                                          data-testid={`sms-rotation-label-error-${idx}`}
-                                        >
-                                          {rowError.label}
-                                        </p>
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Privacy & Failover Helper Note */}
-                      <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground">
-                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground" />
-                        <span>
-                          {t(
-                            '说明：内部备注仅后台可见，绝不会展示给客户或返回给前台接口；停用某个号码后，原绑定该号码的访客将自动重新分配至其余启用号码。',
-                            'Note: Internal remarks are strictly admin-only and never exposed to customers or public storefront APIs. Disabling a number automatically reassigns affected visitors to remaining active numbers.'
-                          )}
-                        </span>
-                      </div>
-
-                      {/* Save / Reset Bar */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-                        <div className="flex items-center gap-2">
-                          {activeEntry?.dirty && (
-                            <Badge variant="warning" data-testid="sms-rotation-dirty-badge">
-                              {t('有未保存修改', 'Unsaved changes')}
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={!canWriteWebsite || !activeEntry?.dirty || websiteSaving}
-                            onClick={handleResetActiveWebsite}
-                            data-testid="sms-rotation-reset-btn"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            {t('重置', 'Reset')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={
-                              !canWriteWebsite ||
-                              websiteSaving ||
-                              crispSaving ||
-                              crispSyncing ||
-                              crispSyncPending ||
-                              Boolean(activeEntry?.remoteConflictRecord) ||
-                              !activeEntry?.dirty
-                            }
-                            onClick={() => void handleSaveWebsite()}
-                            data-testid="sms-rotation-save-btn"
-                          >
-                            <Save className="h-3.5 w-3.5" />
-                            {websiteSaving ? t('保存中...', 'Saving...') : t('保存官网配置', 'Save Settings')}
-                          </Button>
-                        </div>
                       </div>
                     </CardContent>
                   </Card>
@@ -2180,9 +1353,6 @@ export function StoreSettingsPanel() {
                             disabled={
                               !canWriteWebsite ||
                               websiteSaving ||
-                              crispSaving ||
-                              crispSyncing ||
-                              crispSyncPending ||
                               Boolean(activeEntry.remoteConflictRecord)
                             }
                             onClick={() => void handleSaveWebsite()}
@@ -2245,8 +1415,6 @@ export function StoreSettingsPanel() {
                             disabled={
                               !canWriteWebsite ||
                               websiteSaving ||
-                              crispSaving ||
-                              crispSyncing ||
                               Boolean(activeEntry.remoteConflictRecord)
                             }
                             onClick={() => void handleSaveWebsite()}

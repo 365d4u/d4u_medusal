@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
+  Headset,
   LayoutGrid,
   LogOut,
   MessageSquare,
@@ -86,6 +87,7 @@ function resolveBreadcrumbs(
   if (pathname === '/finance/reconciliation') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('收款对账与异常', 'Reconciliation') }]
   if (pathname === '/analytics/tracking') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('流量与归因', 'Traffic & Attribution') }]
   if (pathname === '/settings/staff') return [{ label: t('系统设置', 'Settings') }, { label: t('员工与权限', 'Staff & Roles') }]
+  if (pathname === '/settings/contact-channels') return [{ label: t('系统设置', 'Settings') }, { label: t('联系渠道', 'Contact Channels') }]
   if (pathname === '/settings/store') return [{ label: t('系统设置', 'Settings') }, { label: t('店铺设置与邮件日志', 'Store & Email Log') }]
   return [{ label: t('运营台', 'Console') }]
 }
@@ -451,7 +453,9 @@ function AdminSidebarBody() {
         )}
 
         {/* Settings (role-gated) */}
-        {(permissions.canAccessSettingsStaff || permissions.canAccessSettingsStore) && (
+        {(permissions.canAccessSettingsStaff ||
+          permissions.canAccessSettingsStore ||
+          permissions.canReadContactChannels) && (
           <SidebarGroup data-testid="nav-section-settings">
             <SidebarGroupLabel>{t('系统设置', 'Settings')}</SidebarGroupLabel>
             <SidebarMenu>
@@ -461,9 +465,23 @@ function AdminSidebarBody() {
                     active={pathname === '/settings/staff'}
                     tooltip={t('员工与权限', 'Staff & Roles')}
                     onClick={() => navigate('/settings/staff')}
+                    data-testid="nav-settings-staff"
                   >
                     <UserCog className="h-4 w-4 shrink-0" />
                     {open && <span className="truncate">{t('员工与权限', 'Staff & Roles')}</span>}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+              {permissions.canReadContactChannels && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/settings/contact-channels'}
+                    tooltip={t('联系渠道', 'Contact Channels')}
+                    onClick={() => navigate('/settings/contact-channels')}
+                    data-testid="nav-settings-contact-channels"
+                  >
+                    <Headset className="h-4 w-4 shrink-0" />
+                    {open && <span className="truncate">{t('联系渠道', 'Contact Channels')}</span>}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )}
@@ -473,6 +491,7 @@ function AdminSidebarBody() {
                     active={pathname === '/settings/store'}
                     tooltip={t('店铺设置与邮件日志', 'Store & Email Log')}
                     onClick={() => navigate('/settings/store')}
+                    data-testid="nav-settings-store"
                   >
                     <Settings className="h-4 w-4 shrink-0" />
                     {open && (

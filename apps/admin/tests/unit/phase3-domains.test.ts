@@ -17,35 +17,26 @@ import {
   TRACKING_ORDER_TYPES,
   TRACKING_PAYMENT_STAGES,
   TRACKING_STATUSES,
-  applyCrispEnabledToHomepage,
-  applySmsRotationToHomepage,
   applyTopAdsToHomepage,
-  areSmsRotationDraftsEqual,
-  buildCrispToggleSavePayload,
   buildStaffAccessSubmitPayload,
   checkSelfLockoutGuard,
   collectAttributionClickIds,
-  DEFAULT_PRIMARY_SMS_DISPLAY,
   evaluateTrackingReadiness,
-  extractCrispEnabledFromHomepage,
   extractTopAdsFromHomepage,
-  formatSmsPhoneDisplay,
   readLivestreamSettings,
-  readSmsRotationDraft,
   filterByTimeWindow,
   formatLocaleNumber,
+  formatPhase3Error,
   formatSuccessRatePercent,
   getAttributionLockState,
   isSafeStorefrontInternalHref,
   isTrackingEventReplayable,
   isWebsiteVersionConflictError,
   looksLikeMaskedSecret,
-  nextSmsRotationEntryId,
   normalizeBlockedWords,
-  normalizeSmsPhone,
   normalizeStorePaymentSettings,
+  omitFrozenContactChannelsFromHomepage,
   parseTrackingOverviewStrict,
-  reconcileHomepageNonCrispFields,
   reorderTopAds,
   sortIamIdentities,
   translateCustomOrderRole,
@@ -62,7 +53,6 @@ import {
   translateTrackingStatus,
   translateTrackingWarning,
   validateBlockedWords,
-  validateSmsRotationDraft,
   validateStaffIamIntegrity,
   validateStaffUserIntegrity,
   validateStorePaymentSettings,
@@ -515,297 +505,47 @@ test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra fi
   assert.equal(translateEmailType('Payment received - customer', 'en'), 'Payment Received (Customer)')
 })
 
-test('Item 314: Crisp runtime toggle helpers in Store Settings (enveloped, flat, conflict, no-backdrop guard)', () => {
-  // 1. Strict boolean extraction across enveloped & flat records
-  assert.equal(
-    extractCrispEnabledFromHomepage({ status: 200, msg: 'success', data: { crisp_enabled: true } }),
-    true
-  )
-  assert.equal(
-    extractCrispEnabledFromHomepage({ status: 200, msg: 'success', data: { crisp_enabled: false } }),
-    false
-  )
-  assert.equal(extractCrispEnabledFromHomepage({ crisp_enabled: true }), true)
-  assert.equal(extractCrispEnabledFromHomepage({ crisp_enabled: false }), false)
-  // `data` takes precedence over root
-  assert.equal(
-    extractCrispEnabledFromHomepage({ data: { crisp_enabled: false }, crisp_enabled: true }),
-    false
-  )
-  for (const invalid of [
-    null,
-    undefined,
-    {},
-    { data: {} },
-    { data: { crisp_enabled: 'true' } },
-    { data: { crisp_enabled: 1 } },
-    { data: { crisp_enabled: null } },
-    { crisp_enabled: 'true' },
-  ]) {
-    assert.equal(
-      extractCrispEnabledFromHomepage(invalid as Record<string, unknown> | null | undefined),
-      false
-    )
-  }
-
-  // 2. Minimal Wave 1 contract payload builder (enveloped, empty, legacy flat)
-  assert.deepEqual(
-    buildCrispToggleSavePayload({ status: 200, data: { top_ads: [], crisp_enabled: false } }, true),
-    { data: { crisp_enabled: true } }
-  )
-  assert.deepEqual(buildCrispToggleSavePayload({}, true), { data: { crisp_enabled: true } })
-  assert.deepEqual(
-    buildCrispToggleSavePayload({ hero_title: '365D4U', crisp_enabled: false }, true),
-    { crisp_enabled: true }
-  )
-  assert.deepEqual(
-    buildCrispToggleSavePayload({ hero_title: '365D4U', crisp_enabled: true }, false),
-    { crisp_enabled: false }
-  )
-
-  // 3. applyCrispEnabledToHomepage preserves sibling fields and stores crisp_enabled in one place
-  const envelopedUpdated = applyCrispEnabledToHomepage(
-    { status: 200, crisp_enabled: false, data: { top_ads: [{ text: 'Hi' }], crisp_enabled: false } },
-    true
-  )
-  assert.equal(Object.prototype.hasOwnProperty.call(envelopedUpdated, 'crisp_enabled'), false)
-  assert.deepEqual(envelopedUpdated.data, { top_ads: [{ text: 'Hi' }], crisp_enabled: true })
-
-  const flatUpdated = applyCrispEnabledToHomepage({ hero_title: '365D4U', crisp_enabled: false }, true)
-  assert.deepEqual(flatUpdated, { hero_title: '365D4U', crisp_enabled: true })
-
-  // 4. Version conflict classifier
+test('Item 372 Store Settings cleanup: website saves omit frozen contact fields, format CONTACT_CHANNELS_MOVED, and preserve solid-surface guardrail', () => {
+  // 1. Version conflict & CONTACT_CHANNELS_MOVED error handling
   assert.equal(
     isWebsiteVersionConflictError(new AdminApiError(400, 'This section changed. Reload it first.')),
     true
   )
   assert.equal(
-    isWebsiteVersionConflictError(new AdminApiError(400, 'crisp_enabled must be a boolean.')),
-    false
-  )
-  assert.equal(
     isWebsiteVersionConflictError(new AdminApiError(500, 'This section changed. Reload it first.')),
     false
   )
+  const movedErr = new AdminApiError(409, 'Edit live chat and SMS in Contact Channels.', 'CONTACT_CHANNELS_MOVED')
+  assert.match(formatPhase3Error(movedErr, 'zh-CN'), /联系渠道/)
+  assert.match(formatPhase3Error(movedErr, 'en'), /Contact Channels/)
 
-  // 5. P1 Field-level reconciliation for non-Crisp homepage fields
-  const baseDoc = {
+  // 2. Homepage save helper strips frozen crisp_enabled & sms_rotation from both root and data
+  const frozenDoc = {
     status: 200,
-    msg: 'success',
+    crisp_enabled: true,
+    sms_rotation: { enabled: true, cookie_days: 30, numbers: [] },
     data: {
       top_ads: [{ id: 'b1', text: 'Original Banner', link_url: '/shop' }],
       contact_email: 'support@365d4u.com',
-      whatsapp: '+1-212-555-0199',
-      crisp_enabled: false,
-    },
-  }
-  const postDoc = {
-    ...baseDoc,
-    data: { ...baseDoc.data, crisp_enabled: true },
-  }
-  // 5a. Non-overlapping: local edited top_ads, remote edited contact_email -> adopt remote email, keep local top_ads, NO conflict
-  const remoteEmailChangedDoc = {
-    ...postDoc,
-    data: { ...postDoc.data, contact_email: 'other-admin@365d4u.com' },
-  }
-  const nonOverlap = reconcileHomepageNonCrispFields({
-    baseValue: baseDoc,
-    referenceValue: postDoc,
-    workingValue: baseDoc,
-    workingTopAds: [{ text: 'Local Edited Banner', link_url: '/shop', rawExtra: { id: 'b1' } }],
-    remoteValue: remoteEmailChangedDoc,
-  })
-  assert.equal(nonOverlap.hasNonCrispConflict, false)
-  assert.equal(nonOverlap.hasDirtyNonCrispDrafts, true)
-  assert.equal(nonOverlap.mergedTopAds[0].text, 'Local Edited Banner')
-  assert.equal((nonOverlap.mergedWorkingValue.data as Record<string, unknown>).contact_email, 'other-admin@365d4u.com')
-  assert.equal((nonOverlap.mergedWorkingValue.data as Record<string, unknown>).crisp_enabled, true)
-
-  // 5b. Overlapping: BOTH local and remote edited contact_email -> preserve local draft AND flag conflict!
-  const overlap = reconcileHomepageNonCrispFields({
-    baseValue: baseDoc,
-    referenceValue: postDoc,
-    workingValue: { ...baseDoc, data: { ...baseDoc.data, contact_email: 'local@365d4u.com' } },
-    workingTopAds: extractTopAdsFromHomepage(baseDoc),
-    remoteValue: remoteEmailChangedDoc,
-  })
-  assert.equal(overlap.hasNonCrispConflict, true)
-  assert.deepEqual(overlap.conflictingFields, ['contact_email'])
-  assert.equal((overlap.mergedWorkingValue.data as Record<string, unknown>).contact_email, 'local@365d4u.com')
-
-  // 5c. Overlapping top_ads edit -> preserve local top_ads AND flag conflict!
-  const remoteBannerChangedDoc = {
-    ...postDoc,
-    data: {
-      ...postDoc.data,
-      top_ads: [{ id: 'b1', text: 'Remote Banner', link_url: '/shop' }],
-    },
-  }
-  const topAdsOverlap = reconcileHomepageNonCrispFields({
-    baseValue: baseDoc,
-    referenceValue: postDoc,
-    workingValue: baseDoc,
-    workingTopAds: [{ text: 'Local Banner', link_url: '/shop', rawExtra: { id: 'b1' } }],
-    remoteValue: remoteBannerChangedDoc,
-  })
-  assert.equal(topAdsOverlap.hasNonCrispConflict, true)
-  assert.deepEqual(topAdsOverlap.conflictingFields, ['top_ads'])
-  assert.equal(topAdsOverlap.mergedTopAds[0].text, 'Local Banner')
-
-  // 6. Solid surface / zero backdrop-blur guardrail
-  const adminRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-  for (const rel of [
-    'src/components/settings/store-settings-panel.tsx',
-    'src/components/ui/switch.tsx',
-  ]) {
-    const src = readFileSync(path.join(adminRoot, rel), 'utf8')
-    assert.equal(
-      /backdrop-(?:blur|filter)/i.test(src),
-      false,
-      `${rel} must not contain backdrop-blur or backdrop-filter`
-    )
-  }
-})
-
-test('Item 366: SMS Number Rotation helpers (pre-seed, E.164 normalization, inline validation, apply & reconcile)', () => {
-  // 1. Pre-seed primary number when sms_rotation is absent or empty
-  const emptyDraft = readSmsRotationDraft({ data: { top_ads: [] } })
-  assert.equal(emptyDraft.enabled, false)
-  assert.equal(emptyDraft.cookie_days, '30')
-  assert.equal(emptyDraft.seededFromDefault, true)
-  assert.deepEqual(emptyDraft.numbers, [
-    { id: 'sms_1', phone: DEFAULT_PRIMARY_SMS_DISPLAY, label: '', enabled: true },
-  ])
-
-  const emptyNumbersDraft = readSmsRotationDraft({
-    data: { sms_rotation: { enabled: false, cookie_days: 14, numbers: [] } },
-  })
-  assert.equal(emptyNumbersDraft.cookie_days, '14')
-  assert.equal(emptyNumbersDraft.seededFromDefault, true)
-  assert.equal(emptyNumbersDraft.numbers[0].phone, DEFAULT_PRIMARY_SMS_DISPLAY)
-
-  // 2. Normalization & display formatting
-  assert.equal(normalizeSmsPhone('+1 (929) 872-7151'), '+19298727151')
-  assert.equal(normalizeSmsPhone('+44 7911 123456'), '+447911123456')
-  assert.equal(normalizeSmsPhone('9298727151'), null)
-  assert.equal(normalizeSmsPhone('+123456'), null)
-  assert.equal(normalizeSmsPhone('+1234567890123456'), null)
-  assert.equal(normalizeSmsPhone('+01234567'), null)
-  assert.equal(normalizeSmsPhone('+1 (929) abc-7151'), null)
-  assert.equal(formatSmsPhoneDisplay('+19298727151'), '+1 (929) 872-7151')
-  assert.equal(formatSmsPhoneDisplay('+447911123456'), '+447911123456')
-
-  // 3. Monotonic entry ID generation
-  assert.equal(nextSmsRotationEntryId([]), 'sms_1')
-  assert.equal(nextSmsRotationEntryId([{ id: 'sms_1' }, { id: 'sms_3' }]), 'sms_4')
-
-  // 4. Valid draft normalization (preserves internal remark, omits empty remark, formats US display)
-  const validResult = validateSmsRotationDraft(
-    {
-      enabled: true,
-      cookie_days: '30',
-      seededFromDefault: false,
-      numbers: [
-        { id: 'sms_1', phone: '+1 (929) 872-7151', label: ' 客服1号机 ', enabled: true },
-        { id: 'sms_2', phone: '+16173097363', label: '   ', enabled: false },
-      ],
-    },
-    'zh-CN'
-  )
-  assert.equal(validResult.ok, true)
-  assert.deepEqual(validResult.normalized, {
-    enabled: true,
-    cookie_days: 30,
-    numbers: [
-      {
-        id: 'sms_1',
-        phone: '+19298727151',
-        display: '+1 (929) 872-7151',
-        label: '客服1号机',
-        enabled: true,
-      },
-      {
-        id: 'sms_2',
-        phone: '+16173097363',
-        display: '+1 (617) 309-7363',
-        enabled: false,
-      },
-    ],
-  })
-
-  // 5. Inline validation catches invalid phone, duplicate E.164 phone, bad cookie_days, >60 label, and active with 0 enabled
-  const dupAndInvalid = validateSmsRotationDraft(
-    {
-      enabled: true,
-      cookie_days: '0',
-      seededFromDefault: false,
-      numbers: [
-        { id: 'sms_1', phone: '+1 (929) 872-7151', label: 'x'.repeat(61), enabled: false },
-        { id: 'sms_2', phone: '+19298727151', label: 'dup', enabled: false },
-        { id: 'sms_3', phone: '929-872-7151', label: '', enabled: false },
-      ],
-    },
-    'en'
-  )
-  assert.equal(dupAndInvalid.ok, false)
-  assert.ok(dupAndInvalid.cookieDaysError)
-  assert.ok(dupAndInvalid.masterError)
-  assert.ok(dupAndInvalid.rowErrors.sms_1?.phone)
-  assert.ok(dupAndInvalid.rowErrors.sms_1?.label)
-  assert.ok(dupAndInvalid.rowErrors.sms_2?.phone)
-  assert.ok(dupAndInvalid.rowErrors.sms_3?.phone)
-
-  // Disabled rotation with 0 enabled numbers is allowed
-  const disabledZero = validateSmsRotationDraft(
-    {
-      enabled: false,
-      cookie_days: '365',
-      seededFromDefault: false,
-      numbers: [{ id: 'sms_1', phone: '+19298727151', label: 'Backup', enabled: false }],
-    },
-    'zh-CN'
-  )
-  assert.equal(disabledZero.ok, true)
-
-  // >10 numbers rejected
-  const elevenDraft = validateSmsRotationDraft(
-    {
-      enabled: true,
-      cookie_days: '30',
-      seededFromDefault: false,
-      numbers: Array.from({ length: 11 }, (_, idx) => ({
-        id: `sms_${idx + 1}`,
-        phone: `+192987271${String(idx).padStart(2, '0')}`,
-        label: '',
-        enabled: true,
-      })),
-    },
-    'en'
-  )
-  assert.equal(elevenDraft.ok, false)
-  assert.ok(elevenDraft.masterError)
-
-  // 6. applySmsRotationToHomepage preserves sibling fields & round-trips through readSmsRotationDraft
-  const baseHomepage = {
-    status: 200,
-    sms_rotation: { stale: true },
-    data: {
-      top_ads: [{ text: 'VIP' }],
       crisp_enabled: true,
+      sms_rotation: { enabled: true, cookie_days: 30, numbers: [] },
     },
   }
-  const applied = applySmsRotationToHomepage(baseHomepage, validResult.normalized!)
-  assert.equal(Object.prototype.hasOwnProperty.call(applied, 'sms_rotation'), false)
-  assert.deepEqual((applied.data as Record<string, unknown>).top_ads, [{ text: 'VIP' }])
-  assert.equal((applied.data as Record<string, unknown>).crisp_enabled, true)
-  const roundTripped = readSmsRotationDraft(applied)
-  assert.equal(roundTripped.seededFromDefault, false)
-  assert.equal(roundTripped.numbers[0].phone, '+1 (929) 872-7151')
-  assert.equal(roundTripped.numbers[0].label, '客服1号机')
-  assert.equal(roundTripped.numbers[1].enabled, false)
-  assert.equal(areSmsRotationDraftsEqual(roundTripped, structuredClone(roundTripped)), true)
+  const clean = omitFrozenContactChannelsFromHomepage(frozenDoc)
+  assert.equal(Object.prototype.hasOwnProperty.call(clean, 'crisp_enabled'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(clean, 'sms_rotation'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(clean.data as Record<string, unknown>, 'crisp_enabled'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(clean.data as Record<string, unknown>, 'sms_rotation'), false)
+  assert.equal((clean.data as Record<string, unknown>).contact_email, 'support@365d4u.com')
 
-  // validateWebsiteRecord rejects non-object sms_rotation
+  const applied = applyTopAdsToHomepage(frozenDoc, [
+    { text: 'New Banner', link_url: '/shop', rawExtra: { id: 'b1' } },
+  ])
+  const appliedData = applied.data as Record<string, unknown>
+  assert.equal(Object.prototype.hasOwnProperty.call(appliedData, 'crisp_enabled'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(appliedData, 'sms_rotation'), false)
+
+  // validateWebsiteRecord still rejects non-object sms_rotation
   assert.equal(
     validateWebsiteRecord({
       key: 'homepage_settings',
@@ -815,36 +555,19 @@ test('Item 366: SMS Number Rotation helpers (pre-seed, E.164 normalization, inli
     false
   )
 
-  // 7. Field-level reconciliation handles remote sms_rotation updates & overlapping conflicts
-  const remoteSmsDoc = applySmsRotationToHomepage(applied, {
-    enabled: true,
-    cookie_days: 60,
-    numbers: [{ id: 'sms_1', phone: '+19298727151', display: '+1 (929) 872-7151', enabled: true }],
-  })
-  const nonOverlap = reconcileHomepageNonCrispFields({
-    baseValue: applied,
-    referenceValue: applied,
-    workingValue: applied,
-    workingTopAds: [{ text: 'Local Banner', link_url: '' }],
-    remoteValue: remoteSmsDoc,
-  })
-  assert.equal(nonOverlap.hasNonCrispConflict, false)
-  assert.equal(readSmsRotationDraft(nonOverlap.mergedWorkingValue).cookie_days, '60')
-  assert.equal(nonOverlap.mergedTopAds[0].text, 'Local Banner')
-
-  const localSmsDoc = applySmsRotationToHomepage(applied, {
-    enabled: true,
-    cookie_days: 15,
-    numbers: [{ id: 'sms_1', phone: '+19298727151', display: '+1 (929) 872-7151', enabled: true }],
-  })
-  const overlap = reconcileHomepageNonCrispFields({
-    baseValue: applied,
-    referenceValue: applied,
-    workingValue: localSmsDoc,
-    workingTopAds: extractTopAdsFromHomepage(applied),
-    remoteValue: remoteSmsDoc,
-  })
-  assert.equal(overlap.hasNonCrispConflict, true)
-  assert.deepEqual(overlap.conflictingFields, ['sms_rotation'])
-  assert.equal(readSmsRotationDraft(overlap.mergedWorkingValue).cookie_days, '15')
+  // 3. Solid surface / zero backdrop-blur guardrail across Store Settings & Contact Channels components
+  const adminRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+  for (const rel of [
+    'src/components/settings/store-settings-panel.tsx',
+    'src/components/settings/contact-channels-panel.tsx',
+    'src/components/settings/contact-number-pool-editor.tsx',
+    'src/components/ui/switch.tsx',
+  ]) {
+    const src = readFileSync(path.join(adminRoot, rel), 'utf8')
+    assert.equal(
+      /backdrop-(?:blur|filter)/i.test(src),
+      false,
+      `${rel} must not contain backdrop-blur or backdrop-filter`
+    )
+  }
 })

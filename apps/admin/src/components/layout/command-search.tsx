@@ -7,6 +7,7 @@ import {
   Archive,
   CreditCard,
   FolderKanban,
+  Headset,
   LayoutDashboard,
   ReceiptText,
   Scale,
@@ -188,6 +189,14 @@ export function CommandSearch({
         keywords: 'finance reconciliation refund outbox 财务 对账 异常 退款',
         href: '/finance/reconciliation',
         icon: <Scale className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canReadContactChannels) {
+      items.push({
+        label: t('联系渠道', 'Contact Channels'),
+        keywords: 'contact channels crisp live chat sms whatsapp phone email social 联系渠道 客服 在线聊天 号码池',
+        href: '/settings/contact-channels',
+        icon: <Headset className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (!trimmedQuery) return items

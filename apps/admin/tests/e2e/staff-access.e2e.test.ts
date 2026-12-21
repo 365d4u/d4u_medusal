@@ -898,6 +898,7 @@ test(`Item 317 Wave 2 Staff Directory RBAC E2E (${BASE_PATH || 'root'})`, { time
       await page.fill('[data-testid="role-desc-input"]', '负责全店商品库存核对与调整')
       await page.click('[data-testid="role-perm-checkbox-inventory"]')
       await page.click('[data-testid="role-perm-checkbox-store-settings"]')
+      await page.waitForSelector('[data-testid="role-perm-checkbox-contact-channels-edit"]')
 
       await page.click('[data-testid="role-subtab-subjects"]')
       await page.click('[data-testid="transfer-dept-tree-checkbox-dept_custom"]')

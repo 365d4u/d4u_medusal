@@ -7,6 +7,11 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import {
+  DEFAULT_CONTACT_CHANNELS_SETTINGS,
+  validateContactChannelsSettings,
+  type ContactChannelsPrivateSettings,
+} from '@d4u/contracts'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
@@ -123,6 +128,7 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
     { id: 'invoices', label: 'Invoices' },
     { id: 'tracking', label: 'Tracking reports' },
     { id: 'store-settings', label: 'Store settings' },
+    { id: 'contact-channels-edit', label: 'Edit contact channels' },
     { id: 'email-log', label: 'Email log' },
   ]
 
@@ -139,6 +145,14 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
     homepage_settings: { hero_title: '365D4U Bespoke Jewelry' },
     announcement_bar: { enabled: true, text: 'Free express shipping over $300' },
   }
+
+  let contactChannelsValue: ContactChannelsPrivateSettings = structuredClone(
+    DEFAULT_CONTACT_CHANNELS_SETTINGS
+  )
+  let contactChannelsSource: 'inherited_homepage' | 'contact_channels' = 'inherited_homepage'
+  let contactChannelsSeq = 1
+  const contactChannelsVersion = () =>
+    sha256Hex({ source: contactChannelsSource, seq: contactChannelsSeq, value: contactChannelsValue })
 
   const mockImageDataUri = `data:image/png;base64,${VALID_PNG_BYTES.toString('base64')}`
 
@@ -642,6 +656,7 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
           'custom_order.supervisor',
           'custom_order.finance',
           'custom_order.admin',
+          'contact-channels-edit',
         ],
       })
     }
@@ -679,6 +694,38 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
             },
           },
         ],
+      })
+    }
+
+    // Contact Channels endpoints under basePath
+    if (pathname === '/admin/store-management/contact-channels' && method === 'GET') {
+      return sendJson(200, {
+        value: structuredClone(contactChannelsValue),
+        version: contactChannelsVersion(),
+        source: contactChannelsSource,
+        updated_at: contactChannelsSource === 'contact_channels' ? '2026-12-21T08:00:00.000Z' : null,
+        adoption_warning: null,
+      })
+    }
+
+    if (pathname === '/admin/store-management/contact-channels' && method === 'POST') {
+      const body = await readJsonBody(req)
+      if (body.revision !== contactChannelsVersion()) {
+        return sendJson(409, {
+          code: 'CONFIG_CHANGED',
+          message: 'Contact settings changed. Reload before saving.',
+          revision: contactChannelsVersion(),
+        })
+      }
+      contactChannelsValue = validateContactChannelsSettings(body.value)
+      contactChannelsSource = 'contact_channels'
+      contactChannelsSeq += 1
+      return sendJson(200, {
+        value: structuredClone(contactChannelsValue),
+        version: contactChannelsVersion(),
+        source: contactChannelsSource,
+        updated_at: '2026-12-21T08:05:00.000Z',
+        adoption_warning: null,
       })
     }
 
@@ -1065,25 +1112,44 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         'Expected /test-admin/api/admin/staff-access/employees 200'
       )
 
-      // 3d. Store Settings & Email Log page (including Crisp Live Chat toggle under basePath)
+      // 3d. Store Settings jump links -> Contact Channels Hub under basePath (zero duplicate editors!)
       await page.goto(`${subpathBaseUrl}/settings/store`, { waitUntil: 'networkidle' })
       assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/settings/store`)
       assert.ok(
         seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200),
         `Expected ${BASE_PATH}/api/admin/store-management/website 200`
       )
-      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
-      await page.click('[data-testid="crisp-enabled-switch"]')
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
+      assert.equal(await page.locator('[data-testid="crisp-toggle-card"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="sms-rotation-editor"]').count(), 0)
+      await page.waitForSelector('[data-testid="store-jump-contact-live-chat"]')
+      assert.equal(
+        await page.locator('[data-testid="store-jump-contact-live-chat"]').getAttribute('href'),
+        `${BASE_PATH}/settings/contact-channels#live-chat`
+      )
+      assert.equal(
+        await page.locator('[data-testid="store-jump-contact-sms"]').getAttribute('href'),
+        `${BASE_PATH}/settings/contact-channels#sms`
+      )
+      await page.click('[data-testid="store-jump-contact-live-chat"]')
+      await page.waitForURL(u => u.pathname === `${BASE_PATH}/settings/contact-channels`)
+      await page.waitForSelector('[data-testid="contact-channels-panel"]')
+      assert.ok(
+        seenApiRequests.some(
+          r => r.method === 'GET' && r.pathname === `${BASE_PATH}/api/admin/store-management/contact-channels` && r.status === 200
+        ),
+        `Expected GET ${BASE_PATH}/api/admin/store-management/contact-channels 200`
+      )
+      await page.click('[data-testid="live-chat-enabled-switch"]')
+      await page.click('[data-testid="contact-channels-save-btn"]')
       await page.waitForFunction(() => {
-        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
-        return /已开启|Enabled/.test(badge)
+        const badge = document.querySelector('[data-testid="contact-channels-source-badge"]')?.textContent || ''
+        return /独立配置生效中|Active Contact Hub/.test(badge)
       })
       assert.ok(
         seenApiRequests.some(
-          r => r.method === 'POST' && r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200
+          r => r.method === 'POST' && r.pathname === `${BASE_PATH}/api/admin/store-management/contact-channels` && r.status === 200
         ),
-        `Expected POST ${BASE_PATH}/api/admin/store-management/website 200 for Crisp toggle`
+        `Expected POST ${BASE_PATH}/api/admin/store-management/contact-channels 200`
       )
 
       // 3e. Payment Bills workbench + PDF export under basePath (/payment-bills, leaving /invoices free for legacy Nginx)

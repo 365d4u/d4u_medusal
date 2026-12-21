@@ -23,6 +23,7 @@ export const STAFF_PERMISSION_CODES = [
   'custom_order.supervisor',
   'custom_order.finance',
   'custom_order.admin',
+  'contact-channels-edit',
 ] as const
 
 export type StaffPermission = (typeof STAFF_PERMISSION_CODES)[number]
@@ -649,8 +650,16 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     group: 'analytics_settings',
     zh: '店铺设置',
     en: 'Store Settings',
-    zhDesc: '查看店铺支付方式、公告栏与站点配置',
-    enDesc: 'View store payment methods, banners and site settings',
+    zhDesc: '查看店铺支付方式、公告栏、站点配置及联系渠道（只读）',
+    enDesc: 'View store payment methods, banners, site settings, and contact channels (read-only)',
+  },
+  'contact-channels-edit': {
+    code: 'contact-channels-edit',
+    group: 'analytics_settings',
+    zh: '编辑联系渠道',
+    en: 'Edit Contact Channels',
+    zhDesc: '查看并发布前台联系渠道、在线聊天开关、SMS / WhatsApp 号码池与展示顺序（不含其他站点写权限）',
+    enDesc: 'View and publish storefront contact channels, live chat toggle, SMS / WhatsApp pools, and surface ordering (no other site writes)',
   },
   'email-log': {
     code: 'email-log',
