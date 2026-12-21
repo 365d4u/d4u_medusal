@@ -220,6 +220,22 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
     }
   })
 
+  it('requires a signature for US UPS free shipping only above $500', () => {
+    const ups = US_SHIPPING_RATES.filter(row => row.carrier === 'UPS')
+    assert.deepEqual(
+      ups.map(row => [row.orderValue, row.signature]),
+      [
+        ['$300–$500', 'Available if requested'],
+        ['Over $500', 'Required upon delivery'],
+      ]
+    )
+    for (const row of ups) {
+      assert.equal(row.fee, 'Free')
+      assert.equal(row.transitTime, '9–15 business days')
+      assert.equal(row.advisory, true)
+    }
+  })
+
   it('uses the canonical shipping policy in page metadata and service links', () => {
     const page = fs.readFileSync(path.join(APP_DIR, 'shipping-policy/page.tsx'), 'utf8')
     assert.match(page, /buildEditorialMetadata\(\{\s*path: ['"]\/shipping-policy['"]/)
