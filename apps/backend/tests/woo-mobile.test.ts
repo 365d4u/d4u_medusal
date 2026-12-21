@@ -187,7 +187,7 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     await request(xml,413,xmlHeaders,'a'.repeat(8193))
     await request(login,413,form,'a'.repeat(8193))
     for (const path of protectedGets) await request(path,401)
-    await request('/wp-admin/',302)
+    assert.equal((await request('/wp-admin/',302)).headers.get('location'),origin+login)
     assert.match((await request(login,200)).text,/loginform/)
     assert.equal((await get(orders,service)).length,2)
     await request(orders,401,service,{status:'auto-draft'})
@@ -231,6 +231,21 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
   const device={name:'<mobile>',app_id:appId}
   const issued=(await request(devices,201,pairing,device)).data
   const mobile=basic(staffEmail,issued.password)
+
+  await t.test('Production admin bookmarks open Medusa without forwarding parameters or interrupting pairing',async () => {
+    process.env.STOREFRONT_URL='https://www.365d4u.com/'
+    try {
+      for (const path of ['/wp-admin','/wp-admin/','/wp-admin?redirect_to=https://example.invalid/']) {
+        const {headers}=await request(path,302)
+        assert.equal(headers.get('location'),'https://madmin.365d4u.com/')
+        assert.equal(headers.get('referrer-policy'),'no-referrer')
+        assert.match(headers.get('cache-control') ?? '',/no-store/)
+      }
+      assert.match((await request('/wp-admin/',200,{cookie})).text,/Paired Woo devices/)
+      assert.match((await request(login,200)).text,/loginform/)
+      await request(noncePath,401)
+    } finally { process.env.STOREFRONT_URL=origin }
+  })
 
   await t.test('Cookie binding, nonce, device digest and application-password XML-RPC',async () => {
     await request(noncePath,401,{cookie:cookie+'x'})

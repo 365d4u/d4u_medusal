@@ -62,7 +62,11 @@ export const mobileLoginPost = wooMobileRoute(async (req,res) => {
 export const mobileAdminPage = wooMobileRoute(async (req,res) => {
   let session
   try { session=await wooPairingSession(req,false) } catch(e) {
-    if (e instanceof WooError && e.status===401) return res.redirect(302,wooMobileOrigin()+loginPath)
+    if (e instanceof WooError && e.status===401) {
+      // The old production bookmark opens Medusa. Active pairing sessions keep the device page.
+      const origin = wooMobileOrigin()
+      return res.redirect(302,origin==='https://www.365d4u.com' ? 'https://madmin.365d4u.com/' : origin+loginPath)
+    }
     throw e
   }
   const current = devicePage(req.query.page)
