@@ -75,29 +75,31 @@ test('fresh shares a newest-first order across the homepage and all shop batches
   assert.deepEqual(batches.map(batch=>batch.products.length),[24,24,2,0])
   assert.deepEqual(batches.flatMap(batch=>batch.products.map(p=>p.id)),expected)
 })
-test('Fresh Drops priority applies before pagination, then date and ID, without changing other sorts',()=>{
+test('Fresh Drops ignores legacy weights and uses date then ID before pagination',()=>{
   const all=Array.from({length:52},(_,i)=>product(String(i).padStart(2,'0'),10))
   all[51].metadata={is_ready_to_ship:true,legacy:{fresh_drops_weight:1000}}
   all[50].metadata={legacy:{sort:100}}
   all[0].metadata={legacy:{fresh_drops_weight:30}}
-  for(const i of [1,2,3]) all[i].metadata={legacy:{fresh_drops_weight:10}}
+  for(const i of [2,3]) all[i].metadata={legacy:{fresh_drops_weight:10}}
   all[1].created_at='2026-02-01'
-  const expected=['00','01','03','02',...all.slice(4,51).reverse().map(p=>p.id)]
+  const expected=['01',...all.slice(2,51).reverse().map(p=>p.id),'00']
   const fresh=(offset:number,limit:number)=>page(all,{feed:'fresh',offset,limit}).products.map(p=>p.id)
   assert.deepEqual(fresh(0,12),expected.slice(0,12))
   assert.deepEqual([0,24,48].flatMap(offset=>fresh(offset,24)),expected)
   assert.equal(page(all).products[0].id,'50')
   assert.equal(page(all,{sort:'date'}).products[0].id,'01')
-  all[0].metadata.legacy.fresh_drops_weight=0
-  assert.equal(fresh(0,1)[0],'01')
+  all[0].metadata.legacy.fresh_drops_weight=1000
+  assert.deepEqual(fresh(48,24),expected.slice(48))
 })
 test('flash/live require a priced, available, unexpired offer',()=>{
-  const all=Array.from({length:4},(_,i)=>product(String(i).padStart(2,'0'),10))
-  for(let i=0;i<4;i++) {
+  const all=Array.from({length:5},(_,i)=>product(String(i).padStart(2,'0'),10))
+  for(let i=0;i<all.length;i++) {
     all[i].metadata.legacy={seckill:{enabled:true,price:10,total:i===3?0:1,for_live:i===1,end_ts:i===2?1:0}}
     all[i].variants[0].calculated_price.original_amount=20
   }
-  assert.deepEqual(page(all,{feed:'flash'}).products.map(c=>c.id),['00'])
+  all[0].created_at='2026-02-01'
+  assert.deepEqual(page(all,{feed:'flash'}).products.map(c=>c.id),['04','00'])
+  assert.deepEqual(page(all,{feed:'flash',sort:'date'}).products.map(c=>c.id),['00','04'])
   assert.deepEqual(page(all,{feed:'live'}).products.map(c=>c.id),['01'])
 })
 test('native products ignore orphan reviews and sort finite ranks ahead of invalid values',()=>{
@@ -686,6 +688,28 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 price sort re-reads bounds wh
   }
 })
 
+test('catalog route sorts tag and legacy collection shelves by date then ID independently of menu order',async t=>{
+  const {pg,scope}=await catalogFixture(t,5)
+  await pg.exec(`UPDATE product SET metadata='{"legacy":{"tag_slugs":["lady"],"brand_slugs":["3d-twine"]}}' WHERE id<>'p5';
+    UPDATE product SET created_at='2026-02-01' WHERE id IN ('p1','p2');
+    UPDATE product SET created_at='2026-03-01' WHERE id='p5';
+    UPDATE product SET metadata=metadata || '{"menu_order":10}' WHERE id='p1';
+    UPDATE product SET metadata=metadata || '{"menu_order":5}' WHERE id='p2';
+    UPDATE product SET metadata=metadata || '{"menu_order":50}' WHERE id='p3'`)
+  async function ids(query: Record<string,string | undefined>) {
+    const res:any={json(body){this.body=body}}
+    await GET({scope,query,publishable_key_context:{sales_channel_ids:['A']}} as any,res)
+    const result=parseCatalogProductsResponse(res.body)
+    assert.equal(result.count,4)
+    return result.products.map(p=>p.id)
+  }
+  for (const filter of [{tag:'lady'},{legacy_collection:'3d-twine'}]) {
+    assert.deepEqual(await ids(filter),['p3','p1','p2','p4'])
+    assert.deepEqual(await ids({...filter,sort:'date'}),['p2','p1','p4','p3'])
+    assert.deepEqual(await ids({...filter,sort:'date',offset:'1',limit:'2'}),['p1','p4'])
+  }
+})
+
 test('header filters, SKU search, fresh pagination and global header sorts hydrate only the exact requested page',async t=>{
   const {pg,reads,get}=await catalogFixture(t,45)
   await pg.exec(`UPDATE product SET metadata='{"legacy":{"id":123,"brand_ids":[7],"tag_slugs":["gift"],"sort":20,"total_sales":50}}' WHERE id='p3';
@@ -705,7 +729,7 @@ test('header filters, SKU search, fresh pagination and global header sorts hydra
   const ids = Array.from({length:45},(_,i)=>'p'+(i+1)).sort((a,b)=>b.localeCompare(a))
   const menu = ['p3',...ids.filter(id=>id!=='p3')]
   const byDate = ['p7','p6','p5','p4',...ids.filter(id=>!['p7','p6','p5','p4'].includes(id))]
-  const freshIds = ['p1',...byDate.filter(id=>!['p7','p6','p5','p1'].includes(id))]
+  const freshIds = byDate.filter(id=>!['p7','p6','p5'].includes(id))
   const cases: [object, string[], number][] = [
     [{},menu.slice(0,24),45],
     [{offset:2,limit:4},menu.slice(2,6),45],

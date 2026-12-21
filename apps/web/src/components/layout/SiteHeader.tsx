@@ -28,7 +28,7 @@ import { Drawer } from '@/components/ui/Drawer'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import {
   navigateRespectingPrivacyBoundary,
-  trackLead,
+  trackContact,
   trackSearch,
   willTriggerHardPrivacyNavigation,
 } from '@/lib/tracking'
@@ -741,8 +741,8 @@ export function SiteHeader({
                       <a
                         href={SITE_CONTACT_CONFIG.email.href}
                         onClick={() =>
-                          trackLead({
-                            leadType: 'contact_channel',
+                          trackContact({
+                            placement: 'header_contact',
                             channel: 'email',
                             pageType: 'header_contact',
                           })
@@ -771,8 +771,8 @@ export function SiteHeader({
                       <a
                         href={SITE_CONTACT_CONFIG.imessageSms.href}
                         onClick={() =>
-                          trackLead({
-                            leadType: 'contact_channel',
+                          trackContact({
+                            placement: 'header_contact',
                             channel: 'sms',
                             pageType: 'header_contact',
                           })
@@ -794,8 +794,8 @@ export function SiteHeader({
                       <a
                         href={SITE_CONTACT_CONFIG.call.href}
                         onClick={() =>
-                          trackLead({
-                            leadType: 'contact_channel',
+                          trackContact({
+                            placement: 'header_contact',
                             channel: 'phone',
                             pageType: 'header_contact',
                           })
@@ -1033,6 +1033,7 @@ export function SiteHeader({
           <div className="flex items-center gap-[8px] px-[20px] py-[8px]">
             <a
               href={SITE_CONTACT_CONFIG.email.href}
+              onClick={() => trackContact({ channel: 'email', placement: 'mobile_header_contact' })}
               title="Mail"
               aria-label="Mail"
               className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
@@ -1056,6 +1057,7 @@ export function SiteHeader({
             </a>
             <a
               href={SITE_CONTACT_CONFIG.imessageSms.href}
+              onClick={() => trackContact({ channel: 'sms', placement: 'mobile_header_contact' })}
               title={SITE_CONTACT_CONFIG.imessageSms.label}
               aria-label="SMS"
               className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
@@ -1072,6 +1074,7 @@ export function SiteHeader({
             </a>
             <a
               href={SITE_CONTACT_CONFIG.call.href}
+              onClick={() => trackContact({ channel: 'phone', placement: 'mobile_header_contact' })}
               title={SITE_CONTACT_CONFIG.call.label}
               aria-label="Call us"
               className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"

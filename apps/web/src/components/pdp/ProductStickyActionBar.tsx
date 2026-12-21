@@ -66,7 +66,7 @@ export interface ProductStickyActionBarProps {
   onEditOptions: () => void
   onAskAtelier: () => void
   customQuoteCtaLabel?: string
-  onCustomQuoteClick?: () => void
+  productHandle?: string
   savedInWishlist: boolean
   favoritesCount?: number
   wishlistBusy: boolean
@@ -92,7 +92,7 @@ export function ProductStickyActionBar({
   onEditOptions,
   onAskAtelier,
   customQuoteCtaLabel,
-  onCustomQuoteClick,
+  productHandle,
   savedInWishlist,
   favoritesCount = 0,
   wishlistBusy,
@@ -288,7 +288,6 @@ export function ProductStickyActionBar({
           y: event.clientY,
         }
       : null
-    onCustomQuoteClick?.()
     notifyContactMenuOpened('pdp_sticky_custom_quote_cta')
     setQuoteMenuOpen(true)
   }
@@ -347,6 +346,8 @@ export function ProductStickyActionBar({
         >
           <div className="mx-auto max-w-[1280px] px-3 sm:px-4 md:px-6 lg:px-8 pb-2.5 flex justify-end">
             <ContactChannelMenuPanel
+            trackingPlacement="pdp_custom_sticky"
+            productHandle={productHandle}
               id={quotePopoverId}
               panelRef={quotePopoverRef}
               bodyRef={quoteBodyRef}

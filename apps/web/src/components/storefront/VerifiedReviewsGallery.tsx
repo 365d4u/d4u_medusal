@@ -7,6 +7,8 @@ import type { VerifiedReviewItem } from '@/lib/storefront-api'
 import {
   filterDisplayableReviews,
   formatRelativeReviewDate,
+  formatReviewMetaLine,
+  formatReviewSourcePlatformLabel,
   resolveReviewDisplayTitle,
   resolveReviewMediaKind,
   resolveReviewRatingDisplay,
@@ -257,6 +259,13 @@ export function VerifiedReviewsGallery({ reviews }: VerifiedReviewsGalleryProps)
             <div className="flex gap-3.5 sm:gap-4 lg:gap-5 items-stretch">
               {cleanReviews.map((review) => {
                 const relDate = formatRelativeReviewDate(review.reviewDate)
+                const sourceLabel = formatReviewSourcePlatformLabel(
+                  review.sourcePlatform
+                )
+                const metaLabel = formatReviewMetaLine(
+                  relDate,
+                  review.sourcePlatform
+                )
                 const displayTitle = resolveReviewDisplayTitle(
                   review.title,
                   review.reviewerName
@@ -331,13 +340,24 @@ export function VerifiedReviewsGallery({ reviews }: VerifiedReviewsGalleryProps)
                       </p>
                     </div>
 
-                    <div className="border-t border-[#ECE9E2] pt-3.5 mt-auto flex items-center justify-between gap-2.5">
-                      <span className="text-[13px] font-semibold text-[#111111] truncate">
+                    <div
+                      className={`border-t border-[#ECE9E2] pt-3.5 mt-auto flex items-center justify-between gap-x-2.5 ${
+                        sourceLabel ? 'flex-wrap gap-y-0.5' : ''
+                      }`}
+                    >
+                      <span
+                        className={`text-[13px] font-semibold text-[#111111] truncate ${
+                          sourceLabel ? 'max-w-full shrink-0' : ''
+                        }`}
+                      >
                         {review.reviewerName}
                       </span>
-                      {relDate ? (
-                        <span className="text-[11.5px] text-[#737373] shrink-0 tabular-nums">
-                          {relDate}
+                      {metaLabel ? (
+                        <span
+                          data-review-meta-line="true"
+                          className="text-[11.5px] text-[#737373] shrink-0 tabular-nums"
+                        >
+                          {metaLabel}
                         </span>
                       ) : null}
                     </div>
@@ -428,16 +448,27 @@ export function VerifiedReviewsGallery({ reviews }: VerifiedReviewsGalleryProps)
                     </p>
                   </div>
 
-                  <div className="border-t border-[#ECE9E2] pt-4 flex items-center justify-between gap-3">
-                    <span className="text-[13.5px] font-semibold text-[#111111] truncate">
-                      {selectedReview.reviewerName}
-                    </span>
-                    {formatRelativeReviewDate(selectedReview.reviewDate) ? (
-                      <span className="text-[12px] text-[#737373] shrink-0 tabular-nums">
-                        {formatRelativeReviewDate(selectedReview.reviewDate)}
-                      </span>
-                    ) : null}
-                  </div>
+                  {(() => {
+                    const selectedMetaLabel = formatReviewMetaLine(
+                      formatRelativeReviewDate(selectedReview.reviewDate),
+                      selectedReview.sourcePlatform
+                    )
+                    return (
+                      <div className="border-t border-[#ECE9E2] pt-4 flex items-center justify-between gap-3">
+                        <span className="text-[13.5px] font-semibold text-[#111111] truncate">
+                          {selectedReview.reviewerName}
+                        </span>
+                        {selectedMetaLabel ? (
+                          <span
+                            data-review-meta-line="true"
+                            className="text-[12px] text-[#737373] shrink-0 tabular-nums"
+                          >
+                            {selectedMetaLabel}
+                          </span>
+                        ) : null}
+                      </div>
+                    )
+                  })()}
                 </div>
               </div>
             ) : null}

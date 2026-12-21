@@ -1,7 +1,24 @@
 import { randomUUID } from 'node:crypto'
+import { metaFbc } from '../../shared/contracts'
 import { database } from '../payment-shared/security'
 import type { AttributionSnapshot, AttributionTouch, StandardTrackingEvent, TrackingAttributionRecord,
   TrackingEntityType, TrackingOutboxEvent } from '../../shared/contracts'
+
+// Server-only JSONB fields. The Store parsers do not accept either key from clients.
+export interface TrackingClient {
+  client_ip_address?: string
+  client_user_agent?: string
+}
+
+// Request context travels separately from attribution. In particular a payment
+// submission can keep attribution empty without losing its own transport hints.
+export type TrackingPayload = StandardTrackingEvent & { client?: TrackingClient }
+
+export function publicTouch(touch?: AttributionTouch & TrackingClient | null) {
+  if (!touch) return touch
+  const {client_ip_address,client_user_agent,...source} = touch
+  return source
+}
 
 export interface TrackingDatabase {
   query<T extends Record<string,any> = Record<string,any>>(sql: string, params?: any[]): Promise<{ rows: T[] }>
@@ -25,9 +42,14 @@ export function snapshot(record?: TrackingAttributionRecord): AttributionSnapsho
 // The conflict row lock serializes concurrent arrivals. Keep the denormalized
 // dimensions on the exact same branch as their JSON touch.
 const immutable = "a.source_locked AND (a.crm_contact_id IS NOT NULL OR a.entity_type IN ('custom_order','order','invoice'))"
+// An SDK cookie or server hint may arrive just after its source. On equal
+// timestamps, only allow enrichment of that same touch, never reattribute it.
+const sourceFields = (row: string) =>
+  `(${row}.last_touch_json - ARRAY['fbp','fbc','ttp','client_ip_address','client_user_agent'])`
 const advance = `EXCLUDED.last_touch_json IS NOT NULL AND (a.last_touch_json IS NULL OR
   a.last_touch_json->>'captured_at' IS NULL OR
-  EXCLUDED.last_touch_json->>'captured_at' > a.last_touch_json->>'captured_at')`
+  EXCLUDED.last_touch_json->>'captured_at' > a.last_touch_json->>'captured_at' OR
+  ${sourceFields('EXCLUDED')} = ${sourceFields('a')})`
 const firstColumns = ['first_touch_json',...first.map(k=>'first_'+k)]
 const lastColumns = ['last_touch_json',...last.map(k=>'last_'+k)]
 const dimensions = [...firstColumns,...lastColumns,...clicks]
@@ -75,7 +97,10 @@ export async function inheritRegistrationAttribution(db: TrackingDatabase, anony
 }
 
 export async function mergeAttribution(db: TrackingDatabase, target: TrackingTarget, input: AttributionSnapshot, lock = false) {
-  const f = input.first_touch, l = input.last_touch ?? f
+  const f = input.first_touch, touch = input.last_touch ?? f
+  // Save the click's time before a later non-Meta touch advances captured_at.
+  const fbc = touch?.fbclid && metaFbc(touch)
+  const l = fbc && touch?.fbc !== fbc ? {...touch,fbc} : touch
   const json = (touch?: AttributionTouch | null) => touch ? JSON.stringify(touch) : null
   const result = await db.query<TrackingAttributionRecord>(mergeSql,[
     randomUUID(),target.entity_type,target.entity_id,target.customer_id,input.anonymous_id,input.crm_contact_id,
@@ -85,7 +110,7 @@ export async function mergeAttribution(db: TrackingDatabase, target: TrackingTar
   return result.rows[0] ?? await attribution(db,target.entity_type,target.entity_id)
 }
 
-export async function enqueue(db: TrackingDatabase, target: TrackingTarget, event: StandardTrackingEvent) {
+export async function enqueue(db: TrackingDatabase, target: TrackingTarget, event: TrackingPayload) {
   const {event_id,event_name,source,order_type,payment_stage,currency,value_cents} = event
   const result = await db.query(`INSERT INTO d4u_tracking_outbox_event
     (id,event_id,event_name,source,entity_type,entity_id,customer_id,order_type,payment_stage,currency,value_cents,payload_json)
@@ -96,7 +121,10 @@ export async function enqueue(db: TrackingDatabase, target: TrackingTarget, even
 }
 
 export function publicEvent({lease_token,...row}: TrackingOutboxEvent & { lease_token?: string }): TrackingOutboxEvent {
-  return {...row,value_cents:row.payload_json.value_cents}
+  const {attribution,client,...event} = row.payload_json as TrackingPayload
+  return {...row,value_cents:event.value_cents,payload_json:{...event,attribution:{
+    ...attribution,last_touch:publicTouch(attribution.last_touch),
+  }}}
 }
 
 export default class TrackingService {
@@ -105,5 +133,5 @@ export default class TrackingService {
   merge(target: TrackingTarget, input: AttributionSnapshot, lock = false) {
     return mergeAttribution(this.db,target,input,lock)
   }
-  enqueue(target: TrackingTarget, event: StandardTrackingEvent) { return enqueue(this.db,target,event) }
+  enqueue(target: TrackingTarget, event: TrackingPayload) { return enqueue(this.db,target,event) }
 }

@@ -195,15 +195,15 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     )
     assert.equal(
       resolveWhatsHotViewAllHref(
-        { key: 'new-arrival-2026', moreHref: '/shop?tag=new-arrival-2026' },
+        { key: 'new-arrival-2026', moreHref: '/shop?tag=new-arrival-2026&sort=date' },
         '/shop',
         'tag'
       ),
-      '/shop?tag=new-arrival-2026'
+      '/shop?tag=new-arrival-2026&sort=date'
     )
     assert.equal(
       resolveWhatsHotViewAllHref({ key: 'lady', moreHref: '' }, '/shop', 'tag'),
-      '/shop?tag=lady'
+      '/shop?tag=lady&sort=date'
     )
     assert.equal(
       resolveWhatsHotViewAllHref(
@@ -211,7 +211,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
         '/shop',
         'collection'
       ),
-      '/shop?collection=3d-twine'
+      '/shop?collection=3d-twine&sort=date'
     )
   })
 

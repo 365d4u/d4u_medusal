@@ -14,6 +14,10 @@ import {
   lookupLegacyCustomCategoryPath,
   stripLegacyPersonalizedSuffix,
 } from './custom-taxonomy-map.ts'
+import {
+  normalizeReviewSourcePlatform,
+  type ReviewSourcePlatform,
+} from './customer-says.ts'
 import { normalizeFavoritesCount } from './format.ts'
 import {
   decodeHtmlEntities,
@@ -270,6 +274,7 @@ export interface PublicStoreReview {
   title: string | null
   content: string
   reviewDate: string | null
+  sourcePlatform?: ReviewSourcePlatform | null
   media: PublicMediaAttachment[]
   helpfulCount: number
 }
@@ -2891,6 +2896,8 @@ export async function fetchStoreReviewsDetailed(
         ? rawId
         : `rev-${reviews.length + 1}`
 
+    const sourcePlatform = normalizeReviewSourcePlatform(r.source_platform)
+
     reviews.push({
       id: safeId,
       reviewerName: sanitizePublicDisplayName(
@@ -2901,6 +2908,7 @@ export async function fetchStoreReviewsDetailed(
       title,
       content,
       reviewDate: asPublicDateText(r.review_date),
+      ...(sourcePlatform ? { sourcePlatform } : {}),
       media: projectPublicMediaList(r.media),
       helpfulCount: parseNonNegInt(r.helpful_count) ?? 0,
     })

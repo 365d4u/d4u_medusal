@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ArrowRight, Mail, MessageCircle, Package } from 'lucide-react'
@@ -109,7 +110,7 @@ export default function TradeInProgramPage() {
               <span>Check Eligibility</span>
               <ArrowRight aria-hidden="true" className="h-4 w-4" />
             </Link>
-            <a
+            <TrackedContactLink placement="trade_in"
               href={SITE_CONTACT_CONFIG.imessageSms.href}
               className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
             >
@@ -118,8 +119,8 @@ export default function TradeInProgramPage() {
                 {SITE_CONTACT_CONFIG.imessageSms.label}{' '}
                 {SITE_CONTACT_CONFIG.imessageSms.displayValue}
               </span>
-            </a>
-            <a
+            </TrackedContactLink>
+            <TrackedContactLink placement="trade_in"
               href={SITE_CONTACT_CONFIG.whatsapp.href}
               target="_blank"
               rel="noopener noreferrer"
@@ -130,14 +131,14 @@ export default function TradeInProgramPage() {
                 {SITE_CONTACT_CONFIG.whatsapp.label}{' '}
                 {SITE_CONTACT_CONFIG.whatsapp.displayValue}
               </span>
-            </a>
-            <a
+            </TrackedContactLink>
+            <TrackedContactLink placement="trade_in"
               href={SITE_CONTACT_CONFIG.email.href}
               className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
             >
               <Mail aria-hidden="true" className="h-4 w-4" />
               <span>{SITE_CONTACT_CONFIG.email.displayValue}</span>
-            </a>
+            </TrackedContactLink>
           </div>
         </div>
       </section>

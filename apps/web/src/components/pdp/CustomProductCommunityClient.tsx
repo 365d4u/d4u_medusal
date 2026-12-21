@@ -50,7 +50,10 @@ import {
   resolveCustomProductPricingDisplay,
   type StoreCustomProductPricing,
 } from '@/lib/custom-product-pricing'
-import { resolveReviewDisplayTitle } from '@/lib/customer-says'
+import {
+  formatReviewMetaLine,
+  resolveReviewDisplayTitle,
+} from '@/lib/customer-says'
 import {
   invalidateFeedbackSessionCache,
   probeFeedbackSession,
@@ -79,7 +82,7 @@ import {
   type SessionPrefillResult,
 } from '@/lib/pdp-reviews-qa'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
-import { navigateRespectingPrivacyBoundary, trackLead } from '@/lib/tracking'
+import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 
 export type CustomPdpCommunityTab = 'comments' | 'how-to-start' | 'faq' | 'reviews'
 
@@ -1039,7 +1042,10 @@ export function CustomProductCommunityClient({
       items: review.media,
       index: startIndex,
       authorName: review.reviewerName,
-      dateLabel: formatDateLabel(review.reviewDate),
+      dateLabel: formatReviewMetaLine(
+        formatDateLabel(review.reviewDate),
+        review.sourcePlatform
+      ),
       rating: review.rating,
       title: resolveReviewDisplayTitle(review.title, review.reviewerName),
       content: review.content,
@@ -1723,12 +1729,6 @@ export function CustomProductCommunityClient({
                       setHowToStartQuoteOpen(false)
                       return
                     }
-                    trackLead?.({
-                      leadType: 'custom_inquiry',
-                      channel: 'how_to_start_quote_cta',
-                      productId,
-                      pageType: 'pdp_custom',
-                    })
                     syncHowToStartQuotePlacement()
                     notifyContactMenuOpened('pdp_how_to_start_quote_cta')
                     setHowToStartQuoteOpen(true)
@@ -1749,6 +1749,8 @@ export function CustomProductCommunityClient({
                     }`}
                   >
                     <ContactChannelMenuPanel
+                    trackingPlacement="pdp_custom_how_to_start"
+                    productHandle={productHandle}
                       id={howToStartQuotePanelId}
                       panelRef={howToStartQuotePanelRef}
                       bodyRef={howToStartQuoteBodyRef}
@@ -2066,6 +2068,10 @@ export function CustomProductCommunityClient({
               >
                 {curatedReviews.map((review) => {
                   const dateLabel = formatDateLabel(review.reviewDate)
+                  const metaLabel = formatReviewMetaLine(
+                    dateLabel,
+                    review.sourcePlatform
+                  )
                   const displayTitle = resolveReviewDisplayTitle(
                     review.title,
                     review.reviewerName
@@ -2082,7 +2088,7 @@ export function CustomProductCommunityClient({
                         className="rounded-2xl border border-[#E5E2DC] bg-white p-5 flex flex-col justify-between gap-4 min-w-0"
                       >
                         <div className="space-y-2.5 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                             {review.rating !== null ? (
                               <ObsidianStars
                                 rating={review.rating}
@@ -2093,9 +2099,12 @@ export function CustomProductCommunityClient({
                                 Verified Client
                               </span>
                             )}
-                            {dateLabel ? (
-                              <span className="text-[12px] text-[#8A8680] tabular-nums">
-                                {dateLabel}
+                            {metaLabel ? (
+                              <span
+                                data-review-meta-line="true"
+                                className="text-[12px] text-[#8A8680] tabular-nums"
+                              >
+                                {metaLabel}
                               </span>
                             ) : null}
                           </div>

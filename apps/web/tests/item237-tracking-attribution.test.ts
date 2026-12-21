@@ -207,7 +207,7 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
     assert.equal(touch.referrer, 'https://l.instagram.com/landing')
     assert.equal(touch.captured_at, nowIso)
     assert.equal(touch.fbp, undefined)
-    assert.equal(touch.fbc, undefined)
+    assert.equal(touch.fbc, 'fb.1.' + Date.parse(nowIso) + '.fb_test_123')
     assert.equal(touch.ttp, undefined)
     assert.deepEqual(first.snapshot.last_touch, first.snapshot.first_touch)
 
@@ -1208,7 +1208,7 @@ describe('Item 237 Wave 2B: Core Dispatcher, Server-Event Guards, & Anti-Vendor-
     assert.ok(trackViewItem({ productId: 'p1', handle: 'cuban', title: 'Cuban', isCustomQuote: false, variantId: 'v1', priceCents: 45_000 }, opts))
     assert.ok(trackSearch({ query: 'Cuban Chain', pageType: 'search' }, opts))
     assert.ok(trackAddToWishlist({ productId: 'p1', variantId: 'v1', priceCents: 45_000 }, opts))
-    assert.ok(trackLead({ leadType: 'newsletter', channel: 'email' }, opts))
+    assert.ok(trackLead({ leadType: 'product_question', placement: 'qa_modal' }, opts))
     assert.ok(trackAddToCart({ cartId: 'c1', productId: 'p1', variantId: 'v1', sku: 'SKU-1', quantity: 2, unitPriceCents: 45_000 }, opts))
     assert.ok(trackBeginCheckout({ cartId: 'c1', items: [{ item_id: 'v1', quantity: 2, price_cents: 45_000 }], totalCents: 90_000 }, opts))
     assert.ok(trackPaymentCardViewed({ kind: 'invoice', cardRef: 'ord_inv_1', amountCents: 85_000 }, opts))
@@ -2750,4 +2750,38 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
       else delete (globalThis as Record<string, unknown>).window
     }
   })
+})
+
+it('retains entire mixed-case Meta clicks through the cookie budget and reads late SDK cookies', () => {
+  const cookies = createMemoryCookieStore({initial:{_fbc:'fb.1.1767225600123.stale'}})
+  const nowIso = '2026-01-03T00:00:01.123Z'
+  const id = 'IwY2xjawAbCdEf123-_XYZ'.padEnd(512,'x')
+  const expected = 'fb.1.' + Date.parse(nowIso) + '.' + id
+  const search = new URLSearchParams({fbclid:id,gclid:'a'.repeat(512),ttclid:'b'.repeat(512),
+    wbraid:'w'.repeat(512),gbraid:'g'.repeat(512),utm_content:'c'.repeat(256)})
+  const {snapshot} = captureAttribution({pathname:'/shop',search:'?'+search,cookies,nowIso})
+  assert.equal(snapshot.last_touch?.fbclid,id)
+  assert.equal(snapshot.last_touch?.fbc,expected)
+  assert.ok(encodeURIComponent(cookies.jar.get(ATTR_COOKIE_NAME)!).length <= MAX_ATTR_COOKIE_ENCODED_BYTES)
+  cookies.jar.set('_fbp','fb.1.1767225600123.123456789')
+  cookies.jar.set('_fbc','fb.1.1767225600123.'+id)
+  const later = getAttributionSnapshot(cookies)
+  assert.equal(later.last_touch?.fbp,cookies.jar.get('_fbp'))
+  assert.equal(later.last_touch?.fbc,expected)
+  assert.equal(parseStoreTrackingAttribution(later).last_touch?.fbclid,id)
+  const invalid = captureAttribution({pathname:'/shop',search:'?fbclid='+id+'X',cookies:createMemoryCookieStore(),nowIso})
+  assert.equal(invalid.snapshot.last_touch?.fbclid,undefined)
+  assert.equal(invalid.snapshot.last_touch?.fbc,undefined)
+})
+
+it('keeps the original click time across updated campaign tags and stale cookies on later visits', () => {
+  const cookies = createMemoryCookieStore({initial:{_fbc:'fb.1.1767225600123.stale'}})
+  const id = 'IwY2xjawAbCdEf123-_XYZ'
+  const capture = (search: string, day: number) => captureAttribution({
+    pathname:'/shop',search,cookies,nowIso:'2026-01-0'+day+'T00:00:01.123Z',
+  }).snapshot.last_touch
+  const first = capture('?fbclid='+id,2)
+  assert.equal(capture('?fbclid='+id+'&utm_source=paid',3)?.fbc,first?.fbc)
+  assert.equal(capture('?utm_source=search',4)?.fbc,first?.fbc)
+  assert.equal(capture('?fbclid=New',5)?.fbc,'fb.1.'+Date.parse('2026-01-05T00:00:01.123Z')+'.New')
 })

@@ -3,6 +3,7 @@ import {
   createDebugConsoleAdapter,
   createFirstPartyStoreAdapter,
   createGa4Adapter,
+  createMetaPixelAdapter,
   createZernioWebAdapter,
   hasReservedServerEventIdPrefix,
   isPaymentCardIsolatedEvent,
@@ -16,7 +17,7 @@ import {
 } from './attribution.ts'
 import {
   ALLOWED_STORE_METADATA_KEYS,
-  trackingText,
+  trackingMetadataValue,
   type DispatchedWebEvent,
   type StoreAttributionSnapshot,
   type StoreEventMetadata,
@@ -57,6 +58,7 @@ function ensureDefaultAdaptersInitialized(): DispatcherState {
       createDebugConsoleAdapter(),
       createZernioWebAdapter(),
       createGa4Adapter(),
+      createMetaPixelAdapter(),
       createClarityAdapter(),
     ]
     state.initialized = true
@@ -155,10 +157,10 @@ function sanitizeStoreMetadata(
       if (clean) out[key] = clean
       continue
     }
-    const trimmed = typeof val === 'string' ? val.trim().slice(0, 128) : ''
+    const trimmed = typeof val === 'string' ? val.trim() : ''
     if (!trimmed) continue
     try {
-      out[key] = trackingText(trimmed, 128)
+      out[key] = trackingMetadataValue(key, trimmed)
     } catch {
       // Drop invalid metadata field cleanly.
     }
@@ -214,7 +216,7 @@ export function track(
   try {
     const rawName: unknown = input?.event_name
     if (
-      !isStoreTrackingEventName(rawName) ||
+      (rawName !== 'newsletter_signup' && !isStoreTrackingEventName(rawName)) ||
       isServerAuthoritativeEventName(rawName)
     ) {
       return null
@@ -253,6 +255,7 @@ export function track(
         : new Date(now).toISOString()
 
     const cleanMetadata = sanitizeStoreMetadata(input.metadata)
+    if (rawName === 'contact' && (!cleanMetadata.channel || !cleanMetadata.placement)) return null
     const shouldIsolateAttribution =
       Boolean(input.isolated_attribution) ||
       isPaymentCardIsolatedEvent(rawName, cleanMetadata)
@@ -286,6 +289,7 @@ export function track(
     const state = ensureDefaultAdaptersInitialized()
     for (const adapter of state.adapters) {
       try {
+        if (rawName === 'newsletter_signup' && adapter.name !== 'ga4') continue
         if (!adapter.isEnabled()) continue
         const result = adapter.track(event)
         if (result && typeof (result as Promise<void>).catch === 'function') {

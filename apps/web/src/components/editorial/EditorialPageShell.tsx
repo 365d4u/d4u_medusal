@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { ChevronRight, Mail, MessageCircle, ArrowUpRight } from 'lucide-react'
@@ -230,13 +231,13 @@ export function EditorialPageShell({
                   <MessageCircle aria-hidden="true" className="h-4 w-4" />
                   <span>Contact Support</span>
                 </Link>
-                <a
+                <TrackedContactLink placement="editorial_help"
                   href={SITE_CONTACT_CONFIG.email.href}
                   className="inline-flex items-center gap-2 rounded-full border border-[#D4D4D4] bg-white px-5 py-2.5 text-[14px] font-medium text-[#111111] no-underline hover:border-[#0B0B0B] transition-colors"
                 >
                   <Mail aria-hidden="true" className="h-4 w-4" />
                   <span>{SITE_CONTACT_CONFIG.email.displayValue}</span>
-                </a>
+                </TrackedContactLink>
                 <Link
                   href="/account/custom-orders"
                   prefetch={false}

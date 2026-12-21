@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { EditorialCallout, EditorialSection } from '@/components/editorial/EditorialBlocks'
@@ -211,12 +212,12 @@ export default function ShippingPolicyPage() {
         </p>
         <p className="m-0">
           For shipping fee confirmation or special delivery requests, please contact{' '}
-          <a
+          <TrackedContactLink placement="policy"
             href={SITE_CONTACT_CONFIG.email.href}
             className="font-medium text-[#0B0B0B] underline underline-offset-4"
           >
             {SITE_CONTACT_CONFIG.email.displayValue}
-          </a>
+          </TrackedContactLink>
           .
         </p>
       </EditorialSection>

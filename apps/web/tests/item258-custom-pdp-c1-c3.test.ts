@@ -1074,6 +1074,10 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
 
       if (url.pathname.startsWith('/store/catalog/products/')) {
         const handle = decodeURIComponent(url.pathname.slice('/store/catalog/products/'.length))
+        if (handle === 'legacy-ring-alias') {
+          res.end(JSON.stringify({ redirect_to: '/product/jigg-custom-brush-name-pendant' }))
+          return
+        }
         const found = PRODUCTS_BY_HANDLE[handle]
         if (!found) {
           res.statusCode = 404
@@ -1406,6 +1410,21 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
     assert.equal(metrics.blurCount, 0, `${label}: expected zero backdrop-blur`)
   }
 
+  it('preserves campaign IDs on legacy shortcuts and pre-stream alias redirects', async () => {
+    const campaign = new URLSearchParams({
+      utm_source: 'ig', utm_medium: 'social', utm_content: 'abc', utm_term: 'jewelry', utm_id: 'id',
+      utm_campaign: 'A&B', ad_id: 'a', adset_id: 'b', campaign_id: 'c',
+      fbclid: 'IwY2xjawAbCdEf123-_XYZ' + 'x'.repeat(380), gclid: 'g'.repeat(300), gbraid: 'gb', wbraid: 'wb', ttclid: 'tt',
+    })
+    for (const path of ['/ready-to-ship', '/list', '/brand/demo', '/product-tag/ring', '/product/legacy-ring-alias']) {
+      const response = await fetch(origin + path + '?' + campaign + '&token=private', { redirect: 'manual' })
+      assert.equal(response.status, 308, path)
+      const location = new URL(response.headers.get('location')!, origin)
+      for (const [key, value] of campaign) assert.equal(location.searchParams.get(key), value, path + ' ' + key)
+      assert.equal(location.searchParams.has('token'), false)
+    }
+  })
+
   it('P1-1 + P1-2 + P2-1: verifies 32-row live HTTP single-hop 308 matrix (trailing slashes, 41-map, multi-level, query preservation, open-redirect guard, active others-pendant 200)', async () => {
     // 1. Active canonical `high-custom/pendant/others-pendant` must return HTTP 200 directly
     const activeOthersRes = await fetch(
@@ -1684,13 +1703,12 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       )
 
       // P2-11: Rapid 45ms double-click on primary Get Price keeps menu open and avoids re-firing lead
-      const leadRequests: string[] = []
+      const conversions: {event_name:string;metadata:Record<string,string>}[] = []
       const onTrackReq = (req: import('playwright').Request) => {
         if (req.method() === 'POST' && req.url().includes('/tracking')) {
           const post = req.postData() ?? ''
-          if (post.includes('lead') || post.includes('custom_inquiry')) {
-            leadRequests.push(post)
-          }
+          const parsed = JSON.parse(post || '{}')
+          if (['lead', 'contact'].includes(parsed.event_name)) conversions.push(parsed)
         }
       }
       page.on('request', onTrackReq)
@@ -1712,10 +1730,7 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         'true',
         'aria-expanded must remain true after 45ms double-click'
       )
-      assert.ok(
-        leadRequests.length <= 1,
-        `45ms double-click must not duplicate lead events, got ${leadRequests.length}`
-      )
+      assert.equal(conversions.length, 0, 'opening a quote menu is not a conversion')
       // After 350ms guard expires, clicking trigger closes menu cleanly
       await page.mouse.click(gpBox.x + gpBox.width / 2, gpBox.y + gpBox.height / 2)
       await page.waitForFunction(
@@ -1739,7 +1754,6 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       const stickyCta = stickyBar.locator('[data-pdp-sticky-cta="true"]')
       const scBox = await stickyCta.boundingBox()
       assert.ok(scBox)
-      leadRequests.length = 0
       await page.mouse.click(scBox.x + scBox.width / 2, scBox.y + scBox.height / 2)
       await page.waitForTimeout(45)
       await page.mouse.click(scBox.x + scBox.width / 2, scBox.y + scBox.height / 2)
@@ -1750,7 +1764,18 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
         true,
         '45ms rapid double-click on sticky Get Price must keep menu open'
       )
-      assert.ok(leadRequests.length <= 1)
+      assert.equal(conversions.length, 0)
+      const whatsapp = page.getByTestId('pdp-sticky-quote-channel-whatsapp')
+      await whatsapp.evaluate(anchor => anchor.addEventListener('click', e => e.preventDefault(), { once: true }))
+      const sent = page.waitForRequest(req => req.url().includes('/api/tracking/events') &&
+        req.method() === 'POST' && req.postDataJSON().event_name === 'contact')
+      await whatsapp.click()
+      await sent
+      assert.equal(conversions.length, 1)
+      assert.deepEqual(conversions[0].metadata, {
+        channel: 'whatsapp', placement: 'pdp_custom_sticky', product_id: 'prod_jigg_custom',
+        page_type: 'pdp_custom', product_handle: 'jigg-custom-brush-name-pendant',
+      })
       page.off('request', onTrackReq)
       await page.keyboard.press('Escape')
       await page.evaluate(() => window.scrollTo(0, 0))

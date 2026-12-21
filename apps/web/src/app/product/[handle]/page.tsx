@@ -1,3 +1,4 @@
+import { withCampaign } from '@/lib/custom-taxonomy-map'
 import { Suspense } from 'react'
 import type { Metadata } from 'next'
 import { headers } from 'next/headers'
@@ -89,7 +90,7 @@ export default async function ProductDetailPage({
   // above-the-fold hero + JSON-LD are never blocked by policies or `no-store` discussion.
   const resolution = await loadCachedProductDetail(handle, cartSalesChannelId)
   if (resolution.kind === 'redirect') {
-    permanentRedirect(resolution.destination)
+    permanentRedirect(withCampaign(resolution.destination, rawSearch))
   }
   if (resolution.kind === 'not_found') {
     notFound()

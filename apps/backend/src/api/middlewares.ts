@@ -121,6 +121,8 @@ export default defineMiddlewares({ routes: [
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
   { matcher: '/admin/catalog-cli/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
+  { matcher: '/admin/catalog-cli/reviews/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
+  { matcher: '/admin/catalog-cli/daily/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: /^\/admin(?!\/catalog-cli(?:\/|$))(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
   { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [validateNativeProductVideos] },
   { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },

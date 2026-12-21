@@ -43,12 +43,17 @@ export async function cliIdentity(config: IamConfig, token?: string) {
   const person = directory.people.get(session.openId)
   if (!person?.userId || person.userId !== session.context.actor_id) return
   const access = effective(directory, person)
-  if (!access.enabled) return
+  if (person.status !== 'active' && !access.isSuperAdmin) return
+  const domains: CliStaffUser['cli_domains'] = []
+  const products = access.isSuperAdmin || access.permissions.includes('products')
+  if (products) domains.push('catalog')
+  if (access.isSuperAdmin || access.permissions.includes('reviews')) domains.push('reviews')
+  if (products || access.permissions.includes('store-settings')) domains.push('daily')
   const user: CliStaffUser = {
     user_id: person.userId, name: person.name, open_id: person.openId,
     department_names: person.departmentIds.flatMap(id => directory.departments.get(id)?.name ?? []),
     is_super_admin: access.isSuperAdmin, permissions: access.permissions,
-    cli_domains: access.isSuperAdmin || access.permissions.includes('products') ? ['catalog'] : [],
+    cli_domains: domains,
   }
   return { user, expires_at: session.expiresAt }
 }

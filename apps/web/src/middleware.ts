@@ -1,9 +1,17 @@
+import { PDP_CAMPAIGN_HEADER, withCampaign } from '@/lib/custom-taxonomy-map'
 import { NextResponse, type NextRequest } from 'next/server'
 import { invoiceReturnToken } from '@/lib/invoice-return-redirect'
 import { resolveLegacyInvoicePath } from '@/lib/invoice-bff'
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
+  // Layouts cannot read searchParams. Overwrite any client-supplied header and
+  // carry only campaign parameters into the pre-stream document redirect.
+  if (pathname.startsWith('/product/')) {
+    const headers = new Headers(request.headers)
+    headers.set(PDP_CAMPAIGN_HEADER, withCampaign('/', request.nextUrl.searchParams).slice(1))
+    return NextResponse.next({ request: { headers } })
+  }
   const payit = /^\/payit\/(\d+)\/([^/]+)\/?$/.exec(pathname)
   if (pathname.startsWith('/payit/')) {
     const headers = new Headers(request.headers)
@@ -29,4 +37,4 @@ export async function middleware(request: NextRequest) {
   return NextResponse.next({ request: { headers } })
 }
 
-export const config = { matcher: ['/pay/:token', '/payit/:number/:key'], runtime: 'nodejs' }
+export const config = { matcher: ['/product/:handle', '/pay/:token', '/payit/:number/:key'], runtime: 'nodejs' }

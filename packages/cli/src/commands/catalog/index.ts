@@ -8,7 +8,7 @@ import {
 } from '../../../../contracts/src/catalog-cli'
 import { api, asJson, output, readJson, saveJson, type Api } from '../../runtime'
 import { UpgradeRequired } from '../../version'
-import { assets, checkMediaTools, mediaTools, resolveMedia, type MediaReport } from './media'
+import { assets, checkMediaTools, mediaTools, resolveMedia, type MediaReport } from '../media'
 
 const batch = '.d4u-last-push.json'
 const next = 'd4u catalog publish --from ' + batch + ' --yes'

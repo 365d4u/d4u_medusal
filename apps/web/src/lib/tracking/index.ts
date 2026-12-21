@@ -54,3 +54,4 @@ export {
   type ClarityFunction,
   type ClarityRuntimeOverrides,
 } from './clarity.ts'
+export { trackConfirmedPurchases } from './meta-pixel.ts'

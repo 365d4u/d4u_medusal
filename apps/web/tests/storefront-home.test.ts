@@ -735,7 +735,7 @@ describe('Step 2B-1 v2 1:1 parity projections & catalog shelf BFF', () => {
     assert.equal(okRes.status, 200)
     assert.equal(
       capturedUpstreamUrl,
-      'http://127.0.0.1:9000/store/catalog/products?legacy_collection=cursive&limit=12'
+      'http://127.0.0.1:9000/store/catalog/products?legacy_collection=cursive&sort=date&limit=12'
     )
     const body = (await okRes.json()) as {
       products: Array<Record<string, unknown>>
@@ -869,19 +869,19 @@ describe('Step 2B-1 v2.1 de-WP-ification: Step 2A catalog projection, Custom Quo
   it('builds canonical Step 2A /store/catalog/products shelf query paths for tags and collections', () => {
     assert.equal(
       buildCatalogShelfUpstreamPath('tag', 'new-arrival-2026', 12),
-      '/store/catalog/products?tag=new-arrival-2026&limit=12'
+      '/store/catalog/products?tag=new-arrival-2026&sort=date&limit=12'
     )
     assert.equal(
       buildCatalogShelfUpstreamPath('tag', 'all', 12),
-      '/store/catalog/products?limit=12'
+      '/store/catalog/products?sort=date&limit=12'
     )
     assert.equal(
       buildCatalogShelfUpstreamPath('tag', 'flash-sale', 12),
-      '/store/catalog/products?feed=flash&limit=12'
+      '/store/catalog/products?feed=flash&sort=date&limit=12'
     )
     assert.equal(
       buildCatalogShelfUpstreamPath('collection', '3d-twine', 12),
-      '/store/catalog/products?legacy_collection=3d-twine&limit=12'
+      '/store/catalog/products?legacy_collection=3d-twine&sort=date&limit=12'
     )
   })
 

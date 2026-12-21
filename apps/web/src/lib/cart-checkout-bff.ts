@@ -1,3 +1,4 @@
+import { purchaseSignals, type PurchaseSignal } from './tracking/types.ts'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { installmentIds, installmentMethod, installmentUrl } from './installments.ts'
 import {
@@ -77,6 +78,7 @@ export type CheckoutAction =
     }
 
 export interface CheckoutOrderSummary {
+  tracking_purchases?: PurchaseSignal[]
   id: string
   display_id: string
   total: string
@@ -133,6 +135,7 @@ export interface CheckoutCookiePayload extends CheckoutBinding {
 }
 
 export interface OrderReceiptCookiePayload {
+  tracking_purchases?: PurchaseSignal[]
   id: string
   display_id: string
   total: string
@@ -543,6 +546,7 @@ export function parseStorefrontCheckoutAttemptView(
   }
   if (state === 'completed' || r.order !== undefined) {
     const o = assertRecordKeys(r.order, [
+      'tracking_purchases',
       'id',
       'display_id',
       'total',
@@ -550,6 +554,7 @@ export function parseStorefrontCheckoutAttemptView(
       'status',
     ])
     result.order = {
+      ...(o.tracking_purchases !== undefined && { tracking_purchases: purchaseSignals(o.tracking_purchases) }),
       id: parseNonEmptyString(o.id, 'id'),
       display_id: parseNonEmptyString(o.display_id, 'display_id'),
       total: parseMajorDecimal(o.total, 'total'),

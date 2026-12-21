@@ -53,6 +53,7 @@ export interface InvoicePaymentMethodOption {
 }
 
 export interface PublicInvoiceView {
+  tracking_purchases?: import('./tracking/types.ts').PurchaseSignal[]
   id: string
   display_id: number
   created_at: string

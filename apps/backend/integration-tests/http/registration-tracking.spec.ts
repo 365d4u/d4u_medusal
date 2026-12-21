@@ -52,7 +52,7 @@ medusaIntegrationTestRunner({
       for (const method of ['otp','google']) {
         const anonymous_id = 'visitor_'+method
         const first_touch = {utm_source:'social',utm_medium:'paid',utm_campaign:method,fbclid:'fb_'+method,
-          fbp:'fb.1.100.200',fbc:'fb.1.100.click',ad_id:'ad_'+method}
+          fbp:'fb.1.100.200',fbc:'fb.1.1767225600000.fb_'+method,ad_id:'ad_'+method}
         const last_touch = {utm_source:'search',utm_medium:'cpc',utm_campaign:'later',utm_content:'ring',
           utm_term:'gold',gclid:'google_'+method,ad_id:'last_'+method}
         const source = {anonymous_id,first_touch,last_touch,zernio_visitor_id:'visitor_id'}

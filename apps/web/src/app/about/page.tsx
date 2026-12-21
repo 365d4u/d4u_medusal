@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ArrowRight, Award, Gem, ShieldCheck } from 'lucide-react'
@@ -114,9 +115,9 @@ export default function AboutPage() {
                 and after-sales support for customers in North America and worldwide.{' '}
                 <strong className="text-[#0B0B0B]">365d4u.com</strong> is our official
                 website. For help with an order, email{' '}
-                <a href={SITE_CONTACT_CONFIG.email.href} className="underline">
+                <TrackedContactLink placement="about" href={SITE_CONTACT_CONFIG.email.href} className="underline">
                   {SITE_CONTACT_CONFIG.email.displayValue}
-                </a>
+                </TrackedContactLink>
                 .
               </p>
             </div>

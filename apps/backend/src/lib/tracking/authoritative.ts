@@ -42,10 +42,20 @@ type Receipt = {
   metadata: Record<string,string>
 }
 const prefixes = {standard:'std_pay_',invoice:'inv_pay_',custom:'cst_pay_'}
+export function purchaseEventId(type: TrackingOrderType, id: string) {
+  return prefixes[type] + trackingId(id)
+}
+
+// Bound receipt replays to Meta's browser / server deduplication window.
+export function recentCapture(time: string | Date) {
+  const age = Date.now() - new Date(time).getTime()
+  return age >= -5*60*1000 && age < 48*60*60*1000
+}
+
 export async function recordReceipt(db: TrackingDatabase, target: TrackingTarget, input: Receipt) {
   const {order_type,currency,value_cents,items,payment_stage,refund_id,metadata} = input
   if (!Number.isSafeInteger(value_cents) || value_cents <= 0 || !/^[a-z]{3}$/i.test(currency)) throw new Error('Invalid receipt')
-  const original = prefixes[order_type] + trackingId(input.payment_id)
+  const original = purchaseEventId(order_type,input.payment_id)
   const record = await attribution(db,target.entity_type,target.entity_id)
   const event: StandardTrackingEvent = {
     event_id:refund_id ? 'ref_'+trackingId(refund_id) : original,

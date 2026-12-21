@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
+import { trackConfirmedPurchases } from '@/lib/tracking'
 import { Truck } from 'lucide-react'
 import { formatDateTime, formatMilestoneFundingLabel } from '@/lib/format'
 import { captureBffOrderPaymentIntent } from '@/lib/account-api'
@@ -130,6 +131,11 @@ export function PaymentReturnClient() {
       mountedRef.current = false
     }
   }, [])
+
+  useEffect(() => {
+    // Settled card receipts have server-issued tranche IDs. Never use return URL data.
+    if (phase === 'settled') trackConfirmedPurchases?.(statelessReceipt?.tracking_purchases, true)
+  }, [phase, statelessReceipt])
 
   const verifyCapture = useCallback(async () => {
     // Never overwrite an already settled confirmation for the exact same lookupKey.

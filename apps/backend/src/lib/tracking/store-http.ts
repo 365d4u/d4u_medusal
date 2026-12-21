@@ -1,6 +1,7 @@
+import { isIP } from 'node:net'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
-import TrackingService, { attribution, sessionSource, snapshot, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
+import TrackingService, { attribution, sessionSource, snapshot, type TrackingClient, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
 import { accountIp, requestLimiter } from '../account-rate-limit'
 import { AccountError } from '../../modules/customer-account/errors'
 
@@ -28,6 +29,15 @@ function store(run: (req: MedusaRequest,res: MedusaResponse,actor?: string)=>Pro
   }
 }
 
+// These are delivery hints, never used for authentication or rate limiting.
+function trackingClient(req: MedusaRequest): TrackingClient {
+  const candidates = [req.headers?.['x-forwarded-for'],req.headers?.['x-real-ip'],req.ip]
+  const ip = candidates.flatMap(value=>String(value ?? '').split(','))
+    .map(value=>value.trim()).find(value=>!value.includes('%') && isIP(value))
+  const ua = req.headers?.['user-agent']?.replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim().slice(0,512)
+  return {...(ip && {client_ip_address:ip}),...(ua && {client_user_agent:ua})}
+}
+
 export const storeAttribution = store(async (req,res,actor)=>{
   const {cart_id,customer_id,...input} = parseStoreTrackingAttribution(req.body)
   let target: TrackingTarget
@@ -49,11 +59,15 @@ export const storeAttribution = store(async (req,res,actor)=>{
   const service = req.scope.resolve<TrackingService>('tracking')
   const session = target.entity_type!=='session' && input.anonymous_id
     ? await sessionSource(service.db,input.anonymous_id,actor) : undefined
-  const record = await service.merge(target,session ? {
-    ...input,first_touch:session.first_touch_json ?? input.first_touch,
-    last_touch:input.last_touch ?? session.last_touch_json,
-    zernio_visitor_id:session.zernio_visitor_id ?? input.zernio_visitor_id,
-  } : input)
+  const first_touch = session?.first_touch_json ?? input.first_touch
+  const last = input.last_touch ?? session?.last_touch_json ?? first_touch
+  const client = trackingClient(req)
+  const record = await service.merge(target,{
+    ...input,first_touch,
+    last_touch:last || (target.entity_type==='session' && Object.keys(client).length)
+      ? {...last,...client} : undefined,
+    zernio_visitor_id:session?.zernio_visitor_id ?? input.zernio_visitor_id,
+  })
   return res.json({entity_type:target.entity_type,entity_id:target.entity_id,source_locked:record.source_locked})
 })
 
@@ -73,14 +87,19 @@ async function resolveViewedCard(db: TrackingDatabase, metadata: Record<string,s
 
 export const storeEvent = store(async (req,res,actor)=>{
   const event = parseStoreTrackingEvent(req.body)
-  const allowed = (process.env.ANALYTICS_STORE_OUTBOX_EVENTS ?? 'lead,add_to_cart,begin_checkout,payment_card_viewed')
+  const allowed = (process.env.ANALYTICS_STORE_OUTBOX_EVENTS ?? 'contact,lead,add_to_cart,begin_checkout,add_payment_info,payment_card_viewed')
     .split(',').map(name=>name.trim())
   let queued = false
   if (allowed.includes(event.event_name)) {
     const service = req.scope.resolve<TrackingService>('tracking')
+    const isolated = event.event_name==='payment_card_viewed' || event.metadata.page_type?.startsWith('payment_card')
+    if (isolated) {
+      actor = undefined
+      event.attribution = {}
+    }
     const target: TrackingTarget = actor ? {entity_type:'customer',entity_id:actor,customer_id:actor}
       : {entity_type:'session',entity_id:event.attribution.anonymous_id ?? event.event_id}
-    const prior = await attribution(service.db,target.entity_type,target.entity_id)
+    const prior = !isolated && await attribution(service.db,target.entity_type,target.entity_id)
     if (prior && (!prior.customer_id || prior.customer_id===actor)) {
       const saved = snapshot(prior)
       event.attribution = prior.crm_contact_id ? saved : {...event.attribution,
@@ -90,7 +109,12 @@ export const storeEvent = store(async (req,res,actor)=>{
         zernio_visitor_id:saved.zernio_visitor_id ?? event.attribution.zernio_visitor_id}
     }
     if (event.event_name==='payment_card_viewed') await resolveViewedCard(service.db,event.metadata)
-    queued = await service.enqueue(target,event)
+    if (isolated && event.event_name==='add_payment_info') {
+      event.metadata = {page_type:event.metadata.page_type}
+      event.items = []
+    }
+    const client = !isolated || event.event_name==='add_payment_info' ? trackingClient(req) : {}
+    queued = await service.enqueue(target,Object.keys(client).length ? {...event,client} : event)
   }
   res.status(202).json({event_id:event.event_id,queued})
 })

@@ -1,3 +1,4 @@
+import { REVIEW_SOURCE_PLATFORMS, reviewSourcePlatform } from '../shared/contracts/content-cli'
 import {randomUUID} from 'node:crypto'
 import { availablePlans, installmentProvider } from '../modules/oceanpayment/installments'
 import {MedusaError} from '@medusajs/framework/utils'
@@ -74,8 +75,9 @@ export function validAdminMediaUrl(value: unknown, env: NodeJS.ProcessEnv = proc
   return false
  }
 }
-function publicReview({reviewer_email,email,customer_id,ip_address,...review}: any) {
-  return review
+function publicReview({reviewer_email,email,customer_id,ip_address,source_id,source_platform,...review}: any) {
+  // Both Customer Says and the homepage sample use this public projection.
+  return REVIEW_SOURCE_PLATFORMS.includes(source_platform) ? { ...review, source_platform } : review
 }
 
 export async function publicReviews(kind:'reviews'|'product-reviews'='reviews') {
@@ -137,5 +139,10 @@ export function validateReview(input:any,product=false,priorMedia: readonly {typ
  const media=input.media||[]
  if(!Array.isArray(media)||media.length>(product?20:10)||media.some((m:any)=>!m||!['image','video'].includes(m.type)||typeof m.url!=='string'||
    !(validAdminMediaUrl(m.url)||(/^https?:\/\//.test(m.url)&&priorMedia.some(prior=>prior?.type===m.type&&prior.url===m.url)))))throw bad('Upload review media to the store media library.')
- return {reviewer_name,content,rating,status,review_kind:product?'product-comments':'store-reviews',parent_id:product?String(input.parent_id||''):'',title:String(input.title||'').slice(0,200),product_id:product?String(input.product_id||''):'',review_date:input.review_date&&Number.isFinite(Date.parse(input.review_date))?new Date(input.review_date).toISOString():new Date().toISOString(),media:media.map((m:any)=>({type:m.type,url:m.url})),helpful_count:product?0:Math.max(0,Math.trunc(Number(input.helpful_count)||0))}
+ let platform
+ if (!product) {
+  try { platform = reviewSourcePlatform(input.source_platform) }
+  catch { throw bad('Invalid review source_platform.') }
+ }
+ return {...(platform && {source_platform:platform}),reviewer_name,content,rating,status,review_kind:product?'product-comments':'store-reviews',parent_id:product?String(input.parent_id||''):'',title:String(input.title||'').slice(0,200),product_id:product?String(input.product_id||''):'',review_date:input.review_date&&Number.isFinite(Date.parse(input.review_date))?new Date(input.review_date).toISOString():new Date().toISOString(),media:media.map((m:any)=>({type:m.type,url:m.url})),helpful_count:product?0:Math.max(0,Math.trunc(Number(input.helpful_count)||0))}
 }

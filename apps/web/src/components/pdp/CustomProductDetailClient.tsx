@@ -84,7 +84,6 @@ import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
 import {
   navigateRespectingPrivacyBoundary,
   trackAddToWishlist,
-  trackLead,
   trackViewItem,
 } from '@/lib/tracking'
 
@@ -1767,12 +1766,6 @@ export function CustomProductDetailClient({
                           y: event.clientY,
                         }
                       : null
-                    trackLead?.({
-                      leadType: 'custom_inquiry',
-                      channel: 'custom_quote_cta',
-                      productId: product.id,
-                      pageType: 'pdp_custom',
-                    })
                     syncCustomQuotePlacement()
                     notifyContactMenuOpened('pdp_custom_quote_cta')
                     setCustomQuoteMenuOpen(true)
@@ -1844,6 +1837,8 @@ export function CustomProductDetailClient({
                     }`}
                   >
                     <ContactChannelMenuPanel
+                    trackingPlacement="pdp_custom_quote"
+                    productHandle={product.handle}
                       id={customQuotePanelId}
                       panelRef={customQuotePanelRef}
                       bodyRef={customQuoteBodyRef}
@@ -1954,6 +1949,7 @@ export function CustomProductDetailClient({
 
       {/* Lightweight Scroll-Down Sticky Bottom Action Bar (reuses shared contact menu, zero S2 overlap) */}
       <ProductStickyActionBar
+        productHandle={product.handle}
         visible={stickyBarVisible}
         productId={product.id}
         productTitle={product.title}
@@ -1976,14 +1972,6 @@ export function CustomProductDetailClient({
             ?.scrollIntoView({ behavior: 'smooth' })
         }}
         customQuoteCtaLabel="Get Price"
-        onCustomQuoteClick={() =>
-          trackLead?.({
-            leadType: 'custom_inquiry',
-            channel: 'sticky_custom_quote_cta',
-            productId: product.id,
-            pageType: 'pdp_custom',
-          })
-        }
         savedInWishlist={savedInWishlist}
         favoritesCount={favoritesCount}
         wishlistBusy={wishlistBusy}

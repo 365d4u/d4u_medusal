@@ -75,7 +75,7 @@ import {
   detectApplePaySupport,
   PaymentMethodSelector,
 } from './PaymentMethodSelector'
-import { trackPaymentCardViewed } from '@/lib/tracking'
+import { trackAddPaymentInfo, trackConfirmedPurchases, trackPaymentCardViewed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface CardCheckoutClientProps {
@@ -157,6 +157,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   }, [selectedIds])
 
   useEffect(() => {
+    if (card?.effective_status === 'paid') trackConfirmedPurchases?.(card.receipt?.tracking_purchases, true)
     if (!card || !card.card_no) return
     if (trackedCardNoRef.current === card.card_no) return
     trackedCardNoRef.current = card.card_no
@@ -649,6 +650,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       }
     }
 
+    trackAddPaymentInfo?.({
+      kind: 'custom', amountCents: computedSelection.totalCents, currency: currentCard.currency_code,
+    })
     const sortedSelected = [...currentSelectedIds].sort()
     const fingerprint = JSON.stringify({
       card_no: currentCard.card_no,

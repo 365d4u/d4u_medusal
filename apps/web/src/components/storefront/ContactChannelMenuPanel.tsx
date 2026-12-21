@@ -15,14 +15,14 @@ import {
   useCrispUiState,
   useIsCrispEnabled,
 } from '@/components/chat/CrispChatProvider'
-import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
   FLOATING_CONTACT_CHANNELS,
   SITE_CONTACT_CONFIG,
   type ContactChannelDefinition,
 } from '@/content/pages/contact-config'
 import { openCrispChat } from '@/lib/crisp'
-import { trackLead, type LeadEventType } from '@/lib/tracking'
+import { trackContact } from '@/lib/tracking'
 
 export function ChatBubbleDotsGlyph({
   className,
@@ -106,7 +106,8 @@ export interface ContactChannelMenuPanelProps {
   panelRef?: Ref<HTMLDivElement>
   bodyRef?: Ref<HTMLDivElement>
   heading?: string
-  leadType?: LeadEventType
+  trackingPlacement: string
+  productHandle?: string
   pageType: string
   productId?: string
   testIdPrefix?: string
@@ -134,7 +135,8 @@ export function ContactChannelMenuPanel({
   panelRef,
   bodyRef,
   heading = 'How would you like to reach us?',
-  leadType = 'contact_channel',
+  trackingPlacement,
+  productHandle,
   pageType,
   productId,
   testIdPrefix = 'floating-contact',
@@ -251,8 +253,9 @@ export function ContactChannelMenuPanel({
                 onClick={() => {
                   const opened = openCrispChat()
                   if (opened) {
-                    trackLead({
-                      leadType,
+                    trackContact({
+                      placement: trackingPlacement,
+                      productHandle,
                       channel: 'live_chat',
                       productId,
                       pageType,
@@ -317,9 +320,10 @@ export function ContactChannelMenuPanel({
                   className="mx-5 h-px bg-[#EFECE6]"
                 />
               ) : null}
-              <TrackedLeadAnchor
+              <TrackedContactLink
                 href={channel.href}
-                leadType={leadType}
+                placement={trackingPlacement}
+                productHandle={productHandle}
                 channel={channel.id}
                 productId={productId}
                 pageType={pageType}
@@ -347,7 +351,7 @@ export function ContactChannelMenuPanel({
                   className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
                   strokeWidth={2}
                 />
-              </TrackedLeadAnchor>
+              </TrackedContactLink>
             </div>
           ))}
         </div>

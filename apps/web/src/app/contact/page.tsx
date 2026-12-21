@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { ContactLiveChatCard } from '@/components/chat/ContactLiveChatCard'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
-import { TrackedLeadAnchor } from '@/components/tracking/TrackedLeadLink'
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { CONTACT_CHANNELS, SITE_CONTACT_CONFIG } from '@/content/pages/brand'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
@@ -88,10 +88,10 @@ export default function ContactPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
           <ContactLiveChatCard />
           {CONTACT_CHANNELS.map((channel) => (
-            <TrackedLeadAnchor
+            <TrackedContactLink
               key={channel.id}
               href={channel.href}
-              leadType="contact_channel"
+              placement="contact_page"
               channel={channel.id}
               pageType="contact"
               target={channel.external ? '_blank' : undefined}
@@ -116,7 +116,7 @@ export default function ContactPage() {
               <p className="mt-2.5 mb-0 text-[14px] leading-[1.6] text-[#595959]">
                 {channel.helper}
               </p>
-            </TrackedLeadAnchor>
+            </TrackedContactLink>
           ))}
         </div>
       </section>

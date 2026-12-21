@@ -1,4 +1,5 @@
 import { readBoundedJson } from './bounded-json.ts'
+import { catalogShelfHref, catalogShelfQuery } from './catalog-shelf-query.ts'
 import {
   hasConflictingCustomQuotePricing,
   parseStoreCustomProductPricing,
@@ -10,6 +11,10 @@ import {
   lookupLegacyCustomCategoryPath,
   resolveStaticCanonicalCustomSegments,
 } from './custom-taxonomy-map.ts'
+import {
+  normalizeReviewSourcePlatform,
+  type ReviewSourcePlatform,
+} from './customer-says.ts'
 import { normalizeFavoritesCount, toSafeHttpUrl } from './format.ts'
 import {
   decodeHtmlEntities,
@@ -163,6 +168,7 @@ export interface VerifiedReviewItem {
   title: string | null
   content: string
   reviewDate: string | null
+  sourcePlatform?: ReviewSourcePlatform | null
   mediaType: 'image' | 'video' | 'none'
   mediaUrl: string
   previewImageUrl: string | null
@@ -1376,7 +1382,7 @@ export function projectHomepageSettings(raw: unknown): {
       id: String(rec?.id ?? slug),
       name,
       slug,
-      href: `/shop?collection=${encodeURIComponent(slug)}`,
+      href: catalogShelfHref('collection', slug),
     })
   }
 
@@ -1391,12 +1397,7 @@ export function projectHomepageSettings(raw: unknown): {
       id: String(rec?.id ?? slug),
       name,
       slug,
-      href:
-        slug === 'all'
-          ? '/shop'
-          : slug === 'flash-sale'
-            ? '/shop?sale=flash'
-            : `/shop?tag=${encodeURIComponent(slug)}`,
+      href: catalogShelfHref('tag', slug),
       count: parsePositiveInt(rec?.count) ?? 0,
     })
   }
@@ -1665,6 +1666,8 @@ export function projectHomeReviews(raw: unknown): VerifiedReviewItem[] {
         ? reviewerNameRaw
         : 'Verified Client'
 
+    const sourcePlatform = normalizeReviewSourcePlatform(rec.source_platform)
+
     projected.push({
       id,
       reviewerName,
@@ -1672,6 +1675,7 @@ export function projectHomeReviews(raw: unknown): VerifiedReviewItem[] {
       title,
       content,
       reviewDate: typeof rec.review_date === 'string' ? rec.review_date.trim() : null,
+      ...(sourcePlatform ? { sourcePlatform } : {}),
       mediaType: chosenMediaType,
       mediaUrl: chosenMediaUrl,
       previewImageUrl: primaryImage,
@@ -1782,18 +1786,9 @@ export function buildCatalogShelfUpstreamPath(
   limit = 12
 ): string {
   const safeLimit = Math.max(1, Math.min(24, Math.floor(limit)))
-  const trimmed = key.trim()
-  if (kind === 'tag') {
-    const lower = trimmed.toLowerCase()
-    if (lower === 'all') {
-      return `/store/catalog/products?limit=${safeLimit}`
-    }
-    if (lower === 'flash-sale') {
-      return `/store/catalog/products?feed=flash&limit=${safeLimit}`
-    }
-    return `/store/catalog/products?tag=${encodeURIComponent(trimmed)}&limit=${safeLimit}`
-  }
-  return `/store/catalog/products?legacy_collection=${encodeURIComponent(trimmed)}&limit=${safeLimit}`
+  const params = catalogShelfQuery(kind, key, 'upstream')
+  params.set('limit', String(safeLimit))
+  return `/store/catalog/products?${params}`
 }
 
 export function extractProductsArray(raw: unknown): { items: unknown[]; total: number } {

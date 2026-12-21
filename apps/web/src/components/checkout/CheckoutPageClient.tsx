@@ -53,7 +53,7 @@ import {
 } from '@/lib/cart-api'
 import { COUNTRY_OPTIONS } from '@/lib/countries'
 import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
-import { syncAttributionToBackend, trackBeginCheckout } from '@/lib/tracking'
+import { syncAttributionToBackend, trackBeginCheckout, trackAddPaymentInfo } from '@/lib/tracking'
 import {
   notifyCartSynced,
   submitHostedApplePay,
@@ -987,6 +987,11 @@ export function CheckoutPageClient() {
         }
         activeCartRevision = bound.cart.cart_revision
       }
+
+      trackAddPaymentInfo?.({
+        amountCents: parseMajorToCents(cart.total, { allowZero: true }),
+        currency: cart.currency_code,
+      })
 
       // Step 1: Acknowledge & persist HttpOnly recovery binding BEFORE upstream payment side effect
       await prepareCheckoutPayment({

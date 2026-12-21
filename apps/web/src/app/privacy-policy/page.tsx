@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { EditorialSection } from '@/components/editorial/EditorialBlocks'
@@ -72,12 +73,12 @@ export default function PrivacyPolicyPage() {
           If after you opt-in, you change your mind, you may withdraw your consent for us
           to contact you, for the continued collection, use, or disclosure of your
           information, at any time, by contacting us at{' '}
-          <a
+          <TrackedContactLink placement="policy"
             href={SITE_CONTACT_CONFIG.email.href}
             className="font-medium text-[#0B0B0B] underline underline-offset-4"
           >
             {SITE_CONTACT_CONFIG.email.displayValue}
-          </a>
+          </TrackedContactLink>
           .
         </p>
       </EditorialSection>
@@ -297,12 +298,12 @@ export default function PrivacyPolicyPage() {
           If you would like to access, correct, amend, or delete any personal information
           we have about you, register a complaint, or simply want more information, contact
           our Privacy Compliance Officer at{' '}
-          <a
+          <TrackedContactLink placement="policy"
             href={SITE_CONTACT_CONFIG.email.href}
             className="font-medium text-[#0B0B0B] underline underline-offset-4"
           >
             {SITE_CONTACT_CONFIG.email.displayValue}
-          </a>
+          </TrackedContactLink>
           .
         </p>
       </EditorialSection>

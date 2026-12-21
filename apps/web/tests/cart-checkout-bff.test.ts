@@ -1170,6 +1170,10 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
             order: {
               id: 'order_01DONE',
               display_id: '1042',
+              tracking_purchases: [
+                { event_id: 'std_pay_pay_1', currency: 'USD', value_cents: 39000, content_ids: ['ring'] },
+                { event_id: 'web_untrusted', currency: 'USD', value_cents: 39000, content_ids: ['ring'] },
+              ],
               total: '390.00',
               currency_code: 'usd',
               status: 'pending',
@@ -1208,6 +1212,9 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
     const rcptJson = (await validRcptRes.json()) as { order: OrderReceiptCookiePayload }
     assert.equal(rcptJson.order.display_id, '1042')
     assert.equal(rcptJson.order.total, '390.00')
+    assert.deepEqual(rcptJson.order.tracking_purchases, [
+      { event_id: 'std_pay_pay_1', currency: 'USD', value_cents: 39000, content_ids: ['ring'] },
+    ])
   })
 
   it('allows /account/checkout-resume in sanitizeAccountNextPath and enforces zero session probes or dangerouslySetInnerHTML in Step 2C UI', () => {

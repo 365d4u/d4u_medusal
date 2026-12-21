@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ArrowRight, CheckCircle2, MessageCircle, PackageCheck } from 'lucide-react'
@@ -150,28 +151,28 @@ export default function CustomJewelryProcessPage() {
           </p>
           <p className="m-0">
             Reach us directly via iMessage / SMS at{' '}
-            <a
+            <TrackedContactLink placement="custom_process"
               href={SITE_CONTACT_CONFIG.imessageSms.href}
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
               {SITE_CONTACT_CONFIG.imessageSms.displayValue}
-            </a>
+            </TrackedContactLink>
             , on WhatsApp at{' '}
-            <a
+            <TrackedContactLink placement="custom_process"
               href={SITE_CONTACT_CONFIG.whatsapp.href}
               target="_blank"
               rel="noopener noreferrer"
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
               {SITE_CONTACT_CONFIG.whatsapp.displayValue}
-            </a>
+            </TrackedContactLink>
             , or email{' '}
-            <a
+            <TrackedContactLink placement="custom_process"
               href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
               {SITE_CONTACT_CONFIG.email.displayValue}
-            </a>
+            </TrackedContactLink>
             .
           </p>
         </EditorialCallout>

@@ -1,11 +1,44 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { MedusaError } from '@medusajs/framework/utils'
-import { ContractValidationError, validateCatalogCliHandle } from '../../shared/contracts'
+import { ContractValidationError, validateCatalogCliHandle, type CliDomain, type ContentDomain } from '../../shared/contracts'
 import { directImageUpload } from '../r2-media-upload'
 import { handleR2VideoUpload } from '../r2-video-upload'
 import { cliActor } from './auth'
 import { loadProducts, origins, snapshots, taxonomy } from './reads'
 import { publish, upsert } from './products'
+import { reviews } from './reviews'
+import { daily } from './daily'
+
+const scopes = { catalog: 'admin-product', reviews: 'store-review', daily: 'admin-daily' } as const
+const kinds = { catalog: 'admin', reviews: 'review', daily: 'daily' } as const
+
+function mediaUpload(domain: CliDomain, action: 'prepare' | 'complete', userId: string, body: unknown, res: MedusaResponse) {
+  const { kind, ...data } = (body ?? {}) as Record<string, unknown>
+  const owner = (domain === 'catalog' ? 'catalog-cli:' : 'catalog-cli-' + domain + ':') + userId
+  if (kind === 'image') return directImageUpload(data, res, { scope: scopes[domain], actor_id: owner }, action)
+  if (kind === 'video' && (action === 'complete' || data.content_type === 'video/mp4')) {
+    return handleR2VideoUpload({ action, bytes: data.content_length, receipt: data.upload_ticket },
+      { kind: kinds[domain], actorId: owner }, res, 'catalog')
+  }
+  return res.status(400).json({ message: 'Expected image or MP4 video' })
+}
+
+type ContentAction = 'list' | 'status' | 'upsert' | 'moderate' | 'publish' | 'unpublish' | 'prepare' | 'complete'
+export function contentRoute(domain: ContentDomain, action: ContentAction) {
+  return async (req: MedusaRequest, res: MedusaResponse) => {
+    const actor = cliActor(req)
+    if (!actor) return res.status(401).json({ message: 'CLI authentication required' })
+    if (action === 'prepare' || action === 'complete') return mediaUpload(domain, action, actor.user_id, req.body, res)
+    try {
+      const handler = domain === 'reviews' ? reviews : daily
+      return res.json(await handler(action, actor, req.body, req.query))
+    } catch (error) {
+      if (error instanceof ContractValidationError || (error instanceof MedusaError && error.type === MedusaError.Types.INVALID_DATA))
+        return res.status(400).json({ message: error.message })
+      throw error
+    }
+  }
+}
 
 export function catalogRoute(action: 'whoami' | 'taxonomy' | 'prepare' | 'complete' | 'upsert' | 'status' | 'publish') {
   return async (req: MedusaRequest, res: MedusaResponse) => {
@@ -19,16 +52,8 @@ export function catalogRoute(action: 'whoami' | 'taxonomy' | 'prepare' | 'comple
         case 'taxonomy':
           return res.json(await taxonomy(scope))
         case 'prepare':
-        case 'complete': {
-          const { kind, ...data } = (body ?? {}) as Record<string, unknown>
-          const owner = 'catalog-cli:' + actor.user_id
-          if (kind === 'image') return directImageUpload(data, res, { scope: 'admin-product', actor_id: owner }, action)
-          if (kind === 'video' && (action === 'complete' || data.content_type === 'video/mp4')) {
-            return handleR2VideoUpload({ action, bytes: data.content_length, receipt: data.upload_ticket },
-              { kind: 'admin', actorId: owner }, res, 'catalog')
-          }
-          return res.status(400).json({ message: 'Expected image or MP4 video' })
-        }
+        case 'complete':
+          return mediaUpload('catalog', action, actor.user_id, body, res)
         case 'upsert':
           return res.json(await upsert(scope, actor, body))
         case 'publish':

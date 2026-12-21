@@ -22,7 +22,8 @@ import {
   trackingId,
   trackingText,
   type DispatchedWebEvent,
-  type MetaPixelAdapterConfig,
+  STORE_COMMERCE_EVENTS,
+  trackingMetadataValue,
   type PostHogAdapterConfig,
   type StoreAttributionSnapshot,
   type StoreEventMetadata,
@@ -45,6 +46,8 @@ export const DEFAULT_FIRST_PARTY_FORWARD_EVENTS: ReadonlySet<StoreTrackingEventN
     'search',
     'add_to_wishlist',
     'lead',
+    'contact',
+    'add_payment_info',
     'add_to_cart',
     'begin_checkout',
     'payment_card_viewed',
@@ -145,10 +148,10 @@ function sanitizeMetadataFieldForStore(
   if (key === 'search_term') {
     return sanitizeFreeTextValue(raw, 128)
   }
-  const trimmed = raw.trim().slice(0, 128)
+  const trimmed = raw.trim()
   if (!trimmed) return undefined
   try {
-    return trackingText(trimmed, 128)
+    return trackingMetadataValue(key, trimmed)
   } catch {
     return undefined
   }
@@ -300,6 +303,11 @@ export function buildStoreTrackingEventPayload(
     event_name: event.event_name,
     source: 'web',
     event_time: event.event_time,
+    ...(STORE_COMMERCE_EVENTS.includes(event.event_name) && /^[A-Z]{3}$/.test(event.currency ?? '') && {
+      currency: event.currency,
+      ...(event.value_cents != null && Number.isSafeInteger(event.value_cents) && event.value_cents >= 0
+        ? { value_cents: event.value_cents } : {}),
+    }),
     ...(cleanItems.length > 0 ? { items: cleanItems } : {}),
     ...(!isolatedPaymentCard && Object.keys(cleanAttribution).length > 0
       ? { attribution: cleanAttribution }
@@ -342,6 +350,7 @@ export function createFirstPartyStoreAdapter(
       const sendPageView =
         options.sendPageView ?? envSnapshot.sendPageView === 'true'
 
+      if (!isStoreTrackingEventName(event.event_name)) return
       const allowedSet = options.forwardEvents ?? DEFAULT_FIRST_PARTY_FORWARD_EVENTS
       if (event.event_name === 'page_view') {
         // P2-6: Rely on per-navigation sequence dedup in processDocumentNavigation/dispatcher
@@ -355,10 +364,18 @@ export function createFirstPartyStoreAdapter(
       if (!payload) return
 
       const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null)
-      if (!fetchImpl) return
+      const endpoint = options.endpoint ?? '/api/tracking/events'
+      const body = JSON.stringify(payload)
+      const beacon = () => {
+        if (event.event_name !== 'contact' && event.event_name !== 'add_payment_info') return
+        try {
+          navigator.sendBeacon?.(endpoint, new Blob([body], { type: 'application/json' }))
+        } catch { /* Transport is best effort during navigation. */ }
+      }
+      if (!fetchImpl) return beacon()
 
       try {
-        const res = await fetchImpl(options.endpoint ?? '/api/tracking/events', {
+        const res = await fetchImpl(endpoint, {
           method: 'POST',
           credentials: 'same-origin',
           keepalive: true,
@@ -367,11 +384,11 @@ export function createFirstPartyStoreAdapter(
             'Content-Type': 'application/json',
             Accept: 'application/json',
           },
-          body: JSON.stringify(payload),
+          body,
         })
         await res.text().catch(() => {})
       } catch {
-        // Never disrupt shopper UX when telemetry transport fails.
+        beacon() // Reuse the same event_id if the first attempt actually arrived.
       }
     },
   }
@@ -501,17 +518,22 @@ export function buildAnalyticsCspDirectives(
   const ga4On = isValidGa4MeasurementId(snap.ga4MeasurementId)
   const clarityOn = isValidClarityProjectId(snap.clarityProjectId)
 
+  const metaId = env ? env.NEXT_PUBLIC_META_PIXEL_ID : process.env.NEXT_PUBLIC_META_PIXEL_ID
+  const metaOn = /^\d{10,20}$/.test(metaId?.trim() ?? '')
   const dedupe = (list: string[]) => Array.from(new Set(list))
   return {
     scriptSrc: dedupe([
+      ...(metaOn && metaId ? ['https://connect.facebook.net'] : []),
       ...(ga4On ? GA4_CSP_ALLOWLIST.scriptSrc : []),
       ...(clarityOn ? CLARITY_CSP_ALLOWLIST.scriptSrc : []),
     ]),
     connectSrc: dedupe([
+      ...(metaOn ? ['https://www.facebook.com'] : []),
       ...(ga4On ? GA4_CSP_ALLOWLIST.connectSrc : []),
       ...(clarityOn ? CLARITY_CSP_ALLOWLIST.connectSrc : []),
     ]),
     imgSrc: dedupe([
+      ...(metaOn ? ['https://www.facebook.com'] : []),
       ...(ga4On ? GA4_CSP_ALLOWLIST.imgSrc : []),
       ...(clarityOn ? CLARITY_CSP_ALLOWLIST.imgSrc : []),
     ]),
@@ -521,21 +543,7 @@ export function buildAnalyticsCspDirectives(
 // --- Direct GA4 & Microsoft Clarity Adapters (Zero Zernio Dependency) ---
 export { createGa4Adapter, createClarityAdapter }
 
-// --- Reserved Pluggable Adapter Factories (Zero-Modification Extension Slots) ---
-// Future waves can plug Meta Pixel or PostHog into the unified `track()` dispatcher
-// without touching any business page or component.
-
-export function createMetaPixelAdapter(
-  config: MetaPixelAdapterConfig = {}
-): WebTrackingAdapter {
-  return {
-    name: 'meta_pixel',
-    isEnabled: () => Boolean(config.enabled && config.pixelId),
-    track(_event: DispatchedWebEvent): void {
-      // Reserved plugin slot for future Meta Pixel client delivery.
-    },
-  }
-}
+export { createMetaPixelAdapter } from './meta-pixel.ts'
 
 export function createPostHogAdapter(
   config: PostHogAdapterConfig = {}

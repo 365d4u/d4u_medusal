@@ -1,7 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import {
   CATALOG_CLI_DEFAULT_MIN_VERSION, CATALOG_CLI_VERSION_HEADER, compareSemver, isCatalogCliVersion,
-  type CliStaffUser, type StaffPermission,
+  type CliStaffUser, type CliDomain, DEFAULT_CLI_LATEST_VERSION,
 } from '../../shared/contracts'
 import { cliAuthorization, cliIdentity } from '../../modules/staff-iam/cli'
 import { iamConfig, iamEnabled } from '../../modules/staff-iam/config'
@@ -17,7 +17,7 @@ export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaRespons
   const current = req.get(CATALOG_CLI_VERSION_HEADER)
   const { D4U_CLI_MIN_VERSION: minimum, D4U_CLI_LATEST_VERSION: latest } = process.env
   const minVersion = isCatalogCliVersion(minimum) ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
-  const release = isCatalogCliVersion(latest) ? latest : CATALOG_CLI_DEFAULT_MIN_VERSION
+  const release = isCatalogCliVersion(latest) ? latest : DEFAULT_CLI_LATEST_VERSION
   const latestVersion = compareSemver(release, minVersion) < 0 ? minVersion : release
   res.setHeader('X-D4U-CLI-Min-Version', minVersion)
   res.setHeader('X-D4U-CLI-Latest-Version', latestVersion)
@@ -40,21 +40,37 @@ export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaRespons
   next()
 }
 
-export function requireCliStaffPermission(permission: StaffPermission) {
-  return (req: MedusaRequest, res: MedusaResponse, next: () => void) => {
-    const actor = cliActor(req)
-    if (!actor) return unauthorized(res)
-    if (!actor.is_super_admin && !actor.permissions.includes(permission))
-      return res.status(403).json({ permission, message: '缺少' + (permission === 'products' ? '商品管理' : '') + '权限 ' + permission })
-    next()
-  }
-}
+const routes = new Map<string, CliDomain | 'staff'>([
+  ['GET /admin/catalog-cli/whoami', 'staff'],
+  ['GET /admin/catalog-cli/taxonomy', 'catalog'],
+  ['POST /admin/catalog-cli/media/prepare', 'catalog'],
+  ['POST /admin/catalog-cli/media/complete', 'catalog'],
+  ['GET /admin/catalog-cli/products/status', 'catalog'],
+  ['POST /admin/catalog-cli/products/upsert', 'catalog'],
+  ['POST /admin/catalog-cli/products/publish', 'catalog'],
+  ['POST /admin/catalog-cli/reviews/media/prepare', 'reviews'],
+  ['POST /admin/catalog-cli/reviews/media/complete', 'reviews'],
+  ['GET /admin/catalog-cli/reviews/list', 'reviews'],
+  ['GET /admin/catalog-cli/reviews/status', 'reviews'],
+  ['POST /admin/catalog-cli/reviews/upsert', 'reviews'],
+  ['POST /admin/catalog-cli/reviews/moderate', 'reviews'],
+  ['POST /admin/catalog-cli/daily/media/prepare', 'daily'],
+  ['POST /admin/catalog-cli/daily/media/complete', 'daily'],
+  ['GET /admin/catalog-cli/daily/list', 'daily'],
+  ['GET /admin/catalog-cli/daily/status', 'daily'],
+  ['POST /admin/catalog-cli/daily/upsert', 'daily'],
+  ['POST /admin/catalog-cli/daily/publish', 'daily'],
+  ['POST /admin/catalog-cli/daily/unpublish', 'daily'],
+])
 
-const products = requireCliStaffPermission('products')
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
-  const path = req.originalUrl.split('?')[0]
-  if (req.method === 'GET' && /^\/admin\/catalog-cli\/whoami\/?$/i.test(path)) return next()
-  if (!/^\/admin\/catalog-cli\/(?:taxonomy|media\/(?:prepare|complete)|products\/(?:upsert|status|publish))\/?$/i.test(path))
-    return res.status(403).json({ message: 'Outside catalog scope' })
-  return products(req, res, next)
+  const domain = routes.get(req.method + ' ' + req.originalUrl.split('?')[0])
+  if (!domain) return res.status(403).json({ message: 'Outside CLI scope' })
+  const actor = cliActor(req)
+  if (!actor) return unauthorized(res)
+  if (domain !== 'staff' && !actor.cli_domains.includes(domain)) {
+    const permission = domain === 'catalog' ? 'products' : domain === 'reviews' ? 'reviews' : 'products or store-settings'
+    return res.status(403).json({ permission, message: 'Missing permission: ' + permission })
+  }
+  next()
 }

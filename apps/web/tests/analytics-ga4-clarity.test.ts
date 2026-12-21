@@ -10,6 +10,7 @@ import * as contactConfig from '../src/content/pages/contact-config.ts'
 
 import nextConfig from '../next.config.ts'
 import * as siteAssets from '../src/lib/site-assets.ts'
+import * as siteHeaderLayout from '../src/lib/site-header-layout.ts'
 import * as paymentMethodsRegistry from '../src/lib/payment-methods-registry.ts'
 import {
   loginWithGoogleIdToken,
@@ -76,6 +77,8 @@ import {
   trackAddToWishlist,
   trackBeginCheckout,
   trackLead,
+  trackContact,
+  trackNewsletterSignup,
   trackPageView,
   trackPaymentCardViewed,
   trackSearch,
@@ -603,7 +606,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       ),
     ])
     trackPageView({ pathname: '/about', navigationId: 'p1_a3_bad_utm' })
-    trackLead({ leadType: 'contact_channel', channel: 'email' })
+    trackContact({ placement: 'contact_page', channel: 'email' })
     const badUtmSerialized = JSON.stringify(badUtmBrowser.readDataLayerCalls())
     assert.equal(badUtmSerialized.includes('synthetic'), false)
     assert.equal(badUtmSerialized.includes('account'), false)
@@ -630,7 +633,7 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       ),
     ])
     trackPageView({ pathname: '/about', navigationId: 'p1_a3_r3_rel' })
-    trackLead({ leadType: 'newsletter', channel: 'email' })
+    trackNewsletterSignup()
     const relSerialized = JSON.stringify(relAccountBrowser.readDataLayerCalls())
     assert.equal(relSerialized.includes('account'), false)
     assert.equal(relSerialized.includes('custom-orders'), false)
@@ -1365,8 +1368,12 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       },
       '@/content/pages/contact-config': contactConfig,
       '@/lib/site-assets': siteAssets,
+      '@/lib/site-header-layout': siteHeaderLayout,
       '@/lib/payment-methods-registry': paymentMethodsRegistry,
       '@/components/layout/NewsletterForm': { NewsletterForm },
+      '@/components/tracking/TrackedContactLink': loadTsxModule('src/components/tracking/TrackedContactLink.tsx', {
+        '@/lib/tracking': { trackContact },
+      }),
     })
 
     const { AskQuestionModal, WriteStoreReviewModal } = loadTsxModule<{
@@ -1496,6 +1503,12 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       'src/components/reviews/CustomerReviewsClient.tsx',
     ]) {
       const src = readFileSync(join(WEB_ROOT, relPath), 'utf8')
+      // Guest reviews now open in place. A direct login redirect still requires the boundary.
+      if (relPath.includes('CustomerReviewsClient') && !src.includes('loginHref')) {
+        assert.match(src, /cached\.status === 'unauthenticated'\) \{\s*openGuestReviewModal\(\)/)
+        assert.doesNotMatch(src, /router\.(push|replace)\((?!\s*buildReviewsHref\()/)
+        continue
+      }
       assert.match(
         src,
         /navigateRespectingPrivacyBoundary\(\s*loginHref\s*,\s*\(\s*href\s*\)\s*=>\s*router\.push\(\s*href\s*\)\s*\)/,

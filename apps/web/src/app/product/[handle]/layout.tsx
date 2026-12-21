@@ -1,3 +1,4 @@
+import { PDP_CAMPAIGN_HEADER, withCampaign } from '@/lib/custom-taxonomy-map'
 import type { ReactNode } from 'react'
 import { headers } from 'next/headers'
 import { notFound, permanentRedirect } from 'next/navigation'
@@ -38,7 +39,7 @@ export default async function ProductHandleLayout({
     )
     const resolution = await loadCachedProductDetail(handle, cartSalesChannelId)
     if (resolution.kind === 'redirect') {
-      permanentRedirect(resolution.destination)
+      permanentRedirect(withCampaign(resolution.destination, new URLSearchParams(reqHeaders.get(PDP_CAMPAIGN_HEADER) ?? '')))
     }
     if (resolution.kind === 'not_found') {
       notFound()

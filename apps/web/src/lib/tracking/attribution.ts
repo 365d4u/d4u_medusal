@@ -1,5 +1,8 @@
 import {
   AD_IDENTIFIER_TOUCH_KEYS,
+  isMetaClickId,
+  isMetaFbc,
+  metaFbc,
   TOUCH_LIMITS,
   parseAttributionTouch,
   trackingAdIdentifier,
@@ -402,12 +405,9 @@ export function sanitizeAdIdentifierValue(
   limit: number
 ): string | undefined {
   if (typeof raw !== 'string') return undefined
-  const cleaned = raw.replace(CONTROL_CHAR_PATTERN, '').trim()
-  if (!cleaned) return undefined
-  const truncated = cleaned.slice(0, limit).trim()
-  if (!truncated) return undefined
+  if (raw.trim() !== raw) return undefined
   try {
-    return trackingAdIdentifier(truncated, limit)
+    return trackingAdIdentifier(raw, limit)
   } catch {
     return undefined
   }
@@ -534,6 +534,8 @@ export function sanitizeAttributionTouch(raw: unknown): AttributionTouch {
       continue
     }
     if (AD_IDENTIFIER_KEY_SET.has(key)) {
+      if (key === 'fbclid' && !isMetaClickId(val)) continue
+      if (key === 'fbc' && !isMetaFbc(val)) continue
       const id = sanitizeAdIdentifierValue(val, TOUCH_LIMITS[key])
       if (id) out[key] = id
       continue
@@ -669,7 +671,7 @@ function readBrowserClickCookies(
   const result: Partial<Pick<AttributionTouch, 'fbp' | 'fbc' | 'ttp'>> = {}
   for (const { cookie, field } of BROWSER_CLICK_COOKIES) {
     const raw = cookiesMap[cookie]
-    if (!raw) continue
+    if (!raw || (field === 'fbc' && !isMetaFbc(raw))) continue
     const clean = sanitizeAdIdentifierValue(raw, TOUCH_LIMITS[field])
     if (clean) {
       result[field] = clean
@@ -778,15 +780,6 @@ function trimTouchProgressively(
       }
       delete working[field]
       if (fits(working)) return working
-    }
-  }
-
-  for (const maxLen of [256, 128, 64]) {
-    for (const clickField of ['fbclid', 'gclid', 'ttclid'] as const) {
-      if (typeof working[clickField] === 'string' && working[clickField]!.length > maxLen) {
-        working[clickField] = working[clickField]!.slice(0, maxLen)
-        if (fits(working)) return working
-      }
     }
   }
 
@@ -942,8 +935,8 @@ export function extractIncomingTouch(input: {
   let hasCampaignSignal = false
 
   for (const key of ATTRIBUTION_QUERY_PARAMS) {
-    const raw = params.get(key)
-    if (raw == null) continue
+    const raw = params.get(key) ?? (key === 'campaign_id' ? params.get('utm_id') : null)
+    if (raw == null || (key === 'fbclid' && !isMetaClickId(raw))) continue
     const clean = AD_IDENTIFIER_KEY_SET.has(key)
       ? sanitizeAdIdentifierValue(raw, TOUCH_LIMITS[key])
       : sanitizeFreeTextValue(raw, TOUCH_LIMITS[key])
@@ -975,9 +968,23 @@ export function extractIncomingTouch(input: {
   const nowIso = sanitizeIsoTimestamp(input.nowIso) ?? new Date().toISOString()
   if (Object.keys(touch).length > 0) {
     touch.captured_at = nowIso
+    const fbc = metaFbc(touch)
+    if (fbc) touch.fbc = fbc
   }
 
   return { touch, hasCampaignSignal, isPrivateRoute: false }
+}
+
+// Keep the first timestamp for one click. A late SDK cookie must not replace
+// the newer first-party click when the visitor next arrives without fbclid.
+function carryMetaClick(next: AttributionTouch, prior?: AttributionTouch) {
+  const saved = prior && metaFbc(prior)
+  if (!saved) return next
+  const oldId = saved.split('.').slice(3).join('.')
+  if (next.fbclid && next.fbclid !== oldId) return next
+  if (!next.fbclid && isMetaFbc(next.fbc) && next.fbc.split('.').slice(3).join('.') !== oldId &&
+      next.fbc.split('.')[2] > saved.split('.')[2]) return next
+  return { ...next, fbc: saved }
 }
 
 /**
@@ -1054,7 +1061,7 @@ export function mergeFirstPartyAttribution(
     return {
       next: {
         first_touch: safeFirst,
-        last_touch: incoming.touch,
+        last_touch: carryMetaClick(incoming.touch, safeLast),
       },
       changed: true,
     }
@@ -1341,20 +1348,15 @@ function enrichLastTouchWithClickCookies(
 ): AttributionTouch | undefined {
   if (!lastTouch) return undefined
   const clickCookies = readBrowserClickCookies(parsedCookies)
-  if (
-    Object.keys(clickCookies).length > 0 &&
-    ((!lastTouch.fbp && clickCookies.fbp) ||
-      (!lastTouch.fbc && clickCookies.fbc) ||
-      (!lastTouch.ttp && clickCookies.ttp))
-  ) {
-    return {
-      ...lastTouch,
-      ...(clickCookies.fbp && !lastTouch.fbp ? { fbp: clickCookies.fbp } : {}),
-      ...(clickCookies.fbc && !lastTouch.fbc ? { fbc: clickCookies.fbc } : {}),
-      ...(clickCookies.ttp && !lastTouch.ttp ? { ttp: clickCookies.ttp } : {}),
-    }
+  const fbc = lastTouch.fbclid
+    ? metaFbc(lastTouch, clickCookies.fbc)
+    : carryMetaClick(clickCookies, lastTouch).fbc
+  return {
+    ...lastTouch,
+    ...(clickCookies.fbp && { fbp: clickCookies.fbp }),
+    ...(clickCookies.ttp && { ttp: clickCookies.ttp }),
+    ...(fbc && { fbc }),
   }
-  return lastTouch
 }
 
 /**

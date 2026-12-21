@@ -45,7 +45,7 @@ import {
   StoreApiError,
   subscribeSessionChanges,
 } from '@/lib/store-api'
-import { trackPaymentCardViewed } from '@/lib/tracking'
+import { trackAddPaymentInfo, trackConfirmedPurchases, trackPaymentCardViewed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const cardProvider = 'pp_oceanpayment_oceanpayment'
@@ -192,6 +192,7 @@ export function InvoiceCheckoutClient({
   }, [submitError])
 
   useEffect(() => {
+    if (invoice?.status === 'paid') trackConfirmedPurchases?.(invoice.tracking_purchases, true)
     if (receiptMode || !invoice || !invoice.id) return
     if (trackedInvoiceIdRef.current === invoice.id) return
     trackedInvoiceIdRef.current = invoice.id
@@ -497,6 +498,9 @@ export function InvoiceCheckoutClient({
       revealInvoiceControl(document.getElementById('invoice-ocean-panel'))
       return
     }
+    trackAddPaymentInfo?.({
+      kind: 'invoice', amountCents: Math.round(invoice.amount * 100), currency: invoice.currency_code,
+    })
     if (activeOceanSession?.method === 'Credit Card') {
       if (!inlineCard?.submit(activeOceanSession.fields, activeOceanSession.sandbox))
         setSubmitError('Please wait for the secure card form and try again.')

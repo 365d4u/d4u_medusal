@@ -1,8 +1,10 @@
 'use client'
 
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { useEffect, useState } from 'react'
 import { CheckCircle2, PackageCheck, ShieldCheck } from 'lucide-react'
 import { PageContainer } from '@/components/layout/PageContainer'
+import { trackConfirmedPurchases } from '@/lib/tracking'
 import { Badge } from '@/components/ui/Badge'
 import { ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -25,7 +27,10 @@ export function CheckoutSuccessClient() {
     void (async () => {
       try {
         const res = await fetchCheckoutReceipt()
-        if (active) setReceipt(res.order)
+        if (active) {
+          setReceipt(res.order)
+          trackConfirmedPurchases?.(res.order.tracking_purchases)
+        }
       } catch {
         if (active) setReceipt(null)
       } finally {
@@ -150,12 +155,12 @@ export function CheckoutSuccessClient() {
           <p className="m-0 leading-relaxed">
             Every 365D4U piece is covered by our 1.5-year complimentary warranty
             and shipped with full insurance. Questions? Email{' '}
-            <a
+            <TrackedContactLink placement="checkout_help"
               href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#111111] underline"
             >
               {SITE_CONTACT_CONFIG.email.displayValue}
-            </a>
+            </TrackedContactLink>
             .
           </p>
         </div>

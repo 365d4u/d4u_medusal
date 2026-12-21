@@ -1,5 +1,6 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { trackInvoiceAction } from './invoice-activity'
+import { capturedPurchases } from './tracking/native'
 import { invoiceReceiptPayment } from './invoice-receipt'
 import { resolveWooInvoice } from './woo-invoice-links'
 import {
@@ -25,7 +26,11 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
     if (action === 'view') {
       const order = await invoiceOrder(scope, record)
       const invoice = invoiceView(record, order)
-      if (invoice.status === 'paid') invoice.receipt_payment = invoiceReceiptPayment(order.payment_collections ?? [], invoice.amount)
+      if (invoice.status === 'paid') {
+        invoice.receipt_payment = invoiceReceiptPayment(order.payment_collections ?? [], invoice.amount)
+        const purchases = capturedPurchases(order,'invoice')
+        if (purchases.length) invoice.tracking_purchases = purchases
+      }
       res.json({ invoice })
       return
     }

@@ -3,7 +3,7 @@ import { TRACKING_ENTITIES, TRACKING_EVENTS, TRACKING_ORDER_TYPES, TRACKING_STAT
   trackingAdIdentifier, trackingId, trackingInteger, trackingObject, trackingOption, trackingText, type AdminTrackingOverviewResponse,
   type TrackingAttributionRecord, type TrackingOutboxEvent, type TrackingDeliveryLog } from '../../shared/contracts'
 import { allowsStaffRequest, currentStaffGrant, type StaffGrant } from '../staff-access'
-import TrackingService, { publicEvent, type TrackingDatabase } from '../../modules/tracking/service'
+import TrackingService, { publicEvent, publicTouch, type TrackingDatabase } from '../../modules/tracking/service'
 import { destinations, dispatcher } from './dispatcher'
 
 type Request = AuthenticatedMedusaRequest & {staff_grant?:StaffGrant}
@@ -71,7 +71,9 @@ function list(events: boolean) {
     const params = [...args,limit,offset]
     const page = {count,limit,offset}
     return events ? res.json({...page,events:(await db.query<TrackingOutboxEvent>(sql,params)).rows.map(publicEvent)})
-      : res.json({...page,attributions:(await db.query<TrackingAttributionRecord>(sql,params)).rows})
+      : res.json({...page,attributions:(await db.query<TrackingAttributionRecord>(sql,params)).rows.map(row=>({
+          ...row,last_touch_json:publicTouch(row.last_touch_json),
+        }))})
   })
 }
 

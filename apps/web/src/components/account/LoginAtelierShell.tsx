@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, CheckCircle2, Heart, ShieldCheck } from 'lucide-react'
@@ -188,12 +189,12 @@ export function LoginAtelierShell({
         >
           <span className="whitespace-nowrap">© 2026 365D4U · Custom365D</span>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <a
+            <TrackedContactLink placement="login_help"
               href={SITE_CONTACT_CONFIG.email.href}
               className="text-[#595959] hover:text-[#111111] hover:underline underline-offset-2 transition-colors no-underline"
             >
               {SITE_CONTACT_CONFIG.email.displayValue}
-            </a>
+            </TrackedContactLink>
             <span className="text-[#D4D4D4]" aria-hidden="true">
               ·
             </span>

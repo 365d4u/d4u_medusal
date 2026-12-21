@@ -1,7 +1,16 @@
 import { isUnifiedInvoiceToken } from './invoice-token'
 
 export const STORE_TRACKING_EVENTS = [
-  'page_view','view_item','search','add_to_wishlist','lead','add_to_cart','begin_checkout','payment_card_viewed',
+  'page_view','view_item','search','add_to_wishlist','contact','lead','add_to_cart','begin_checkout','add_payment_info','payment_card_viewed',
+] as const
+export const CONTACT_CHANNELS = [
+  'whatsapp','imessage','sms','phone','email','instagram','facebook','tiktok','youtube','live_chat',
+] as const
+export type ContactChannel = typeof CONTACT_CHANNELS[number]
+export const STORE_COMMERCE_EVENTS: readonly string[] = ['view_item','add_to_cart','begin_checkout','add_payment_info']
+export const STORE_METADATA_KEYS = [
+  'channel','placement','lead_type','page_type','product_id','product_handle','variant_id',
+  'payment_card_id','payment_card_no','search_term',
 ] as const
 export const SERVER_TRACKING_EVENTS = [
   'complete_registration','purchase','custom_payment_received','order_refunded',
@@ -28,7 +37,7 @@ export type TrackingPaymentStage = typeof TRACKING_PAYMENT_STAGES[number]
 export const TOUCH_LIMITS = {
   utm_source:128, utm_medium:128, utm_campaign:256, utm_content:256, utm_term:256,
   fbclid:512, gclid:512, gbraid:512, wbraid:512, ttclid:512, ad_id:128, adset_id:128, campaign_id:128,
-  fbp:256, fbc:512, ttp:256, landing_page:1024, referrer:1024, captured_at:40,
+  fbp:256, fbc:532, ttp:256, landing_page:1024, referrer:1024, captured_at:40,
 } as const
 export type AttributionTouch = Partial<Record<keyof typeof TOUCH_LIMITS,string | null>>
 export interface AttributionSnapshot {
@@ -63,7 +72,9 @@ export interface StoreTrackingEventRequest {
   event_time?: string | number
   items?: TrackingItem[]
   attribution?: StoreAttributionSnapshot
-  metadata?: Partial<Record<'product_id'|'variant_id'|'payment_card_id'|'payment_card_no'|'page_type'|'search_term',string>>
+  metadata?: Partial<Record<typeof STORE_METADATA_KEYS[number],string>>
+  currency?: string
+  value_cents?: number
 }
 export interface StoreTrackingEventResponse { event_id: string; queued: boolean }
 export interface TrackingPage { limit: number; offset: number }
@@ -192,6 +203,26 @@ export function trackingText(value: unknown, limit = 200) {
 const adIdentifiers = new Set<keyof AttributionTouch>([
   'ad_id','adset_id','campaign_id','fbclid','gclid','gbraid','wbraid','ttclid','fbp','fbc','ttp',
 ])
+export function isMetaClickId(value: unknown): value is string {
+  return typeof value==='string' && /^[a-zA-Z0-9_.-]{1,512}$/.test(value)
+}
+
+export function isMetaFbc(value: unknown): value is string {
+  return typeof value==='string' && /^fb\.[012]\.\d{13}\.[a-zA-Z0-9_.-]{1,512}$/.test(value)
+}
+
+// Only synthesize a missing/mismatched cookie. Preserve the exact case and
+// timestamp of a matching first-party click, even after the SDK loads.
+export function metaFbc(touch: AttributionTouch, cookie?: string | null, fallbackMs?: number) {
+  const id = touch.fbclid
+  const existing = [touch.fbc,cookie].find(value=>isMetaFbc(value) &&
+    (!id || value.slice('fb.1.0000000000000.'.length)===id))
+  if (existing || !isMetaClickId(id)) return existing ?? undefined
+  const captured = Date.parse(touch.captured_at ?? '')
+  const ms = Number.isFinite(captured) ? captured : fallbackMs
+  return /^\d{13}$/.test(String(ms)) ? 'fb.1.'+ms+'.'+id : undefined
+}
+
 export function trackingAdIdentifier(value: unknown, limit: number = TOUCH_LIMITS.ad_id) {
   const id = boundedText(value,limit)
   if (!/^[\w.:~+/=-]+$/.test(id)) invalid('ad identifier')
@@ -245,6 +276,8 @@ export function parseAttributionTouch(value: unknown): AttributionTouch {
   for (const key of Object.keys(TOUCH_LIMITS) as (keyof AttributionTouch)[]) {
     if (input[key] == null) continue
     const limit = TOUCH_LIMITS[key]
+    if (key==='fbclid' && !isMetaClickId(input[key])) invalid(key)
+    if (key==='fbc' && !isMetaFbc(input[key])) invalid(key)
     if (key === 'landing_page' || key === 'referrer') result[key] = publicPage(input[key],limit)
     else if (adIdentifiers.has(key)) result[key] = trackingAdIdentifier(input[key],limit)
     else {
@@ -290,24 +323,76 @@ function storeEventTime(value: unknown) {
   if (delta < -7*24*60*60*1000 || delta > 5*60*1000) invalid('event_time')
   return iso
 }
+// Reuse this at each trust boundary, including delivery of older JSONB snapshots.
+export function trackingMetadataValue(key: string, value: unknown): string {
+  if (key==='channel') return trackingOption(value,CONTACT_CHANNELS)
+  if (key==='search_term') return trackingText(value,128)
+  if (key==='payment_card_id' || key==='payment_card_no') return cardReference(value)
+  const id = cardReference(value)
+  if (/^(?:tok|token|secret|card_token|access_token|bearer|inv)_/i.test(id) ||
+      /(?:^|[_.-])(?:\d[.-]?){7,15}(?:$|[_.-])/.test(id)) invalid(key)
+  if (key==='product_id' || key==='variant_id' || key==='product_handle') {
+    if (!/^[a-z0-9][\w.-]*$/i.test(id)) invalid(key)
+  } else if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) invalid(key)
+  return id
+}
+
 export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
-  const input = trackingObject(value,['event_id','event_name','source','event_time','attribution','metadata','items'])
+  const input = trackingObject(value,['event_id','event_name','source','event_time','attribution','metadata','items','currency','value_cents'])
   const event_name = trackingOption(input.event_name,STORE_TRACKING_EVENTS)
   const event_id = trackingId(input.event_id)
   if (/^(std_pay|cst_pay|inv_pay|cust_reg|ref)_/i.test(event_id)) invalid('reserved event_id')
   const items = input.items ?? []
   if (!Array.isArray(items) || items.length > 100) invalid('items')
-  const metadata = trackingObject(input.metadata ?? {},['product_id','variant_id','payment_card_id','payment_card_no','page_type','search_term'])
+  const metadata = trackingObject(input.metadata ?? {},STORE_METADATA_KEYS)
+  if (event_name==='contact' && (metadata.channel == null || metadata.placement == null)) invalid('contact')
+  if (event_name==='lead' && (metadata.lead_type==='newsletter' || metadata.lead_type==='contact_channel' ||
+      metadata.page_type==='newsletter')) invalid('lead')
+  let currency: string | null = null, value_cents: number | null = null
+  if (input.currency !== undefined || input.value_cents !== undefined) {
+    if (!STORE_COMMERCE_EVENTS.includes(event_name) || typeof input.currency!=='string' ||
+        !/^[a-z]{3}$/i.test(input.currency)) invalid('currency')
+    currency = input.currency.toUpperCase()
+    if (input.value_cents !== undefined) {
+      if (typeof input.value_cents!=='number') invalid('value_cents')
+      value_cents = trackingInteger(input.value_cents,0,Number.MAX_SAFE_INTEGER)
+    }
+  }
   return {event_id,event_name,source:trackingOption(input.source,['web','app'] as const),
     event_time:storeEventTime(input.event_time),
-    order_type:null,payment_stage:null,currency:null,value_cents:null,
+    order_type:null,payment_stage:null,currency,value_cents,
     attribution:parseAttributionSnapshot(input.attribution ?? {}),
-    metadata:Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,
-      key==='payment_card_id' || key==='payment_card_no' ? cardReference(val) : trackingText(val,128)])),
+    metadata:Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,trackingMetadataValue(key,val)])),
     items:items.map(raw=>{
       const item = trackingObject(raw,['item_id','sku','quantity','price_cents'])
       return {item_id:trackingId(item.item_id),quantity:trackingInteger(item.quantity,1,100000),
         ...(item.sku != null && {sku:trackingText(item.sku,128)}),
         ...(item.price_cents != null && {price_cents:trackingInteger(item.price_cents,0,100000000)})}
     })}
+}
+
+// Optional read-only receipt projection. Never accepted by the Store event endpoint.
+export interface PurchaseSignal {
+  event_id: string
+  currency: string
+  value_cents: number
+  content_ids: string[]
+}
+
+export function purchaseSignals(value: unknown): PurchaseSignal[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap(raw=>{
+    try {
+      const {event_id,currency,value_cents,content_ids} =
+        trackingObject(raw,['event_id','currency','value_cents','content_ids'])
+      if (typeof event_id!=='string' || !/^(?:std|inv|cst)_pay_[\w-]{1,160}$/.test(event_id) ||
+          typeof currency!=='string' || !/^[A-Z]{3}$/.test(currency) ||
+          typeof value_cents!=='number' || !Number.isSafeInteger(value_cents) || value_cents<=0 ||
+          !Array.isArray(content_ids)) return []
+      const ids = content_ids.flatMap(id=>{
+        try { return [trackingMetadataValue('product_id',id)] } catch { return [] }
+      })
+      return [{event_id,currency,value_cents,content_ids:ids}]
+    } catch { return [] }
+  })
 }

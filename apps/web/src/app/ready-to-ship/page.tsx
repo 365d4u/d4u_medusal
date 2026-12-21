@@ -1,3 +1,4 @@
+import { withCampaign } from '@/lib/custom-taxonomy-map'
 import { permanentRedirect } from 'next/navigation'
 import {
   fetchCategoryIndex,
@@ -16,6 +17,6 @@ export default async function ReadyToShipRedirectPage({ searchParams }: Props) {
   const subtype = Array.isArray(sp.subtype) ? sp.subtype[0] : sp.subtype
   const index = await fetchCategoryIndex()
   permanentRedirect(
-    resolveLegacyCategoryShortcut('ready-to-ship', { type, subtype }, index)
+    withCampaign(resolveLegacyCategoryShortcut('ready-to-ship', { type, subtype }, index), sp)
   )
 }
