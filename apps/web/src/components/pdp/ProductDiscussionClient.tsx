@@ -28,7 +28,10 @@ import type {
   PublicReviewsPage,
   PublicStoreReview,
 } from '@/lib/catalog-api'
-import { resolveReviewDisplayTitle } from '@/lib/customer-says'
+import {
+  formatReviewMetaLine,
+  resolveReviewDisplayTitle,
+} from '@/lib/customer-says'
 import {
   invalidateFeedbackSessionCache,
   probeFeedbackSession,
@@ -770,7 +773,10 @@ export function ProductDiscussionClient({
       items: review.media,
       index: startIndex,
       authorName: review.reviewerName,
-      dateLabel: formatDateLabel(review.reviewDate),
+      dateLabel: formatReviewMetaLine(
+        formatDateLabel(review.reviewDate),
+        review.sourcePlatform
+      ),
       rating: review.rating,
       title: resolveReviewDisplayTitle(review.title, review.reviewerName),
       content: review.content,
@@ -1259,6 +1265,10 @@ export function ProductDiscussionClient({
               >
                 {curatedReviews.map((review) => {
                   const dateLabel = formatDateLabel(review.reviewDate)
+                  const metaLabel = formatReviewMetaLine(
+                    dateLabel,
+                    review.sourcePlatform
+                  )
                   const displayTitle = resolveReviewDisplayTitle(
                     review.title,
                     review.reviewerName
@@ -1276,7 +1286,7 @@ export function ProductDiscussionClient({
                       className="rounded-2xl border border-[#E5E2DC] bg-white p-5 sm:p-6 flex flex-col justify-between gap-4 hover:border-[#D0CBC2] transition-colors"
                     >
                       <div className="space-y-3">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             {review.rating !== null ? (
                               <ObsidianStars
@@ -1292,9 +1302,12 @@ export function ProductDiscussionClient({
                               Store Review
                             </span>
                           </div>
-                          {dateLabel ? (
-                            <span className="text-[12px] text-[#737373] tabular-nums shrink-0">
-                              {dateLabel}
+                          {metaLabel ? (
+                            <span
+                              data-review-meta-line="true"
+                              className="text-[12px] text-[#737373] tabular-nums shrink-0"
+                            >
+                              {metaLabel}
                             </span>
                           ) : null}
                         </div>
