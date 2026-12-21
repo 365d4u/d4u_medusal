@@ -41,7 +41,8 @@ type Observation = {state: CheckoutState; order?: StorefrontCheckoutAttemptView[
 const rejected = (state: string) => state === 'declined' || state === 'cancelled'
 const needsOriginalCart = (state: CheckoutState) => state === 'initiating' || state === 'awaiting_provider'
 const safeToRetry = (result: Observation) => rejected(result.state) || (result.state==='expired' && result.safeToRetry===true)
-const captured = (session?: Row) => session?.captured || oceanFinality('notification',session?.ocean_receipt) === 'captured'
+const oceanState = (session?: Row) => oceanFinality('notification',session?.ocean_receipt,session?.data?.binding)
+const captured = (session?: Row) => session?.captured || oceanState(session) === 'captured'
 
 async function observed(db: Connection, native: CheckoutNative, row: Row): Promise<Observation> {
   const order = await native.order(row.cart_id)
@@ -50,12 +51,12 @@ async function observed(db: Connection, native: CheckoutNative, row: Row): Promi
     if (row.order_id === order.id || captured(session)) return {state:'completed',order}
     const owner = await db.query(`SELECT 1 FROM ${table} WHERE cart_id=$1 AND order_id=$2 AND id<>$3
       AND state='completed' AND deleted_at IS NULL LIMIT 1`,[row.cart_id,order.id,row.id])
-    if (!owner.rows.length && oceanFinality('notification',session?.ocean_receipt) !== 'declined') return {state:'completed',order}
+    if (!owner.rows.length && oceanState(session) !== 'declined') return {state:'completed',order}
   }
   if (row.state === 'captured_order_pending' || captured(session)) return {state:'captured_order_pending'}
   if (row.state==='completed') return {state:'verifying'}
   if (rejected(row.state)) return {state:row.state}
-  if (oceanFinality('notification',session?.ocean_receipt) === 'declined') return {state:'declined'}
+  if (oceanState(session) === 'declined') return {state:'declined'}
   const expires = new Date(row.expires_at).getTime()
   const expired = row.state === 'expired' || expires <= Date.now()
   const uncertain: Observation = {state:row.state === 'expired' || expires + verificationGraceMs <= Date.now() ? 'expired' : 'verifying'}

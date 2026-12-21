@@ -10,24 +10,36 @@
 - 账单页面、购物车页面、账单 method/payment API、Oceanpayment provider 都执行限制。provider 通过数据库里的 session → collection → order 关联读取豁免，不信任客户端传入的金额限制或豁免字段。
 - 配置：`OCEAN_LIMIT_ENABLED`、`OCEAN_ORDER_LIMIT`。已发起的外部交易不会因调整额度而被取消；已确认的有效收款仍处理回执。
 
-## 付款成功通知
+## 账单待确认与付款成功通知
 
-确认原 `sendEmail.php` 在未付状态转为 processing/completed/paid 时通知指定邮箱，并调用 RabbitMQ management publish API。原手工 `paypal` / `Paypal Direct` 方式排除；线上 PPCP PayPal、Ocean 信用卡、Ocean Apple Pay 参与。
+沿用原 `sendEmail.php` 从未付转为 processing、completed 或 paid 时的内部邮件和队列规则。支持 PayPal API、钱海信用卡、Apple Pay、Klarna 和 Cash App Afterpay。手工 `paypal` 和 `Paypal Direct` 仍排除。
 
-新实现只对服务端已确认 capture、且订单足额收款的记录入队，订阅 `payment.captured`、`order.placed`。每分钟对账任务补漏，处理付款先于订单生成、回调和浏览器同时完成、进程中断等情况。历史导入不发送通知，捕获时间必须在 `PAID_NOTIFICATIONS_START_AT` 之后。
+| 状态 | 内部邮件主题 | 付款成功队列 |
+|---|---|---|
+| 仅创建账单或打开付款页 | 无 | 无 |
+| 账单待确认 | `Order On Hold#订单号` | 无 |
+| 已核实足额收款 | `Order Pay Success#订单号` | 一条付款事件 |
+
+PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款时保存的联系信息生成内部邮件。每分钟复查未生成提醒的在途账单。渠道已经确认成功时，停止发送原来的待确认提醒，等店铺足额入账后发送成功通知。发送前重查状态，已取消、失败、已收款或已分配的交易会停止发送旧提醒。每个账单的 `on_hold_email` 独立去重，不向客户发送待确认邮件，不占用成功通知的键。
+
+钱海分期按[交易通知](https://dev.oceanpayment.com/docs/webhook/payments/checkout/)判定结果。`payment_authType` 描述交易类型，预授权交易的 `payment_status` 可以从 `-1` 变为 `1`。只有通过验签并匹配分期方式、会话、交易号、金额、币种的服务器通知才进入原收款流程。浏览器返回不确认收款。查单接口的 `auth_status` 单独判断。
+
+每两分钟核对最近 48 小时的分期账单。只处理同一交易从待处理变为成功且仍未入账的真实回调。至少等待两分钟，让正常回调先处理。只核对通知启用时间以后的原生账单。审计记录用于定位交易，支付模块仍会在账单锁内验证原始回调签名和已签名的会话。若支付方式已变、有其他收款、出现退款、金额不符或存在交易归属冲突，停止自动处理。补账只走原分期会话，禁止重新创建交易或切换到其他支付方式。
+
+只有服务端确认收款且订单足额入账后才生成付款成功通知，订阅 `payment.captured`、`order.placed`。每分钟对账任务补漏，处理付款先于订单生成、回调和浏览器同时完成、进程中断等情况。历史导入不发送通知，捕获时间必须在 `PAID_NOTIFICATIONS_START_AT` 之后。
 
 | 环境 | 邮件收件人 | RabbitMQ routing key |
 |---|---|---|
 | test | zsc@365d4u.com | order_paid_test |
 | production | salted_fish@qq.com | order_paid |
 
-用户明确要求测试邮件与测试队列都启用。环境由 `BUSINESS_ENVIRONMENT` 指定，不能用 `NODE_ENV=production` 判断业务环境。生产通知额外校验正式站域名，避免测试站配置错误向生产队列投递。
+环境由 `BUSINESS_ENVIRONMENT` 指定，不能用 `NODE_ENV=production` 判断业务环境。生产通知额外校验正式站域名，避免测试站配置错误向生产队列投递。
 
-沿用邮件主题 `Order Pay Success#订单号`，保留原队列字段：email、transaction_id、paypal_transaction_id、ocean_transaction_id、order_no、pay_time、shipping、billing、amount、method、source_type、order_date。PayPal 使用真实 capture ID，Ocean 使用签名回执的 payment_id；时间格式保持上海时区，method 对应原 Woo gateway ID。通知 HTML 对动态字段进行转义。
+成功消息保留 email、transaction_id、paypal_transaction_id、ocean_transaction_id、order_no、pay_time、shipping、billing、amount、method、source_type、order_date 和 crm_payment_evidence。PayPal 使用真实 capture ID，Ocean 使用签名回执的 payment_id。pay_time 和 order_date 使用上海时区。CRM 付款凭证使用 `woo-order-paid-proof-v1`、对外订单号与 UTC 收款时间。通知 HTML 对动态字段进行转义。
 
-通知在 `d4u_content_record` 中以 `paid-notification:环境:order_id:channel` 唯一存储。邮件与队列独立发送、独立重试，发送失败不回滚已收款订单。工作者使用原子领取、两分钟租约、指数退避；SMTP 必须确认接收，RabbitMQ 必须返回 `routed=true`，并启用 TLS 验证。日志不输出订单地址或通道密钥。
+通知在 `d4u_content_record` 中以 `paid-notification:环境:order_id:channel` 唯一存储。邮件与队列独立发送、独立重试，发送失败不回滚已收款订单。工作者使用原子领取、两分钟租约和指数退避。SMTP 必须确认接收，发送结果不明确时标记为 uncertain，留待人工核对。队列转发服务须返回 `routed=true` 和对应的 `message_id`。日志不输出订单地址或通道密钥。
 
-同一业务事件只建立一条通知任务。网络在远端已接收后断开仍可能重试，因此外部投递是至少一次；消息属性 `message_id` 和邮件 Message-ID 固定。队列消费者如需严格去重，应使用 message_id 或订单号，不能将 RabbitMQ publish 回应当成下游处理完成。
+队列在远端已接收后断开仍可能重试。消息属性 `message_id` 和邮件 Message-ID 固定。队列消费者应使用 message_id 或订单号去重。RabbitMQ 的确认只证明消息已路由，下游处理结果需要另行核实。
 
 ## 验证
 
@@ -62,10 +74,10 @@ Email、Note 修改以及邮件状态变化进入账单审计；详情页显示�
 测试站新增 `customer_email` 通道，发送到付款时保存的邮箱，包含订单明细、金额、地址和 PDF 账单；PayPal API、Ocean 信用卡及 Apple Pay 的已核实足额收款适用，手动 Paypal Direct 不发送。`CUSTOMER_PAID_EMAIL_START_AT=2026-09-28T08:07:06Z`（北京时间 16:07:06），不补发此前付款。后台模板、预览、邮件日志、账单详情均接入，缺少有效邮箱时记录 skipped。其他原站关闭的状态邮件仍关闭。
 
 本次只发布 `testmedusa.365d4u.com`，未更新 Medusa 正式站或旧 WordPress。备份 `/var/www/d4u_medusa/shared/backups/customer-paid-email-20260928-160645`；发布脚本 `scripts/deploy-customer-paid-email.py`。68 项测试、完整后端/管理端构建、手机/桌面及只读权限路由检查通过；线上默认创建页和列表切换通过，服务器端模板预览、日志查询与 PDF 生成通过。已有浏览器验收账号没有邮件管理权限，因此对应接口按预期返回 403，管理数据用已授权 SSH 只读验证；没有调整权限或发送真实客户验收邮件。全部缺口见 `email-parity-audit.md`。
-## Aliyun payment transport
+## 阿里云队列与投递确认
 
-The existing queue notification already freezes a JSON payload and message ID in the PostgreSQL outbox and retries until it receives HTTP success and `routed:true`. SMTP and customer email have separate records and independent delivery. The HTTPS adapter in `ecom365d4u/scripts/order-paid-relay` accepts this existing contract and publishes persistent messages with mandatory routing and Aliyun AMQPS confirms. No backend code or upstream starter repository is needed for the switch.
+生产转发地址为 `https://www.365d4u.com/v1/order-paid`，测试地址为 `https://medusa.365d4u.com/v1/order-paid-test`。转发服务通过 AMQPS 发布持久消息，并等待阿里云返回路由和发布确认。应用拒绝跳转、跨环境地址、未路由和消息 ID 不一致的响应。
 
-Production uses the root-owned client environment at /etc/order-paid-relay/medusa-client.env and https://medusa.365d4u.com/v1/order-paid. The test host and local backend use /v1/order-paid-test with their own HTTP identity. The test relay publishes only to chatmq vhost test, routing key order_paid_test. Environment-specific systemd drop-ins and secret-free private-file templates live under deploy/paid-queue/. Provision the root-owned 0600 client files before host deployment. For local development place the test client fields in .private/medusa-test-client.env then run npm run configure:paid-test and npm run dev:backend. The configuration command also covers direct backend CLI starts and refreshes the test-only backend environment template. With no test identity, local payment notification delivery is disabled. This preserves outbox identities, payment and email choices.
+生产服务使用受限配置文件 `/etc/order-paid-relay/medusa-client.env`，无密钥样例见 `deploy/paid-queue/`。本地测试可在 `.private/medusa-test-client.env` 配置测试身份并运行 `npm run configure:paid-test` 和 `npm run dev:backend`。缺少测试身份时禁用本地投递。
 
-Drain or fence the old consumer before handoff and keep the ability to recover the old queue. Pending and expired-lease queue records use the endpoint active on their next retry and retain their existing message ID. An uncertain confirm may deliver twice, so complete the consumer's idempotency verification before switching. To roll back, first account for any cloud-side confirmations and pending deliveries, then restore the previous endpoint and its matching ingress identity. Never resend historical orders or reset SMTP task state for this migration.
+切换前核对待投递消息、原队列消费进度和消费端去重。切换或回滚后保留原消息 ID，先核对云端确认记录，再恢复对应环境的入口和身份。保留 SMTP 投递状态，避免重发已确认邮件。

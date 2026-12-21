@@ -1,5 +1,6 @@
 import type { Connection, Row } from '../customization/store'
 import { accountDatabase } from '../customer-account/database'
+import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { applyCheckoutReceipt } from '../storefront-checkout/receipts'
 import { database } from './security'
 import { minorUnits } from './money-amount'
@@ -13,23 +14,25 @@ type Binding = Record<string,string>
 async function saveOcean(db: Connection, fields: Row, session: string) {
   const {rows:[saved]} = await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at)
     VALUES ($1,$2,$3,NOW(),NOW()) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET
-    payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload')}
-      OR (${oceanDeclinedSql('d4u_content_record.payload')} AND EXCLUDED.payload->>'payment_status'='-1')
+    payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload','$4')}
+      OR (${oceanDeclinedSql('d4u_content_record.payload','$4')} AND EXCLUDED.payload->>'payment_status'='-1')
       THEN d4u_content_record.payload
       ELSE EXCLUDED.payload END,updated_at=NOW() RETURNING payload`,
-    ['ocean_'+session,'ocean-receipt:'+session,JSON.stringify(fields)])
+    ['ocean_'+session,'ocean-receipt:'+session,JSON.stringify(fields),session])
   return saved.payload
 }
 
 export async function recordOceanNotice(url: string, binding: Binding, fields: Row) {
-  if (oceanFinality('notification',fields)==='captured')
+  if (oceanFinality('notification',fields,binding)==='captured')
     return recordNativeCapture(url,binding,'ocean',fields.payment_id,fields)
-  return accountDatabase(database(url)).run(work=>work.transaction(async db=>{
+  await accountDatabase(database(url)).run(work=>work.transaction(async db=>{
     const saved = await saveOcean(db,fields,binding.session_id)
-    if (binding.attempt_ref && oceanFinality('notification',saved)==='declined')
+    if (binding.attempt_ref && oceanFinality('notification',saved,binding)==='declined')
       await applyCheckoutReceipt(db,binding.attempt_ref,binding.session_id,false)
-    return false
   }))
+  if (!binding.attempt_ref && binding.trade_id && String(fields.payment_status)==='-1')
+    await notifyInvoiceHold(database(url),binding.session_id)
+  return false
 }
 
 export async function recordNativeCapture(url: string, binding: Binding, family: GatewayFamily, id: string, fields?: Row) {
@@ -59,7 +62,7 @@ export async function recordNativeCapture(url: string, binding: Binding, family:
       WHERE cart_id=$1 AND state='completed' AND payment_session_id IS NOT NULL AND payment_session_id<>$2
         AND deleted_at IS NULL LIMIT 1`,[target.cart_id,session])).rows.length>0
     const extra = !!settledCart || !!(prior && (prior.payment_session_id!==session || prior[family] && prior[family]!==id)) ||
-      (oceanFinality('notification',old)==='captured' && old.payment_id!==id)
+      (oceanFinality('notification',old,binding)==='captured' && old.payment_id!==id)
     const status = await recordEvidence(db,{family,id,session,targetType:target.invoice_id?'invoice':'storefront_checkout',
       targetRef,amount:minorUnits(binding.amount),currency:binding.currency,extra})
     if (status!=='allocated') return false

@@ -1,6 +1,6 @@
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 
-type Attempt = { id: string; provider_id: string; status: string; created_at?: string; data?: Record<string, unknown> }
+type Attempt = { id: string; provider_id: string; status: string; created_at?: string; data?: Record<string, unknown> & { binding?: Record<string,unknown> } }
 type Collection = { captured_amount?: unknown; refunded_amount?: unknown; payment_sessions?: Attempt[] }
 type Receipt = { payment_status?: string; payment_authType?: string; status?: string; reason?: string }
 type InvoiceSelection = { amount: number; payment_provider?: string; payment_version?: number }
@@ -20,7 +20,7 @@ export function invoiceAttemptKey(session: Pick<Attempt, 'id' | 'provider_id'>) 
 
 export function invoiceAttemptFailed(session: Attempt, receipts: Record<string, Receipt>) {
   const receipt = receipts[invoiceAttemptKey(session)]
-  return oceanFinality('notification', receipt) === 'declined' || receipt?.status === 'failed' || ['error', 'canceled'].includes(session.status)
+  return oceanFinality('notification', receipt,session.data?.binding) === 'declined' || receipt?.status === 'failed' || ['error', 'canceled'].includes(session.status)
 }
 
 export function invoicePaymentState(record: InvoiceSelection, order: {
@@ -40,7 +40,7 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
   if (sessions.some(session => {
     if (!session.provider_id.startsWith('pp_oceanpayment')) return false
     const receipt = receipts[invoiceAttemptKey(session)]
-    return receipt && oceanFinality('notification',receipt)!=='declined'
+    return receipt && oceanFinality('notification',receipt,session.data?.binding)!=='declined'
   })) return {status:'on_hold'}
   const held = sessions.map(session => receipts[invoiceAttemptKey(session)])
     .find(receipt => receipt?.status === 'pending' || receipt?.status === 'completed')

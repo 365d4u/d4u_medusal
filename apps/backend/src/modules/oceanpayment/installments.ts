@@ -68,7 +68,7 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
   }
   if (!products.length || !Number.isSafeInteger(sum) || sum<=0 || amount(sum)!==total || total.length>10)
     throw new Error('Installment totals do not match')
-  const fields:Record<string,string> = {itemList:JSON.stringify({...rows})}
+  const fields:Record<string,string> & {itemList:string} = {itemList:JSON.stringify({...rows})}
   for (const [i,key] of ['productName','productSku','productNum','productPrice'].entries()) {
     fields[key] = products.map(p=>p[i]).join(',')
     if (Array.from(fields[key]).length > (i===2 ? 50 : 500)) throw new Error('Installment order exceeds gateway limits')
@@ -144,10 +144,13 @@ export async function closePendingTrade(credentials:Credentials, order:string, t
 }
 export const closePendingInstallment = closePendingTrade
 
+export function matchesPlanReceipt(binding:Record<string,unknown>, receipt:Record<string,unknown>) {
+  return plans.some(p=>p.method===binding.method && p.method.toLowerCase()===String(receipt.methods).toLowerCase()) &&
+    !!binding.trade_id && receipt.payment_id===binding.trade_id &&
+    receipt.response_type==='1' && receipt.notice_type==='transaction'
+}
+
 export function verifyPlanIdentity(method:string, binding:Record<string,string>, receipt:Record<string,string>) {
-  const plan = plans.find(p=>p.method===method)
-  if (plan && (binding.method!==plan.method || !binding.trade_id || receipt.payment_id!==binding.trade_id ||
-      receipt.response_type!=='1' || receipt.notice_type!=='transaction' ||
-      String(receipt.methods).toLowerCase()!==method.toLowerCase()))
+  if (plans.some(p=>p.method===method) && (binding.method!==method || !matchesPlanReceipt(binding,receipt)))
     throw new Error('Installment transaction mismatch')
 }

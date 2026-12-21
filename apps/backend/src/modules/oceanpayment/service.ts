@@ -81,23 +81,22 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     verifyNotification(receipt, credentials.account, credentials.terminal, credentials.code)
     verifyPlanIdentity(this.method,binding,receipt)
     if (decimal(receipt.order_amount) !== binding.amount || receipt.order_currency !== binding.currency || receipt.order_number !== (binding.order_number ?? binding.session_id)) throw new Error("Receipt does not match the signed session")
-    return receipt
+    return {receipt,binding,state:oceanFinality('notification',receipt,binding)}
   }
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
-    const receipt = await this.receipt(input.data)
-    const state = oceanFinality('notification',receipt)
+    const state = (await this.receipt(input.data))?.state
     return { status: state==='captured' ? PaymentSessionStatus.CAPTURED :
       state==='declined' ? PaymentSessionStatus.ERROR : PaymentSessionStatus.PENDING }
   }
   async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
-    const receipt = await this.receipt(input.data)
-    const state = oceanFinality('notification',receipt)
-    if (state!=='captured') return {
-      status:state==='declined'?PaymentSessionStatus.ERROR:PaymentSessionStatus.PENDING, data:input.data,
+    const verified = await this.receipt(input.data)
+    if (verified?.state!=='captured') return {
+      status:verified?.state==='declined'?PaymentSessionStatus.ERROR:PaymentSessionStatus.PENDING, data:input.data,
     }
     // A signed receipt created before the ledger migration must pass the
     // same allocation check as today's notifications.
-    if (!await recordNativeCapture(this.options.database_url,this.binding(input.data),'ocean',receipt.payment_id))
+    const {receipt,binding} = verified
+    if (!await recordNativeCapture(this.options.database_url,binding,'ocean',receipt.payment_id))
       throw new Error('Captured payment requires reconciliation')
     return {status:PaymentSessionStatus.CAPTURED,data:{...input.data,ocean_payment_id:receipt.payment_id}}
   }

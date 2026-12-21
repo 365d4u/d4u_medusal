@@ -72,7 +72,7 @@ export async function invoiceHistory(number:string,before?:unknown,compact=false
  return {events:rows.slice(0,50),next_cursor:rows.length>50?rows[49].id:null}
 }
 export function invoiceNotifications(orderId:string){
- return db().query(`SELECT CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice email' WHEN payload->>'channel'='customer_email' THEN 'Customer payment confirmation' ELSE 'Payment notification' END AS type,payload->>'channel' AS channel,COALESCE(payload->>'recipient',payload->>'email') AS recipient,payload->>'state' AS state,payload->>'sent_at' AS sent_at,payload->>'attempts' AS attempts,payload->>'last_error' AS last_error FROM d4u_content_record WHERE (key LIKE 'paid-notification:%' OR key LIKE 'invoice-mail:%') AND payload->>'order_id'=$1 AND deleted_at IS NULL ORDER BY created_at DESC`,[orderId])
+ return db().query(`SELECT CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice email' WHEN payload->>'channel'='on_hold_email' THEN 'Payment on hold - internal' WHEN payload->>'channel'='customer_email' THEN 'Customer payment confirmation' ELSE 'Payment notification' END AS type,payload->>'channel' AS channel,COALESCE(payload->>'recipient',payload->>'email') AS recipient,payload->>'state' AS state,payload->>'sent_at' AS sent_at,payload->>'attempts' AS attempts,payload->>'last_error' AS last_error FROM d4u_content_record WHERE (key LIKE 'paid-notification:%' OR key LIKE 'invoice-mail:%') AND payload->>'order_id'=$1 AND deleted_at IS NULL ORDER BY created_at DESC`,[orderId])
 }
 export async function invoiceStaffDetail(scope:any,number:string,compactHistory=false){
  const record=await invoiceRecord(number),order=await invoiceOrder(scope,record)

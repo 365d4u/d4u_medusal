@@ -131,8 +131,8 @@ function nativeSql(search: boolean) {
         (array_agg(a.data#>>'{binding,order_id}' ORDER BY a.created_at DESC) FILTER (WHERE a.provider_id='pp_paypal_paypal'))[1] AS paypal,
         (array_agg(r.payload->>'payment_id' ORDER BY a.created_at DESC))[1] AS tx,
         bool_or(a.status='pending_authorization' OR r.payload->>'status' IN ('pending','completed') OR (a.data->>'mode'='installment'
-          AND r.payload IS NOT NULL AND NOT coalesce(${oceanDeclinedSql('r.payload')},false))) AS held,
-        (array_agg(a.status IN ('error','canceled') OR r.payload->>'status'='failed' OR ${oceanDeclinedSql('r.payload')}
+          AND r.payload IS NOT NULL AND NOT coalesce(${oceanDeclinedSql('r.payload','a.id')},false))) AS held,
+        (array_agg(a.status IN ('error','canceled') OR r.payload->>'status'='failed' OR ${oceanDeclinedSql('r.payload','a.id')}
           ORDER BY a.created_at DESC) FILTER (WHERE coalesce(a.data->>'invoice_payment_version','0')=coalesce(i.payload->>'payment_version','0')
           AND (i.payload->>'payment_provider' IS NULL OR i.payload->>'payment_provider'=a.provider_id)))[1] AS failed,
         bool_or(a.status NOT IN ('error','canceled')) AS active,

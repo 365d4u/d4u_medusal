@@ -4,7 +4,8 @@ function readinessUrl(publishUrl, queue) {
   const target = new URL(publishUrl)
   if (!['order_paid','order_paid_test'].includes(queue)) throw new Error('Unexpected queue')
   const path = queue === 'order_paid' ? '/v1/order-paid' : '/v1/order-paid-test'
-  if (target.href !== 'https://medusa.365d4u.com'+path) throw new Error('Paid queue endpoint mismatch')
+  const origin = queue === 'order_paid' ? 'https://www.365d4u.com' : 'https://medusa.365d4u.com'
+  if (target.href !== origin+path) throw new Error('Paid queue endpoint mismatch')
   return new URL(path+'/readiness',target)
 }
 

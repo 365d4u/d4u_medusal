@@ -2,6 +2,8 @@ import { authoritativeOrder, internalAccess } from '../modules/customization/ord
 import { receiptContact } from '../modules/payment-shared/payment-contact'
 import { Quarantine, scanNotifications, reviewNotification } from './notification-scan'
 import { drainMailOutbox, sendMail } from './mail-outbox'
+import { enqueueInvoiceHolds, holdStillActive } from './invoice-hold-email'
+import { chinaTime, internalPaymentEmail, notificationKey, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import {customizedMail} from './email-management'
@@ -15,15 +17,9 @@ import { orderSource } from './woocommerce-contract'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
 import { validInvoiceEmail } from './invoice-note'
 
+export { chinaTime, notificationKey, notificationTargets } from './payment-notification-outbox'
+
 const db = () => database(process.env.DATABASE_URL!)
-export function notificationTargets(env: NodeJS.ProcessEnv = process.env) {
-  const environment = env.BUSINESS_ENVIRONMENT
-  if (!['test','production'].includes(environment || '')) throw new Error('BUSINESS_ENVIRONMENT must be test or production')
-  const hostname = new URL(env.STOREFRONT_URL!).hostname
-  if (environment === 'production' && !['medusa.365d4u.com','www.365d4u.com','365d4u.com'].includes(hostname)) throw new Error('Production notifications require the production storefront')
-  return { environment, email: environment === 'production' ? 'salted_fish@qq.com' : 'zsc@365d4u.com', queue: environment === 'production' ? 'order_paid' : 'order_paid_test' }
-}
-export const chinaTime = (value: string | Date) => new Date(new Date(value).getTime()+8*3600000).toISOString().slice(0,19).replace('T',' ')
 export function paidPayload(order: any, payment: any) {
   const paypal = payment.provider_id === 'pp_paypal_paypal'
   const method = paypal ? 'ppcp-gateway' : payment.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'oceanapplepay' : payment.provider_id === 'pp_oceanpayment_oceanpayment' ? 'oceancreditcardonepage' : installmentProvider(payment.provider_id)?.woo
@@ -33,12 +29,23 @@ export function paidPayload(order: any, payment: any) {
   const address = (a: any = {}) => ({firstName:a.first_name||'',lastName:a.last_name||'',address1:a.address_1||'',address2:a.address_2||'',company:a.company||'',city:a.city||'',country:String(a.country_code||'').toUpperCase(),state:a.province||'',postCode:a.postal_code||'',phone:order.billing_address?.phone||''})
   return {email:order.email||'',transaction_id:transaction,paypal_transaction_id:paypal?transaction:'',ocean_transaction_id:paypal?'':transaction,order_no:String(order.display_id),pay_time:chinaTime(payment.captured_at),shipping:address(order.shipping_address),billing:address(order.billing_address),amount:Number(order.total),method,source_type:orderSource(order.metadata,'unknown'),order_date:chinaTime(order.created_at)}
 }
-const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
 export function paidEmail(payload: any, currency: string, website: string) {
-  const rows = {...payload,amount:`${payload.amount.toFixed(2)} ${currency.toUpperCase()}`,website}
-  return {subject:`Order Pay Success#${payload.order_no}`,html:'<h2>Order payment received</h2><table>'+Object.entries(rows).map(([k,v])=>`<tr><th align="left">${escapeHtml(k)}</th><td>${escapeHtml(typeof v==='object'?JSON.stringify(v):v)}</td></tr>`).join('')+'</table>'}
+  return internalPaymentEmail(payload,currency,website,'paid')
 }
-export function notificationKey(environment: string, orderId: string, channel: string) { return `paid-notification:${environment}:${orderId}:${channel}` }
+
+// Same additional CRM proof as sendEmail.php. Use the Woo-compatible public
+// order number and the native full-capture time, never the authorization time.
+function crmPaymentEvidence(order:any, payload:ReturnType<typeof paidPayload>, capturedAt:string|Date) {
+  if (!payload || ['canceled','cancelled'].includes(order.status) ||
+      order.payment_collections.some((c:any)=>Number(c.refunded_amount)>0)) return null
+  const utc=(value:string|Date)=>new Date(value).toISOString().slice(0,19)+'+00:00'
+  return {
+    schema:'woo-order-paid-proof-v1',websiteOrigin:new URL(process.env.STOREFRONT_URL!).origin,observedAt:utc(new Date()),
+    row:{order_id:payload.order_no,type:'shop_order',status:order.status==='completed'?'wc-completed':'wc-processing',
+      currency:order.currency_code.toUpperCase(),total_amount:payload.amount.toFixed(2),
+      transaction_id:payload.transaction_id,payment_method:payload.method,date_paid_gmt:utc(capturedAt),ledger_dates:[]},
+  }
+}
 
 export async function enqueuePaidOrder(scope: any, orderId: string) {
   if(process.env.PAID_NOTIFICATIONS_ENABLED!=='true')return
@@ -99,17 +106,15 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
       verifyNotification(receipt,creds.account,creds.terminal,creds.code)
       verifyPlanIdentity(plan.method,payment.data.binding,receipt)
     } else verifyNotification(receipt,account,terminal,secureCode)
-    if(oceanFinality('notification',receipt)!=='captured'||receipt.order_number!==(payment.data.binding.order_number??sessionId)||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
+    if(oceanFinality('notification',receipt,payment.data?.binding)!=='captured'||receipt.order_number!==(payment.data.binding.order_number??sessionId)||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }
   const payload=paidPayload(order,payment)
   if(!payload)throw new Quarantine('UNSUPPORTED_PAYMENT')
   const email=await customizedMail('paid_notification',{ORDER_ID:payload.order_no,EMAIL:payload.email,AMOUNT:order.currency_code.toUpperCase()+' '+Number(payload.amount).toFixed(2)},paidEmail(payload,order.currency_code,process.env.STOREFRONT_URL!))
-  for(const channel of ['email','queue']){
-    const key=notificationKey(targets.environment!,order.id,channel)
-    const envelope={...targets,channel,order_id:order.id,order_no:payload.order_no,state:'pending',attempts:0,next_at:new Date().toISOString(),payload,email_body:email,message_id:createHash('sha256').update(key).digest('hex')}
-    await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,['paid_'+randomUUID(),key,JSON.stringify(envelope)])
-  }
+  await saveInternalNotification(db(),targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email})
+  await saveInternalNotification(db(),targets,order.id,{channel:'queue',order_no:payload.order_no,
+    payload:{...payload,crm_payment_evidence:crmPaymentEvidence(order,payload,finalPayment.captured_at)}})
   if(customer && frozen){
     const recipient=customerPaidRecipient(order),channel='customer_email',key=notificationKey(targets.environment!,order.id,channel)
     if((await db().query('SELECT id FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[key])).rows.length)return
@@ -123,7 +128,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
 export async function deliverNotification(envelope: any) {
   const targets=notificationTargets()
   if(envelope.environment!==targets.environment||envelope.email!==targets.email||envelope.queue!==targets.queue)throw new Error('Notification environment mismatch')
-  if(envelope.channel==='email'||envelope.channel==='customer_email'){
+  if(envelope.channel==='email'||envelope.channel==='on_hold_email'||envelope.channel==='customer_email'){
     const recipient=envelope.channel==='customer_email'?envelope.recipient:targets.email
     if(typeof recipient!=='string'||!validInvoiceEmail(recipient))throw new Error('Invalid payment email recipient')
     const nodemailer=require('nodemailer')
@@ -138,9 +143,12 @@ export async function deliverNotification(envelope: any) {
   if(envelope.channel!=='queue')throw new Error('Unknown notification channel')
   const endpoint=process.env.PAID_RABBIT_PUBLISH_URL
   if(!endpoint||new URL(endpoint).protocol!=='https:'||!process.env.PAID_RABBIT_USER||!process.env.PAID_RABBIT_PASSWORD)throw new Error('RabbitMQ HTTPS publishing is not configured')
-  const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Basic '+Buffer.from(process.env.PAID_RABBIT_USER+':'+process.env.PAID_RABBIT_PASSWORD).toString('base64')},body:JSON.stringify({properties:{delivery_mode:2,content_type:'application/json',message_id:envelope.message_id},routing_key:targets.queue,payload:JSON.stringify(envelope.payload),payload_encoding:'string'}),signal:AbortSignal.timeout(20000)})
+  const expected=targets.environment==='production'?'https://www.365d4u.com/v1/order-paid':'https://medusa.365d4u.com/v1/order-paid-test'
+  if(endpoint!==expected)throw new Error('Paid queue endpoint mismatch')
+  const response=await fetch(endpoint,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:'Basic '+Buffer.from(process.env.PAID_RABBIT_USER+':'+process.env.PAID_RABBIT_PASSWORD).toString('base64')},body:JSON.stringify({properties:{delivery_mode:2,content_type:'application/json',message_id:envelope.message_id},routing_key:targets.queue,payload:JSON.stringify(envelope.payload),payload_encoding:'string'}),signal:AbortSignal.timeout(20000)})
   if(!response.ok)throw new Error(`RabbitMQ HTTP ${response.status}`)
-  if((await response.json() as any).routed!==true)throw new Error('RabbitMQ did not route the paid-order notification')
+  const ack=await response.json() as {routed?:boolean;message_id?:string}
+  if(ack.routed!==true || ack.message_id!==envelope.message_id)throw new Error('RabbitMQ did not confirm the paid-order notification')
   return {routed:true,message_id:envelope.message_id}
 }
 
@@ -153,6 +161,7 @@ export async function drainPaidNotifications(scope:any) {
       // pre-upgrade envelope with missing custom metadata.
       const row=await authoritativeOrder(db(),p.order_id,internalAccess)
       if (row.order_kind==='custom') return 'CUSTOM_ORDER_FORBIDDEN'
+      if (p.channel==='on_hold_email') return await holdStillActive(db(),p) ? null : 'HOLD_ENDED'
       if (p.channel!=='customer_email') {
         if (!p.payload?.transaction_id || p.payload.order_no!==row.display_id) throw new Quarantine('INVALID_PAID_PAYLOAD')
         return null
@@ -193,5 +202,8 @@ export async function reconcilePaidNotifications(scope:any) {
       async row=>{
         if (await enqueuePaidOrder(scope,row.id)===false) throw new Quarantine('CAPTURE_NOT_VERIFIABLE')
       },scope.resolve('logger'))
-  } finally { await drainPaidNotifications(scope) }
+  } finally {
+    try { await enqueueInvoiceHolds(db()) }
+    finally { await drainPaidNotifications(scope) }
+  }
 }
