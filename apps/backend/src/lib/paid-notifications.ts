@@ -1,9 +1,10 @@
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
 import { receiptContact } from '../modules/payment-shared/payment-contact'
+import type { OrderPaidQueueEventV10 } from '../shared/contracts/events'
 import { Quarantine, scanNotifications, reviewNotification } from './notification-scan'
 import { drainMailOutbox, sendMail } from './mail-outbox'
 import { enqueueInvoiceHolds, holdStillActive } from './invoice-hold-email'
-import { chinaTime, internalPaymentEmail, notificationKey, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
+import { chinaTime, notificationKey, notificationTargets, paidEmail, saveInternalNotification } from './payment-notification-outbox'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import {customizedMail} from './email-management'
@@ -17,20 +18,30 @@ import { orderSource } from './woocommerce-contract'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
 import { validInvoiceEmail } from './invoice-note'
 
-export { chinaTime, notificationKey, notificationTargets } from './payment-notification-outbox'
+export { chinaTime, notificationKey, notificationTargets, paidEmail } from './payment-notification-outbox'
 
 const db = () => database(process.env.DATABASE_URL!)
-export function paidPayload(order: any, payment: any) {
+export function paidPayload(order: any, payment: any): OrderPaidQueueEventV10 | null {
   const paypal = payment.provider_id === 'pp_paypal_paypal'
   const method = paypal ? 'ppcp-gateway' : payment.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'oceanapplepay' : payment.provider_id === 'pp_oceanpayment_oceanpayment' ? 'oceancreditcardonepage' : installmentProvider(payment.provider_id)?.woo
   if (!method) return null // The old manual "Paypal Direct" method never sent these notifications.
   const transaction = paypal ? payment.data?.capture_id : payment.data?.ocean_payment_id
   if (!transaction) throw new Error('Verified provider transaction ID is missing')
   const address = (a: any = {}) => ({firstName:a.first_name||'',lastName:a.last_name||'',address1:a.address_1||'',address2:a.address_2||'',company:a.company||'',city:a.city||'',country:String(a.country_code||'').toUpperCase(),state:a.province||'',postCode:a.postal_code||'',phone:order.billing_address?.phone||''})
-  return {email:order.email||'',transaction_id:transaction,paypal_transaction_id:paypal?transaction:'',ocean_transaction_id:paypal?'':transaction,order_no:String(order.display_id),pay_time:chinaTime(payment.captured_at),shipping:address(order.shipping_address),billing:address(order.billing_address),amount:Number(order.total),method,source_type:orderSource(order.metadata,'unknown'),order_date:chinaTime(order.created_at)}
-}
-export function paidEmail(payload: any, currency: string, website: string) {
-  return internalPaymentEmail(payload,currency,website,'paid')
+  return {
+    email: order.email || '',
+    transaction_id: transaction,
+    paypal_transaction_id: paypal ? transaction : '',
+    ocean_transaction_id: paypal ? '' : transaction,
+    order_no: String(order.display_id),
+    pay_time: chinaTime(payment.captured_at),
+    shipping: address(order.shipping_address ?? {}),
+    billing: address(order.billing_address ?? {}),
+    amount: Number(order.total),
+    method,
+    source_type: orderSource(order.metadata, 'unknown'),
+    order_date: chinaTime(order.created_at),
+  }
 }
 
 // Same additional CRM proof as sendEmail.php. Use the Woo-compatible public
@@ -111,10 +122,17 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   }
   const payload=paidPayload(order,payment)
   if(!payload)throw new Quarantine('UNSUPPORTED_PAYMENT')
-  const email=await customizedMail('paid_notification',{ORDER_ID:payload.order_no,EMAIL:payload.email,AMOUNT:order.currency_code.toUpperCase()+' '+Number(payload.amount).toFixed(2)},paidEmail(payload,order.currency_code,process.env.STOREFRONT_URL!))
+  const evidence = crmPaymentEvidence(order, payload, finalPayment.captured_at)
+  const orderStatus = order.status === 'completed' ? 'completed' : 'processing'
+  const emailDetails = { ...payload, shipping: { ...payload.shipping, phone: order.shipping_address?.phone ?? '' } }
+  const email = await customizedMail('paid_notification', {
+    ORDER_ID: payload.order_no,
+    EMAIL: payload.email,
+    AMOUNT: order.currency_code.toUpperCase() + ' ' + payload.amount.toFixed(2),
+  }, paidEmail(emailDetails, order.currency_code, process.env.STOREFRONT_URL!, evidence ? orderStatus : null))
   await saveInternalNotification(db(),targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email})
   await saveInternalNotification(db(),targets,order.id,{channel:'queue',order_no:payload.order_no,
-    payload:{...payload,crm_payment_evidence:crmPaymentEvidence(order,payload,finalPayment.captured_at)}})
+    payload:{...payload,crm_payment_evidence:evidence}})
   if(customer && frozen){
     const recipient=customerPaidRecipient(order),channel='customer_email',key=notificationKey(targets.environment!,order.id,channel)
     if((await db().query('SELECT id FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[key])).rows.length)return

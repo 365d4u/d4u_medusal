@@ -17,7 +17,7 @@ test('Business environment, not NODE_ENV, isolates test email and queue',()=>{
   assert.throws(()=>notificationTargets({BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://testmedusa.365d4u.com'}))
   assert.throws(()=>notificationTargets({STOREFRONT_URL:'https://testmedusa.365d4u.com'}))
 })
-test('Paid payload preserves legacy consumer fields, real capture IDs and Shanghai timestamps',()=>{
+test('Paid notifications preserve the queue fields and render the legacy email layout',()=>{
   const order={display_id:200099,email:'test@example.invalid',total:'1.25',created_at:'2026-09-23T01:02:03Z',shipping_address:{first_name:'Ada',country_code:'us',province:'CA'},billing_address:{phone:'000'},metadata:{is_respond_order:true}}
   const payment={provider_id:'pp_paypal_paypal',captured_at:'2026-09-23T02:03:04Z',data:{capture_id:'capture-real',binding:{order_id:'not-a-capture'}}}
   const payload=paidPayload(order,payment)!
@@ -26,7 +26,19 @@ test('Paid payload preserves legacy consumer fields, real capture IDs and Shangh
   assert.equal(apple.method,'oceanapplepay');assert.equal(apple.ocean_transaction_id,'ocean-real');assert.equal(apple.paypal_transaction_id,'')
   assert.throws(()=>paidPayload(order,{...payment,data:{capture_id:''}}))
   assert.equal(paidPayload(order,{...payment,provider_id:'paypal'}),null)
-  assert.equal(paidEmail({...payload,email:'<script>'},'usd','https://testmedusa.365d4u.com').html.includes('<script>'),false)
+  const { subject, html } = paidEmail({ ...payload, email: '<script>', shipping: {
+    ...payload.shipping, lastName: 'Baker', address1: '1 Main & Oak', address2: '  ', city: 'Sacramento', postCode: '95814',
+  } }, 'usd', 'https://testmedusa.365d4u.com', 'completed')
+  assert.equal(subject, 'Order Pay Success#200099')
+  assert.match(html, /Your Order 200099 had been paid, and changed to completed/)
+  assert.match(html, /&lt;script&gt;<br>Ada Baker/)
+  assert.match(html, /Ada Baker<br>1 Main &amp; Oak<br>Sacramento,CA,US<br>95814/)
+  assert.match(html, />\$1\.25<\/td>/)
+  assert.match(html, />paypal<\/td>/)
+  assert.match(html, /<a href="https:\/\/testmedusa\.365d4u\.com\/">https:\/\/testmedusa\.365d4u\.com<\/a>/)
+  assert.doesNotMatch(html, /<script>|transaction_id|address2|ppcp-gateway/)
+  const withoutAddresses = paidPayload({ ...order, shipping_address: null, billing_address: null }, payment)!
+  assert.doesNotMatch(paidEmail(withoutAddresses, 'usd', 'https://testmedusa.365d4u.com').html, /undefined|null/)
 })
 test('One stable notification key per order and channel regardless of repeated payment callbacks',()=>{
   assert.equal(notificationKey('test','order_1','email'),notificationKey('test','order_1','email'))

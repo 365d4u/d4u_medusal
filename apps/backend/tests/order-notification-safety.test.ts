@@ -62,7 +62,8 @@ async function heldInvoice(t:TestContext, provider:string, numbered=false) {
   const binding={session_id:id,method:'Klarna',trade_id:trade,amount:'150.00',currency:'USD',
     ...(numbered && {order_number:reference})}
   const data={invoice_number:17,invoice_payment_version:1,mode:'installment',binding,seal:seal(binding,'test-secret')}
-  const address={first_name:'Buyer',address_1:'<Main>',city:'Boston',country_code:'us'}
+  const address={first_name:'Buyer',address_1:'<Main>',address_2:'Apt 2',city:'Boston',province:'MA',postal_code:'02108',country_code:'us',phone:'5550101'}
+  const billing={...address,address_1:'Billing street',phone:'5550102'}
   await pg.exec(`ALTER TABLE payment_session ADD COLUMN amount numeric DEFAULT 150, ADD COLUMN currency_code text DEFAULT 'usd';
     ALTER TABLE d4u_storefront_checkout_attempt ADD COLUMN payment_session_id text, ADD COLUMN attempt_ref text;
     DELETE FROM payment; DELETE FROM capture;
@@ -70,7 +71,7 @@ async function heldInvoice(t:TestContext, provider:string, numbered=false) {
   await pg.query("UPDATE payment_session SET id=$1,provider_id=$2,data=$3 WHERE id='ip'",[id,provider,data])
   await freezePaymentContact(pg,{session_id:id,collection_id:'invoice',target_type:'invoice',target_id:'bill',
     provider_id:provider,payment_version:'1',customer_id:'cus_b',owner_email:'payer@example.test',
-    amount:150,currency_code:'usd',email:'buyer@example.test',shipping_address:address,billing_address:address})
+    amount:150,currency_code:'usd',email:'buyer@example.test',shipping_address:address,billing_address:billing})
   const collection:Row={id:'invoice',captured_amount:0,payments:[]}
   const order={id:'bill',display_id:17,email:'payer@example.test',customer_id:'cus_b',status:'pending',currency_code:'usd',
     metadata:{is_invoice:true,is_crm_order:1},created_at:'2026-12-19T09:00:00Z',total:150,items:[],payment_collections:[collection]}
@@ -129,12 +130,18 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
   await reconcilePaidNotifications(scope)
   await reconcilePaidNotifications(scope)
   assert.deepEqual(sent.map(m=>m.subject),['Order On Hold#17','Order Pay Success#17'])
+  assert.match(sent[1].html, /Your Order 17 had been paid, and changed to processing/)
+  assert.match(sent[1].html, /Shipping Address:<\/th>\s*<td[^>]*>Buyer<br>&lt;Main&gt;<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
+  assert.match(sent[1].html, /Billing Address:<\/th>\s*<td[^>]*>Buyer<br>Billing street<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
+  assert.match(sent[1].html, /Shipping Phone:<\/th>\s*<td[^>]*>5550101<\/td>/)
+  assert.match(sent[1].html, /Billing Phone:<\/th>\s*<td[^>]*>5550102<\/td>/)
   assert.notEqual(sent[0].messageId,sent[1].messageId)
   assert.equal(requests.length,1)
   assert.equal(requests[0].routing_key,'order_paid_test')
   const body=JSON.parse(requests[0].payload)
   assert.equal(body.method,'oceanpayment_klarana')
   assert.equal(body.email,'buyer@example.test')
+  assert.equal(body.shipping.phone,'5550102')
   assert.equal(body.source_type,'CRM')
   assert.equal(body.ocean_transaction_id,trade)
   assert.equal(body.crm_payment_evidence.row.date_paid_gmt,'2026-12-20T06:00:17+00:00')
