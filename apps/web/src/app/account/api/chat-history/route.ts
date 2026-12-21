@@ -1,4 +1,5 @@
-import { jsonBffResponse, proxyAuthenticatedMedusa } from '@/lib/bff-auth'
+import { jsonBffResponse } from '@/lib/bff-auth'
+import { chatProxy } from '@/lib/chat-proxy'
 
 export const dynamic = 'force-dynamic'
 
@@ -10,8 +11,13 @@ export async function GET(request: Request) {
       return jsonBffResponse({ code: 'INVALID_INPUT' }, { status: 400 })
     }
   }
-  return proxyAuthenticatedMedusa(request, {
-    method: 'GET',
+  const result = await chatProxy(request, {
+    method: 'GET', timeoutMs: 12_000,
     upstreamPath: '/store/account/chat-history' + (params.size ? '?' + params : ''),
+  })
+  return jsonBffResponse(result.body, {
+    status: result.status,
+    setCookies: result.setCookies,
+    extraHeaders: result.retryAfter ? { 'Retry-After': result.retryAfter } : undefined,
   })
 }

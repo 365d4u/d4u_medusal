@@ -17,6 +17,7 @@ import { drainAuthMailOutbox, outboxBatchSize, scheduleMailCleanup, scheduleOutb
 import { purgeExpiredAccountRecords } from './maintenance'
 import { activeFamily, checkAccess, deviceHash, logout, newSession, revokeCustomer, revokeFamily, rotate, scheduleReceiptCleanup, tokenHash, type AccountClaims } from './sessions'
 import { chatHistory, chatMedia, type ChatQuery } from '../../adapters/chat-history'
+import { chatStep } from '../../adapters/chat-diagnostics'
 import { paymentRequests } from './payment-requests'
 import { profile, standardOrders } from './queries'
 import { accountEmail, type AccountOtpPurpose, type accountInput } from '../../shared/contracts'
@@ -280,17 +281,21 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     orders: (id: string, input: Input<'orders'>) => db.run(work => standardOrders(work,id,input.limit,input.offset)),
     paymentRequests: (id: string, input: Input<'orders'>) => db.run(work => paymentRequests(work,id,input.limit,input.offset)),
     async chatMedia(id: string, family: unknown, key: string) {
+      chatStep('verify_account')
       if (typeof family !== 'string') throw new AccountError(403,'CHAT_VERIFICATION_REQUIRED')
       const email = await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED')
       const media = await chatMedia({ id, email, family, secret }, key)
+      chatStep('recheck_account')
       if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
       return media
     },
     async chats(id: string, family: unknown, query: ChatQuery) {
+      chatStep('verify_account')
       if (typeof family !== 'string') throw new AccountError(403,'CHAT_VERIFICATION_REQUIRED')
       const email = await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED')
       const page = await readChats({ id, email, family, secret }, query)
       // Do not return a result after a sign-out or a change to the verified mailbox.
+      chatStep('recheck_account')
       if (await verifiedMailbox(id, family, 'CHAT_VERIFICATION_REQUIRED') !== email) throw revoked()
       return page
     },

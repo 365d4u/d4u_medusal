@@ -1,4 +1,5 @@
-import { BFF_SECURITY_HEADERS, executeAuthenticatedMedusa, jsonBffResponse } from '@/lib/bff-auth'
+import { BFF_SECURITY_HEADERS, jsonBffResponse } from '@/lib/bff-auth'
+import { chatProxy } from '@/lib/chat-proxy'
 
 export const dynamic = 'force-dynamic'
 
@@ -10,7 +11,7 @@ export async function GET(request: Request) {
       (range && !/^bytes=(?:\d{1,12}-\d{0,12}|-\d{1,12})$/.test(range))) {
     return jsonBffResponse({ code:'INVALID_INPUT' }, { status:400 })
   }
-  const result = await executeAuthenticatedMedusa(request, {
+  const result = await chatProxy(request, {
     method: 'GET', streamMedia: true, timeoutMs: 18000,
     upstreamPath: '/store/account/chat-history/media?key=' + key,
     extraUpstreamHeaders: { 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) },

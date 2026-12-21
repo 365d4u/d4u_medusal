@@ -1185,14 +1185,14 @@ export function SiteHeader({
               My Account
             </Link>
             <Link
-              href="/account/custom-orders"
+              href="/account/products"
               prefetch={false}
               onClick={(e) =>
-                handleMobileDrawerNavigate('/account/custom-orders', e)
+                handleMobileDrawerNavigate('/account/products', e)
               }
               className="py-1.5 font-medium text-[#4d4d4d] hover:text-[#111]"
             >
-              My Custom Orders
+              Products
             </Link>
           </div>
         </div>

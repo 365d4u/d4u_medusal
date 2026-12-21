@@ -1,4 +1,5 @@
 import { chatFiles } from './chat-media'
+import { chatFailure, chatStep } from './chat-diagnostics'
 import { createHmac } from 'node:crypto'
 import { AccountError } from '../modules/customer-account/errors'
 import { open, seal } from '../modules/customer-account/cipher'
@@ -30,6 +31,7 @@ export function parseChatQuery(fields: Record<string,unknown>): ChatQuery {
 }
 
 async function resolveOwner(source: ChatSources, email: string) {
+  chatStep('flow_lookup')
   const crm_id = await source.crmId(email)
   return crm_id ? {crm_id} : null
 }
@@ -62,11 +64,14 @@ type MediaKey = { thread:string; id:string; slot:number; signature:string; until
 export async function chatMedia(user:ChatAccount,key:string,provided?:ChatSources) {
   const missing = () => new AccountError(404,'MEDIA_UNAVAILABLE')
   try {
+    chatStep('media_ticket')
     let ticket:MediaKey
     try { ticket = open<MediaKey>(user.secret,mediaContext(user),key) } catch { throw missing() }
     if (ticket.until <= Date.now() || !numeric(ticket.id)) throw missing()
+    chatStep('configuration')
     const source = provided ?? configuredChatSources()
     const owner = await resolveOwner(source,user.email)
+    chatStep('media_lookup')
     if (!owner) throw missing()
     const {rows} = await source.crm.query(`SELECT c.id::text AS id,c.channel,c.channel_account_id::text AS account,m.attachments
       ${ownership} JOIN public.messages m ON m.channel_conversation_id=c.id
@@ -76,6 +81,7 @@ export async function chatMedia(user:ChatAccount,key:string,provided?:ChatSource
     if (!file || mediaSignature(user,file.url)!==ticket.signature) throw missing()
     return file
   } catch (error) {
+    chatFailure(error)
     if (error instanceof AccountError) throw error
     throw unavailable()
   }
@@ -86,12 +92,14 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery) {
   const owner = await resolveOwner(source,user.email)
   if (!owner) return empty()
   const args = [source.workspace,owner.crm_id,channels]
+  chatStep('threads')
   const list = await source.crm.query(`SELECT c.id::text AS id,c.channel,c.channel_account_id::text AS account,
     recent.timeline_at AS last_at ${ownership}
     JOIN LATERAL (SELECT m.timeline_at FROM public.messages m
       WHERE m.channel_conversation_id=c.id AND ${visible}
       ORDER BY m.timeline_at DESC,m.id DESC LIMIT 1) recent ON true
     WHERE ${scope} ORDER BY recent.timeline_at DESC,c.id DESC`,args)
+  chatStep('select_thread')
   const threads = list.rows.map(row => {
     const key = threadKey(user,source.workspace,owner,row)
     const instagram_handle = source.workspace === '1' && row.channel === 'instagram'
@@ -106,10 +114,12 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery) {
   const context = 'chat-earlier-v1:' + selected
   let cursor: Cursor | undefined
   if (query.earlier) {
+    chatStep('cursor')
     try { cursor = open<Cursor>(user.secret,context,query.earlier) }
     catch { throw invalid() }
   }
   // Keep the exact PostgreSQL timestamp for pagination, even inside one millisecond.
+  chatStep('messages')
   const result = await source.crm.query(`SELECT m.id::text AS id,m.timeline_at::text AS at,
     m.direction,m.text_body,m.kind,m.attachment_count,m.attachments ${ownership}
     JOIN public.messages m ON m.channel_conversation_id=c.id
@@ -117,6 +127,7 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery) {
       AND ($5::timestamptz IS NULL OR (m.timeline_at,m.id)<($5::timestamptz,$6::bigint))
     ORDER BY m.timeline_at DESC,m.id DESC LIMIT $7`,
     [...args,list.rows[index].id,cursor?.at ?? null,cursor?.id ?? null,pageSize+1,list.rows[index].account,list.rows[index].channel])
+  chatStep('format_messages')
   const page = result.rows.slice(0,pageSize)
   if (!page.length) return empty()
   const end = page[page.length-1]
@@ -138,8 +149,10 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery) {
 
 export async function chatHistory(user: ChatAccount, query: ChatQuery, source?: ChatSources) {
   try {
+    chatStep('configuration')
     return await read(source ?? configuredChatSources(),user,query)
   } catch (e) {
+    chatFailure(e)
     if (e instanceof AccountError) throw e
     throw unavailable()
   }
