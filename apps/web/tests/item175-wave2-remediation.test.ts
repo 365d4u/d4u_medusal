@@ -164,6 +164,7 @@ function mountComponent(
     react: hooks,
     '@/content/pages/contact-config': contactConfig,
     '@/lib/installments': installments,
+    './CheckoutLayout': { checkoutUI: {} },
     '@/lib/store-api': storeApi,
     '@/lib/format': format,
     '@/lib/countries': { COUNTRY_OPTIONS: [{ code: 'US', name: 'United States' }] },
@@ -441,7 +442,7 @@ describe('Item 175 Wave 2 · P1-01: Cross-tab account switch (A -> B) private da
       total: 120,
       shipping_address: addrA,
       items: [{ id: 'li_a', variant_id: 'var_a', title: 'Alice Ring', quantity: 1, unit_price: 120, total: 120 }],
-      shipping_methods: [],
+      shipping_methods: [{ id: 'method', shipping_option_id: 'free', name: 'Free', amount: 0 }],
     })
     // B's cart has NO email and NO shipping address!
     const cartB = projectStorefrontCart({

@@ -158,6 +158,53 @@ export interface TrackingAttributionRecord {
   updated_at: string
 }
 
+export const TRACKING_ADAPTER_CARD_STATUSES = [
+  'active',
+  'dry_run',
+  'test',
+  'unconfigured',
+  'disabled',
+  'delegated',
+] as const
+
+export type TrackingAdapterCardStatus = (typeof TRACKING_ADAPTER_CARD_STATUSES)[number]
+
+export type ZernioTrackingAdapterCard = {
+  key: 'zernio'
+  status: 'active' | 'dry_run' | 'test' | 'disabled'
+  mode: TrackingMode
+  enabled: boolean
+  implemented: true
+  covers: ['meta_capi_relay']
+  missing_env: string[]
+  note: string
+}
+
+export type Ga4MpTrackingAdapterCard = {
+  key: 'ga4_mp'
+  status: 'active' | 'dry_run' | 'test' | 'unconfigured' | 'disabled'
+  mode: TrackingMode
+  enabled: boolean
+  implemented: true
+  measurement_id?: string
+  supported_events: ['purchase']
+  missing_env: string[]
+}
+
+export type MetaCapiTrackingAdapterCard = {
+  key: 'meta_capi'
+  status: 'delegated'
+  delegated_to: 'zernio'
+  implemented: false
+  enabled: false
+  note: string
+}
+
+export type TrackingAdapterCard =
+  | ZernioTrackingAdapterCard
+  | Ga4MpTrackingAdapterCard
+  | MetaCapiTrackingAdapterCard
+
 export interface AdminTrackingOverviewResponse {
   mode: TrackingMode
   enabled_adapters: TrackingAdapterName[]
@@ -165,6 +212,8 @@ export interface AdminTrackingOverviewResponse {
   test_code_configured: boolean
   success_rate_24h: number | null
   warnings: string[]
+  adapter_cards?: TrackingAdapterCard[]
+  browser_tracking_note?: string
 }
 
 export interface AdminTrackingEventsResponse {
@@ -468,9 +517,135 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
+const ZERNIO_CARD_STATUSES = ['active', 'dry_run', 'test', 'disabled'] as const
+const GA4_MP_CARD_STATUSES = ['active', 'dry_run', 'test', 'unconfigured', 'disabled'] as const
+const PUBLIC_GA4_MEASUREMENT_ID_RE = /^G-[A-Z0-9]{4,20}$/
+
+function parsePublicGa4MeasurementId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return PUBLIC_GA4_MEASUREMENT_ID_RE.test(trimmed) ? trimmed : undefined
+}
+
+function parseMissingEnvList(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
+    return null
+  }
+  return value.map(item => item.trim()).filter(Boolean)
+}
+
+function parseTrackingAdapterCard(rawCard: unknown): TrackingAdapterCard | 'unknown' {
+  if (!isPlainObject(rawCard) || typeof rawCard.key !== 'string') {
+    throw new AdminApiError(
+      502,
+      'Tracking overview invalid adapter_cards entry',
+      'INVALID_TRACKING_OVERVIEW'
+    )
+  }
+
+  if (rawCard.key === 'zernio') {
+    const status = rawCard.status
+    const mode = rawCard.mode
+    const missingEnv = parseMissingEnvList(rawCard.missing_env)
+    if (
+      typeof status !== 'string' ||
+      !(ZERNIO_CARD_STATUSES as readonly string[]).includes(status) ||
+      typeof mode !== 'string' ||
+      !(TRACKING_MODES as readonly string[]).includes(mode) ||
+      typeof rawCard.enabled !== 'boolean' ||
+      rawCard.implemented !== true ||
+      !Array.isArray(rawCard.covers) ||
+      rawCard.covers.some(c => typeof c !== 'string') ||
+      !rawCard.covers.includes('meta_capi_relay') ||
+      missingEnv === null ||
+      typeof rawCard.note !== 'string'
+    ) {
+      throw new AdminApiError(
+        502,
+        'Tracking overview invalid zernio adapter card',
+        'INVALID_TRACKING_OVERVIEW'
+      )
+    }
+    return {
+      key: 'zernio',
+      status: status as ZernioTrackingAdapterCard['status'],
+      mode: mode as TrackingMode,
+      enabled: rawCard.enabled,
+      implemented: true,
+      covers: ['meta_capi_relay'],
+      missing_env: missingEnv,
+      note: rawCard.note,
+    }
+  }
+
+  if (rawCard.key === 'ga4_mp') {
+    const status = rawCard.status
+    const mode = rawCard.mode
+    const missingEnv = parseMissingEnvList(rawCard.missing_env)
+    if (
+      typeof status !== 'string' ||
+      !(GA4_MP_CARD_STATUSES as readonly string[]).includes(status) ||
+      typeof mode !== 'string' ||
+      !(TRACKING_MODES as readonly string[]).includes(mode) ||
+      typeof rawCard.enabled !== 'boolean' ||
+      rawCard.implemented !== true ||
+      !Array.isArray(rawCard.supported_events) ||
+      rawCard.supported_events.some(ev => typeof ev !== 'string') ||
+      !rawCard.supported_events.includes('purchase') ||
+      missingEnv === null ||
+      (rawCard.measurement_id !== undefined && typeof rawCard.measurement_id !== 'string')
+    ) {
+      throw new AdminApiError(
+        502,
+        'Tracking overview invalid ga4_mp adapter card',
+        'INVALID_TRACKING_OVERVIEW'
+      )
+    }
+    const validMeasurementId = parsePublicGa4MeasurementId(rawCard.measurement_id)
+    return {
+      key: 'ga4_mp',
+      status: status as Ga4MpTrackingAdapterCard['status'],
+      mode: mode as TrackingMode,
+      enabled: rawCard.enabled,
+      implemented: true,
+      supported_events: ['purchase'],
+      missing_env: missingEnv,
+      ...(validMeasurementId ? { measurement_id: validMeasurementId } : {}),
+    }
+  }
+
+  if (rawCard.key === 'meta_capi') {
+    if (
+      rawCard.status !== 'delegated' ||
+      rawCard.delegated_to !== 'zernio' ||
+      rawCard.implemented !== false ||
+      rawCard.enabled !== false ||
+      typeof rawCard.note !== 'string'
+    ) {
+      throw new AdminApiError(
+        502,
+        'Tracking overview invalid meta_capi adapter card',
+        'INVALID_TRACKING_OVERVIEW'
+      )
+    }
+    return {
+      key: 'meta_capi',
+      status: 'delegated',
+      delegated_to: 'zernio',
+      implemented: false,
+      enabled: false,
+      note: rawCard.note,
+    }
+  }
+
+  return 'unknown'
+}
+
 /**
  * Strictly validates `GET /admin/tracking/overview` response so missing/unknown `mode`
  * or malformed counts fail closed instead of silently dispatching in production (P1-3).
+ * Preserves `adapter_cards` and `browser_tracking_note` when present, while tolerating
+ * their omission during staggered rollouts against older backends.
  */
 export function parseTrackingOverviewStrict(raw: unknown): AdminTrackingOverviewResponse {
   if (!isPlainObject(raw)) {
@@ -526,6 +701,60 @@ export function parseTrackingOverviewStrict(raw: unknown): AdminTrackingOverview
   if (!Array.isArray(raw.warnings) || raw.warnings.some(w => typeof w !== 'string')) {
     throw new AdminApiError(502, 'Tracking overview invalid warnings', 'INVALID_TRACKING_OVERVIEW')
   }
+
+  let adapterCards: TrackingAdapterCard[] | undefined
+  if (raw.adapter_cards !== undefined) {
+    if (!Array.isArray(raw.adapter_cards)) {
+      throw new AdminApiError(
+        502,
+        'Tracking overview invalid adapter_cards',
+        'INVALID_TRACKING_OVERVIEW'
+      )
+    }
+    const seenKeys = new Set<string>()
+    adapterCards = []
+    for (const item of raw.adapter_cards) {
+      const parsedCard = parseTrackingAdapterCard(item)
+      if (parsedCard === 'unknown') continue
+      // Both dispatch and replay rely on the aggregate mode for confirmation.
+      // A live adapter must never be hidden behind a preview/test preflight.
+      if (
+        mode !== 'production' &&
+        (parsedCard.status === 'active' || (parsedCard.enabled && parsedCard.mode === 'production'))
+      ) {
+        throw new AdminApiError(
+          502,
+          'Tracking overview mode conflicts with production adapter',
+          'INVALID_TRACKING_OVERVIEW'
+        )
+      }
+      if (seenKeys.has(parsedCard.key)) {
+        throw new AdminApiError(
+          502,
+          `Tracking overview duplicate adapter card ${parsedCard.key}`,
+          'INVALID_TRACKING_OVERVIEW'
+        )
+      }
+      seenKeys.add(parsedCard.key)
+      adapterCards.push(parsedCard)
+    }
+  }
+
+  let browserTrackingNote: string | undefined
+  if (raw.browser_tracking_note !== undefined) {
+    if (typeof raw.browser_tracking_note !== 'string') {
+      throw new AdminApiError(
+        502,
+        'Tracking overview invalid browser_tracking_note',
+        'INVALID_TRACKING_OVERVIEW'
+      )
+    }
+    const trimmedNote = raw.browser_tracking_note.trim()
+    if (trimmedNote) {
+      browserTrackingNote = trimmedNote
+    }
+  }
+
   return {
     mode: mode as TrackingMode,
     enabled_adapters: raw.enabled_adapters as TrackingAdapterName[],
@@ -533,6 +762,8 @@ export function parseTrackingOverviewStrict(raw: unknown): AdminTrackingOverview
     test_code_configured: raw.test_code_configured,
     success_rate_24h: raw.success_rate_24h,
     warnings: raw.warnings as string[],
+    ...(adapterCards !== undefined ? { adapter_cards: adapterCards } : {}),
+    ...(browserTrackingNote !== undefined ? { browser_tracking_note: browserTrackingNote } : {}),
   }
 }
 
@@ -1036,19 +1267,48 @@ const TRACKING_SOURCE_LABELS: Record<TrackingEventSource, { zh: string; en: stri
   app: { zh: 'App 客户端', en: 'App' },
 }
 
-const TRACKING_WARNING_LABELS: Record<string, { zh: string; en: string }> = {
-  'Dry run only. No network delivery.': {
-    zh: '当前为演练模式，仅落库演练，不会向第三方广告平台发送真实网络请求。',
-    en: 'Dry run only. No external network delivery will be performed.',
+const TRACKING_ADAPTER_CARD_STATUS_LABELS: Record<
+  TrackingAdapterCardStatus,
+  { zh: string; en: string }
+> = {
+  active: { zh: '运行中', en: 'Active' },
+  test: { zh: '测试模式', en: 'Test' },
+  dry_run: { zh: '演练模式', en: 'Dry Run' },
+  unconfigured: { zh: '未配置', en: 'Unconfigured' },
+  disabled: { zh: '已关闭', en: 'Disabled' },
+  delegated: { zh: '由 Zernio 统一转发', en: 'Relayed via Zernio' },
+}
+
+const TRACKING_ADAPTER_NOTE_LABELS: Record<string, { zh: string; en: string }> = {
+  'Zernio relays Meta conversions according to its profile forwarding rules or configured destinations.':
+    {
+      zh: 'Zernio 根据 Profile 转发规则或已配置的目标通道（destinations）转发 Meta CAPI 服务端转化。',
+      en: 'Zernio relays Meta conversions according to its profile forwarding rules or configured destinations.',
+    },
+  'Meta CAPI uses the Zernio relay. Direct Graph delivery is disabled to avoid duplicates.': {
+    zh: 'Meta CAPI 转化由 Zernio 统一转发；为避免 Meta 重复上报，刻意不启用直连 Graph CAPI 适配器，转发就绪状态请以 Zernio 卡片为准。',
+    en: 'Meta CAPI conversions are relayed via Zernio. Direct Graph CAPI delivery is intentionally absent to prevent duplicate Meta reporting; check the Zernio card for relay readiness.',
   },
-  'Production mode can send real conversions.': {
-    zh: '当前为生产模式，派发或补发将向广告平台发送真实转化回传。',
-    en: 'Production mode can send real conversion events to ad platforms.',
-  },
+}
+
+const TRACKING_BROWSER_NOTE_LABELS: Record<string, { zh: string; en: string }> = {
+  'Browser tags are configured separately on the storefront. GA4 server delivery covers purchases only.':
+    {
+      zh: '浏览器端追踪代码（官网 GA4 与 Meta Pixel）在商店前端（apps/web）独立配置与运行，不由服务端开关推导；服务端 GA4 Measurement Protocol 仅负责权威支付（purchase）转化回传。',
+      en: 'Browser-side tags (GA4 and Meta Pixel) are configured and run independently on the storefront (apps/web) and are not inferred from server flags. Server-side GA4 Measurement Protocol covers authoritative purchases only.',
+    },
+}
+
+const ZERNIO_WARNING_LABELS = {
   'Invalid ANALYTICS_ZERNIO_DESTINATION_IDS': {
     zh: 'Zernio 目标通道配置无效（ANALYTICS_ZERNIO_DESTINATION_IDS）。',
     en: 'Invalid ANALYTICS_ZERNIO_DESTINATION_IDS configuration.',
   },
+  'Invalid ANALYTICS_ZERNIO_DESTINATION_IDS: expected accountId:destinationId pairs or a JSON array of {accountId,destinationId}':
+    {
+      zh: 'Zernio 目标通道配置无效（ANALYTICS_ZERNIO_DESTINATION_IDS 需为 accountId:destinationId 或 JSON 数组）。',
+      en: 'Invalid ANALYTICS_ZERNIO_DESTINATION_IDS: expected accountId:destinationId pairs or a JSON array of {accountId,destinationId}.',
+    },
   'Invalid ANALYTICS_ZERNIO_API_BASE_URL': {
     zh: 'Zernio API 地址配置无效（ANALYTICS_ZERNIO_API_BASE_URL）。',
     en: 'Invalid ANALYTICS_ZERNIO_API_BASE_URL configuration.',
@@ -1080,6 +1340,42 @@ const TRACKING_WARNING_LABELS: Record<string, { zh: string; en: string }> = {
   'Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin': {
     zh: '生产模式要求 NODE_ENV=production、BUSINESS_ENVIRONMENT=production（若已设置）及受信任的官网域名。',
     en: 'Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin.',
+  },
+}
+
+const TRACKING_WARNING_LABELS: Record<string, { zh: string; en: string }> = {
+  ...ZERNIO_WARNING_LABELS,
+  'Dry run only. No network delivery.': {
+    zh: '当前为演练模式，仅落库演练，不会向第三方广告平台发送真实网络请求。',
+    en: 'Dry run only. No external network delivery will be performed.',
+  },
+  'Production mode can send real conversions.': {
+    zh: '当前为生产模式，派发或补发将向广告平台发送真实转化回传。',
+    en: 'Production mode can send real conversion events to ad platforms.',
+  },
+  'Invalid ANALYTICS_GA4_MP_MODE': {
+    zh: 'GA4 服务端运行模式配置无效（ANALYTICS_GA4_MP_MODE）。',
+    en: 'Invalid ANALYTICS_GA4_MP_MODE configuration.',
+  },
+  'Invalid ANALYTICS_GA4_MEASUREMENT_ID': {
+    zh: 'GA4 Measurement ID 格式无效（ANALYTICS_GA4_MEASUREMENT_ID）。',
+    en: 'Invalid ANALYTICS_GA4_MEASUREMENT_ID format.',
+  },
+  'Invalid ANALYTICS_GA4_MP_ENDPOINT': {
+    zh: 'GA4 Measurement Protocol 端点配置无效（ANALYTICS_GA4_MP_ENDPOINT）。',
+    en: 'Invalid ANALYTICS_GA4_MP_ENDPOINT configuration.',
+  },
+  'Missing ANALYTICS_GA4_MEASUREMENT_ID': {
+    zh: '缺少 GA4 Measurement ID（ANALYTICS_GA4_MEASUREMENT_ID）。',
+    en: 'Missing ANALYTICS_GA4_MEASUREMENT_ID.',
+  },
+  'Missing ANALYTICS_GA4_API_SECRET': {
+    zh: '缺少 GA4 Measurement Protocol 密钥（ANALYTICS_GA4_API_SECRET）。',
+    en: 'Missing ANALYTICS_GA4_API_SECRET.',
+  },
+  'GA4 production requires a production environment and an allowed HTTPS storefront origin': {
+    zh: 'GA4 生产模式要求 NODE_ENV=production、BUSINESS_ENVIRONMENT=production（若已设置）及受信任的 HTTPS 官网域名（ANALYTICS_STOREFRONT_ORIGIN）。',
+    en: 'GA4 production requires a production environment and an allowed HTTPS storefront origin (ANALYTICS_STOREFRONT_ORIGIN).',
   },
 }
 
@@ -1156,6 +1452,26 @@ export function translateTrackingSource(
   return entry ? (locale === 'en' ? entry.en : entry.zh) : source
 }
 
+export function translateTrackingAdapterCardStatus(
+  status: TrackingAdapterCardStatus | string,
+  locale: AdminLocale
+): string {
+  const entry = TRACKING_ADAPTER_CARD_STATUS_LABELS[status as TrackingAdapterCardStatus]
+  return entry ? (locale === 'en' ? entry.en : entry.zh) : status
+}
+
+export function translateTrackingAdapterNote(note: string, locale: AdminLocale): string {
+  const trimmed = note.trim()
+  const entry = TRACKING_ADAPTER_NOTE_LABELS[trimmed]
+  return entry ? (locale === 'en' ? entry.en : entry.zh) : trimmed
+}
+
+export function translateTrackingBrowserNote(note: string, locale: AdminLocale): string {
+  const trimmed = note.trim()
+  const entry = TRACKING_BROWSER_NOTE_LABELS[trimmed]
+  return entry ? (locale === 'en' ? entry.en : entry.zh) : trimmed
+}
+
 export function translateTrackingWarning(warning: string, locale: AdminLocale): string {
   const trimmed = warning.trim()
   const entry = TRACKING_WARNING_LABELS[trimmed]
@@ -1174,7 +1490,15 @@ export type TrackingChannelReadiness =
 export function evaluateTrackingReadiness(
   overview: AdminTrackingOverviewResponse
 ): TrackingChannelReadiness {
-  const blocking = overview.warnings.filter(w => !INFO_ONLY_WARNINGS.has(w.trim()))
+  const zernioCard = overview.adapter_cards?.find(card => card.key === 'zernio')
+  // The backend retains Zernio diagnostics even when only GA4 is dispatched.
+  // Zernio dry runs still participate. Keep all warnings visible in the UI.
+  const zernioExcluded = zernioCard?.enabled === false && zernioCard.mode !== 'dry_run' &&
+    !overview.enabled_adapters.includes('zernio') && overview.enabled_adapters.includes('ga4_mp')
+  const blocking = overview.warnings.filter(w =>
+    !INFO_ONLY_WARNINGS.has(w.trim()) &&
+    !(zernioExcluded && Object.hasOwn(ZERNIO_WARNING_LABELS, w.trim()))
+  )
   if (overview.mode === 'dry_run') {
     return blocking.length > 0
       ? { ready: false, reason: 'dry_run_config_warnings' }
@@ -1184,7 +1508,12 @@ export function evaluateTrackingReadiness(
     return { ready: false, reason: 'no_adapters' }
   }
   if (overview.mode === 'test') {
-    if (!overview.test_code_configured) return { ready: false, reason: 'missing_test_code' }
+    const requiresZernioTestCode = zernioCard
+      ? zernioCard.enabled && zernioCard.mode === 'test'
+      : overview.adapter_cards === undefined || overview.enabled_adapters.includes('zernio')
+    if (requiresZernioTestCode && !overview.test_code_configured) {
+      return { ready: false, reason: 'missing_test_code' }
+    }
     if (blocking.length > 0) return { ready: false, reason: 'config_warnings' }
     return { ready: true, reason: 'test_ready' }
   }

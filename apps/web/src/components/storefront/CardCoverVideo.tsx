@@ -3,15 +3,27 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
 import { useWaterfallVideoCoordinator } from '@/components/catalog/WaterfallVideoContext'
+import { SafeMediaImage } from './SafeMediaImage'
 
 export interface CardCoverVideoProps {
   productId: string
   coverVideoUrl: string
   posterUrl: string | null
+  alt?: string
+  priority?: boolean
   order?: number
   hovered?: boolean
   className?: string
   onPlaybackStateChange?: (state: { isPlaying: boolean; failed: boolean }) => void
+}
+
+function hasDecodedVideoFrame(video: HTMLVideoElement | null): boolean {
+  return Boolean(
+    video &&
+      video.hasAttribute('src') &&
+      video.readyState >= 2 &&
+      video.videoWidth > 0
+  )
 }
 
 function releaseCoverVideoElement(video: HTMLVideoElement | null): void {
@@ -53,18 +65,25 @@ function isPlaybackRestrictedLocally(hovered: boolean): boolean {
 }
 
 /**
- * Exclusive product-card cover video player shared across home shelves, catalog waterfall,
- * wishlist, and shared collection cards:
- * - Renders ONLY the cover `<video>` with the product's primary image as `poster` (zero black first frame,
- *   no image/hover swap).
+ * Product-card cover video player shared across home shelves, catalog waterfall,
+ * wishlist, shared collection, and live-sale cards:
+ * - Always renders a permanent, never-hidden `z-0` `<SafeMediaImage>` poster underlay
+ *   (no hover image swap, automatic studio placeholder fallback on broken image URLs,
+ *   keyed cleanly for DOM-recycled waterfall slots).
+ * - Gates the `z-[1]` `<video>` layer strictly behind decoded frame readiness
+ *   (`readyState >= 2 && videoWidth > 0`) so WebKit/Gecko/Blink never expose a solid
+ *   dark/black container while re-fetching, scrolling, or pausing mid-load.
+ * - Omits `backface-hidden` on `<video>` to avoid Safari CoreAnimation compositing
+ *   bugs when fading an opacity-gated `<video>` over `<img>` inside `transform-gpu` parents.
  * - Muted, looping, inline playback strictly coordinated by `WaterfallVideoProvider`
- *   (mobile 2 / tablet 3 / desktop 4 concurrent decoders, +-240px mount/unmount with full decoder release).
- * - Falls back gracefully to a local viewport IntersectionObserver when mounted outside a provider.
+ *   (mobile 2 / tablet 3 / desktop 4 concurrent decoders, +-240px mount/unmount with decoder release).
  */
 export function CardCoverVideo({
   productId,
   coverVideoUrl,
   posterUrl,
+  alt = '',
+  priority = false,
   order = 0,
   hovered = false,
   className,
@@ -74,11 +93,13 @@ export function CardCoverVideo({
   const instanceId = useId()
   const registrationId = `${instanceId}:${productId}`
   const activeVideoKey = `${productId}:${coverVideoUrl}`
+  const posterKey = `${productId}:${posterUrl ?? ''}`
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const videoElRef = useRef<HTMLVideoElement | null>(null)
   const hoveredRef = useRef(hovered)
   hoveredRef.current = hovered
+  const transientRetryCountRef = useRef<Record<string, number>>({})
 
   const [playbackState, setPlaybackState] = useState<{
     videoKey: string
@@ -89,21 +110,65 @@ export function CardCoverVideo({
     shouldMount: false,
     shouldPlay: false,
   })
+  const [readyVideoKey, setReadyVideoKey] = useState<string | null>(null)
   const [playingVideoKey, setPlayingVideoKey] = useState<string | null>(null)
-  const [failedVideoKey, setFailedVideoKey] = useState<string | null>(null)
+  const [failedState, setFailedState] = useState<{
+    videoKey: string
+    transient: boolean
+  } | null>(null)
 
-  const failed = failedVideoKey === activeVideoKey
+  const failed = failedState?.videoKey === activeVideoKey
+  const failedIsTransient = Boolean(failed && failedState?.transient)
   const shouldMount =
     !failed && playbackState.videoKey === activeVideoKey && playbackState.shouldMount
   const shouldPlay = shouldMount && playbackState.shouldPlay
+  const isFrameReady = shouldMount && readyVideoKey === activeVideoKey
   const isPlaying = shouldPlay && playingVideoKey === activeVideoKey
 
   const resolvedPosterUrl = posterUrl || PLACEHOLDER_JEWELRY_IMAGE
+
+  const markFrameReadyIfDecoded = useCallback(
+    (video: HTMLVideoElement | null) => {
+      if (!hasDecodedVideoFrame(video)) return
+      setReadyVideoKey((prev) => (prev === activeVideoKey ? prev : activeVideoKey))
+    },
+    [activeVideoKey]
+  )
+
+  const clearFrameReady = useCallback(() => {
+    setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+  }, [activeVideoKey])
 
   // Notify parent cards (e.g. WaterfallProductCard play indicator) when playback state changes
   useEffect(() => {
     onPlaybackStateChange?.({ isPlaying, failed })
   }, [isPlaying, failed, onPlaybackStateChange])
+
+  // Allow one clean recovery on the next fresh mount cycle after leaving +-240px for transient network errors
+  useEffect(() => {
+    if (!failedIsTransient) return
+    const el = containerRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+
+    const recoveryObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) {
+            setFailedState((prev) =>
+              prev?.videoKey === activeVideoKey ? null : prev
+            )
+            recoveryObserver.disconnect()
+            break
+          }
+        }
+      },
+      { rootMargin: '240px 0px', threshold: 0 }
+    )
+    recoveryObserver.observe(el)
+    return () => {
+      recoveryObserver.disconnect()
+    }
+  }, [failedIsTransient, activeVideoKey])
 
   // Register with the shared viewport coordinator (or fallback local IntersectionObserver)
   useEffect(() => {
@@ -215,8 +280,10 @@ export function CardCoverVideo({
     if (!video) return
 
     if (!shouldMount || failed) {
-      releaseCoverVideoElement(video)
+      // Drop readiness before tearing down src/decoder so the base <img> is already uncovered
+      setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
       setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+      releaseCoverVideoElement(video)
       return
     }
 
@@ -225,14 +292,22 @@ export function CardCoverVideo({
     video.playsInline = true
 
     if (video.getAttribute('src') !== coverVideoUrl) {
+      setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
       video.setAttribute('src', coverVideoUrl)
     }
 
     if (shouldPlay) {
+      if (hasDecodedVideoFrame(video)) {
+        setReadyVideoKey((prev) => (prev === activeVideoKey ? prev : activeVideoKey))
+      }
       const playPromise = video.play()
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
-          // Swallow autoplay AbortError/NotAllowedError silently; poster stays crisp
+          // Swallow autoplay AbortError/NotAllowedError silently; base <img> stays crisp
+          if (!hasDecodedVideoFrame(videoElRef.current)) {
+            setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+            setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+          }
         })
       }
     } else {
@@ -241,12 +316,30 @@ export function CardCoverVideo({
       } catch {
         // Ignore
       }
+      if (!hasDecodedVideoFrame(video)) {
+        setReadyVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+      }
       setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
     }
   }, [shouldMount, shouldPlay, failed, coverVideoUrl, activeVideoKey])
 
+  const safeVideoClassName = (
+    className ?? 'pointer-events-none block h-full w-full object-cover'
+  )
+    .replace(/\bbackface-hidden\b/g, '')
+    .trim()
+
   return (
-    <div ref={containerRef} className="relative h-full w-full">
+    <div ref={containerRef} className="relative h-full w-full overflow-hidden">
+      <SafeMediaImage
+        key={posterKey}
+        src={posterUrl}
+        alt={alt}
+        loading={priority ? 'eager' : 'lazy'}
+        fetchPriority={priority ? 'high' : 'auto'}
+        data-cover-video-poster="true"
+        className="relative z-0 block h-full w-full object-cover opacity-100"
+      />
       <video
         key={activeVideoKey}
         ref={bindVideoRef}
@@ -262,25 +355,64 @@ export function CardCoverVideo({
         data-cover-video="true"
         data-cover-video-url={coverVideoUrl}
         data-cover-video-mounted={shouldMount ? 'true' : 'false'}
+        data-cover-video-ready={isFrameReady ? 'true' : 'false'}
         data-cover-video-playing={isPlaying ? 'true' : 'false'}
-        onPlaying={() => {
+        onLoadedData={(event) => {
+          markFrameReadyIfDecoded(event.currentTarget)
+        }}
+        onPlaying={(event) => {
+          markFrameReadyIfDecoded(event.currentTarget)
           setPlayingVideoKey(activeVideoKey)
         }}
-        onPause={() => {
+        onPause={(event) => {
+          setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
+          if (!hasDecodedVideoFrame(event.currentTarget)) {
+            clearFrameReady()
+          }
+        }}
+        onWaiting={(event) => {
+          if (!hasDecodedVideoFrame(event.currentTarget)) {
+            clearFrameReady()
+          }
+        }}
+        onStalled={(event) => {
+          if (!hasDecodedVideoFrame(event.currentTarget)) {
+            clearFrameReady()
+          }
+        }}
+        onAbort={() => {
+          clearFrameReady()
           setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
         }}
         onEmptied={() => {
+          clearFrameReady()
           setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
         }}
-        onError={() => {
+        onError={(event) => {
+          const video = event.currentTarget
+          clearFrameReady()
           setPlayingVideoKey((prev) => (prev === activeVideoKey ? null : prev))
-          setFailedVideoKey(activeVideoKey)
-          releaseCoverVideoElement(videoElRef.current)
+          if (!video.hasAttribute('src') || !video.error) {
+            return
+          }
+          // MEDIA_ERR_ABORTED (1) is a transient scroll/load interruption; never brick the card
+          if (video.error.code === 1) {
+            return
+          }
+          const priorRetries = transientRetryCountRef.current[activeVideoKey] ?? 0
+          const isTransientNetwork = video.error.code === 2 && priorRetries < 1
+          if (isTransientNetwork) {
+            transientRetryCountRef.current[activeVideoKey] = priorRetries + 1
+          }
+          setFailedState({
+            videoKey: activeVideoKey,
+            transient: isTransientNetwork,
+          })
+          releaseCoverVideoElement(video)
         }}
-        className={
-          className ??
-          'pointer-events-none block h-full w-full object-cover backface-hidden'
-        }
+        className={`pointer-events-none absolute inset-0 z-[1] transition-opacity duration-200 ease-out ${
+          isFrameReady ? 'opacity-100' : 'opacity-0'
+        } ${safeVideoClassName}`}
       />
     </div>
   )

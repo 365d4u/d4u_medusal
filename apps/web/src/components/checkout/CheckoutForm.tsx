@@ -56,24 +56,30 @@ export function CheckoutField({ id, label, ...props }: InputHTMLAttributes<HTMLI
 }
 
 type Address = StorefrontCartAddress
-export function CheckoutAddress({ kind, value, countries, onChange, saved }: {
+export function CheckoutAddress({ kind, value, countries, onChange, saved, invalidId }: {
   kind:'shipping'|'billing'; value:Address; countries: {iso_2:string;display_name:string}[]
-  onChange:(data:Address)=>void; saved:boolean
+  onChange:(data:Address)=>void; saved:boolean; invalidId?:string
 }) {
   const [editing,setEditing]=useState(false)
   const [apartment,setApartment]=useState(false)
   const us = value.country_code==='US', ca = value.country_code==='CA'
-  const validSaved = saved && (!(us||ca) || !!(value.province && value.postal_code))
+  const edit = (next: Address) => {
+    setEditing(true)
+    onChange(next)
+  }
+  const validation = (id: string) => invalidId === id
+    ? { 'aria-invalid': true, 'aria-describedby': 'checkout-required-message' } : {}
   const field = (key:keyof Address, label:string, autoComplete:string, required=true) => (
-    <CheckoutField id={kind+'-'+key.replaceAll('_','-')} label={label} type={key==='phone'?'tel':'text'}
+    <CheckoutField id={kind+'-'+key.replaceAll('_','-')} label={required ? label + ' *' : label} type={key==='phone'?'tel':'text'}
+      {...validation(kind+'-'+key.replaceAll('_','-'))}
       autoComplete={kind+' '+autoComplete} required={required} value={value[key]}
-      onChange={e=>onChange({...value,[key]:e.target.value})} />
+      onChange={e=>edit({...value,[key]:e.target.value})} />
   )
   return (
     <section className="flex flex-col gap-3 lg:gap-4">
       <h2 className={checkoutUI.heading}>{kind==='shipping'?'Delivery':'Billing address'}</h2>
       <p className="m-0 text-[13px] lg:text-base">{kind==='shipping'?'Enter the address where you want your order delivered.':'Enter the billing address that matches your payment method.'}</p>
-      {validSaved && !editing ? (
+      {saved && !editing ? (
         <div className="flex justify-between items-start border border-[#ddd] rounded p-4 text-sm">
           <div className="min-w-0 break-words">
             <strong>{value.first_name} {value.last_name}</strong><br />
@@ -86,10 +92,12 @@ export function CheckoutAddress({ kind, value, countries, onChange, saved }: {
       ) : (
         <div className="space-y-2.5 lg:space-y-4">
           <label className="relative block">
-            <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-xs text-[#595959] pointer-events-none">Country/Region</span>
+            <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-xs text-[#595959] pointer-events-none">Country/Region *</span>
             <select id={kind+'-country'} data-testid={kind+'-country'} className={fieldStyle} required
+              {...validation(kind+'-country')}
               autoComplete={kind+' country'} value={value.country_code}
-              onChange={e=>onChange({...value,country_code:e.target.value.toUpperCase(),province:''})}>
+              onChange={e=>edit({...value,country_code:e.target.value.toUpperCase(),province:'',postal_code:''})}>
+              <option value="">Select a country or region</option>
               {countries.map(c=><option key={c.iso_2} value={c.iso_2.toUpperCase()}>{c.display_name} ({c.iso_2.toUpperCase()})</option>)}
             </select>
           </label>
@@ -106,10 +114,11 @@ export function CheckoutAddress({ kind, value, countries, onChange, saved }: {
             {field('city','City','address-level2')}
             {us ? (
               <label className="relative block">
-                <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-xs text-[#595959] pointer-events-none">State</span>
+                <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-xs text-[#595959] pointer-events-none">State *</span>
                 <select className={fieldStyle} id={kind+'-province'} data-testid={kind+'-province'} required
+                  {...validation(kind+'-province')}
                   autoComplete={kind+' address-level1'} value={value.province}
-                  onChange={e=>onChange({...value,province:e.target.value})}>
+                  onChange={e=>edit({...value,province:e.target.value})}>
                   <option value="">Select state</option>
                   {value.province && !Object.hasOwn(states,value.province) && <option value={value.province}>{value.province}</option>}
                   {Object.entries(states).map(([code,name])=><option key={code} value={code}>{name}</option>)}

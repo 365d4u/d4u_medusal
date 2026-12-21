@@ -2926,7 +2926,8 @@ const ADDRESS_ALLOWED_KEYS = [
 function validateCheckoutAddressInput(
   raw: unknown,
   label: string,
-  allowedCountries: Set<string>
+  allowedCountries: Set<string>,
+  shippingOnly = false
 ):
   | { ok: true; value: Record<string, string> }
   | { ok: false; message: string } {
@@ -2957,16 +2958,16 @@ function validateCheckoutAddressInput(
   const country_code = str('country_code', 10).toLowerCase()
   const phone = str('phone', 50)
 
-  if (!first_name || !last_name) {
+  if (!shippingOnly && (!first_name || !last_name)) {
     return { ok: false, message: `Please enter first and last name for ${label}.` }
   }
-  if (!address_1) {
+  if (!shippingOnly && !address_1) {
     return { ok: false, message: `Please enter a street address for ${label}.` }
   }
   if (!city) {
     return { ok: false, message: `Please enter a city for ${label}.` }
   }
-  if (!phone) {
+  if (!shippingOnly && !phone) {
     return { ok: false, message: `Please enter a phone number for ${label}.` }
   }
   if (!/^[a-z]{2}$/.test(country_code)) {
@@ -2978,28 +2979,17 @@ function validateCheckoutAddressInput(
       message: `Selected country (${country_code.toUpperCase()}) is not currently supported in this shipping region.`,
     }
   }
-  if ((country_code === 'us' || country_code === 'ca') && !province) {
+  if ((country_code === 'us' || country_code === 'ca') && (!province || !postal_code)) {
     return {
       ok: false,
-      message: `Please enter a state or province for ${label}.`,
+      message: `Please enter a state or province and postal code for ${label}.`,
     }
   }
 
-  return {
-    ok: true,
-    value: {
-      first_name,
-      last_name,
-      company,
-      address_1,
-      address_2,
-      city,
-      province,
-      postal_code,
-      country_code,
-      phone,
-    },
-  }
+  const destination = { city, province, postal_code, country_code }
+  return { ok: true, value: shippingOnly ? destination : {
+    ...destination, first_name, last_name, company, address_1, address_2, phone,
+  } }
 }
 
 export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
@@ -3016,6 +3006,7 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
 
   const bodyResult = await readAllowedJsonBody(request, [
     'email',
+    'shipping_only',
     'shipping_address',
     'billing_address',
     'same_as_shipping',
@@ -3024,11 +3015,16 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
   ])
   if (!bodyResult.ok) return bodyResult.response
 
+  const shippingOnly = bodyResult.body.shipping_only === true
+  if ('shipping_only' in bodyResult.body && (!shippingOnly ||
+      Object.keys(bodyResult.body).some(key => key !== 'shipping_only' && key !== 'shipping_address'))) {
+    return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Invalid delivery request.' }, { status: 400 })
+  }
   const rawEmail =
     typeof bodyResult.body.email === 'string'
       ? bodyResult.body.email.trim().toLowerCase()
       : ''
-  if (!rawEmail || rawEmail.length > 254 || !SIMPLE_EMAIL_PATTERN.test(rawEmail)) {
+  if (!shippingOnly && (!rawEmail || rawEmail.length > 254 || !SIMPLE_EMAIL_PATTERN.test(rawEmail))) {
     return jsonBffResponse(
       { code: 'INVALID_INPUT', message: 'Please enter a valid email address.' },
       { status: 400 }
@@ -3073,7 +3069,8 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
   const shippingCheck = validateCheckoutAddressInput(
     bodyResult.body.shipping_address,
     'shipping address',
-    allowedCountryCodes
+    allowedCountryCodes,
+    shippingOnly
   )
   if (!shippingCheck.ok) {
     return jsonBffResponse(
@@ -3103,9 +3100,8 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
     return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Please check your order note.' }, { status: 400 })
   }
   const updateBody: Record<string, unknown> = {
-    email: rawEmail,
     shipping_address: shippingCheck.value,
-    billing_address: billingValue,
+    ...(!shippingOnly && { email: rawEmail, billing_address: billingValue }),
     ...((attrCheck.value || orderNote !== undefined) && { metadata: {
       ...(attrCheck.value && { d4u_attribution_v1: attrCheck.value }),
       ...(typeof orderNote === 'string' && { checkout_note: orderNote.trim() }),

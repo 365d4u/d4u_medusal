@@ -42,6 +42,11 @@ test('tracking migration is reversible and merges touches without regressing sou
     await mergeAttribution(db,target,{last_touch:{...touch,fbclid:'other',utm_source:'other'}})
     const click = await attribution(db,'cart','cart_1')
     expect(click).toMatchObject({fbp:'late',fbclid,fbc:'fb.1.'+Date.parse(captured_at)+'.'+fbclid,last_utm_source:'meta'})
+    const ga = {ga_client_id:'123.456',ga_session_id:'1767225600'}
+    await mergeAttribution(db,target,{last_touch:{...touch,fbp:'late',...ga}})
+    const enriched = snapshot(await attribution(db,'cart','cart_1'))
+    expect(enriched.last_touch).toMatchObject({...touch,...ga})
+    expect(enriched.first_touch).toEqual(first)
   } finally { await db.close() }
 },30000)
 

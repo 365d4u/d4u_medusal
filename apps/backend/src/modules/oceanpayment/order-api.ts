@@ -2,7 +2,7 @@ import { oceanFinality } from '../payment-shared/ocean-finality'
 import { CustomizationError } from '../customization/store'
 import { XMLParser, XMLValidator } from 'fast-xml-parser'
 import { hasOceanCredentials } from './protocol'
-import { equal, sha256 } from '../payment-shared/security'
+import { decimal, equal, sha256 } from '../payment-shared/security'
 
 // Oceanpayment Order Management API uses different signed field sequences from checkout.
 type Fields = Record<string, string>
@@ -21,13 +21,16 @@ const operations = {
   },
 }
 type Credentials = { account: string; terminal: string; code: string }
-type RequestArgs = [fields: Fields, credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number, distinguishDecline?: boolean]
+type ExpectedPayment = { amount: string; currency: string }
+type RequestArgs = [fields: Fields, credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number,
+  distinguishDecline?: boolean, expected?: ExpectedPayment]
 export function oceanOrderRequest(operation: 'check/normal', ...args: RequestArgs): Promise<Fields | null>
 export function oceanOrderRequest(operation: 'check/normal', fields: Fields, credentials: Credentials, production: boolean,
   transport: typeof fetch, timeout: number, mode: 'cancellation'): Promise<Fields[]>
 export function oceanOrderRequest(operation: 'applyRefund' | 'queryRefund', ...args: RequestArgs): Promise<Fields>
 export async function oceanOrderRequest(operation: keyof typeof operations, fields: Fields,
-  credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number, distinguishDecline: boolean | 'cancellation' = false): Promise<Fields | Fields[] | null> {
+  credentials: Credentials, production: boolean, transport: typeof fetch, timeout: number, distinguishDecline: boolean | 'cancellation' = false,
+  expected?: ExpectedPayment): Promise<Fields | Fields[] | null> {
   if (!hasOceanCredentials(credentials.account, credentials.terminal, credentials.code)) throw new Error('Oceanpayment terminal credentials are incomplete')
   const signature = (data: Fields, keys: string[]) =>
     sha256(['account','terminal', ...keys].map(key => data[key] ?? '').join('') + credentials.code)
@@ -52,7 +55,17 @@ export async function oceanOrderRequest(operation: keyof typeof operations, fiel
   if (!parsed || !parsed.paymentInfo) throw new Error('Invalid Oceanpayment order response')
   const rows: Fields[] = Array.isArray(parsed.paymentInfo) ? parsed.paymentInfo : [parsed.paymentInfo]
   for (const row of rows) {
-    verify(row)
+    try {
+      verify(row)
+      // A decline retires the embedded attempt. Bind every transaction before
+      // deciding finality. A signed "no such order" carries no funds or amount.
+      if (expected && !(row.payment_results === '2' && !row.payment_id) &&
+          (row.order_currency !== expected.currency || decimal(row.order_amount) !== expected.amount))
+        throw new Error('Payment mismatch')
+    } catch (error) {
+      if (!expected) throw error
+      throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Gateway verification failed')
+    }
     if (row.order_number !== fields.order_number)
       throw new CustomizationError(422, 'UNVERIFIED_PAYMENT', 'Gateway order differs from the requested order')
   }

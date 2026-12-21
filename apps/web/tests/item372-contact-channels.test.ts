@@ -969,19 +969,21 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     assert.ok(footerText.includes('© 2026 365D4U · Custom365D'))
     assert.ok(footerText.includes('Masterpiece Innovation Design Co., Limited.'))
 
-    // 2. /custom365d: dynamic order (phone -> email) while historical @custom365d & support@custom365d.com remain LOCKED!
+    // 2. /custom365d: dynamic quick channels (phone only, zero SMS/WA) and Brand information & order FAQs <details> removed!
     await page.goto('/custom365d', { waitUntil: 'networkidle' })
     await page.waitForFunction(() =>
-      Boolean(document.querySelector('[data-testid="custom365d-care-channels"] a[href="tel:+14155550188"]'))
+      Boolean(document.querySelector('main #contact a[href="tel:+14155550188"]'))
     )
-    const careOrder = await page
-      .locator('[data-testid="custom365d-care-channels"] > div')
+    const quickIds = await page
+      .locator('main #contact a[data-contact-channel-id]')
       .evaluateAll((els) => els.map((e) => e.getAttribute('data-contact-channel-id')))
-    assert.deepEqual(careOrder, ['phone', 'email'])
+    assert.deepEqual(quickIds, ['phone'])
+    assert.equal(await page.locator('main a[href^="sms:"]').count(), 0)
+    assert.equal(await page.locator('main a[href*="wa.me"]').count(), 0)
+    assert.equal(await page.locator('main details').count(), 0)
+    assert.equal(await page.locator('[data-testid="custom365d-care-channels"]').count(), 0)
     const custom365dText = (await page.locator('main').textContent()) ?? ''
-    assert.ok(custom365dText.includes('@custom365d'))
-    assert.ok(custom365dText.includes('support@custom365d.com'))
-    assert.ok(custom365dText.includes('@365d4u_studio'))
+    assert.equal(custom365dText.includes('Brand information & order FAQs'), false)
 
     // 3. /faqs & /custom-jewelry-process & /about & EditorialPageShell strip reflect live config cleanly
     await page.goto('/faqs', { waitUntil: 'networkidle' })
@@ -1376,11 +1378,15 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     // /custom365d & /faqs
     await page.goto('/custom365d', { waitUntil: 'networkidle' })
     await installPreventOutboundNav(page)
-    await expectSingleContact(
-      () => page.locator('[data-testid="custom365d-care-channels"] a[href^="https://wa.me/"]').click(),
-      'whatsapp',
-      'custom365d_notice'
-    )
+    assert.equal(await page.locator('main details').count(), 0)
+    assert.equal(await page.locator('[data-testid="custom365d-care-channels"]').count(), 0)
+    for (const channel of ['sms', 'whatsapp', 'phone']) {
+      await expectSingleContact(
+        () => page.locator(`main #contact a[data-contact-channel-id="${channel}"]`).click(),
+        channel,
+        'custom365d_notice'
+      )
+    }
 
     await page.goto('/faqs', { waitUntil: 'networkidle' })
     await installPreventOutboundNav(page)

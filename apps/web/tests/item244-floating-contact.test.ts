@@ -217,12 +217,10 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     }
   })
 
-  it('allows the former support address only as historical text on the brand notice', () => {
+  it('forbids the former support@custom365d.com address across all apps/web/src files', () => {
     for (const file of collectSourceFiles(SRC_ROOT)) {
       const source = readFileSync(file, 'utf8')
-      const text = file === path.join(SRC_ROOT, 'app/custom365d/page.tsx')
-        ? source.replace('support address, support@custom365d.com. We now use', '') : source
-      assert.doesNotMatch(text, /support@custom365d\.com/i, path.relative(WEB_ROOT, file))
+      assert.doesNotMatch(source, /support@custom365d\.com/i, path.relative(WEB_ROOT, file))
     }
   })
 
@@ -232,6 +230,10 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
       'src/lib/floating-contact-bus.ts',
       'src/components/storefront/ContactChannelMenuPanel.tsx',
       'src/components/storefront/FloatingContactWidget.tsx',
+      'src/components/storefront/OrderHelp.tsx',
+      'src/components/storefront/OrderHelp.module.css',
+      'src/components/storefront/DailyShipmentsToast.tsx',
+      'src/components/storefront/StatementVideo.tsx',
       'src/components/pdp/ProductDetailClient.tsx',
       'src/components/pdp/ProductStickyActionBar.tsx',
     ]
@@ -1262,6 +1264,177 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
   }
 
+  it('Item 401: defaults order help expanded on desktop until explicitly closed (x), keeps Contact us visible, and persists dismissal', async (t) => {
+    const page = await openPage(t, { width: 1440, height: 900 })
+    await page.goto('/custom365d')
+    const help = page.getByTestId('order-help')
+    const trigger = help.getByRole('button', { name: 'Find my order' })
+    const close = help.getByRole('button', { name: 'Minimize order help' })
+    const contactTrigger = page.getByTestId('floating-contact-trigger')
+    await close.waitFor()
+    await contactTrigger.waitFor({ state: 'visible' })
+    assert.equal(await help.getAttribute('data-expanded'), 'true')
+    assert.match(await help.innerText(), /the email on your order/)
+    assert.match(await help.innerText(), /any linked chats/)
+    assert.equal(await help.evaluate(el => el.contains(document.activeElement)), false)
+
+    // Contact us trigger stays visible and strictly below expanded OrderHelp
+    const helpBox = await help.boundingBox()
+    const contactBox = await contactTrigger.boundingBox()
+    assert.ok(helpBox && contactBox)
+    assert.equal(boxesIntersect(helpBox, contactBox), false)
+    assert.ok(helpBox.y + helpBox.height <= contactBox.y)
+
+    // Reloading BEFORE clicking close (×) keeps OrderHelp expanded
+    await page.reload()
+    await close.waitFor()
+    assert.equal(await help.getAttribute('data-expanded'), 'true')
+    assert.equal(await contactTrigger.isVisible(), true)
+
+    // Navigating BEFORE clicking close (×) keeps OrderHelp expanded
+    await page.goto('/shop')
+    await close.waitFor()
+    assert.equal(await help.getAttribute('data-expanded'), 'true')
+
+    // Explicit close (×) collapses into pill and persists across reload & navigation
+    await close.click()
+    await trigger.waitFor()
+    assert.equal(await help.getAttribute('data-expanded'), 'false')
+    await page.reload()
+    await trigger.waitFor()
+    assert.equal(await help.getAttribute('data-expanded'), 'false')
+    await page.goto('/custom365d')
+    await trigger.waitFor()
+    assert.equal(await help.getAttribute('data-expanded'), 'false')
+
+    // Clicking pill re-opens expanded card; clicking "Contact us" inside opens contact menu and returns focus on Esc
+    await trigger.click()
+    await close.waitFor()
+    await help.getByRole('link', { name: 'Contact us' }).click()
+    await page.getByTestId('floating-contact-panel').waitFor()
+    assert.equal(await close.count(), 0)
+    await page.keyboard.press('Escape')
+    await trigger.waitFor()
+    await page.waitForFunction(() =>
+      document.activeElement?.closest('[data-testid="order-help"]') != null
+    )
+    await trigger.click()
+    await page.keyboard.press('Escape')
+    await trigger.waitFor()
+    await trigger.click()
+    await page.mouse.click(4, 180)
+    await trigger.waitFor()
+  })
+
+  it('Item 401: defaults order help expanded on mobile (390x844 & 375x667), hides daily toast, keeps Contact us + Livestream visible, and persists close (x)', async (t) => {
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 375, height: 667 },
+    ]) {
+      const page = await openPage(t, vp, { mobile: true, useFakeClock: true })
+      await page.route('**/shop/api/livestream', (route) =>
+        route.fulfill({
+          json: { link: { url: 'https://www.tiktok.com/@studio', label: 'Livestream' } },
+        })
+      )
+      await page.goto('/custom365d')
+      await page.clock.fastForward(2600)
+
+      const help = page.getByTestId('order-help')
+      const trigger = help.getByRole('button', { name: 'Find my order' })
+      const close = help.getByRole('button', { name: 'Minimize order help' })
+      const contactTrigger = page.getByTestId('floating-contact-trigger')
+      const livestreamLink = page.getByRole('link', { name: 'Livestream', exact: true })
+
+      await close.waitFor({ state: 'visible' })
+      await contactTrigger.waitFor({ state: 'visible' })
+      await livestreamLink.waitFor({ state: 'visible' })
+      assert.equal(await help.getAttribute('data-expanded'), 'true')
+
+      // Daily shipment toast MUST NOT be displayed on narrow/mobile viewports
+      assert.equal(await page.getByTestId('daily-shipments-toast-root').count(), 0)
+      assert.equal(await page.getByTestId('daily-shipments-toast-card').count(), 0)
+
+      // Expanded OrderHelp sits cleanly above bottom bar (Livestream + Contact us FAB), zero overlap, zero overflow
+      const helpBox = await help.boundingBox()
+      const contactBox = await contactTrigger.boundingBox()
+      const liveBox = await livestreamLink.boundingBox()
+      assert.ok(helpBox && contactBox && liveBox)
+      assert.ok(
+        helpBox.x >= 0 && helpBox.x + helpBox.width <= vp.width,
+        `Mobile ${vp.width}x${vp.height} OrderHelp must stay inside viewport: ${JSON.stringify(helpBox)}`
+      )
+      assert.ok(
+        helpBox.y + helpBox.height <= contactBox.y,
+        `Mobile ${vp.width}x${vp.height} OrderHelp bottom (${helpBox.y + helpBox.height}) must stay above Contact us top (${contactBox.y})`
+      )
+      assert.ok(
+        helpBox.y + helpBox.height <= liveBox.y,
+        `Mobile ${vp.width}x${vp.height} OrderHelp bottom (${helpBox.y + helpBox.height}) must stay above Livestream top (${liveBox.y})`
+      )
+      assert.equal(boxesIntersect(helpBox, contactBox), false)
+      assert.equal(boxesIntersect(helpBox, liveBox), false)
+      await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} /custom365d initial expanded`)
+
+      // Reloading BEFORE clicking close (×) keeps OrderHelp expanded
+      await page.reload()
+      await page.clock.fastForward(2600)
+      await close.waitFor({ state: 'visible' })
+      assert.equal(await help.getAttribute('data-expanded'), 'true')
+      assert.equal(await page.getByTestId('daily-shipments-toast-root').count(), 0)
+
+      // Tapping bottom-right Contact us FAB while OrderHelp is expanded opens Contact menu cleanly
+      await contactTrigger.click()
+      await page.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+      assert.equal(await close.count(), 0)
+      await contactTrigger.click()
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="floating-contact-panel"]') === null
+      )
+
+      // Reloading still keeps OrderHelp expanded because user has not clicked close (×) yet
+      await page.reload()
+      await close.waitFor({ state: 'visible' })
+
+      // Clicking close (×) collapses into Find my order pill and persists across reload
+      await close.click()
+      await trigger.waitFor({ state: 'visible' })
+      assert.equal(await help.getAttribute('data-expanded'), 'false')
+      assert.equal(await contactTrigger.isVisible(), true)
+      const pillBox = await trigger.boundingBox()
+      const contactAfterClose = await contactTrigger.boundingBox()
+      assert.ok(pillBox && contactAfterClose)
+      assert.equal(boxesIntersect(pillBox, contactAfterClose), false)
+      await page.reload()
+      await trigger.waitFor({ state: 'visible' })
+      assert.equal(await help.getAttribute('data-expanded'), 'false')
+
+      // Clicking Find my order pill re-opens; clicking close (×) collapses again
+      await trigger.click()
+      await close.waitFor({ state: 'visible' })
+      await close.click()
+      await trigger.waitFor({ state: 'visible' })
+    }
+
+    // Signed-out visitors clicking View orders / Chat history from default-expanded card land on login?next=...
+    const navPage = await openPage(t, { width: 390, height: 844 }, { mobile: true })
+    for (const [label, destination] of [
+      ['View orders', '/account/orders'],
+      ['Chat history', '/account/chat-history'],
+    ]) {
+      await navPage.goto('/custom365d')
+      const help = navPage.getByTestId('order-help')
+      const link = help.getByRole('link', { name: label })
+      await link.waitFor({ state: 'visible' })
+      assert.equal(await link.getAttribute('href'), destination)
+      assert.equal(await navPage.getByTestId('floating-contact-trigger').isVisible(), true)
+      await link.click()
+      await navPage.waitForURL((url) => url.pathname === '/account/login')
+      assert.equal(new URL(navPage.url()).searchParams.get('next'), destination)
+      assert.equal(await help.count(), 0)
+    }
+  })
+
   it('renders collapsed on desktop home, expands with all 3 channels + Opt-in link, never overlaps DailyShipmentsToast, and supports Esc & outside-click focus return', async (t) => {
     const page = await openPage(
       t,
@@ -1295,7 +1468,19 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
     const toastBox = await toastCard.boundingBox()
     const collapsedTriggerBox = await trigger.boundingBox()
-    assert.ok(toastBox && collapsedTriggerBox)
+    const reminder = await page.getByTestId('order-help').boundingBox()
+    assert.ok(reminder && toastBox && collapsedTriggerBox)
+    assert.equal(await page.getByTestId('order-help').getAttribute('data-expanded'), 'true')
+    assert.equal(boxesIntersect(reminder, toastBox), false)
+    assert.equal(boxesIntersect(reminder, collapsedTriggerBox), false)
+    assert.ok(
+      reminder.y + reminder.height <= toastBox.y,
+      'Expanded desktop OrderHelp must sit cleanly above DailyShipmentsToast'
+    )
+    assert.ok(
+      toastBox.y + toastBox.height <= collapsedTriggerBox.y,
+      'DailyShipmentsToast must sit cleanly above Contact us pill'
+    )
     assert.equal(
       boxesIntersect(toastBox, collapsedTriggerBox),
       false,
@@ -1533,10 +1718,11 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
   })
 
-  it('P2-2: keeps DailyShipmentsToast above the mobile contact widget on 320x568, 360x640, and 390x844 with zero overlap', async (t) => {
+  it('P2-2 / Item 401: hides DailyShipmentsToast on mobile (320x568, 360x640, 375x667, 390x844), shows expanded OrderHelp above bottom bar, and keeps S2 Contact FAB always visible', async (t) => {
     for (const vp of [
       { width: 320, height: 568 },
       { width: 360, height: 640 },
+      { width: 375, height: 667 },
       { width: 390, height: 844 },
     ]) {
       const page = await openPage(t, vp, {
@@ -1547,36 +1733,61 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
             ? 2
             : undefined,
       })
-      const shipmentsResp = page.waitForResponse(
-        origin + DAILY_SHIPMENTS_API_PATH
-      )
       await page.goto('/')
-      await shipmentsResp
       await page.clock.fastForward(2600)
 
+      const toastRoot = page.getByTestId('daily-shipments-toast-root')
       const toastCard = page.getByTestId('daily-shipments-toast-card')
       const trigger = page.getByTestId('floating-contact-trigger')
-      await toastCard.waitFor()
-      await trigger.waitFor()
+      const orderHelpEl = page.getByTestId('order-help')
+      const closeOrderHelp = orderHelpEl.getByRole('button', {
+        name: 'Minimize order help',
+      })
+      await closeOrderHelp.waitFor({ state: 'visible' })
+      await trigger.waitFor({ state: 'visible' })
       await assertMobileS2Trigger(page, `mobile ${vp.width}x${vp.height} / collapsed`, {
         open: false,
       })
 
-      const toastBox = await toastCard.boundingBox()
+      // Daily shipment toast MUST NOT appear on narrow/mobile viewports
+      assert.equal(await toastRoot.count(), 0)
+      assert.equal(await toastCard.count(), 0)
+      assert.equal(await orderHelpEl.getAttribute('data-expanded'), 'true')
+
       const triggerBox = await trigger.boundingBox()
-      assert.ok(toastBox && triggerBox)
+      const orderHelpBox = await orderHelpEl.boundingBox()
+      const videoPill = page.getByRole('button', { name: 'Restore official update' })
+      await videoPill.waitFor({ state: 'visible' })
+      const videoPillBox = await videoPill.boundingBox()
+      assert.ok(triggerBox && orderHelpBox && videoPillBox)
       // Mobile trigger (<640px) is a compact 48x48 white circle
       assert.equal(Math.round(triggerBox.width), 48)
       assert.equal(Math.round(triggerBox.height), 48)
-      assert.equal(
-        boxesIntersect(triggerBox, toastBox),
-        false,
-        `Mobile ${vp.width}x${vp.height} collapsed trigger ${JSON.stringify(triggerBox)} overlapped toast ${JSON.stringify(toastBox)}`
+      assert.equal(boxesIntersect(orderHelpBox, videoPillBox), false)
+      assert.equal(boxesIntersect(orderHelpBox, triggerBox), false)
+      assert.ok(
+        orderHelpBox.y + orderHelpBox.height <= triggerBox.y,
+        `Mobile ${vp.width}x${vp.height} expanded OrderHelp bottom (${orderHelpBox.y + orderHelpBox.height}) must sit strictly above Contact FAB top (${triggerBox.y})`
       )
       assert.ok(
-        toastBox.y + toastBox.height < triggerBox.y,
-        'Order card must sit above the contact trigger'
+        orderHelpBox.y + orderHelpBox.height <= videoPillBox.y,
+        `Mobile ${vp.width}x${vp.height} expanded OrderHelp bottom (${orderHelpBox.y + orderHelpBox.height}) must sit strictly above left update pill top (${videoPillBox.y})`
       )
+      await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} / expanded`)
+
+      // Closing OrderHelp (×) collapses into Find my order pill, restores full video left, zero overlap
+      await closeOrderHelp.click()
+      await orderHelpEl.getByRole('button', { name: 'Find my order' }).waitFor({
+        state: 'visible',
+      })
+      const video = page.getByRole('button', { name: 'Watch official update with sound' })
+      await video.waitFor({ state: 'visible' })
+      const collapsedOrderHelpBox = await orderHelpEl.boundingBox()
+      const videoBox = await video.boundingBox()
+      assert.ok(collapsedOrderHelpBox && videoBox)
+      assert.equal(boxesIntersect(collapsedOrderHelpBox, videoBox), false)
+      assert.equal(boxesIntersect(collapsedOrderHelpBox, triggerBox), false)
+      assert.equal(await toastRoot.count(), 0)
 
       await trigger.click()
       const panel = page.getByTestId('floating-contact-panel')
@@ -1586,7 +1797,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       })
       const panelBox = await panel.boundingBox()
       assert.ok(panelBox)
-      assert.equal(await toastCard.isVisible(), false)
+      assert.equal(await toastCard.count(), 0)
       assert.ok(
         panelBox.y >= 0,
         `Mobile ${vp.width}x${vp.height} expanded panel top (${panelBox.y}) must remain inside viewport`
@@ -1603,7 +1814,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       if (process.env.ITEM244_LOG_COORDS === '1') {
         console.log(
           `[ITEM244_COORDS] mobile ${vp.width}x${vp.height} /`,
-          JSON.stringify({ toastBox, triggerBox, panelBox })
+          JSON.stringify({ orderHelpBox, triggerBox, panelBox })
         )
       }
       await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} /`)
@@ -1858,18 +2069,21 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     // Wait for slide transition to settle
     await page.waitForTimeout(350)
 
-    const video = page.getByRole('button', { name: 'Watch official update with sound' })
-    const orders = page.getByTestId('daily-shipments-toast-card')
-    await orders.waitFor()
-    await video.waitFor()
-    const videoBox = await video.boundingBox()
-    const orderBox = await orders.boundingBox()
+    // DailyShipmentsToast is hidden on mobile (<768px); expanded OrderHelp sits cleanly above bottom bar & sticky bar
+    assert.equal(await page.getByTestId('daily-shipments-toast-root').count(), 0)
+    const orderHelpEl = page.getByTestId('order-help')
+    const closeOrderHelp = orderHelpEl.getByRole('button', { name: 'Minimize order help' })
+    const videoPill = page.getByRole('button', { name: 'Restore official update' })
+    await closeOrderHelp.waitFor({ state: 'visible' })
+    await videoPill.waitFor({ state: 'visible' })
+    const orderHelpBox = await orderHelpEl.boundingBox()
+    const videoPillBox = await videoPill.boundingBox()
     const stickyBox = await stickyBar.boundingBox()
     const triggerBox = await trigger.boundingBox()
-    assert.ok(stickyBox && triggerBox && videoBox && orderBox)
-    assert.ok(videoBox.y + videoBox.height < stickyBox.y)
-    assert.ok(orderBox.y + orderBox.height < triggerBox.y)
-    assert.ok(videoBox.x + videoBox.width < orderBox.x)
+    assert.ok(stickyBox && triggerBox && videoPillBox && orderHelpBox)
+    assert.ok(videoPillBox.y + videoPillBox.height <= stickyBox.y)
+    assert.ok(orderHelpBox.y + orderHelpBox.height <= triggerBox.y)
+    assert.ok(orderHelpBox.y + orderHelpBox.height <= videoPillBox.y)
 
     assert.equal(
       boxesIntersect(triggerBox, stickyBox),
@@ -1880,6 +2094,17 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       triggerBox.y + triggerBox.height <= stickyBox.y,
       `Mobile PDP trigger bottom (${triggerBox.y + triggerBox.height}) must sit above sticky bar top (${stickyBox.y})`
     )
+
+    // Closing OrderHelp restores full video left cleanly above sticky bar without touching Find my order or Contact FAB
+    await closeOrderHelp.click()
+    const video = page.getByRole('button', { name: 'Watch official update with sound' })
+    await video.waitFor({ state: 'visible' })
+    const videoBox = await video.boundingBox()
+    const collapsedOrderHelpBox = await orderHelpEl.boundingBox()
+    assert.ok(videoBox && collapsedOrderHelpBox)
+    assert.ok(videoBox.y + videoBox.height < stickyBox.y)
+    assert.equal(boxesIntersect(videoBox, collapsedOrderHelpBox), false)
+    assert.equal(boxesIntersect(collapsedOrderHelpBox, triggerBox), false)
 
     if (process.env.ITEM244_LOG_COORDS === '1') {
       console.log(
@@ -1957,6 +2182,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       for (const route of silentRoutes) {
         await page.goto(route, { waitUntil: 'load' })
         await page.waitForTimeout(250)
+        assert.equal(await page.getByTestId('order-help').count(), 0, route)
         assert.equal(
           await page.getByTestId('floating-contact-widget').count(),
           0,
@@ -2000,8 +2226,10 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       assert.equal(conversions[count].metadata.placement, placement)
     }
     await page.goto('/custom365d', { waitUntil: 'networkidle' })
-    await contact('main a[href*="instagram.com"]', 'instagram', 'custom365d_notice')
+    assert.equal(await page.locator('main details').count(), 0)
+    await contact('main a[href^="sms:"]', 'sms', 'custom365d_notice')
     await contact('main a[href*="wa.me"]', 'whatsapp', 'custom365d_notice')
+    await contact('main a[href^="tel:"]', 'phone', 'custom365d_notice')
     await contact('footer a[href*="instagram.com"]', 'instagram', 'footer_social')
     await contact('footer a[href^="mailto:"]', 'email', 'footer_contact')
     await contact('aside a[href*="tiktok.com"]', 'tiktok', 'livestream_widget')

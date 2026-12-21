@@ -186,6 +186,8 @@ export function EditorialShowcaseCard({
               productId={product.id}
               coverVideoUrl={coverVideoUrl}
               posterUrl={product.image}
+              alt={product.title}
+              priority={priority}
               order={order}
               hovered={isCardHovered}
             />

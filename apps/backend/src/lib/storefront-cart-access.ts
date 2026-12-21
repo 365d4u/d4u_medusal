@@ -1,4 +1,5 @@
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
+import { requirePaymentDetails } from '../modules/storefront-checkout/payment-details'
 import { database } from '../modules/payment-shared/security'
 import type { AuthenticatedMedusaRequest, MedusaStoreRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
@@ -181,6 +182,15 @@ export function cartWriteRoute<Req extends MedusaRequest<any,any>, Res extends M
       if (id) {
         const error = await cartAccessError(req,id,db)
         if (error) return res.status(error[0]).json({code:error[1]})
+        if (source !== 'path') {
+          // Native cart collections, session creation/update and completion can
+          // bypass the managed attempts endpoint. Leave unlinked invoices alone.
+          const { data: [cart] } = await req.scope.resolve('query').graph({
+            entity: 'cart', filters: { id },
+            fields: ['email', 'shipping_address.*', 'billing_address.*', 'shipping_methods.shipping_option_id'],
+          })
+          requirePaymentDetails(cart)
+        }
       }
       if (source === 'complete' || source === 'collection') {
         const code = await managedCheckoutError(db,req.params.id,source === 'complete' ? 'cart' : 'collection')

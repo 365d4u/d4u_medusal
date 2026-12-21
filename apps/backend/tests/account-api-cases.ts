@@ -76,11 +76,22 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
       assert.equal(r.headers.get('cache-control'),'private, no-store, max-age=0')
       assert.equal((await r.json() as Row).code,'CRM_SCOPE_FORBIDDEN')
     }
-    for (const path of ['/store/customers','/store/customers/me']) {
-      await request(path,400,{metadata:{legacy_id:123,source:'wordpress'}},sign({actor_type:'customer',actor_id:'cus_account',auth_identity_id:'fixture'},secret))
-    }
+    const bearer = sign({actor_type:'customer',actor_id:'cus_account',auth_identity_id:'fixture'},secret)
+    const body = {metadata:{legacy_id:123,source:'wordpress'}}
+    assert.equal((await request('/store/customers',410,body,bearer)).code,'NATIVE_CUSTOMER_REGISTRATION_DISABLED')
+    await request('/store/customers/me',400,body,bearer)
     await request('/store/orders?fields=*d4u_customer_auth_otp',400)
     assert.equal(redactWooUrl('/store/account/auth/google?id_token=secret&code=123456'),'/store/account/auth/google')
+  })
+  await t.test('native customer registration stops before Medusa registration and customer creation',async()=>{
+    for (const path of ['/auth/customer/customer-emailpass/register','/auth/customer/emailpass/register','/store/customers']) {
+      for (const address of ['Alice@gmail.com','alice@gmail.com']) {
+        const body = path === '/store/customers' ? {email:address} : {email:address,password:'TestOnly123'}
+        const result = await request(path,410,body)
+        assert.equal(result.code,'NATIVE_CUSTOMER_REGISTRATION_DISABLED')
+        assert.match(result.message,/\/store\/account\/auth\//)
+      }
+    }
   })
   await t.test('OTP cooldown and expiry, replacement, five committed wrong attempts and single-use verification', async()=>{
     await auth('otp/request',400,{email,purpose:'set_password'})

@@ -8,6 +8,7 @@ import { Modules } from '@medusajs/framework/utils'
 import { decimal, seal, sha256 } from '../payment-shared/security'
 import { checkoutPaymentSettings, managementDb } from '../../lib/store-management'
 import { CheckoutError } from './database'
+import { requirePaymentDetails } from './payment-details'
 import { checkStandardItem } from './holds'
 import { readStorefrontPayPalEvidence } from '../paypal/service'
 import { checkoutPricing } from '../../lib/storefront-categories'
@@ -43,9 +44,8 @@ export function checkoutNative(scope: MedusaContainer) {
       return row as any
     },
     async validate(cart: any) {
-      const address = cart.shipping_address
-      if (!cart.email || !address?.address_1 || !address.city || !address.country_code || !address.first_name || !address.last_name ||
-          !cart.shipping_methods.some(m=>m.shipping_option_id) || !(Number(cart.total)>0) || !cart.items.length)
+      requirePaymentDetails(cart)
+      if (!(Number(cart.total)>0) || !cart.items.length)
         throw new CheckoutError(409,'CART_INCOMPLETE')
       const ids = cart.items.map(i=>i.variant_id)
       const {variants,stock,managed} = await checkoutVariants(scope,cart,ids)

@@ -1,9 +1,12 @@
 'use client'
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -21,6 +24,8 @@ import {
   ChatBubbleDotsGlyph,
   ContactChannelMenuPanel,
 } from '@/components/storefront/ContactChannelMenuPanel'
+import { OrderHelp } from './OrderHelp'
+import orderHelpStyles from './OrderHelp.module.css'
 import { isCrispExcludedRoute } from '@/lib/crisp'
 import {
   FLOATING_CONTACT_OPEN_EVENT,
@@ -41,6 +46,14 @@ import {
 } from '@/content/pages/contact-config'
 
 export { openFloatingContactWidget }
+
+const StorefrontDockContext = createContext<{ orderHelpExpanded: boolean }>({
+  orderHelpExpanded: false,
+})
+
+export function useStorefrontDockState() {
+  return useContext(StorefrontDockContext)
+}
 
 function BrandBadgeGlyph() {
   return (
@@ -162,11 +175,12 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const pathname = usePathname()
   const contactChannels = useContactChannels()
   const isCrispEnabled = useIsCrispEnabled()
-  const { unreadCount: rawUnreadCount } = useCrispUiState()
+  const { unreadCount: rawUnreadCount, chatOpen } = useCrispUiState()
   const unreadCount = isCrispEnabled ? rawUnreadCount : 0
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
+  const [orderHelpExpanded, setOrderHelpExpanded] = useState(false)
   const [focusSeq, setFocusSeq] = useState(0)
   const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
   const [pdpMobileZoneHidden, setPdpMobileZoneHidden] = useState(false)
@@ -206,6 +220,8 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const layoutMode: FloatingContactLayoutMode =
     isHardIsolatedPath || !floatingEnabledByConfig ? 'hidden' : routeLayoutMode
 
+  // Order lookup is available even if the shop has disabled the contact menu.
+  const dockMode = isHardIsolatedPath ? 'hidden' : routeLayoutMode
   const updatesRef = useRef<HTMLDivElement>(null)
   const [updatesOverlap, setUpdatesOverlap] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
@@ -360,7 +376,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   //    (`opacity-0 pointer-events-none`) until the user scrolls past the protected zone, then
   //    reappears immediately above the sticky bar with 14px clearance.
   useEffect(() => {
-    if (layoutMode !== 'pdp' || typeof window === 'undefined') {
+    if (dockMode !== 'pdp' || typeof window === 'undefined') {
       setPdpBottomOffsetPx(null)
       setUpdatesOverlap(false)
       setPdpMobileZoneHidden(false)
@@ -542,27 +558,38 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       resizeObserver?.disconnect()
       mutationObserver?.disconnect()
     }
-  }, [layoutMode, pathname])
-
-  if (!mounted) return null
+  }, [dockMode, pathname])
 
   const showContact = layoutMode !== 'hidden'
-  const positionClasses = showContact
-    ? getPositionClasses(layoutMode)
+  const showOrderHelp = dockMode !== 'hidden' && !(isCrispEnabled && chatOpen)
+  const dockContextValue = useMemo(
+    () => ({ orderHelpExpanded: showOrderHelp && orderHelpExpanded }),
+    [showOrderHelp, orderHelpExpanded]
+  )
+
+  useEffect(() => {
+    if (!showOrderHelp) {
+      setOrderHelpExpanded(false)
+    }
+  }, [showOrderHelp])
+
+  if (!mounted) return null
+  const positionClasses = dockMode !== 'hidden'
+    ? getPositionClasses(dockMode)
     : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
       ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+104px)] lg:bottom-6'
       : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
   const panelMaxHeightClasses = showContact ? getPanelMaxHeightClasses(layoutMode) : ''
   const hideForMobileProtectedZone =
-    layoutMode === 'pdp' && pdpMobileZoneHidden && !open
+    dockMode === 'pdp' && pdpMobileZoneHidden && !open
   const dynamicBottomStyle =
-    layoutMode === 'pdp' && pdpBottomOffsetPx !== null
+    dockMode === 'pdp' && pdpBottomOffsetPx !== null
       ? {
           bottom: `calc(env(safe-area-inset-bottom, 0px) + ${pdpBottomOffsetPx}px)`,
         }
       : undefined
   const dynamicPanelMaxHeightStyle =
-    layoutMode === 'pdp' && pdpBottomOffsetPx !== null
+    dockMode === 'pdp' && pdpBottomOffsetPx !== null
       ? {
           maxHeight: `calc(100dvh - env(safe-area-inset-bottom, 0px) - ${pdpBottomOffsetPx + 72}px)`,
         }
@@ -655,19 +682,22 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   )
 
   return (
-    <>
+    <StorefrontDockContext.Provider value={dockContextValue}>
       {!isHardIsolatedPath ? (
         <div
           ref={updatesRef}
           style={dynamicBottomStyle}
-          className={`pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${positionClasses} ${
-            showContact ? '[--order-offset:60px]' : '[--order-offset:0px]'
+          className={`${orderHelpStyles.dock} pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${positionClasses} ${
+            showContact || showOrderHelp ? '[--order-offset:60px]' : '[--order-offset:0px]'
           } ${open || hideForMobileProtectedZone || updatesOverlap ? 'invisible' : ''}`}
         >
           {children}
+          {showOrderHelp && (
+            <OrderHelp key={pathname} onExpandedChange={setOrderHelpExpanded} />
+          )}
         </div>
       ) : null}
       {contact}
-    </>
+    </StorefrontDockContext.Provider>
   )
 }

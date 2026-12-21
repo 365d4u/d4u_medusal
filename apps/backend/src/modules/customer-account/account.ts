@@ -204,7 +204,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
         }
         await work.lock('customer:' + id)
         if (rows.length) await native.assertNoMfa(id)
-        if (!rows.length || (email_authoritative && (await native.get(id)).email?.toLowerCase() === email))
+        if (!rows.length || (email_authoritative && (await native.get(id)).email?.trim().toLowerCase() === email))
           await verifyMailbox(work,native,id)
         const session = await work.transaction(async tx => {
           await challenge?.consume(tx)
@@ -235,12 +235,12 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     }),
     async passwordOtp(id: string, ip: string) {
       const deadline = Date.now() + synchronousMailTimeout
-      const email = (await native.get(id)).email.toLowerCase()
+      const email = (await native.get(id)).email.trim().toLowerCase()
       return requestMail(email,'set_password',ip,id,deadline)
     },
     async changePassword(id: string, input: Input<'changePassword'>, family?: unknown, limit?: (email: string) => Promise<void>) {
       const customer = await native.get(id)
-      const email = customer.email.toLowerCase()
+      const email = customer.email.trim().toLowerCase()
       return db.run(async work => {
         await work.lock('email:' + email)
         await work.lock('customer:' + id)

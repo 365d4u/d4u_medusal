@@ -102,7 +102,8 @@ function publicReceipt(r: Row) {
 export const customerPayment: Execute = async (rt, c) => publicReceipt(await recordCustomPayment(rt, c))
 export const sessionFields = new Set(['payment_provider','payment_mode','currency_code','amount_cents','expected_version','idempotency_key',
   'selected_order_ids','amount_overrides_cents','return_path','billing_address'])
-export const cardSessionFields = new Set([...sessionFields, 'contact_version','email','shipping_address','same_address'])
+export const cardSessionFields = new Set([...sessionFields, 'contact_version','email','shipping_address','same_address',
+  'ocean_card_mode','ocean_applepay_mode','terms_accepted'])
 export const captureCardIntent: Execute = async (rt, c) => {
   await capturePaymentIntent(rt, c)
   return { status: 'settled', receipt: await requirePaidReceipt(rt.reader,await getCard(rt.reader, c.cardToken!, true)) }

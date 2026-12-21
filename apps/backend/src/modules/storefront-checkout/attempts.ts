@@ -10,6 +10,7 @@ import type { CheckoutAction, CheckoutState, StorefrontCheckoutAttemptInput, Sto
 import { cartOwnerConflict } from '../../lib/storefront-cart-access'
 import { cartRevision, type CheckoutNative } from './cart'
 import { CheckoutError } from './database'
+import { requirePaymentDetails } from './payment-details'
 import { lockHeldSaleProducts, lostSaleHold, reserveSales, settleCapturedHolds, verificationGraceMs } from './holds'
 
 const table = 'd4u_storefront_checkout_attempt'
@@ -162,6 +163,8 @@ export async function createAttempt(db: AccountWork, native: CheckoutNative, inp
   if (caller.capability !== undefined && !tokenPattern.test(caller.capability)) throw new CheckoutError(400,'INVALID_CAPABILITY')
   if (cart.customer?.has_account === true && !caller.actor) throw new CheckoutError(401,'AUTHENTICATION_REQUIRED')
   if (cartOwnerConflict(cart,caller.actor)) throw new CheckoutError(403,'CART_OWNERSHIP_CONFLICT')
+  // Even replay can consult PayPal or re-initialize a pending session.
+  requirePaymentDetails(cart)
   const revision = cartRevision(cart)
   const fingerprint = sha256(JSON.stringify([cart.id,input.cart_revision,input.provider_id,'next_storefront',caller.actor ?? null]))
   const {rows} = await db.query(`SELECT * FROM ${table} WHERE cart_id=$1 AND deleted_at IS NULL ORDER BY created_at DESC,id DESC`,[cart.id])

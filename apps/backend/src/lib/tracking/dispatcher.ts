@@ -3,21 +3,51 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import type { TrackingAdapterName, TrackingOutboxEvent, TrackingOutboxStatus } from '../../shared/contracts'
 import TrackingService, { type TrackingDatabase } from '../../modules/tracking/service'
 import { capturedSessions, receiptContact } from '../../modules/payment-shared/payment-contact'
+import { submittedCardContact } from '../../modules/customization/card-contact'
 import { invoiceOrderSnapshot } from '../invoices'
 import { Quarantine } from '../notification-scan'
 import { purchaseEventId } from './authoritative'
-import { MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { isServerPurchase, MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { Ga4MpTrackingAdapter } from './ga4-mp'
 import { ZernioTrackingAdapter } from './zernio'
 
 type Claimed = TrackingOutboxEvent & { lease_token: string }
 type Attempt = Delivery & { adapter: TrackingDestinationAdapter; duration: number }
 type Registry = Record<TrackingAdapterName,TrackingDestinationAdapter | undefined>
-export function destinations(): Registry {
-  return {zernio:new ZernioTrackingAdapter(),meta_capi:undefined,google_ads:undefined,ga4_mp:undefined}
+export function destinations() {
+  return {zernio:new ZernioTrackingAdapter(),meta_capi:undefined,google_ads:undefined,
+    ga4_mp:new Ga4MpTrackingAdapter()} satisfies Registry
 }
 
 function invoicePurchase(row: TrackingOutboxEvent) {
   return row.event_name==='purchase' && (row.entity_type==='invoice' || row.payment_stage==='invoice_full')
+}
+
+function cardPurchase(row: TrackingOutboxEvent) {
+  return row.event_name==='custom_payment_received' && !!row.payload_json.metadata.payment_card_id
+}
+
+async function cardPayer(db: TrackingDatabase, row: TrackingOutboxEvent): Promise<Identity | undefined> {
+  const event = row.payload_json
+  if (row.entity_type!=='custom_order' || event.source!=='server' || event.event_name!==row.event_name || event.event_id!==row.event_id ||
+      event.metadata.custom_order_id!==row.entity_id) throw new Quarantine('CARD_EVENT_MISMATCH')
+  const {rows:[tranche]} = await db.query(`SELECT t.id, t.metadata_json->>'payment_intent_id' AS intent,
+      i.gateway_session_json->'checkout'->>'mode' AS mode, c.receipt_json->>'payment_intent_id' AS winner
+    FROM d4u_custom_payment_tranche t
+    JOIN d4u_custom_payment_card c ON c.id=t.payment_card_id AND c.deleted_at IS NULL
+    LEFT JOIN d4u_custom_payment_intent i ON i.id=t.metadata_json->>'payment_intent_id'
+    WHERE 'cst_pay_'||t.id=$1 AND t.custom_order_id=$2 AND t.payment_card_id=$3
+      AND t.amount_cents=$4 AND upper(t.currency_code)=$5 AND t.deleted_at IS NULL`,
+    [row.event_id,row.entity_id,event.metadata.payment_card_id,event.value_cents,event.currency])
+  if (!tranche || tranche.intent!==tranche.winner) throw new Quarantine('CARD_TRANCHE_MISMATCH')
+  // Manual and pre-v1 payments have no frozen payer. Preserve their existing enrichment.
+  if (!tranche.intent) return
+  const contact = await submittedCardContact(db,row.entity_id,tranche.id,null)
+  if (contact.source==='unavailable' && tranche.mode!=='embedded') return
+  if (contact.source!=='payment_card_frozen') throw new Quarantine('CARD_PAYER_MISMATCH')
+  const identity: Identity = {email:contact.email,phone:contact.billing_address.phone,verifiedCardPayer:true}
+  applyBillingAddress(identity,contact.billing_address)
+  return identity
 }
 
 async function invoicePayer(scope: MedusaContainer, db: TrackingDatabase, row: TrackingOutboxEvent): Promise<Identity> {
@@ -46,6 +76,11 @@ export class TrackingDispatcher {
   // token cannot finalize a newer attempt. Replay claims the same row atomically.
   private async claim(id?: string) {
     const token = randomUUID()
+    // With only a purchase subscriber running, leave all other rows available
+    // for Zernio when it resumes. Apply this to explicit replay as well.
+    const subscription = this.adapters.every(a=>a.subscription==='server_purchase')
+      ? `AND source='server' AND (event_name='purchase' OR (event_name='custom_payment_received'
+          AND coalesce(payload_json->'metadata'->>'payment_card_id','')<>''))` : ''
     const filter = id ? `id=$2 AND status IN ('failed','partial_failed','skipped_dry_run')
         AND (lease_token IS NULL OR next_retry_at<=now())
         AND (next_retry_at IS NULL OR next_retry_at<=now() OR NOT EXISTS (
@@ -55,7 +90,7 @@ export class TrackingDispatcher {
     return (await this.db.query<Claimed>(`UPDATE d4u_tracking_outbox_event SET
         lease_token=$1, next_retry_at=now()+interval '2 minutes', updated_at=now(), dispatched_at=NULL,
         status='pending',retry_count=${id ? '0' : 'retry_count'}
-      WHERE id=(SELECT id FROM d4u_tracking_outbox_event WHERE ${filter}
+      WHERE id=(SELECT id FROM d4u_tracking_outbox_event WHERE ${filter} ${subscription}
         ORDER BY (source <> 'server'), next_retry_at, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING *`,id ? [token,id] : [token])).rows[0]
   }
@@ -63,19 +98,25 @@ export class TrackingDispatcher {
   private async deliver(row: Claimed) {
     const previous = await this.db.query(`SELECT adapter,mode FROM d4u_tracking_delivery_log
       WHERE outbox_event_id=$1 AND status IN ('sent','not_supported_by_platform')`,[row.id])
-    const pending = this.adapters.filter(a=>!previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode))
+    const pending = this.adapters.filter(a=>(!a.subscription || isServerPurchase(row.payload_json)) &&
+      !previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode))
     let blocked: Delivery | undefined
-    const identity = await this.identify(row).catch(error=>{
-      if (!invoicePurchase(row)) return {externalId:row.customer_id ?? undefined}
+    // Preserve receipt binding checks on payment links. A GA-only retry on a
+    // standard order needs no customer or billing information.
+    const needsIdentity = pending.some(a=>a.name!=='ga4_mp') || invoicePurchase(row) || cardPurchase(row)
+    const identity = needsIdentity ? await this.identify(row).catch(error=>{
+      if (!invoicePurchase(row) && !cardPurchase(row)) return {externalId:row.customer_id ?? undefined}
       const retry = !(error instanceof Quarantine) || error.message==='MISSING_SESSION_CONTACT'
+      const subject = cardPurchase(row) ? 'Card payer' : 'Invoice payer'
       blocked = {status:'failed',request:{},retry,
-        error:retry ? 'Invoice payer lookup unavailable' : 'Invoice payer binding conflict'}
+        error:subject + (retry ? ' lookup unavailable' : ' binding conflict')}
       return {}
-    })
+    }) : {}
     const attempts = await Promise.all(pending.map(async (adapter): Promise<Attempt>=>{
       const start = Date.now()
       let delivery: Delivery
-      try { delivery = blocked ?? await adapter.deliver(row.payload_json,identity) }
+      const recipient = adapter.name==='ga4_mp' ? {externalId:row.customer_id ?? undefined} : identity
+      try { delivery = blocked ?? await adapter.deliver(row.payload_json,recipient) }
       catch { delivery = {status:'failed',error:'Adapter failed',request:{},retry:true} }
       return {...delivery,adapter,duration:Date.now()-start}
     }))
@@ -127,11 +168,16 @@ export class TrackingDispatcher {
 
 export function dispatcher(scope: MedusaContainer) {
   const registry: Registry = destinations()
-  const adapters = Object.values(registry).filter((a): a is TrackingDestinationAdapter=>!!a && (a.enabled || a.mode==='dry_run'))
+  const adapters = Object.values(registry).filter((a): a is TrackingDestinationAdapter=>
+    !!a && (a.enabled || (a.name==='zernio' && a.mode==='dry_run')))
   const db = scope.resolve<TrackingService>('tracking').db
   return new TrackingDispatcher(db,adapters,async row=>{
     // Resolve contact details just in time. They never enter the outbox.
     if (invoicePurchase(row)) return invoicePayer(scope,db,row)
+    if (cardPurchase(row)) {
+      const payer = await cardPayer(db,row)
+      if (payer) return payer
+    }
     const customer = row.customer_id
     const order = row.entity_type==='order' || row.entity_type==='invoice'
     if (!customer && !order) return {}

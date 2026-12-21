@@ -232,6 +232,8 @@ export type PaymentCardChannel = 'paypal_ppcp' | 'ocean_card' | 'ocean_applepay'
 
 export interface PaymentCardPolicy {
   methods: Record<PaymentCardChannel, { enabled: boolean }>
+  /** Missing on older servers. Never preload an iframe without an explicit capability. */
+  ocean_embedded?: { enabled: boolean; applepay_enabled: boolean; sandbox: boolean }
   applepay_hosted: boolean
   ocean_sandbox: boolean
   ocean: { enabled: boolean; threshold: number; currency: string }
@@ -283,15 +285,63 @@ export interface CombinedPaymentCardDTO {
   expires_at?: string
 }
 
+export type CardOceanMode = 'embedded' | 'hosted'
+export type CardOceanSession = {
+  sandbox: boolean
+  method: 'Credit Card' | 'ApplePay'
+  fields: Record<string, string>
+} & ({ mode: 'hosted'; action_url: string } | { mode: 'embedded' })
+
+/** Ocean card/Apple Pay response. /payment-intents always uses session.
+ * /intents names the embedded variant ocean_session. Closed intents omit both. */
+export interface CardOceanIntentResponse {
+  id: string
+  intent_no: string
+  return_ref?: string
+  payment_provider: 'ocean_card' | 'ocean_applepay'
+  amount_cents: Cents
+  currency_code: CurrencyCode
+  status: 'created' | 'pending_gateway' | 'captured_pending_allocation' | 'settled' |
+    'unallocated_needs_refund' | 'failed' | 'cancelled' | 'expired'
+  expires_at: string
+  session?: CardOceanSession
+  ocean_session?: Extract<CardOceanSession, { mode: 'embedded' }>
+}
+
 /** Store card intent only. The token is in the route, the amount comes from the selected targets. */
 export type CardPaymentIntentRequest = CardPaymentContactInput & {
   payment_provider: CardPaymentChannel
+  /** Only the matching channel can opt in. Embedded requires v1 contact and explicit consent. */
+  ocean_card_mode?: CardOceanMode
+  ocean_applepay_mode?: CardOceanMode
+  terms_accepted?: true
   idempotency_key: string
   payment_mode?: PaymentMode
   selected_order_ids?: string[]
   currency_code?: CurrencyCode
   return_path?: string
 }
+
+export function assertCardOceanMode(input: Record<string, unknown>): CardOceanMode {
+  const { payment_provider, ocean_card_mode, ocean_applepay_mode, terms_accepted } = input
+  if ((ocean_card_mode !== undefined && payment_provider !== 'ocean_card') ||
+      (ocean_applepay_mode !== undefined && payment_provider !== 'ocean_applepay')) {
+    throw new ContractValidationError('COMBINED_CARD_ITEM_INVALID', 'Payment mode does not match the selected method')
+  }
+  const mode = payment_provider === 'ocean_card' ? ocean_card_mode : ocean_applepay_mode
+  if (mode !== undefined && mode !== 'hosted' && mode !== 'embedded')
+    throw new ContractValidationError('COMBINED_CARD_ITEM_INVALID', 'Invalid Oceanpayment mode')
+  if (mode === 'embedded' && input.contact_version !== 1)
+    throw new ContractValidationError('COMBINED_CARD_ITEM_INVALID', 'Payment contact details are required')
+  // Pre-opt-in clients only checked consent locally.
+  if ((mode === 'embedded' || terms_accepted !== undefined) && terms_accepted !== true)
+    throw new ContractValidationError('COMBINED_CARD_ITEM_INVALID', 'Please accept the terms before paying.')
+  return mode ?? 'hosted'
+}
+
+/** The card-scoped capture endpoint accepts an empty JSON object. Only the PSP can supply evidence. */
+export type CardCaptureRequest = Record<string, never>
+export type CardCaptureResult = Extract<PaymentReturnResult, { status: 'settled' }>
 
 export interface ExecuteCombinedPaymentCardRequest {
   card_id: string

@@ -1176,6 +1176,216 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.equal(payments,0)
   })
 
+  for (const [label, provider] of [
+    ['PayPal', paypal], ['Card', card], ['Apple Pay', apple], ['Express PayPal', paypal],
+    ['Klarna', 'pp_oceanpayment-klarna_oceanpayment'], ['Afterpay', 'pp_oceanpayment-afterpay_oceanpayment'],
+  ]) it('gates /checkout and confirms delivery before ' + label, async () => {
+    if (provider === apple) await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
+    if (provider === card) await page.setViewportSize({ width: 375, height: 667 })
+    const destination = provider === paypal ? 'https://www.sandbox.paypal.com/test' : 'https://test-secure.oceanpayment.com/test'
+    const embedded = provider === card || provider === apple
+    const option = { id: 'free', name: 'Free shipping', amount: '0.00', is_free: true }
+    const cart = {
+      id: 'cart_gate', cart_revision: 'rev1', currency_code: 'usd', email: null,
+      shipping_address: null, billing_address: null, item_count: 1, promotions: [],
+      items: [{ id: 'line', product_title: 'Test ring', quantity: 1, line_total: '59.97', unit_price: '59.97' }],
+      shipping_methods: [], item_subtotal: '59.97', total: '59.97', shipping_total: '0.00', discount_total: '0.00', tax_total: '0.00',
+    }
+    const shipping = gate()
+    const started: string[] = []
+    const requests: string[] = []
+    const providerCalls: string[] = []
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (/oceanpayment|paypal\.com|payment-sessions/.test(url.href)) providerCalls.push(url.pathname)
+    })
+    await page.route(destination, route => route.fulfill({ contentType: 'text/html', body: 'Local payment stub' }))
+    await page.route('**/account/api/**', async route => {
+      const action = new URL(route.request().url()).pathname.split('/').at(-1)!
+      const body = route.request().postDataJSON()
+      if (action === 'cart' || action === 'bind') return route.fulfill({ json: { cart } })
+      if (action === 'addresses') return route.fulfill({ json: { addresses: [] } })
+      if (action === 'payment-methods') return route.fulfill({ json: {
+        methods: [...methods, {id: apple, label: 'Apple Pay', enabled: true},
+          {id: 'pp_oceanpayment-klarna_oceanpayment', label: 'Klarna', enabled: true},
+          {id: 'pp_oceanpayment-afterpay_oceanpayment', label: 'Afterpay', enabled: true}],
+        applepay_enabled: true, applepay_hosted: false, ocean_sandbox: true,
+      } })
+      if (action === 'address') {
+        requests.push(body.shipping_only ? 'quote' : 'address')
+        if (body.shipping_only) {
+          assert.deepEqual(Object.keys(body).sort(), ['shipping_address', 'shipping_only'])
+          assert.deepEqual(Object.keys(body.shipping_address).sort(), ['city', 'country_code', 'postal_code', 'province'])
+        }
+        else {
+          assert.equal(body.email, invoice.email)
+          assert.equal(body.same_as_shipping, false)
+          assert.equal(body.billing_address.postal_code, address.postal_code)
+        }
+        Object.assign(cart, { shipping_address: body.shipping_address })
+        return route.fulfill({ json: { cart, shipping_options: [option] } })
+      }
+      if (action === 'shipping') {
+        requests.push(action)
+        assert.equal(body.option_id, option.id)
+        await shipping.wait
+        Object.assign(cart, { shipping_methods: [{ shipping_option_id: option.id }], cart_revision: 'rev2' })
+        return route.fulfill({ json: { cart, shipping_options: [option] } })
+      }
+      if (action === 'prepare' || action === 'payment') {
+        started.push(action)
+        assert.deepEqual(body, { provider_id: provider, cart_revision: 'rev2' })
+        return route.fulfill({ json: action === 'prepare' ? { prepared: true } : {
+          attempt_ref: 'chk_gate', state: 'awaiting_provider', provider_id: provider, cart_id: cart.id, cart_revision: 'rev2',
+          action: embedded ? {kind:'ocean_embedded', method:provider === card ? 'Credit Card' : 'ApplePay',
+            sandbox:true, fields:{order_number:'test'}} : {kind:provider === paypal ? 'paypal_redirect' : 'ocean_redirect',
+            method:label, sandbox:true, approval_url:destination},
+        } })
+      }
+      return route.fulfill({ status: 404, json: {} })
+    })
+    await page.goto('/checkout')
+    const button = page.getByTestId('checkout-pay-button')
+    const express = page.locator('#express-paypal')
+    const review = page.getByRole('button', { name: 'Review required fields' })
+    const method = page.getByTestId('payment-method-' + provider)
+    const field = (id: string) => page.locator('#' + id)
+    async function incomplete(id: string) {
+      await blocked(button, express)
+      assert.equal(await method.getAttribute('aria-checked'), 'true')
+      assert.equal(await page.locator('#oceanpayment-element').count(), 0)
+      await review.click()
+      assert.equal(await page.evaluate(() => document.activeElement?.id), id)
+      if (id !== 'checkout-delivery') assert.equal(await field(id).getAttribute('aria-invalid'), 'true')
+      await button.evaluate(node => (node as HTMLButtonElement).form!.requestSubmit())
+      assert.equal(await page.evaluate(() => document.activeElement?.id), id)
+      assert.equal(await page.evaluate('window.submissionCount'), undefined)
+      assert.deepEqual(started, [])
+      assert.deepEqual(providerCalls, [])
+    }
+    await method.click()
+    assert.match(await page.title(), /Secure Checkout/)
+    assert.equal(new URL(page.url()).pathname, '/checkout')
+    assert.equal(await page.locator('nextjs-portal').count(), 0)
+    assert.ok(await page.getByText('Order summary', { exact: true }).isVisible())
+    await incomplete('checkout-email')
+    await field('checkout-email').fill('buyer@invalid')
+    await incomplete('checkout-email')
+    await field('checkout-email').fill(invoice.email)
+    async function fillUS(kind: string) {
+      await incomplete(kind + '-first-name')
+      for (const [key, value] of Object.entries(address)) {
+        if (['country_code', 'postal_code', 'province', 'address_2'].includes(key)) continue
+        const input = field(kind + '-' + key.replaceAll('_', '-'))
+        assert.match(await input.locator('..').innerText(), /\*/)
+        await input.fill(value)
+      }
+      await incomplete(kind + '-province')
+      await field(kind + '-province').selectOption('MA')
+      await incomplete(kind + '-postal-code')
+    }
+    await fillUS('shipping')
+    // Keep US billing for the US-only installment methods while testing Canadian delivery.
+    await page.getByRole('checkbox', { name: /Use same address/ }).uncheck()
+    await field('shipping-country').selectOption('CA')
+    await incomplete('shipping-province')
+    await field('shipping-province').fill('ON')
+    await incomplete('shipping-postal-code')
+    const selecting = page.waitForRequest('**/account/api/checkout/shipping')
+    await field('shipping-postal-code').fill('M5V 1A1')
+    await selecting
+    await fillUS('billing')
+    await field('billing-postal-code').fill(address.postal_code)
+    await incomplete('checkout-delivery')
+    assert.deepEqual(requests, ['quote', 'shipping'])
+    shipping.release()
+    await page.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
+    assert.ok(await express.isEnabled())
+    if (provider === card) {
+      await secure.waitFor()
+      await field('billing-phone').fill('   ')
+      assert.equal(await page.locator('#oceanpayment-element').count(), 0)
+      await blocked(button, express)
+      await field('billing-phone').fill(address.phone)
+      await secure.waitFor()
+    }
+    assert.deepEqual(started, [])
+    await (label === 'Express PayPal' ? express : button).click()
+    if (embedded) {
+      if (provider === apple) {
+        await page.waitForFunction('typeof window.opApplepay === "function"')
+        const appleOption = page.getByTestId('payment-option-' + apple)
+        const applePanel = appleOption.getByTestId('ocean-embedded-panel')
+        assert.equal(await applePanel.count(), 1)
+        assert.ok(await applePanel.isVisible())
+        const panelBox = await applePanel.boundingBox()
+        const noteBox = await page.getByText('Add a note to your order').boundingBox()
+        const termsBox = await page.getByText(/By proceeding with your purchase/).boundingBox()
+        assert.ok(panelBox && noteBox && termsBox)
+        assert.ok(panelBox.y + panelBox.height < noteBox.y)
+        assert.ok(panelBox.y + panelBox.height < termsBox.y)
+        await page.evaluate('window.oceanpaymentApplePayCallBack({code:2})')
+      }
+      await waitForSubmission()
+    } else await page.waitForURL(destination)
+    assert.deepEqual(requests, ['quote', 'shipping', 'address'])
+    assert.deepEqual(started, ['prepare', 'payment'])
+  })
+
+  it('keeps saved addresses, coupons and the summary usable while Canadian billing gates checkout', async () => {
+    const saved = { ...address, id: 'home', address_name: 'Home' }
+    const cart = {
+      id:'cart_saved', cart_revision:'rev1', currency_code:'usd', email:invoice.email,
+      shipping_address:{...address, phone:' '}, billing_address:null, item_count:1, promotions:[],
+      items:[{id:'line', product_title:'Test ring', quantity:1, line_total:'59.97', unit_price:'59.97'}],
+      shipping_methods:[{shipping_option_id:'standard'}], item_subtotal:'59.97', total:'59.97',
+      shipping_total:'0.00', discount_total:'0.00', tax_total:'0.00',
+    }
+    const writes: string[] = []
+    await page.route('**/account/api/**', route => {
+      const action = new URL(route.request().url()).pathname.split('/').at(-1)!
+      if (action === 'cart' || action === 'bind') return route.fulfill({json:{cart}})
+      if (action === 'addresses') return route.fulfill({json:{addresses:[saved]}})
+      if (action === 'payment-methods') return route.fulfill({json:{methods, ocean_sandbox:true}})
+      if (route.request().method() === 'POST') writes.push(action)
+      if (action === 'promotions') return route.fulfill({json:{cart:{
+        ...cart, promotions:[{code:'SAVE'}], discount_total:'5.00', total:'54.97',
+      }}})
+      return route.fulfill({status:404, json:{}})
+    })
+    await page.goto('/checkout')
+    const button = page.getByTestId('checkout-pay-button')
+    await button.waitFor()
+    await blocked(button)
+    await page.getByRole('button', {name:'Review required fields'}).click()
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'shipping-phone')
+    await page.getByRole('button', {name:/Home · Boston/}).click()
+    assert.ok(await button.isEnabled())
+    await page.getByRole('checkbox', {name:/Use same address/}).uncheck()
+    await page.getByTestId('payment-method-' + card).click()
+    await page.selectOption('#billing-country', 'CA')
+    for (const key of ['first_name', 'last_name', 'address_1', 'city', 'phone'] as const)
+      await page.fill('#billing-' + key.replaceAll('_','-'), address[key])
+    for (const [key, value] of [['province', 'ON'], ['postal-code', 'M5V 1A1']]) {
+      await blocked(button)
+      assert.equal(await page.locator('#oceanpayment-element').count(), 0)
+      await page.getByRole('button', {name:'Review required fields'}).click()
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'billing-' + key)
+      if (key === 'postal-code') {
+        await page.getByText('Add coupons').click()
+        await page.getByLabel('Promo code', {exact:true}).fill('SAVE')
+        await page.getByRole('button', {name:'Apply', exact:true}).click()
+        await page.getByText('Promo code SAVE applied.').waitFor()
+        assert.match(await page.getByTestId('checkout-total').innerText(), /54\.97/)
+        await blocked(button)
+      }
+      await page.fill('#billing-' + key, value)
+    }
+    await secure.waitFor()
+    await page.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
+    assert.deepEqual(writes, ['promotions'])
+  })
+
   it('keeps standard checkout card submission and the original return reference', async () => {
     const reference = 'chk_browser_test'
     const standardCalls: string[] = []
@@ -1222,4 +1432,94 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(standardCalls, ['address', 'prepare', 'payment'])
     assert.deepEqual(apiPaths(), [])
   })
+
+  for (const [device, viewport] of [
+    ['desktop', { width: 1440, height: 900 }],
+    ['mobile', { width: 390, height: 844 }],
+  ] as const) {
+    it(`places /checkout card iframe inside the selected card drawer above order note and hides duplicate card logos on ${device} (Item 391)`, async () => {
+      const cart = {
+        id: 'cart_item391', cart_revision: 'rev1', currency_code: 'usd', email: invoice.email,
+        shipping_address: address, billing_address: address, item_count: 1, promotions: [],
+        items: [{ id: 'line', product_title: 'Test ring', quantity: 1, line_total: '59.97', unit_price: '59.97' }],
+        shipping_methods: [{ shipping_option_id: 'standard' }],
+        item_subtotal: '59.97', total: '59.97', shipping_total: '0.00', discount_total: '0.00', tax_total: '0.00',
+      }
+      await page.setViewportSize(viewport)
+      await page.route('**/account/api/**', route => {
+        const path = new URL(route.request().url()).pathname
+        if (path === '/account/api/cart') return route.fulfill({ json: { cart } })
+        if (path === '/account/api/addresses') return route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
+        if (path === '/account/api/checkout/payment-methods') {
+          return route.fulfill({
+            json: {
+              methods: [
+                { id: paypal, label: 'PayPal', enabled: true },
+                { id: card, label: 'Debit or Credit Card Payment', enabled: true },
+                { id: apple, label: 'Apple Pay', enabled: true },
+                { id: 'pp_oceanpayment-klarna_oceanpayment', label: 'Klarna', enabled: true },
+                { id: 'pp_oceanpayment-afterpay_oceanpayment', label: 'Afterpay', enabled: true },
+              ],
+              applepay_enabled: true,
+              applepay_hosted: true,
+              ocean_sandbox: true,
+              ocean: { enabled: true, threshold: 1000 },
+            },
+          })
+        }
+        return route.fulfill({ status: 404, json: {} })
+      })
+
+      await page.goto('/checkout')
+      const cardHeader = page.getByTestId('payment-method-' + card)
+      const cardOption = page.getByTestId('payment-option-' + card)
+      const paypalHeader = page.getByTestId('payment-method-' + paypal)
+      const payButton = page.getByTestId('checkout-pay-button')
+
+      await paypalHeader.waitFor()
+      assert.equal(await paypalHeader.getAttribute('aria-checked'), 'true')
+      assert.equal(await cardHeader.locator('img').count(), 3)
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0)
+
+      await cardHeader.click()
+      const panelInCardOption = cardOption.getByTestId('ocean-embedded-panel')
+      await cardOption.locator('#oceanpayment-iframe-card').waitFor()
+      assert.equal(await cardOption.getAttribute('data-selected'), 'true')
+      assert.equal(await panelInCardOption.count(), 1)
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 1)
+      assert.equal(await page.getByText('Enter your card details below to pay securely.').count(), 0)
+
+      // Hide right-side 3 compact logos while Card is selected; show only the 9-brand strip inside drawer.
+      assert.equal(await cardHeader.locator('img').count(), 0)
+      assert.equal(await cardOption.locator('img').count(), 9)
+
+      const optionBox = await cardOption.boundingBox()
+      const panelBox = await panelInCardOption.boundingBox()
+      const noteBox = await page.getByText('Add a note to your order').boundingBox()
+      const termsBox = await page.getByText(/By proceeding with your purchase/).boundingBox()
+      assert.ok(optionBox && panelBox && noteBox && termsBox)
+      assert.ok(panelBox.y + panelBox.height < noteBox.y, 'Card panel must sit strictly above Add a note')
+      assert.ok(panelBox.y + panelBox.height < termsBox.y, 'Card panel must sit strictly above Terms')
+      assert.ok(panelBox.x >= optionBox.x - 1, 'Card panel left edge must fit inside Card option')
+      assert.ok(panelBox.x + panelBox.width <= optionBox.x + optionBox.width + 1, 'Card panel right edge must fit inside Card option')
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'No horizontal overflow')
+
+      // Switching back to PayPal restores the compact 3-logo badge on the Card row and unmounts the card panel.
+      await paypalHeader.click()
+      assert.equal(await cardOption.getAttribute('data-selected'), 'false')
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0)
+      assert.equal(await cardHeader.locator('img').count(), 3)
+
+      // Item 388 gate remains enforced: incomplete form keeps #oceanpayment-element unmounted and Pay disabled.
+      await cardHeader.click()
+      await cardOption.locator('#oceanpayment-iframe-card').waitFor()
+      await page.locator('#checkout-email').fill('')
+      assert.equal(await page.locator('#oceanpayment-element').count(), 0)
+      assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 0)
+      await blocked(payButton)
+      assert.equal(await cardHeader.locator('img').count(), 0)
+      assert.equal(await cardOption.locator('img').count(), 9)
+      assert.ok(await cardOption.getByText('Complete the required details and confirm delivery to enter your card.').isVisible())
+    })
+  }
 })

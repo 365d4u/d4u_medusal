@@ -192,6 +192,19 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     const lockUrl = new URL(url)
     lockUrl.searchParams.set('application_name','d4u_storefront_locks')
     t.mock.method(database(lockUrl.href),'connect',async()=>({query,release(){}}))
+    // Graph supplies the Medusa cart/variant projections to both native and managed routes.
+    // The active category lookup and advisory lock still use the same SQL fixture.
+    const importedCart = {...saleCart('test-cart'),sales_channel_id:'sc_primary',customer_id:'cus_a',customer:{has_account:true},
+      items:[{id:'line',quantity:1,product_id:productId,variant_id:variantId,unit_price:price,product:{status:'published',metadata:productMetadata}}]}
+    const variant = {id:variantId,product_id:productId,title,sku,metadata:{},manage_inventory:false,allow_backorder:false,
+      calculated_price:{calculated_amount:price},product:{sales_channels:[{id:importedCart.sales_channel_id}]}}
+    const graph = services.query.graph.bind(services.query)
+    t.mock.method(services.query,'graph',async input=>{
+      if (input.entity==='cart') return {data:[importedCart]}
+      if (input.entity==='variant') return {data:[variant]}
+      if (input.entity==='order_cart') return {data:[]}
+      return graph(input)
+    })
     const rejectNative = async () => {
       await assert.rejects(assertCatalogSession(url,'native-session'),/ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT/)
       for (const [path,body] of [['/store/carts/test-cart/complete',{}],['/store/payment-collections/collection/payment-sessions',{provider_id:'pp_test'}]] as const)
@@ -234,19 +247,6 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       await pg.query('UPDATE d4u_custom_product_spec SET deleted_at=now()')
     })
 
-    // Graph supplies the Medusa cart/variant projections to the managed route.
-    // The active category lookup and advisory lock still use the same SQL fixture.
-    const importedCart = {...saleCart('test-cart'),sales_channel_id:'sc_primary',customer_id:'cus_a',customer:{has_account:true},
-      items:[{id:'line',quantity:1,product_id:productId,variant_id:variantId,unit_price:price,product:{status:'published',metadata:productMetadata}}]}
-    const variant = {id:variantId,product_id:productId,title,sku,metadata:{},manage_inventory:false,allow_backorder:false,
-      calculated_price:{calculated_amount:price},product:{sales_channels:[{id:importedCart.sales_channel_id}]}}
-    const graph = services.query.graph.bind(services.query)
-    t.mock.method(services.query,'graph',async input=>{
-      if (input.entity==='cart') return {data:[importedCart]}
-      if (input.entity==='variant') return {data:[variant]}
-      if (input.entity==='order_cart') return {data:[]}
-      return graph(input)
-    })
     process.env.COOKIE_SECRET=secret
     process.env.CUSTOM_STOREFRONT_URL=origin
     t.after(()=>{

@@ -541,7 +541,9 @@ export function WaterfallProductCard({
               <CardCoverVideo
                 productId={product.id}
                 coverVideoUrl={coverVideoUrl}
-                posterUrl={resolvedPosterSrc}
+                posterUrl={product.image}
+                alt={product.title}
+                priority={priority}
                 order={index}
                 hovered={isCardHovered}
                 onPlaybackStateChange={handleCoverPlaybackStateChange}

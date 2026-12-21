@@ -68,9 +68,12 @@ async function loadClientDailyShipments(): Promise<ClientShipments> {
   return inFlightClientRequest
 }
 
+const DAILY_SHIPMENTS_DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
+
 export function DailyShipmentsToast() {
   const pathname = usePathname()
   const isListingPath = isDailyShipmentsToastListingPath(pathname)
+  const [isDesktopViewport, setIsDesktopViewport] = useState(false)
   const [items, setItems] = useState<DailyShipmentItem[]>([])
   const [visible, setVisible] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
@@ -83,6 +86,25 @@ export function DailyShipmentsToast() {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const pillRef = useRef<HTMLButtonElement | null>(null)
 
+  // Completely hide the daily shipment floating toast on narrow/mobile viewports (< 768px).
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return
+    }
+    const mql = window.matchMedia(DAILY_SHIPMENTS_DESKTOP_MEDIA_QUERY)
+    const syncViewport = () => {
+      setIsDesktopViewport(mql.matches)
+    }
+    syncViewport()
+    mql.addEventListener('change', syncViewport)
+    return () => {
+      mql.removeEventListener('change', syncViewport)
+    }
+  }, [])
+
   // Sync persisted user-collapse preference whenever route changes so temporary
   // listing auto-collapse does not keep the toast collapsed on `/`.
   useEffect(() => {
@@ -90,8 +112,12 @@ export function DailyShipmentsToast() {
     setCollapsed(readDailyShipmentsCollapsed(storage))
   }, [pathname])
 
-  // One request and refresh schedule across client-side page changes.
+  // One request and refresh schedule across client-side page changes (desktop >= 768px only).
   useEffect(() => {
+    if (!isDesktopViewport) {
+      setVisible(false)
+      return
+    }
     let cancelled = false
 
     let refreshTimer: number
@@ -117,13 +143,14 @@ export function DailyShipmentsToast() {
       window.clearTimeout(entranceTimer)
       window.clearTimeout(refreshTimer)
     }
-  }, [])
+  }, [isDesktopViewport])
 
   // Automatically fade out and disable pointer events whenever `<footer>` enters viewport
   // on scrollable pages (where the footer starts below the initial fold) so brand ownership
   // and legal links are never obscured, without hiding the toast on abnormally short pages.
   useEffect(() => {
     if (
+      !isDesktopViewport ||
       typeof document === 'undefined' ||
       typeof IntersectionObserver === 'undefined'
     ) {
@@ -154,10 +181,10 @@ export function DailyShipmentsToast() {
     return () => {
       observer.disconnect()
     }
-  }, [pathname, visible])
+  }, [isDesktopViewport, pathname, visible])
 
   // Synchronize hover and focus when the same toast survives a route change.
-  const cardVisible = visible && !collapsed && items.length > 0
+  const cardVisible = isDesktopViewport && visible && !collapsed && items.length > 0
   const activelyShown = cardVisible && !isFooterVisible
 
   useEffect(() => {
@@ -230,7 +257,7 @@ export function DailyShipmentsToast() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [activelyShown])
 
-  if (!visible || items.length === 0) {
+  if (!isDesktopViewport || !visible || items.length === 0) {
     return null
   }
 
@@ -263,7 +290,7 @@ export function DailyShipmentsToast() {
       data-testid="daily-shipments-toast-root"
       data-footer-hidden={isFooterVisible ? 'true' : 'false'}
       data-listing-mode={isListingPath ? 'true' : 'false'}
-      className={`ml-auto mb-[var(--order-offset)] transition-[opacity,transform] duration-200 ${
+      className={`hidden md:block ml-auto mb-[var(--order-offset)] transition-[opacity,transform] duration-200 ${
         isFooterVisible
           ? 'pointer-events-none opacity-0 translate-y-2'
           : 'pointer-events-auto opacity-100 translate-y-0'

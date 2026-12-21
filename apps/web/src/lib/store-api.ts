@@ -6,7 +6,11 @@ import {
   type CardPaymentContactInput,
   type CardPaymentContactV1,
 } from '../../../../packages/contracts/src/card-payment-contact.ts'
-import type { CardPaymentIntentRequest } from '../../../../packages/contracts/src/combined-payment.ts'
+import type {
+  CardOceanMode,
+  CardOceanSession,
+  CardPaymentIntentRequest,
+} from '../../../../packages/contracts/src/combined-payment.ts'
 import { ContractValidationError } from '../../../../packages/contracts/src/errors.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { toSafeHttpUrl } from './format.ts'
@@ -15,6 +19,8 @@ export {
   assertCardPaymentAddress,
   assertCardPaymentContact,
   toSafeHttpUrl,
+  type CardOceanMode,
+  type CardOceanSession,
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentContactInput,
@@ -35,11 +41,48 @@ export type CustomProvider =
 
 export interface PaymentCardPolicy {
   methods: Record<PaymentCardChannel, { enabled: boolean }>
+  /** Missing on older servers. Never preload an iframe without an explicit capability. */
+  ocean_embedded?: {
+    enabled: boolean
+    applepay_enabled: boolean
+    sandbox: boolean
+  }
   applepay_hosted: boolean
   ocean_sandbox: boolean
   ocean: { enabled: boolean; threshold: number; currency: string }
   installment_currencies: string[]
   installment_countries: string[]
+}
+
+export interface CardEmbeddedCapabilities {
+  cardEnabled: boolean
+  applePayEnabled: boolean
+  sandbox: boolean
+}
+
+export function resolveCardEmbeddedCapabilities(params: {
+  policy?: PaymentCardPolicy | null
+  oceanBlocked?: boolean
+  applePaySupported?: boolean
+}): CardEmbeddedCapabilities {
+  const { policy, oceanBlocked = false, applePaySupported = false } = params
+  const embedded = policy?.ocean_embedded
+  const sandbox =
+    typeof embedded?.sandbox === 'boolean'
+      ? embedded.sandbox
+      : policy?.ocean_sandbox !== false
+  if (!policy || !embedded || oceanBlocked) {
+    return { cardEnabled: false, applePayEnabled: false, sandbox }
+  }
+  return {
+    cardEnabled:
+      embedded.enabled === true && policy.methods?.ocean_card?.enabled === true,
+    applePayEnabled:
+      embedded.applepay_enabled === true &&
+      policy.methods?.ocean_applepay?.enabled === true &&
+      applePaySupported,
+    sandbox,
+  }
 }
 
 export interface ResolvedCardChannel {
@@ -502,7 +545,7 @@ export interface PublicPaymentCard {
 
 export interface PaymentIntentSession {
   kind?: 'ocean_redirect' | string
-  mode?: 'hosted' | 'installment' | string
+  mode?: 'hosted' | 'embedded' | 'installment' | string
   action_url?: string
   order_id?: string
   approval_url?: string
@@ -534,6 +577,7 @@ export interface PaymentIntentResponse {
   failure_code?: string | null
   failure_reason?: string | null
   session?: PaymentIntentSession
+  ocean_session?: PaymentIntentSession
 }
 
 export function isCapturedNeedsReviewIntent(
@@ -1689,6 +1733,7 @@ export function buildCardPaymentAttemptFingerprint(params: {
   cardNo: string
   cardToken: string
   provider: CustomProvider
+  oceanMode?: CardOceanMode
   selectedOrderIds: string[]
   contact: CardPaymentContactV1
 }): string {
@@ -1696,6 +1741,7 @@ export function buildCardPaymentAttemptFingerprint(params: {
     card_no: params.cardNo,
     card_token_hash: hashDeterministicHex(params.cardToken),
     provider: params.provider,
+    ...(params.oceanMode === 'embedded' ? { ocean_mode: 'embedded' } : {}),
     selected: [...params.selectedOrderIds].sort(),
     contact_version: params.contact.contact_version,
     contact_hash: hashCardPaymentContact(params.contact),
@@ -1879,6 +1925,8 @@ export interface CardPaymentHandoff {
   ref: string
   intentId: string
   attemptRef: string
+  /** The SDK may have submitted payment. Refresh must not request cancellation. */
+  verificationOnly?: true
 }
 
 export function saveCardPaymentHandoff(
@@ -2336,10 +2384,14 @@ export function describeStoreError(
         return 'One or more pieces on this payment card have updated balances or statuses. Review the details below before retrying.'
       case 'SHIPPING_BILL_NOT_PAYABLE':
         return 'This shipping fee bill is no longer payable — it may have already been settled or updated.'
+      case 'PAYMENT_FAILED':
+        return 'Payment was declined. Please check your details or choose another payment method.'
       case 'PAYMENT_PENDING':
         return 'Your payment is still being confirmed by the payment provider. Please wait a moment and click Retry Verification below.'
       case 'SESSION_NOT_READY':
         return 'Your payment confirmation is still finalizing with the provider. Please try again in a few seconds.'
+      case 'UNVERIFIED_PAYMENT':
+        return `We could not verify the payment status with the provider yet. Please do not submit a second payment—check status below or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
       case 'UNALLOCATED_NEEDS_REFUND':
         return `Your payment was captured — please do not submit another payment. Our jewelry concierge and finance team have been automatically notified to prioritize your refund or adjustment. Please contact ${SITE_CONTACT_CONFIG.email.displayValue} with your payment reference.`
       case 'CAPTURE_REFUNDED':
@@ -2510,6 +2562,9 @@ export async function fetchPaymentCard(
 
 export type CreateCardPaymentIntentPayload = {
   payment_provider: CustomProvider
+  ocean_card_mode?: CardOceanMode
+  ocean_applepay_mode?: CardOceanMode
+  terms_accepted?: true
   payment_mode?: PaymentMode
   currency_code?: string
   selected_order_ids?: string[]
@@ -2546,10 +2601,49 @@ export async function createCardPaymentIntent(
     )
   }
 
+  if (
+    (payload.ocean_card_mode !== undefined &&
+      payload.payment_provider !== 'ocean_card') ||
+    (payload.ocean_applepay_mode !== undefined &&
+      payload.payment_provider !== 'ocean_applepay')
+  ) {
+    throw new StoreApiError(
+      400,
+      'INVALID_INTENT',
+      'Payment mode does not match the selected method.'
+    )
+  }
+
+  const optedInOceanMode =
+    payload.payment_provider === 'ocean_card'
+      ? payload.ocean_card_mode
+      : payload.payment_provider === 'ocean_applepay'
+        ? payload.ocean_applepay_mode
+        : undefined
+  if (
+    optedInOceanMode === 'embedded' &&
+    (payload.contact_version !== 1 || payload.terms_accepted !== true)
+  ) {
+    throw new StoreApiError(
+      400,
+      'INVALID_INTENT',
+      'Embedded Oceanpayment checkout requires verified contact details and accepted terms.'
+    )
+  }
+
   const body: Record<string, unknown> = {
     payment_provider: payload.payment_provider,
     idempotency_key: payload.idempotency_key,
     return_path: effectiveReturnPath,
+  }
+  if (payload.ocean_card_mode !== undefined) {
+    body.ocean_card_mode = payload.ocean_card_mode
+  }
+  if (payload.ocean_applepay_mode !== undefined) {
+    body.ocean_applepay_mode = payload.ocean_applepay_mode
+  }
+  if (payload.terms_accepted === true) {
+    body.terms_accepted = true
   }
   if (payload.payment_mode !== undefined) {
     body.payment_mode = payload.payment_mode

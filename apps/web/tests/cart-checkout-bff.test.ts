@@ -766,6 +766,53 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
   })
 })
 
+describe('Checkout delivery and billing validation', () => {
+  const cart = makeRawCart()
+  const shipping = cart.shipping_address as Record<string, string>
+  const cookie = makeSignedCookie(CART_COOKIE_NAME, {cart_id: cart.id, updated_at: new Date().toISOString()})
+  async function address(body: object, writes: unknown[]) {
+    return handleCheckoutAddress(new Request(TEST_ENV.APP_ORIGIN + '/account/api/checkout/address', {
+      method: 'POST', headers: { Origin: TEST_ENV.APP_ORIGIN!, 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify(body),
+    }), {env: TEST_ENV, fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname
+      if (path === '/store/catalog/context') return makeJsonResponse({
+        region: cart.region, sales_channel_ids: ['sc_01MAIN'], default_sales_channel_id: 'sc_01MAIN',
+      })
+      if (path === '/store/shipping-options') return makeJsonResponse({shipping_options: [{id:'ship', name:'Free', amount:0}]})
+      assert.equal(path, '/store/carts/' + cart.id)
+      writes.push(JSON.parse(String(init?.body)))
+      return makeJsonResponse({cart})
+    }})
+  }
+
+  it('quotes shipping without touching contact, billing or note before payment', async () => {
+    const writes: unknown[] = []
+    const {country_code, city, province, postal_code} = shipping
+    const destination = {country_code, city, province, postal_code}
+    const result = await address({shipping_only:true, shipping_address:destination}, writes)
+    assert.equal(result.status, 200)
+    assert.equal((await result.json()).shipping_options[0].id, 'ship')
+    assert.deepEqual(writes, [{shipping_address:destination}])
+  })
+
+  it('rejects incomplete US/CA shipping or separate billing and mixed delivery-only payloads before any write', async () => {
+    const writes: unknown[] = []
+    const full = {email:cart.email, shipping_address:shipping, billing_address:shipping, same_as_shipping:false}
+    for (const kind of ['shipping_address','billing_address']) {
+      for (const country_code of ['us', 'CA']) {
+        for (const key of ['province','postal_code','phone']) {
+          const result = await address({...full, [kind]:{...shipping, country_code, [key]:' '}}, writes)
+          assert.equal(result.status, 400)
+        }
+      }
+    }
+    assert.equal((await address({...full, shipping_only:true}, writes)).status, 400)
+    assert.equal((await address({...full, billing_address:null}, writes)).status, 400)
+    assert.deepEqual(writes, [])
+  })
+})
+
 describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion State Machine', () => {
   it('GET and POST /checkout/callback return strict relative 303 ignoring untrusted Host and rejecting bad ref', () => {
     const validGet = handleCheckoutCallbackRedirect(

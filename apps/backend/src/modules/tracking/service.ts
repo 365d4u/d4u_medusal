@@ -16,7 +16,7 @@ export type TrackingPayload = StandardTrackingEvent & { client?: TrackingClient 
 
 export function publicTouch(touch?: AttributionTouch & TrackingClient | null) {
   if (!touch) return touch
-  const {client_ip_address,client_user_agent,...source} = touch
+  const {client_ip_address,client_user_agent,ga_client_id,ga_session_id,...source} = touch
   return source
 }
 
@@ -45,7 +45,7 @@ const immutable = "a.source_locked AND (a.crm_contact_id IS NOT NULL OR a.entity
 // An SDK cookie or server hint may arrive just after its source. On equal
 // timestamps, only allow enrichment of that same touch, never reattribute it.
 const sourceFields = (row: string) =>
-  `(${row}.last_touch_json - ARRAY['fbp','fbc','ttp','client_ip_address','client_user_agent'])`
+  `(${row}.last_touch_json - ARRAY['fbp','fbc','ttp','ga_client_id','ga_session_id','client_ip_address','client_user_agent'])`
 const advance = `EXCLUDED.last_touch_json IS NOT NULL AND (a.last_touch_json IS NULL OR
   a.last_touch_json->>'captured_at' IS NULL OR
   EXCLUDED.last_touch_json->>'captured_at' > a.last_touch_json->>'captured_at' OR
@@ -123,7 +123,7 @@ export async function enqueue(db: TrackingDatabase, target: TrackingTarget, even
 export function publicEvent({lease_token,...row}: TrackingOutboxEvent & { lease_token?: string }): TrackingOutboxEvent {
   const {attribution,client,...event} = row.payload_json as TrackingPayload
   return {...row,value_cents:event.value_cents,payload_json:{...event,attribution:{
-    ...attribution,last_touch:publicTouch(attribution.last_touch),
+    ...attribution,first_touch:publicTouch(attribution.first_touch),last_touch:publicTouch(attribution.last_touch),
   }}}
 }
 

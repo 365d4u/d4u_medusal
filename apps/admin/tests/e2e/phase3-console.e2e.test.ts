@@ -132,6 +132,12 @@ function createStrictPhase3MockMedusa() {
     corruptNextOverviewMissingMode: false,
     delayNextOverviewMs: 0,
     trackingMode: 'production' as 'dry_run' | 'test' | 'production',
+    trackingOverviewVariant: 'full_active' as
+      | 'full_active'
+      | 'ga4_unconfigured'
+      | 'ga4_dry_run'
+      | 'ga4_test'
+      | 'legacy_no_cards',
     // Staff fault injection hooks
     failNextStaffGet503: false,
     omitAdaGrantInNextGet: false,
@@ -405,15 +411,33 @@ function createStrictPhase3MockMedusa() {
         id: 'tdel_26',
         outbox_event_id: 'tev_26_failed',
         event_id: 'cst_pay_co_26_failed',
-        adapter: 'meta_capi',
+        adapter: 'zernio',
         mode: 'production',
         status: 'failed',
         http_status: 502,
-        request_summary_json: { pixel_id: 'px_365d', event_name: 'Purchase', value: 380 },
+        request_summary_json: { eventName: 'Purchase', value: 380 },
         response_summary_json: { error: 'Bad Gateway' },
-        error_message: 'Meta CAPI HTTP 502: Upstream gateway timeout',
+        error_message: 'Zernio Meta CAPI HTTP 502: Upstream gateway timeout',
         duration_ms: 1420,
         created_at: '2026-12-16T08:01:00.000Z',
+      },
+      {
+        id: 'tdel_26_ga4',
+        outbox_event_id: 'tev_26_failed',
+        event_id: 'cst_pay_co_26_failed',
+        adapter: 'ga4_mp',
+        mode: 'test',
+        status: 'sent',
+        http_status: 200,
+        request_summary_json: {
+          method: 'POST',
+          path: '/debug/mp/collect',
+          body: { client_id: '[redacted]', events: [{ name: 'purchase', params: { value: 380 } }] },
+        },
+        response_summary_json: { validationMessages: 0 },
+        error_message: null,
+        duration_ms: 215,
+        created_at: '2026-12-16T08:01:01.000Z',
       },
     ],
   }
@@ -750,13 +774,94 @@ function createStrictPhase3MockMedusa() {
           warnings: [],
         })
       }
+      if (state.trackingOverviewVariant === 'legacy_no_cards') {
+        return sendJson(200, {
+          mode: state.trackingMode,
+          enabled_adapters: ['zernio'],
+          test_code_configured: true,
+          success_rate_24h: 0.968,
+          counts: { pending: 0, sent: 25, partial_failed: 0, failed: 1, skipped_dry_run: 0 },
+          warnings: ['Production mode can send real conversions.'],
+        })
+      }
+      const ga4Card =
+        state.trackingOverviewVariant === 'ga4_unconfigured'
+          ? {
+              key: 'ga4_mp',
+              status: 'unconfigured',
+              mode: 'dry_run',
+              enabled: false,
+              implemented: true,
+              supported_events: ['purchase'],
+              missing_env: [
+                'ANALYTICS_GA4_MEASUREMENT_ID',
+                'ANALYTICS_GA4_API_SECRET',
+                'ANALYTICS_GA4_MP_ENABLED',
+              ],
+            }
+          : state.trackingOverviewVariant === 'ga4_dry_run'
+            ? {
+                key: 'ga4_mp',
+                status: 'dry_run',
+                mode: 'dry_run',
+                enabled: true,
+                implemented: true,
+                supported_events: ['purchase'],
+                missing_env: ['ANALYTICS_GA4_MEASUREMENT_ID', 'ANALYTICS_GA4_API_SECRET'],
+              }
+            : state.trackingOverviewVariant === 'ga4_test'
+              ? {
+                  key: 'ga4_mp',
+                  status: 'test',
+                  mode: 'test',
+                  enabled: true,
+                  implemented: true,
+                  measurement_id: 'G-5XQ68B4WML',
+                  supported_events: ['purchase'],
+                  missing_env: [],
+                }
+              : {
+                  key: 'ga4_mp',
+                  status: 'active',
+                  mode: 'production',
+                  enabled: true,
+                  implemented: true,
+                  measurement_id: 'G-5XQ68B4WML',
+                  supported_events: ['purchase'],
+                  missing_env: [],
+                }
+      const enabledAdapters =
+        state.trackingOverviewVariant === 'ga4_unconfigured' ? ['zernio'] : ['zernio', 'ga4_mp']
       return sendJson(200, {
         mode: state.trackingMode,
-        enabled_adapters: ['zernio', 'meta_capi', 'google_ads'],
+        enabled_adapters: enabledAdapters,
         test_code_configured: true,
         success_rate_24h: 0.968,
         counts: { pending: 0, sent: 25, partial_failed: 0, failed: 1, skipped_dry_run: 0 },
         warnings: ['Production mode can send real conversions.'],
+        adapter_cards: [
+          {
+            key: 'zernio',
+            status: 'active',
+            mode: 'production',
+            enabled: true,
+            implemented: true,
+            covers: ['meta_capi_relay'],
+            missing_env: [],
+            note: 'Zernio relays Meta conversions according to its profile forwarding rules or configured destinations.',
+          },
+          ga4Card,
+          {
+            key: 'meta_capi',
+            status: 'delegated',
+            delegated_to: 'zernio',
+            implemented: false,
+            enabled: false,
+            note: 'Meta CAPI uses the Zernio relay. Direct Graph delivery is disabled to avoid duplicates.',
+          },
+        ],
+        browser_tracking_note:
+          'Browser tags are configured separately on the storefront. GA4 server delivery covers purchases only.',
       })
     }
 
@@ -1451,21 +1556,112 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await page.waitForSelector('[data-testid="tracking-overview-error"]')
       assert.ok((await page.locator('[data-testid="tracking-kpi-total-events"]').innerText()).includes('—'))
       await page.click('[data-testid="tracking-overview-retry-btn"]')
+      await page.waitForSelector('[data-testid="tracking-adapter-card-zernio"]')
+      await page.waitForSelector('[data-testid="tracking-adapter-card-ga4_mp"]')
       await page.waitForSelector('[data-testid="tracking-adapter-card-meta_capi"]')
+      await page.waitForSelector('[data-testid="tracking-browser-note"]')
+
+      // Item 402 Wave 2: Honest multi-adapter cards in ZH
+      const zernioCardZh = await page.locator('[data-testid="tracking-adapter-card-zernio"]').innerText()
+      assert.match(zernioCardZh, /meta_capi_relay/)
+      assert.match(zernioCardZh, /Meta CAPI/)
+      const ga4ActiveZh = await page.locator('[data-testid="tracking-adapter-card-ga4_mp"]').innerText()
+      assert.match(ga4ActiveZh, /GA4 服务端 · Measurement Protocol \(Purchase\)/)
+      assert.match(ga4ActiveZh, /purchase/)
+      assert.equal(
+        (await page.locator('[data-testid="tracking-adapter-ga4-measurement-id"]').innerText()).trim(),
+        'G-5XQ68B4WML'
+      )
+      const metaCardZh = await page.locator('[data-testid="tracking-adapter-card-meta_capi"]').innerText()
+      assert.match(metaCardZh, /由 Zernio 统一转发/)
+      assert.doesNotMatch(metaCardZh, /未启用|\bOff\b/)
+      assert.match(
+        await page.locator('[data-testid="tracking-browser-note"]').innerText(),
+        /apps\/web/
+      )
 
       // Capture 2x DPR Tracking screenshot
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.waitForTimeout(120)
       await page.screenshot({ path: TRACKING_SCREENSHOT, fullPage: false })
 
+      // Item 402 Wave 2: Switch to EN and verify GA4 unconfigured (missing_env chips), dry_run, test, and legacy fallback
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.click('[data-testid="pref-lang-en"]')
+      await page.waitForTimeout(100)
+      assert.match(
+        await page.locator('[data-testid="tracking-adapter-status-meta_capi"]').innerText(),
+        /Relayed via Zernio/
+      )
+      assert.match(
+        await page.locator('[data-testid="tracking-browser-note"]').innerText(),
+        /Storefront Browser Tags & Server Scope/
+      )
+
+      state.trackingOverviewVariant = 'ga4_unconfigured'
+      await page.click('[data-testid="tracking-refresh-btn"]')
+      await page.waitForSelector('[data-testid="tracking-adapter-missing-env-ga4_mp"]')
+      assert.match(
+        await page.locator('[data-testid="tracking-adapter-status-ga4_mp"]').innerText(),
+        /Unconfigured/
+      )
+      const missingEnvText = await page
+        .locator('[data-testid="tracking-adapter-missing-env-ga4_mp"]')
+        .innerText()
+      assert.match(missingEnvText, /ANALYTICS_GA4_MEASUREMENT_ID/)
+      assert.match(missingEnvText, /ANALYTICS_GA4_API_SECRET/)
+      assert.match(missingEnvText, /ANALYTICS_GA4_MP_ENABLED/)
+
+      state.trackingOverviewVariant = 'ga4_dry_run'
+      await page.click('[data-testid="tracking-refresh-btn"]')
+      await page.waitForFunction(() =>
+        /Dry Run/.test(
+          document.querySelector('[data-testid="tracking-adapter-status-ga4_mp"]')?.textContent || ''
+        )
+      )
+
+      state.trackingOverviewVariant = 'ga4_test'
+      await page.click('[data-testid="tracking-refresh-btn"]')
+      await page.waitForFunction(() =>
+        /^Test$/.test(
+          (document.querySelector('[data-testid="tracking-adapter-status-ga4_mp"]')?.textContent || '').trim()
+        )
+      )
+      assert.equal(
+        (await page.locator('[data-testid="tracking-adapter-ga4-measurement-id"]').innerText()).trim(),
+        'G-5XQ68B4WML'
+      )
+
+      // Staggered rollout: legacy backend omitting adapter_cards shows clean unavailable state (NEVER fake Off!)
+      state.trackingOverviewVariant = 'legacy_no_cards'
+      await page.click('[data-testid="tracking-refresh-btn"]')
+      await page.waitForSelector('[data-testid="tracking-adapter-cards-unavailable"]')
+      assert.equal(await page.locator('[data-testid="tracking-adapter-card-ga4_mp"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="tracking-browser-note"]').count(), 0)
+      assert.match(
+        await page.locator('[data-testid="tracking-adapter-cards-unavailable"]').innerText(),
+        /Channel details unavailable/
+      )
+
+      // Restore full_active & ZH locale for subsequent tests
+      state.trackingOverviewVariant = 'full_active'
+      await page.click('[data-testid="tracking-refresh-btn"]')
+      await page.waitForSelector('[data-testid="tracking-adapter-card-meta_capi"]')
+      await page.click('[data-testid="staff-menu-trigger"]')
+      await page.click('[data-testid="pref-lang-zh"]')
+      await page.waitForTimeout(100)
+
       // P1-7: Even though first 25 events in Event Stream are `sent`, Dispatch Queue independently fetches `tev_26_failed`!
       await page.click('[data-testid="tracking-tab-dispatch"]')
       await page.waitForSelector('[data-testid="tracking-dispatch-row-tev_26_failed"]')
 
-      // Inspect event detail drawer & verify Meta CAPI 502 log
+      // Inspect event detail drawer & verify BOTH Zernio (production) and GA4 MP (test) delivery logs with zero secret exposure
       await page.click('[data-testid="tracking-dispatch-inspect-tev_26_failed"]')
       await page.waitForSelector('[data-testid="tracking-deliveries-section"]')
-      assert.ok((await page.locator('[data-testid="tracking-event-drawer"]').innerText()).includes('Meta CAPI'))
+      const drawerText = await page.locator('[data-testid="tracking-event-drawer"]').innerText()
+      assert.match(drawerText, /Zernio/)
+      assert.match(drawerText, /GA4 服务端|GA4 MP/)
+      assert.match(drawerText, /测试模式|Test Mode/)
       await page.keyboard.press('Escape')
       await page.waitForTimeout(120)
 

@@ -1816,34 +1816,33 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       'card-payment-method-afterpay',
     ])
 
-    // 1b. Polished English payment-method copy with no redundant Express / Fastest Checkout / hosted checkout copy
-    const expectedCopy: Array<[string, RegExp, RegExp]> = [
-      ['card-payment-method-paypal_ppcp', /\bPayPal\b/, /Pay in full or Pay in 4 with PayPal/],
-      ['card-payment-method-ocean_card', /Credit or Debit Card/, /Visa, Mastercard, and American Express/],
-      ['card-payment-method-ocean_applepay', /Apple Pay/, /Pay securely with Apple Pay/],
-      ['card-payment-method-klarna', /Klarna/, /4 interest-free payments or flexible monthly plans/],
-      ['card-payment-method-afterpay', /Afterpay/, /4 interest-free payments over 6 weeks/],
+    // 1b. Exact 1:1 /payit-aligned single-line payment-method labels with native radio semantics (zero subtitles / Express / hosted checkout copy)
+    const expectedLabels: Array<[string, string]> = [
+      ['card-payment-method-paypal_ppcp', 'PayPal'],
+      ['card-payment-method-ocean_card', 'Debit or Credit Card Payment'],
+      ['card-payment-method-ocean_applepay', 'Apple Pay'],
+      ['card-payment-method-klarna', 'Pay with Klarna'],
+      ['card-payment-method-afterpay', 'Afterpay'],
     ]
-    for (const [testId, titlePattern, subtitlePattern] of expectedCopy) {
-      const text = await page.getByTestId(testId).innerText()
-      assert.match(text, titlePattern)
-      assert.match(text, subtitlePattern)
+    for (const [testId, exactTitle] of expectedLabels) {
+      const label = page.locator('label').filter({ has: page.getByTestId(testId) })
+      const text = (await label.innerText()).trim()
+      assert.equal(text, exactTitle)
       assert.doesNotMatch(text, /hosted checkout/i)
       assert.doesNotMatch(text, /Fastest Checkout/i)
-      if (testId !== 'card-payment-method-ocean_card') {
-        assert.doesNotMatch(text, /\bExpress\b/i)
-      }
+      assert.doesNotMatch(text, /\bExpress\b/i)
     }
     assert.equal(
-      await page.locator('[data-testid^="card-payment-method-"] span').filter({ hasText: /^(Express|Fastest Checkout)$/i }).count(),
+      await page.locator('[role="radiogroup"] span').filter({ hasText: /^(Express|Fastest Checkout)$/i }).count(),
       0
     )
 
     // 2. Hosted Apple Pay is enabled on desktop Chromium without Safari-only lock copy
-    const applePayBtn = page.getByTestId('card-payment-method-ocean_applepay')
-    assert.equal(await applePayBtn.isDisabled(), false)
-    assert.doesNotMatch(await applePayBtn.innerText(), /Safari \/ Apple Device Only/i)
-    await applePayBtn.click()
+    const applePayRadio = page.getByTestId('card-payment-method-ocean_applepay')
+    const applePayLabel = page.locator('label').filter({ has: applePayRadio })
+    assert.equal(await applePayRadio.isDisabled(), false)
+    assert.doesNotMatch(await applePayLabel.innerText(), /Safari \/ Apple Device Only/i)
+    await applePayRadio.click()
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
 
     // Fill upfront Contact & Delivery details (including city & ZIP)
@@ -2004,8 +2003,12 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     assert.equal(
       await page
         .getByTestId('card-payment-method-ocean_card')
-        .getAttribute('aria-pressed'),
+        .getAttribute('aria-checked'),
       'true'
+    )
+    assert.equal(
+      await page.getByTestId('card-payment-method-ocean_card').isChecked(),
+      true
     )
     const filteredIds = await page
       .locator('[data-testid^="card-payment-method-"]')

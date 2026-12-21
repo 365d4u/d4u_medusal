@@ -1,10 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assertCardPaymentContact, ContractValidationError } from '../src'
+import { assertCardOceanMode, assertCardPaymentContact, ContractValidationError } from '../src'
 
 const address = { first_name:'C',last_name:'Receiver',address_1:' 1 Main ',city:'Queens',province:'NY',
   country_code:'US',phone:'123456',postal_code:'11101' }
 const input = {contact_version:1,email:'  B@EXAMPLE.TEST ',shipping_address:address}
+test('only a matching card or wallet opt-in with v1 contact and explicit terms can embed',()=>{
+  for (const payment_provider of ['ocean_card','ocean_applepay']) {
+    const key = payment_provider + '_mode'
+    const body = {payment_provider,...input,[key]:'embedded',terms_accepted:true}
+    assert.equal(assertCardOceanMode(body),'embedded')
+    assert.equal(assertCardOceanMode({payment_provider}),'hosted')
+    assert.equal(assertCardOceanMode({payment_provider,[key]:'hosted'}),'hosted')
+    for (const patch of [{[key]:'auto'},{[key]:null},{terms_accepted:false},{terms_accepted:'true'},
+      {terms_accepted:undefined},{contact_version:undefined},{payment_provider:'paypal_ppcp'},
+      {ocean_card_mode:'embedded',ocean_applepay_mode:'embedded'}])
+      assert.throws(()=>assertCardOceanMode({...body,...patch}),ContractValidationError)
+  }
+})
+
 test('card v1 derives the hidden billing address, normalizes stable retry fields and excludes legacy requests',()=>{
   for (const provider of ['ocean_applepay','ocean_card','paypal_ppcp','klarna','afterpay'] as const) {
     const v = assertCardPaymentContact(input,provider)!
