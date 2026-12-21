@@ -154,7 +154,7 @@ export const callback = endpoint(async (req,res,config) => {
     if (!tokens) return null
     const data = await client.validate(tokens.access_token,true)
     if (!data) return null
-    const sid = await login(req.scope,config,data,tokens)
+    const sid = await login(req.scope,config,data,tokens,cli)
     if (!sid) return null
     return { sid, options: sessionCookie(config,data.localSessionExpiresAt,tokens.refresh_token ? undefined : data.expiresAt) }
   }

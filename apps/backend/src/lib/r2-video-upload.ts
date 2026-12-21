@@ -8,17 +8,17 @@ import {
   alreadyPublished, discardInvalid, openStorage, presignPut, publish, storageStatus, UploadError, type Storage,
 } from './r2-direct-upload'
 
-type UploadOwner = { kind: 'review' | 'admin'; actorId: string }
+type UploadOwner = { kind: 'review' | 'admin' | 'daily'; actorId: string }
   | { kind: 'guest-store-review'; actorId: string; guestToken?: string }
 type Receipt = { filename: string; bytes: number; expires: number }
 const contentType = 'video/mp4'
 const uploadLifetime = 15 * 60
 const videoLimits = { review: 10 * 1024 ** 2, admin: 50 * 1024 ** 2 }
-const filenamePattern = /^(review|video)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9A-HJKMNP-TV-Z]{26}\.mp4$/
+const filenamePattern = /^(review|video|daily-video)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9A-HJKMNP-TV-Z]{26}\.mp4$/
 
 function validBytes(bytes: unknown, owner: UploadOwner): bytes is number {
   return typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 12 &&
-    bytes <= (owner.kind === 'admin' ? videoLimits.admin : videoLimits.review)
+    bytes <= (owner.kind === 'admin' || owner.kind === 'daily' ? videoLimits.admin : videoLimits.review)
 }
 
 function sign(value: string, owner: UploadOwner): Buffer {
@@ -45,7 +45,7 @@ function stagingKey(storage: Storage, filename: string) {
 }
 
 async function prepare(storage: Storage, bytes: number, owner: UploadOwner, lifetime: number) {
-  const filename = [owner.kind === 'admin' ? 'video' : 'review', randomUUID(), generateEntityId()].join('-') + '.mp4'
+  const filename = [owner.kind === 'admin' ? 'video' : owner.kind === 'daily' ? 'daily-video' : 'review', randomUUID(), generateEntityId()].join('-') + '.mp4'
   const body = Buffer.from(JSON.stringify({ filename, bytes, expires: Date.now() + lifetime * 1000 })).toString('base64url')
   const url = await presignPut(storage, stagingKey(storage, filename), contentType, bytes, lifetime)
   return {
@@ -81,7 +81,7 @@ async function complete(storage: Storage, receipt: Receipt) {
   const header = Buffer.from(await object.Body.transformToByteArray())
   const isMp4 = receipt.filename.startsWith('review-')
     ? reviewMediaType(header)?.type === 'video'
-    : header.toString('ascii', 4, 8) === 'ftyp'
+    : header.toString('latin1', 4, 8) === 'ftyp'
   if (!isMp4) {
     await discardInvalid(storage, staging)
     throw new UploadError(400, 'Uploaded file is not an MP4 video.')

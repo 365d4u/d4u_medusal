@@ -28,7 +28,7 @@ export function open(key: Buffer, aad: string, value: string) {
 const human = "lower(trim(u.email)) NOT IN ('support@365d4u.com','reply@365d4u.com')"
 
 export async function login(scope: MedusaContainer, config: IamConfig, data: Identity,
-  tokens: { access_token: string, refresh_token?: string, expires_in: number }) {
+  tokens: { access_token: string, refresh_token?: string, expires_in: number }, cli = false) {
   const { issuer, key, appId } = config
   const openId = data.upstreamIdentity?.subject
   const expiresAt = Math.min(Date.now()+config.cookieMaxAgeMs,
@@ -58,7 +58,8 @@ export async function login(scope: MedusaContainer, config: IamConfig, data: Ide
       (binding.upstream_app_id != null && binding.upstream_app_id !== appId)))) return deny()
     const directory = await readDirectory(db,config,openId)
     const person = directory.people.get(openId)
-    if (!person || !effective(directory,person).enabled) return deny()
+    // CLI whoami is available to active staff before their first operational grant.
+    if (!person || (!effective(directory,person).enabled && !(cli && person.status === 'active'))) return deny()
     const first_name = data.user.name || person.name
     const avatar_url = safeAvatarUrl(data.user.image) ?? safeAvatarUrl(person.avatarUrl)
     let userId: string = binding?.user_id

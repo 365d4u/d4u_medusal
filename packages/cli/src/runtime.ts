@@ -86,7 +86,9 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
     let message = String(payload?.message || 'Invalid API response')
     if (response.status === 401) message = loginHint
     if (response.status === 403) {
-      const permission = payload?.permission || (path.startsWith('/admin/catalog-cli/') && !path.endsWith('/whoami') ? 'products' : '')
+      const domain = path.split('/')[3]
+      const fallback = domain === 'daily' ? 'products or store-settings' : domain === 'reviews' ? 'reviews' : 'products'
+      const permission = payload?.permission || (path.startsWith('/admin/catalog-cli/') && domain !== 'whoami' ? fallback : '')
       if (permission && !message.includes(permission)) message += ' (缺少权限 ' + permission + ')'
     }
     if (token) message = message.replaceAll(token, '[redacted]')

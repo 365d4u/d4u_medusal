@@ -1,4 +1,5 @@
 import type { LocalFileServiceOptions, S3FileServiceOptions } from '@medusajs/framework/types'
+import { contentMediaUrl } from '../shared/contracts/content-cli'
 import { cosFileOptions } from './cos-media'
 
 const publicOrigin = 'https://img.3654u.top'
@@ -149,6 +150,17 @@ export function publicMediaLocation(env: NodeJS.ProcessEnv = process.env): { fil
     throw new Error('Invalid COS public media location')
   }
   return { fileUrl: url.origin, prefix }
+}
+
+export function validCliMedia(url: string, env = process.env) {
+  if (!contentMediaUrl(url)) return false
+  if (url.startsWith('https://img.365d4u.com/')) return true
+  try {
+    const { fileUrl, prefix } = r2Location(env)
+    return url.startsWith(fileUrl + '/' + prefix)
+  } catch {
+    return false
+  }
 }
 
 export function validReviewMedia(media: { type?: unknown; url?: unknown } | undefined, env = process.env) {

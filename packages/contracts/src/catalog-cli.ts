@@ -3,6 +3,7 @@ import { normalizeComparableVideoUrl, storefrontHttpsUrl, storefrontProductVideo
 import { ContractValidationError, ContractErrorCode } from './errors'
 import type { StaffPermission } from './staff-access'
 
+export type CliDomain = 'catalog' | 'reviews' | 'daily'
 export interface CliStaffUser {
   user_id: string
   name: string
@@ -10,7 +11,7 @@ export interface CliStaffUser {
   department_names: string[]
   is_super_admin: boolean
   permissions: StaffPermission[]
-  cli_domains: string[]
+  cli_domains: CliDomain[]
 }
 export interface CliWhoami extends CliStaffUser {
   environment: string
@@ -29,7 +30,9 @@ export type CliLoginResult =
   | { status: 'approved'; access_token: string; expires_at: string; user: CliStaffUser }
 
 export const CATALOG_CLI_VIDEO_MAX_BYTES = 50 * 1024 * 1024
-export const CATALOG_CLI_DEFAULT_MIN_VERSION = '0.3.0'
+export const DEFAULT_CLI_MIN_VERSION = '0.3.0'
+export const DEFAULT_CLI_LATEST_VERSION = '0.4.0'
+export const CATALOG_CLI_DEFAULT_MIN_VERSION = DEFAULT_CLI_MIN_VERSION
 export const CATALOG_CLI_VERSION_HEADER = 'x-d4u-cli-version'
 
 // Only stable, unprefixed releases can satisfy the catalog API minimum.
