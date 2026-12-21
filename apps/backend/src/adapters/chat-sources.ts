@@ -1,6 +1,7 @@
 import { Pool } from 'pg'
 import { AccountError } from '../modules/customer-account/errors'
 import type { Connection } from '../modules/customization/store'
+import { chatDbPhase, chatFailure, chatPoolError, chatStep } from './chat-diagnostics'
 
 export type ChatAccount = { id: string; email: string; family: string; secret: string }
 export type ChatSources = {
@@ -15,7 +16,10 @@ const unavailable = () => new AccountError(503, 'CHAT_UNAVAILABLE')
 // Only the authenticated mailbox is sent to the fixed Flow service endpoint.
 export async function flowCrmId(email: string, request: typeof fetch = fetch) {
   const token = process.env.FLOW_STUDIO_ORDERS_TOKEN?.trim()
-  if (!token || !/^[A-Za-z0-9_-]{43,128}$/.test(token)) throw unavailable()
+  if (!token || !/^[A-Za-z0-9_-]{43,128}$/.test(token)) {
+    chatFailure(null,'configuration')
+    throw unavailable()
+  }
   try {
     const response = await request('https://flow.365d4u.cn/api/integrations/storefront/crm-id', {
       method: 'POST', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -23,15 +27,26 @@ export async function flowCrmId(email: string, request: typeof fetch = fetch) {
       body: JSON.stringify({email}),
     })
     if (response.status !== 200) {
+      chatFailure(null,'origin_status',response.status)
       await response.body?.cancel()
       if (response.status === 409) throw new AccountError(409,'CHAT_ACCOUNT_CONFLICT')
+      if (response.status === 429) {
+        const header = response.headers.get('retry-after')?.trim() ?? ''
+        const seconds = /^\d+$/.test(header) ? Number(header) : Math.ceil((Date.parse(header) - Date.now()) / 1000)
+        throw new AccountError(429,'RATE_LIMITED',Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 60)
+      }
       throw unavailable()
     }
+    chatStep('flow_response')
     const {crm_id: id} = await response.json()
     if (id === null) return null
-    if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > BigInt('9223372036854775807')) throw unavailable()
+    if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > BigInt('9223372036854775807')) {
+      chatFailure(null,'invalid_id')
+      throw unavailable()
+    }
     return id
   } catch (error) {
+    chatFailure(error)
     if (error instanceof AccountError) throw error
     throw unavailable()
   }
@@ -53,19 +68,29 @@ function readSource(): Connection {
       options: '-c default_transaction_read_only=on -c statement_timeout=4000 -c lock_timeout=750',
       application_name: 'storefront-chat-history',
     })
-    pool.on('error', () => console.warn('Chat history reader unavailable'))
+    pool.on('error', error => chatPoolError('idle',error))
     pools.set(variable,pool)
   }
   const reader = pool
   return {
     async query(sql, params) {
+      chatDbPhase('connect')
       const client = await reader.connect()
       let discard = false
       try {
+        chatDbPhase('begin')
         await client.query('BEGIN READ ONLY')
+        chatDbPhase('query')
         return await client.query(sql,params)
+      } catch (error) {
+        chatFailure(error)
+        throw error
       } finally {
-        try { await client.query('ROLLBACK') } catch { discard = true }
+        chatDbPhase('rollback')
+        try { await client.query('ROLLBACK') } catch (error) {
+          discard = true
+          chatPoolError('rollback',error)
+        }
         client.release(discard)
       }
     },
