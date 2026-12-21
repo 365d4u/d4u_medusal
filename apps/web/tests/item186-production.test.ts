@@ -148,6 +148,17 @@ async function proxied(method: string, path: string) {
 }
 
 describe('Production Next behind the shop reverse proxy', () => {
+  it('serves the cart directly after the proxy adds a trailing slash', async () => {
+    for (const path of ['/cart', '/cart/', '/cart/?ref=bag']) {
+      const res = await proxied('GET', path)
+      assert.equal(res.statusCode, 200, path)
+      assert.equal(res.headers.location, undefined)
+      assert.match(res.headers['content-type'], /text\/html/)
+      assert.match(res.headers['cache-control'], /no-store/)
+      assert.equal(res.headers['x-robots-tag'], 'noindex, nofollow')
+    }
+  })
+
   it('temporarily redirects bare /pay to custom orders without forwarding query parameters', async () => {
     for (const path of ['/pay', '/pay?ref=unused']) {
       const res = await proxied('GET', path)
@@ -183,6 +194,7 @@ describe('Production Next behind the shop reverse proxy', () => {
 
   for (const path of [
     '/shop/?q=a%20b&x=2&x=3', '/product/example/', '/vendor/oceanpayment-0e7a4e5cebd8.js/',
+    '/cart/items/', '/account/api/cart/', '/checkout/',
     '/account/profile/', '/account/login/', '/_next/static/test.js/', '/_next/image/', '/favicon.ico/',
   ]) {
     it(`GET ${path} keeps the native relative 308`, async () => {
