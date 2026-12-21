@@ -52,8 +52,17 @@ test('the public XML-RPC methods expose static discovery, and the blog binding r
   const hello = parse.parse(await mobileXmlRpc(Buffer.from(rpc('demo.sayHello')), denied))
   assert.equal(hello.methodResponse.params.param.value.string, 'Hello!')
   const methods = parse.parse(await mobileXmlRpc(rpc('system.listMethods'), denied))
-  assert.deepEqual(methods.methodResponse.params.param.value.array.data.value.map((v: any) => v.string),
-    ['demo.sayHello', 'system.listMethods', 'wp.getUsersBlogs'])
+  const advertised = methods.methodResponse.params.param.value.array.data.value.map((v: any) => v.string)
+  // Woo Android 26.2 DiscoveryUtils.validateListMethodsResponse checks all 18.
+  const required = ['wp.getProfile','wp.getUsersBlogs','wp.getPage','wp.getCommentStatusList',
+    'wp.newComment','wp.editComment','wp.deleteComment','wp.getComments','wp.getComment',
+    'wp.getOptions','wp.uploadFile','wp.newCategory','wp.getTags','wp.getCategories',
+    'wp.editPage','wp.deletePage','wp.newPage','wp.getPages']
+  assert.deepEqual(new Set(advertised), new Set(['demo.sayHello','system.listMethods',...required]))
+  for (const method of required.filter(name => name !== 'wp.getUsersBlogs')) {
+    assert.match(await mobileXmlRpc(rpc(method), async () => assert.fail('No content access')), /<int>403<\/int>/)
+  }
+  assert.match(await mobileXmlRpc(rpc('wc.createRefund'), denied), /<int>-32601<\/int>/)
   assert.match(await mobileXmlRpc(rpc('system.multicall'), denied), /<int>-32601<\/int>/)
   assert.match(await mobileXmlRpc('<!DOCTYPE foo>' + rpc('demo.sayHello'), denied), /<int>-32700<\/int>/)
   assert.match(await mobileXmlRpc(rpc('demo.sayHello', 'x'.repeat(8200)), denied), /<int>-32700<\/int>/)

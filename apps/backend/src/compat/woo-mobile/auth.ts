@@ -2,8 +2,8 @@ import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Modules } from '@medusajs/framework/utils'
 import { database } from '../../modules/payment-shared/security'
-import { allowsStaffRequest, currentStaffGrant, staffAccessEnabled } from '../../lib/staff-access'
-import { passwordEnabled } from '../../modules/staff-iam/config'
+import { allowsStaffRequest, currentStaffGrant, readAccessRecord, staffAccessEnabled } from '../../lib/staff-access'
+import { iamEnabled, passwordEnabled } from '../../modules/staff-iam/config'
 import { accountIp, accountLimiter } from '../../lib/account-rate-limit'
 import { AccountError } from '../../modules/customer-account/errors'
 import { wooError } from '../../lib/woocommerce-contract'
@@ -42,13 +42,21 @@ function checkOrigin(req:MobileRequest) {
   if (req.headers['sec-fetch-site'] === 'cross-site') throw unauthorized()
 }
 
+// These two staff identities are deliberately excluded from the human IAM directory.
+// Only the Woo adapter may project their saved grants onto its read/create actions.
+const wooServiceEmails = new Set(['support@365d4u.com', 'reply@365d4u.com'])
+
 async function staffById(id:string):Promise<WooMobileStaff> {
   const {rows} = await db().query('SELECT id,email,first_name,last_name FROM "user" WHERE id=$1 AND deleted_at IS NULL', [id])
   if (!rows[0]?.email) throw unauthorized()
   let canReadShopOrders = true
   let canCreateInvoices = true
   if (staffAccessEnabled()) {
-    const grant = await currentStaffGrant(id)
+    // Use the authenticated user's current email and id, never the submitted email.
+    // Recheck the active grant on every request, including previously paired devices.
+    const service = iamEnabled() && wooServiceEmails.has(rows[0].email.toLowerCase())
+    const grant = service ? await readAccessRecord('staff:' + id) : await currentStaffGrant(id)
+    if (service && (grant?.enabled !== true || !Array.isArray(grant.pages))) throw unauthorized()
     canReadShopOrders = allowsStaffRequest(grant, 'GET', '/admin/orders')
     canCreateInvoices = allowsStaffRequest(grant, 'POST', '/admin/invoices')
     if (!canReadShopOrders && !canCreateInvoices && !allowsStaffRequest(grant, 'GET', '/admin/invoices')) {
