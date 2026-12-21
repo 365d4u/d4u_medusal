@@ -1,4 +1,5 @@
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
+import { validateInvoiceAddressFields, validateInvoiceEmail } from './invoice-api.ts'
 import {
   describeStoreError,
   notifyCartSynced,
@@ -41,6 +42,38 @@ export type {
   StorefrontPaymentMethodView,
   StorefrontProviderId,
   StorefrontShippingOption,
+}
+
+export function checkoutEmailError(value: string) {
+  return validateInvoiceEmail(value) ||
+    (/^\.|\.\.|\.@/.test(value.trim()) ? 'Enter a valid email address.' : null)
+}
+
+export function checkoutAddressError(kind: 'shipping' | 'billing', address: StorefrontCartAddress, countries: RegionCountryOption[]) {
+  const errors = validateInvoiceAddressFields(address)
+  if (countries.length && !countries.some(c => c.iso_2.toUpperCase() === address.country_code.toUpperCase()))
+    errors.country_code = 'Select a valid country or region.'
+  // Match visual order, including province and postal code before phone.
+  for (const field of ['country_code', 'first_name', 'last_name', 'address_1', 'address_2', 'city', 'province', 'postal_code', 'phone'] as const) {
+    if (errors[field]) return {
+      id: kind + '-' + (field === 'country_code' ? 'country' : field.replaceAll('_', '-')),
+      message: (kind === 'shipping' ? 'Delivery — ' : 'Billing — ') + errors[field],
+    }
+  }
+}
+
+type DeliveryDestination = Pick<StorefrontCartAddress, 'country_code' | 'province' | 'postal_code' | 'city'>
+
+export function matchesDeliveryDestination(cart: StorefrontCartView, address: DeliveryDestination) {
+  const saved = cart.shipping_address
+  return !!saved && (['country_code', 'province', 'postal_code', 'city'] as const).every(key =>
+    (saved[key] || '').trim().toUpperCase() === (address[key] || '').trim().toUpperCase()
+  )
+}
+
+export function hasFreeDelivery(cart: StorefrontCartView, address: DeliveryDestination, optionId?: string) {
+  return matchesDeliveryDestination(cart, address) && Number(cart.shipping_total) === 0 &&
+    cart.shipping_methods.some(m => !!m.shipping_option_id?.trim() && (!optionId || m.shipping_option_id === optionId))
 }
 
 export interface CheckoutAddressPayload {
@@ -395,6 +428,16 @@ export async function attachLocalCartAfterLogin(
     }
     return { attempted: true, bound: false }
   }
+}
+
+// Resolve delivery before payment, without overwriting email, billing or notes.
+export async function quoteCheckoutDelivery(cart: StorefrontCartView, shipping_address: DeliveryDestination) {
+  if (matchesDeliveryDestination(cart, shipping_address)) {
+    return { cart, ...await fetchCheckoutShippingOptions() }
+  }
+  return cartBffRequest<{ cart: StorefrontCartView; shipping_options: StorefrontShippingOption[] }>(
+    '/account/api/checkout/address', { method: 'POST', body: { shipping_only: true, shipping_address } }
+  )
 }
 
 export async function saveCheckoutAddress(

@@ -194,6 +194,7 @@ function mountHarness(
     react: hooks,
     '@/content/pages/contact-config': contactConfig,
     '@/lib/installments': installments,
+    './CheckoutLayout': { checkoutUI: {} },
     '@/lib/store-api': storeApi,
     '@/lib/format': format,
     '@/lib/countries': { COUNTRY_OPTIONS: [{ code: 'US', name: 'United States' }] },
@@ -634,7 +635,7 @@ describe('Item 175 Wave 2b · P1-2: Stale profile PATCH before React commit cann
 })
 
 describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves restored member cart cookie and displays live free shipping', () => {
-  it('never sends an early old-cart GET during peer handleCartBind, preserves d4u_web_cart_v1=cart_member, and defers delivery writes to submit', async (t) => {
+  it('never sends an early old-cart GET during peer handleCartBind, preserves d4u_web_cart_v1=cart_member and waits for confirmed delivery', async (t) => {
     const env = setupBrowserWindow(t, '/checkout')
     resetBffRefreshStateForTests()
 
@@ -904,10 +905,10 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
       'Subsequent real handleCartGet MUST still return cart_member (not null!)'
     )
 
-    // The production form displays Free shipping and asks for options on submit.
+    // The new cart has not confirmed a delivery method yet.
     assert.equal(findNode(treeB, n => n.props.id === 'checkout-email')?.props.value, 'bob@example.test')
     assert.equal(shippingFetchCount, 0)
-    assert.ok(findNode(treeB, n => n.props['aria-label'] === 'Free shipping' && n.props.checked))
+    assert.ok(findNode(treeB, n => n.props['aria-label'] === 'Free shipping' && !n.props.checked))
     assert.equal(findNode(treeB, n => n.props.kind === 'shipping').props.value.address_1, addrB.address_1)
   })
 
@@ -1046,7 +1047,7 @@ describe('Item 175 Wave 2b · P1-3 & P2-3: Checkout cross-tab switch preserves r
     assert.deepEqual(pushedPaths, [], 'Stale A Start Fresh Bag must NOT redirect B to /shop')
     assert.equal(getCartCtx().cart?.id, 'cart_b', 'Stale A clearCart must NOT clear B cart')
     assert.equal(findNode(treeB, n => n.props.kind === 'shipping').props.value.address_1, addrB.address_1)
-    assert.ok(findNode(treeB, n => n.props['aria-label'] === 'Free shipping' && n.props.checked))
+    assert.ok(findNode(treeB, n => n.props['aria-label'] === 'Free shipping' && !n.props.checked))
     assert.equal(findNode(treeB, n => n.props['data-testid'] === 'checkout-start-fresh-bag'), undefined)
     assert.equal(findNode(treeB, n => n.props['data-testid'] === 'checkout-pay-button').props.loading, false)
   })
@@ -2285,12 +2286,13 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
 
     async function mountDelivery(t: TestContext, api: {
       selectCheckoutShippingOption: typeof cartApi.selectCheckoutShippingOption
+      quoteCheckoutDelivery?: typeof cartApi.quoteCheckoutDelivery
       bindCartToAccount?: () => Promise<{ cart: cartApi.StorefrontCartView }>
       saveCheckoutAddress?: typeof cartApi.saveCheckoutAddress
       createAccountAddress?: () => Promise<unknown>
     }) {
       const env = setupBrowserWindow(t, '/checkout')
-      const initialCart = makeCheckoutCart(baseAddr)
+      const initialCart = makeCheckoutCart(baseAddr, 'confirmed')
       const provider = mountHarness(t, 'cart/CartProvider.tsx', {
         'next/navigation': { usePathname: () => '/checkout' },
         '@/lib/cart-api': { ...cartApi, fetchCart: async () => ({ cart: initialCart }) },
@@ -2348,6 +2350,14 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
         })
       }
       const busy = () => byTestId('checkout-pay-button').props.loading
+      const retryDelivery = async () => {
+        assert.equal(byTestId('checkout-pay-button').props.disabled, true)
+        findNode(render(), n => n.type === 'button' && collectText(n) === 'Retry delivery').props.onClick()
+        render()
+        t.mock.timers.tick(500)
+        await tick()
+        assert.equal(byTestId('checkout-pay-button').props.disabled, false)
+      }
       const edit = () => {
         const input = findNode(render(), n => n.props.kind === 'shipping').props
         input.onChange({ ...input.value, address_1: updatedAddr.address_1 })
@@ -2367,7 +2377,7 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
         await tick()
         assert.equal(findNode(render(), n => n.props.id === 'checkout-email').props.value, cart.email)
       }
-      return { render, context, submit, busy, edit, switchAccount, prepared, paid }
+      return { render, context, submit, busy, edit, switchAccount, prepared, paid, retryDelivery }
     }
 
     const delivery = (id: string, selected = false) => ({
@@ -2398,7 +2408,7 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
               bindCartToAccount: async () => {
                 if (reached.length) return { cart: member }
                 await suspend('bind')
-                return { cart: makeCheckoutCart(baseAddr) }
+                return { cart: makeCheckoutCart(baseAddr, 'confirmed') }
               },
               saveCheckoutAddress: async () => {
                 await suspend('address')
@@ -2437,9 +2447,11 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
     }
 
     it('reloads delivery choices on resubmission after a 409 and uses only the fresh free option', async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] })
       const selected: string[] = []
       const checkout = await mountDelivery(t, {
-        saveCheckoutAddress: async () => delivery(selected.length ? 'fresh' : 'old'),
+        quoteCheckoutDelivery: async () => delivery('fresh'),
+        saveCheckoutAddress: async () => selected.length ? delivery('fresh', true) : delivery('old'),
         selectCheckoutShippingOption: async id => {
           selected.push(id)
           if (id === 'old') throw unavailable
@@ -2450,6 +2462,7 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
       assert.equal(checkout.busy(), false)
       assert.ok(findNode(checkout.render(), n => n.props.title === 'Delivery Option'))
       assert.deepEqual(checkout.prepared, [])
+      await checkout.retryDelivery()
       await checkout.submit()
       assert.deepEqual(selected, ['old', 'fresh'])
       assert.equal(checkout.context().cart?.shipping_methods[0].shipping_option_id, 'fresh')
@@ -2497,12 +2510,14 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
 
     for (const failFirst of [false, true]) {
       it(`serializes free shipping after account sync (${failFirst ? '503 and retry' : 'success'})`, async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] })
         const sync = deferred<void>()
         const firstSelection = deferred<void>()
         const selected: string[] = []
         let syncs = 0
         const checkout = await mountDelivery(t, {
-          saveCheckoutAddress: async () => delivery('only'),
+          quoteCheckoutDelivery: async () => delivery('only'),
+          saveCheckoutAddress: async () => delivery('only', selected.length > 1),
           createAccountAddress: async () => {
             syncs++
             await sync.promise
@@ -2535,6 +2550,7 @@ describe('Item 175 Wave 2c · New P1-2: Live checkout delivery at form submissio
         if (failFirst) {
           assert.deepEqual(checkout.prepared, [])
           assert.ok(findNode(checkout.render(), n => n.props.title === 'Delivery Option'))
+          await checkout.retryDelivery()
           await checkout.submit()
         }
         assert.equal(syncs, 1)
