@@ -7,7 +7,6 @@ import { createPaymentCollectionForCartWorkflow, createPaymentSessionsWorkflow, 
 import { Modules } from '@medusajs/framework/utils'
 import { decimal, seal, sha256 } from '../payment-shared/security'
 import { checkoutPaymentSettings, managementDb } from '../../lib/store-management'
-import { oceanAllowed } from '../../lib/payment-policy'
 import { CheckoutError } from './database'
 import { checkStandardItem } from './holds'
 import { readStorefrontPayPalEvidence } from '../paypal/service'
@@ -74,8 +73,7 @@ export function checkoutNative(scope: MedusaContainer) {
       const {data} = await query.graph({entity:'region_payment_provider',filters:{region_id:cart.region_id},
         fields:['payment_provider.id','payment_provider.is_enabled']})
       if (!data.some(row=>row.payment_provider?.id===provider && row.payment_provider.is_enabled) ||
-          !policy.methods.some(m=>m.id===provider && m.enabled) ||
-          (provider.startsWith('pp_oceanpayment') && !oceanAllowed(cart.total,cart.currency_code,false,policy.ocean)))
+          !policy.methods.some(m=>m.id===provider && m.enabled))
         throw new CheckoutError(409,'PROVIDER_UNAVAILABLE')
     },
     async collection(cart: any) {

@@ -590,15 +590,6 @@ export function CheckoutPageClient() {
     cart?.email && hasCompleteShippingAddress(cart.shipping_address)
   )
 
-  // Oceanpayment threshold check (strictly matching backend `oceanAllowed`: total >= threshold blocks Ocean!)
-  const cartTotalCents =
-    parseMajorToCents(cart?.total ?? '0', { allowZero: true }) ?? 0
-  const oceanThresholdMajor = paymentPolicy?.ocean.threshold ?? 1000
-  const oceanThresholdCents = Math.round(oceanThresholdMajor * 100)
-  const oceanBlockedByLimit = Boolean(
-    paymentPolicy?.ocean.enabled && cartTotalCents >= oceanThresholdCents
-  )
-
   const billingCountry = (sameAsShipping ? shipping : billing).country_code
   const enabledPaymentMethods = useMemo(() => {
     if (!paymentPolicy) return []
@@ -607,35 +598,26 @@ export function CheckoutPageClient() {
     return paymentPolicy.methods.filter((method) => {
       if (!method.enabled) return false
       if (installmentMethod(method.id)) {
-        return installmentMarket(billingCountry, cart?.currency_code) && !oceanBlockedByLimit
+        return installmentMarket(billingCountry, cart?.currency_code)
       }
       if (method.id === 'pp_oceanpayment-applepay_oceanpayment') {
         return paymentPolicy.applepay_enabled && (paymentPolicy.applepay_hosted || applePaySupported)
       }
       return true
     }).sort((a,b) => order.indexOf(a.id) - order.indexOf(b.id))
-  }, [paymentPolicy, applePaySupported, billingCountry, cart?.currency_code, oceanBlockedByLimit])
+  }, [paymentPolicy, applePaySupported, billingCountry, cart?.currency_code])
 
   // Keep a valid default selected payment method
   useEffect(() => {
     if (enabledPaymentMethods.length === 0) return
-    const currentStillValid =
-      selectedProvider &&
-      enabledPaymentMethods.some(
-        (m) =>
-          m.id === selectedProvider &&
-          !(oceanBlockedByLimit && m.id.startsWith('pp_oceanpayment'))
-      )
+    const currentStillValid = enabledPaymentMethods.some((m) => m.id === selectedProvider)
     if (!currentStillValid) {
       const firstAvailable = enabledPaymentMethods.find(
-        (m) => (applePaySupported || m.id !== 'pp_oceanpayment-applepay_oceanpayment') &&
-          !(oceanBlockedByLimit && m.id.startsWith('pp_oceanpayment'))
-      ) ?? enabledPaymentMethods.find(
-        (m) => !(oceanBlockedByLimit && m.id.startsWith('pp_oceanpayment'))
-      )
-      setSelectedProvider(firstAvailable?.id ?? null)
+        (m) => applePaySupported || m.id !== 'pp_oceanpayment-applepay_oceanpayment'
+      ) ?? enabledPaymentMethods[0]
+      setSelectedProvider(firstAvailable.id)
     }
-  }, [enabledPaymentMethods, oceanBlockedByLimit, selectedProvider, applePaySupported])
+  }, [enabledPaymentMethods, selectedProvider, applePaySupported])
 
   const applySavedAddress = (addr: AccountAddress) => {
     const allowedSet = new Set(countryList.map((c) => c.iso_2.toUpperCase()))
@@ -1378,22 +1360,6 @@ export function CheckoutPageClient() {
               ) : null}
               </div>
 
-              {oceanBlockedByLimit ? (
-                <Alert
-                  variant="warning"
-                  title="Single-Transaction Card Limit Reached"
-                >
-                  Credit/Debit Card and Apple Pay are available for orders under{' '}
-                  {formatMajorDecimalCurrency(
-                    oceanThresholdMajor.toFixed(2),
-                    paymentPolicy?.ocean.currency ?? 'usd'
-                  )}
-                  . Please complete checkout with PayPal (including Pay in 4 /
-                  Pay Later inside PayPal) or contact our concierge for a split
-                  custom payment card.
-                </Alert>
-              ) : null}
-
               {paymentMethodsLoading ? (
                 <div className="space-y-2.5">
                   <div className="h-16 rounded-xl bg-[#f3f4f6] animate-pulse" />
@@ -1414,8 +1380,7 @@ export function CheckoutPageClient() {
                   {enabledPaymentMethods.map(method => {
                     const plan=installmentMethod(method.id)
                     const selected=(openAttempt?.provider_id ?? selectedProvider)===method.id
-                    const disabled=processing || (!!openAttempt && (!canChange || selected)) ||
-                      (method.id.startsWith('pp_oceanpayment') && oceanBlockedByLimit)
+                    const disabled=processing || (!!openAttempt && (!canChange || selected))
                     const paypal=method.id==='pp_paypal_paypal'
                     const apple=method.id==='pp_oceanpayment-applepay_oceanpayment'
                     return (
