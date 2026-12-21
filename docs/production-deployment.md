@@ -4,19 +4,27 @@
 
 “网站部署”默认指 [www.365d4u.com](https://www.365d4u.com) 和 [管理后台](https://madmin.365d4u.com/app/login)。正式机为 `165.154.134.51:2204`。先核对 `/var/www/d4u_medusa` 实际指向的 `/data/d4u_medusal/releases/` 版本。WooCommerce 已退役，仅供历史查询。保留历史订单和支付兼容入口。常规更新不发布 WordPress、不重导历史数据、不改域名、环境文件或 Redis。
 
-在装有 `d4u-medusa-prod-deploy` 的发布机上，从仓库根目录运行。使用已验证主机密钥的 SSH 连接。
+日常更新统一走 Biz 的 `d4u_medusa_prod`。在仓库根目录运行 `biz start` 和 `biz context`，确认权限和上下文。Windows 有多个同名命令时，优先使用官方安装的 `biz.cmd`。核对远程默认分支为 `main`，本地工作区干净，已测试并推送的提交与远程一致，且包含当前线上提交。
 
-日常更新先用 `python scripts/deploy-production.py plan --verbose` 核对差异。确认发布且没有迁移时，用 `python scripts/deploy-production.py publish` 自动完成增量暂存、切换和校验。没有变化就直接结束。若有数据库迁移或需要分步切换，使用下表。命令因网络中断退出时，先按已输出的发布 ID 查询状态。
+| 操作 | Biz 命令 | 仓库入口 |
+|---|---|---|
+| 查看线上版本、服务和磁盘 | `biz project deploy d4u_medusa_prod --status` | `python scripts/deploy-production.py status` |
+| 生成只读计划 | `biz project deploy d4u_medusa_prod --check` | `python scripts/deploy-production.py plan --verbose` 或无参数 |
+| 发布已审核的计划 | `biz project deploy d4u_medusa_prod --yes --plan <plan_sha256>` | `python scripts/deploy-production.py publish --plan <plan_sha256>` |
 
-| 步骤 | 命令与检查 |
-|---|---|
-| 预检 | `python scripts/deploy-production.py plan --verbose`。无参数也只生成计划。核对变更、删除、受影响服务、依赖、迁移和剩余磁盘。首次接管没有版本清单的站点时，给 plan 和 stage 加 `--base 已核验的线上提交`。有漂移先核实并合回 Git。 |
-| 暂存 | 测试通过并确认本地干净的 main 与远程默认分支及提交一致后，执行 `python scripts/deploy-production.py stage`。只传差异，复用依赖，按应用构建候选版本。没有运行文件变化就结束。 |
-| 跟踪 | `python scripts/deploy-production.py status 发布ID`。检查暂存完成和活动版本。若涉及数据库迁移，先单独审核迁移、备份和回退步骤。 |
-| 切换 | `python scripts/deploy-production.py activate 发布ID`。仅在批准发布后操作。再次查询状态，核对活动链接及服务。 |
-| 回退 | 若切换后需要退回上一版，先检查期间的订单和支付兼容性，再执行 `python scripts/deploy-production.py rollback 发布ID`，复查状态及健康。应用回退不回滚数据库。 |
+检查 `active`、`base`、`commit`、变更、删除、依赖和重启范围。发现漂移、并发发布或迁移先停止并单独核实。发布前确认变更均已授权。沿用单命令 `publish` 时脚本重新预检并绑定该次计划。提供已审核的哈希时，计划发生变化会停止。无运行差异时返回 `NO_RUNTIME_CHANGES`，无需重启。中断后先用 `biz project deploy d4u_medusa_prod --status --receipt <发布ID>` 核对进度。
 
-验收包括 API 的 `9055/ready`、前台的 `3001/checkout`、后台的 `3002/app/login`、兼容服务的 `8100/health` 和公网入口。未受影响的服务应维持原进程。保留当前版本、上一个可回退版本和发布记录，检查进程实际工作目录后再清理更早的构建。构建缓存无需作为回滚副本。缺少增量工具时停止，禁止自动退回全量上传。
+发布后再次检查活动版本和增量计划。确认四个服务健康，验收首页、结账、后台登录、支付方式和本次改动。前台按[当前活动端口](../deploy/web-bluegreen.md)检查，可能为 3001 或 3011。保留回滚版本及记录。分步暂存、切换、回退和数据库迁移遵循各自的专项流程，日常发布失败时不会改用 SSH 或全量上传。
+
+### 排查 MEDUSA_UNVERIFIED
+
+先区分当前目录和回执。回执查询会验证该次发布工具的版本。旧回执失败时先单独运行 `--status`，不要重发。
+
+- 标准 Biz 版本名形如 `YYYYMMDDhhmmss-九位提交号-五位随机值`。Biz 校验活动目录与该版本的 `.d4u-managed.json`。发现不一致时独立核实版本切换、文件和回滚记录。
+- 旧流程创建的 `YYYYMMDD-提交号` 目录可能继承旧清单。Biz 每次按中央 `/opt/bizcli/medusa-baseline.json` 中的目录名、完整提交号、文件清单摘要核验实际文件。单改网站目录内的清单无法恢复该校验。
+- 如确需接管旧目录，由中央管理员在 Biz 源码仓库设置 `PYTHONPATH=src`，执行 `python scripts/medusa_baseline.py <干净的官网仓库路径> <实际活动目录名>` 从 Git 生成基线。确认提交属于远程 main，独立核对全部线上运行文件及共享包。发现差异或版本移动时停止，不得从现场文件直接生成可信基线。核实一致后备份原中央基线，加锁复核并原子安装新基线，属主 `root:bizcli`，权限 `0640`。无需重启。再次运行 `--status`、`--check`，核对无漂移。
+
+后续使用标准 Biz 增量发布，新版本自动生成独立清单。不要复制活动目录后自行切换链接，这会导致旧式目录需要重新核验。
 
 ## 2026-12-20 正式域名切换
 

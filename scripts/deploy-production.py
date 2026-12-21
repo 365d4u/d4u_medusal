@@ -1,13 +1,14 @@
-"""Plan a Medusa production update. With no arguments this is read-only.
+"""Plan a Medusa production update through Biz. No arguments means a read-only check.
 
-Use publish for a reviewed update without migrations, or stage, status RELEASE,
-activate RELEASE and rollback RELEASE. Offline bootstrap requires --stage-full.
+Use status, plan [--verbose], then publish [--plan SHA256] for regular releases.
+The workstation's stage, status RELEASE, activate RELEASE and rollback RELEASE
+are separate operations. Offline bootstrap requires --stage-full.
 
 web-health checks the active storefront slot. switch-web restarts only the
 already selected release (legacy restart on hosts without d4u-web-switch).
 For installation and the incremental deploy handoff see deploy/web-bluegreen.md.
 """
-import json, re, shlex, subprocess, sys, tempfile
+import json, os, re, shlex, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -15,6 +16,7 @@ REMOTE='/data/d4u_medusal'
 RUNTIME=REMOTE+'/shared/runtime/node-v22.22.2-linux-x64/bin'
 WEB_SWITCH = '/usr/local/sbin/d4u-web-switch'
 WEB_UPSTREAM = '/etc/nginx/conf.d/d4u-medusa-web-upstream.conf'
+PROJECT = 'd4u_medusa_prod'
 
 
 def web_health(client, port=None):
@@ -177,9 +179,75 @@ def release_commit():
     return commit
 
 
+def biz_command():
+    # The bundled Windows launcher can be shadowed by an unrelated Python environment.
+    if os.name == 'nt' and os.environ.get('LOCALAPPDATA'):
+        launcher = Path(os.environ['LOCALAPPDATA']) / 'biz365d4u-cli/bin/biz.cmd'
+        if launcher.is_file():
+            return str(launcher)
+    executable = shutil.which('biz')
+    if not executable:
+        raise SystemExit('Install Biz CLI and run biz start in this checkout.')
+    return executable
+
+
+def biz_deploy(*options):
+    result = subprocess.run(
+        [biz_command(), 'project', 'deploy', PROJECT, *options],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding='utf-8', env={**os.environ, 'PYTHONUTF8': '1'},
+    )
+    try:
+        reply = json.loads(result.stdout)
+    except ValueError:
+        raise SystemExit('Invalid Biz response. Check biz start and biz context before retrying.') from None
+    if result.returncode or not isinstance(reply, dict) or reply.get('ok') is not True:
+        error = reply.get('error') if isinstance(reply, dict) else None
+        if isinstance(error, dict) and error.get('code') == 'MEDUSA_UNVERIFIED':
+            print('MEDUSA_UNVERIFIED: verify the active release. Legacy directories require the '
+                  'central Git baseline. See docs/production-deployment.md.', file=sys.stderr)
+        print(result.stdout.strip(), file=sys.stderr)
+        raise SystemExit(result.returncode or 1)
+    data = reply.get('data')
+    if not isinstance(data, dict) or data.get('environment') != 'production':
+        raise SystemExit('Expected the Medusa production environment.')
+    return reply
+
+
+def publish(reviewed=None):
+    commit = release_commit()
+    plan = biz_deploy('--check')['data']
+    pin = plan.get('plan_sha256')
+    if (plan.get('branch') != 'main' or plan.get('commit') != commit
+            or any(plan.get(k) != [] for k in ('blocked', 'drift', 'migrations'))
+            or not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin)):
+        print(json.dumps(plan), file=sys.stderr)
+        raise SystemExit('Review the pinned main checkout and Biz preflight before publishing.')
+    if reviewed is not None and pin != reviewed:
+        raise SystemExit('The reviewed plan changed. Run plan again.')
+    # Biz recomputes the plan, checks main again and owns staging, activation and verification.
+    reply = biz_deploy('--yes', '--plan', pin)
+    result = reply['data']
+    if (result.get('code') not in ('VERIFIED', 'NO_RUNTIME_CHANGES')
+            or result.get('commit') != commit or result.get('plan_sha256') != pin):
+        raise SystemExit('Unexpected release result. Check Biz status before retrying.')
+    return reply
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv) or ['plan']
     action = args[0]
+    if args in (['--help'], ['-h']):
+        print(__doc__)
+        return 0
+    if args in (['plan'], ['plan', '--verbose'], ['status']):
+        print(json.dumps(biz_deploy('--status' if action == 'status' else '--check')))
+        return 0
+    if action == 'publish':
+        if args not in (['publish'], ['publish', '--verbose']) and not (
+                len(args) == 3 and args[1] == '--plan' and re.fullmatch('[0-9a-f]{64}', args[2])):
+            raise SystemExit(__doc__)
+        print(json.dumps(publish(args[2] if len(args) == 3 else None)))
+        return 0
     if args == ['--stage-full']:
         return stage_full(release_commit())
     if args in (['switch-web'], ['web-health']):
@@ -188,13 +256,14 @@ def main(argv=None):
             return (switch_web if action == 'switch-web' else web_health)(client)
         finally:
             client.close()
-    if action not in ('plan', 'publish', 'stage', 'status', 'activate', 'rollback', '--help', '-h'):
+    if action not in ('stage', 'status', 'activate', 'rollback') and not (
+            action == 'plan' and '--base' in args):
         raise SystemExit(__doc__)
     scripts = Path.home() / '.codex' / 'skills' / 'd4u-medusa-prod-deploy' / 'scripts'
     entry = scripts / 'deploy.py'
     if not entry.is_file():
         raise SystemExit('Install d4u-medusa-prod-deploy on the release workstation. No files uploaded.')
-    if action in ('publish', 'stage', 'activate'):
+    if action in ('stage', 'activate'):
         commit = release_commit()
         if action == 'activate' and (len(args) < 2 or args[1].split('-')[1:2] != [commit[:9]]):
             raise SystemExit('Release ID does not match the verified main commit.')

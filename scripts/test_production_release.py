@@ -1,3 +1,4 @@
+import json
 import re
 import runpy
 import unittest
@@ -49,23 +50,70 @@ class IncrementalPlan(unittest.TestCase):
 
 
 class ProductionRelease(unittest.TestCase):
-    def test_default_is_a_read_only_incremental_plan(self):
+    def test_default_plan_and_status_only_call_biz(self):
         main = deploy['main']
-        with patch.object(Path, 'is_file', return_value=True), \
-                patch('subprocess.call', return_value=0) as call, \
-                patch.dict(main.__globals__, stage_full=Mock(), release_commit=Mock()):
-            self.assertEqual(main([]), 0)
-            self.assertEqual(call.call_args.args[0][-1], 'plan')
-            self.assertIn('d4u-medusa-prod-deploy', call.call_args.args[0][1])
-            self.assertEqual(call.call_args.kwargs['cwd'], ROOT.parent)
-            main.__globals__['release_commit'].assert_not_called()
-            main.__globals__['stage_full'].assert_not_called()
+        reply = Mock(returncode=0, stdout=json.dumps({'ok': True, 'data': {'environment': 'production'}}))
+        with patch.dict(main.__globals__, biz_command=lambda: 'biz'), patch('builtins.print'), \
+                patch('subprocess.run', return_value=reply) as call, patch('subprocess.call') as native:
+            for args, option in [([], '--check'), (['plan', '--verbose'], '--check'), (['status'], '--status')]:
+                self.assertEqual(main(args), 0)
+                self.assertEqual(call.call_args.args[0], ['biz', 'project', 'deploy', 'd4u_medusa_prod', option])
+                self.assertEqual(call.call_args.kwargs['cwd'], ROOT.parent)
+            native.assert_not_called()
 
-    def test_missing_incremental_tool_never_falls_back_to_full_upload(self):
-        with patch.object(Path, 'is_file', return_value=False), patch('subprocess.call') as call:
-            with self.assertRaisesRegex(SystemExit, 'd4u-medusa-prod-deploy'):
+    def test_biz_errors_do_not_retry_via_ssh_or_full_upload(self):
+        main = deploy['main']
+        error = json.dumps({'ok': False, 'error': {'code': 'MEDUSA_UNVERIFIED'}})
+        with patch.dict(main.__globals__, biz_command=lambda: 'biz', stage_full=Mock()), \
+                patch('subprocess.run') as call, patch('builtins.print') as output, patch('subprocess.call') as native:
+            for code, text in [(1, error), (0, 'invalid'), (0, '{"ok":true,"data":{"environment":"test"}}')]:
+                call.return_value = Mock(returncode=code, stdout=text)
+                with self.assertRaises(SystemExit):
+                    main([])
+            self.assertIn('central Git baseline', str(output.call_args_list))
+            main.__globals__['stage_full'].assert_not_called()
+            native.assert_not_called()
+
+    def test_missing_biz_stops_before_any_upload(self):
+        with patch.object(Path, 'is_file', return_value=False), patch('shutil.which', return_value=None), \
+                patch('subprocess.run') as run, patch('subprocess.call') as native:
+            with self.assertRaisesRegex(SystemExit, 'Biz CLI'):
                 deploy['main']([])
-            call.assert_not_called()
+            run.assert_not_called()
+            native.assert_not_called()
+
+    def test_biz_publish_rechecks_and_pins_the_reviewed_main_plan(self):
+        main = deploy['main']
+        commit, pin = 'a' * 40, 'b' * 64
+        plan = dict(commit=commit, branch='main', plan_sha256=pin, blocked=[], drift=[], migrations=[])
+        with patch.dict(main.__globals__, release_commit=lambda: commit), \
+                patch('subprocess.call') as native, patch('builtins.print'):
+            for args, code in [(['publish'], 'NO_RUNTIME_CHANGES'), (['publish', '--plan', pin], 'VERIFIED')]:
+                biz = Mock(side_effect=[{'data': plan}, {'data': dict(plan, code=code)}])
+                with patch.dict(main.__globals__, biz_deploy=biz):
+                    self.assertEqual(main(args), 0)
+                    self.assertEqual([c.args for c in biz.call_args_list], [('--check',), ('--yes', '--plan', pin)])
+            for change in [dict(commit='c'*40), dict(branch='other'), dict(blocked=['dirty']),
+                           dict(drift=['app.ts']), dict(migrations=['m.ts']), dict(plan_sha256='f'*64),
+                           dict(plan_sha256=None)]:
+                biz = Mock(return_value={'data': dict(plan, **change)})
+                with self.subTest(change=change), patch.dict(main.__globals__, biz_deploy=biz):
+                    with self.assertRaises(SystemExit):
+                        main(['publish', '--plan', pin])
+                    biz.assert_called_once_with('--check')
+            native.assert_not_called()
+
+    def test_publish_never_replays_an_unexpected_receipt(self):
+        main = deploy['main']
+        commit, pin = 'a' * 40, 'b' * 64
+        plan = dict(commit=commit, branch='main', plan_sha256=pin, blocked=[], drift=[], migrations=[])
+        for change in [dict(code='PENDING'), dict(commit='c'*40), dict(plan_sha256='d'*64)]:
+            result = {**plan, 'code': 'VERIFIED', **change}
+            biz = Mock(side_effect=[{'data': plan}, {'data': result}])
+            with self.subTest(change=change), patch.dict(main.__globals__, release_commit=lambda: commit, biz_deploy=biz):
+                with self.assertRaisesRegex(SystemExit, 'Check Biz status'):
+                    main(['publish', '--plan', pin])
+                self.assertEqual(biz.call_count, 2)
 
     def test_production_checks_main_and_remote_before_writes(self):
         commit = 'a' * 40
@@ -84,10 +132,9 @@ class ProductionRelease(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         deploy['main'](args)
             call.assert_not_called()
-            for action in ('stage', 'publish'):
-                with patch('subprocess.check_output', side_effect=['main', '', commit, remote]):
-                    deploy['main']([action])
-                self.assertEqual(call.call_args.args[0][-1], action)
+            with patch('subprocess.check_output', side_effect=['main', '', commit, remote]):
+                deploy['main'](['stage'])
+            self.assertEqual(call.call_args.args[0][-1], 'stage')
 
     def test_status_and_rollback_do_not_require_a_working_git_server(self):
         with patch.object(Path, 'is_file', return_value=True), patch('subprocess.call') as call, \
