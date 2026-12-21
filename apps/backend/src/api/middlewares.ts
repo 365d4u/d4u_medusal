@@ -45,6 +45,12 @@ const privateStoreHeaders: express.RequestHandler = (_req, res, next) => {
   res.setHeader('Referrer-Policy','no-referrer')
   next()
 }
+const rejectNativeCustomerRegistration: express.RequestHandler = (_req,res) => {
+  res.status(410).json({
+    code: 'NATIVE_CUSTOMER_REGISTRATION_DISABLED',
+    message: 'Use /store/account/auth/otp/request or /store/account/auth/google/challenge to sign up.',
+  })
+}
 const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
   const fields = req.query.fields
   if (fields !== undefined && (typeof fields !== 'string' || /d4u_(?:custom|crm|customer)_|custom_orders?\b|crm_(?:contact_id|conversation_id|agent_id|channel)\b/i.test(fields))) {
@@ -69,8 +75,18 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/store\/carts(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectCartMetadata] },
   { matcher: '/auth/customer/customer-emailpass', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail] },
   { matcher: '/auth/customer/wordpress', method: ['GET','POST'], middlewares: [limitNativePasswordByEmail,rejectWordpressLogin] },
+  // Regex routes run before Medusa's native validators. Match the decoded auth
+  // parameters just as Medusa does and leave all other actors/providers alone.
+  { matcher: /^\/auth\/(?<actor_type>[^/]+)\/(?<auth_provider>[^/]+)\/register\/?$/i, method: 'POST', middlewares: [
+    (req,res,next) => {
+      if (req.params.actor_type.toLowerCase() === 'customer' && /^(?:customer-)?emailpass$/i.test(req.params.auth_provider))
+        return rejectNativeCustomerRegistration(req,res,next)
+      next()
+    },
+  ] },
+  { matcher: /^\/store\/customers\/?$/i, method: 'POST', middlewares: [rejectNativeCustomerRegistration] },
   // Only the server-side history importer can establish WordPress provenance.
-  { matcher: /^\/store\/customers(?:\/me)?\/?$/i, method: 'POST', middlewares: [
+  { matcher: /^\/store\/customers\/me\/?$/i, method: 'POST', middlewares: [
     (req,res,next) => {
       const metadata = (req.body as { metadata?: Record<string,unknown> } | undefined)?.metadata
       if (metadata && (Object.hasOwn(metadata,'legacy_id') || metadata.source === 'wordpress')) {
