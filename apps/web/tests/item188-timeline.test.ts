@@ -1075,27 +1075,56 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
   }
 
   for (const mobile of [false, true]) {
-    it((mobile ? 'mobile' : 'desktop') + ' positions the livestream above the video and refreshes its switch', async t => {
+    it((mobile ? 'mobile' : 'desktop') + ' links the video and caption to the livestream and keeps a single collapsed pill', async t => {
       const { page } = await open65Page(t, { mobile, useFakeClock: true })
       const url = 'https://live.example.test/watch?channel=studio'
       let enabled = true
       await page.route('**/shop/api/livestream', route => route.fulfill({
         json: { link: enabled ? { label: 'Watch live', url } : null },
       }))
+      await page.context().route('https://live.example.test/**', route => route.fulfill({
+        contentType: 'text/html', body: '<title>Local livestream</title>',
+      }))
+      async function opensLive(click: () => Promise<void>) {
+        const [tab] = await Promise.all([page.waitForEvent('popup'), click()])
+        await tab.waitForURL(url)
+        await tab.close()
+        assert.equal(await page.locator('dialog[open]').count(), 0)
+      }
       await page.goto('/')
       const link = page.getByRole('link', { name: 'Watch live', exact: true })
       await link.waitFor()
       assert.equal(await link.getAttribute('href'), url)
       assert.equal(await link.getAttribute('target'), '_blank')
-      const button = await link.boundingBox()
-      const video = await page.getByRole('button', { name: 'Watch official update with sound' }).boundingBox()
-      assert.ok(button && video && button.y + button.height < video.y && Math.abs(button.x - video.x) < 2)
-      await page.getByLabel('Minimize official update').click()
-      assert.ok(await link.isVisible())
+      const widget = page.getByRole('complementary', { name: 'Watch live' })
+      const video = widget.locator('video:visible')
+      const box = await video.boundingBox()
+      const caption = link.getByText('Watch live', { exact: true })
+      const text = await caption.boundingBox()
+      assert.ok(box && text && text.y > box.y + box.height * 0.65 && text.y + text.height <= box.y + box.height)
+      assert.deepEqual(await link.boundingBox(), box)
+      assert.equal(await widget.innerText(), 'Watch live')
+      await opensLive(() => link.click())
+      await opensLive(() => caption.click())
+      await page.getByLabel('Minimize video').click()
+      const expand = page.getByRole('button', { name: 'Expand video' })
+      await expand.waitFor()
+      assert.equal(await video.count(), 0)
+      assert.equal(await widget.innerText(), 'Watch live')
+      assert.equal(await widget.locator(':scope > :visible').count(), 1)
+      await opensLive(() => link.click())
+      await expand.click()
+      await video.waitFor()
+      await page.getByLabel('Minimize video').click()
       enabled = false
       await page.clock.fastForward(45_100)
       await link.waitFor({ state: 'hidden' })
-      assert.ok(await page.getByLabel('Restore official update').isVisible())
+      await page.getByLabel('Restore official update').click()
+      await page.getByRole('button', { name: 'Watch official update with sound' }).waitFor()
+      enabled = true
+      await page.clock.fastForward(45_100)
+      await link.waitFor()
+      assert.equal(await widget.innerText(), 'Watch live')
     })
 
     it((mobile ? 'mobile' : 'desktop') + ' shows the official video left and orders right across storefront routes', async t => {

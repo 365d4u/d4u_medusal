@@ -10,24 +10,28 @@ const previewUrl = baseUrl + '-mini.mp4'
 const fullUrl = baseUrl + '-web-e8d5857f.mp4'
 const storageKey = 'statement-video:minimized:' + previewUrl
 
-function LivestreamButton() {
-  const [link, setLink] = useState<LivestreamLink | null>(null)
+function useLivestreamLink() {
+  const [link, setLink] = useState<LivestreamLink | null>()
 
   useEffect(() => {
     let pending: AbortController | undefined
     async function refresh() {
       if (document.hidden) return
       pending?.abort()
-      pending = new AbortController()
-      const { signal } = pending
+      const controller = new AbortController()
+      pending = controller
+      const { signal } = controller
+      const timeout = window.setTimeout(() => controller.abort(), 5000)
       try {
         const response = await fetch('/shop/api/livestream', {
           credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal,
         })
         const data = response.ok ? await response.json() : null
-        if (!signal.aborted) setLink(data?.link ?? null)
+        if (controller === pending) setLink(data?.link ?? null)
       } catch {
-        if (!signal.aborted) setLink(null)
+        if (controller === pending) setLink(null)
+      } finally {
+        window.clearTimeout(timeout)
       }
     }
     void refresh()
@@ -35,29 +39,27 @@ function LivestreamButton() {
     document.addEventListener('visibilitychange', refresh)
     return () => {
       pending?.abort()
+      pending = undefined
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
   }, [])
 
-  if (!link) return null
-  return (
-    <a
-      href={link.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="flex min-h-9 w-[90px] items-center justify-center gap-1.5 rounded-2xl bg-[#111] px-1.5 py-2 text-center leading-tight shadow-lg ring-1 ring-white/80 transition-colors hover:bg-[#333] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:w-[124px] md:px-2"
-    >
-      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-red-500 motion-safe:animate-pulse" />
-      <span className="[overflow-wrap:anywhere]">{link.label}</span>
-    </a>
-  )
+  return link
 }
 
 export function StatementVideo() {
+  const link = useLivestreamLink()
+  // Wait for the initial setting so live visitors never see the recorded-video action first.
+  if (link === undefined) return null
+  return <FloatingVideo link={link} />
+}
+
+function FloatingVideo({ link }: { link: LivestreamLink | null }) {
   const pathname = usePathname()
   const studioDetail = pathname.startsWith('/account/custom-orders/studio/')
   const watchButton = useRef<HTMLButtonElement>(null)
+  const liveLink = useRef<HTMLAnchorElement>(null)
   const restoreButton = useRef<HTMLButtonElement>(null)
   const preview = useRef<HTMLVideoElement>(null)
   const player = useRef<HTMLVideoElement>(null)
@@ -79,7 +81,7 @@ export function StatementVideo() {
   function minimize(value: boolean) {
     setMinimized(value)
     requestAnimationFrame(() => {
-      const next = value ? restoreButton.current : watchButton.current
+      const next = value ? restoreButton.current : liveLink.current ?? watchButton.current
       next?.focus({ preventScroll: true })
     })
     try {
@@ -92,7 +94,7 @@ export function StatementVideo() {
 
   useEffect(() => {
     dialog.current?.close()
-  }, [pathname])
+  }, [pathname, link?.url])
 
   useEffect(() => {
     const clip = preview.current
@@ -136,9 +138,28 @@ export function StatementVideo() {
   if (minimized === null) return null
 
   return (
-    <aside aria-label="Official update" className="pointer-events-auto flex shrink-0 flex-col items-center gap-1.5 text-[11px] md:text-[13px] font-semibold text-white">
-      <LivestreamButton />
-      {minimized ? (
+    <aside aria-label={link?.label ?? 'Official update'} className="pointer-events-auto flex shrink-0 flex-col items-center text-[11px] md:text-[13px] font-semibold text-white">
+      {minimized && link ? (
+        <div className="flex min-h-11 max-w-[108px] items-stretch overflow-hidden rounded-full bg-[#171717] shadow-lg md:max-w-[200px]">
+          <button
+            type="button"
+            ref={restoreButton}
+            aria-label="Expand video"
+            onClick={() => minimize(false)}
+            className="grid w-8 shrink-0 place-items-center pl-1 hover:bg-white/10 focus-visible:outline-offset-[-3px] md:w-10"
+          >
+            <Play size={14} aria-hidden />
+          </button>
+          <a
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex min-w-0 flex-1 items-center justify-center py-2 pr-3 text-center leading-tight [overflow-wrap:anywhere] hover:underline focus-visible:outline-offset-[-3px]"
+          >
+            {link.label}
+          </a>
+        </div>
+      ) : minimized ? (
         <button
           type="button"
           ref={restoreButton}
@@ -158,21 +179,36 @@ export function StatementVideo() {
             onPlaying={() => setPreviewPaused(false)}
             className="h-full w-full object-contain"
           />
+          {link ? (
+            <a
+              ref={liveLink}
+              href={link.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="absolute inset-0 flex items-end bg-gradient-to-t from-black/90 via-transparent text-center focus-visible:outline-offset-[-3px]"
+            >
+              <span className="w-full px-1.5 pb-2 leading-tight [overflow-wrap:anywhere]">
+                <span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-red-500 align-middle motion-safe:animate-pulse" />
+                {link.label}
+              </span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              ref={watchButton}
+              aria-label="Watch official update with sound"
+              aria-haspopup="dialog"
+              onClick={watch}
+              className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/80 via-transparent pb-2"
+            >
+              <VolumeX className="absolute left-1.5 top-2 rounded-full bg-black/70 p-1" size={23} />
+              {previewPaused && <Play className="absolute top-1/2 -translate-y-1/2 rounded-full bg-black/70 p-1" size={30} />}
+              Official update
+            </button>
+          )}
           <button
             type="button"
-            ref={watchButton}
-            aria-label="Watch official update with sound"
-            aria-haspopup="dialog"
-            onClick={watch}
-            className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/80 via-transparent pb-2"
-          >
-            <VolumeX className="absolute left-1.5 top-2 rounded-full bg-black/70 p-1" size={23} />
-            {previewPaused && <Play className="absolute top-1/2 -translate-y-1/2 rounded-full bg-black/70 p-1" size={30} />}
-            Official update
-          </button>
-          <button
-            type="button"
-            aria-label="Minimize official update"
+            aria-label={link ? 'Minimize video' : 'Minimize official update'}
             className="absolute -right-1 -top-1 grid size-11 place-items-center"
             onClick={() => minimize(true)}
           >
