@@ -1,11 +1,19 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { parseStorefrontCheckoutAttemptInput, StorefrontInputError } from '../shared/contracts'
 import { checkoutPurchases } from './tracking/native'
-import type { StorefrontCheckoutAttemptView } from '../shared/contracts'
+import type { PurchaseSignal, StorefrontCheckoutAttemptView } from '../shared/contracts'
 import { byRef, createAttempt, completeAttempt, readAttempt, cancelCheckoutAttempt } from '../modules/storefront-checkout/attempts'
 import { checkoutNative } from '../modules/storefront-checkout/cart'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { database } from '../modules/payment-shared/security'
+
+// Preserve the complete set of event IDs in the signed receipt cookie. Only
+// item detail is optional when the serialized summary exceeds its budget.
+export function checkoutPurchaseSummary(purchases: PurchaseSignal[]) {
+  if (JSON.stringify(purchases).length <= 1500) return purchases
+  const compact = purchases.map(purchase=>({...purchase,content_ids:[]}))
+  return JSON.stringify(compact).length <= 1500 ? compact : []
+}
 
 export function checkoutEndpoint(operation: 'create'|'read'|'complete'|'cancel') {
   return async (req: MedusaStoreRequest, res: MedusaResponse) => {
@@ -23,9 +31,8 @@ export function checkoutEndpoint(operation: 'create'|'read'|'complete'|'cancel')
       if (!secret) throw new Error('Checkout configuration unavailable')
       const respond = async (view: StorefrontCheckoutAttemptView, status = 200) => {
         if (view.state === 'completed' && view.order) {
-          const purchases = await checkoutPurchases(req.scope,view.order.id)
-          // The summary travels in a bounded signed receipt cookie.
-          if (purchases.length && JSON.stringify(purchases).length <= 1500) view.order.tracking_purchases = purchases
+          const purchases = checkoutPurchaseSummary(await checkoutPurchases(req.scope,view.order.id))
+          if (purchases.length) view.order.tracking_purchases = purchases
         }
         return res.status(status).json(view)
       }

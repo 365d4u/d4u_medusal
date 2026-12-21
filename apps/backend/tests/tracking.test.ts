@@ -7,6 +7,8 @@ import TrackingService, { attribution, mergeAttribution, enqueue, publicEvent, t
 import { purchaseEventId, registration } from '../src/lib/tracking/authoritative'
 import { paidCardReceipt } from '../src/modules/customization/queries'
 import { getCard } from '../src/modules/customization/store'
+import { capturePublicIntent } from '../src/lib/customization-http'
+import { checkoutPurchaseSummary } from '../src/lib/storefront-checkout-http'
 import { capturedPurchases, projectNativeOrder } from '../src/lib/tracking/native'
 import { freezePaymentContact } from '../src/modules/payment-shared/payment-contact'
 import { nativeReadFixture } from './order-center-fixture'
@@ -230,7 +232,7 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   payment.captured_at=new Date().toISOString()
   assert.deepEqual(capturedPurchases({...order,currency_code:'eur'},'standard'),[])
   assert.deepEqual(capturedPurchases(order,'standard'),[
-    {event_id:results[0].event_id,value_cents:results[0].payload_json.value_cents,currency:'USD',content_ids:['SKU']},
+    {event_id:results[0].event_id,value_cents:results[0].payload_json.value_cents,currency:'USD',content_ids:['SKU'],captured_at:payment.captured_at},
   ])
   payment.id='inv'
   assert.deepEqual(capturedPurchases(order,'invoice'),[
@@ -327,7 +329,7 @@ test('purchase retries deliver only to the failed destination and store no GA cr
   await order('first')
   for (const event_name of ['contact','add_to_cart']) {
     await enqueue(pg,{entity_type:'session',entity_id:'one'},parseStoreTrackingEvent({event_id:'web_'+event_name,
-      event_name,source:'web',metadata:{channel:'whatsapp',placement:'pdp'}}))
+      event_name,source:'web',attribution:{anonymous_id:'one'},metadata:{channel:'whatsapp',placement:'pdp'}}))
   }
   const ga: Row[] = [], zernio: string[] = []
   t.mock.method(globalThis,'fetch',async (url:unknown,init:RequestInit)=>{
@@ -687,7 +689,7 @@ test('private payment submissions keep only a page UUID and request context, nev
 test('dispatcher persists partial failure, honors Retry-After, stops unsupported refunds and serializes replay',async t=>{
   const pg = await setup(t)
   const target = {entity_type:'session' as const,entity_id:'s'}
-  const event = parseStoreTrackingEvent({event_id:'client',event_name:'lead',source:'web'})
+  const event = parseStoreTrackingEvent({event_id:'client',event_name:'lead',source:'web',attribution:{anonymous_id:'session_anon'}})
   await enqueue(pg,target,event)
   const calls: string[] = []
   const adapter = new ZernioTrackingAdapter(zernioConfig({ANALYTICS_ZERNIO_MODE:'test',ANALYTICS_ZERNIO_ENABLED:'true',
@@ -714,7 +716,7 @@ test('dispatcher persists partial failure, honors Retry-After, stops unsupported
   assert.ok((await rows(pg))[0].dispatched_at)
   assert.equal(await worker.replay(row.id),undefined)
   assert.deepEqual(calls,['client','client','client'])
-  await enqueue(pg,target,{...event,source:'server',event_id:'ref_1',event_name:'order_refunded',metadata:{original_event_id:'std_pay_1'}})
+  await enqueue(pg,target,{...event,attribution:{},source:'server',event_id:'ref_1',event_name:'order_refunded',metadata:{original_event_id:'std_pay_1'}})
   await worker.dispatch()
   assert.equal((await worker.dispatch()).processed,0)
   const last = (await rows(pg))[1]
@@ -753,4 +755,64 @@ test('Contact keeps controlled metadata, captures server context and isolates pa
   assert.doesNotMatch(JSON.stringify([publicEvent(contact as any),publicEvent(payment as any)]),/client_ip_address|client_user_agent/)
   assert.deepEqual(view.payload_json.attribution,{})
   assert.equal((await call(storeEvent,{body:{...body,attribution:{last_touch:{client_ip_address:'192.0.2.2'}}}})).status,400)
+})
+
+test('a direct customer capture and replay return the exact recent tranche Purchase, never the order total',async t=>{
+  const {pg,rt,draft} = await trackedFixture(t)
+  rt.intentGateway = protocolFixture().gateway
+  const order = await draft({sku:'RING'})
+  const actor = {type:'customer' as const,id:'cus_a'}
+  const intent = await createPaymentIntent(rt,{id:order.id,actor,ip:'192.0.2.1',
+    body:{payment_provider:'paypal_ppcp',amount_cents:1500,idempotency_key:'direct'}})
+  const capture = (customer=actor)=>capturePublicIntent(rt,{actor:customer,id:intent.id,body:{order_id:order.id}}) as Promise<Row>
+  await assert.rejects(capture({...actor,id:'another'}),{httpStatus:404})
+  const result = await capture()
+  const [event] = await rows(pg)
+  assert.equal(event.event_id,'cst_pay_'+result.tranche_id)
+  assert.deepEqual(result.tracking_purchases,[{event_id:event.event_id,currency:'USD',value_cents:1500,
+    captured_at:event.payload_json.event_time,content_ids:['RING']}])
+  assert.deepEqual(await capture(),result)
+  assert.equal((await rows(pg)).length,1)
+  for (const age of [48*60,-6]) {
+    await pg.query("UPDATE d4u_custom_payment_tranche SET paid_at=now()-$1::int * interval '1 minute' WHERE id=$2",
+      [age,result.tranche_id])
+    const replay = await capture()
+    assert.equal(replay.tranche_id,result.tranche_id)
+    assert.equal(replay.tracking_purchases,undefined)
+  }
+})
+
+test('checkout receipt cookie trims only content IDs before giving up on an oversized signal',()=>{
+  const signal = {event_id:'std_pay_one',currency:'USD',value_cents:1750,captured_at:new Date().toISOString(),content_ids:['SKU']}
+  const exact = {...signal,content_ids:['SKU'.padEnd(1500-JSON.stringify([signal]).length+3,'x')]}
+  assert.equal(JSON.stringify([exact]).length,1500)
+  assert.deepEqual(checkoutPurchaseSummary([exact]),[exact])
+  const large = {...signal,content_ids:Array.from({length:300},(_,i)=>'SKU_'+i)}
+  const second = {...signal,event_id:'std_pay_two'}
+  assert.deepEqual(checkoutPurchaseSummary([large,second]),[{...signal,content_ids:[]},{...second,content_ids:[]}])
+  assert.equal(large.content_ids.length,300)
+  assert.deepEqual(checkoutPurchaseSummary(Array.from({length:40},(_,i)=>({...signal,event_id:'std_pay_'+i}))),[])
+})
+
+test('Store carries only the intervening dated click through a new campaign and respects a newer SDK cookie',async t=>{
+  const pg = await setup(t)
+  const call = http(pg)
+  const anonymous_id = 'session_meta'
+  const first_touch = {fbclid:'FirstClick',captured_at:'2026-01-01T00:00:00.000Z'}
+  const click = {fbp:'browser',fbclid:'SecondClick',captured_at:'2026-01-02T00:00:00.000Z'}
+  const campaign = {utm_source:'search',captured_at:'2026-01-03T00:00:00.000Z'}
+  for (const last_touch of [click,campaign])
+    assert.equal((await call(storeAttribution,{body:{anonymous_id,first_touch,last_touch}})).status,200)
+  const fbc = 'fb.1.1767484800000.ThirdClick'
+  for (const [index,last_touch] of [campaign,{fbc,captured_at:'2026-01-04T00:00:00.000Z'},first_touch].entries()) {
+    const body = {event_id:'click_'+index,event_name:'add_to_cart',source:'web',attribution:{anonymous_id,last_touch}}
+    assert.equal((await call(storeEvent,{body})).data.queued,true)
+  }
+  const [retained,newer,delayed] = await rows(pg)
+  assert.deepEqual(retained.payload_json.attribution.last_touch,{...campaign,fbp:'browser',fbc:'fb.1.1767312000000.SecondClick'})
+  assert.deepEqual(newer.payload_json.attribution.last_touch,{fbc,fbp:'browser',captured_at:'2026-01-04T00:00:00.000Z'})
+  assert.deepEqual(delayed.payload_json.attribution.last_touch,{fbp:'browser',captured_at:first_touch.captured_at,fbc:'fb.1.1767312000000.SecondClick'})
+  assert.equal((await call(storeAttribution,{auth_context:{actor_type:'customer',actor_id:'owner'},
+    body:{anonymous_id,cart_id:'cart',last_touch:campaign}})).status,200)
+  assert.equal((await attribution(pg,'cart','cart')).fbc,'fb.1.1767312000000.SecondClick')
 })

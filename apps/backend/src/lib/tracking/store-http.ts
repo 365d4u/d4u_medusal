@@ -1,7 +1,7 @@
 import { isIP } from 'node:net'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { isPaymentLinkSubmission, parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
-import TrackingService, { attribution, sessionSource, snapshot, type TrackingClient, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
+import TrackingService, { attribution, sessionSource, snapshot, storeLastTouch, type TrackingClient, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
 import { accountIp, requestLimiter } from '../account-rate-limit'
 import { AccountError } from '../../modules/customer-account/errors'
 
@@ -59,8 +59,9 @@ export const storeAttribution = store(async (req,res,actor)=>{
   const service = req.scope.resolve<TrackingService>('tracking')
   const session = target.entity_type!=='session' && input.anonymous_id
     ? await sessionSource(service.db,input.anonymous_id,actor) : undefined
-  const first_touch = session?.first_touch_json ?? input.first_touch
-  const last = input.last_touch ?? session?.last_touch_json ?? first_touch
+  const saved = snapshot(session)
+  const first_touch = saved.first_touch ?? input.first_touch
+  const last = storeLastTouch(input.last_touch,saved) ?? first_touch
   const client = trackingClient(req)
   const record = await service.merge(target,{
     ...input,first_touch,
@@ -105,7 +106,7 @@ export const storeEvent = store(async (req,res,actor)=>{
       const saved = snapshot(prior)
       event.attribution = prior.crm_contact_id ? saved : {...event.attribution,
         first_touch:saved.first_touch ?? event.attribution.first_touch,
-        last_touch:event.attribution.last_touch ?? saved.last_touch,
+        last_touch:storeLastTouch(event.attribution.last_touch,saved),
         anonymous_id:saved.anonymous_id ?? event.attribution.anonymous_id,
         zernio_visitor_id:saved.zernio_visitor_id ?? event.attribution.zernio_visitor_id}
     }

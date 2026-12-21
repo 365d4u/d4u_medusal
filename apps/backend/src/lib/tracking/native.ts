@@ -28,6 +28,7 @@ export function capturedPurchases(order: NativeOrder, type: 'standard' | 'invoic
       if (!payment.captured_at || !recentCapture(payment.captured_at) ||
           !payment.captures?.length || payment.currency_code?.toLowerCase()!==order.currency_code.toLowerCase()) return []
       return [{event_id:purchaseEventId(type,payment.id),currency:order.currency_code.toUpperCase(),
+        ...(type==='standard' && {captured_at:new Date(payment.captured_at).toISOString()}),
         value_cents:Number(payment.captures.reduce((sum,c)=>sum+minorUnits(c.amount),0n)),content_ids}]
     }))
   } catch { return [] }

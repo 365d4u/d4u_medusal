@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { metaFbc } from '../../shared/contracts'
+import { boundMetaFbc, metaFbc } from '../../shared/contracts'
 import { database } from '../payment-shared/security'
 import type { AttributionSnapshot, AttributionTouch, StandardTrackingEvent, TrackingAttributionRecord,
   TrackingEntityType, TrackingOutboxEvent } from '../../shared/contracts'
@@ -26,7 +26,26 @@ export interface TrackingDatabase {
 export type TrackingTarget = { entity_type: TrackingEntityType; entity_id: string; customer_id?: string | null }
 const first = ['utm_source','utm_campaign','ad_id'] as const
 const last = ['utm_source','utm_medium','utm_campaign','ad_id','adset_id','campaign_id'] as const
-const clicks = ['fbclid','gclid','ttclid','fbp','fbc'] as const
+const clicks = ['gclid','ttclid','fbp'] as const
+const meta = ['fbclid','fbc'] as const
+const hasMeta = (touch?: AttributionTouch | null) => touch?.fbc != null || touch?.fbclid != null
+
+// Only carry a dated cookie across touches. Copying a bare ID here would
+// silently give it the time of the next (possibly unrelated) campaign.
+export function storeLastTouch(next: AttributionTouch | null | undefined, saved: AttributionSnapshot) {
+  if (!next) return saved.last_touch
+  if (next.fbp == null && saved.last_touch?.fbp) next = {...next,fbp:saved.last_touch.fbp}
+  if (next.fbc != null) return next
+  const fbc = boundMetaFbc(saved)
+  if (!fbc) return next
+  if (next.fbclid == null || metaFbc({fbclid:next.fbclid,fbc})) return {...next,fbc}
+  // Delayed requests can repeat an earlier raw ID after the SDK has
+  // supplied a newer cookie. Compare only the clicks' own observations.
+  const incoming = boundMetaFbc({first_touch:saved.first_touch,last_touch:next})
+  if (!incoming || incoming.split('.')[2]>=fbc.split('.')[2]) return next
+  const {fbclid,...rest} = next
+  return {...rest,fbc}
+}
 
 export function snapshot(record?: TrackingAttributionRecord): AttributionSnapshot {
   if (!record) return {}
@@ -36,7 +55,27 @@ export function snapshot(record?: TrackingAttributionRecord): AttributionSnapsho
   if (last) for (const key of clicks) {
     if (last[key] == null && record[key] != null && record[key] !== first_touch_json?.[key]) last[key] = record[key]
   }
-  return {anonymous_id,crm_contact_id,zernio_visitor_id,first_touch:first_touch_json,last_touch:last}
+  let first = first_touch_json
+  if (last?.fbclid != null && last.fbc == null && record.fbc && metaFbc({fbclid:last.fbclid,fbc:record.fbc}))
+    last.fbc = record.fbc
+  if (last && !hasMeta(last) && hasMeta(record)) {
+    // Older records can have independent, conflicting columns. Never attach
+    // an undated ID to last.captured_at or fall through to another click.
+    const fbc = metaFbc(record)
+    if (fbc) {
+      last.fbc = fbc
+      if (record.fbclid) last.fbclid = record.fbclid
+    }
+  }
+  // A later non-click Store request can replace last_touch. Keep a rejected
+  // intervening click from exposing an older first-touch click in that case.
+  const rejected = hasMeta(last) ? !boundMetaFbc({first_touch:first,last_touch:last})
+    : hasMeta(record) && (record.fbc != null || record.fbclid!==first?.fbclid)
+  if (first && metaFbc(first) && rejected) {
+    const {fbclid,fbc,...rest} = first
+    first = rest
+  }
+  return {anonymous_id,crm_contact_id,zernio_visitor_id,first_touch:first,last_touch:last}
 }
 
 // The conflict row lock serializes concurrent arrivals. Keep the denormalized
@@ -52,7 +91,14 @@ const advance = `EXCLUDED.last_touch_json IS NOT NULL AND (a.last_touch_json IS 
   ${sourceFields('EXCLUDED')} = ${sourceFields('a')})`
 const firstColumns = ['first_touch_json',...first.map(k=>'first_'+k)]
 const lastColumns = ['last_touch_json',...last.map(k=>'last_'+k)]
-const dimensions = [...firstColumns,...lastColumns,...clicks]
+const dimensions = [...firstColumns,...lastColumns,...clicks,...meta]
+// Select both columns on the same branch, including a NULL counterpart.
+// A cookie-only touch clears the previous raw ID. Repeated raw IDs keep
+// the existing date (the suffix begins after "fb.1.<13 digits>.").
+const replaceMeta = `(${advance}) AND
+  (EXCLUDED.last_touch_json->>'fbclid' IS NOT NULL OR EXCLUDED.last_touch_json->>'fbc' IS NOT NULL)
+  AND NOT (EXCLUDED.last_touch_json->>'fbc' IS NULL AND a.fbc IS NOT NULL
+    AND EXCLUDED.fbclid IS NOT NULL AND substring(a.fbc from 20)=EXCLUDED.fbclid)`
 const mergeSql = `INSERT INTO d4u_attribution_record AS a
   (id,entity_type,entity_id,customer_id,anonymous_id,crm_contact_id,zernio_visitor_id,source_locked,${dimensions.join(',')})
   VALUES (${Array.from({length:8+dimensions.length},(_,i)=>'$'+(i+1)).join(',')})
@@ -64,6 +110,9 @@ const mergeSql = `INSERT INTO d4u_attribution_record AS a
     source_locked=a.source_locked OR EXCLUDED.source_locked, updated_at=now(),
     ${firstColumns.map(k=>k+'=CASE WHEN a.first_touch_json IS NULL THEN EXCLUDED.'+k+' ELSE a.'+k+' END').join(',\n    ')},
     ${lastColumns.map(k=>k+'=CASE WHEN '+advance+' THEN EXCLUDED.'+k+' ELSE a.'+k+' END').join(',\n    ')},
+    ${meta.map(k=>`${k}=CASE WHEN ${replaceMeta} THEN EXCLUDED.${k}
+      WHEN a.fbclid IS NOT NULL OR a.fbc IS NOT NULL THEN a.${k}
+      ELSE coalesce(a.first_touch_json,EXCLUDED.first_touch_json)->>'${k}' END`).join(',\n    ')},
     ${clicks.map(k=>k+"=coalesce((CASE WHEN "+advance+" THEN EXCLUDED.last_touch_json ELSE a.last_touch_json END)->>'"+k+
       "',a."+k+",coalesce(a.first_touch_json,EXCLUDED.first_touch_json)->>'"+k+"')").join(',\n    ')}
   WHERE NOT (${immutable})
@@ -97,15 +146,15 @@ export async function inheritRegistrationAttribution(db: TrackingDatabase, anony
 }
 
 export async function mergeAttribution(db: TrackingDatabase, target: TrackingTarget, input: AttributionSnapshot, lock = false) {
-  const f = input.first_touch, touch = input.last_touch ?? f
-  // Save the click's time before a later non-Meta touch advances captured_at.
-  const fbc = touch?.fbclid && metaFbc(touch)
-  const l = fbc && touch?.fbc !== fbc ? {...touch,fbc} : touch
+  const f = input.first_touch, l = input.last_touch ?? f
+  // Store original JSON and a dated pair separately. No conversion clock.
+  const pair = hasMeta(l) ? l : f
   const json = (touch?: AttributionTouch | null) => touch ? JSON.stringify(touch) : null
   const result = await db.query<TrackingAttributionRecord>(mergeSql,[
     randomUUID(),target.entity_type,target.entity_id,target.customer_id,input.anonymous_id,input.crm_contact_id,
     input.zernio_visitor_id,lock || !!(f || input.crm_contact_id),
     json(f),...first.map(k=>f?.[k]),json(l),...last.map(k=>l?.[k]),...clicks.map(k=>l?.[k] ?? f?.[k]),
+    pair?.fbclid,pair?.fbclid == null ? pair?.fbc : boundMetaFbc(input),
   ].map(v=>v ?? null))
   return result.rows[0] ?? await attribution(db,target.entity_type,target.entity_id)
 }

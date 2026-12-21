@@ -123,6 +123,14 @@ medusaIntegrationTestRunner({
       await capturePaymentWorkflow(scope).run({input:{payment_id:paid.id,amount:15}})
       await waitForEvent('purchase',invoice.id)
       await dispatcher(scope).dispatch()
+      const {rows:skips} = await db.query(`SELECT l.event_id,l.status,l.response_summary_json,l.request_summary_json,
+          e.next_retry_at,e.retry_count FROM d4u_tracking_delivery_log l
+        JOIN d4u_tracking_outbox_event e ON e.id=l.outbox_event_id
+        WHERE l.adapter='zernio' AND l.event_id=ANY($1::text[])`,[[body.event_id,...views.map(v=>v.event_id)]])
+      expect(skips).toHaveLength(4)
+      for (const skip of skips) expect(skip).toEqual({event_id:skip.event_id,status:'not_supported_by_platform',
+        response_summary_json:{code:skip.event_id===body.event_id ? 'missing_meta_user_match_key' : 'payment_card_viewed'},
+        request_summary_json:{},next_retry_at:null,retry_count:0})
       const {rows:[log]} = await db.query("SELECT status,request_summary_json FROM d4u_tracking_delivery_log WHERE adapter='zernio' AND event_id=$1",['inv_pay_'+paid.id])
       expect(log.status).toBe('skipped_dry_run')
       const user = log.request_summary_json.body.events[0].user

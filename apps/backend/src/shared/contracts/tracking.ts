@@ -214,12 +214,19 @@ export function trackingText(value: unknown, limit = 200) {
 const adIdentifiers = new Set<keyof AttributionTouch>([
   'ad_id','adset_id','campaign_id','fbclid','gclid','gbraid','wbraid','ttclid','fbp','fbc','ttp',
 ])
+export const META_FBC_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000
+const metaClockSkewMs = 5 * 60 * 1000
+const clickFormat = /^[a-zA-Z0-9_.-]{1,512}$/
+const cookieFormat = /^fb\.[012]\.(\d{13})\.([a-zA-Z0-9_.-]{1,512})$/
+
 export function isMetaClickId(value: unknown): value is string {
-  return typeof value==='string' && /^[a-zA-Z0-9_.-]{1,512}$/.test(value)
+  return typeof value==='string' && value.length>=8 && clickFormat.test(value) && /[a-zA-Z0-9]/.test(value) &&
+    !/^(?:undefined|null|none|nan|true|false|unknown|not[_-]?set|placeholder|0+)$/i.test(value)
 }
 
 export function isMetaFbc(value: unknown): value is string {
-  return typeof value==='string' && /^fb\.[012]\.\d{13}\.[a-zA-Z0-9_.-]{1,512}$/.test(value)
+  const parts = typeof value==='string' && cookieFormat.exec(value)
+  return !!parts && parts[1][0]!=='0' && isMetaClickId(parts[2])
 }
 
 export function isGaClientId(value: unknown): value is string {
@@ -229,16 +236,40 @@ export function isGaSessionId(value: unknown): value is string {
   return typeof value==='string' && /^[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value))
 }
 
-// Only synthesize a missing/mismatched cookie. Preserve the exact case and
-// timestamp of a matching first-party click, even after the SDK loads.
-export function metaFbc(touch: AttributionTouch, cookie?: string | null, fallbackMs?: number) {
+// Bind a click to its own observation before storing it. An inconsistent
+// cookie is evidence of a mixed touch, never permission to re-date the ID.
+export function metaFbc(touch: AttributionTouch, cookie?: string | null): string | undefined {
   const id = touch.fbclid
-  const existing = [touch.fbc,cookie].find(value=>isMetaFbc(value) &&
-    (!id || value.slice('fb.1.0000000000000.'.length)===id))
-  if (existing || !isMetaClickId(id)) return existing ?? undefined
-  const captured = Date.parse(touch.captured_at ?? '')
-  const ms = Number.isFinite(captured) ? captured : fallbackMs
+  const existing = touch.fbc ?? cookie
+  if (existing != null) return isMetaFbc(existing) && (id == null || cookieFormat.exec(existing)![2]===id)
+    ? existing : undefined
+  const time = touch.captured_at
+  if (!isMetaClickId(id) || typeof time!=='string' || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(time)) return
+  // Date.parse normalizes impossible calendar dates such as February 30.
+  const day = Date.parse(time.slice(0,10))
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0,10)!==time.slice(0,10)) return
+  const ms = Date.parse(time)
   return /^\d{13}$/.test(String(ms)) ? 'fb.1.'+ms+'.'+id : undefined
+}
+
+// Resolve a snapshot without a wall clock for durable storage. A bad last
+// candidate must not revive a previous campaign. Repeated raw IDs keep
+// their original date even when an unrelated campaign advances captured_at.
+export function boundMetaFbc({first_touch:first,last_touch:last}: AttributionSnapshot): string | undefined {
+  if (last?.fbc != null) return metaFbc(last)
+  if (last?.fbclid == null) return first ? metaFbc(first) : undefined
+  if (first && (first.fbclid===last.fbclid || (first.fbc && cookieFormat.exec(first.fbc)?.[2]===last.fbclid)))
+    return metaFbc(first)
+  return metaFbc(last)
+}
+
+// Always re-evaluate at delivery, including retries.
+export function freshMetaFbc(snapshot: AttributionSnapshot, nowMs: number, eventTimeMs: number = nowMs): string | undefined {
+  const fbc = boundMetaFbc(snapshot)
+  if (!fbc) return
+  const ms = Number(cookieFormat.exec(fbc)![1])
+  if ([nowMs,eventTimeMs].every(time=>Number.isSafeInteger(time) && time-ms >= -metaClockSkewMs &&
+      time-ms < META_FBC_MAX_AGE_MS)) return fbc
 }
 
 export function trackingAdIdentifier(value: unknown, limit: number = TOUCH_LIMITS.ad_id) {
@@ -300,8 +331,11 @@ export function parseAttributionTouch(value: unknown): AttributionTouch {
       result[key] = id
       continue
     }
-    if (key==='fbclid' && !isMetaClickId(input[key])) invalid(key)
-    if (key==='fbc' && !isMetaFbc(input[key])) invalid(key)
+    // Keep the historical Store wire format for older clients. A short or
+    // placeholder ID must not discard the entire event or its other match keys.
+    const raw = input[key]
+    if (key==='fbclid' && (typeof raw!=='string' || !clickFormat.test(raw))) invalid(key)
+    if (key==='fbc' && (typeof raw!=='string' || !cookieFormat.test(raw))) invalid(key)
     if (key === 'landing_page' || key === 'referrer') result[key] = publicPage(input[key],limit)
     else if (adIdentifiers.has(key)) result[key] = trackingAdIdentifier(input[key],limit)
     else {
@@ -421,22 +455,24 @@ export interface PurchaseSignal {
   currency: string
   value_cents: number
   content_ids: string[]
+  captured_at?: string
 }
 
 export function purchaseSignals(value: unknown): PurchaseSignal[] {
   if (!Array.isArray(value)) return []
   return value.flatMap(raw=>{
     try {
-      const {event_id,currency,value_cents,content_ids} =
-        trackingObject(raw,['event_id','currency','value_cents','content_ids'])
+      const {event_id,currency,value_cents,content_ids,captured_at} =
+        trackingObject(raw,['event_id','currency','value_cents','content_ids','captured_at'])
       if (typeof event_id!=='string' || !/^(?:std|inv|cst)_pay_[\w-]{1,160}$/.test(event_id) ||
           typeof currency!=='string' || !/^[A-Z]{3}$/.test(currency) ||
           typeof value_cents!=='number' || !Number.isSafeInteger(value_cents) || value_cents<=0 ||
-          !Array.isArray(content_ids)) return []
+          !Array.isArray(content_ids) || (captured_at!==undefined && typeof captured_at!=='string')) return []
       const ids = content_ids.flatMap(id=>{
         try { return [trackingMetadataValue('product_id',id)] } catch { return [] }
       })
-      return [{event_id,currency,value_cents,content_ids:ids}]
+      return [{event_id,currency,value_cents,content_ids:ids,
+        ...(captured_at!==undefined && {captured_at:trackingIsoTime(captured_at)})}]
     } catch { return [] }
   })
 }

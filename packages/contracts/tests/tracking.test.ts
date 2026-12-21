@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrackingEvent, SERVER_TRACKING_EVENTS,
+import { freshMetaFbc, isMetaClickId, isMetaFbc, META_FBC_MAX_AGE_MS, metaFbc, purchaseSignals,
+  parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrackingEvent, SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
 
 const base = {source:'app',event_id:'client_42',event_name:'add_to_cart'}
@@ -145,4 +146,55 @@ test('Meta clicks round-trip as opaque case-sensitive IDs and require a complete
   for (const last_touch of [{fbclid:fbclid+'x'},{fbclid:'abc '},{fbc:'fb.1.1767225600123.'+fbclid+'x'},
     {fbc:'fb.3.1767225600123.click'},{fbc:'fb.1.1767225600.click'},{fbc:'fb.1.1767225600123.'}])
     assert.throws(()=>parseAttributionSnapshot({last_touch}),TrackingInputError)
+})
+
+test('Meta click freshness uses both clocks, original milliseconds and the strict 90 day boundary',()=>{
+  const ms = Date.parse('2026-01-01T00:00:00.123Z')
+  const fbclid = 'AbCd_1-9'
+  const fbc = 'fb.1.'+ms+'.'+fbclid
+  const captured_at = new Date(ms).toISOString()
+  assert.equal(META_FBC_MAX_AGE_MS,7776000000)
+  for (const last_touch of [{fbclid,captured_at},{fbc},{fbclid,fbc}]) {
+    for (const age of [-300001,-300000,0,META_FBC_MAX_AGE_MS-1,META_FBC_MAX_AGE_MS,META_FBC_MAX_AGE_MS+1]) {
+      const expected: string | undefined = age>=-300000 && age<META_FBC_MAX_AGE_MS ? fbc : undefined
+      assert.equal(freshMetaFbc({last_touch},ms+age,ms),expected)
+      assert.equal(freshMetaFbc({last_touch},ms,ms+age),expected)
+    }
+    assert.equal(freshMetaFbc({last_touch},NaN),undefined)
+  }
+  const first_touch = {fbclid,captured_at}
+  assert.equal(freshMetaFbc({first_touch,last_touch:{utm_source:'other',captured_at:new Date(ms+10000).toISOString()}},ms+10000),fbc)
+  assert.equal(freshMetaFbc({first_touch,last_touch:{fbclid,captured_at:new Date(ms+META_FBC_MAX_AGE_MS).toISOString()}},
+    ms+META_FBC_MAX_AGE_MS),undefined)
+})
+
+test('Meta IDs stay byte-exact and an invalid candidate cannot fall back or borrow a timestamp',()=>{
+  const captured_at = '2026-03-01T00:00:00.123Z'
+  const now = Date.parse(captured_at)
+  const fbclid = 'IwY2xjawAbCd.Ef123-_XYZ'.padEnd(512,'A')
+  const first_touch = {fbclid:'oldClick',captured_at}
+  for (const index of [0,1,2]) {
+    const fbc = 'fb.'+index+'.'+now+'.'+fbclid
+    assert.equal(freshMetaFbc({first_touch,last_touch:{fbc}},now),fbc)
+    assert.equal(freshMetaFbc({first_touch,last_touch:{fbclid,fbc}},now),fbc)
+    assert.equal(freshMetaFbc({first_touch,last_touch:{fbclid:fbclid.toLowerCase(),fbc,captured_at}},now),undefined)
+    assert.equal(metaFbc(first_touch,fbc),undefined)
+  }
+  for (const id of ['uNdEfInEd','NULL','None','NaN','true','FALSE','not_set','placeholder','-------_','abc1234','bad+click','invalid%2Bid',fbclid+'X']) {
+    const fbc = 'fb.1.'+now+'.'+id
+    assert.equal(isMetaClickId(id),false)
+    assert.equal(isMetaFbc(fbc),false)
+    assert.equal(freshMetaFbc({first_touch,last_touch:{fbclid:id,captured_at}},now),undefined)
+    assert.equal(freshMetaFbc({first_touch,last_touch:{fbc}},now),undefined)
+  }
+  for (const time of [undefined,'invalid','2026-02-30T12:00:00Z','2026-03-01','1767225600','1960-01-01T00:00:00Z'])
+    assert.equal(freshMetaFbc({first_touch,last_touch:{fbclid,captured_at:time}},now),undefined)
+  for (const timestamp of ['1767225600','-1767225600000','0000000000000','123abc','17672256000000',String(now-META_FBC_MAX_AGE_MS)])
+    assert.equal(freshMetaFbc({first_touch,last_touch:{fbclid,captured_at,fbc:'fb.1.'+timestamp+'.'+fbclid}},now),undefined)
+})
+
+test('purchase signals validate optional capture timestamps and retain the legacy wire shape',()=>{
+  const signal = {event_id:'cst_pay_tr_abc',value_cents:100,currency:'USD',content_ids:['SKU']}
+  const dated = {...signal,captured_at:'2026-01-02T03:04:05.123Z'}
+  assert.deepEqual(purchaseSignals([signal,dated,{...signal,captured_at:'invalid'},{...signal,captured_at:123}]),[signal,dated])
 })

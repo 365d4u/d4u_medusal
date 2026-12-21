@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { StandardTrackingEvent } from '../../../shared/contracts'
+import { META_FBC_MAX_AGE_MS, type StandardTrackingEvent } from '../../../shared/contracts'
 import { ZernioTrackingAdapter, zernioConfig } from '../zernio'
 
 const testEnv = {ANALYTICS_ZERNIO_ENABLED:'true',ANALYTICS_ZERNIO_MODE:'test',ANALYTICS_ZERNIO_API_KEY:'private-key',
@@ -8,16 +8,16 @@ const event: StandardTrackingEvent = {
   event_id:'cst_pay_tranche',event_name:'custom_payment_received',source:'server',value_cents:12345,currency:'USD',
   event_time:'2026-01-01T08:00:00+08:00',order_type:'custom',payment_stage:'custom_installment',
   items:[{item_id:'ring',sku:'R01',quantity:2,price_cents:6172},{item_id:'box',quantity:1}],metadata:{custom_order_id:'co_id'},
-  attribution:{zernio_visitor_id:'v-id',first_touch:{fbclid:'fbclick',fbp:'browser',utm_campaign:'first'},
-    last_touch:{gclid:'gclick',fbc:'fb.1.1767225600000.fbclick',ttclid:'tt-click',utm_campaign:'last',landing_page:'/rings?private=abc'}},
+  attribution:{anonymous_id:'anon',zernio_visitor_id:'v-id',first_touch:{fbclid:'FbClick_1',fbp:'browser',utm_campaign:'first'},
+    last_touch:{gclid:'gclick',fbc:'fb.1.1767225600000.FbClick_1',ttclid:'tt-click',utm_campaign:'last',landing_page:'/rings?private=abc'}},
 }
 const identity = {email:' Buyer@Example.test ',phone:'+1 (212) 555-0111',externalId:'cus_123'}
-function setup(env: NodeJS.ProcessEnv, payload: unknown = {}, status=200, retryAfter='120') {
+function setup(env: NodeJS.ProcessEnv, payload: unknown = {}, status=200, retryAfter='120',now=()=>Date.parse('2026-01-03T00:00:00Z')) {
   const calls: {url:string; init:RequestInit; body:any}[] = []
   const adapter = new ZernioTrackingAdapter(zernioConfig(env),async (url,init)=>{
     calls.push({url:String(url),init:init!,body:init?.body == null ? undefined : JSON.parse(String(init.body))})
     return Response.json(payload,{status,headers:{'Retry-After':retryAfter}})
-  })
+  },now)
   return {adapter,calls}
 }
 
@@ -48,25 +48,25 @@ test('test mode sends exactly the v2 fields and hashes identities and click IDs 
       value:123.45,currency:'USD',sourceUrl:'https://store.test/rings',campaign:{name:'last'},
       items:[{id:'R01',quantity:2,price:61.72},{id:'box',quantity:1}],
       user:{email:'buyer@example.test',phone:'12125550111',externalId:'cus_123',visitorId:'v-id',
-        clickIds:{fbp:'browser',gclid:'gclick',fbc:'fb.1.1767225600000.fbclick',ttclid:'tt-click'}},
+        clickIds:{fbp:'browser',gclid:'gclick',fbc:'fb.1.1767225600000.FbClick_1',ttclid:'tt-click'}},
     }]})
   const digest = (s:string)=>createHash('sha256').update(s).digest('hex')
   expect(result.request.body).toMatchObject({testCode:'[redacted]',events:[{user:{
     email:digest('buyer@example.test'),phone:digest('12125550111'),externalId:digest('cus_123'),visitorId:digest('v-id'),
-    clickIds:{fbp:digest('browser'),gclid:digest('gclick'),fbc:digest('fb.1.1767225600000.fbclick'),ttclid:digest('tt-click')},
+    clickIds:{fbp:digest('browser'),gclid:digest('gclick'),fbc:digest('fb.1.1767225600000.FbClick_1'),ttclid:digest('tt-click')},
   }}]})
   expect(JSON.stringify(result)).not.toMatch(/secret-code|private-key|example.test|5550111|cus_123|browser|gclick|meta-click|tt-click|v-id/)
 })
-test('profile routing omits destinations and derives fbc from the event time for app events',async ()=>{
+test('profile routing omits destinations and uses the original click time for app events',async ()=>{
   for (const ids of [undefined,'  ']) {
     const {adapter,calls} = setup({...testEnv,ANALYTICS_ZERNIO_DESTINATION_IDS:ids,ANALYTICS_ZERNIO_API_BASE_URL:'https://proxy.test/api/'})
     await adapter.deliver({...event,event_name:'lead',source:'app',items:[],value_cents:null,currency:null,
-      attribution:{anonymous_id:'anon',first_touch:{fbclid:'fbclick',landing_page:'https://store.test/path#private',utm_campaign:'first'}}})
+      attribution:{anonymous_id:'anon',first_touch:{fbclid:'FbClick_1',captured_at:'2025-12-31T23:59:59.987Z',landing_page:'https://store.test/path#private',utm_campaign:'first'}}})
     expect(calls[0].url).toBe('https://proxy.test/api/v2/tracking/events')
     expect(calls[0].body).toEqual({testCode:'secret-code',profileId:'profile',events:[{
       eventId:event.event_id,eventName:'Lead',eventTime:1767225600,actionSource:'app',
       sourceUrl:'https://store.test/path',campaign:{name:'first'},
-      user:{externalId:'anon',clickIds:{fbc:'fb.1.1767225600000.fbclick'}},
+      user:{externalId:'anon',clickIds:{fbc:'fb.1.1767225599987.FbClick_1'}},
     }]})
   }
 })
@@ -74,9 +74,9 @@ test('unsafe landing pages and empty click IDs are omitted while user is always 
   for (const landing_page of ['//other.test/path','http://store.test/path','/pay/private','/invoices/abc',
     '/buyer%40example.test','https://user@store.test/path','https://store.test/checkout/token']) {
     const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
-    await adapter.deliver({...event,attribution:{last_touch:{landing_page}}})
+    await adapter.deliver({...event,attribution:{anonymous_id:'anon',last_touch:{landing_page}}})
     expect(calls[0].body.events[0]).not.toHaveProperty('sourceUrl')
-    expect(calls[0].body.events[0].user).toEqual({})
+    expect(calls[0].body.events[0].user).toEqual({externalId:'anon'})
   }
 })
 test('malformed destination configuration fails closed before sending',async ()=>{
@@ -137,7 +137,7 @@ test('partial errors are retryable and redact echoed click IDs and credentials',
   }
 })
 test('refunds encode profile and event IDs without a body and stop on unsupported or missing events',async ()=>{
-  const refund = {...event,event_id:'ref_1',event_name:'order_refunded' as const,metadata:{original_event_id:'std_pay/1'}}
+  const refund = {...event,attribution:{},event_id:'ref_1',event_name:'order_refunded' as const,metadata:{original_event_id:'std_pay/1'}}
   const unsupported = {status:'not_supported'}
   for (const [status,payload] of [[200,{destinations:[unsupported,unsupported]}],
     [404,{}],[422,{error:{code:'platform_not_supported'}}]] as const) {
@@ -158,7 +158,7 @@ test('refunds encode profile and event IDs without a body and stop on unsupporte
 test('Contact uses flat v2 platformData, server hints and hashed user previews',async ()=>{
   const {adapter,calls} = setup(testEnv)
   const metadata = {channel:'whatsapp',placement:'pdp_custom_quote',product_id:'prod_1',product_handle:'ring'}
-  const last_touch = {fbclid:'fresh',captured_at:'2026-01-01T00:00:00.123Z',
+  const last_touch = {fbclid:'freshClick',captured_at:'2026-01-01T00:00:00.123Z',
     client_ip_address:'192.0.2.1',client_user_agent:'TestBrowser'}
   const person = {firstName:'Name',lastName:'Surname',city:'Paris',country:'fr',state:'IDF',zip:'75001'}
   const result = await adapter.deliver({...event,event_name:'contact',metadata:{...metadata,private:'not-for-meta'},
@@ -179,13 +179,19 @@ test('click time survives later conversions and a stale fbc never overrides a ne
   const last_touch = {fbclid:'IwY2xjawAbCdEf123-_XYZ',captured_at:'2026-01-01T00:00:00.123Z'}
   for (const event_name of ['contact','lead','add_to_cart','purchase'] as const) {
     await adapter.deliver({...event,event_name,event_time:'2026-01-03T00:00:00Z',
-      attribution:{first_touch:{fbc:'fb.1.1767225500111.old'},last_touch}})
+      attribution:{anonymous_id:'anon',first_touch:{fbc:'fb.1.1767225500111.oldClick'},last_touch}})
     expect(calls.at(-1)!.body.events[0].user.clickIds.fbc).toBe('fb.1.1767225600123.IwY2xjawAbCdEf123-_XYZ')
   }
-  await adapter.deliver({...event,attribution:{last_touch:{...last_touch,fbc:'fb.1.1767225600101.IwY2xjawAbCdEf123-_XYZ'}}})
+  await adapter.deliver({...event,attribution:{anonymous_id:'anon',last_touch:{...last_touch,fbc:'fb.1.1767225600101.IwY2xjawAbCdEf123-_XYZ'}}})
   expect(calls.at(-1)!.body.events[0].user.clickIds.fbc).toBe('fb.1.1767225600101.IwY2xjawAbCdEf123-_XYZ')
-  await adapter.deliver({...event,attribution:{first_touch:{...last_touch,captured_at:'bad'}}})
-  expect(calls.at(-1)!.body.events[0].user.clickIds.fbc).toBe('fb.1.1767225600000.IwY2xjawAbCdEf123-_XYZ')
+  for (const invalid of [{fbclid:last_touch.fbclid},{...last_touch,captured_at:'bad'},
+    {...last_touch,fbc:'fb.1.1767225600101.wrongClick'},{...last_touch,fbclid:'UnDeFiNeD'},
+    {...last_touch,fbc:'fb.1.1767225600.'+last_touch.fbclid},{...last_touch,captured_at:'2026-01-01T00:10:00Z'}]) {
+    const result = await adapter.deliver({...event,attribution:{...event.attribution,last_touch:invalid}},identity)
+    expect(result.status).toBe('sent')
+    expect(calls.at(-1)!.body.events[0].user).toEqual({email:'buyer@example.test',phone:'12125550111',
+      externalId:'cus_123',visitorId:'v-id',clickIds:{fbp:'browser'}})
+  }
 })
 
 test('Lead parameters and ecommerce values reach the v2 wire with their browser IDs', async ()=>{
@@ -227,4 +233,44 @@ test('isolated AddPaymentInfo sends the page UUID only as externalId and hashes 
   expect(result.request.body).toMatchObject({events:[{user:{externalId:createHash('sha256').update(anonymous_id).digest('hex')}}]})
   expect(JSON.stringify(result)).not.toContain(anonymous_id)
   expect(JSON.stringify(result)).not.toMatch(/192\.0\.2|TestBrowser/)
+})
+
+test('a retry crossing the 90 day boundary drops only fbc at send time',async ()=>{
+  let now = Date.parse(event.event_time)+META_FBC_MAX_AGE_MS-1
+  const {adapter,calls} = setup(testEnv,{},503,'120',()=>now)
+  expect(await adapter.deliver(event)).toMatchObject({retry:true})
+  now++
+  await adapter.deliver(event)
+  const {fbc,...remaining} = calls[0].body.events[0].user.clickIds
+  expect(fbc).toBe(event.attribution.last_touch?.fbc)
+  expect(calls[1].body.events[0].user.clickIds).toEqual(remaining)
+  expect(calls[1].body.events[0].user.externalId).toBe('anon')
+})
+
+test('privacy views and web events without an identity key are terminal with no POST or PII',async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  expect(await adapter.deliver({...event,event_name:'payment_card_viewed'},identity)).toEqual({
+    status:'not_supported_by_platform',retry:false,request:{},response:{code:'payment_card_viewed'}})
+  for (const event_name of ['purchase','add_payment_info','contact','lead'] as const) {
+    for (const attribution of [{},{zernio_visitor_id:'visitor',last_touch:event.attribution.last_touch}]) {
+      const skipped = await adapter.deliver({...event,event_name,attribution,
+        client:{client_ip_address:'192.0.2.1',client_user_agent:'Private'}},{email:'invalid',phone:'-',externalId:' ',city:' '})
+      expect(skipped).toEqual({status:'not_supported_by_platform',retry:false,request:{},response:{code:'missing_meta_user_match_key'}})
+    }
+  }
+  expect(calls).toHaveLength(0)
+})
+
+test('each Meta identity field permits a web POST and payment bindings remain fail-closed',async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  const card = {...event,attribution:{},metadata:{payment_card_id:'card'}}
+  for (const payer of [{},{verifiedCardPayer:true as const,email:'invalid',city:'Paris'}])
+    expect(await adapter.deliver(card,payer)).toMatchObject({status:'failed',retry:true,error:'Card payer unavailable'})
+  expect(await adapter.deliver({...event,event_name:'purchase',payment_stage:'invoice_full'},
+    {email:'invalid',phone:'12345678'})).toMatchObject({status:'failed',retry:true,error:'Invoice payer unavailable'})
+  expect(calls).toHaveLength(0)
+  for (const fields of [{email:'payer@example.test'},{phone:'1234567890'},{externalId:'visitor'},
+    {city:'Chicago'},{firstName:'A'},{lastName:'B'},{zip:'60601'},{state:'IL'},{country:'us'}])
+    expect((await adapter.deliver({...event,source:'web',event_name:'contact',attribution:{}},fields)).status).toBe('sent')
+  expect(calls).toHaveLength(9)
 })

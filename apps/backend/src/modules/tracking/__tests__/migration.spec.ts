@@ -23,7 +23,7 @@ test('tracking migration is reversible and merges touches without regressing sou
       first_utm_source:'social',last_utm_source:'search',last_utm_medium:'ppc',first_ad_id:'1',last_ad_id:'2',
       gclid:'click',source_locked:true,crm_contact_id:null})
 
-    const ids = {fbp:'browser',fbc:'fb.1.1767484800000.meta',fbclid:'meta',gclid:'google',ttclid:'tiktok'}
+    const ids = {fbp:'browser',fbc:'fb.1.1767484800000.MetaClick',fbclid:'MetaClick',gclid:'google',ttclid:'tiktok'}
     await mergeAttribution(db,target,{last_touch:{...ids,captured_at:'2026-01-04T00:00:00.000Z'}})
     const direct = {utm_source:'direct',captured_at:'2026-01-05T00:00:00.000Z'}
     await mergeAttribution(db,target,{last_touch:direct})
@@ -47,6 +47,33 @@ test('tracking migration is reversible and merges touches without regressing sou
     const enriched = snapshot(await attribution(db,'cart','cart_1'))
     expect(enriched.last_touch).toMatchObject({...touch,...ga})
     expect(enriched.first_touch).toEqual(first)
+
+    const fbc = 'fb.1.1767830400000.NewClick-1'
+    const newer = {fbc,captured_at:'2026-01-08T00:00:00.000Z'}
+    const cookies = await mergeAttribution(db,target,{last_touch:newer})
+    expect(cookies).toMatchObject({fbclid:null,fbc,fbp:'late'})
+    expect(snapshot(cookies).last_touch).not.toHaveProperty('fbclid')
+    await mergeAttribution(db,target,{last_touch:touch}) // old request arrives late
+    const later = {utm_source:'another',captured_at:'2026-01-09T00:00:00.000Z'}
+    const retained = await mergeAttribution(db,target,{last_touch:later})
+    expect(retained).toMatchObject({last_touch_json:later,fbclid:null,fbc})
+    expect(snapshot(retained).last_touch).toMatchObject({...later,fbc})
+    expect(snapshot(retained).last_touch).not.toHaveProperty('fbclid')
+
+    const repeated = await mergeAttribution(db,target,{last_touch:{fbclid:'NewClick-1',
+      utm_source:'later',captured_at:'2026-02-01T00:00:00.000Z'}})
+    expect(repeated.fbc).toBe(fbc)
+    expect(snapshot(repeated).last_touch).toMatchObject({fbclid:'NewClick-1',fbc,utm_source:'later'})
+
+    const seeded = await mergeAttribution(db,{...target,entity_id:'cart_2'},{first_touch:touch,last_touch:newer})
+    expect(seeded).toMatchObject({fbclid:null,fbc})
+    expect(snapshot({...seeded,fbclid}).last_touch).toEqual(newer)
+    const undated = await mergeAttribution(db,{...target,entity_id:'cart_3'},
+      {first_touch:newer,last_touch:{fbclid}})
+    expect(undated).toMatchObject({fbclid,fbc:null})
+    const campaign = await mergeAttribution(db,{...target,entity_id:'cart_3'},{last_touch:later})
+    expect(snapshot(campaign).last_touch).toEqual(later)
+    expect(snapshot(campaign).first_touch).not.toHaveProperty('fbc')
   } finally { await db.close() }
 },30000)
 
@@ -59,7 +86,7 @@ test('registration claims one owner and copies retained IDs without replacing an
     const session = {entity_type:'session' as const,entity_id:'shared'}
     const first = {utm_source:'first',captured_at:'2026-01-01T00:00:00.000Z'}
     const last = {utm_source:'direct',captured_at:'2026-01-03T00:00:00.000Z'}
-    const ids = {fbclid:'click',gclid:'google',fbp:'browser',fbc:'fb.1.1767312000000.click'}
+    const ids = {fbclid:'Click_01',gclid:'google',fbp:'browser',fbc:'fb.1.1767312000000.Click_01'}
     await mergeAttribution(db,session,{anonymous_id:'shared',first_touch:first,
       last_touch:{...ids,captured_at:'2026-01-02T00:00:00.000Z'}})
     await mergeAttribution(db,session,{last_touch:last})

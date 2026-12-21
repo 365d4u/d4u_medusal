@@ -103,7 +103,8 @@ export class TrackingDispatcher {
     let blocked: Delivery | undefined
     // Preserve receipt binding checks on payment links. A GA-only retry on a
     // standard order needs no customer or billing information.
-    const needsIdentity = pending.some(a=>a.name!=='ga4_mp') || invoicePurchase(row) || cardPurchase(row)
+    const needsIdentity = row.event_name!=='payment_card_viewed' &&
+      (pending.some(a=>a.name!=='ga4_mp') || invoicePurchase(row) || cardPurchase(row))
     const identity = needsIdentity ? await this.identify(row).catch(error=>{
       if (!invoicePurchase(row) && !cardPurchase(row)) return {externalId:row.customer_id ?? undefined}
       const retry = !(error instanceof Quarantine) || error.message==='MISSING_SESSION_CONTACT'

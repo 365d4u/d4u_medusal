@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { TrackingClient, TrackingPayload } from '../../modules/tracking/service'
-import { parseAttributionTouch, isMetaFbc, metaFbc, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
+import { parseAttributionTouch, freshMetaFbc, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
   type StandardTrackingEvent, type StandardTrackingEventName, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
+import { validInvoiceEmail } from '../invoice-note'
 import { prodAllowed, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 
 const names: Record<StandardTrackingEventName,string> = {
@@ -90,7 +91,16 @@ function conversionData(metadata: StandardTrackingEvent['metadata']) {
   return data
 }
 
-function wireEvent(event: TrackingPayload, identity: Identity, origin?: string) {
+function unsupported(code: string): Delivery {
+  return {status:'not_supported_by_platform',retry:false,request:{},response:{code}}
+}
+
+function hasMetaMatchKey(fields: Record<string,string>) {
+  return validInvoiceEmail(fields.email ?? '') || ['phone','firstName','lastName','city','state','zip','country','externalId']
+    .some(key=>!!fields[key]?.trim())
+}
+
+function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, origin?: string) {
   const invoice = event.event_name==='purchase' && event.payment_stage==='invoice_full'
   // Order attribution can belong to the recipient, even with a complete frozen payer.
   const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = invoice || identity.verifiedCardPayer ? {} : event.attribution
@@ -101,8 +111,7 @@ function wireEvent(event: TrackingPayload, identity: Identity, origin?: string) 
     (invoice || identity.verifiedCardPayer ? (origin ?? 'https://www.365d4u.com')+'/tracking/meta-payment' : undefined)
   const campaign = last?.utm_campaign ?? first?.utm_campaign
   const client = identity.verifiedCardPayer ? undefined : event.client ?? (last as TrackingClient | undefined)
-  const fbc = last?.fbclid ? metaFbc(last,first?.fbc,eventTime*1000)
-    : isMetaFbc(last?.fbc) ? last.fbc : metaFbc(first ?? {},undefined,eventTime*1000)
+  const fbc = freshMetaFbc({first_touch:first,last_touch:last},nowMs,Date.parse(event.event_time))
   const data = conversionData(event.metadata)
   const clickIds = present({
     fbp:last?.fbp ?? first?.fbp,
@@ -140,19 +149,22 @@ export class ZernioTrackingAdapter implements TrackingDestinationAdapter {
       status:errors.length ? 'disabled' : mode==='production' ? 'active' : mode,
       note:'Zernio relays Meta conversions according to its profile forwarding rules or configured destinations.'}
   }
-  constructor(private readonly config = zernioConfig(), private readonly send: typeof fetch = fetch) {
+  constructor(private readonly config = zernioConfig(), private readonly send: typeof fetch = fetch,
+    private readonly now: () => number = Date.now) {
     this.mode = config.mode
     this.enabled = config.enabled
   }
 
   async deliver(event: TrackingPayload, identity: Identity = {}): Promise<Delivery> {
+    // Privacy-page views remain first-party only, even for historical outbox rows.
+    if (event.event_name==='payment_card_viewed') return unsupported('payment_card_viewed')
     const {profileId,destinations,base,origin,apiKey,testCode,errors,mode} = this.config
     const refund = event.event_name === 'order_refunded'
     const original = event.metadata.original_event_id
     const method = refund ? 'DELETE' : 'POST'
     const path = '/v2/tracking/events' + (refund
       ? `/${encodeURIComponent(original ?? '')}?profileId=${encodeURIComponent(profileId ?? '')}` : '')
-    const wire = wireEvent(event,identity,origin)
+    const wire = wireEvent(event,identity,this.now(),origin)
     const body = {profileId:profileId || null,events:[wire],...(destinations && {destinations}),
       ...(mode === 'test' && {testCode})}
     const {clickIds,...fields} = wire.user
@@ -160,11 +172,18 @@ export class ZernioTrackingAdapter implements TrackingDestinationAdapter {
     const request = {method,path,idempotencyKey:event.event_id,...(!refund && {
       body:{...body,events:[preview],...(mode === 'test' && {testCode:'[redacted]'})}})}
     if (errors.length) return {request,status:'failed',error:errors.join(', ')}
-    if (event.payment_stage==='invoice_full' && event.event_name==='purchase' && !identity.email?.trim())
+    if (event.payment_stage==='invoice_full' && event.event_name==='purchase' && !validInvoiceEmail(identity.email?.trim() ?? ''))
       return {request,status:'failed',error:'Invoice payer unavailable',retry:true}
+    if (!refund && identity.verifiedCardPayer && !validInvoiceEmail(identity.email?.trim() ?? ''))
+      return {request,status:'failed',error:'Card payer unavailable',retry:true}
     if (!event.event_id || (refund && !original) || (wire.eventName === 'Purchase' &&
         (!event.currency || !Number.isSafeInteger(event.value_cents) || event.value_cents! <= 0)))
       return {request,status:'failed',error:'Invalid tracking receipt'}
+    if (!refund && wire.actionSource==='web' && !hasMetaMatchKey(fields)) {
+      if (event.event_name==='custom_payment_received' && event.metadata.payment_card_id)
+        return {request,status:'failed',error:'Card payer unavailable',retry:true}
+      return unsupported('missing_meta_user_match_key')
+    }
     if (mode === 'dry_run') return {request,status:'skipped_dry_run'}
     // Response bodies can echo identifiers and credentials. Keep bounded, scrubbed diagnostics only.
     const sensitive = [apiKey,testCode,...Object.values<string>(fields),...Object.values<string>(clickIds ?? {})]

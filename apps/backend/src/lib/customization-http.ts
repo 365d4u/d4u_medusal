@@ -8,7 +8,8 @@ import { CardConflict, CustomizationError, forbidden, getCard, staff, staffCapab
 import { listOrders, orderDetail, checkoutCard, publicOrder, requirePaidReceipt } from '../modules/customization/queries'
 import { adminCard } from '../modules/customization/workbench-queries'
 import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
-import { ContractValidationError, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU } from '../shared/contracts'
+import { ContractValidationError, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, purchaseSignals } from '../shared/contracts'
+import { purchaseEventId, recentCapture } from './tracking/authoritative'
 import { capturePaymentIntent } from '../workflows/customization/intents'
 import { recordCustomPayment } from '../workflows/customization/payments'
 import { cancelPaymentCard, createCombinedPaymentCard } from '../workflows/customization/cards'
@@ -111,5 +112,20 @@ export const captureCardIntent: Execute = async (rt, c) => {
 
 export const capturePublicIntent: Execute = async (rt, c) => {
   const r = await capturePaymentIntent(rt, c)
-  return publicReceipt(r)
+  const receipt = publicReceipt(r)
+  // Replays return the same settlement receipt. Bind the optional browser
+  // signal to the paid tranche, never to order totals or the return time.
+  if (c.actor.type!=='customer' || !r.tranche_id) return receipt
+  try {
+    const {rows:[payment]} = await rt.reader.query(`SELECT amount_cents,currency_code,paid_at
+      FROM d4u_custom_payment_tranche
+      WHERE id=$1 AND custom_order_id=$2 AND metadata_json->>'payment_intent_id'=$3
+        AND payment_card_id IS NULL AND status='captured' AND deleted_at IS NULL`,
+      [r.tranche_id,r.order.id,c.id])
+    if (!payment || !recentCapture(payment.paid_at)) return receipt
+    const tracking_purchases = purchaseSignals([{event_id:purchaseEventId('custom',r.tranche_id),
+      value_cents:Number(payment.amount_cents),currency:payment.currency_code.toUpperCase(),
+      captured_at:new Date(payment.paid_at).toISOString(),content_ids:[r.order.sku || r.order.id]}])
+    return tracking_purchases.length ? {...receipt,tracking_purchases} : receipt
+  } catch { return receipt }
 }
