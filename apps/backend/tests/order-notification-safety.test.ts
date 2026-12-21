@@ -15,6 +15,7 @@ import { listEmailLog } from '../src/lib/email-management'
 import { freezeCartContact, freezePaymentContact, receiptContact } from '../src/modules/payment-shared/payment-contact'
 import { beginInvoicePayment, changeInvoicePaymentMethod, invoiceOrder, invoiceRecord, invoiceView, updateInvoiceContact } from '../src/lib/invoices'
 import { drainPaidNotifications, enqueuePaidOrder, reconcilePaidNotifications } from '../src/lib/paid-notifications'
+import { notificationTargets, saveInternalNotification } from '../src/lib/payment-notification-outbox'
 import { drainInvoiceEmails, enqueueInvoiceEmail } from '../src/lib/invoice-email'
 import { dispatchOrderEvents } from '../src/modules/customization/order-delivery'
 import { reconcileOrderEvents, recordOrderEvents } from '../src/modules/customization/order-events'
@@ -143,10 +144,27 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
   assert.equal(body.email,'buyer@example.test')
   assert.equal(body.shipping.phone,'5550102')
   assert.equal(body.source_type,'CRM')
+  assert.equal(body.order_kind,'invoice')
   assert.equal(body.ocean_transaction_id,trade)
   assert.equal(body.crm_payment_evidence.row.date_paid_gmt,'2026-12-20T06:00:17+00:00')
   assert.equal(body.crm_payment_evidence.row.order_id,'17')
   assert.deepEqual((await tasks()).map(p=>p.state),['sent','sent','sent'])
+})
+
+test('queued payments use the verified order kind independently of attribution',async t=>{
+  const {pg,scope,requests}=await heldInvoice(t,'pp_oceanpayment-klarna_oceanpayment')
+  for (const orderId of ['ordinary','bill']) {
+    const order_no=(await pg.query<Row>(`SELECT display_id::text AS n FROM "order" WHERE id=$1`,[orderId])).rows[0].n
+    await saveInternalNotification(pg,notificationTargets(),orderId,{channel:'queue',order_no,
+      payload:{order_no,transaction_id:'sample-'+orderId,source_type:'unknown',order_kind:'standard'}})
+  }
+  await drainPaidNotifications(scope)
+  await drainPaidNotifications(scope)
+  const messages=requests.map(r=>JSON.parse(r.payload))
+  assert.equal(messages.length,2)
+  assert.equal(messages.find(p=>p.transaction_id==='sample-ordinary').order_kind,'standard')
+  assert.equal(messages.find(p=>p.transaction_id==='sample-bill').order_kind,'invoice')
+  assert.ok(messages.every(p=>p.source_type==='unknown'))
 })
 
 for (const numbered of [false,true]) test('a missed installment success is posted once from the signed receipt without a gateway request ('+

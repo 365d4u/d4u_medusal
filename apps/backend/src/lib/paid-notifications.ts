@@ -186,6 +186,8 @@ export async function drainPaidNotifications(scope:any) {
       if (p.channel==='on_hold_email') return await holdStillActive(db(),p) ? null : 'HOLD_ENDED'
       if (p.channel!=='customer_email') {
         if (!p.payload?.transaction_id || p.payload.order_no!==row.display_id) throw new Quarantine('INVALID_PAID_PAYLOAD')
+        // Use the order center's verified kind even for queued v1.0 messages. Keep attribution separate.
+        if (p.channel==='queue') p.payload={...p.payload,order_kind:row.order_kind}
         return null
       }
       if (row.order_status==='cancelled') return 'ORDER_CANCELLED'
