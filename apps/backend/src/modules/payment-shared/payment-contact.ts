@@ -4,7 +4,7 @@ import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from './environment'
 import { decimal } from './money-amount'
 import { sha256 } from './security'
-import { assertCardPaymentContact, formatCentsToMajorString, type CardPaymentChannel, type CardPaymentContactV1 } from '../../shared/contracts'
+import { assertCardPaymentContact, formatCentsToMajorString, type CardOceanMode, type CardPaymentChannel, type CardPaymentContactV1 } from '../../shared/contracts'
 
 const email = (value:unknown) => String(value ?? '').trim().toLowerCase()
 function address(input: Row) {
@@ -17,13 +17,14 @@ type Contact = {
   target_id:string; payment_version:string
   customer_id?:string|null; owner_email?:string|null; email:string; shipping_address:Row; billing_address:Row
   amount:unknown; currency_code:string
-} & ({target_type:'invoice'|'cart'} | {target_type:'payment_card';same_address:boolean})
+} & ({target_type:'invoice'|'cart'} | {target_type:'payment_card';same_address:boolean;ocean_mode?:CardOceanMode})
 
 // Immutable even on a provider retry or after the native session is removed.
 export async function freezePaymentContact(db: Connection, c: Contact) {
   const data={customer_id:c.customer_id??null,owner_email:email(c.owner_email),email:email(c.email),
     ...(c.target_type==='payment_card'
-      ? {shipping_address:c.shipping_address,billing_address:c.billing_address,same_address:c.same_address}
+      ? {shipping_address:c.shipping_address,billing_address:c.billing_address,same_address:c.same_address,
+        ...(c.ocean_mode==='embedded' && {ocean_mode:c.ocean_mode})}
       : {shipping_address:address(c.shipping_address),billing_address:address(c.billing_address)}),
     amount:decimal(c.amount),currency_code:c.currency_code.toLowerCase()}
   const {rows}=await db.query(`INSERT INTO d4u_payment_contact AS f
@@ -44,8 +45,10 @@ type CardBinding = {
 
 // Canonical v1 only. The normalized contact includes the effective billing address.
 export function cardContactFingerprint(target:string, provider:CardPaymentChannel, mode:string, selected:string[],
-  currency:string, path:string, contact:CardPaymentContactV1) {
-  return sha256(JSON.stringify({target,provider,mode,selected:[...selected].sort(),currency,path,contact}))
+  currency:string, path:string, contact:CardPaymentContactV1, oceanMode?:CardOceanMode) {
+  // Bind the opt-in, even on a hosted fallback. Keep pre-upgrade fingerprints unchanged.
+  return sha256(JSON.stringify({target,provider,mode,selected:[...selected].sort(),currency,path,contact,
+    ...(oceanMode==='embedded' && {ocean_mode:oceanMode})}))
 }
 
 // Reconstruct a whitelisted contact only after binding it to the exact payment attempt.
@@ -63,7 +66,7 @@ export async function readCardPaymentContact(db:Connection, i:CardBinding) {
     throw new Quarantine('SESSION_BINDING_CONFLICT')
   const contact = assertCardPaymentContact({...c,contact_version:1},i.payment_provider)
   if (!contact || cardContactFingerprint(i.payment_card_id,i.payment_provider,i.payment_mode,i.selected_order_ids_json,
-    i.currency_code,i.return_path,contact)!==i.request_fingerprint) throw new Quarantine('SESSION_CONTACT_CONFLICT')
+    i.currency_code,i.return_path,contact,c.ocean_mode)!==i.request_fingerprint) throw new Quarantine('SESSION_CONTACT_CONFLICT')
   return contact
 }
 

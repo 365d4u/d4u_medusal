@@ -78,7 +78,7 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
   const env = process.env
   try {
     process.env = { ...env, PAYPAL_ENABLED: 'true', PAYPAL_CLIENT_ID: 'client', PAYPAL_CLIENT_SECRET: 'secret', PAYPAL_WEBHOOK_ID: 'hook',
-      OCEAN_ENABLED: 'true', OCEAN_ENVIRONMENT: 'production', OCEAN_ACCOUNT: 'merchant', OCEAN_TERMINAL: 'card', OCEAN_SECURE_CODE: 'card-code',
+      OCEAN_ENABLED: 'true', OCEAN_ENVIRONMENT: 'production', OCEAN_ACCOUNT: 'merchant', OCEAN_TERMINAL: 'card', OCEAN_SECURE_CODE: 'card-code', OCEAN_PUBLIC_KEY: 'public-fixture',
       APPLEPAY_ENABLED: 'true', OCEAN_APPLEPAY_TERMINAL: 'apple', OCEAN_APPLEPAY_SECURE_CODE: 'apple-code', OCEAN_APPLEPAY_MODE: 'hosted',
       OCEAN_KLARNA_ENABLED: 'true', WOO_KLARNA_ACCOUNT: 'plan', WOO_KLARNA_TERMINAL: 'klarna', WOO_KLARNA_SECURE_CODE: 'klarna-code',
       OCEAN_AFTERPAY_ENABLED: 'true', WOO_AFTERPAY_ACCOUNT: 'plan', WOO_AFTERPAY_TERMINAL: 'afterpay', WOO_AFTERPAY_SECURE_CODE: 'afterpay-code' }
@@ -90,6 +90,7 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
     const on = { enabled: true }, off = { enabled: false }
     assert.deepEqual(await policy(), {
       methods: { paypal_ppcp: on, ocean_card: off, ocean_applepay: on, klarna: on, afterpay: on },
+      ocean_embedded: { enabled: false, applepay_enabled: false, sandbox: false },
       applepay_hosted: true, ocean_sandbox: false, ocean, installment_currencies: ['USD'], installment_countries: ['US'],
     })
     Object.assign(process.env, { PAYPAL_WEBHOOK_ID: '', OCEAN_APPLEPAY_SECURE_CODE: ' ', WOO_KLARNA_ACCOUNT: '', OCEAN_AFTERPAY_ENABLED: 'false' })
@@ -99,6 +100,14 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
     const sandbox = await policy()
     assert.equal(sandbox.applepay_hosted, false)
     assert.equal(sandbox.ocean_sandbox, true)
+    assert.deepEqual(sandbox.ocean_embedded, { enabled:true, applepay_enabled:false, sandbox:true })
+    assert.doesNotMatch(JSON.stringify(await request(cardPath,200)),/card-code|apple-code|secure_code|public-fixture|public_key|merchant/)
+    process.env.OCEAN_APPLEPAY_SECURE_CODE = 'apple-code'
+    delete process.env.OCEAN_PUBLIC_KEY
+    assert.deepEqual((await policy()).ocean_embedded, { enabled:false, applepay_enabled:true, sandbox:true })
+    process.env.OCEAN_PUBLIC_KEY = 'public-fixture'
+    process.env.OCEAN_SECURE_CODE = ' '
+    assert.equal((await policy()).ocean_embedded.enabled,false)
     assert.deepEqual(sandbox.methods, { paypal_ppcp: off, ocean_card: on, ocean_applepay: off, klarna: off, afterpay: off })
   } finally { process.env = env }
   const start = (path: string, body: Row) => request(path + '/payment-intents', 201, undefined, body)

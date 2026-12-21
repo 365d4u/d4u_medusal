@@ -24,6 +24,8 @@ import { refundOrder } from '../src/workflows/customization/refunds'
 import { accountService } from '../src/modules/customer-account/account'
 import { accountFixture } from './account-fixture'
 import { finance, fixture } from './customization-fixture'
+import { protocolFixture } from './custom-gateway-fixture'
+import { createPaymentIntent, confirmCustomWebhook } from '../src/workflows/customization/intents'
 import type { Row } from '../src/modules/customization/store'
 import { SERVER_TRACKING_EVENTS, parseStoreTrackingEvent } from '../src/shared/contracts'
 
@@ -452,6 +454,37 @@ test('invoice dispatch verifies the winning frozen payer, holds mismatches and r
   assert.doesNotMatch(JSON.stringify([logs,results,await rows(pg)]),/@example|12025550123|555-0123|Private street|Seattle|98101/)
   assert.equal(logs.find(l=>l.status==='sent')!.request_summary_json.body.events[0].user.email,
     createHash('sha256').update('payer@example.test').digest('hex'))
+})
+
+test('custom card Purchase uses the winning frozen billing identity, never owner data or a conflicting payer',async t=>{
+  const {pg,rt,draft,card} = await trackedFixture(t)
+  const psp = protocolFixture()
+  rt.intentGateway = psp.gateway
+  const address = {first_name:'Recipient',last_name:'Lee',address_1:'1 Ship St',phone:'2065550101',
+    country_code:'us',province:'WA',city:'Seattle',postal_code:'98101'}
+  for (const state of ['valid','mismatch','missing']) {
+    const order = await draft({attribution:{anonymous_id:'owner-id',first_touch:{fbp:'owner-cookie',landing_page:'/owner'}}})
+    const issued = await card([{custom_order_id:order.id,amount_cents:1500}])
+    const i = await createPaymentIntent(rt,{actor:{type:'card',id:'holder'},id:issued.access_token,ip:'192.0.2.1',
+      body:{payment_provider:'ocean_card',ocean_card_mode:'embedded',idempotency_key:state,terms_accepted:true,
+        contact_version:1,email:'payer@example.test',shipping_address:address,same_address:false,
+        billing_address:{...address,first_name:'Pat',phone:'2065550123',city:'Boston',province:'MA',postal_code:'02110'}}})
+    await confirmCustomWebhook(rt,'ocean',i.intent_no,psp.oceanNotice(i.session!.fields,'op-'+state))
+    if (state==='mismatch') await pg.query("UPDATE d4u_payment_contact SET target_id='other' WHERE session_id=$1",[i.intent_no])
+    if (state==='missing') await pg.query('DELETE FROM d4u_payment_contact WHERE session_id=$1',[i.intent_no])
+  }
+  const calls = mockZernio(t)
+  const worker = dispatcher({resolve:(key:string)=>{assert.equal(key,'tracking');return {db:pg}}} as any)
+  assert.equal((await worker.dispatch()).processed,3)
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].eventName,'Purchase')
+  assert.equal(calls[0].sourceUrl,'https://store.test/tracking/meta-payment')
+  assert.deepEqual(calls[0].user,{email:'payer@example.test',phone:'2065550123',firstName:'Pat',lastName:'Lee',
+    city:'Boston',state:'MA',zip:'02110',country:'us'})
+  const results = await rows(pg)
+  assert.equal(results.filter(r=>r.status==='failed' && r.last_error==='Card payer binding conflict').length,2)
+  const logs = (await pg.query('SELECT * FROM d4u_tracking_delivery_log')).rows
+  assert.doesNotMatch(JSON.stringify([logs,results]),/payer@example|2065550123|1 Ship St|Boston|02110/)
 })
 
 test('private payment submissions keep only a page UUID and request context, never account or prior attribution',async t=>{

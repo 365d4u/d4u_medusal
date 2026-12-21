@@ -97,16 +97,15 @@ function conversionData(metadata: StandardTrackingEvent['metadata']) {
 
 function wireEvent(event: TrackingPayload, identity: Identity, origin?: string) {
   const invoice = event.event_name==='purchase' && event.payment_stage==='invoice_full'
-  // Invoice attribution can belong to the recipient. It cannot identify the
-  // captured payer, even when it contains a complete browser snapshot.
-  const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = invoice ? {} : event.attribution
+  // Order attribution can belong to the recipient, even with a complete frozen payer.
+  const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = invoice || identity.verifiedCardPayer ? {} : event.attribution
   const eventTime = trackingUnixSeconds(event.event_time)
   const isolatedPayment = event.event_name==='add_payment_info' && event.metadata.page_type?.startsWith('payment_card')
   const landing = event.attribution.last_touch?.landing_page ?? event.attribution.first_touch?.landing_page
-  const sourceUrl = publicSourceUrl(isolatedPayment ? '/tracking/meta-payment' : landing,origin) ??
-    (invoice ? (origin ?? 'https://www.365d4u.com')+'/tracking/meta-payment' : undefined)
+  const sourceUrl = publicSourceUrl(isolatedPayment || identity.verifiedCardPayer ? '/tracking/meta-payment' : landing,origin) ??
+    (invoice || identity.verifiedCardPayer ? (origin ?? 'https://www.365d4u.com')+'/tracking/meta-payment' : undefined)
   const campaign = last?.utm_campaign ?? first?.utm_campaign
-  const client = event.client ?? (last as TrackingClient | undefined)
+  const client = identity.verifiedCardPayer ? undefined : event.client ?? (last as TrackingClient | undefined)
   const fbc = last?.fbclid ? metaFbc(last,first?.fbc,eventTime*1000)
     : isMetaFbc(last?.fbc) ? last.fbc : metaFbc(first ?? {},undefined,eventTime*1000)
   const data = conversionData(event.metadata)

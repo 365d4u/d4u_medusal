@@ -1,9 +1,9 @@
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { paymentConnections, encryptConnections, decryptConnections, environmentConnections, type Connections } from '../lib/payment-connections'
 import { assertMethodEnabled } from '../lib/store-management'
-import { checkoutProviderId, completePaypal, customPlan } from '../lib/custom-payment-policy'
+import { canEmbedOcean, checkoutProviderId, completePaypal, customPlan } from '../lib/custom-payment-policy'
 import { PayPalClient, PayPalRefundDeclined, PayPalRequestError, webhookVerification } from '../modules/paypal/client'
-import { oceanHostedSessionFields } from '../modules/oceanpayment/session'
+import { oceanHostedSessionFields, oceanSessionFields } from '../modules/oceanpayment/session'
 import { availablePlans, installmentRequest, planCredentials, sendTrade, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials, verifyNotification, verifyNotificationSignature } from '../modules/oceanpayment/protocol'
 import { oceanOrderRequest } from '../modules/oceanpayment/order-api'
@@ -11,7 +11,7 @@ import { cancelOceanOrder } from '../modules/oceanpayment/cancel-checkout'
 import { decimal, sha256, sameOriginReturnPath } from '../modules/payment-shared/security'
 import { CustomizationError, type Row } from '../modules/customization/store'
 import { httpOrigin, resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
-import { formatCentsToMajorString, type InstallmentMetadata, type PaymentMode } from '../shared/contracts'
+import { formatCentsToMajorString, type CardOceanMode, type CardOceanSession, type InstallmentMetadata, type PaymentMode } from '../shared/contracts'
 
 export const customProviders = ['paypal_ppcp','paypal_pay_in_4','ocean_card','ocean_applepay','klarna','afterpay'] as const
 export type CustomProvider = typeof customProviders[number]
@@ -36,14 +36,19 @@ export interface RefundRequest {
 }
 export type GatewayRefund = { id: string | null; failure_reason?: string; status: 'pending' | 'succeeded' | 'failed' }
 export type GatewayNotification = { body: Row; headers: Row }
+export type CaptureOptions = { returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void> }
+export function embeddedOcean(i: PaymentIntent) {
+  return i.target_type === 'payment_card' && (i.payment_provider === 'ocean_card' || i.payment_provider === 'ocean_applepay') &&
+    i.gateway_session_json?.checkout.mode === 'embedded'
+}
 export interface CustomPaymentGatewayAdapter {
   lockConfig(provider: CustomProvider): Promise<{ version: number; environmentSnapshot?: ReturnType<typeof encryptConnections> }>
   validateConfig(i: PaymentIntent): Promise<void>
   createSession(i: PaymentIntent, billing: Row, ip?: string, items?: Parameters<typeof installmentRequest>[4],
-    shipping?: Parameters<typeof installmentRequest>[3]): Promise<GatewaySession>
+    shipping?: Parameters<typeof installmentRequest>[3], ocean?: { mode: CardOceanMode; defaultReturn: boolean }): Promise<GatewaySession>
   cancelUnpaid(i: PaymentIntent, closePending?: boolean): Promise<boolean>
   // Without authorizeCapture this operation can only observe the PSP.
-  capture(i: PaymentIntent, options?: { returning?: boolean; notification?: GatewayNotification; authorizeCapture?: () => Promise<void> }): Promise<VerifiedCapture | null>
+  capture(i: PaymentIntent, options?: CaptureOptions): Promise<VerifiedCapture | null>
   refund(i: PaymentIntent, request: RefundRequest): Promise<GatewayRefund>
 }
 type Options = { transport?: typeof fetch; timeout?: number; connections?: (revision?: number) => Promise<Connections>
@@ -180,7 +185,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       return { version: 0, environmentSnapshot: encryptConnections(pinned) }
     },
     async validateConfig(i) { await pinnedConnections(i) },
-    async createSession(i, billing, ip, items, shipping) {
+    async createSession(i, billing, ip, items, shipping, ocean) {
       const c = await pinnedConnections(i)
       const amount = formatCentsToMajorString(i.amount_cents)
       const storefront = resolveCustomStorefrontUrl(options.storefront)
@@ -205,7 +210,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           funding_source: i.payment_provider === 'paypal_pay_in_4' ? 'paylater' : 'paypal' } }
       }
       const plan = customPlan(i.payment_provider)
-      const paymentMethod = plan?.method ?? (i.payment_provider === 'ocean_applepay' ? 'ApplePay' : 'Credit Card')
+      const cardMethod = i.payment_provider === 'ocean_applepay' ? 'ApplePay' : 'Credit Card'
+      const paymentMethod = plan?.method ?? cardMethod
       const backend = httpOrigin(options.backend ?? process.env.PUBLIC_BACKEND_URL)
       if (!backend) throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Public backend URL is unavailable')
       const credentials = oceanCredentials(c, i.payment_provider)
@@ -221,8 +227,19 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           kind: 'ocean_redirect', mode: 'installment', method: plan.method, sandbox: false, approval_url,
         } }
       }
-      const fields = oceanHostedSessionFields(credentials, input)
       const sandbox = c.ocean.environment !== 'production'
+      if (i.payment_card_id && ocean?.mode === 'embedded' && canEmbedOcean(i.payment_provider, c)) {
+        // Choose the callback only after resolving the pinned mode. A fallback
+        // without an explicit path keeps the original Hosted /pay/return URL.
+        if (ocean.defaultReturn) {
+          const callback = new URL('/pay/callback?target=card', storefront)
+          callback.searchParams.set('ref', externalId(returnUrl.searchParams.get('ref')))
+          input.backUrl = callback.href
+        }
+        const fields = oceanSessionFields(credentials, { ...input, publicKey: c.ocean.public_key })
+        return { id: i.intent_no, checkout: { mode: 'embedded', fields, sandbox, method: cardMethod } satisfies CardOceanSession }
+      }
+      const fields = oceanHostedSessionFields(credentials, input)
       const action_url = sandbox ? 'https://test-secure.oceanpayment.com/gateway/service/pay' : 'https://secure.oceanpayment.com/gateway/service/pay'
       return { id: i.intent_no, checkout: { mode: 'hosted', action_url, fields, sandbox, method: paymentMethod } }
     },
@@ -253,6 +270,9 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture, returning)
       const credentials = oceanCredentials(c, i.payment_provider)
       const plan = customPlan(i.payment_provider)
+      const embedded = embeddedOcean(i)
+      if (embedded && (i.provider_session_id !== i.intent_no || i.gateway_session_json?.id !== i.intent_no ||
+          i.gateway_session_json.checkout.fields?.order_number !== i.intent_no)) invalid()
       let data: Row
       let capturedAt: string | undefined
       if (notification) {
@@ -268,11 +288,17 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
             verifyPlanIdentity(plan.method, { method: i.gateway_session_json?.checkout.method, trade_id: i.provider_session_id }, data)
           } catch { invalid() }
         }
-        if (oceanFinality('notification',data) === 'declined') return null
-        if (oceanFinality('notification',data) !== 'captured') pending()
+        const state = oceanFinality('notification',data)
+        if (state === 'declined') {
+          if (!embedded) return null
+          if (!amountMatches(data.order_amount, data.order_currency, i.amount_cents, i.currency_code)) invalid()
+          throw new CustomizationError(409, 'PAYMENT_FAILED', 'Provider declined the payment')
+        }
+        if (state !== 'captured') pending()
       } else {
         const sale = await oceanOrderRequest('check/normal', { order_number: i.intent_no }, credentials,
-          c.ocean.environment === 'production', transport, timeout, returning)
+          c.ocean.environment === 'production', transport, timeout, returning || embedded,
+          embedded ? { amount: formatCentsToMajorString(i.amount_cents), currency: i.currency_code.toUpperCase() } : undefined)
         if (!sale) return null
         data = sale
         // Only the order query signs the GMT+8 payment_dateTime.
