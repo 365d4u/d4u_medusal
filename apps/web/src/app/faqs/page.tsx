@@ -1,3 +1,7 @@
+import {
+  SmsContactDisplayValue,
+  SmsTrackedContactLink,
+} from '@/components/contact/SmsContactProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
@@ -154,13 +158,13 @@ export default function FaqsPage() {
                               Instagram {SITE_CONTACT_CONFIG.instagram.displayValue}
                             </TrackedContactLink>
                             <span className="text-[#CCCCCC]">·</span>
-                            <TrackedContactLink placement="faq"
-                              href={SITE_CONTACT_CONFIG.imessageSms.href}
+                            <SmsTrackedContactLink
+                              placement="faq"
                               className="font-medium text-[#0B0B0B] underline underline-offset-4"
                             >
                               {SITE_CONTACT_CONFIG.imessageSms.label}{' '}
-                              {SITE_CONTACT_CONFIG.imessageSms.displayValue}
-                            </TrackedContactLink>
+                              <SmsContactDisplayValue />
+                            </SmsTrackedContactLink>
                             <span className="text-[#CCCCCC]">·</span>
                             <TrackedContactLink placement="faq"
                               href={SITE_CONTACT_CONFIG.whatsapp.href}

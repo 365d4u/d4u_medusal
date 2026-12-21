@@ -1,3 +1,7 @@
+import {
+  SmsContactDisplayValue,
+  SmsTrackedContactLink,
+} from '@/components/contact/SmsContactProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
@@ -110,16 +114,16 @@ export default function TradeInProgramPage() {
               <span>Check Eligibility</span>
               <ArrowRight aria-hidden="true" className="h-4 w-4" />
             </Link>
-            <TrackedContactLink placement="trade_in"
-              href={SITE_CONTACT_CONFIG.imessageSms.href}
+            <SmsTrackedContactLink
+              placement="trade_in"
               className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
             >
               <MessageCircle aria-hidden="true" className="h-4 w-4" />
               <span>
                 {SITE_CONTACT_CONFIG.imessageSms.label}{' '}
-                {SITE_CONTACT_CONFIG.imessageSms.displayValue}
+                <SmsContactDisplayValue />
               </span>
-            </TrackedContactLink>
+            </SmsTrackedContactLink>
             <TrackedContactLink placement="trade_in"
               href={SITE_CONTACT_CONFIG.whatsapp.href}
               target="_blank"

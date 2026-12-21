@@ -12,6 +12,10 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { ContactLiveChatCard } from '@/components/chat/ContactLiveChatCard'
+import {
+  SmsContactDisplayValue,
+  SmsTrackedContactLink,
+} from '@/components/contact/SmsContactProvider'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { CONTACT_CHANNELS, SITE_CONTACT_CONFIG } from '@/content/pages/brand'
@@ -87,37 +91,65 @@ export default function ContactPage() {
       <section aria-label="Contact Channels">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
           <ContactLiveChatCard />
-          {CONTACT_CHANNELS.map((channel) => (
-            <TrackedContactLink
-              key={channel.id}
-              href={channel.href}
-              placement="contact_page"
-              channel={channel.id}
-              pageType="contact"
-              target={channel.external ? '_blank' : undefined}
-              rel={channel.external ? 'noopener noreferrer' : undefined}
-              className="group flex flex-col rounded-2xl border border-[#E5E5E5] bg-white p-6 no-underline hover:border-[#0B0B0B] hover:shadow-[0_6px_24px_rgba(0,0,0,0.05)] transition-all"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <span className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#E5E5E5] bg-[#F8F9FA]">
-                  <ChannelIcon id={channel.id} />
-                </span>
-                <ArrowUpRight
-                  aria-hidden="true"
-                  className="h-4 w-4 text-[#737373] group-hover:text-[#0B0B0B] transition-colors"
-                />
-              </div>
-              <p className="mt-5 mb-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                {channel.label}
-              </p>
-              <p className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-[#0B0B0B] break-words tabular-nums">
-                {channel.value}
-              </p>
-              <p className="mt-2.5 mb-0 text-[14px] leading-[1.6] text-[#595959]">
-                {channel.helper}
-              </p>
-            </TrackedContactLink>
-          ))}
+          {CONTACT_CHANNELS.map((channel) =>
+            channel.id === 'sms' ? (
+              <SmsTrackedContactLink
+                key={channel.id}
+                placement="contact_page"
+                pageType="contact"
+                className="group flex flex-col rounded-2xl border border-[#E5E5E5] bg-white p-6 no-underline hover:border-[#0B0B0B] hover:shadow-[0_6px_24px_rgba(0,0,0,0.05)] transition-all"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <span className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#E5E5E5] bg-[#F8F9FA]">
+                    <ChannelIcon id={channel.id} />
+                  </span>
+                  <ArrowUpRight
+                    aria-hidden="true"
+                    className="h-4 w-4 text-[#737373] group-hover:text-[#0B0B0B] transition-colors"
+                  />
+                </div>
+                <p className="mt-5 mb-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
+                  {channel.label}
+                </p>
+                <p className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-[#0B0B0B] break-words tabular-nums">
+                  <SmsContactDisplayValue />
+                </p>
+                <p className="mt-2.5 mb-0 text-[14px] leading-[1.6] text-[#595959]">
+                  {channel.helper}
+                </p>
+              </SmsTrackedContactLink>
+            ) : (
+              <TrackedContactLink
+                key={channel.id}
+                href={channel.href}
+                placement="contact_page"
+                channel={channel.id}
+                pageType="contact"
+                target={channel.external ? '_blank' : undefined}
+                rel={channel.external ? 'noopener noreferrer' : undefined}
+                className="group flex flex-col rounded-2xl border border-[#E5E5E5] bg-white p-6 no-underline hover:border-[#0B0B0B] hover:shadow-[0_6px_24px_rgba(0,0,0,0.05)] transition-all"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <span className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#E5E5E5] bg-[#F8F9FA]">
+                    <ChannelIcon id={channel.id} />
+                  </span>
+                  <ArrowUpRight
+                    aria-hidden="true"
+                    className="h-4 w-4 text-[#737373] group-hover:text-[#0B0B0B] transition-colors"
+                  />
+                </div>
+                <p className="mt-5 mb-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
+                  {channel.label}
+                </p>
+                <p className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-[#0B0B0B] break-words tabular-nums">
+                  {channel.value}
+                </p>
+                <p className="mt-2.5 mb-0 text-[14px] leading-[1.6] text-[#595959]">
+                  {channel.helper}
+                </p>
+              </TrackedContactLink>
+            )
+          )}
         </div>
       </section>
 

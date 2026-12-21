@@ -15,6 +15,7 @@ import {
   useCrispUiState,
   useIsCrispEnabled,
 } from '@/components/chat/CrispChatProvider'
+import { useSmsContact } from '@/components/contact/SmsContactProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
   FLOATING_CONTACT_CHANNELS,
@@ -152,6 +153,7 @@ export function ContactChannelMenuPanel({
   const optInUrl = SITE_CONTACT_CONFIG.smsConsent.href || '/sms-consent'
   const showLiveChat = useIsCrispEnabled()
   const { unreadCount, loadFailed, canRetryLoad } = useCrispUiState()
+  const smsContact = useSmsContact()
   const localPanelRef = useRef<HTMLDivElement | null>(null)
   const liveChatButtonRef = useRef<HTMLButtonElement | null>(null)
 
@@ -312,48 +314,59 @@ export function ContactChannelMenuPanel({
               ) : null}
             </div>
           ) : null}
-          {FLOATING_CONTACT_CHANNELS.map((channel, index) => (
-            <div key={channel.id}>
-              {index > 0 || showLiveChat ? (
-                <div
-                  aria-hidden="true"
-                  className="mx-5 h-px bg-[#EFECE6]"
-                />
-              ) : null}
-              <TrackedContactLink
-                href={channel.href}
-                placement={trackingPlacement}
-                productHandle={productHandle}
-                channel={channel.id}
-                productId={productId}
-                pageType={pageType}
-                target={channel.external ? '_blank' : undefined}
-                rel={channel.external ? 'noopener noreferrer' : undefined}
-                tabIndex={tabIndex}
-                onClick={() => onChannelSelect?.(channel)}
-                data-contact-channel-id={channel.id}
-                data-testid={`${testIdPrefix}-channel-${channel.id}`}
-                className="group flex items-center gap-3.5 bg-white px-5 py-3.5 text-left no-underline transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
-              >
-                <span className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white">
-                  <ChannelGlyph id={channel.id} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
-                    {getChannelDisplayLabel(channel)}
+          {FLOATING_CONTACT_CHANNELS.map((channel, index) => {
+            const resolvedChannel: ContactChannelDefinition =
+              channel.id === 'sms'
+                ? {
+                    ...channel,
+                    href: smsContact.href,
+                    displayValue: smsContact.display,
+                    e164: smsContact.phone,
+                  }
+                : channel
+            return (
+              <div key={channel.id}>
+                {index > 0 || showLiveChat ? (
+                  <div
+                    aria-hidden="true"
+                    className="mx-5 h-px bg-[#EFECE6]"
+                  />
+                ) : null}
+                <TrackedContactLink
+                  href={resolvedChannel.href}
+                  placement={trackingPlacement}
+                  productHandle={productHandle}
+                  channel={resolvedChannel.id}
+                  productId={productId}
+                  pageType={pageType}
+                  target={resolvedChannel.external ? '_blank' : undefined}
+                  rel={resolvedChannel.external ? 'noopener noreferrer' : undefined}
+                  tabIndex={tabIndex}
+                  onClick={() => onChannelSelect?.(resolvedChannel)}
+                  data-contact-channel-id={resolvedChannel.id}
+                  data-testid={`${testIdPrefix}-channel-${resolvedChannel.id}`}
+                  className="group flex items-center gap-3.5 bg-white px-5 py-3.5 text-left no-underline transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+                >
+                  <span className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white">
+                    <ChannelGlyph id={resolvedChannel.id} />
                   </span>
-                  <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.35] text-[#555555] tabular-nums">
-                    {channel.displayValue}
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
+                      {getChannelDisplayLabel(resolvedChannel)}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.35] text-[#555555] tabular-nums">
+                      {resolvedChannel.displayValue}
+                    </span>
                   </span>
-                </span>
-                <ChevronRight
-                  aria-hidden="true"
-                  className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
-                  strokeWidth={2}
-                />
-              </TrackedContactLink>
-            </div>
-          ))}
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
+                    strokeWidth={2}
+                  />
+                </TrackedContactLink>
+              </div>
+            )
+          })}
         </div>
 
         {/* Subtle Secondary Navigation Row to /contact */}

@@ -23,7 +23,9 @@ import {
   X,
 } from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
+import { useSmsContact } from '@/components/contact/SmsContactProvider'
 import { BrandLogo } from '@/components/layout/BrandLogo'
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { Drawer } from '@/components/ui/Drawer'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import {
@@ -208,6 +210,7 @@ export function SiteHeader({
 }: SiteHeaderProps) {
   const router = useRouter()
   const { itemCount, openDrawer } = useCart()
+  const smsContact = useSmsContact()
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -768,15 +771,11 @@ export function SiteHeader({
                           />
                         </svg>
                       </a>
-                      <a
-                        href={SITE_CONTACT_CONFIG.imessageSms.href}
-                        onClick={() =>
-                          trackContact({
-                            placement: 'header_contact',
-                            channel: 'sms',
-                            pageType: 'header_contact',
-                          })
-                        }
+                      <TrackedContactLink
+                        href={smsContact.href}
+                        channel="sms"
+                        placement="header_contact"
+                        pageType="header_contact"
                         title={SITE_CONTACT_CONFIG.imessageSms.label}
                         aria-label="Send SMS"
                         className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
@@ -790,7 +789,7 @@ export function SiteHeader({
                             strokeWidth="2"
                           />
                         </svg>
-                      </a>
+                      </TrackedContactLink>
                       <a
                         href={SITE_CONTACT_CONFIG.call.href}
                         onClick={() =>
@@ -1055,9 +1054,10 @@ export function SiteHeader({
                 />
               </svg>
             </a>
-            <a
-              href={SITE_CONTACT_CONFIG.imessageSms.href}
-              onClick={() => trackContact({ channel: 'sms', placement: 'mobile_header_contact' })}
+            <TrackedContactLink
+              href={smsContact.href}
+              channel="sms"
+              placement="mobile_header_contact"
               title={SITE_CONTACT_CONFIG.imessageSms.label}
               aria-label="SMS"
               className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
@@ -1071,7 +1071,7 @@ export function SiteHeader({
                   strokeWidth="2"
                 />
               </svg>
-            </a>
+            </TrackedContactLink>
             <a
               href={SITE_CONTACT_CONFIG.call.href}
               onClick={() => trackContact({ channel: 'phone', placement: 'mobile_header_contact' })}

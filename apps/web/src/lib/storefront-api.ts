@@ -23,6 +23,10 @@ import {
   toSafeInternalHref,
   toSafeVideoUrl,
 } from './media-url.ts'
+import {
+  extractSmsRotationFromHomepageSettings,
+  type PublicSmsRotationConfig,
+} from './sms-rotation.ts'
 
 const MAX_STOREFRONT_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
 
@@ -209,6 +213,7 @@ export interface HomepageData {
   initialCollectionId: string | null
   initialCollectionProducts: CatalogProductCard[]
   totalCatalogCount: number
+  smsRotation?: PublicSmsRotationConfig | null
 }
 
 export interface StorefrontFetchOptions {
@@ -1243,6 +1248,7 @@ export function projectHomepageSettings(raw: unknown): {
   liveAd: HomepageLiveAd | null
   collections: CuratedCollectionLink[]
   hotTags: CuratedTagLink[]
+  smsRotation: PublicSmsRotationConfig | null
 } {
   const root = asRecord(raw)
   const payload = asRecord(root?.data) ?? root ?? {}
@@ -1402,6 +1408,8 @@ export function projectHomepageSettings(raw: unknown): {
     })
   }
 
+  const smsRotation = extractSmsRotationFromHomepageSettings(raw)
+
   return {
     announcement,
     announcements,
@@ -1413,6 +1421,7 @@ export function projectHomepageSettings(raw: unknown): {
     liveAd,
     collections,
     hotTags,
+    smsRotation,
   }
 }
 
@@ -1822,6 +1831,19 @@ export async function fetchLivestreamLink(
   return { label, url }
 }
 
+export async function fetchSmsRotationConfig(
+  options: StorefrontFetchOptions = {}
+): Promise<PublicSmsRotationConfig | null> {
+  const config = resolveStorefrontUpstreamConfig(options.env)
+  if (!config) return null
+  const raw = await fetchStoreJson(config, '/store/legacy?action=homepage_settings', {
+    fetchImpl: options.fetchImpl ?? fetch,
+    timeoutMs: options.timeoutMs ?? 2000,
+    noStore: true,
+  })
+  return extractSmsRotationFromHomepageSettings(raw)
+}
+
 /**
  * Fetches all active top announcement items with fast timeout.
  * Returns `[]` when the backend has no active `top_ads` (so operations can disable
@@ -1905,6 +1927,7 @@ export async function fetchHomepageData(
       initialCollectionId: null,
       initialCollectionProducts: [],
       totalCatalogCount: 0,
+      smsRotation: null,
     }
   }
 
@@ -2015,6 +2038,7 @@ export async function fetchHomepageData(
     initialCollectionId,
     initialCollectionProducts,
     totalCatalogCount: freshExtracted.total,
+    smsRotation: settings.smsRotation,
   }
 }
 

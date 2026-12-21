@@ -2,6 +2,47 @@ import { PDP_CAMPAIGN_HEADER, withCampaign } from '@/lib/custom-taxonomy-map'
 import { NextResponse, type NextRequest } from 'next/server'
 import { invoiceReturnToken } from '@/lib/invoice-return-redirect'
 import { resolveLegacyInvoicePath } from '@/lib/invoice-bff'
+import {
+  SMS_SEED_COOKIE_NAME,
+  SMS_SEED_MAX_AGE_SECONDS,
+  generateUniformSmsSeed,
+  isValidSmsSeed,
+  shouldSetSmsSeedForRequest,
+} from '@/lib/sms-rotation'
+
+function isHttpsRequest(request: NextRequest): boolean {
+  const forwardedProto = request.headers
+    .get('x-forwarded-proto')
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase()
+  if (forwardedProto) return forwardedProto === 'https'
+  return request.nextUrl.protocol === 'https:'
+}
+
+function attachSmsSeedCookieIfNeeded(
+  request: NextRequest,
+  response: NextResponse
+): NextResponse {
+  if (!shouldSetSmsSeedForRequest(request.nextUrl.pathname, request.method)) {
+    return response
+  }
+  const existing = request.cookies.get(SMS_SEED_COOKIE_NAME)?.value
+  if (isValidSmsSeed(existing)) {
+    return response
+  }
+  const seed = generateUniformSmsSeed()
+  response.cookies.set({
+    name: SMS_SEED_COOKIE_NAME,
+    value: String(seed),
+    path: '/',
+    maxAge: SMS_SEED_MAX_AGE_SECONDS,
+    sameSite: 'lax',
+    secure: isHttpsRequest(request),
+    httpOnly: false,
+  })
+  return response
+}
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
@@ -10,7 +51,10 @@ export async function middleware(request: NextRequest) {
   if (pathname.startsWith('/product/')) {
     const headers = new Headers(request.headers)
     headers.set(PDP_CAMPAIGN_HEADER, withCampaign('/', request.nextUrl.searchParams).slice(1))
-    return NextResponse.next({ request: { headers } })
+    return attachSmsSeedCookieIfNeeded(
+      request,
+      NextResponse.next({ request: { headers } })
+    )
   }
   const payit = /^\/payit\/(\d+)\/([^/]+)\/?$/.exec(pathname)
   if (pathname.startsWith('/payit/')) {
@@ -29,12 +73,24 @@ export async function middleware(request: NextRequest) {
   const gatewayPost = request.method === 'POST' && !request.headers.has('next-action')
   const needsRedirect = (gatewayPost || pathname.endsWith('/')) && invoiceReturnToken(pathname)
   const marker = 'x-invoice-redirect'
-  if (!needsRedirect && !request.headers.has(marker)) return NextResponse.next()
+  if (!needsRedirect && !request.headers.has(marker)) {
+    return attachSmsSeedCookieIfNeeded(request, NextResponse.next())
+  }
 
   const headers = new Headers(request.headers)
   if (needsRedirect) headers.set(marker, '1')
   else headers.delete(marker)
-  return NextResponse.next({ request: { headers } })
+  return attachSmsSeedCookieIfNeeded(
+    request,
+    NextResponse.next({ request: { headers } })
+  )
 }
 
-export const config = { matcher: ['/product/:handle', '/pay/:token', '/payit/:number/:key'], runtime: 'nodejs' }
+export const config = {
+  matcher: [
+    '/pay/:token',
+    '/payit/:number/:key',
+    '/((?!_next/|api/|shop/api/|account/api/|pay/|payit/|tracking/|checkout/callback|checkout/return|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$|.*\\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|eot|mp4|webm|ogg|mp3|pdf|txt|xml|json)$).*)',
+  ],
+  runtime: 'nodejs',
+}

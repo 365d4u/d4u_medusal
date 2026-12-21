@@ -1,3 +1,7 @@
+import {
+  SmsContactDisplayValue,
+  SmsTrackedContactLink,
+} from '@/components/contact/SmsContactProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
@@ -42,6 +46,7 @@ const SECTION_HEADING_CLASS =
 
 const CARE_CHANNELS = [
   {
+    id: 'email',
     label: 'Order support',
     displayValue: SITE_CONTACT_CONFIG.email.displayValue,
     href: SITE_CONTACT_CONFIG.email.href,
@@ -49,6 +54,7 @@ const CARE_CHANNELS = [
     icon: 'mail',
   },
   {
+    id: 'sms',
     label: SITE_CONTACT_CONFIG.imessageSms.label,
     displayValue: SITE_CONTACT_CONFIG.imessageSms.displayValue,
     href: SITE_CONTACT_CONFIG.imessageSms.href,
@@ -56,6 +62,7 @@ const CARE_CHANNELS = [
     icon: 'out',
   },
   {
+    id: 'whatsapp',
     label: SITE_CONTACT_CONFIG.whatsapp.label,
     displayValue: SITE_CONTACT_CONFIG.whatsapp.displayValue,
     href: SITE_CONTACT_CONFIG.whatsapp.href,
@@ -63,6 +70,7 @@ const CARE_CHANNELS = [
     icon: 'out',
   },
   {
+    id: 'phone',
     label: 'Phone',
     displayValue: SITE_CONTACT_CONFIG.call.displayValue,
     href: SITE_CONTACT_CONFIG.call.href,
@@ -254,27 +262,43 @@ export default function Custom365dNoticePage() {
                     {channel.label}
                   </dt>
                   <dd className="m-0 text-[13px] md:text-[14px] font-semibold text-[#0b0b0b]">
-                    <TrackedContactLink placement="custom365d_notice"
-                      href={channel.href}
-                      target={channel.external ? '_blank' : undefined}
-                      rel={channel.external ? 'noopener noreferrer' : undefined}
-                      className={`inline-flex items-center gap-[6px] min-h-[44px] -my-[11px] text-[#0b0b0b] no-underline hover:underline underline-offset-[3px] tabular-nums ${FOCUS_RING}`}
-                    >
-                      <span>{channel.displayValue}</span>
-                      {channel.icon === 'mail' ? (
-                        <Mail
-                          aria-hidden="true"
-                          strokeWidth={1.7}
-                          className="h-[14px] w-[14px] shrink-0"
-                        />
-                      ) : (
+                    {channel.id === 'sms' ? (
+                      <SmsTrackedContactLink
+                        placement="custom365d_notice"
+                        className={`inline-flex items-center gap-[6px] min-h-[44px] -my-[11px] text-[#0b0b0b] no-underline hover:underline underline-offset-[3px] tabular-nums ${FOCUS_RING}`}
+                      >
+                        <span>
+                          <SmsContactDisplayValue />
+                        </span>
                         <ArrowUpRight
                           aria-hidden="true"
                           strokeWidth={1.7}
                           className="h-[14px] w-[14px] shrink-0"
                         />
-                      )}
-                    </TrackedContactLink>
+                      </SmsTrackedContactLink>
+                    ) : (
+                      <TrackedContactLink placement="custom365d_notice"
+                        href={channel.href}
+                        target={channel.external ? '_blank' : undefined}
+                        rel={channel.external ? 'noopener noreferrer' : undefined}
+                        className={`inline-flex items-center gap-[6px] min-h-[44px] -my-[11px] text-[#0b0b0b] no-underline hover:underline underline-offset-[3px] tabular-nums ${FOCUS_RING}`}
+                      >
+                        <span>{channel.displayValue}</span>
+                        {channel.icon === 'mail' ? (
+                          <Mail
+                            aria-hidden="true"
+                            strokeWidth={1.7}
+                            className="h-[14px] w-[14px] shrink-0"
+                          />
+                        ) : (
+                          <ArrowUpRight
+                            aria-hidden="true"
+                            strokeWidth={1.7}
+                            className="h-[14px] w-[14px] shrink-0"
+                          />
+                        )}
+                      </TrackedContactLink>
+                    )}
                   </dd>
                 </div>
               ))}

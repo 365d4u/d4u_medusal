@@ -1,3 +1,7 @@
+import {
+  SmsContactDisplayValue,
+  SmsTrackedContactLink,
+} from '@/components/contact/SmsContactProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
@@ -151,12 +155,12 @@ export default function CustomJewelryProcessPage() {
           </p>
           <p className="m-0">
             Reach us directly via iMessage / SMS at{' '}
-            <TrackedContactLink placement="custom_process"
-              href={SITE_CONTACT_CONFIG.imessageSms.href}
+            <SmsTrackedContactLink
+              placement="custom_process"
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
-              {SITE_CONTACT_CONFIG.imessageSms.displayValue}
-            </TrackedContactLink>
+              <SmsContactDisplayValue />
+            </SmsTrackedContactLink>
             , on WhatsApp at{' '}
             <TrackedContactLink placement="custom_process"
               href={SITE_CONTACT_CONFIG.whatsapp.href}

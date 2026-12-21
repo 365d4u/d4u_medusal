@@ -33,6 +33,20 @@ function loadTsxModule<T>(relPath: string, mocks: Record<string, unknown> = {}):
     if (spec === '@/components/tracking/TrackedContactLink') return loadTsxModule(
       'src/components/tracking/TrackedContactLink.tsx', { '@/lib/tracking': {} }
     )
+    if (spec === '@/components/contact/SmsContactProvider') return loadTsxModule(
+      'src/components/contact/SmsContactProvider.tsx',
+      {
+        'next/navigation': { usePathname: () => '/custom365d' },
+        '@/lib/sms-rotation': {
+          DEFAULT_PRIMARY_SMS_CONTACT: {
+            id: 'primary',
+            phone: contactConfig.SITE_CONTACT_CONFIG.imessageSms.e164,
+            display: contactConfig.SITE_CONTACT_CONFIG.imessageSms.displayValue,
+            href: contactConfig.SITE_CONTACT_CONFIG.imessageSms.href,
+          },
+        },
+      }
+    )
     if (spec in mocks) return mocks[spec]
     throw new Error(`Unexpected import ${spec} in ${relPath}`)
   }
