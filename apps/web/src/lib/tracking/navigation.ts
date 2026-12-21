@@ -97,6 +97,7 @@ export function processDocumentNavigation(
     ) {
       void syncAttributionToBackend({
         snapshot: captured.snapshot,
+        pathname,
         cookies: input.cookies,
         fetchImpl: input.fetchImpl,
       })
