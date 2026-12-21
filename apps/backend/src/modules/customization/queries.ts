@@ -121,6 +121,34 @@ export function publicCard(c: PaymentCard, snapshotStatus = c.status): PublicPay
       suggested_amount_cents: i.suggested_amount_cents, allow_amount_edit: false, allow_customer_deselect: i.allow_customer_deselect,
     })), ...settledCard(c) }
 }
+// Only the payment page needs a preview. Never expose the brief, uploaded
+// reference images or the generic fulfillment SKU to a shared-link holder.
+export async function checkoutCard(db: Connection, card: PaymentCard) {
+  const view = publicCard(card)
+  if (view.effective_status !== 'open') return view
+  const ids = view.items.flatMap(item => item.item_kind === 'new_draft_deposit' ? [item.custom_order_id] : [])
+  if (!ids.length) return view
+
+  try {
+    const { rows } = await db.query<{ id: string; thumbnail: string | null }>(`SELECT o.id,
+      coalesce(nullif(trim(o.spec_json->>'thumbnail'),''), nullif(trim(p.thumbnail),''),
+        (SELECT i.url FROM image i WHERE i.product_id=p.id AND i.deleted_at IS NULL
+          ORDER BY i.rank,i.id LIMIT 1)) AS thumbnail
+      FROM d4u_custom_order o
+      LEFT JOIN product p ON p.id=o.spec_json->>'reference_product_id'
+        AND p.deleted_at IS NULL AND p.status='published'
+      WHERE o.id=ANY($1::text[]) AND o.deleted_at IS NULL`, [ids])
+    const thumbnails = new Map(rows.map(row => [row.id, row.thumbnail]))
+    return { ...view, items: view.items.map(item => {
+      const thumbnail = item.item_kind === 'new_draft_deposit' && thumbnails.get(item.custom_order_id)
+      return thumbnail ? { ...item, thumbnail } : item
+    }) }
+  } catch {
+    // A catalog lookup failure must not prevent payment.
+    return view
+  }
+}
+
 export async function orderDetail(db: Connection, identifier: string, actor: Actor) {
   const id = actor.type === 'staff' ? await resolveCustomOrderId(db, identifier) : identifier
   const o = await getOrder(db, id)

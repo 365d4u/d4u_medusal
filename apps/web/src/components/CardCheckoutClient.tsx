@@ -8,6 +8,7 @@ import {
   formatMoney,
   isCardExpired,
 } from '@/lib/format'
+import { toSafeImageUrl } from '@/lib/media-url'
 import {
   buildSafeReturnPath,
   clearCapturedReviewLock,
@@ -1482,6 +1483,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       )
                     }
 
+                    const thumbnail = item.item_kind === 'new_draft_deposit' ? toSafeImageUrl(item.thumbnail, { allowQuery: true }) : null
                     return (
                       <div
                         key={targetId}
@@ -1507,10 +1509,22 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                             />
                           ) : null}
 
+                          {thumbnail && (
+                            <img
+                              key={thumbnail}
+                              src={thumbnail}
+                              alt=""
+                              width={64}
+                              height={64}
+                              referrerPolicy="no-referrer"
+                              onError={(event) => { event.currentTarget.hidden = true }}
+                              className="size-12 sm:size-16 shrink-0 rounded-lg border border-[#E5E5E5] object-cover"
+                            />
+                          )}
                           <div className="flex-1 min-w-0 space-y-2">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <p className="text-sm sm:text-base font-semibold text-[#0B0B0B]">
+                            <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-x-3 gap-y-1">
+                              <div className="min-w-[min(100%,7rem)] sm:min-w-0 flex-1 space-y-1">
+                                <p className="text-sm sm:text-base font-semibold text-[#0B0B0B] [overflow-wrap:anywhere]">
                                   {resolvePaymentCardItemTitle(item)}
                                 </p>
                                 <p className="text-xs text-[#595959]">

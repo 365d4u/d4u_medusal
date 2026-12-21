@@ -5,7 +5,7 @@ import { currentStaffGrant, allowsStaffRequest, type StaffGrant } from './staff-
 import { oceanPolicy } from './payment-policy'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import { CardConflict, CustomizationError, forbidden, getCard, staff, staffCapabilities, type Actor, type CustomizationRuntime, type PaymentCard, type Row } from '../modules/customization/store'
-import { listOrders, orderDetail, publicCard, publicOrder, requirePaidReceipt } from '../modules/customization/queries'
+import { listOrders, orderDetail, checkoutCard, publicOrder, requirePaidReceipt } from '../modules/customization/queries'
 import { adminCard } from '../modules/customization/workbench-queries'
 import { resolveCustomStorefrontUrl } from '../modules/customization/payment-urls'
 import { ContractValidationError, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU } from '../shared/contracts'
@@ -93,7 +93,7 @@ export const issueCard: Execute = async (rt, c) => adminCardDetail(await createC
 export const cancelCard: Execute = async (rt, c) => adminCardDetail(await cancelPaymentCard(rt, c))
 export const cardDetail = async (rt: CustomizationRuntime, c: Command) => {
   const card = await getCard(rt.reader, c.id!, c.actor.type === 'card')
-  return c.actor.type === 'card' ? publicCard(card) : adminCardDetail(card)
+  return c.actor.type === 'card' ? checkoutCard(rt.reader, card) : adminCardDetail(card)
 }
 function publicReceipt(r: Row) {
   return { tranche_id: r.tranche_id, order: publicOrder(r.order), remaining_balance_cents: r.progress.remaining_balance_cents,

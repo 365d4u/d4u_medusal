@@ -286,6 +286,7 @@ export interface PublicCustomOrderCardItem {
   suggested_amount_cents: number
   allow_customer_deselect: boolean
   allow_amount_edit?: false
+  thumbnail?: string
   item_kind?: 'new_draft_deposit' | 'active_order_installment' | 'active_order_balance'
   label?: string
 }

@@ -1,7 +1,5 @@
 'use client'
 
-import { useState } from 'react'
-import { Menu, UserRound, X } from 'lucide-react'
 import { states } from '@/lib/us-states'
 import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
@@ -20,27 +18,6 @@ const benefits = [
   ['2222', '1.5-year warranty'],
   ['333', 'You’re part of every step'],
 ]
-
-export function InvoiceHeader() {
-  const [open, setOpen] = useState(false)
-  return (
-    <header className={styles.header}>
-      <button type="button" aria-label={open ? 'Close menu' : 'Open menu'} aria-controls="invoice-navigation"
-        aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? <X size={22} /> : <Menu size={22} strokeWidth={1.6} />}
-      </button>
-      <a className={styles.brand} href="/">
-        <img src={assets + '/2025/09/20251022-101954-1.jpg'} alt="365D4U" width="50" height="50" />
-      </a>
-      <nav id="invoice-navigation" aria-label="Shop navigation" data-open={open}>
-        <a href="/full-custom">FULL CUSTOM</a>
-        <a href="/semi-custom">SEMI CUSTOM</a>
-        <a href="/shop">STORE</a>
-      </nav>
-      <a href="/account" aria-label="My account"><UserRound size={20} strokeWidth={1.8} /></a>
-    </header>
-  )
-}
 
 export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
   return (

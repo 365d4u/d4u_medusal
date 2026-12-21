@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
-import { InvoiceAddressFields, InvoiceHeader, InvoiceOrder } from '@/components/invoice/InvoiceOrder'
+import { InvoiceAddressFields, InvoiceOrder } from '@/components/invoice/InvoiceOrder'
 import { InvoiceAlreadyPaid, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import styles from '@/components/invoice/OrderPay.module.css'
 import { submitHostedApplePay } from '@/lib/store-api'
@@ -636,8 +636,6 @@ export function InvoiceCheckoutClient({
     : 'Pay for order'
 
   return (
-    <>
-    <InvoiceHeader />
     <PageContainer maskSensitiveContent className={styles.page}>
       {verifyingReturn && !invoice ? (
         <Card
@@ -929,6 +927,5 @@ export function InvoiceCheckoutClient({
         </div>
       )}
     </PageContainer>
-    </>
   )
 }
