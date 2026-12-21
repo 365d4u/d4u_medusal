@@ -207,6 +207,7 @@ export const STAFF_PAGE_IDS = [
   'reviews',
   'product-reviews',
   'store-settings',
+  'contact-channels-edit',
   'invoices',
   'custom-orders',
   'orders',
@@ -666,6 +667,10 @@ const PHASE3_ERROR_CODES: Record<string, { zh: string; en: string }> = {
     en: 'Tracking overview response is incomplete or missing mode; write blocked fail-closed.',
   },
   UPSTREAM_UNAVAILABLE: { zh: '后端服务暂不可达（503），请稍后重试', en: 'Backend service temporarily unavailable (503).' },
+  CONTACT_CHANNELS_MOVED: {
+    zh: '在线聊天与 SMS 号码配置已迁移至「联系渠道」，请刷新官网配置后再保存其他站点项。',
+    en: 'Live chat and SMS settings moved to Contact Channels. Reload website settings before saving unrelated site fields.',
+  },
 }
 
 function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
@@ -1270,6 +1275,7 @@ const STAFF_PAGE_LABELS: Record<string, { zh: string; en: string }> = {
   reviews: { zh: '店铺评价管理', en: 'Store Reviews' },
   'product-reviews': { zh: '商品问答与评论', en: 'Product Comments' },
   'store-settings': { zh: '店铺与支付配置', en: 'Store Settings' },
+  'contact-channels-edit': { zh: '编辑联系渠道', en: 'Edit Contact Channels' },
   invoices: { zh: '支付账单', en: 'Payment Bills' },
   'custom-orders': { zh: '定制订单与收款卡', en: 'Custom Orders' },
   orders: { zh: '全部订单与履约', en: 'Orders' },
@@ -1582,364 +1588,6 @@ export interface LivestreamSettings {
   url: string
 }
 
-export const DEFAULT_PRIMARY_SMS_PHONE = '+19298727151'
-export const DEFAULT_PRIMARY_SMS_DISPLAY = '+1 (929) 872-7151'
-export const SMS_ROTATION_DEFAULT_COOKIE_DAYS = 30
-export const SMS_ROTATION_MIN_COOKIE_DAYS = 1
-export const SMS_ROTATION_MAX_COOKIE_DAYS = 365
-export const SMS_ROTATION_MAX_NUMBERS = 10
-export const SMS_ROTATION_MAX_LABEL_LENGTH = 60
-
-const SMS_ID_PATTERN = /^[a-z0-9_-]{1,32}$/
-const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/
-
-export interface SmsRotationEntry {
-  id: string
-  phone: string
-  display?: string
-  label?: string
-  enabled: boolean
-}
-
-export interface SmsRotationConfig {
-  enabled: boolean
-  cookie_days: number
-  numbers: SmsRotationEntry[]
-}
-
-export interface SmsRotationDraftEntry {
-  id: string
-  phone: string
-  label: string
-  enabled: boolean
-}
-
-export interface SmsRotationDraft {
-  enabled: boolean
-  cookie_days: string
-  numbers: SmsRotationDraftEntry[]
-  seededFromDefault: boolean
-}
-
-export interface SmsRotationValidationResult {
-  ok: boolean
-  normalized?: SmsRotationConfig
-  error?: string
-  cookieDaysError?: string
-  masterError?: string
-  rowErrors: Record<string, { phone?: string; label?: string }>
-}
-
-export function normalizeSmsPhone(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  if (!trimmed.startsWith('+')) return null
-  const rest = trimmed.slice(1)
-  if (!/^[\d\s().-]+$/.test(rest)) return null
-  const digits = rest.replace(/[\s().-]+/g, '')
-  if (!/^[1-9]\d{6,14}$/.test(digits)) return null
-  return `+${digits}`
-}
-
-export function formatSmsPhoneDisplay(e164: string): string {
-  const usMatch = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164)
-  if (usMatch) {
-    return `+1 (${usMatch[1]}) ${usMatch[2]}-${usMatch[3]}`
-  }
-  return e164
-}
-
-export function nextSmsRotationEntryId(existing: readonly { id: string }[]): string {
-  const used = new Set(existing.map(item => item.id))
-  let maxNum = 0
-  for (const id of used) {
-    const match = /^sms_(\d+)$/.exec(id)
-    if (match) {
-      const parsed = Number.parseInt(match[1], 10)
-      if (Number.isSafeInteger(parsed) && parsed > maxNum) {
-        maxNum = parsed
-      }
-    }
-  }
-  let candidate = maxNum + 1
-  while (used.has(`sms_${candidate}`)) {
-    candidate += 1
-  }
-  return `sms_${candidate}`
-}
-
-export function readSmsRotationDraft(
-  value: Record<string, unknown> | null | undefined
-): SmsRotationDraft {
-  const data = isPlainObject(value) && isPlainObject(value.data) ? value.data : isPlainObject(value) ? value : {}
-  const raw = isPlainObject(data.sms_rotation) ? data.sms_rotation : null
-  const cookieDays =
-    raw && typeof raw.cookie_days === 'number' && Number.isFinite(raw.cookie_days)
-      ? String(Math.trunc(raw.cookie_days))
-      : raw && typeof raw.cookie_days === 'string'
-        ? raw.cookie_days
-        : String(SMS_ROTATION_DEFAULT_COOKIE_DAYS)
-
-  if (!raw || !Array.isArray(raw.numbers) || raw.numbers.length === 0) {
-    return {
-      enabled: raw?.enabled === true,
-      cookie_days: cookieDays,
-      numbers: [
-        {
-          id: 'sms_1',
-          phone: DEFAULT_PRIMARY_SMS_DISPLAY,
-          label: '',
-          enabled: true,
-        },
-      ],
-      seededFromDefault: true,
-    }
-  }
-
-  const numbers: SmsRotationDraftEntry[] = []
-  for (const entry of raw.numbers) {
-    if (!isPlainObject(entry)) continue
-    const id =
-      typeof entry.id === 'string' && SMS_ID_PATTERN.test(entry.id)
-        ? entry.id
-        : nextSmsRotationEntryId(numbers)
-    const rawDisplay = typeof entry.display === 'string' ? entry.display.trim() : ''
-    const rawPhone = typeof entry.phone === 'string' ? entry.phone : ''
-    const normalizedPhone = normalizeSmsPhone(rawPhone)
-    const phoneInput = rawDisplay
-      ? rawDisplay
-      : normalizedPhone
-        ? formatSmsPhoneDisplay(normalizedPhone)
-        : rawPhone
-    numbers.push({
-      id,
-      phone: phoneInput,
-      label: typeof entry.label === 'string' ? entry.label : '',
-      enabled: entry.enabled === true,
-    })
-  }
-
-  if (numbers.length === 0) {
-    return {
-      enabled: raw.enabled === true,
-      cookie_days: cookieDays,
-      numbers: [
-        {
-          id: 'sms_1',
-          phone: DEFAULT_PRIMARY_SMS_DISPLAY,
-          label: '',
-          enabled: true,
-        },
-      ],
-      seededFromDefault: true,
-    }
-  }
-
-  return {
-    enabled: raw.enabled === true,
-    cookie_days: cookieDays,
-    numbers,
-    seededFromDefault: false,
-  }
-}
-
-export function areSmsRotationDraftsEqual(a: SmsRotationDraft, b: SmsRotationDraft): boolean {
-  if (a.enabled !== b.enabled) return false
-  if (a.cookie_days.trim() !== b.cookie_days.trim()) return false
-  if (a.numbers.length !== b.numbers.length) return false
-  for (let i = 0; i < a.numbers.length; i++) {
-    const x = a.numbers[i]
-    const y = b.numbers[i]
-    if (
-      x.id !== y.id ||
-      x.phone !== y.phone ||
-      x.label !== y.label ||
-      x.enabled !== y.enabled
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-export function validateSmsRotationDraft(
-  draft: SmsRotationDraft,
-  locale: AdminLocale = 'zh-CN'
-): SmsRotationValidationResult {
-  const isEn = locale === 'en'
-  const rowErrors: Record<string, { phone?: string; label?: string }> = {}
-  let cookieDaysError: string | undefined
-  let masterError: string | undefined
-  let firstError: string | undefined
-
-  const recordFirst = (msg: string) => {
-    if (!firstError) firstError = msg
-  }
-
-  const trimmedDays = draft.cookie_days.trim()
-  const parsedDays = /^\d+$/.test(trimmedDays) ? Number.parseInt(trimmedDays, 10) : Number.NaN
-  if (
-    !Number.isInteger(parsedDays) ||
-    parsedDays < SMS_ROTATION_MIN_COOKIE_DAYS ||
-    parsedDays > SMS_ROTATION_MAX_COOKIE_DAYS
-  ) {
-    cookieDaysError = isEn
-      ? `Enter a whole number of days between ${SMS_ROTATION_MIN_COOKIE_DAYS} and ${SMS_ROTATION_MAX_COOKIE_DAYS}.`
-      : `请输入 ${SMS_ROTATION_MIN_COOKIE_DAYS} 至 ${SMS_ROTATION_MAX_COOKIE_DAYS} 之间的整数天数。`
-    recordFirst(cookieDaysError)
-  }
-
-  if (draft.numbers.length > SMS_ROTATION_MAX_NUMBERS) {
-    masterError = isEn
-      ? `At most ${SMS_ROTATION_MAX_NUMBERS} SMS rotation numbers are allowed.`
-      : `最多支持配置 ${SMS_ROTATION_MAX_NUMBERS} 个轮询号码。`
-    recordFirst(masterError)
-  }
-
-  const seenIds = new Set<string>()
-  const phoneFirstRowId = new Map<string, string>()
-  const normalizedEntries: SmsRotationEntry[] = []
-
-  for (let i = 0; i < draft.numbers.length; i++) {
-    const row = draft.numbers[i]
-    const rowKey = row.id || `row_${i}`
-    const errs: { phone?: string; label?: string } = {}
-
-    if (!SMS_ID_PATTERN.test(row.id) || seenIds.has(row.id)) {
-      const msg = isEn
-        ? `Phone row #${i + 1} has an invalid or duplicate identifier.`
-        : `第 ${i + 1} 条号码标识无效或重复。`
-      masterError ||= msg
-      recordFirst(msg)
-    } else {
-      seenIds.add(row.id)
-    }
-
-    const rawPhone = row.phone.trim()
-    const normalizedPhone = normalizeSmsPhone(rawPhone)
-    if (!rawPhone) {
-      errs.phone = isEn
-        ? 'Enter a phone number with country code, e.g. +1 (929) 872-7151.'
-        : '请输入含国际区号的号码，如 +1 (929) 872-7151。'
-      recordFirst(errs.phone)
-    } else if (!normalizedPhone) {
-      errs.phone = isEn
-        ? 'Invalid phone format. Start with + followed by 7–15 digits (e.g. +1 (929) 872-7151).'
-        : '号码格式无效，需以 + 开头并包含 7–15 位数字（如 +1 (929) 872-7151）。'
-      recordFirst(errs.phone)
-    } else {
-      const earlierKey = phoneFirstRowId.get(normalizedPhone)
-      if (earlierKey) {
-        const dupMsg = isEn
-          ? 'Duplicate phone number (same E.164 digits). Please remove or change it.'
-          : '存在重复号码（格式化后相同），请删除或修改。'
-        errs.phone = dupMsg
-        rowErrors[earlierKey] = { ...rowErrors[earlierKey], phone: dupMsg }
-        recordFirst(dupMsg)
-      } else {
-        phoneFirstRowId.set(normalizedPhone, rowKey)
-      }
-    }
-
-    const trimmedLabel = row.label.trim()
-    if (trimmedLabel.length > SMS_ROTATION_MAX_LABEL_LENGTH) {
-      errs.label = isEn
-        ? `Internal remark must be ${SMS_ROTATION_MAX_LABEL_LENGTH} characters or fewer.`
-        : `内部备注不能超过 ${SMS_ROTATION_MAX_LABEL_LENGTH} 个字符。`
-      recordFirst(errs.label)
-    } else if (CONTROL_CHAR_PATTERN.test(trimmedLabel) || ACTIVE_SCRIPT_PATTERN.test(trimmedLabel)) {
-      errs.label = isEn
-        ? 'Internal remark contains disallowed script or control characters.'
-        : '内部备注包含不允许的脚本或控制字符。'
-      recordFirst(errs.label)
-    }
-
-    if (errs.phone || errs.label) {
-      rowErrors[rowKey] = { ...rowErrors[rowKey], ...errs }
-    } else if (normalizedPhone) {
-      normalizedEntries.push({
-        id: row.id,
-        phone: normalizedPhone,
-        display: formatSmsPhoneDisplay(normalizedPhone),
-        ...(trimmedLabel ? { label: trimmedLabel } : {}),
-        enabled: row.enabled === true,
-      })
-    }
-  }
-
-  const enabledRowCount = draft.numbers.filter(entry => entry.enabled).length
-  if (draft.enabled && enabledRowCount === 0) {
-    const msg = isEn
-      ? 'Enable at least one phone number before turning on SMS rotation.'
-      : '开启随机号码分流前，请至少启用 1 个有效号码。'
-    masterError ||= msg
-    recordFirst(msg)
-  }
-
-  if (firstError || cookieDaysError || masterError || Object.keys(rowErrors).length > 0) {
-    return {
-      ok: false,
-      error: firstError,
-      cookieDaysError,
-      masterError,
-      rowErrors,
-    }
-  }
-
-  return {
-    ok: true,
-    normalized: {
-      enabled: draft.enabled === true,
-      cookie_days: parsedDays,
-      numbers: normalizedEntries,
-    },
-    rowErrors: {},
-  }
-}
-
-export function applySmsRotationToHomepage(
-  value: Record<string, unknown> | null | undefined,
-  config: SmsRotationConfig
-): Record<string, unknown> {
-  const cleanConfig: SmsRotationConfig = {
-    enabled: config.enabled === true,
-    cookie_days: config.cookie_days,
-    numbers: config.numbers.map(entry => ({
-      id: entry.id,
-      phone: entry.phone,
-      display: entry.display || formatSmsPhoneDisplay(entry.phone),
-      ...(entry.label ? { label: entry.label } : {}),
-      enabled: entry.enabled === true,
-    })),
-  }
-  if (isPlainObject(value) && isPlainObject(value.data)) {
-    const next = { ...value }
-    delete next.sms_rotation
-    return {
-      ...next,
-      data: {
-        ...value.data,
-        sms_rotation: cleanConfig,
-      },
-    }
-  }
-  if (
-    isPlainObject(value) &&
-    !Object.prototype.hasOwnProperty.call(value, 'data') &&
-    Object.keys(value).length > 0
-  ) {
-    return {
-      ...value,
-      sms_rotation: cleanConfig,
-    }
-  }
-  return {
-    data: {
-      sms_rotation: cleanConfig,
-    },
-  }
-}
-
 export function readLivestreamSettings(value: Record<string, unknown>): LivestreamSettings {
   const data = isPlainObject(value.data) ? value.data : value
   const link = isPlainObject(data.livestream) ? data.livestream : {}
@@ -1966,79 +1614,30 @@ export function validateLivestreamSettings(link: LivestreamSettings, locale: Adm
 }
 
 /**
- * Extracts `crisp_enabled` strictly from `homepage_settings` value.
- * - Enveloped records (`{ data: { ... } }`): reads ONLY `data.crisp_enabled`.
- * - Legacy flat records (no `data` key): reads root `crisp_enabled`.
- * - Only strict boolean `true` evaluates to enabled; missing/non-boolean fail closed to `false`.
+ * Strips frozen legacy contact channel fields (`crisp_enabled`, `sms_rotation`) from both root and
+ * `data` of a `homepage_settings` payload before submitting unrelated website edits (`top_ads`,
+ * `livestream`, scalar fields) so `/settings/store` saves never mutate contact channels or trigger
+ * `409 CONTACT_CHANNELS_MOVED`.
  */
-export function extractCrispEnabledFromHomepage(
+export function omitFrozenContactChannelsFromHomepage(
   value: Record<string, unknown> | null | undefined
-): boolean {
-  if (!isPlainObject(value)) return false
-  if (Object.prototype.hasOwnProperty.call(value, 'data')) {
-    if (!isPlainObject(value.data)) return false
-    return value.data.crisp_enabled === true
-  }
-  return value.crisp_enabled === true
-}
-
-/**
- * Builds the minimal `value` payload for `POST /admin/store-management/website`
- * (`key: "homepage_settings"`) per Wave 1 contract:
- * - Standard enveloped records (or empty `{}`): `{ data: { crisp_enabled: boolean } }`
- * - Legacy flat records (non-empty object without `data` key): `{ crisp_enabled: boolean }`
- * Never specifies `crisp_enabled` in more than one location.
- */
-export function buildCrispToggleSavePayload(
-  currentValue: Record<string, unknown> | null | undefined,
-  enabled: boolean
 ): Record<string, unknown> {
-  const nextFlag = enabled === true
-  if (
-    isPlainObject(currentValue) &&
-    !Object.prototype.hasOwnProperty.call(currentValue, 'data') &&
-    Object.keys(currentValue).length > 0
-  ) {
-    return { crisp_enabled: nextFlag }
-  }
-  return { data: { crisp_enabled: nextFlag } }
-}
-
-/**
- * Applies `crisp_enabled` onto an existing `homepage_settings` working object while
- * preserving all sibling fields and ensuring `crisp_enabled` is only stored in one location.
- */
-export function applyCrispEnabledToHomepage(
-  value: Record<string, unknown> | null | undefined,
-  enabled: boolean
-): Record<string, unknown> {
-  const nextFlag = enabled === true
-  if (isPlainObject(value) && isPlainObject(value.data)) {
-    const next = { ...value }
-    delete next.crisp_enabled
-    return {
-      ...next,
-      data: {
-        ...value.data,
-        crisp_enabled: nextFlag,
-      },
+  if (!isPlainObject(value)) return {}
+  const next: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === 'crisp_enabled' || key === 'sms_rotation') continue
+    if (key === 'data' && isPlainObject(entry)) {
+      const nextData: Record<string, unknown> = {}
+      for (const [dataKey, dataVal] of Object.entries(entry)) {
+        if (dataKey === 'crisp_enabled' || dataKey === 'sms_rotation') continue
+        nextData[dataKey] = dataVal
+      }
+      next.data = nextData
+    } else {
+      next[key] = entry
     }
   }
-  if (
-    isPlainObject(value) &&
-    !Object.prototype.hasOwnProperty.call(value, 'data') &&
-    Object.keys(value).length > 0
-  ) {
-    return {
-      ...value,
-      crisp_enabled: nextFlag,
-    }
-  }
-  return {
-    data: {
-      crisp_enabled: nextFlag,
-    },
-  }
+  return next
 }
 
 export function isWebsiteVersionConflictError(err: unknown): boolean {
@@ -2046,157 +1645,6 @@ export function isWebsiteVersionConflictError(err: unknown): boolean {
     return false
   }
   return /section changed|reload it first|revision|version|冲突/i.test(err.message)
-}
-
-function canonicalJson(val: unknown): string {
-  if (val === undefined) return '__undefined__'
-  if (val === null || typeof val !== 'object') {
-    return JSON.stringify(val)
-  }
-  if (Array.isArray(val)) {
-    return `[${val.map(canonicalJson).join(',')}]`
-  }
-  const obj = val as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
-  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`
-}
-
-function splitHomepageDocument(value: Record<string, unknown> | null | undefined): {
-  enveloped: boolean
-  envelope: Record<string, unknown>
-  node: Record<string, unknown>
-} {
-  if (isPlainObject(value) && isPlainObject(value.data)) {
-    const { data, crisp_enabled: _rootCrisp, ...envelope } = value
-    return {
-      enveloped: true,
-      envelope: structuredClone(envelope),
-      node: structuredClone(data),
-    }
-  }
-  if (isPlainObject(value) && Object.keys(value).length > 0 && !Object.prototype.hasOwnProperty.call(value, 'data')) {
-    return {
-      enveloped: false,
-      envelope: {},
-      node: structuredClone(value),
-    }
-  }
-  return {
-    enveloped: true,
-    envelope: {},
-    node: {},
-  }
-}
-
-export interface HomepageReconcileInput {
-  baseValue: Record<string, unknown>
-  /** Exact server value immediately after a successful Crisp POST, if applicable (defaults to baseValue). */
-  referenceValue?: Record<string, unknown>
-  workingValue: Record<string, unknown>
-  workingTopAds: TopAdItem[]
-  remoteValue: Record<string, unknown>
-}
-
-export interface HomepageReconcileResult {
-  mergedWorkingValue: Record<string, unknown>
-  mergedTopAds: TopAdItem[]
-  hasNonCrispConflict: boolean
-  conflictingFields: string[]
-  hasDirtyNonCrispDrafts: boolean
-  remoteNonCrispChanged: boolean
-}
-
-/**
- * Field-level reconciliation for `homepage_settings` non-Crisp fields when syncing with a
- * newer remote record (after saving the Crisp toggle or reloading from a 400/503 sync recovery):
- * - Unmodified non-Crisp fields adopt the latest remote value (never reverting other admins' edits).
- * - Locally modified non-Crisp fields untouched on remote are preserved cleanly as dirty drafts.
- * - Fields modified BOTH locally and remotely keep the local dirty draft AND report an explicit
- *   conflict (`hasNonCrispConflict = true`) so the UI enters conflict state and blocks overwrite.
- */
-export function reconcileHomepageNonCrispFields(
-  input: HomepageReconcileInput
-): HomepageReconcileResult {
-  const baseParts = splitHomepageDocument(input.baseValue)
-  const refParts = splitHomepageDocument(input.referenceValue ?? input.baseValue)
-  const workingParts = splitHomepageDocument(input.workingValue)
-  const remoteParts = splitHomepageDocument(input.remoteValue)
-
-  const baseTopAds = extractTopAdsFromHomepage(input.baseValue)
-  const remoteTopAds = extractTopAdsFromHomepage(input.remoteValue)
-  const localTopAdsChanged = canonicalJson(input.workingTopAds) !== canonicalJson(baseTopAds)
-  const remoteTopAdsChanged =
-    canonicalJson(refParts.node.top_ads ?? []) !== canonicalJson(remoteParts.node.top_ads ?? [])
-
-  const conflictingFields: string[] = []
-  let hasDirtyNonCrispDrafts = false
-  let remoteNonCrispChanged = remoteTopAdsChanged
-
-  let mergedTopAds: TopAdItem[]
-  if (localTopAdsChanged && remoteTopAdsChanged) {
-    conflictingFields.push('top_ads')
-    hasDirtyNonCrispDrafts = true
-    mergedTopAds = structuredClone(input.workingTopAds)
-  } else if (localTopAdsChanged) {
-    hasDirtyNonCrispDrafts = true
-    mergedTopAds = structuredClone(input.workingTopAds)
-  } else {
-    mergedTopAds = structuredClone(remoteTopAds)
-  }
-
-  const allFieldKeys = new Set<string>([
-    ...Object.keys(baseParts.node),
-    ...Object.keys(refParts.node),
-    ...Object.keys(workingParts.node),
-    ...Object.keys(remoteParts.node),
-  ])
-  allFieldKeys.delete('top_ads')
-  allFieldKeys.delete('crisp_enabled')
-
-  const mergedNode: Record<string, unknown> = {}
-  if (Object.prototype.hasOwnProperty.call(remoteParts.node, 'top_ads')) {
-    mergedNode.top_ads = structuredClone(remoteParts.node.top_ads)
-  }
-
-  for (const key of allFieldKeys) {
-    const localChanged = canonicalJson(baseParts.node[key]) !== canonicalJson(workingParts.node[key])
-    const remoteChanged = canonicalJson(refParts.node[key]) !== canonicalJson(remoteParts.node[key])
-    if (remoteChanged) {
-      remoteNonCrispChanged = true
-    }
-    if (localChanged && remoteChanged) {
-      conflictingFields.push(key)
-      hasDirtyNonCrispDrafts = true
-      if (Object.prototype.hasOwnProperty.call(workingParts.node, key)) {
-        mergedNode[key] = structuredClone(workingParts.node[key])
-      }
-    } else if (localChanged) {
-      hasDirtyNonCrispDrafts = true
-      if (Object.prototype.hasOwnProperty.call(workingParts.node, key)) {
-        mergedNode[key] = structuredClone(workingParts.node[key])
-      }
-    } else if (Object.prototype.hasOwnProperty.call(remoteParts.node, key)) {
-      mergedNode[key] = structuredClone(remoteParts.node[key])
-    }
-  }
-
-  mergedNode.crisp_enabled = extractCrispEnabledFromHomepage(input.remoteValue)
-
-  const mergedWorkingValue: Record<string, unknown> = remoteParts.enveloped
-    ? {
-        ...remoteParts.envelope,
-        data: mergedNode,
-      }
-    : mergedNode
-
-  return {
-    mergedWorkingValue,
-    mergedTopAds,
-    hasNonCrispConflict: conflictingFields.length > 0,
-    conflictingFields,
-    hasDirtyNonCrispDrafts,
-    remoteNonCrispChanged,
-  }
 }
 
 /**
@@ -2246,7 +1694,7 @@ export function applyTopAdsToHomepage(
   items: readonly TopAdItem[],
   livestream?: LivestreamSettings
 ): Record<string, unknown> {
-  const base = isPlainObject(value) ? { ...value } : {}
+  const base = omitFrozenContactChannelsFromHomepage(value)
   const serialized = items.map(item => ({
     ...(item.rawExtra ? structuredClone(item.rawExtra) : {}),
     text: item.text.trim(),

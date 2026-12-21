@@ -1,6 +1,7 @@
-import type { StaffGrant, StaffRole } from './admin-types'
+import type { StaffGrant, StaffRole, StaffSession } from './admin-types'
 
 export type NavSectionId = 'operations' | 'finance_data' | 'settings'
+export type StaffGrantOrSession = StaffGrant | StaffSession | null | undefined
 
 export interface NavPermissions {
   hasActiveGrant: boolean
@@ -31,6 +32,8 @@ export interface NavPermissions {
   canAccessAnalytics: boolean
   canAccessSettingsStaff: boolean
   canAccessSettingsStore: boolean
+  canReadContactChannels: boolean
+  canWriteContactChannels: boolean
   canOverrideStage1To3: boolean
   canOverrideStage4: boolean
   canExemptOcean: boolean
@@ -53,10 +56,39 @@ export function canAccessAnalytics(grant: StaffGrant | null | undefined): boolea
   return grant.pages.includes('tracking')
 }
 
+function extractActiveGrant(input: StaffGrantOrSession): StaffGrant | null {
+  if (!input) return null
+  if ('grant' in input) {
+    if (input.authenticated !== true || input.pending_access === true) return null
+    return input.grant?.enabled === true ? input.grant : null
+  }
+  return input.enabled === true ? input : null
+}
+
+export function canReadContactChannels(input: StaffGrantOrSession): boolean {
+  const grant = extractActiveGrant(input)
+  if (!grant) return false
+  if (grant.super_admin === true) return true
+  const pages = grant.pages || []
+  return pages.includes('store-settings') || pages.includes('contact-channels-edit')
+}
+
+export function canWriteContactChannels(input: StaffGrantOrSession): boolean {
+  const grant = extractActiveGrant(input)
+  if (!grant) return false
+  if (grant.super_admin === true) return true
+  const pages = grant.pages || []
+  return pages.includes('contact-channels-edit')
+}
+
 export function canAccessSettings(grant: StaffGrant | null | undefined): boolean {
   if (!grant?.enabled) return false
   if (grant.super_admin) return true
-  return grant.pages.includes('store-settings') || grant.pages.includes('email-log')
+  return (
+    grant.pages.includes('store-settings') ||
+    grant.pages.includes('email-log') ||
+    grant.pages.includes('contact-channels-edit')
+  )
 }
 
 export function resolveNavPermissions(grant: StaffGrant | null | undefined): NavPermissions {
@@ -90,6 +122,8 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessAnalytics: false,
       canAccessSettingsStaff: false,
       canAccessSettingsStore: false,
+      canReadContactChannels: false,
+      canWriteContactChannels: false,
       canOverrideStage1To3: false,
       canOverrideStage4: false,
       canExemptOcean: false,
@@ -117,6 +151,8 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const customers = superAdmin || pages.has('customers')
   const reviews = superAdmin || pages.has('reviews') || pages.has('product-reviews')
   const settingsStore = superAdmin || pages.has('store-settings') || pages.has('email-log')
+  const readContactChannels = superAdmin || pages.has('store-settings') || pages.has('contact-channels-edit')
+  const writeContactChannels = superAdmin || pages.has('contact-channels-edit')
 
   return {
     hasActiveGrant: true,
@@ -150,6 +186,8 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessAnalytics: analytics,
     canAccessSettingsStaff: superAdmin,
     canAccessSettingsStore: settingsStore,
+    canReadContactChannels: readContactChannels,
+    canWriteContactChannels: writeContactChannels,
     canOverrideStage1To3: superAdmin || role === 'supervisor' || role === 'admin',
     canOverrideStage4: superAdmin,
     canExemptOcean: superAdmin || grant.manage_payment_limit === true || role === 'admin',
@@ -163,7 +201,11 @@ export function getVisibleNavSections(grant: StaffGrant | null | undefined): Nav
   if (perms.canAccessFinance || perms.canAccessAnalytics) {
     sections.push('finance_data')
   }
-  if (perms.canAccessSettingsStaff || perms.canAccessSettingsStore) {
+  if (
+    perms.canAccessSettingsStaff ||
+    perms.canAccessSettingsStore ||
+    perms.canReadContactChannels
+  ) {
     sections.push('settings')
   }
   return sections

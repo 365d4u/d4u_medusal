@@ -9,6 +9,12 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import {
+  DEFAULT_CONTACT_CHANNELS_SETTINGS,
+  STAFF_PERMISSION_CODES,
+  validateContactChannelsSettings,
+  type ContactChannelsPrivateSettings,
+} from '@d4u/contracts'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
@@ -69,7 +75,7 @@ function createStrictPhase3MockMedusa() {
   const tokens: Record<
     string,
     {
-      role: 'superadmin' | 'staff_readonly' | 'store_readonly' | 'email_only'
+      role: 'superadmin' | 'staff_readonly' | 'store_readonly' | 'email_only' | 'contact_editor' | 'finance_only'
       userId: string
       email: string
       name: string
@@ -105,6 +111,18 @@ function createStrictPhase3MockMedusa() {
       email: 'maya@365d4u.com',
       name: 'Maya',
     },
+    tok_contact_editor: {
+      role: 'contact_editor',
+      userId: 'usr_chloe',
+      email: 'chloe@365d4u.com',
+      name: 'Chloe',
+    },
+    tok_finance_only: {
+      role: 'finance_only',
+      userId: 'usr_frank',
+      email: 'frank@365d4u.com',
+      name: 'Frank',
+    },
   }
 
   const state = {
@@ -131,6 +149,10 @@ function createStrictPhase3MockMedusa() {
     failConnectionsGet503Count: 0,
     failEmailLog503: false,
     expireNextEmailLog401: false,
+    // Contact channels hooks & captures
+    contactAdoptionWarning: null as string | null,
+    contactChannelsGetCount: 0,
+    capturedContactChannelPosts: [] as Array<{ status: number; body: Record<string, unknown> }>,
     // Request counters / captures
     overviewGetCount: 0,
     staffMeGetCount: 0,
@@ -151,6 +173,7 @@ function createStrictPhase3MockMedusa() {
     { id: 'reviews', label: 'Store reviews' },
     { id: 'product-reviews', label: 'Product comments' },
     { id: 'store-settings', label: 'Store settings' },
+    { id: 'contact-channels-edit', label: 'Edit contact channels' },
     { id: 'invoices', label: 'Invoices' },
     { id: 'custom-orders', label: 'Custom orders' },
     { id: 'orders', label: 'Orders' },
@@ -491,6 +514,48 @@ function createStrictPhase3MockMedusa() {
     blocked_words: ['fake', 'scam', 'spam'],
   }
 
+  let contactChannelsState: {
+    value: ContactChannelsPrivateSettings
+    source: 'inherited_homepage' | 'contact_channels'
+    updated_at: string | null
+    versionSeq: number
+  } = (() => {
+    const initial = structuredClone(DEFAULT_CONTACT_CHANNELS_SETTINGS)
+    initial.sms.pool = {
+      enabled: true,
+      cookie_days: 30,
+      numbers: [
+        {
+          id: 'sms_1',
+          phone: '+19298727151',
+          display: 'VIP Line +1 929-872-7151',
+          label: 'NYC Primary',
+          enabled: true,
+        },
+        {
+          id: 'sms_2',
+          phone: '+16173097363',
+          display: '+1 (617) 309-7363',
+          label: 'Boston Desk',
+          enabled: true,
+        },
+      ],
+    }
+    return {
+      value: initial,
+      source: 'inherited_homepage',
+      updated_at: null,
+      versionSeq: 1,
+    }
+  })()
+
+  const contactChannelsVersion = () =>
+    sha256Hex({
+      source: contactChannelsState.source,
+      seq: contactChannelsState.versionSeq,
+      value: contactChannelsState.value,
+    })
+
   const emailLogs = [
     {
       id: 'eml_01',
@@ -559,6 +624,8 @@ function createStrictPhase3MockMedusa() {
       if (email === 'ada@365d4u.com') return sendJson(200, { token: 'tok_staff_readonly' })
       if (email === 'sam@365d4u.com') return sendJson(200, { token: 'tok_store_readonly' })
       if (email === 'maya@365d4u.com') return sendJson(200, { token: 'tok_email_only' })
+      if (email === 'chloe@365d4u.com') return sendJson(200, { token: 'tok_contact_editor' })
+      if (email === 'frank@365d4u.com') return sendJson(200, { token: 'tok_finance_only' })
       return sendJson(401, { message: 'Invalid credentials' })
     }
 
@@ -613,6 +680,36 @@ function createStrictPhase3MockMedusa() {
           },
           auth_provider: 'feishu',
           iam_profile: { subject: 'iam_sub_maya', display_name: 'Maya', email: actor.email, avatar_url: null },
+          pages: staffPages,
+        })
+      }
+      if (actor.role === 'contact_editor') {
+        return sendJson(200, {
+          grant: {
+            enabled: true,
+            super_admin: false,
+            pages: ['contact-channels-edit'],
+            create_invoices: false,
+            manage_payment_limit: false,
+            custom_order_role: 'staff',
+          },
+          auth_provider: 'feishu',
+          iam_profile: { subject: 'iam_sub_chloe', display_name: 'Chloe', email: actor.email, avatar_url: null },
+          pages: staffPages,
+        })
+      }
+      if (actor.role === 'finance_only') {
+        return sendJson(200, {
+          grant: {
+            enabled: true,
+            super_admin: false,
+            pages: ['orders'],
+            create_invoices: false,
+            manage_payment_limit: false,
+            custom_order_role: 'finance',
+          },
+          auth_provider: 'feishu',
+          iam_profile: { subject: 'iam_sub_frank', display_name: 'Frank', email: actor.email, avatar_url: null },
           pages: staffPages,
         })
       }
@@ -715,6 +812,131 @@ function createStrictPhase3MockMedusa() {
       const allowed = new Set(['limit', 'offset', 'entity_type', 'entity_id', 'ad_id', 'utm_source'])
       if (keys.some(k => !allowed.has(k))) return sendJson(400, { code: 'INVALID_TRACKING_INPUT' })
       return sendJson(200, { attributions: trackingAttributions, count: trackingAttributions.length, limit: 25, offset: 0 })
+    }
+
+    // ---- Staff Directory & RBAC Endpoints (Wave 1 + contact-channels-edit) ----
+    if (pathname === '/admin/staff-access/directory' && method === 'GET') {
+      if (actor.role !== 'superadmin') return sendJson(403, { code: 'FORBIDDEN' })
+      if (state.failNextStaffGet503) {
+        state.failNextStaffGet503 = false
+        return sendJson(503, { code: 'UPSTREAM_UNAVAILABLE', message: 'Staff DB unavailable' })
+      }
+      return sendJson(200, {
+        revision: 'rev_p3_staff_1',
+        sync: {
+          upstreamProvider: 'feishu',
+          upstreamAppId: 'cli_p3_test',
+          directoryFresh: true,
+          departmentAccessEnabled: true,
+          snapshotAt: '2026-12-20T09:00:00.000Z',
+          lastSyncedAt: '2026-12-20T09:00:00.000Z',
+          lastTrustedAt: '2026-12-20T09:00:00.000Z',
+          nextSyncAt: '2026-12-20T10:00:00.000Z',
+          manualSyncAfter: null,
+          consecutiveFailures: 0,
+          lastError: null,
+          maxAgeSeconds: 86400,
+        },
+        departments: [
+          {
+            id: '0',
+            name: '365D HQ',
+            parentId: null,
+            directMemberCount: 2,
+            totalMemberCount: 2,
+            children: [],
+          },
+        ],
+        people: [
+          {
+            openId: 'ou_wilson',
+            name: 'Wilson Chen',
+            avatarUrl: null,
+            membershipsKnown: true,
+            departmentIds: ['0'],
+            ancestorDepartmentIds: [],
+          },
+          {
+            openId: 'ou_chloe',
+            name: 'Chloe Contact',
+            avatarUrl: null,
+            membershipsKnown: true,
+            departmentIds: ['0'],
+            ancestorDepartmentIds: [],
+          },
+        ],
+      })
+    }
+
+    if (pathname === '/admin/staff-access/roles' && method === 'GET') {
+      if (actor.role !== 'superadmin') return sendJson(403, { code: 'FORBIDDEN' })
+      return sendJson(200, {
+        revision: 'rev_p3_staff_1',
+        roles: [
+          {
+            id: 'role_contact_ops',
+            name: '联系渠道运营',
+            description: '管理官网联系渠道与号码池',
+            permissions: ['contact-channels-edit'],
+            subjects: [{ type: 'person', id: 'ou_chloe' }],
+          },
+        ],
+        permissionCodes: STAFF_PERMISSION_CODES,
+      })
+    }
+
+    if (pathname === '/admin/staff-access/employees' && method === 'GET') {
+      if (actor.role !== 'superadmin') return sendJson(403, { code: 'FORBIDDEN' })
+      return sendJson(200, {
+        revision: 'rev_p3_staff_1',
+        self: actor.userId,
+        employees: [
+          {
+            openId: 'ou_wilson',
+            name: 'Wilson Chen',
+            avatarUrl: null,
+            membershipsKnown: true,
+            departmentIds: ['0'],
+            ancestorDepartmentIds: [],
+            roleIds: [],
+            directGrant: { isSuperAdmin: true, permissions: [] },
+            userId: 'usr_wilson',
+            lastLoginAt: '2026-12-20T08:50:00.000Z',
+            permissionVersion: 1,
+            status: 'active',
+            effective: {
+              enabled: true,
+              isSuperAdmin: true,
+              permissions: [...STAFF_PERMISSION_CODES],
+              sources: {
+                'contact-channels-edit': [{ type: 'super_admin' }],
+              },
+            },
+          },
+          {
+            openId: 'ou_chloe',
+            name: 'Chloe Contact',
+            avatarUrl: null,
+            membershipsKnown: true,
+            departmentIds: ['0'],
+            ancestorDepartmentIds: [],
+            roleIds: ['role_contact_ops'],
+            directGrant: { isSuperAdmin: false, permissions: [] },
+            userId: 'usr_chloe',
+            lastLoginAt: '2026-12-20T08:40:00.000Z',
+            permissionVersion: 1,
+            status: 'active',
+            effective: {
+              enabled: true,
+              isSuperAdmin: false,
+              permissions: ['contact-channels-edit'],
+              sources: {
+                'contact-channels-edit': [{ type: 'person', roleId: 'role_contact_ops' }],
+              },
+            },
+          },
+        ],
+      })
     }
 
     // ---- Staff Access Endpoints ----
@@ -859,6 +1081,84 @@ function createStrictPhase3MockMedusa() {
         return sendJson(200, { user_id: directUser.id, grant: nextGrant })
       }
       return sendJson(400, { message: 'Administrator account not found' })
+    }
+
+    // ---- Contact Channels Endpoints (Item 372 Frozen Wave 1 Contract) ----
+    if (pathname === '/admin/store-management/contact-channels' && method === 'GET') {
+      state.contactChannelsGetCount++
+      if (
+        actor.role !== 'superadmin' &&
+        actor.role !== 'store_readonly' &&
+        actor.role !== 'contact_editor'
+      ) {
+        return sendJson(403, { code: 'FORBIDDEN', message: 'Forbidden' })
+      }
+      return sendJson(200, {
+        value: structuredClone(contactChannelsState.value),
+        version: contactChannelsVersion(),
+        source: contactChannelsState.source,
+        updated_at: contactChannelsState.updated_at,
+        adoption_warning: state.contactAdoptionWarning,
+      })
+    }
+
+    if (pathname === '/admin/store-management/contact-channels' && method === 'POST') {
+      if (actor.role !== 'superadmin' && actor.role !== 'contact_editor') {
+        return sendJson(403, { code: 'FORBIDDEN', message: 'Forbidden' })
+      }
+      const body = await readJsonBody(req)
+      const currentVer = contactChannelsVersion()
+      if (typeof body.revision !== 'string' || !('value' in body) || Object.keys(body).length !== 2) {
+        state.capturedContactChannelPosts.push({ status: 400, body })
+        return sendJson(400, { message: 'Provide revision and value for contact settings.' })
+      }
+      if (body.revision !== currentVer) {
+        state.capturedContactChannelPosts.push({ status: 409, body })
+        return sendJson(409, {
+          code: 'CONFIG_CHANGED',
+          message: 'Contact settings changed. Reload before saving.',
+          revision: currentVer,
+        })
+      }
+      if (state.contactAdoptionWarning) {
+        state.capturedContactChannelPosts.push({ status: 409, body })
+        return sendJson(409, {
+          code: 'ADOPTION_BLOCKED',
+          message: state.contactAdoptionWarning,
+          revision: currentVer,
+        })
+      }
+      let normalized: ContactChannelsPrivateSettings
+      try {
+        normalized = validateContactChannelsSettings(body.value)
+      } catch (err) {
+        state.capturedContactChannelPosts.push({ status: 400, body })
+        return sendJson(400, { message: err instanceof Error ? err.message : 'Invalid contact settings.' })
+      }
+      for (const poolKey of ['sms', 'whatsapp'] as const) {
+        const oldNums = contactChannelsState.value[poolKey].pool.numbers
+        for (const nextRow of normalized[poolKey].pool.numbers) {
+          const prevRow = oldNums.find(n => n.id === nextRow.id)
+          if (prevRow && prevRow.phone !== nextRow.phone) {
+            state.capturedContactChannelPosts.push({ status: 400, body })
+            return sendJson(400, { message: `Use a new ${poolKey} ID when changing a phone number.` })
+          }
+        }
+      }
+      contactChannelsState = {
+        value: normalized,
+        source: 'contact_channels',
+        updated_at: new Date().toISOString(),
+        versionSeq: contactChannelsState.versionSeq + 1,
+      }
+      state.capturedContactChannelPosts.push({ status: 200, body })
+      return sendJson(200, {
+        value: structuredClone(contactChannelsState.value),
+        version: contactChannelsVersion(),
+        source: contactChannelsState.source,
+        updated_at: contactChannelsState.updated_at,
+        adoption_warning: null,
+      })
     }
 
     // ---- Store Management Endpoints (Strict RBAC + Revision Checks!) ----
@@ -1034,14 +1334,31 @@ function createStrictPhase3MockMedusa() {
     return sendJson(404, { code: 'NOT_FOUND', message: `Unhandled mock path ${method} ${pathname}` })
   })
 
-  return { server, state, staffUsers, websiteStore }
+  return {
+    server,
+    state,
+    staffUsers,
+    websiteStore,
+    mutateContactChannelsRemotely(updater: (val: ContactChannelsPrivateSettings) => void) {
+      updater(contactChannelsState.value)
+      contactChannelsState.versionSeq += 1
+      contactChannelsState.source = 'contact_channels'
+      contactChannelsState.updated_at = new Date().toISOString()
+    },
+  }
 }
 
 test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', async t => {
   mkdirSync(SCREENSHOT_DIR, { recursive: true })
   const mockPort = await getFreePort()
   const adminPort = await getFreePort()
-  const { server: mockServer, state, staffUsers, websiteStore } = createStrictPhase3MockMedusa()
+  const {
+    server: mockServer,
+    state,
+    staffUsers,
+    websiteStore,
+    mutateContactChannelsRemotely,
+  } = createStrictPhase3MockMedusa()
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
@@ -1178,186 +1495,44 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await assertVisualHealth('tracking-r2')
     })
 
-    await t.test('2. Staff IAM: P0-1 no superadmin bleed, P1-1 explicit bind, P0-2 concurrent/corrupted/refresh guards', async () => {
-      // P0-2: Corrupted user (missing `grant` property) cannot be edited!
-      state.omitAdaGrantInNextGet = true
+    await t.test('2. Staff Directory & RBAC: 503 recovery & contact-channels-edit permission catalog in /settings/staff', async () => {
+      // 503 error state recovers cleanly on retry
+      state.failNextStaffGet503 = true
       await page.goto(`${baseUrl}/settings/staff`, { waitUntil: 'networkidle' })
-      await page.click('[data-testid="staff-tab-users"]')
-      await page.waitForSelector('[data-testid="staff-corrupted-grant-badge"]')
+      await page.waitForSelector('[data-testid="staff-load-error"]')
+      await page.click('[data-testid="staff-error-retry-btn"]')
+      await page.waitForSelector('[data-testid="directory-sync-bar"]')
+
+      // Verify the new `contact-channels-edit` permission is registered & checked on role_contact_ops
+      await page.waitForSelector('[data-testid="role-perm-checkbox-contact-channels-edit"]')
       assert.equal(
-        await page.locator('[data-testid="staff-user-edit-btn-usr_ada"]').isDisabled(),
-        true,
-        'Corrupted user without grant property must have edit button disabled'
+        await page.locator('[data-testid="role-perm-checkbox-contact-channels-edit"]').getAttribute('data-state'),
+        'checked'
       )
 
-      // Reload clean list
-      await page.click('[data-testid="staff-refresh-btn"]')
-      await page.waitForTimeout(200)
-      await page.click('[data-testid="staff-tab-iam"]')
-
-      // P0-1 & P1-1: Open pending Luna -> switch to iam_bind -> save is disabled before picking user -> pick Wilson -> switch back to iam_create -> MUST NOT inherit Wilson's superadmin!
-      await page.click('[data-testid="iam-edit-btn-iam_pending_luna"]')
-      await page.waitForSelector('[data-testid="staff-permission-sheet"]')
-      await page.click('[data-testid="staff-mode-iam-bind"]')
-      assert.equal(
-        await page.locator('[data-testid="staff-save-btn"]').isDisabled(),
-        true,
-        'Save must stay disabled in iam_bind until target user is explicitly selected'
-      )
-      await page.click('[data-testid="staff-bind-user-select"]')
-      await page.getByRole('option', { name: /Wilson Chen/ }).click()
-      // Switch back to iam_create -> superadmin MUST be unchecked and pages empty!
-      await page.click('[data-testid="staff-mode-iam-create"]')
-      const superChecked = await page.locator('[data-testid="staff-toggle-superadmin"]').getAttribute('data-state')
-      assert.equal(superChecked, 'unchecked', 'P0-1: switching back to iam_create must NEVER inherit Wilson super_admin')
-
-      // Check 2 pages only, capture 2x DPR Staff screenshot, then save
-      await page.click('[data-testid="staff-page-checkbox-orders"]')
-      await page.click('[data-testid="staff-page-checkbox-tracking"]')
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.waitForTimeout(120)
       await page.screenshot({ path: STAFF_SCREENSHOT, fullPage: false })
-
-      // P0-2: Inject 503 on post-save refresh -> sheet MUST still close immediately so duplicate POST is impossible!
-      state.failNextStaffGet503 = false // let preflight GET succeed first
-      await page.click('[data-testid="staff-save-btn"]')
-      await page.waitForSelector('[data-testid="staff-permission-sheet"]', { state: 'detached' })
-      assert.equal(state.capturedStaffPosts.length, 1)
-      assert.equal(state.capturedStaffPosts[0].status, 200)
-      assert.equal(state.capturedStaffPosts[0].body.create_new_user, true, 'P0 CAS: iam_create must send create_new_user=true')
-      assert.equal(state.capturedStaffPosts[0].body.expected_binding_user_id, null, 'P0 CAS: iam_create must send expected_binding_user_id=null')
-      assert.equal(state.capturedStaffPosts[0].body.super_admin, false, 'P0-1: payload super_admin must be false')
-      assert.deepEqual(state.capturedStaffPosts[0].body.pages, ['orders', 'tracking'])
-      assert.equal(state.capturedStaffPosts[0].body.custom_order_role, 'staff')
-
-      // P1-A: Preflight returning missing `grant` on iam_create (Kevin) MUST NOT crash page; shows error + Retry!
-      await page.click('[data-testid="iam-edit-btn-iam_pending_kevin"]')
-      await page.waitForSelector('[data-testid="staff-permission-sheet"]')
-      state.omitKevinGrantInNextGet = true
-      await page.click('[data-testid="staff-save-btn"]')
-      await page.waitForSelector('[data-testid="staff-sheet-error"]')
-      await page.waitForSelector('[data-testid="staff-sheet-retry-btn"]')
-      assert.equal(state.capturedStaffPosts.length, 1, 'P1-A: preflight missing Kevin grant must send 0 POST')
-      // Recover via local Retry button inside sheet
-      await page.click('[data-testid="staff-sheet-retry-btn"]')
-      await page.waitForTimeout(200)
-      await page.keyboard.press('Escape')
-      await page.waitForTimeout(150)
-
-      // P1-A: Preflight returning missing `grant` on iam_bind (Ada) MUST NOT crash page; shows error + Retry!
-      await page.click('[data-testid="iam-edit-btn-iam_pending_kevin"]')
-      await page.waitForSelector('[data-testid="staff-permission-sheet"]')
-      await page.click('[data-testid="staff-mode-iam-bind"]')
-      await page.click('[data-testid="staff-bind-user-select"]')
-      await page.getByRole('option', { name: /Ada Lin/ }).click()
-      state.omitAdaGrantInNextGet = true
-      await page.click('[data-testid="staff-save-btn"]')
-      await page.waitForSelector('[data-testid="staff-sheet-error"]')
-      await page.waitForSelector('[data-testid="staff-sheet-retry-btn"]')
-      assert.equal(state.capturedStaffPosts.length, 1, 'P1-A: preflight missing Ada grant must send 0 POST')
-      await page.click('[data-testid="staff-sheet-retry-btn"]')
-      await page.waitForTimeout(200)
-      await page.keyboard.press('Escape')
-      await page.waitForTimeout(150)
-
-      // P0-2: Concurrent bind conflict caught on preflight GET before POST!
-      await page.click('[data-testid="iam-edit-btn-iam_pending_kevin"]')
-      await page.waitForSelector('[data-testid="staff-permission-sheet"]')
-      state.simulateConcurrentBindOnPreflight = true
-      await page.click('[data-testid="staff-save-btn"]')
-      await page.waitForSelector('[data-testid="staff-sheet-error"]')
-      assert.equal(state.capturedStaffPosts.length, 1, 'P0-2: concurrent bind conflict must abort POST')
-      await page.keyboard.press('Escape')
-      await page.waitForTimeout(150)
-
-      // P0 CAS (Dual-Context Interleaved Concurrency):
-      // Wilson clicks Save (iam_create) on `iam_pending_race`; we hold Wilson's preflight GET response
-      // AFTER it read `user_id=null`. Meanwhile Sam Super (Context B) binds `iam_pending_race` to Ada!
-      // When Wilson's preflight releases, Wilson sends `create_new_user: true, expected_binding_user_id: null`;
-      // backend MUST reject with 409 Conflict, Wilson sees 409 error in open sheet, and Ada's grant stays intact!
-      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-      const pageB = await contextB.newPage()
-      pageB.setDefaultTimeout(10_000)
-      const pageBErrors: string[] = []
-      pageB.on('pageerror', err => pageBErrors.push(err.message))
-      try {
-        await pageB.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
-        const toggleB = pageB.locator('[data-testid="login-emergency-password-toggle"]')
-        if ((await toggleB.count()) > 0 && (await pageB.locator('#login-email').count()) === 0) {
-          await toggleB.click()
-          await pageB.waitForSelector('#login-email')
-        }
-        await pageB.fill('#login-email', 'sam.super@365d4u.com')
-        await pageB.fill('#login-password', 'secret123')
-        await pageB.click('[data-testid="login-submit"]')
-        await pageB.waitForURL(u => !u.pathname.startsWith('/login'))
-        await pageB.goto(`${baseUrl}/settings/staff`, { waitUntil: 'networkidle' })
-
-        // Both superadmins open pending `iam_pending_race`
-        await page.click('[data-testid="iam-edit-btn-iam_pending_race"]')
-        await page.waitForSelector('[data-testid="staff-permission-sheet"]')
-        await pageB.click('[data-testid="iam-edit-btn-iam_pending_race"]')
-        await pageB.waitForSelector('[data-testid="staff-permission-sheet"]')
-
-        // Arm hold on Wilson's preflight GET
-        state.heldStaffGetCapturedPromise = new Promise<void>(resolve => {
-          state.heldStaffGetCapturedResolve = resolve
-        })
-        state.holdNextStaffGetForUser = 'usr_wilson'
-        await page.click('[data-testid="staff-save-btn"]')
-        await state.heldStaffGetCapturedPromise
-
-        // While Wilson's preflight GET is held (already read user_id=null), Sam binds Chloe Race -> Ada!
-        await pageB.click('[data-testid="staff-mode-iam-bind"]')
-        await pageB.click('[data-testid="staff-bind-user-select"]')
-        await pageB.getByRole('option', { name: /Ada Lin/ }).click()
-        await pageB.click('[data-testid="staff-save-btn"]')
-        await pageB.waitForSelector('[data-testid="staff-permission-sheet"]', { state: 'detached' })
-
-        // Release Wilson's stale preflight -> Wilson sends POST with CAS fields -> Backend returns 409!
-        state.heldStaffGetRelease?.()
-        await page.waitForSelector('[data-testid="staff-sheet-error"]')
-        const conflictText = await page.locator('[data-testid="staff-sheet-error"]').innerText()
-        assert.ok(conflictText.includes('409'), `P0 CAS: expected 409 conflict banner, got: ${conflictText}`)
-        assert.equal(await page.locator('[data-testid="staff-save-btn"]').isDisabled(), true, 'P0 CAS: stale save must stay disabled after 409')
-        const lastPost = state.capturedStaffPosts[state.capturedStaffPosts.length - 1]
-        assert.equal(lastPost.status, 409, 'P0 CAS: second interleaved write must be rejected with 409')
-        const adaRecord = staffUsers.find(u => u.id === 'usr_ada')
-        assert.deepEqual(
-          adaRecord?.grant.pages,
-          ['orders', 'custom-orders', 'tracking'],
-          'P0 CAS: Ada page permissions MUST remain intact and NOT be overwritten by []!'
-        )
-        assert.deepEqual(pageBErrors, [])
-        await page.keyboard.press('Escape')
-        await page.waitForTimeout(150)
-      } finally {
-        await contextB.close()
-      }
-
-      // P1-6: Refresh 503 must show '—' instead of '0' or '所有 IAM 身份均已开通'
-      state.failNextStaffGet503 = true
-      await page.click('[data-testid="staff-refresh-btn"]')
-      await page.waitForSelector('[data-testid="staff-load-error"]')
-      const pendingCard = await page.locator('[data-testid="staff-kpi-pending"]').innerText()
-      assert.ok(pendingCard.includes('—'), `P1-6: expected '—' on error, got ${pendingCard}`)
-      assert.ok(!pendingCard.includes('所有 IAM 身份均已开通'), 'P1-6: must not claim all provisioned on 503')
-
       await assertVisualHealth('staff-r2')
     })
 
-    await t.test('3. Store Settings & Email Log: P0-3, P1-4, P1-5 no-loop, P1-8 extra fields, P1-9 drafts & locale, P2-2 mask, P2-3 401', async () => {
+    await t.test('3. Store Settings & Email Log: P0-3, P1-4, P1-5 no-loop, P1-8 extra fields, P1-9 drafts & locale, jump cards, P2-2 mask, P2-3 401', async () => {
       // P1-4: Non-superadmin with store-settings + reviews sees read-only alerts and disabled Save buttons (0 POSTs!)
       await signIn('sam@365d4u.com')
       await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
       await page.waitForSelector('[data-testid="store-website-readonly-alert"]')
-      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
-      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').isDisabled(), true)
-      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'false')
-      assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
-      assert.match(
-        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
-        /已关闭|Disabled/
+      // Item 372: Old Crisp & SMS editors MUST be retired from /settings/store; compact jump cards replace them!
+      assert.equal(await page.locator('[data-testid="crisp-toggle-card"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="sms-rotation-editor"]').count(), 0)
+      await page.waitForSelector('[data-testid="store-contact-live-chat-jump-card"]')
+      await page.waitForSelector('[data-testid="store-contact-sms-jump-card"]')
+      assert.equal(
+        await page.locator('[data-testid="store-jump-contact-live-chat"]').getAttribute('href'),
+        '/settings/contact-channels#live-chat'
+      )
+      assert.equal(
+        await page.locator('[data-testid="store-jump-contact-sms"]').getAttribute('href'),
+        '/settings/contact-channels#sms'
       )
       assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
       assert.equal(await page.locator('#livestream-enabled').isDisabled(), true)
@@ -1376,6 +1551,8 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       // Reload valid website settings
       await page.click('[data-testid="store-website-corrupted-retry-btn"]')
       await page.waitForSelector('[data-testid="top-ads-editor-card"]')
+      assert.equal(await page.locator('[data-testid="crisp-toggle-card"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="sms-rotation-editor"]').count(), 0)
       const getsBeforeLocale = state.websiteGetCount
       assert.equal(await page.locator('#livestream-enabled').getAttribute('aria-checked'), 'false')
       await page.click('#livestream-enabled')
@@ -1403,11 +1580,15 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       assert.equal(state.websiteGetCount, getsBeforeLocale, 'P1-9: locale switch must not refetch website settings')
       assert.equal(await page.locator('[data-testid="top-ad-text-0"]').inputValue(), 'VIP Express Insured Shipping')
 
-      // P1-8: Save preserves unknown fields `id` and `color`!
+      // P1-8 + Item 372: Save preserves unknown fields `id` and `color` AND omits frozen crisp_enabled / sms_rotation!
       await page.click('[data-testid="top-ads-save-btn"]')
       await page.waitForTimeout(250)
       assert.equal(state.capturedWebsitePosts.length, 1)
       const homepage = state.capturedWebsitePosts[0].value as { data: Record<string, unknown> }
+      assert.equal(Object.prototype.hasOwnProperty.call(homepage, 'crisp_enabled'), false)
+      assert.equal(Object.prototype.hasOwnProperty.call(homepage, 'sms_rotation'), false)
+      assert.equal(Object.prototype.hasOwnProperty.call(homepage.data, 'crisp_enabled'), false)
+      assert.equal(Object.prototype.hasOwnProperty.call(homepage.data, 'sms_rotation'), false)
       assert.deepEqual(homepage.data.livestream, live)
       assert.equal(await page.locator('#livestream-url').inputValue(), live.url)
       const savedAds = ((state.capturedWebsitePosts[0].value as Record<string, unknown>).data as Record<string, unknown>)
@@ -1459,436 +1640,6 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       assert.equal(await page.locator('[data-testid="top-ad-text-0"]').inputValue(), 'UNSAVED draft banner')
       await page.click('[data-testid="website-conflict-accept-remote-btn"]')
       assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'remote-updated@365d4u.com')
-
-      // Item 314: Crisp Live Chat toggle (default OFF -> ON + save preserves unsaved top_ad draft -> reload persists -> OFF + save -> 400 conflict + reload!)
-      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'false')
-      assert.match(
-        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
-        /已关闭|Disabled/
-      )
-      // Edit an unsaved top_ad draft first to verify Crisp save preserves it!
-      await page.fill('[data-testid="top-ad-text-0"]', 'Draft preserved across Crisp toggle')
-      await page.click('[data-testid="crisp-enabled-switch"]')
-      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'true')
-      const postsBeforeCrispOn = state.capturedWebsitePosts.length
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForFunction(() => {
-        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
-        return /已开启|Enabled/.test(badge)
-      })
-      assert.equal(state.capturedWebsitePosts.length, postsBeforeCrispOn + 1)
-      assert.deepEqual(state.capturedWebsitePosts[postsBeforeCrispOn].value, {
-        data: { crisp_enabled: true },
-      })
-      // Unsaved top_ad draft MUST remain intact after saving Crisp toggle!
-      assert.equal(
-        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
-        'Draft preserved across Crisp toggle',
-        'Item 314: saving Crisp toggle must preserve unsaved top_ads draft'
-      )
-
-      // Reload page -> Crisp toggle persists ON!
-      await page.reload({ waitUntil: 'networkidle' })
-      await page.waitForSelector('[data-testid="crisp-toggle-card"]')
-      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'true')
-      assert.match(
-        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
-        /已开启|Enabled/
-      )
-
-      // Toggle OFF -> save with latest revision -> persists OFF!
-      await page.click('[data-testid="crisp-enabled-switch"]')
-      const postsBeforeCrispOff = state.capturedWebsitePosts.length
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForFunction(() => {
-        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
-        return /已关闭|Disabled/.test(badge)
-      })
-      assert.equal(state.capturedWebsitePosts.length, postsBeforeCrispOff + 1)
-      assert.deepEqual(state.capturedWebsitePosts[postsBeforeCrispOff].value, {
-        data: { crisp_enabled: false },
-      })
-
-      // Version conflict (HTTP 400) + P1-B: reload preserves unsaved top_ads & contact_email drafts!
-      await page.fill('[data-testid="top-ad-text-0"]', 'Unsaved Banner 400')
-      await page.fill('[data-testid="hp-field-contact_email"]', 'unsaved400@365d4u.com')
-      websiteStore.homepage_settings = {
-        ...websiteStore.homepage_settings,
-        data: {
-          ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
-          crisp_enabled: true,
-        },
-      }
-      await page.click('[data-testid="crisp-enabled-switch"]')
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForSelector('[data-testid="crisp-toggle-error"]')
-      await page.waitForSelector('[data-testid="crisp-toggle-conflict-reload-btn"]')
-      await page.click('[data-testid="crisp-toggle-conflict-reload-btn"]')
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="crisp-toggle-error"]') === null
-      )
-      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'true')
-      assert.match(
-        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
-        /已开启|Enabled/
-      )
-      assert.equal(
-        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
-        'Unsaved Banner 400',
-        'P1-B: 400 conflict reload MUST preserve unsaved top_ads draft'
-      )
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'unsaved400@365d4u.com',
-        'P1-B: 400 conflict reload MUST preserve unsaved contact_email draft'
-      )
-
-      // Reset drafts cleanly before next P1-A / P1-B / P2-1 scenarios
-      await page.click('[data-testid="top-ads-reset-btn"]')
-
-      // P1-A (Non-overlapping): local edits ONLY top_ads; between Crisp POST and follow-up GET,
-      // another admin updates contact_email -> frontend adopts remote email, preserves top_ads draft,
-      // and subsequent Save Settings does NOT revert remote contact_email!
-      await page.fill('[data-testid="top-ad-text-0"]', 'Local Banner NonOverlap')
-      state.onAfterHomepagePost = () => {
-        websiteStore.homepage_settings = {
-          ...websiteStore.homepage_settings,
-          data: {
-            ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
-            contact_email: 'other-admin-live@365d4u.com',
-          },
-        }
-      }
-      await page.click('[data-testid="crisp-enabled-switch"]') // true -> false
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForFunction(() => {
-        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
-        return /已关闭|Disabled/.test(badge)
-      })
-      assert.equal(
-        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
-        'Local Banner NonOverlap',
-        'P1-A: local top_ads draft must be preserved'
-      )
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'other-admin-live@365d4u.com',
-        'P1-A: untouched contact_email MUST sync to remote latest value'
-      )
-      // Save Settings now -> remote contact_email MUST NOT be reverted!
-      await page.click('[data-testid="top-ads-save-btn"]')
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="top-ads-dirty-badge"]') === null
-      )
-      assert.equal(
-        ((websiteStore.homepage_settings.data as Record<string, unknown>) || {}).contact_email,
-        'other-admin-live@365d4u.com',
-        'P1-A: saving top_ads must NEVER overwrite another admin email change'
-      )
-
-      // P1-A (Overlapping): local edits contact_email AND remote edits contact_email between POST and GET ->
-      // local dirty draft preserved, explicit conflict banner shown, Save Settings hard-blocked!
-      await page.fill('[data-testid="hp-field-contact_email"]', 'local-overlap@365d4u.com')
-      state.onAfterHomepagePost = () => {
-        websiteStore.homepage_settings = {
-          ...websiteStore.homepage_settings,
-          data: {
-            ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
-            contact_email: 'remote-overlap@365d4u.com',
-          },
-        }
-      }
-      await page.click('[data-testid="crisp-enabled-switch"]') // false -> true
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForSelector('[data-testid="website-remote-conflict-alert"]')
-      await page.waitForSelector('[data-testid="crisp-homepage-conflict-notice"]')
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'local-overlap@365d4u.com',
-        'P1-A overlap: local edited email draft must be preserved'
-      )
-      assert.equal(
-        await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(),
-        true,
-        'P1-A overlap: Save Settings must be blocked until conflict is resolved'
-      )
-      // R2 P1 Path 2: While homepage conflict is unresolved after Crisp POST/GET race,
-      // Crisp switch & Save Toggle MUST stay disabled so a second toggle CANNOT clear conflict or overwrite remote!
-      assert.equal(
-        await page.locator('[data-testid="crisp-enabled-switch"]').isDisabled(),
-        true,
-        'R2 P1 Path 2: Crisp switch must be disabled while homepage conflict is unresolved'
-      )
-      assert.equal(
-        await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(),
-        true,
-        'R2 P1 Path 2: Crisp Save Toggle must be disabled while homepage conflict is unresolved'
-      )
-      assert.equal(
-        ((websiteStore.homepage_settings.data as Record<string, unknown>) || {}).contact_email,
-        'remote-overlap@365d4u.com'
-      )
-      await page.click('[data-testid="website-conflict-accept-remote-btn"]')
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'remote-overlap@365d4u.com'
-      )
-      assert.equal(
-        await page.locator('[data-testid="crisp-homepage-conflict-notice"]').count(),
-        0,
-        'R2 P1: conflict notice clears once user resolves homepage conflict'
-      )
-      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').isDisabled(), false)
-
-      // R2 P1 Path 1: Local + remote edit contact_email, save waterfall_ads -> homepage conflict appears;
-      // Crisp switch & Save Toggle MUST be disabled (cannot clear conflict or enable overwrite of remote email)!
-      await page.fill('[data-testid="hp-field-contact_email"]', 'local-wf-conflict@365d4u.com')
-      websiteStore.homepage_settings = {
-        ...websiteStore.homepage_settings,
-        data: {
-          ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
-          contact_email: 'remote-wf-conflict@365d4u.com',
-        },
-      }
-      await page.click('[data-testid="website-section-btn-waterfall_ads"]')
-      await page.locator('[data-testid="store-section-website"] textarea').fill('{"items":["wf_r2_p1"]}')
-      await page.locator('[data-testid="store-section-website"] button:has-text("Save Section"), [data-testid="store-section-website"] button:has-text("保存配置")').click()
-      await page.waitForSelector('[data-testid="crisp-homepage-conflict-notice"]')
-      await page.click('[data-testid="website-section-btn-homepage_settings"]')
-      await page.waitForSelector('[data-testid="website-remote-conflict-alert"]')
-      assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
-      assert.equal(
-        await page.locator('[data-testid="crisp-enabled-switch"]').isDisabled(),
-        true,
-        'R2 P1 Path 1: Crisp switch must be disabled when waterfall_ads save reveals homepage conflict'
-      )
-      assert.equal(
-        await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(),
-        true,
-        'R2 P1 Path 1: Crisp Save Toggle must be disabled when waterfall_ads save reveals homepage conflict'
-      )
-      assert.equal(
-        ((websiteStore.homepage_settings.data as Record<string, unknown>) || {}).contact_email,
-        'remote-wf-conflict@365d4u.com'
-      )
-      await page.click('[data-testid="website-conflict-accept-remote-btn"]')
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'remote-wf-conflict@365d4u.com'
-      )
-
-      // P1-B (503 on follow-up GET after Crisp POST 200):
-      // Keeps editor & drafts mounted (NO store-website-load-error, NO misleading saved toast),
-      // blocks saves until Resync succeeds, and Resync preserves all unsaved drafts!
-      await page.fill('[data-testid="top-ad-text-0"]', 'Draft Across 503 Resync')
-      await page.fill('[data-testid="hp-field-contact_email"]', 'draft503@365d4u.com')
-      state.failNextWebsiteGet503Count = 1
-      await page.click('[data-testid="crisp-enabled-switch"]') // true -> false
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForSelector('[data-testid="crisp-toggle-sync-error"]')
-      assert.equal(
-        await page.locator('[data-testid="store-website-load-error"]').count(),
-        0,
-        'P1-B 503: must NOT unmount website editor with load-error banner'
-      )
-      assert.equal(
-        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
-        'Draft Across 503 Resync',
-        'P1-B 503: unsaved top_ads draft must stay intact'
-      )
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'draft503@365d4u.com',
-        'P1-B 503: unsaved contact_email draft must stay intact'
-      )
-      assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
-      assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
-      await page.click('[data-testid="crisp-toggle-resync-btn"]')
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="crisp-toggle-sync-error"]') === null
-      )
-      assert.equal(
-        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
-        'Draft Across 503 Resync',
-        'P1-B 503 resync: unsaved top_ads draft must survive resync'
-      )
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'draft503@365d4u.com',
-        'P1-B 503 resync: unsaved contact_email draft must survive resync'
-      )
-      assert.match(
-        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
-        /已关闭|Disabled/
-      )
-
-      // R2 P2: Follow-up GET after Crisp POST 200 returns HTTP 200 with missing homepage_settings.value ->
-      // MUST enter the draft-preserving sync-failure flow (NO corrupted card replacing editor, drafts preserved across Resync)!
-      await page.fill('[data-testid="top-ad-text-0"]', 'Draft Across 200 Corrupt')
-      await page.fill('[data-testid="hp-field-contact_email"]', 'draft200corrupt@365d4u.com')
-      state.omitHomepageValueInNextGet = true
-      await page.click('[data-testid="crisp-enabled-switch"]') // false -> true
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForSelector('[data-testid="crisp-toggle-sync-error"]')
-      assert.equal(
-        await page.locator('[data-testid="store-website-corrupted-card"]').count(),
-        0,
-        'R2 P2: 200 missing value on post-POST resync must NOT replace editor with corrupted card'
-      )
-      assert.equal(
-        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
-        'Draft Across 200 Corrupt',
-        'R2 P2: unsaved top_ads draft must stay intact on 200 missing-value resync'
-      )
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'draft200corrupt@365d4u.com',
-        'R2 P2: unsaved contact_email draft must stay intact on 200 missing-value resync'
-      )
-      assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
-      assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
-      await page.click('[data-testid="crisp-toggle-resync-btn"]')
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="crisp-toggle-sync-error"]') === null
-      )
-      assert.equal(
-        await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
-        'Draft Across 200 Corrupt',
-        'R2 P2: unsaved top_ads draft must survive Resync recovery'
-      )
-      assert.equal(
-        await page.locator('[data-testid="hp-field-contact_email"]').inputValue(),
-        'draft200corrupt@365d4u.com',
-        'R2 P2: unsaved contact_email draft must survive Resync recovery'
-      )
-      assert.match(
-        (await page.locator('[data-testid="crisp-toggle-status-badge"]').textContent()) || '',
-        /已开启|Enabled/
-      )
-      // Toggle back OFF cleanly so subsequent P2-1 assertions start from crisp_enabled=false
-      await page.click('[data-testid="crisp-enabled-switch"]')
-      await page.click('[data-testid="crisp-toggle-save-btn"]')
-      await page.waitForFunction(() => {
-        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
-        return /已关闭|Disabled/.test(badge)
-      })
-
-      // P2-1 (Decoupled Crisp switch draft vs non-Crisp saves):
-      // 1) Toggle Crisp ON (unsaved!), then click Save Settings on homepage_settings ->
-      //    server keeps crisp_enabled: false AND local unsaved Crisp switch draft stays ON!
-      await page.click('[data-testid="crisp-enabled-switch"]')
-      assert.equal(await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'), 'true')
-      await page.click('[data-testid="top-ads-save-btn"]')
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="top-ads-dirty-badge"]') === null
-      )
-      assert.equal(
-        ((websiteStore.homepage_settings.data as Record<string, unknown>) || {}).crisp_enabled,
-        false,
-        'P2-1: saving top_ads must NOT publish an unsaved Crisp toggle override'
-      )
-      assert.equal(
-        await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'),
-        'true',
-        'P2-1: saving top_ads must preserve unsaved Crisp switch draft'
-      )
-      assert.equal(await page.locator('[data-testid="crisp-toggle-dirty-badge"]').count(), 1)
-
-      // 2) Undo local Crisp switch back to OFF (untouched!), mutate remote crisp_enabled=true,
-      //    then edit & save waterfall_ads -> Crisp switch & badge BOTH sync cleanly to ON with ZERO Unsaved badge!
-      await page.click('[data-testid="crisp-enabled-switch"]')
-      assert.equal(await page.locator('[data-testid="crisp-toggle-dirty-badge"]').count(), 0)
-      websiteStore.homepage_settings = {
-        ...websiteStore.homepage_settings,
-        data: {
-          ...((websiteStore.homepage_settings.data as Record<string, unknown>) || {}),
-          crisp_enabled: true,
-        },
-      }
-      await page.click('[data-testid="website-section-btn-waterfall_ads"]')
-      await page.locator('[data-testid="store-section-website"] textarea').fill('{"items":["wf_p2_1"]}')
-      await page.locator('[data-testid="store-section-website"] button:has-text("Save Section"), [data-testid="store-section-website"] button:has-text("保存配置")').click()
-      await page.waitForFunction(() => {
-        const badge = document.querySelector('[data-testid="crisp-toggle-status-badge"]')?.textContent || ''
-        return /已开启|Enabled/.test(badge)
-      })
-      assert.equal(
-        await page.locator('[data-testid="crisp-enabled-switch"]').getAttribute('aria-checked'),
-        'true',
-        'P2-1: untouched Crisp switch MUST sync to remote Enabled without split-brain'
-      )
-      assert.equal(
-        await page.locator('[data-testid="crisp-toggle-dirty-badge"]').count(),
-        0,
-        'P2-1: untouched Crisp switch must NOT show Unsaved badge after remote sync'
-      )
-      assert.equal(await page.locator('[data-testid="crisp-toggle-save-btn"]').isDisabled(), true)
-
-      // Item 366: SMS Number Rotation hot-config UI (pre-seed, inline duplicate/invalid validation, last-active remove guard, save & reload)
-      await page.click('[data-testid="website-section-btn-homepage_settings"]')
-      await page.waitForSelector('[data-testid="sms-rotation-editor"]')
-      assert.equal(
-        await page.locator('[data-testid="sms-rotation-enabled-switch"]').getAttribute('aria-checked'),
-        'false'
-      )
-      assert.equal(
-        await page.locator('[data-testid="sms-rotation-phone-0"]').inputValue(),
-        '+1 (929) 872-7151'
-      )
-      // Enable master switch with 1 active row -> removing last enabled row MUST be disabled!
-      await page.click('[data-testid="sms-rotation-enabled-switch"]')
-      assert.equal(
-        await page.locator('[data-testid="sms-rotation-row-delete-0"]').isDisabled(),
-        true,
-        'Item 366: cannot delete last enabled number while rotation is active'
-      )
-      // Add duplicate number -> inline error & save blocked!
-      await page.click('[data-testid="sms-rotation-add-btn"]')
-      await page.fill('[data-testid="sms-rotation-phone-1"]', '+19298727151')
-      await page.waitForSelector('[data-testid="sms-rotation-phone-error-1"]')
-      const postsBeforeDupSms = state.capturedWebsitePosts.length
-      await page.click('[data-testid="sms-rotation-save-btn"]')
-      await page.waitForSelector('[data-testid="store-website-error"]')
-      assert.equal(
-        state.capturedWebsitePosts.length,
-        postsBeforeDupSms,
-        'Item 366: duplicate SMS phone must block save'
-      )
-      // Fix 2nd number, add internal remark, update cookie days to 45 -> save succeeds!
-      await page.fill('[data-testid="sms-rotation-phone-1"]', '+1 (617) 309-7363')
-      await page.fill('[data-testid="sms-rotation-label-0"]', '客服1号机')
-      await page.fill('[data-testid="sms-rotation-label-1"]', '客服2号机')
-      await page.fill('[data-testid="sms-rotation-cookie-days"]', '45')
-      assert.equal(await page.locator('[data-testid="sms-rotation-row-delete-0"]').isDisabled(), false)
-      await page.click('[data-testid="sms-rotation-save-btn"]')
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="sms-rotation-dirty-badge"]') === null
-      )
-      assert.equal(state.capturedWebsitePosts.length, postsBeforeDupSms + 1)
-      const savedSmsRotation = (
-        (state.capturedWebsitePosts[postsBeforeDupSms].value as Record<string, unknown>).data as Record<string, unknown>
-      ).sms_rotation as Record<string, unknown>
-      assert.deepEqual(savedSmsRotation, {
-        enabled: true,
-        cookie_days: 45,
-        numbers: [
-          {
-            id: 'sms_1',
-            phone: '+19298727151',
-            display: '+1 (929) 872-7151',
-            label: '客服1号机',
-            enabled: true,
-          },
-          {
-            id: 'sms_2',
-            phone: '+16173097363',
-            display: '+1 (617) 309-7363',
-            label: '客服2号机',
-            enabled: true,
-          },
-        ],
-      })
-      await assertVisualHealth('store-sms-rotation-item366')
 
       // P2: Payment label 80 'A's + trailing space trims consistently in validation & POST (accepted 200!)
       await page.click('[data-testid="store-subtab-payments"]')
@@ -1973,6 +1724,211 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       state.forceOverview403 = false
       await page.click('[data-testid="tracking-overview-retry-btn"]')
       await page.waitForSelector('[data-testid="tracking-adapter-card-meta_capi"]')
+    })
+
+    await t.test('5. Item 372 Contact Channels Hub: narrow RBAC, jump links, ZH/EN, pool IDs, WhatsApp preview, 409 conflict, adoption warning, desktop & mobile, 0 backdrop-blur', async () => {
+      const contactConsoleErrors: string[] = []
+      const onConsole = (msg: { type: () => string; text: () => string }) => {
+        if (msg.type() === 'error') contactConsoleErrors.push(msg.text())
+      }
+      page.on('console', onConsole)
+      try {
+        // 5a. Email-log only user MUST NOT see Contact Channels in sidebar and is DENIED on direct route!
+        await signIn('maya@365d4u.com')
+        await page.waitForSelector('[data-testid="nav-section-settings"]')
+        assert.equal(await page.locator('[data-testid="nav-settings-contact-channels"]').count(), 0)
+        const getsBeforeDenied = state.contactChannelsGetCount
+        await page.goto(`${baseUrl}/settings/contact-channels`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="contact-channels-forbidden-card"]')
+        assert.equal(state.contactChannelsGetCount, getsBeforeDenied)
+
+        // 5b. Finance-only user is also DENIED on direct route!
+        await signIn('frank@365d4u.com')
+        await page.goto(`${baseUrl}/settings/contact-channels`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="contact-channels-forbidden-card"]')
+
+        // 5c. store-settings-only user sees Contact Channels in read-only mode with disabled controls!
+        await signIn('sam@365d4u.com')
+        await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-testid="store-jump-contact-live-chat"]')
+        await page.click('[data-testid="store-jump-contact-live-chat"]')
+        await page.waitForURL(u => u.pathname === '/settings/contact-channels')
+        await page.waitForSelector('[data-testid="contact-channels-readonly-alert"]')
+        assert.equal(await page.locator('[data-testid="live-chat-enabled-switch"]').isDisabled(), true)
+        assert.equal(await page.locator('[data-testid="contact-channels-save-btn"]').isDisabled(), true)
+        assert.equal(await page.locator('[data-testid="sms-display-0"]').inputValue(), 'VIP Line +1 929-872-7151')
+
+        // 5d. Narrow `contact-channels-edit` user sees Settings -> Contact Channels (NOT Store & Email) and can edit & publish!
+        await signIn('chloe@365d4u.com')
+        await page.waitForSelector('[data-testid="nav-settings-contact-channels"]')
+        assert.equal(await page.locator('[data-testid="nav-settings-store"]').count(), 0)
+        await page.click('[data-testid="nav-settings-contact-channels"]')
+        await page.waitForURL(u => u.pathname === '/settings/contact-channels')
+        await page.waitForSelector('[data-testid="contact-channels-panel"]')
+
+        // Initial inherited state badges, propagation note, protected boundaries banner & preserved custom display
+        assert.match(
+          (await page.locator('[data-testid="contact-channels-source-badge"]').textContent()) || '',
+          /继承自站点设置|Inherited from Store/
+        )
+        await page.waitForSelector('[data-testid="contact-channels-propagation-note"]')
+        await page.waitForSelector('[data-testid="contact-channels-protected-boundary-banner"]')
+        assert.equal(await page.locator('[data-testid="sms-display-0"]').inputValue(), 'VIP Line +1 929-872-7151')
+        assert.equal(await page.locator('[data-testid="contact-channels-save-btn"]').isDisabled(), true)
+
+        // Zero backdrop-blur / backdrop-filter anywhere in computed styles on desktop
+        const backdropHits = await page.evaluate(() => {
+          const hits: string[] = []
+          for (const el of Array.from(document.querySelectorAll('*'))) {
+            const style = window.getComputedStyle(el)
+            const bf = style.backdropFilter || ''
+            if (bf && bf !== 'none') hits.push(`${el.tagName}:${bf}`)
+          }
+          return hits
+        })
+        assert.deepEqual(backdropHits, [], `Found forbidden backdrop-filter styles: ${backdropHits.join(', ')}`)
+
+        // Toggle ZH <-> EN without refetching or losing edits!
+        const getsBeforeLocale = state.contactChannelsGetCount
+        await page.click('[data-testid="live-chat-enabled-switch"]')
+        await page.click('[data-testid="staff-menu-trigger"]')
+        await page.click('[data-testid="pref-lang-en"]')
+        await page.waitForTimeout(150)
+        assert.equal(state.contactChannelsGetCount, getsBeforeLocale)
+        assert.match(
+          (await page.locator('[data-testid="contact-channels-draft-badge"]').textContent()) || '',
+          /Unsaved Draft/
+        )
+        assert.equal(await page.locator('[data-testid="live-chat-enabled-switch"]').getAttribute('aria-checked'), 'true')
+
+        // Reorder SMS rows -> exact opaque IDs preserved!
+        assert.equal(await page.locator('[data-testid="sms-row-id-0"]').textContent(), 'sms_1')
+        assert.equal(await page.locator('[data-testid="sms-row-id-1"]').textContent(), 'sms_2')
+        await page.click('[data-testid="sms-row-down-0"]')
+        assert.equal(await page.locator('[data-testid="sms-row-id-0"]').textContent(), 'sms_2')
+        assert.equal(await page.locator('[data-testid="sms-row-id-1"]').textContent(), 'sms_1')
+        assert.equal(await page.locator('[data-testid="sms-display-1"]').inputValue(), 'VIP Line +1 929-872-7151')
+
+        // Change phone on persisted row sms_2 -> rotates immediately to fresh opaque ID!
+        await page.fill('[data-testid="sms-phone-0"]', '+1 (212) 555-0199')
+        await page.waitForSelector('[data-testid="sms-row-id-rotated-0"]')
+        const rotatedSmsId = (await page.locator('[data-testid="sms-row-id-0"]').textContent()) || ''
+        assert.notEqual(rotatedSmsId, 'sms_2')
+        assert.match(rotatedSmsId, /^sms_[a-f0-9]{16}$/)
+
+        // Duplicate phone validation blocks POST cleanly
+        await page.click('[data-testid="sms-add-number-btn"]')
+        await page.fill('[data-testid="sms-phone-2"]', '+19298727151')
+        await page.waitForSelector('[data-testid="sms-phone-error-2"]')
+        const postsBeforeInvalid = state.capturedContactChannelPosts.length
+        await page.click('[data-testid="contact-channels-save-btn"]')
+        await page.waitForSelector('[data-testid="contact-channels-validation-summary"]')
+        assert.equal(state.capturedContactChannelPosts.length, postsBeforeInvalid)
+        // Remove duplicate row
+        await page.click('[data-testid="sms-row-delete-2"]')
+
+        // WhatsApp greeting live wa.me preview + safe test link + 2nd active row switches mode to Sticky Rotation!
+        await page.fill('[data-testid="whatsapp-greeting-input"]', 'Hello 365D4U Atelier!')
+        assert.equal(
+          await page.locator('[data-testid="whatsapp-link-preview"]').textContent(),
+          'https://wa.me/16173097363?text=Hello%20365D4U%20Atelier!'
+        )
+        assert.equal(await page.locator('[data-testid="whatsapp-test-link"]').getAttribute('target'), '_blank')
+        assert.equal(await page.locator('[data-testid="whatsapp-test-link"]').getAttribute('rel'), 'noopener noreferrer')
+        assert.match((await page.locator('[data-testid="whatsapp-mode-badge"]').textContent()) || '', /Single Number/)
+        await page.click('[data-testid="whatsapp-add-number-btn"]')
+        await page.fill('[data-testid="whatsapp-phone-1"]', '+1 (310) 555-0188')
+        await page.fill('[data-testid="whatsapp-label-1"]', 'LA VIP Desk')
+        assert.match((await page.locator('[data-testid="whatsapp-mode-badge"]').textContent()) || '', /Sticky Rotation/)
+
+        // Verify social canonical preview + surface reorder + support copy edit
+        assert.equal(
+          await page.locator('[data-testid="social-url-preview-facebook"]').textContent(),
+          'https://www.facebook.com/p/Custom365d-100085503407078/'
+        )
+        await page.click('[data-testid="surface-quick-down-live_chat"]')
+        await page.fill('[data-testid="support-concierge-title"]', '24/7 Bespoke Concierge')
+
+        // Save & Publish -> exact { revision, value } POST -> transitions to Active Contact Hub!
+        await page.click('[data-testid="contact-channels-save-btn"]')
+        await page.waitForFunction(() => {
+          const badge = document.querySelector('[data-testid="contact-channels-source-badge"]')?.textContent || ''
+          return /Active Contact Hub|独立配置生效中/.test(badge)
+        })
+        assert.equal(state.capturedContactChannelPosts.length, postsBeforeInvalid + 1)
+        const savedPost = state.capturedContactChannelPosts[postsBeforeInvalid]
+        assert.equal(savedPost.status, 200)
+        assert.deepEqual(Object.keys(savedPost.body).sort(), ['revision', 'value'])
+        const savedValue = savedPost.body.value as ContactChannelsPrivateSettings
+        assert.equal(savedValue.crisp.enabled, true)
+        assert.equal(savedValue.sms.pool.numbers[0].id, rotatedSmsId)
+        assert.equal(savedValue.sms.pool.numbers[1].id, 'sms_1')
+        assert.equal(savedValue.sms.pool.numbers[1].display, 'VIP Line +1 929-872-7151')
+        assert.equal(savedValue.whatsapp.greeting, 'Hello 365D4U Atelier!')
+        assert.equal(savedValue.whatsapp.pool.numbers.length, 2)
+        assert.equal(savedValue.surfaces.quick[0], 'sms')
+        assert.equal(savedValue.surfaces.quick[1], 'live_chat')
+        assert.equal(savedValue.support.concierge_title, '24/7 Bespoke Concierge')
+
+        // 5e. 409 CONFIG_CHANGED preserves user's draft & provides one-click Reload Latest!
+        await page.fill('[data-testid="support-hours-label"]', 'Draft Kept Across 409')
+        mutateContactChannelsRemotely(val => {
+          val.support.hours_label = 'Remote Concurrent Update'
+        })
+        await page.click('[data-testid="contact-channels-save-btn"]')
+        await page.waitForSelector('[data-testid="contact-channels-conflict-banner"]')
+        assert.equal(
+          await page.locator('[data-testid="support-hours-label"]').inputValue(),
+          'Draft Kept Across 409',
+          '409 CONFIG_CHANGED MUST preserve unsaved local draft'
+        )
+        assert.equal(await page.locator('[data-testid="contact-channels-save-btn"]').isDisabled(), true)
+        await page.click('[data-testid="contact-channels-conflict-reload-btn"]')
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="contact-channels-conflict-banner"]') === null
+        )
+        assert.equal(
+          await page.locator('[data-testid="support-hours-label"]').inputValue(),
+          'Remote Concurrent Update'
+        )
+
+        // 5f. adoption_warning blocks saving safely!
+        state.contactAdoptionWarning = 'Conflicting root and nested sms_rotation.'
+        await page.click('[data-testid="contact-channels-reload-btn"]')
+        await page.waitForSelector('[data-testid="contact-channels-adoption-warning"]')
+        assert.equal(await page.locator('[data-testid="live-chat-enabled-switch"]').isDisabled(), true)
+        assert.equal(await page.locator('[data-testid="contact-channels-save-btn"]').isDisabled(), true)
+        state.contactAdoptionWarning = null
+        await page.click('[data-testid="contact-channels-reload-btn"]')
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="contact-channels-adoption-warning"]') === null
+        )
+
+        // 5g. Desktop + Mobile (390px) visual health & zero horizontal overflow + 0 console/hydration errors!
+        await assertVisualHealth('contact-channels-desktop')
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(150)
+        const mobileOverflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth
+        )
+        assert.ok(
+          mobileOverflow <= 2,
+          `Contact Channels mobile viewport overflowed horizontally by ${mobileOverflow}px`
+        )
+        await page.setViewportSize({ width: 1440, height: 900 })
+        // Restore ZH locale cleanly
+        await page.click('[data-testid="staff-menu-trigger"]')
+        await page.click('[data-testid="pref-lang-zh"]')
+        // Zero unexpected console/hydration errors (ignoring expected 409 network status logs if any)
+        const nonConflictErrors = contactConsoleErrors.filter(msg => !/409|Conflict/i.test(msg))
+        assert.deepEqual(
+          nonConflictErrors,
+          [],
+          `Unexpected console errors on Contact Channels: ${nonConflictErrors.join('; ')}`
+        )
+      } finally {
+        page.off('console', onConsole)
+      }
     })
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`)
