@@ -96,11 +96,15 @@ function conversionData(metadata: StandardTrackingEvent['metadata']) {
 }
 
 function wireEvent(event: TrackingPayload, identity: Identity, origin?: string) {
-  const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = event.attribution
+  const invoice = event.event_name==='purchase' && event.payment_stage==='invoice_full'
+  // Invoice attribution can belong to the recipient. It cannot identify the
+  // captured payer, even when it contains a complete browser snapshot.
+  const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = invoice ? {} : event.attribution
   const eventTime = trackingUnixSeconds(event.event_time)
   const isolatedPayment = event.event_name==='add_payment_info' && event.metadata.page_type?.startsWith('payment_card')
-  const sourceUrl = publicSourceUrl(isolatedPayment ? '/tracking/meta-payment' :
-    last?.landing_page ?? first?.landing_page,origin)
+  const landing = event.attribution.last_touch?.landing_page ?? event.attribution.first_touch?.landing_page
+  const sourceUrl = publicSourceUrl(isolatedPayment ? '/tracking/meta-payment' : landing,origin) ??
+    (invoice ? (origin ?? 'https://www.365d4u.com')+'/tracking/meta-payment' : undefined)
   const campaign = last?.utm_campaign ?? first?.utm_campaign
   const client = event.client ?? (last as TrackingClient | undefined)
   const fbc = last?.fbclid ? metaFbc(last,first?.fbc,eventTime*1000)
@@ -162,6 +166,8 @@ export class ZernioTrackingAdapter implements TrackingDestinationAdapter {
     const request = {method,path,idempotencyKey:event.event_id,...(!refund && {
       body:{...body,events:[preview],...(mode === 'test' && {testCode:'[redacted]'})}})}
     if (errors.length) return {request,status:'failed',error:errors.join(', ')}
+    if (event.payment_stage==='invoice_full' && event.event_name==='purchase' && !identity.email?.trim())
+      return {request,status:'failed',error:'Invoice payer unavailable',retry:true}
     if (!event.event_id || (refund && !original) || (wire.eventName === 'Purchase' &&
         (!event.currency || !Number.isSafeInteger(event.value_cents) || event.value_cents! <= 0)))
       return {request,status:'failed',error:'Invalid tracking receipt'}

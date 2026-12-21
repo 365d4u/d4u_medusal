@@ -4,6 +4,21 @@ import { parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrac
   STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
 
 const base = {source:'app',event_id:'client_42',event_name:'add_to_cart'}
+test('payment submissions accept only a canonical UUIDv4 and discard device attribution',()=>{
+  const id = '56724c70-2873-41da-9636-1cf4bb8004a7'
+  for (const page_type of ['payment_card_invoice','payment_card_custom']) {
+    const parse = (attribution:unknown)=>parseStoreTrackingEvent({...base,event_name:'add_payment_info',
+      metadata:{page_type},attribution}).attribution
+    assert.deepEqual(parse(undefined),{})
+    assert.deepEqual(parse({anonymous_id:id,first_touch:{fbp:'prior'},last_touch:{fbclid:'prior'},
+      zernio_visitor_id:'prior'}),{anonymous_id:id})
+    for (const anonymous_id of [' '+id,id+' ',id.replace('-4','-1'),id.replace('-9','-7'),id.replaceAll('-','_'),
+      'web_'+id,'visitor',null,'a'.repeat(43),'inv_1.'+'a'.repeat(24),'buyer@example.test'])
+      assert.throws(()=>parse({anonymous_id}),TrackingInputError)
+    assert.throws(()=>parse({anonymous_id:id,phone:'123'}),TrackingInputError)
+  }
+})
+
 test('card views accept public numbers and invoice IDs but never private checkout credentials',()=>{
   const parse = (metadata:unknown)=>parseStoreTrackingEvent({...base,event_name:'payment_card_viewed',metadata})
   for (const metadata of [{payment_card_no:'PC-20261215-ABCD'},{payment_card_id:'CC_723da321-dbab-4abb-afff-12816cc2a813'},

@@ -338,6 +338,25 @@ export function trackingMetadataValue(key: string, value: unknown): string {
   return id
 }
 
+export function isPaymentLinkSubmission(name: string, pageType?: string) {
+  return name==='add_payment_info' && (pageType==='payment_card_invoice' || pageType==='payment_card_custom')
+}
+
+export function isPaymentPageId(value: unknown): value is string {
+  return typeof value==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+}
+
+// Only a page-local UUIDv4 may cross the isolated payment boundary. Older
+// clients omit it. Never carry account, visitor or campaign data with it.
+function storeEventAttribution(value: unknown, paymentLink: boolean): StoreAttributionSnapshot {
+  const parsed = parseAttributionSnapshot(value)
+  if (!paymentLink) return parsed
+  const {anonymous_id} = value as StoreAttributionSnapshot // Check before trimming.
+  if (anonymous_id === undefined) return {}
+  if (!isPaymentPageId(anonymous_id)) invalid('anonymous_id')
+  return {anonymous_id}
+}
+
 export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
   const input = trackingObject(value,['event_id','event_name','source','event_time','attribution','metadata','items','currency','value_cents'])
   const event_name = trackingOption(input.event_name,STORE_TRACKING_EVENTS)
@@ -359,11 +378,12 @@ export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
       value_cents = trackingInteger(input.value_cents,0,Number.MAX_SAFE_INTEGER)
     }
   }
+  const cleanMetadata = Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,trackingMetadataValue(key,val)]))
   return {event_id,event_name,source:trackingOption(input.source,['web','app'] as const),
     event_time:storeEventTime(input.event_time),
     order_type:null,payment_stage:null,currency,value_cents,
-    attribution:parseAttributionSnapshot(input.attribution ?? {}),
-    metadata:Object.fromEntries(Object.entries(metadata).map(([key,val])=>[key,trackingMetadataValue(key,val)])),
+    attribution:storeEventAttribution(input.attribution ?? {},isPaymentLinkSubmission(event_name,cleanMetadata.page_type)),
+    metadata:cleanMetadata,
     items:items.map(raw=>{
       const item = trackingObject(raw,['item_id','sku','quantity','price_cents'])
       return {item_id:trackingId(item.item_id),quantity:trackingInteger(item.quantity,1,100000),

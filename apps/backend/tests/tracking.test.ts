@@ -8,6 +8,8 @@ import { registration } from '../src/lib/tracking/authoritative'
 import { paidCardReceipt } from '../src/modules/customization/queries'
 import { getCard } from '../src/modules/customization/store'
 import { capturedPurchases, projectNativeOrder } from '../src/lib/tracking/native'
+import { freezePaymentContact } from '../src/modules/payment-shared/payment-contact'
+import { nativeReadFixture } from './order-center-fixture'
 import { dispatcher, TrackingDispatcher } from '../src/lib/tracking/dispatcher'
 import { ZernioTrackingAdapter, zernioConfig } from '../src/lib/tracking/zernio'
 import { POST as storeEvent } from '../src/api/store/tracking/events/route'
@@ -339,14 +341,14 @@ test('server conversions take priority, retries are capped and failures have no 
   assert.equal(terminal.dispatched_at,null)
 })
 
-test('purchases and registration enrich identities at delivery and hash previews',async t=>{
+test('standard purchases and registration enrich identities at delivery and hash previews',async t=>{
   const pg = await setup(t)
   const original = {...process.env}
   t.after(()=>{process.env=original})
   Object.assign(process.env,{ANALYTICS_ZERNIO_MODE:'dry_run',ANALYTICS_ZERNIO_ENABLED:'false'})
-  const orders = ['order','invoice','known']
+  const orders = ['order','fallback','known']
   for (const id of orders) {
-    await projectNativeOrder(pg,{id,currency_code:'usd',customer_id:'cus_'+id,metadata:{is_invoice:id==='invoice'},
+    await projectNativeOrder(pg,{id,currency_code:'usd',customer_id:'cus_'+id,
       items:[],payment_collections:[{payments:[{id,currency_code:'usd',captured_at:'2026-01-01',
         captures:[{amount:1}],refunds:[]}]}]})
   }
@@ -355,19 +357,19 @@ test('purchases and registration enrich identities at delivery and hash previews
   const query = {graph:async ({entity,filters}:Row)=>{
     if (entity==='customer') return {data:[{
       first_name:'Buyer',addresses:[{is_default_billing:true,city:'London',phone:'202-555-0001'}],
-      email:filters.id==='cus_invoice' ? ' ' : 'buyer@example.test',phone:filters.id==='cus_known' ? '+1 555 0123' : ' '}]}
+      email:filters.id==='cus_fallback' ? ' ' : 'buyer@example.test',phone:filters.id==='cus_known' ? '+1 555 0123' : ' '}]}
     lookedUp.push(filters.id)
     return {data:[{email:'order@example.test',billing_address:{phone:'+1 555 0456',city:'Paris',country_code:'FR'}}]}
   }}
   const worker = dispatcher({resolve:(key:string)=>key==='tracking' ? {db:pg} : query} as any)
   assert.equal((await worker.dispatch()).processed,4)
-  assert.deepEqual(lookedUp.sort(),['invoice','known','order'])
+  assert.deepEqual(lookedUp.sort(),['fallback','known','order'])
   const logs = (await pg.query<Row>('SELECT event_id,request_summary_json FROM d4u_tracking_delivery_log')).rows
   assert.equal(logs.length,4)
   const digest = (s:string)=>createHash('sha256').update(s).digest('hex')
   for (const log of logs) {
     const user = log.request_summary_json.body.events[0].user
-    assert.equal(user.email,digest(log.event_id==='inv_pay_invoice' ? 'order@example.test' : 'buyer@example.test'))
+    assert.equal(user.email,digest(log.event_id==='std_pay_fallback' ? 'order@example.test' : 'buyer@example.test'))
     assert.equal(user.firstName,digest('Buyer'))
     if (log.event_id==='cust_reg_cus_registered') {
       assert.equal(user.city,digest('London'))
@@ -379,6 +381,107 @@ test('purchases and registration enrich identities at delivery and hash previews
     assert.equal(user.phone,digest(log.event_id==='std_pay_known' ? '15550123' : '15550456'))
   }
   assert.doesNotMatch(JSON.stringify([logs,await rows(pg)]),/example.test|15550123|15550456/)
+})
+
+function mockZernio(t: TestContext) {
+  const original = {...process.env}
+  t.after(()=>{process.env=original})
+  Object.assign(process.env,{ANALYTICS_ZERNIO_MODE:'test',ANALYTICS_ZERNIO_ENABLED:'true',
+    ANALYTICS_ZERNIO_TEST_CODE:'test',ANALYTICS_ZERNIO_PROFILE_ID:'profile',ANALYTICS_ZERNIO_API_KEY:'fixture',
+    ANALYTICS_ZERNIO_DESTINATION_IDS:'',ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
+  const calls: Row[] = []
+  t.mock.method(globalThis,'fetch',async (_url:unknown,init:RequestInit)=>{
+    calls.push(JSON.parse(String(init.body)).events[0])
+    return Response.json({queuedDestinations:1},{status:202})
+  })
+  return calls
+}
+
+test('invoice dispatch verifies the winning frozen payer, holds mismatches and retries outages without PII',async t=>{
+  const {pg} = await trackedFixture(t)
+  await nativeReadFixture(pg)
+  const calls = mockZernio(t)
+  const address = {first_name:'Pat',last_name:'Payer',phone:'+1 (202) 555-0123',address_1:'Private street',
+    city:'Seattle',province:'WA',postal_code:'98101',country_code:'US'}
+  const graphs = new Map<string,Row>()
+  for (const id of ['empty','recipient','mismatch','multiple','wrong_session','transient']) {
+    const payment = {id:'pay_'+id,currency_code:'usd',amount:12,captured_at:new Date().toISOString(),
+      payment_session_id:'session_'+id,provider_id:'provider',captures:[{amount:12}],refunds:[]}
+    const order = {id,metadata:{is_invoice:true},currency_code:'usd',total:12,items:[],
+      customer_id:id==='recipient' ? 'cus_owner' : null,email:id==='recipient' ? 'owner@example.test' : null,
+      billing_address:{first_name:'Owner',city:'Boston'},payment_collections:[{id:'pc_'+id,payments:[payment]}]}
+    await freezePaymentContact(pg,{session_id:payment.payment_session_id,collection_id:'pc_'+id,provider_id:'provider',
+      target_type:'invoice',target_id:id==='wrong_session' ? 'other' : id,payment_version:'0',
+      owner_email:order.email,customer_id:order.customer_id,email:'Payer@Example.test',
+      billing_address:address,shipping_address:address,amount:12,currency_code:'usd'})
+    await projectNativeOrder(pg,order)
+    if (id==='mismatch') payment.id='pay_unrelated'
+    if (id==='multiple') order.payment_collections[0].payments.push({...payment,id:'pay_extra'})
+    graphs.set(id,order)
+  }
+  let unavailable = true
+  const query = {graph:async ({entity,filters}:Row)=>{
+    assert.equal(entity,'order')
+    if (filters.id==='transient' && unavailable) throw new Error('PII: outage@example.test')
+    return {data:[graphs.get(filters.id)]}
+  }}
+  const worker = dispatcher({resolve:(key:string)=>key==='tracking' ? {db:pg} : query} as any)
+  assert.equal((await worker.dispatch()).processed,6)
+  assert.deepEqual(calls.map(w=>w.eventId).sort(),['inv_pay_pay_empty','inv_pay_pay_recipient'])
+  const results = await rows(pg)
+  for (const row of results.filter(r=>['mismatch','multiple','wrong_session'].includes(r.entity_id))) {
+    assert.equal(row.status,'failed')
+    assert.equal(row.last_error,'Invoice payer binding conflict')
+    assert.equal(row.next_retry_at,null)
+  }
+  const transient = results.find(r=>r.entity_id==='transient')!
+  assert.equal(transient.status,'failed')
+  assert.equal(transient.retry_count,1)
+  assert.ok(transient.next_retry_at)
+  unavailable=false
+  await pg.query('UPDATE d4u_tracking_outbox_event SET next_retry_at=now() WHERE id=$1',[transient.id])
+  assert.equal((await worker.dispatch()).processed,1)
+  assert.equal(calls[2].eventId,'inv_pay_pay_transient')
+  for (const wire of calls) {
+    assert.equal(wire.sourceUrl,'https://store.test/tracking/meta-payment')
+    assert.deepEqual(wire.user,{email:'payer@example.test',phone:'12025550123',firstName:'Pat',lastName:'Payer',
+      city:'Seattle',state:'WA',zip:'98101',country:'us'})
+  }
+  const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log')).rows
+  assert.equal(logs.length,7)
+  assert.doesNotMatch(JSON.stringify([logs,results,await rows(pg)]),/@example|12025550123|555-0123|Private street|Seattle|98101/)
+  assert.equal(logs.find(l=>l.status==='sent')!.request_summary_json.body.events[0].user.email,
+    createHash('sha256').update('payer@example.test').digest('hex'))
+})
+
+test('private payment submissions keep only a page UUID and request context, never account or prior attribution',async t=>{
+  const pg = await setup(t)
+  const calls = mockZernio(t)
+  const id = '6e85b549-467c-4d20-873c-e5161ef82d2d'
+  const call = http({query:(sql,params)=>{
+    assert.doesNotMatch(sql,/d4u_attribution_record/)
+    return pg.query(sql,params)
+  }})
+  const headers = {'x-real-ip':'192.0.2.17','user-agent':'Browser'}
+  const auth_context = {actor_type:'customer',actor_id:'owner'}
+  for (const page_type of ['payment_card_invoice','payment_card_custom']) {
+    const body = {event_name:'add_payment_info',event_id:'web_'+page_type,source:'web',metadata:{page_type},
+      attribution:{anonymous_id:id,zernio_visitor_id:'old',first_touch:{fbp:'old'},last_touch:{fbclid:'old'}}}
+    for (const attribution of [{anonymous_id:'user123'},{anonymous_id:'a'.repeat(43)},{anonymous_id:id,email:'a@example.test'}])
+      assert.equal((await call(storeEvent,{headers,body:{...body,attribution}})).status,400)
+    assert.equal((await call(storeEvent,{headers,auth_context,body})).data.queued,true)
+  }
+  for (const row of await rows(pg)) {
+    assert.equal(row.customer_id,null)
+    assert.equal(row.entity_type,'session')
+    assert.deepEqual(row.payload_json.attribution,{anonymous_id:id})
+  }
+  const worker = dispatcher({resolve:()=>({db:pg})} as any)
+  assert.equal((await worker.dispatch()).processed,2)
+  assert.equal(calls.length,2)
+  for (const wire of calls) assert.deepEqual(wire.user,{externalId:id,ipAddress:'192.0.2.17',userAgent:'Browser'})
+  const logs = (await pg.query('SELECT * FROM d4u_tracking_delivery_log')).rows
+  assert.ok(!JSON.stringify(logs).includes(id))
 })
 
 test('dispatcher persists partial failure, honors Retry-After, stops unsupported refunds and serializes replay',async t=>{
@@ -436,7 +539,7 @@ test('Contact keeps controlled metadata, captures server context and isolates pa
   assert.equal((await call(storeEvent,{headers:{...headers,'x-forwarded-for':'bad'},body})).data.queued,true)
   assert.equal((await call(storeEvent,{headers,body:{...body,event_id:'view',event_name:'payment_card_viewed',
     metadata:{payment_card_id:'order_a'}}})).data.queued,true)
-  assert.equal((await call(storeEvent,{headers,body:{...body,event_id:'payment',event_name:'add_payment_info',
+  assert.equal((await call(storeEvent,{headers,body:{...body,event_id:'payment',event_name:'add_payment_info',attribution:{},
     currency:'usd',value_cents:1234,metadata:{page_type:'payment_card_invoice'}}})).data.queued,true)
   const [contact,view,payment] = await rows(pg)
   assert.deepEqual(payment.payload_json.attribution,{})

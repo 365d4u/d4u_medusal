@@ -1,4 +1,5 @@
 import {
+  isPaymentLinkSubmission,
   parseStoreTrackingAttribution,
   parseStoreTrackingEvent,
   SERVER_TRACKING_EVENTS,
@@ -351,7 +352,8 @@ export async function handleTrackingEventsPost(
       ...(parsed.currency && { currency: parsed.currency }),
       ...(parsed.value_cents != null && { value_cents: parsed.value_cents }),
       ...(parsed.items.length > 0 ? { items: parsed.items } : {}),
-      ...(!forceAnonymous && Object.keys(parsed.attribution).length > 0
+      ...((!forceAnonymous || isPaymentLinkSubmission(parsed.event_name, cleanMetadata?.page_type)) &&
+          Object.keys(parsed.attribution).length > 0
         ? { attribution: parsed.attribution }
         : {}),
       ...(Object.keys(parsed.metadata).length > 0

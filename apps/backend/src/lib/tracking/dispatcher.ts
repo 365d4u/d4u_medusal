@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { TrackingAdapterName, TrackingOutboxEvent, TrackingOutboxStatus } from '../../shared/contracts'
 import TrackingService, { type TrackingDatabase } from '../../modules/tracking/service'
+import { capturedSessions, receiptContact } from '../../modules/payment-shared/payment-contact'
+import { invoiceOrderSnapshot } from '../invoices'
+import { Quarantine } from '../notification-scan'
+import { purchaseEventId } from './authoritative'
 import { MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 import { ZernioTrackingAdapter } from './zernio'
 
@@ -10,6 +14,27 @@ type Attempt = Delivery & { adapter: TrackingDestinationAdapter; duration: numbe
 type Registry = Record<TrackingAdapterName,TrackingDestinationAdapter | undefined>
 export function destinations(): Registry {
   return {zernio:new ZernioTrackingAdapter(),meta_capi:undefined,google_ads:undefined,ga4_mp:undefined}
+}
+
+function invoicePurchase(row: TrackingOutboxEvent) {
+  return row.event_name==='purchase' && (row.entity_type==='invoice' || row.payment_stage==='invoice_full')
+}
+
+async function invoicePayer(scope: MedusaContainer, db: TrackingDatabase, row: TrackingOutboxEvent): Promise<Identity> {
+  const event = row.payload_json
+  if (row.entity_type!=='invoice' || row.payment_stage!=='invoice_full' || event.event_name!=='purchase' ||
+      event.payment_stage!=='invoice_full' || event.event_id!==row.event_id || event.metadata.order_id!==row.entity_id)
+    throw new Quarantine('INVOICE_EVENT_MISMATCH')
+  const order = await invoiceOrderSnapshot(scope,{order_id:row.entity_id},db)
+  const captures = capturedSessions(order)
+  if (order.metadata?.is_invoice!==true || captures.length!==1 || !captures[0].id ||
+      purchaseEventId('invoice',captures[0].id)!==row.event_id)
+    throw new Quarantine('INVOICE_CAPTURE_MISMATCH')
+  // An invoice recipient need not be the payer. Never merge their identities.
+  const {order:payer} = await receiptContact(db,order)
+  const identity: Identity = {email:payer.email,phone:payer.billing_address.phone}
+  applyBillingAddress(identity,payer.billing_address)
+  return identity
 }
 
 export class TrackingDispatcher {
@@ -39,11 +64,18 @@ export class TrackingDispatcher {
     const previous = await this.db.query(`SELECT adapter,mode FROM d4u_tracking_delivery_log
       WHERE outbox_event_id=$1 AND status IN ('sent','not_supported_by_platform')`,[row.id])
     const pending = this.adapters.filter(a=>!previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode))
-    const identity = await this.identify(row).catch(()=>({externalId:row.customer_id ?? undefined}))
+    let blocked: Delivery | undefined
+    const identity = await this.identify(row).catch(error=>{
+      if (!invoicePurchase(row)) return {externalId:row.customer_id ?? undefined}
+      const retry = !(error instanceof Quarantine) || error.message==='MISSING_SESSION_CONTACT'
+      blocked = {status:'failed',request:{},retry,
+        error:retry ? 'Invoice payer lookup unavailable' : 'Invoice payer binding conflict'}
+      return {}
+    })
     const attempts = await Promise.all(pending.map(async (adapter): Promise<Attempt>=>{
       const start = Date.now()
       let delivery: Delivery
-      try { delivery = await adapter.deliver(row.payload_json,identity) }
+      try { delivery = blocked ?? await adapter.deliver(row.payload_json,identity) }
       catch { delivery = {status:'failed',error:'Adapter failed',request:{},retry:true} }
       return {...delivery,adapter,duration:Date.now()-start}
     }))
@@ -96,8 +128,10 @@ export class TrackingDispatcher {
 export function dispatcher(scope: MedusaContainer) {
   const registry: Registry = destinations()
   const adapters = Object.values(registry).filter((a): a is TrackingDestinationAdapter=>!!a && (a.enabled || a.mode==='dry_run'))
-  return new TrackingDispatcher(scope.resolve<TrackingService>('tracking').db,adapters,async row=>{
+  const db = scope.resolve<TrackingService>('tracking').db
+  return new TrackingDispatcher(db,adapters,async row=>{
     // Resolve contact details just in time. They never enter the outbox.
+    if (invoicePurchase(row)) return invoicePayer(scope,db,row)
     const customer = row.customer_id
     const order = row.entity_type==='order' || row.entity_type==='invoice'
     if (!customer && !order) return {}

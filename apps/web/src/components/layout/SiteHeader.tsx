@@ -502,6 +502,7 @@ export function SiteHeader({
       </Suspense>
       <header
         ref={headerRef}
+        data-storefront-header
         className="sticky top-0 z-40 shrink-0 bg-white border-b border-[#ece9e2]"
         onMouseLeave={scheduleCloseMenu}
         onBlur={(e) => {

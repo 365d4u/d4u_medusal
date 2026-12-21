@@ -1,4 +1,6 @@
+import { isPaymentLinkSubmission, isPaymentPageId } from '../../../../../packages/contracts/src/tracking.ts'
 import {
+  generateAnonymousId,
   isValidAnonymousId,
   sanitizeAttributionTouch,
   sanitizeFreeTextValue,
@@ -221,6 +223,22 @@ function enforceEventPayloadByteBudget(
   return working
 }
 
+// Each payment document gets an independent ID. Only the first-party wire
+// payload sees it, never the shared event, Pixel frame, logs or storage.
+const paymentIds = new WeakMap<Document, string>()
+function paymentPageId() {
+  if (typeof document === 'undefined') return
+  const existing = paymentIds.get(document)
+  if (existing) return existing
+  // Retry if generateAnonymousId escaped a card-like digit sequence with underscores.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const id = generateAnonymousId()
+    if (!isPaymentPageId(id)) continue
+    paymentIds.set(document, id)
+    return id
+  }
+}
+
 export function buildStoreTrackingEventPayload(
   event: DispatchedWebEvent
 ): StoreTrackingEventRequest | null {
@@ -278,7 +296,11 @@ export function buildStoreTrackingEventPayload(
 
   const isolatedPaymentCard = isPaymentCardIsolatedEvent(event.event_name, cleanMetadata)
   const cleanAttribution: StoreAttributionSnapshot = {}
-  if (!isolatedPaymentCard) {
+  if (isPaymentLinkSubmission(event.event_name, cleanMetadata.page_type)) {
+    const id = paymentPageId()
+    if (!id) return null
+    cleanAttribution.anonymous_id = id
+  } else if (!isolatedPaymentCard) {
     if (isValidAnonymousId(event.attribution.anonymous_id)) {
       cleanAttribution.anonymous_id = event.attribution.anonymous_id
     }
@@ -310,7 +332,7 @@ export function buildStoreTrackingEventPayload(
         ? { value_cents: event.value_cents } : {}),
     }),
     ...(cleanItems.length > 0 ? { items: cleanItems } : {}),
-    ...(!isolatedPaymentCard && Object.keys(cleanAttribution).length > 0
+    ...(Object.keys(cleanAttribution).length > 0
       ? { attribution: cleanAttribution }
       : {}),
     ...(Object.keys(cleanMetadata).length > 0 ? { metadata: cleanMetadata } : {}),
@@ -379,7 +401,7 @@ export function createFirstPartyStoreAdapter(
       try {
         const res = await fetchImpl(endpoint, {
           method: 'POST',
-          credentials: 'same-origin',
+          credentials: isPaymentLinkSubmission(event.event_name, event.metadata.page_type) ? 'omit' : 'same-origin',
           keepalive: true,
           referrerPolicy: 'no-referrer',
           headers: {

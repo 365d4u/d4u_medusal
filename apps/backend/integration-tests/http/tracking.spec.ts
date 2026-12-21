@@ -1,9 +1,12 @@
 import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
+import { createHash } from 'node:crypto'
 import { Modules } from '@medusajs/framework/utils'
 import { capturePaymentWorkflow, createOrderPaymentCollectionWorkflow, createOrderWorkflow,
   refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
 import { SERVER_TRACKING_EVENTS } from '../../src/shared/contracts'
 import { database } from '../../src/modules/payment-shared/security'
+import { freezePaymentContact } from '../../src/modules/payment-shared/payment-contact'
+import { dispatcher } from '../../src/lib/tracking/dispatcher'
 import { setTimeout as wait } from 'node:timers/promises'
 
 jest.setTimeout(60000)
@@ -72,9 +75,9 @@ medusaIntegrationTestRunner({
       const payment = await payments.authorizePaymentSession(session.id,{})
       if (!payment) throw new Error('Local payment authorization failed')
       await capturePaymentWorkflow(scope).run({input:{payment_id:payment.id,amount:20.5}})
-      async function waitForEvent(name: string) {
+      async function waitForEvent(name: string, orderId = order.id) {
         for (let attempt=0;attempt<50;attempt++) {
-          const {rows} = await db.query('SELECT event_id FROM d4u_tracking_outbox_event WHERE event_name=$1 AND entity_id=$2',[name,order.id])
+          const {rows} = await db.query('SELECT event_id FROM d4u_tracking_outbox_event WHERE event_name=$1 AND entity_id=$2',[name,orderId])
           if (rows.length) return
           await wait(50)
         }
@@ -88,6 +91,28 @@ medusaIntegrationTestRunner({
       expect(rows[0].event_id).toBe('std_pay_'+payment.id)
       expect(rows[0].payload_json).toMatchObject({event_name:'purchase',value_cents:2050,items:[{quantity:2,price_cents:1025}]})
       expect(rows[1].payload_json).toMatchObject({event_name:'order_refunded',value_cents:500,metadata:{original_event_id:rows[0].event_id}})
+
+      // A guest invoice has no cart or recipient. Exercise the real order graph
+      // and payment_session_id relation before inspecting the masked dry run.
+      const {result:invoice} = await createOrderWorkflow(scope).run({input:{region_id:region.id,sales_channel_id:channel.id,
+        status:'pending',currency_code:'usd',metadata:{is_invoice:true},items:[{title:'Invoice',quantity:1,unit_price:15,requires_shipping:false}]}})
+      const {result:[pc]} = await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:invoice.id,amount:15}})
+      const attempt = await payments.createPaymentSession(pc.id,{amount:15,currency_code:'usd',provider_id:'pp_system_default',data:{}})
+      const address = {address_1:'Private street',phone:'+1 202 555 0123',city:'Seattle',country_code:'us'}
+      await freezePaymentContact(db,{session_id:attempt.id,collection_id:pc.id,provider_id:attempt.provider_id,
+        target_type:'invoice',target_id:invoice.id,payment_version:'0',email:'payer@example.test',
+        shipping_address:address,billing_address:address,amount:15,currency_code:'usd'})
+      const paid = await payments.authorizePaymentSession(attempt.id,{})
+      if (!paid) throw new Error('Local invoice authorization failed')
+      await capturePaymentWorkflow(scope).run({input:{payment_id:paid.id,amount:15}})
+      await waitForEvent('purchase',invoice.id)
+      await dispatcher(scope).dispatch()
+      const {rows:[log]} = await db.query('SELECT status,request_summary_json FROM d4u_tracking_delivery_log WHERE event_id=$1',['inv_pay_'+paid.id])
+      expect(log.status).toBe('skipped_dry_run')
+      const user = log.request_summary_json.body.events[0].user
+      expect(user.email).toBe(createHash('sha256').update('payer@example.test').digest('hex'))
+      expect(user.phone).toBe(createHash('sha256').update('12025550123').digest('hex'))
+      expect(JSON.stringify(log)).not.toMatch(/payer@example|Private street|Seattle|12025550123/)
     })
   },
 })

@@ -1,6 +1,6 @@
 import { isIP } from 'node:net'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
-import { parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
+import { isPaymentLinkSubmission, parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
 import TrackingService, { attribution, sessionSource, snapshot, type TrackingClient, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
 import { accountIp, requestLimiter } from '../account-rate-limit'
 import { AccountError } from '../../modules/customer-account/errors'
@@ -95,7 +95,8 @@ export const storeEvent = store(async (req,res,actor)=>{
     const isolated = event.event_name==='payment_card_viewed' || event.metadata.page_type?.startsWith('payment_card')
     if (isolated) {
       actor = undefined
-      event.attribution = {}
+      // The shared parser retains only the submission's page-local UUID.
+      if (!isPaymentLinkSubmission(event.event_name,event.metadata.page_type)) event.attribution = {}
     }
     const target: TrackingTarget = actor ? {entity_type:'customer',entity_id:actor,customer_id:actor}
       : {entity_type:'session',entity_id:event.attribution.anonymous_id ?? event.event_id}

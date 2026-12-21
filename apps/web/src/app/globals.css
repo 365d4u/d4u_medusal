@@ -64,6 +64,15 @@
   --d4u-header-height: 90px;
 }
 
+/* Invoice and cart card frames can align with the top of the phone viewport.
+   Let the header scroll away while the card form is mounted so taps reach it. */
+@media (width < 64rem) {
+  body:has(#oceanpayment-element) [data-storefront-header] {
+    position: relative;
+    top: auto;
+  }
+}
+
 @media (min-width: 1024px) {
   :root {
     --d4u-header-height: 105px;
