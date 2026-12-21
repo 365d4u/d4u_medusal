@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 interface NavigatorConnectionLike {
   saveData?: boolean
@@ -80,6 +80,15 @@ export function useViewportMediaPreferences(): ViewportMediaPreferences {
   return state
 }
 
+function hasDecodedVideoFrame(video: HTMLVideoElement | null): boolean {
+  return Boolean(
+    video &&
+      video.hasAttribute('src') &&
+      video.readyState >= 2 &&
+      video.videoWidth > 0
+  )
+}
+
 function releaseVideoSrc(video: HTMLVideoElement | null): void {
   if (!video) return
   try {
@@ -116,6 +125,8 @@ export interface LazyAmbientVideoProps {
  * Off-screen lazy ambient `<video>` player:
  * - Renders immediately with `preload="none"` and SSR `poster` (zero initial video download)
  * - Uses `IntersectionObserver` (`rootMargin: '250px 0px'`) to attach `src` only near viewport
+ * - Gates `<video>` opacity strictly behind decoded frame readiness (`readyState >= 2 && videoWidth > 0`)
+ *   so underlying `<picture>` / `<SafeMediaImage>` posters stay visible across WebKit/Gecko/Blink
  * - Pauses cleanly when scrolled off-screen or when the browser tab is hidden
  * - Respects `prefers-reduced-motion` and `navigator.connection?.saveData`
  */
@@ -137,9 +148,11 @@ export function LazyAmbientVideo({
   const [userPaused, setUserPaused] = useState(false)
   const [userRequestedPlay, setUserRequestedPlay] = useState(false)
   const [hasFailed, setHasFailed] = useState(false)
+  const [readySrc, setReadySrc] = useState<string | null>(null)
 
   useEffect(() => {
     setHasFailed(false)
+    setReadySrc(null)
   }, [src])
 
   useEffect(() => {
@@ -175,6 +188,19 @@ export function LazyAmbientVideo({
   )
   const shouldPlay =
     shouldAttachSrc && !prefs.pageHidden && !userPaused && (isNearViewport || userRequestedPlay)
+  const isFrameReady = Boolean(src && active && !hasFailed && readySrc === src)
+
+  const markFrameReadyIfDecoded = useCallback(
+    (video: HTMLVideoElement | null) => {
+      if (!src || !hasDecodedVideoFrame(video)) return
+      setReadySrc((prev) => (prev === src ? prev : src))
+    },
+    [src]
+  )
+
+  const clearFrameReady = useCallback(() => {
+    setReadySrc(null)
+  }, [])
 
   useEffect(() => {
     const video = videoRef.current
@@ -182,12 +208,16 @@ export function LazyAmbientVideo({
 
     if (!shouldAttachSrc || !src) {
       if (!active || hasFailed) {
+        setReadySrc(null)
         releaseVideoSrc(video)
       } else {
         try {
           video.pause()
         } catch {
           // Ignore
+        }
+        if (!hasDecodedVideoFrame(video)) {
+          setReadySrc(null)
         }
       }
       return
@@ -198,14 +228,21 @@ export function LazyAmbientVideo({
     video.playsInline = true
 
     if (video.getAttribute('src') !== src) {
+      setReadySrc(null)
       video.setAttribute('src', src)
     }
 
     if (shouldPlay) {
+      if (hasDecodedVideoFrame(video)) {
+        setReadySrc((prev) => (prev === src ? prev : src))
+      }
       const playPromise = video.play()
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
           // Autoplay may be blocked; poster remains visible without error
+          if (!hasDecodedVideoFrame(videoRef.current)) {
+            setReadySrc(null)
+          }
         })
       }
     } else {
@@ -213,6 +250,9 @@ export function LazyAmbientVideo({
         video.pause()
       } catch {
         // Ignore
+      }
+      if (!hasDecodedVideoFrame(video)) {
+        setReadySrc(null)
       }
     }
   }, [shouldAttachSrc, shouldPlay, src, active, hasFailed])
@@ -222,6 +262,10 @@ export function LazyAmbientVideo({
       releaseVideoSrc(videoRef.current)
     }
   }, [])
+
+  const safeClassName = (className ?? '')
+    .replace(/\bbackface-hidden\b/g, '')
+    .trim()
 
   return (
     <video
@@ -233,6 +277,34 @@ export function LazyAmbientVideo({
       preload="none"
       data-lazy-ambient-video="true"
       data-lazy-video-active={shouldAttachSrc ? 'true' : 'false'}
+      data-lazy-video-ready={isFrameReady ? 'true' : 'false'}
+      onLoadedData={(event) => {
+        markFrameReadyIfDecoded(event.currentTarget)
+      }}
+      onPlaying={(event) => {
+        markFrameReadyIfDecoded(event.currentTarget)
+      }}
+      onPause={(event) => {
+        if (!hasDecodedVideoFrame(event.currentTarget)) {
+          clearFrameReady()
+        }
+      }}
+      onWaiting={(event) => {
+        if (!hasDecodedVideoFrame(event.currentTarget)) {
+          clearFrameReady()
+        }
+      }}
+      onStalled={(event) => {
+        if (!hasDecodedVideoFrame(event.currentTarget)) {
+          clearFrameReady()
+        }
+      }}
+      onAbort={() => {
+        clearFrameReady()
+      }}
+      onEmptied={() => {
+        clearFrameReady()
+      }}
       onClick={
         allowClickToggle
           ? (e) => {
@@ -242,26 +314,47 @@ export function LazyAmbientVideo({
                 setUserRequestedPlay(true)
                 setUserPaused(false)
                 vid.setAttribute('src', src)
-                vid.play().catch(() => {})
+                vid.play().catch(() => {
+                  if (!hasDecodedVideoFrame(vid)) {
+                    clearFrameReady()
+                  }
+                })
                 return
               }
               if (vid.paused) {
                 setUserRequestedPlay(true)
                 setUserPaused(false)
-                vid.play().catch(() => {})
+                vid.play().catch(() => {
+                  if (!hasDecodedVideoFrame(vid)) {
+                    clearFrameReady()
+                  }
+                })
               } else {
                 setUserPaused(true)
                 vid.pause()
+                if (!hasDecodedVideoFrame(vid)) {
+                  clearFrameReady()
+                }
               }
             }
           : undefined
       }
-      onError={() => {
+      onError={(event) => {
+        const video = event.currentTarget
+        clearFrameReady()
+        if (!video.hasAttribute('src') || !video.error) {
+          return
+        }
+        if (video.error.code === 1) {
+          return
+        }
         setHasFailed(true)
-        releaseVideoSrc(videoRef.current)
+        releaseVideoSrc(video)
         onError?.()
       }}
-      className={className}
+      className={`z-[1] transition-opacity duration-200 ease-out ${
+        isFrameReady ? 'opacity-100' : 'opacity-0'
+      }${safeClassName ? ` ${safeClassName}` : ''}`}
     />
   )
 }

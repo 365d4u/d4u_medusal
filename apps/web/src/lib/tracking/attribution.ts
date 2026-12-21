@@ -1,5 +1,7 @@
 import {
   AD_IDENTIFIER_TOUCH_KEYS,
+  isGaClientId,
+  isGaSessionId,
   isMetaClickId,
   isMetaFbc,
   metaFbc,
@@ -19,6 +21,10 @@ export const AID_COOKIE_NAME = '_d4u_aid'
 export const ATTR_COOKIE_NAME = '_d4u_attr'
 export const ATTR_ISO_COOKIE_NAME = '_d4u_attr_iso'
 export const BIND_COOKIE_NAME = '_d4u_bind'
+export const GA_COOKIE_NAME = '_ga'
+
+const GA_COOKIE_CLIENT_ID_PATTERN = /^GA\d+\.\d+\.(\d{1,20}\.\d{1,20})$/
+const GA4_MEASUREMENT_ID_PATTERN = /^G-[A-Z0-9]{4,20}$/i
 
 export const AID_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60 // 400 days
 export const ATTR_COOKIE_MAX_AGE_SECONDS = 90 * 24 * 60 * 60 // 90 days
@@ -134,6 +140,20 @@ export interface SyncAttributionOptions {
   cookies?: CookieStoreAdapter
   endpoint?: string
   authenticatedEndpoint?: string
+  pathname?: string
+  env?: Record<string, string | undefined>
+  gaEnabled?: boolean
+  analyticsConsent?: boolean
+  gaSessionId?: string | null
+}
+
+export interface BuildSyncRequestPayloadOptions {
+  cookies?: CookieStoreAdapter
+  pathname?: string
+  env?: Record<string, string | undefined>
+  gaEnabled?: boolean
+  analyticsConsent?: boolean
+  gaSessionId?: string | null
 }
 
 export interface PersistedAttrPayload {
@@ -531,6 +551,14 @@ export function sanitizeAttributionTouch(raw: unknown): AttributionTouch {
     if (key === 'referrer') {
       const ref = sanitizePublicPageUrl(val, { allowOrigin: true })
       if (ref) out.referrer = ref
+      continue
+    }
+    if (key === 'ga_client_id') {
+      if (isGaClientId(val)) out.ga_client_id = val
+      continue
+    }
+    if (key === 'ga_session_id') {
+      if (isGaSessionId(val)) out.ga_session_id = val
       continue
     }
     if (AD_IDENTIFIER_KEY_SET.has(key)) {
@@ -1372,12 +1400,24 @@ function isCrossTabIsolatedByCookie(parsedCookies: Record<string, string>): bool
   return parsedCookies[ATTR_ISO_COOKIE_NAME] === '1'
 }
 
-function readCrossTabIsolationCookie(cookies?: CookieStoreAdapter): boolean {
+function hasRevokedAttributionBinding(
+  parsedCookies: Record<string, string>,
+  snapshotId?: string
+): boolean {
+  if (isCrossTabIsolatedByCookie(parsedCookies)) return true
+  const aid = parsedCookies[AID_COOKIE_NAME]
+  const bind = parsedCookies[BIND_COOKIE_NAME]
+  // The device and Google cookies can outlive a revoked 90-day bind. A stale
+  // snapshot may also predate a fresh campaign in another tab.
+  return Boolean((aid && aid !== bind) || (bind && snapshotId && bind !== snapshotId))
+}
+
+function isSyncIsolated(cookies?: CookieStoreAdapter, snapshotId?: string): boolean {
   const adapter = cookies ?? createBrowserCookieAdapter()
   if (!adapter) return false
   const read = safeReadCookieHeader(adapter)
   if (!read.ok) return false
-  return isCrossTabIsolatedByCookie(parseDocumentCookies(read.header))
+  return hasRevokedAttributionBinding(parseDocumentCookies(read.header), snapshotId)
 }
 
 function resolveActiveSessionSnapshot(
@@ -1755,7 +1795,7 @@ export async function bindCustomerAttributionOnAuth(
   // If isolated from a previous customer (in this tab or across tabs via `_d4u_attr_iso=1`)
   // and NO fresh campaign arrived since, do NOT re-bind old ad!
   if (
-    readCrossTabIsolationCookie(options.cookies) ||
+    isSyncIsolated(options.cookies) ||
     (customerSessionState.isolatedFromPreviousCustomer &&
       !customerSessionState.postLogoutSnapshot)
   ) {
@@ -1826,10 +1866,127 @@ export function resetAttributionSyncCacheForTests(): void {
   }
 }
 
-function buildSyncRequestPayload(
+/**
+ * Extracts and validates a GA4 `client_id` from a standard `_ga` cookie value
+ * (e.g. `GA1.1.123456789.1767225600` -> `123456789.1767225600`).
+ * Never derives or guesses `ga_session_id` from `_ga`.
+ */
+export function parseGaClientIdFromCookie(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const match = GA_COOKIE_CLIENT_ID_PATTERN.exec(raw.trim())
+  if (!match) return undefined
+  const candidate = match[1]
+  return isGaClientId(candidate) ? candidate : undefined
+}
+
+function resolveGaMeasurementIdForSync(
+  env?: Record<string, string | undefined>
+): string | undefined {
+  const rawId = env
+    ? env.NEXT_PUBLIC_GA4_MEASUREMENT_ID
+    : typeof process !== 'undefined'
+      ? process.env.NEXT_PUBLIC_GA4_MEASUREMENT_ID
+      : undefined
+  if (typeof rawId !== 'string') return undefined
+  const trimmed = rawId.trim()
+  return GA4_MEASUREMENT_ID_PATTERN.test(trimmed) ? trimmed : undefined
+}
+
+function isGaConsentAndEnabledForSync(
+  options?: BuildSyncRequestPayloadOptions
+): boolean {
+  if (options?.analyticsConsent === false) return false
+  if (options?.gaEnabled === false) return false
+  const measurementId = resolveGaMeasurementIdForSync(options?.env)
+  if (options?.gaEnabled === undefined && !measurementId) {
+    return false
+  }
+  if (measurementId && typeof window !== 'undefined') {
+    try {
+      const win = window as unknown as Record<string, unknown>
+      if (win[`ga-disable-${measurementId}`] === true) {
+        return false
+      }
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
+function resolveCurrentPathnameForSync(explicitPathname?: string): string | null {
+  if (typeof explicitPathname === 'string') {
+    return explicitPathname
+  }
+  if (typeof window === 'undefined') {
+    return '/'
+  }
+  try {
+    return typeof window.location?.pathname === 'string'
+      ? window.location.pathname
+      : null
+  } catch {
+    return null
+  }
+}
+
+function isEligibleStandardStorefrontGaRoute(
+  pathname: string | null,
+  entityType: 'cart' | 'customer' | 'session'
+): boolean {
+  if (entityType !== 'session' && entityType !== 'cart') {
+    return false
+  }
+  if (!pathname) return false
+  const cleanPath = pathname.split(/[?#]/, 1)[0] || '/'
+  if (entityType === 'cart' && /^\/checkout\/?$/i.test(cleanPath)) {
+    return true
+  }
+  return !isPrivateTrackingPage(cleanPath)
+}
+
+function readEligibleGaClientIdForSync(
+  entityType: 'cart' | 'customer' | 'session',
+  snapshotId: string | undefined,
+  options?: BuildSyncRequestPayloadOptions
+): { eligible: boolean; gaClientId?: string } {
+  if (!isGaConsentAndEnabledForSync(options)) {
+    return { eligible: false }
+  }
+  const pathname = resolveCurrentPathnameForSync(options?.pathname)
+  if (!isEligibleStandardStorefrontGaRoute(pathname, entityType)) {
+    return { eligible: false }
+  }
+  hydrateCustomerIsolationFromSession()
+  if (
+    customerSessionState.isolatedFromPreviousCustomer &&
+    !customerSessionState.postLogoutSnapshot
+  ) {
+    return { eligible: false }
+  }
+  const adapter = options?.cookies ?? createBrowserCookieAdapter()
+  if (!adapter) {
+    return { eligible: true }
+  }
+  const read = safeReadCookieHeader(adapter)
+  if (!read.ok) {
+    return { eligible: false }
+  }
+  const parsedCookies = parseDocumentCookies(read.header)
+  if (hasRevokedAttributionBinding(parsedCookies, snapshotId)) {
+    return { eligible: false }
+  }
+  return {
+    eligible: true,
+    gaClientId: parseGaClientIdFromCookie(parsedCookies[GA_COOKIE_NAME]),
+  }
+}
+
+export function buildSyncRequestPayload(
   snapshot: StoreAttributionSnapshot,
   cartId?: string | null,
-  customerId?: string | null
+  customerId?: string | null,
+  options?: BuildSyncRequestPayloadOptions
 ): {
   targetKey: string
   expectedEntityType: 'cart' | 'customer' | 'session'
@@ -1850,8 +2007,38 @@ function buildSyncRequestPayload(
     return null
   }
 
+  const expectedEntityType: 'cart' | 'customer' | 'session' = cleanCartId
+    ? 'cart'
+    : cleanCustomerId
+      ? 'customer'
+      : 'session'
+  const expectedEntityId = (cleanCartId ?? cleanCustomerId ?? cleanAnonId)!
+  const targetKey = `${expectedEntityType}:${expectedEntityId}`
+
   const firstTouch = sanitizeAttributionTouch(snapshot.first_touch)
   const lastTouch = sanitizeAttributionTouch(snapshot.last_touch)
+
+  const gaResolution = readEligibleGaClientIdForSync(expectedEntityType, cleanAnonId, options)
+  if (!gaResolution.eligible) {
+    delete firstTouch.ga_client_id
+    delete firstTouch.ga_session_id
+    delete lastTouch.ga_client_id
+    delete lastTouch.ga_session_id
+  } else {
+    if (gaResolution.gaClientId) {
+      if (
+        lastTouch.ga_client_id &&
+        lastTouch.ga_client_id !== gaResolution.gaClientId &&
+        options?.gaSessionId === undefined
+      ) {
+        delete lastTouch.ga_session_id
+      }
+      lastTouch.ga_client_id = gaResolution.gaClientId
+    }
+    if (options?.gaSessionId != null && isGaSessionId(options.gaSessionId)) {
+      lastTouch.ga_session_id = options.gaSessionId
+    }
+  }
 
   const payload: StoreTrackingAttributionRequest = {
     ...(cleanCartId ? { cart_id: cleanCartId } : {}),
@@ -1860,14 +2047,6 @@ function buildSyncRequestPayload(
     ...(Object.keys(firstTouch).length > 0 ? { first_touch: firstTouch } : {}),
     ...(Object.keys(lastTouch).length > 0 ? { last_touch: lastTouch } : {}),
   }
-
-  const expectedEntityType: 'cart' | 'customer' | 'session' = cleanCartId
-    ? 'cart'
-    : cleanCustomerId
-      ? 'customer'
-      : 'session'
-  const expectedEntityId = (cleanCartId ?? cleanCustomerId ?? cleanAnonId)!
-  const targetKey = `${expectedEntityType}:${expectedEntityId}`
 
   return { targetKey, expectedEntityType, expectedEntityId, payload }
 }
@@ -1913,10 +2092,9 @@ export async function syncAttributionToBackend(
     // never sync the previous customer's consumed anonymous_id or A/A attribution to session,
     // customer, or cart targets.
     if (
-      !options.snapshot &&
-      (readCrossTabIsolationCookie(options.cookies) ||
-        (customerSessionState.isolatedFromPreviousCustomer &&
-          !customerSessionState.postLogoutSnapshot))
+      isSyncIsolated(options.cookies, options.snapshot?.anonymous_id ?? undefined) ||
+      (customerSessionState.isolatedFromPreviousCustomer &&
+        !customerSessionState.postLogoutSnapshot)
     ) {
       return null
     }
@@ -1932,7 +2110,14 @@ export async function syncAttributionToBackend(
       ...(anonymousId ? { anonymous_id: anonymousId } : {}),
     }
 
-    const built = buildSyncRequestPayload(snapshot, options.cartId, options.customerId)
+    const built = buildSyncRequestPayload(snapshot, options.cartId, options.customerId, {
+      cookies: options.cookies,
+      pathname: options.pathname,
+      env: options.env,
+      gaEnabled: options.gaEnabled,
+      analyticsConsent: options.analyticsConsent,
+      gaSessionId: options.gaSessionId,
+    })
     if (!built) return null
 
     const fingerprint = JSON.stringify(built.payload)

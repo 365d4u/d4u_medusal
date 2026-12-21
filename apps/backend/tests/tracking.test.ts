@@ -253,6 +253,166 @@ function http(db: TrackingDatabase) {
   }
 }
 
+function productionTracking(t: TestContext) {
+  const original = {...process.env}
+  t.after(()=>{process.env=original})
+  for (const key of Object.keys(process.env)) if (key.startsWith('ANALYTICS_')) delete process.env[key]
+  Object.assign(process.env,{NODE_ENV:'production',BUSINESS_ENVIRONMENT:'production',
+    ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com',ANALYTICS_ZERNIO_MODE:'production',
+    ANALYTICS_ZERNIO_ENABLED:'true',ANALYTICS_ZERNIO_PROFILE_ID:'profile',ANALYTICS_ZERNIO_API_KEY:'zernio-private'})
+}
+
+const gaProduction = {ANALYTICS_GA4_MP_ENABLED:'true',ANALYTICS_GA4_MP_MODE:'production',
+  ANALYTICS_GA4_MEASUREMENT_ID:'G-STREAM402',ANALYTICS_GA4_API_SECRET:'ga-private'}
+
+test('overview preserves legacy fields and reports the configuration and delegation of each adapter',async t=>{
+  productionTracking(t)
+  const call = http(await setup(t))
+  const staff = {auth_context:{actor_type:'user',actor_id:'staff'},method:'GET',originalUrl:'/admin/tracking/overview',
+    staff_grant:{enabled:true,pages:['tracking']}}
+  const read = async ()=>{
+    const {status,data} = await call(overview,staff)
+    assert.equal(status,200)
+    assert.doesNotMatch(JSON.stringify(data),/ga-private|zernio-private|invalid-private/)
+    return data
+  }
+  const {adapter_cards,browser_tracking_note,...legacy} = await read()
+  assert.deepEqual(legacy,{mode:'production',enabled_adapters:['zernio'],test_code_configured:false,
+    success_rate_24h:null,counts:{pending:0,sent:0,partial_failed:0,failed:0,skipped_dry_run:0},
+    warnings:['Production mode can send real conversions.']})
+  assert.match(browser_tracking_note,/storefront/)
+  const [relay,ga,direct] = adapter_cards
+  assert.deepEqual(relay,{key:'zernio',status:'active',mode:'production',enabled:true,implemented:true,
+    covers:['meta_capi_relay'],missing_env:[],note:relay.note})
+  assert.match(relay.note,/Meta/)
+  assert.deepEqual(ga,{key:'ga4_mp',status:'unconfigured',mode:'dry_run',implemented:true,enabled:false,
+    supported_events:['purchase'],missing_env:['ANALYTICS_GA4_MEASUREMENT_ID','ANALYTICS_GA4_API_SECRET','ANALYTICS_GA4_MP_ENABLED']})
+  assert.deepEqual(direct,{key:'meta_capi',status:'delegated',delegated_to:'zernio',implemented:false,
+    enabled:false,note:direct.note})
+  assert.match(direct.note,/disabled/)
+
+  Object.assign(process.env,gaProduction)
+  const live = await read()
+  assert.deepEqual(live.enabled_adapters,['zernio','ga4_mp'])
+  assert.deepEqual(live.adapter_cards[1],{...ga,status:'active',mode:'production',enabled:true,
+    measurement_id:'G-STREAM402',missing_env:[]})
+  process.env.ANALYTICS_ZERNIO_MODE='dry_run'
+  assert.equal((await read()).mode,'production')
+  process.env.ANALYTICS_GA4_MP_ENABLED='false'
+  assert.deepEqual((await read()).adapter_cards[1],{...live.adapter_cards[1],status:'disabled',enabled:false,
+    missing_env:['ANALYTICS_GA4_MP_ENABLED']})
+  Object.assign(process.env,gaProduction,{ANALYTICS_GA4_MP_MODE:'test'})
+  assert.equal((await read()).adapter_cards[1].status,'test')
+  process.env.ANALYTICS_GA4_MEASUREMENT_ID='invalid-private'
+  const invalid = (await read()).adapter_cards[1]
+  assert.equal(invalid.status,'unconfigured')
+  assert.equal(invalid.measurement_id,undefined)
+  assert.deepEqual(invalid.missing_env,['ANALYTICS_GA4_MEASUREMENT_ID'])
+  Object.assign(process.env,gaProduction,{ANALYTICS_ZERNIO_MODE:'production',BUSINESS_ENVIRONMENT:'test'})
+  assert.deepEqual((await read()).adapter_cards.map((c:Row)=>c.status),['disabled','unconfigured','delegated'])
+})
+
+test('purchase retries deliver only to the failed destination and store no GA credentials or payer hints',async t=>{
+  productionTracking(t)
+  Object.assign(process.env,gaProduction)
+  const pg = await setup(t)
+  const call = http(pg)
+  const hints = {ga_client_id:'123456789.1767225600',ga_session_id:'1767225650'}
+  assert.equal((await call(storeAttribution,{body:{cart_id:'cart',first_touch:hints,last_touch:hints},
+    auth_context:{actor_type:'customer',actor_id:'owner'},ip:'192.0.2.1'})).status,200)
+  const order = async (id:string)=>projectNativeOrder(pg,{id,customer_id:'owner',currency_code:'usd',
+    items:[{id:'ordli_1',variant_id:'variant_1',unit_price:'12.50',quantity:1}],
+    payment_collections:[{payments:[{id,currency_code:'usd',captured_at:new Date().toISOString(),
+      captures:[{amount:'12.50'}],refunds:[]}]}]},'cart')
+  await order('first')
+  for (const event_name of ['contact','add_to_cart']) {
+    await enqueue(pg,{entity_type:'session',entity_id:'one'},parseStoreTrackingEvent({event_id:'web_'+event_name,
+      event_name,source:'web',metadata:{channel:'whatsapp',placement:'pdp'}}))
+  }
+  const ga: Row[] = [], zernio: string[] = []
+  t.mock.method(globalThis,'fetch',async (url:unknown,init:RequestInit)=>{
+    const body = JSON.parse(String(init.body))
+    if (String(url).startsWith('https://www.google-analytics.com/mp/collect?')) {
+      ga.push(body)
+      return ga.length===1 ? new Response('ga-private',{status:503}) : new Response(null,{status:204})
+    }
+    const id = body.events[0].eventId
+    zernio.push(id)
+    return id==='std_pay_second' && zernio.filter(s=>s===id).length===1
+      ? Response.json({},{status:503}) : Response.json({queuedDestinations:1},{status:202})
+  })
+  const query = {graph:async()=>({data:[{email:'private@example.test',phone:'12025550123',billing_address:{city:'Seattle'}}]})}
+  const scope = {resolve:(key:string)=>key==='tracking' ? {db:pg} : query} as any
+  const worker = dispatcher(scope)
+  assert.equal((await worker.dispatch()).processed,3)
+  const first = (await rows(pg)).find(row=>row.entity_id==='first')!
+  assert.equal(first.status,'partial_failed')
+  assert.equal(first.retry_count,1)
+  assert.equal(first.last_error,'GA4 HTTP 503')
+  assert.deepEqual(zernio.slice().sort(),['std_pay_first','web_add_to_cart','web_contact'])
+  assert.equal(ga.length,1)
+  assert.equal(ga[0].client_id,hints.ga_client_id)
+  assert.equal(ga[0].events[0].params.session_id,Number(hints.ga_session_id))
+  assert.equal(ga[0].events[0].params.transaction_id,'std_pay_first')
+  assert.doesNotMatch(JSON.stringify(publicEvent(first as any)),/ga_client_id|ga_session_id|192\.0\.2\.1/)
+  await pg.query('UPDATE d4u_tracking_outbox_event SET next_retry_at=now() WHERE id=$1',[first.id])
+  assert.equal((await worker.dispatch()).processed,1)
+  assert.equal(ga.length,2)
+  assert.deepEqual(ga[1],ga[0])
+  assert.equal(zernio.length,3)
+  await order('second')
+  await worker.dispatch()
+  const second = (await rows(pg)).find(row=>row.entity_id==='second')!
+  assert.equal(second.status,'partial_failed')
+  await worker.replay(second.id)
+  assert.equal(ga.length,3)
+  assert.deepEqual(zernio.slice(3),['std_pay_second','std_pay_second'])
+
+  process.env.ANALYTICS_GA4_MP_ENABLED='false'
+  await order('third')
+  await dispatcher(scope).dispatch()
+  assert.equal(ga.length,3)
+  assert.equal(zernio.at(-1),'std_pay_third')
+  const outbox = await rows(pg)
+  assert.ok(outbox.every(r=>r.status==='sent' && r.dispatched_at))
+  const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log')).rows
+  assert.deepEqual(logs.map(l=>[l.event_id,l.adapter,l.status].join('/')).sort(),[
+    'std_pay_first/ga4_mp/failed','std_pay_first/ga4_mp/sent','std_pay_first/zernio/sent',
+    'std_pay_second/ga4_mp/sent','std_pay_second/zernio/failed','std_pay_second/zernio/sent',
+    'std_pay_third/zernio/sent','web_add_to_cart/zernio/sent','web_contact/zernio/sent',
+  ])
+  assert.doesNotMatch(JSON.stringify([outbox,logs]),/ga-private|zernio-private|api_secret/)
+  assert.doesNotMatch(JSON.stringify([ga,logs]),/@example|12025550123|Seattle|192\.0\.2\.1|owner/)
+  assert.doesNotMatch(JSON.stringify(logs),/123456789\.1767225600|1767225650/)
+})
+
+test('GA-only dispatch leaves unrelated work pending and previews the actual custom card allocation',async t=>{
+  productionTracking(t)
+  Object.assign(process.env,gaProduction,{ANALYTICS_ZERNIO_ENABLED:'false',ANALYTICS_GA4_MP_MODE:'dry_run'})
+  const {pg,draft,card,settle,pay} = await trackedFixture(t)
+  const order = await draft({sku:'RING'})
+  const issued = await card([{custom_order_id:order.id,amount_cents:10000}])
+  await settle(issued.access_token,'deposit')
+  await pay(order.id,25000,'manual')
+  await registration(pg,'cus_test')
+  const send = t.mock.method(globalThis,'fetch',async()=>{throw new Error('No network')})
+  const worker = dispatcher({resolve:(key:string)=>key==='tracking' ? {db:pg} : {graph:async()=>({data:[]})}} as any)
+  assert.deepEqual(await worker.dispatch(),{processed:1})
+  assert.deepEqual(await worker.dispatch(),{processed:0})
+  const all = await rows(pg)
+  assert.deepEqual(all.map(r=>r.status),['skipped_dry_run','pending','pending'])
+  const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log')).rows
+  assert.equal(logs.length,1)
+  assert.equal(logs[0].adapter,'ga4_mp')
+  assert.equal(logs[0].status,'skipped_dry_run')
+  const [wire] = logs[0].request_summary_json.body.events
+  assert.equal(wire.name,'purchase')
+  assert.equal(wire.params.transaction_id,all[0].event_id)
+  assert.equal(wire.params.value,100)
+  assert.doesNotMatch(JSON.stringify(logs),/ga-private|RING|api_secret|@example/)
+  assert.equal(send.mock.callCount(),0)
+})
+
 test('card lookup outages keep the original view and never expose lookup details',async t=>{
   const pg = await setup(t) // No customization table.
   const warn = t.mock.method(console,'warn',()=>{})

@@ -140,12 +140,22 @@ export function medusaAccount(scope: MedusaContainer) {
       const { id } = match
       const customer = await customers.retrieveCustomer(id)
       if (customer.email?.trim().toLowerCase() !== email) throw new AccountError(409,'IDENTITY_CONFLICT')
+      // The resolver already prefers any existing member and rejects ambiguous
+      // guests. Change both columns of the unique (email, has_account) key together.
       const changes = {
-        ...(!customer.has_account && { has_account: true }),
+        ...(!customer.has_account && { has_account: true, email }),
         ...(!customer.first_name && names?.first_name && { first_name: names.first_name }),
         ...(!customer.last_name && names?.last_name && { last_name: names.last_name }),
       }
-      return Object.keys(changes).length ? customers.updateCustomers(id,changes) : customer
+      if (!Object.keys(changes).length) return customer
+      try {
+        return await customers.updateCustomers(id,changes)
+      } catch (error) {
+        // A writer outside the account lock may have created a member. Never
+        // switch owners mid-claim or retry the update against a different ID.
+        if (!customer.has_account && (await find(email))?.id !== id) throw new AccountError(409,'IDENTITY_CONFLICT')
+        throw error
+      }
     },
     update: (id: string, data: ReturnType<typeof accountInput.profile>) => customers.updateCustomers(id,data),
     async addresses(id: string) {

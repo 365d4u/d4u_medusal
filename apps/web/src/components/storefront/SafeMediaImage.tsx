@@ -12,6 +12,8 @@ export interface SafeMediaImageProps {
   hideOnError?: boolean
   'aria-hidden'?: boolean | 'true' | 'false'
   'data-hover-image'?: string
+  'data-cover-video-poster'?: string
+  'data-lazy-video-poster'?: string
 }
 
 /**
@@ -27,6 +29,8 @@ export function SafeMediaImage({
   hideOnError = false,
   'aria-hidden': ariaHidden,
   'data-hover-image': dataHoverImage,
+  'data-cover-video-poster': dataCoverVideoPoster,
+  'data-lazy-video-poster': dataLazyVideoPoster,
 }: SafeMediaImageProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const failed = Boolean(src && failedSrc === src)
@@ -43,6 +47,8 @@ export function SafeMediaImage({
       decoding="async"
       aria-hidden={ariaHidden}
       data-hover-image={dataHoverImage}
+      data-cover-video-poster={dataCoverVideoPoster}
+      data-lazy-video-poster={dataLazyVideoPoster}
       onError={() => {
         if (src && failedSrc !== src) setFailedSrc(src)
       }}

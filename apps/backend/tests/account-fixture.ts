@@ -92,5 +92,5 @@ export async function accountFixture(pg: PGlite, secret: string, initialize = tr
     const password_hash = '$wp'+await hash(createHmac('sha384','wp-sha384').update(password).digest('base64'),4)
     await auth.createProviderIdentities({provider:'wordpress',entity_id:email,auth_identity_id:identity.id,provider_metadata:{password_hash}})
   }
-  return {deps,users,providers,messages,wordpress,addresses,auth,emailpass}
+  return {deps,users,providers,messages,wordpress,addresses,auth,emailpass,customers}
 }

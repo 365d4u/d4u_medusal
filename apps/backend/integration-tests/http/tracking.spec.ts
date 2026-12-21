@@ -1,5 +1,6 @@
 import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { sign } from 'jsonwebtoken'
 import { Modules } from '@medusajs/framework/utils'
 import { capturePaymentWorkflow, createOrderPaymentCollectionWorkflow, createOrderWorkflow,
   refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
@@ -11,6 +12,8 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 jest.setTimeout(60000)
 const env: Record<string,string> = {ANALYTICS_ZERNIO_MODE:'dry_run',ANALYTICS_ZERNIO_ENABLED:'false',
+  ANALYTICS_GA4_MP_ENABLED:'true',ANALYTICS_GA4_MP_MODE:'dry_run',
+  ANALYTICS_GA4_MEASUREMENT_ID:'G-TEST402',ANALYTICS_GA4_API_SECRET:'ga-private-fixture',
   ANALYTICS_STORE_OUTBOX_EVENTS:'lead,payment_card_viewed',PAID_NOTIFICATIONS_ENABLED:'false',STAFF_ACCESS_ENABLED:'true'}
 medusaIntegrationTestRunner({
   env,
@@ -64,6 +67,19 @@ medusaIntegrationTestRunner({
         expect([401,403]).toContain((await api.get('/admin/tracking/'+path,options)).status)
       for (const path of ['dispatch','events/example/replay'])
         expect([401,403]).toContain((await api.post('/admin/tracking/'+path,{},options)).status)
+      const userAccount = await scope.resolve(Modules.USER).createUsers({email:'tracking@example.test'})
+      await db.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$2,$3)',
+        [randomUUID(),'staff:'+userAccount.id,{enabled:true,super_admin:false,pages:['tracking']}])
+      const token = sign({actor_id:userAccount.id,actor_type:'user',auth_identity_id:randomUUID()},
+        scope.resolve('configModule').projectConfig.http.jwtSecret!)
+      const overview = await api.get('/admin/tracking/overview',{headers:{authorization:'Bearer '+token}})
+      expect(overview.data).toMatchObject({mode:'dry_run',enabled_adapters:['ga4_mp'],counts:{pending:4},
+        success_rate_24h:null,adapter_cards:[
+          {key:'zernio',status:'dry_run',enabled:false},
+          {key:'ga4_mp',status:'dry_run',measurement_id:'G-TEST402',supported_events:['purchase'],missing_env:[]},
+          {key:'meta_capi',status:'delegated',delegated_to:'zernio'},
+        ]})
+      expect(JSON.stringify(overview.data)).not.toContain('ga-private-fixture')
       const channel = await scope.resolve(Modules.SALES_CHANNEL).createSalesChannels({name:'Tracking channel'})
       const region = await scope.resolve(Modules.REGION).createRegions({name:'Tracking region',currency_code:'usd'})
       const {result:order} = await createOrderWorkflow(scope).run({input:{region_id:region.id,sales_channel_id:channel.id,
@@ -107,12 +123,19 @@ medusaIntegrationTestRunner({
       await capturePaymentWorkflow(scope).run({input:{payment_id:paid.id,amount:15}})
       await waitForEvent('purchase',invoice.id)
       await dispatcher(scope).dispatch()
-      const {rows:[log]} = await db.query('SELECT status,request_summary_json FROM d4u_tracking_delivery_log WHERE event_id=$1',['inv_pay_'+paid.id])
+      const {rows:[log]} = await db.query("SELECT status,request_summary_json FROM d4u_tracking_delivery_log WHERE adapter='zernio' AND event_id=$1",['inv_pay_'+paid.id])
       expect(log.status).toBe('skipped_dry_run')
       const user = log.request_summary_json.body.events[0].user
       expect(user.email).toBe(createHash('sha256').update('payer@example.test').digest('hex'))
       expect(user.phone).toBe(createHash('sha256').update('12025550123').digest('hex'))
       expect(JSON.stringify(log)).not.toMatch(/payer@example|Private street|Seattle|12025550123/)
+      const {rows:ga} = await db.query("SELECT * FROM d4u_tracking_delivery_log WHERE adapter='ga4_mp' ORDER BY event_id")
+      expect(ga).toHaveLength(2)
+      for (const [index,id] of ['inv_pay_'+paid.id,'std_pay_'+payment.id].entries()) {
+        expect(ga[index]).toMatchObject({event_id:id,status:'skipped_dry_run',http_status:null,request_summary_json:{
+          body:{client_id:'[redacted]',events:[{name:'purchase',params:{transaction_id:id,currency:'USD',value:index ? 20.5 : 15}}]}}})
+      }
+      expect(JSON.stringify(ga)).not.toMatch(/ga-private-fixture|payer@example|Private street|Seattle|12025550123|api_secret/)
     })
   },
 })

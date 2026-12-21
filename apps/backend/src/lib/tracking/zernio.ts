@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { TrackingClient, TrackingPayload } from '../../modules/tracking/service'
 import { parseAttributionTouch, isMetaFbc, metaFbc, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
-  type StandardTrackingEvent, type StandardTrackingEventName, type TrackingMode } from '../../shared/contracts'
-import { MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+  type StandardTrackingEvent, type StandardTrackingEventName, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
+import { prodAllowed, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 
 const names: Record<StandardTrackingEventName,string> = {
   page_view:'PageView',view_item:'ViewContent',search:'Search',add_to_wishlist:'AddToWishlist',
@@ -24,18 +24,6 @@ function parseDestinations(raw?: string) {
     if (!valid(accountId) || !valid(destinationId)) throw new Error('Invalid destination')
     return {accountId,destinationId}
   })
-}
-function storefrontOrigin(raw?: string) {
-  try {
-    const origin = new URL(raw ?? '')
-    if (origin.protocol === 'https:' && !origin.username && !origin.password &&
-        origin.pathname === '/' && !origin.search && !origin.hash) return origin
-  } catch { return undefined }
-}
-function prodAllowed(env: NodeJS.ProcessEnv, origin?: URL) {
-  const hosts = (env.ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS ?? '365d4u.com,www.365d4u.com').split(',').map(h=>h.trim().toLowerCase())
-  return env.NODE_ENV === 'production' && (env.BUSINESS_ENVIRONMENT ?? 'production') === 'production' &&
-    origin && hosts.includes(origin.host)
 }
 export function zernioConfig(env: NodeJS.ProcessEnv = process.env) {
   const enabled = env.ANALYTICS_ZERNIO_ENABLED === 'true'
@@ -63,7 +51,14 @@ export function zernioConfig(env: NodeJS.ProcessEnv = process.env) {
     if (mode === 'production' && !prodAllowed(env,origin))
       errors.push('Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin')
   }
-  return {enabled,mode,apiKey,profileId,testCode,base,origin:origin?.origin,destinations,errors}
+  const missingEnv = [
+    ...(!apiKey ? ['ANALYTICS_ZERNIO_API_KEY'] : []),
+    ...(!profileId ? ['ANALYTICS_ZERNIO_PROFILE_ID'] : []),
+    ...(!enabled ? ['ANALYTICS_ZERNIO_ENABLED'] : []),
+    ...(mode==='test' && !testCode ? ['ANALYTICS_ZERNIO_TEST_CODE'] : []),
+    ...(mode==='production' && !origin ? ['ANALYTICS_STOREFRONT_ORIGIN'] : []),
+  ]
+  return {enabled,mode,apiKey,profileId,testCode,base,origin:origin?.origin,destinations,errors,missingEnv}
 }
 
 function publicSourceUrl(landing_page?: string | null, origin?: string) {
@@ -133,18 +128,18 @@ function wireEvent(event: TrackingPayload, identity: Identity, origin?: string) 
     user:{...user,...(Object.keys(clickIds).length && {clickIds})},
   }
 }
-function retryAfter(header: string | null) {
-  if (!header) return
-  const ms = /^\d+$/.test(header) ? Number(header)*1000 : Date.parse(header)-Date.now()
-  if (ms > 0) return Math.min(ms,MAX_TRACKING_BACKOFF_MS)
-}
-
 export class ZernioTrackingAdapter implements TrackingDestinationAdapter {
   readonly name = 'zernio'
   readonly mode: TrackingMode
   readonly enabled: boolean
   get testCodeConfigured() { return !!this.config.testCode }
   get warnings() { return this.config.errors }
+  get card(): TrackingAdapterCard {
+    const {enabled,mode,errors,missingEnv} = this.config
+    return {key:this.name,enabled,mode,implemented:true,missing_env:missingEnv,covers:['meta_capi_relay'],
+      status:errors.length ? 'disabled' : mode==='production' ? 'active' : mode,
+      note:'Zernio relays Meta conversions according to its profile forwarding rules or configured destinations.'}
+  }
   constructor(private readonly config = zernioConfig(), private readonly send: typeof fetch = fetch) {
     this.mode = config.mode
     this.enabled = config.enabled

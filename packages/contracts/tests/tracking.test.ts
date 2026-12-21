@@ -4,6 +4,14 @@ import { parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrac
   STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
 
 const base = {source:'app',event_id:'client_42',event_name:'add_to_cart'}
+test('GA touch IDs accept only parsed client and positive numeric session strings',()=>{
+  const touch = {ga_client_id:'123456789.1767225600',ga_session_id:'1767225700'}
+  assert.deepEqual(parseStoreTrackingAttribution({cart_id:'cart',last_touch:touch}).last_touch,touch)
+  for (const ga_client_id of ['GA1.1.123.456','123','123.456 ','.456','192.0.2.1','x@example.org','1'.repeat(21)+'.2',123])
+    assert.throws(()=>parseAttributionSnapshot({last_touch:{ga_client_id}}),TrackingInputError)
+  for (const ga_session_id of ['0','-1','1.2','GS1.1.123','9007199254740992',123])
+    assert.throws(()=>parseAttributionSnapshot({first_touch:{ga_session_id}}),TrackingInputError)
+})
 test('payment submissions accept only a canonical UUIDv4 and discard device attribution',()=>{
   const id = '56724c70-2873-41da-9636-1cf4bb8004a7'
   for (const page_type of ['payment_card_invoice','payment_card_custom']) {
