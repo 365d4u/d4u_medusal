@@ -2,8 +2,8 @@ import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Modules } from '@medusajs/framework/utils'
 import { database } from '../../modules/payment-shared/security'
-import { allowsStaffRequest, currentStaffGrant, staffAccessEnabled } from '../../lib/staff-access'
-import { passwordEnabled } from '../../modules/staff-iam/config'
+import { allowsStaffRequest, currentStaffGrant, staffAccessEnabled, type StaffGrant } from '../../lib/staff-access'
+import { iamEnabled, passwordEnabled } from '../../modules/staff-iam/config'
 import { accountIp, accountLimiter } from '../../lib/account-rate-limit'
 import { AccountError } from '../../modules/customer-account/errors'
 import { wooError } from '../../lib/woocommerce-contract'
@@ -42,13 +42,31 @@ function checkOrigin(req:MobileRequest) {
   if (req.headers['sec-fetch-site'] === 'cross-site') throw unauthorized()
 }
 
+// IAM excludes these shared users from employee bindings. Only Woo may use their
+// saved grants, keyed by the authenticated user ID and rechecked on every request.
+const mobileAccounts = new Set(['reply@365d4u.com','support@365d4u.com'])
+async function mobileGrant(id:string, email:string):Promise<StaffGrant|null> {
+  if (!iamEnabled() || !mobileAccounts.has(email.toLowerCase())) return currentStaffGrant(id)
+  // Check every binding, even one outside the current app or no longer active.
+  const {rows} = await db().query(`SELECT r.payload FROM "user" u
+    JOIN d4u_content_record r ON r.key='staff:'||u.id AND r.deleted_at IS NULL
+    WHERE u.id=$1 AND u.email=$2 AND u.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM d4u_staff_iam_binding b WHERE b.user_id=u.id)`, [id,email])
+  const saved = rows[0]?.payload
+  if (saved?.enabled !== true) return null
+  return {
+    enabled:true, super_admin:saved.super_admin === true, pages:Array.isArray(saved.pages) ? saved.pages : [],
+    create_invoices:saved.create_invoices === true, manage_payment_limit:false,
+  }
+}
+
 async function staffById(id:string):Promise<WooMobileStaff> {
   const {rows} = await db().query('SELECT id,email,first_name,last_name FROM "user" WHERE id=$1 AND deleted_at IS NULL', [id])
   if (!rows[0]?.email) throw unauthorized()
   let canReadShopOrders = true
   let canCreateInvoices = true
   if (staffAccessEnabled()) {
-    const grant = await currentStaffGrant(id)
+    const grant = await mobileGrant(id,rows[0].email)
     canReadShopOrders = allowsStaffRequest(grant, 'GET', '/admin/orders')
     canCreateInvoices = allowsStaffRequest(grant, 'POST', '/admin/invoices')
     if (!canReadShopOrders && !canCreateInvoices && !allowsStaffRequest(grant, 'GET', '/admin/invoices')) {
