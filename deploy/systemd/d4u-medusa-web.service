@@ -1,0 +1,19 @@
+# Replace the legacy unit only AFTER the first successful slot cutover.
+# Install in /etc/systemd/system/, daemon-reload and enable this unit alone.
+# Restart/reload switches slots. Stop intentionally leaves the live slot up.
+[Unit]
+Description=365D4U blue/green storefront switch
+Wants=nginx.service
+After=network.target nginx.service
+RequiresMountsFor=/data/d4u_medusal /var/www
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/d4u-web-switch --from-current --skip-current-symlink
+ExecReload=/usr/local/sbin/d4u-web-switch --from-current --skip-current-symlink
+ExecStop=/bin/true
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

@@ -5,7 +5,7 @@ import { ordinaryOrderSql } from '../../lib/custom-native-order'
 import { database, sha256 } from '../../modules/payment-shared/security'
 import { createInvoice } from '../../lib/invoices'
 import { localDate, orderBase, positiveId, wooError, wpDate } from '../../lib/woocommerce-contract'
-import { WooRepository } from '../../lib/woocommerce-repository'
+import { mobileOrderRepository } from './order-contact'
 import { MobileAmount, parseMobileAmount } from './order-input'
 import { readOrderNotes } from './order-notes'
 
@@ -45,7 +45,7 @@ function draftOrder(row: Row) {
 
 export class WooMobileOrders {
   constructor(private scope: MedusaContainer, private pool: any = database(process.env.DATABASE_URL!),
-    private issue = createInvoice, private read = (number: string, actor: string) => new WooRepository(scope).detail(number, actor)) {}
+    private issue = createInvoice, private read = (number: string, actor: string) => mobileOrderRepository(scope, pool).detail(number, actor)) {}
 
   private async save(row: Row) {
     const result = await this.pool.query('UPDATE d4u_content_record SET payload=$2, updated_at=now() WHERE id=$1 AND deleted_at IS NULL RETURNING updated_at', [row.id, JSON.stringify(row.payload)])

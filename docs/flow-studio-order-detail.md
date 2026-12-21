@@ -2,9 +2,7 @@
 
 ## 发布和验收
 
-本次只需部署 apps/backend，官网无数据库迁移和前端变更。确认 Flow 端专用接口已启用后，在 Medusa 后端通过密钥管理配置 FLOW_STUDIO_ORDERS_TOKEN 并重启后端。不要加入 NEXT_PUBLIC_、前端配置、日志或 Git。Flow 只保存服务密钥的 SHA-256 摘要。旧列表接口返回格式不变。
-
-验收时登录测试账号，进入 Custom Orders，检查测试件 03 的两张 3D 示例图、两笔付款与 850 美元余额，06、07 的 TEST-ONLY 模拟运单。演示明细单独保存，不代表实际收款或发货。回退时移除该变量并重启服务即可恢复旧版摘要。
+已有订单详情页面的站点只需部署 apps/backend。列表和详情统一使用现有的 /en_products，无需配置专用密钥、修改 fsapi 或迁移数据库。仅保存在 Flow 扩展表中的演示数据不会自动出现在官网。
 
 登录已验证邮箱的账号，在 Custom Orders 的 Orders placed with your advisor 中点击订单。无阶段素材时只显示现有预览图。检查不同阶段的进度、刷新、返回列表，以及没有金额和物流信息时的提示。此页只读，设计确认和付款继续联系顾问处理。
 
@@ -12,13 +10,13 @@
 
 - 页面位于 /account/custom-orders/studio/[orderNo]。
 - 官网 GET /account/api/studio-orders/detail?order_no=CD001 转发给 GET /store/account/orders/studio/detail?order_no=CD001。只接受一个订单号，返回 { order: StudioOrderDetail }，字段定义见 packages/contracts/src/studio-order.ts。
-- 后端从已验证会话取得邮箱，使用 Bearer 服务凭据 POST 到 Flow /api/integrations/storefront/studio-orders。请求体只发送 email，详情附加 order_no。Flow 对整个邮箱检查客户归属，官网返回前复查会话。多客户冲突返回 409，目标不存在或同号官网原生定制单返回 404。只有未配置凭据时使用旧 /en_products 接口，专用接口报错时不会自动回退。
+- 后端从已验证会话取得邮箱，调用现有 Flow /en_products 接口。先对整批订单检查客户归属，再取单件，返回前复查会话。多客户冲突返回 409，目标不存在或同号官网原生定制单返回 404。原生定制单走原来的入口。
 - 进度按 STATU_TS 映射，缺少状态文案时参考 Product Stage。进度表示当前阶段，不能证明各阶段已经审核。预览图沿用列表逻辑，不能作为设计稿或成品图。
 - TOTAL PRICE、ALREADY PAID 为美元主单位，官网返回整数美分。总价大于零且已付金额明确时才显示余额，最低为零。不会把汇总金额拆成付款流水。
 
-## 详情数据
+## 后续数据接入
 
-Flow 专用接口返回可用的分阶段时间、逐笔收款和物流明细。每个订单仅展示明确发布到 new_storefront_order_extras.published_media 的素材。所有字段均可缺省。由 apps/backend/src/adapters/flow-studio-orders.ts 过滤和转换。
+当前兼容接口的阶段附件为空，未提供分阶段时间、逐笔收款和物流明细。接入时只向官网提供已确认可让客户查看的资料。所有字段均可缺省。由 apps/backend/src/adapters/flow-studio-orders.ts 过滤和转换。
 
 各阶段附件沿用每个 product 对象上的以下字段。每项为 URL 字符串或含 url 属性的对象，数组每组最多展示 24 个不同附件。仅接受 https://img.365d4u.cn 上的 JPG、JPEG、PNG、WebP、GIF、AVIF、MP4、MOV、WebM、M4V 文件。视频实际播放依赖浏览器支持的编码。
 

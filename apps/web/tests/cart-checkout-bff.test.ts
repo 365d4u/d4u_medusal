@@ -636,8 +636,10 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
     assert.equal(pmRes.status, 200)
     const pmJson = (await pmRes.json()) as {
       methods: Array<{ id: string; enabled: boolean }>
+      ocean: { enabled: boolean }
       applepay_enabled: boolean
     }
+    assert.equal(pmJson.ocean.enabled, false)
     assert.equal(pmJson.applepay_enabled, false)
     assert.equal(
       pmJson.methods.find((m) => m.id === 'pp_oceanpayment-applepay_oceanpayment')?.enabled,

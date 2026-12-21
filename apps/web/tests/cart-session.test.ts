@@ -294,6 +294,32 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
   return { ctx, render, pay, save, calls }
 }
 
+test('checkout keeps all eligible payment methods selectable at and above the old card limit', async t => {
+  const methods = [
+    'pp_paypal_paypal', 'pp_oceanpayment_oceanpayment', 'pp_oceanpayment-applepay_oceanpayment',
+    ...installments.installmentIds,
+  ]
+  const { ctx, render } = await checkout(t, {
+    fetchCheckoutPaymentMethods: async () => ({
+      methods: methods.map(id => ({ id, label: id, enabled: true })),
+      applepay_enabled: true,
+      applepay_hosted: true,
+      ocean: { enabled: true, threshold: 1000, currency: 'usd' },
+    }),
+  })
+
+  for (const total of ['999.99', '1000.00', '2500.00']) {
+    ctx().setCartDirect({ ...local, total }, ctx().getSessionEpoch())
+    assert.equal(find(render(), n => n.props.title === 'Single-Transaction Card Limit Reached'), undefined)
+    for (const id of methods) {
+      const paymentOption = () => find(render(), n => n.props['data-testid'] === 'payment-method-' + id)
+      assert.equal(paymentOption().props.disabled, false, `${id} at $${total}`)
+      paymentOption().props.onClick()
+      assert.equal(paymentOption().props['aria-checked'], true)
+    }
+  }
+})
+
 for (const sync of [false, true]) {
   test('checkout submission selects free shipping before preparing payment (save to account ' + sync + ')', async t => {
     const { save, calls, ctx, pay } = await checkout(t, {}, false)

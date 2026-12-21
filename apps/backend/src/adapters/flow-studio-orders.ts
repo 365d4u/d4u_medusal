@@ -77,27 +77,19 @@ function parseOrders(data: unknown) {
   return orders
 }
 
-async function loadProducts(email: string, request: typeof fetch, orderNo?: string) {
-  const token = process.env.FLOW_STUDIO_ORDERS_TOKEN?.trim()
-  const url = new URL(token ? 'https://flow.365d4u.cn/api/integrations/storefront/studio-orders'
-                            : 'https://flow.365d4u.cn/en_products')
-  // Legacy deployments can still show summaries. Never downgrade a failed private read.
-  if (!token) url.searchParams.set('email', email)
+async function loadProducts(email: string, request: typeof fetch) {
+  const url = new URL('https://flow.365d4u.cn/en_products')
+  url.searchParams.set('email', email)
   try {
     const response = await request(url, {
-      ...(token ? {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-        body: JSON.stringify({ email, order_no: orderNo }),
-      } : { method: 'GET', headers: { Accept: 'application/json' } }),
-      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000),
+      method: 'GET', headers: { Accept: 'application/json' }, cache: 'no-store',
+      redirect: 'error', signal: AbortSignal.timeout(5000),
     })
     const reader = response.body?.getReader()
     if (!reader) throw unavailable()
     const chunks: Buffer[] = []
     let size = 0
     try {
-      if (token && response.status === 409) throw conflict()
       if (!response.ok) throw unavailable()
       for (;;) {
         const { done, value } = await reader.read()
@@ -158,7 +150,7 @@ const galleryFields = [
 
 export async function flowStudioOrderDetail(email: string, orderNo: string, request: typeof fetch = fetch): Promise<StudioOrderDetail | null> {
   // Select only after checking ownership across the entire mailbox response.
-  const product = (await loadProducts(email, request, orderNo)).get(orderNo)
+  const product = (await loadProducts(email, request)).get(orderNo)
   if (!product) return null
   const order = project(product, orderNo)
   const galleries = galleryFields.map(([kind, key]) => ({ kind, media: mediaItems(product[key]) }))

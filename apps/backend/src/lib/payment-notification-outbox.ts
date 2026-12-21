@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Connection, Row } from '../modules/customization/store'
+import type { OrderPaidAddressV1, OrderPaidQueueEventV10 } from '../shared/contracts/events'
+import { secureEmailUrl } from './brand-email-layout'
 import { mailEscape } from './mail-escape'
 
 export function notificationTargets(env: NodeJS.ProcessEnv = process.env) {
@@ -12,13 +14,61 @@ export function notificationTargets(env: NodeJS.ProcessEnv = process.env) {
 
 export const chinaTime = (value: string | Date) => new Date(new Date(value).getTime()+8*3600000).toISOString().slice(0,19).replace('T',' ')
 
-export function internalPaymentEmail(payload: Row, currency: string, website: string, status: 'paid'|'on_hold') {
+export function internalHoldEmail(payload: Row, currency: string, website: string) {
   const rows = {...payload,amount:`${payload.amount.toFixed(2)} ${currency.toUpperCase()}`,website}
-  const subject = status==='on_hold' ? 'Order On Hold' : 'Order Pay Success'
-  const title = status==='on_hold' ? 'Order on hold. Awaiting payment confirmation.' : 'Order payment received'
   const html = Object.entries(rows).map(([key,value]) =>
     `<tr><th align="left">${mailEscape(key)}</th><td>${mailEscape(typeof value==='object'?JSON.stringify(value):value)}</td></tr>`).join('')
-  return {subject:`${subject}#${payload.order_no}`,html:`<h2>${title}</h2><table>${html}</table>`}
+  return {
+    subject: `Order On Hold#${payload.order_no}`,
+    html: `<h2>Order on hold. Awaiting payment confirmation.</h2><table>${html}</table>`,
+  }
+}
+
+function nonemptyParts(...parts: (string | undefined)[]) {
+  return parts.map(part => String(part ?? '').trim()).filter(Boolean)
+}
+
+function addressName(address: OrderPaidAddressV1 | undefined) {
+  return nonemptyParts(address?.firstName, address?.lastName).join(' ')
+}
+
+function paidAddressHtml(address: OrderPaidAddressV1 | undefined) {
+  const locality = nonemptyParts(address?.city, address?.state, address?.country).join(',')
+  return nonemptyParts(addressName(address), address?.address1, address?.address2, locality, address?.postCode)
+    .map(mailEscape).join('<br>')
+}
+
+export function paidEmail(payload: OrderPaidQueueEventV10, currency: string, website: string,
+  orderStatus: 'processing' | 'completed' | null = 'processing') {
+  const status = orderStatus ? `, and changed to ${mailEscape(orderStatus)}` : ''
+  const title = `Your Order ${mailEscape(payload.order_no)} had been paid${status}`
+  const amount = new Intl.NumberFormat('en-US', {
+    style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }).format(payload.amount)
+  const method = payload.method === 'ppcp-gateway' ? 'paypal' : payload.method
+  const site = secureEmailUrl(website)
+  const websiteHtml = mailEscape(website)
+  const rows = [
+    ['Email Address', nonemptyParts(payload.email, addressName(payload.shipping)).map(mailEscape).join('<br>')],
+    ['Order Amount', mailEscape(amount)],
+    ['Payment Method', mailEscape(method)],
+    ['Shipping Address', paidAddressHtml(payload.shipping)],
+    ['Shipping Phone', mailEscape(payload.shipping?.phone)],
+    ['Billing Address', paidAddressHtml(payload.billing)],
+    ['Billing Phone', mailEscape(payload.billing?.phone)],
+    ['Source', mailEscape(payload.source_type)],
+    ['Website', site ? `<a href="${mailEscape(site.href)}">${websiteHtml}</a>` : websiteHtml],
+  ].map(([label, value]) => `  <tr>
+    <th scope="row" style="width:33%;border:1px solid #000;text-align:left;font-weight:normal;">${label}:</th>
+    <td style="border:1px solid #000;overflow-wrap:anywhere;word-break:break-word;">${value}</td>
+  </tr>`).join('\n')
+  return {
+    subject: `Order Pay Success#${payload.order_no}`,
+    html: `<h1 style="font-family:Arial,sans-serif;font-size:30px;margin:0 0 36px;">${title}</h1>
+<table cellpadding="2" style="width:100%;max-width:456px;table-layout:fixed;border-collapse:collapse;font:14px Arial,sans-serif;">
+${rows}
+</table>`,
+  }
 }
 
 export function notificationKey(environment: string, orderId: string, channel: string) {

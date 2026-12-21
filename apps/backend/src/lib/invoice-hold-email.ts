@@ -1,7 +1,7 @@
 import type { Connection, Row } from '../modules/customization/store'
 import { installmentProvider, plans } from '../modules/oceanpayment/installments'
 import { ordinaryOrderSql } from './custom-native-order'
-import { chinaTime, internalPaymentEmail, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
+import { chinaTime, internalHoldEmail, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
 
 // A successful receipt awaiting local posting must not generate a stale hold.
 const heldInvoices = `SELECT o.id, o.display_id::text AS order_no, o.currency_code, o.created_at,
@@ -60,7 +60,7 @@ export async function enqueueInvoiceHolds(db: Connection, sessionId?: string) {
       method:installmentProvider(row.provider_id)?.label??'PayPal',transaction_id:row.transaction_id??'',
       reason:row.reason??'',hold_time:chinaTime(row.held_at),order_date:chinaTime(row.created_at),
       email:contact.email,shipping:contact.shipping_address,billing:contact.billing_address}
-    const email=internalPaymentEmail(details,row.currency_code,process.env.STOREFRONT_URL!,'on_hold')
+    const email=internalHoldEmail(details,row.currency_code,process.env.STOREFRONT_URL!)
     await saveInternalNotification(db,targets,row.id,{channel:'on_hold_email',order_no:row.order_no,
       session_id:row.session_id,email_body:email})
   }

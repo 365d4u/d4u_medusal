@@ -8,6 +8,9 @@ type OrderSearch = {
   predicate: (term: string, params: any[]) => string
 }
 
+type ContactResolver = (pool:any, order:any, invoice:any, payments:any[]) =>
+  Promise<{shipping_address:unknown, billing_address:unknown, email:string} | null>
+
 // Both namespaces retain their existing IDs. A collision fails closed; neither wins silently.
 export const wooOrdersCTE=`WITH native AS (
  SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.metadata,o.created_at,o.updated_at,
@@ -44,7 +47,8 @@ export const wooOrdersCTE=`WITH native AS (
 )`
 
 export class WooRepository {
-  constructor(private scope:any,private pool:any=database(process.env.DATABASE_URL!),private zone=process.env.WOO_COMPAT_TIMEZONE||'UTC'){}
+  constructor(private scope:any,private pool:any=database(process.env.DATABASE_URL!),private zone=process.env.WOO_COMPAT_TIMEZONE||'UTC',
+    private readonly resolveContact?: ContactResolver){}
   private async assertUnique(client:any,ids?:string[],mobileStaffId?:string){
     const params:any[]=ids?[ids]:[]
     const visible=mobileStaffId===undefined?'':` AND bool_or(owner=$${params.push(mobileStaffId)})`
@@ -125,13 +129,15 @@ export class WooRepository {
   }
   private async serialize(row:any){
     if(row.source==='wordpress')return {order:legacyOrder(row.payload,this.zone),partial:!row.payload.woo_rest}
-    const {data}=await this.scope.resolve('query').graph({entity:'order',filters:{id:row.id},fields:['id','display_id','status','created_at','updated_at','email','currency_code','total','tax_total','discount_total','shipping_total','metadata','items.*','items.tax_lines.*','items.adjustments.*','shipping_methods.*','shipping_methods.tax_lines.*','shipping_methods.adjustments.*','credit_lines.*','summary.*','shipping_address.*','billing_address.*']})
+    const {data}=await this.scope.resolve('query').graph({entity:'order',filters:{id:row.id},fields:['id','display_id','status','created_at','updated_at','email','customer_id','currency_code','total','tax_total','discount_total','shipping_total','metadata','items.*','items.tax_lines.*','items.adjustments.*','shipping_methods.*','shipping_methods.tax_lines.*','shipping_methods.adjustments.*','credit_lines.*','summary.*','shipping_address.*','billing_address.*']})
     if(!data[0]||isCustomNativeOrder(data[0].metadata))throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
     const invoice=(await this.pool.query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['invoice:'+row.number])).rows[0]?.payload
     const payments=(await this.pool.query(`SELECT p.*,COALESCE(r.refunds,'[]'::jsonb) AS refunds FROM payment p
       JOIN order_payment_collection l ON l.payment_collection_id=p.payment_collection_id AND l.deleted_at IS NULL
       LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('id',id,'amount',amount,'note',note)) AS refunds FROM refund WHERE payment_id=p.id AND deleted_at IS NULL) r ON true
       WHERE l.order_id=$1 AND p.deleted_at IS NULL ORDER BY p.captured_at DESC NULLS LAST,p.created_at DESC,p.id`,[row.id])).rows
-    return {order:nativeOrder(data[0],row,invoice,payments,invoice?invoiceCompatKey(invoice.token):'',process.env.STOREFRONT_URL||'',this.zone),partial:false}
+    const contact = this.resolveContact && invoice ? await this.resolveContact(this.pool,data[0],invoice,payments) : null
+    const order = contact ? {...data[0],...contact} : data[0]
+    return {order:nativeOrder(order,row,invoice,payments,invoice?invoiceCompatKey(invoice.token):'',process.env.STOREFRONT_URL||'',this.zone),partial:false}
   }
 }
