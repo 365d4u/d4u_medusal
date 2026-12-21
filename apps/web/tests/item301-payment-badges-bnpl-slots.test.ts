@@ -624,21 +624,21 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
       }
     }
 
-    // 3. The custom payment card keeps its own supported methods and copy.
+    // 3. The custom payment card aligns 1:1 with /payit payment block styling and keeps its supported methods.
     await page.goto(`${origin}/pay/${CARD_TOKEN}`, { waitUntil: 'networkidle' })
-    const selectorCard = page.getByRole('button', { name: /Credit or Debit Card/ })
-    await selectorCard.waitFor()
-    assert.match(await selectorCard.innerText(), /Visa, Mastercard, and American Express/)
+    const selectorCardRadio = page.getByRole('radio', { name: 'Debit or Credit Card Payment' })
+    await selectorCardRadio.waitFor()
     assert.equal(await page.locator('text=Klarna').count(), 0)
     assert.equal(await page.locator('text=Afterpay').count(), 0)
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 900 })
-      for (const [label, asset] of [
-        [/PayPal.*Pay in full or Pay in 4 with PayPal/, '/brand/checkout/paypal.svg'],
-        [/Credit or Debit Card/, '/brand/checkout/VISA.png'],
-        [/Apple Pay/, '/brand/checkout/applepay.svg'],
+      for (const [provider, asset] of [
+        ['paypal_ppcp', '/brand/checkout/paypal.svg'],
+        ['ocean_card', '/brand/checkout/VISA.png'],
+        ['ocean_applepay', '/brand/checkout/applepay.svg'],
       ] as const) {
-        const logo = page.getByRole('button', { name: label }).locator(`img[src="${asset}"]`)
+        const option = page.locator('label').filter({ has: page.getByTestId('card-payment-method-' + provider) })
+        const logo = option.locator(`img[src="${asset}"]`)
         assert.equal(await logo.isVisible(), true)
         await logo.evaluate(image => (image as HTMLImageElement).decode())
       }
@@ -686,7 +686,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
 
     await page.goto(paymentPage)
     const pay = page.getByRole('button', { name: 'Pay $450.00 Securely' })
-    const cardMethod = page.getByRole('button', { name: /Credit or Debit Card/ })
+    const cardMethod = page.getByRole('radio', { name: 'Debit or Credit Card Payment' })
     assert.equal(await pay.isDisabled(), true)
     await fillCardContact()
     assert.equal(await pay.isDisabled(), false)
@@ -701,8 +701,8 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     status = 'cancelled'
     await page.getByRole('button', { name: 'Refresh Status' }).click()
     await cardMethod.click()
-    assert.equal(await cardMethod.getAttribute('aria-pressed'), 'true')
-    await page.getByRole('button', { name: /PayPal.*Pay in full or Pay in 4 with PayPal/ }).click()
+    assert.equal(await cardMethod.isChecked(), true)
+    await page.getByRole('radio', { name: 'PayPal' }).click()
     await fillCardContact()
     await pay.click()
     await page.waitForURL(approvalPage)
@@ -711,7 +711,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await page.goto(`${origin}/pay/return?ref=${refs[1]}&target=card&cancelled=1&token=local-test`)
     await page.waitForURL(paymentPage)
     await cardMethod.click()
-    assert.equal(await cardMethod.getAttribute('aria-pressed'), 'true')
+    assert.equal(await cardMethod.isChecked(), true)
     assert.deepEqual(returnChecks.at(-1), { return_ref: refs[1], cancelled: true })
     await context.close()
   })
