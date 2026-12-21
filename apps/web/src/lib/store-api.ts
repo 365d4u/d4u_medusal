@@ -1,7 +1,26 @@
+import {
+  assertCardPaymentAddress,
+  assertCardPaymentContact,
+  type CardPaymentAddress,
+  type CardPaymentChannel,
+  type CardPaymentContactInput,
+  type CardPaymentContactV1,
+} from '../../../../packages/contracts/src/card-payment-contact.ts'
+import type { CardPaymentIntentRequest } from '../../../../packages/contracts/src/combined-payment.ts'
+import { ContractValidationError } from '../../../../packages/contracts/src/errors.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { toSafeHttpUrl } from './format.ts'
 
-export { toSafeHttpUrl }
+export {
+  assertCardPaymentAddress,
+  assertCardPaymentContact,
+  toSafeHttpUrl,
+  type CardPaymentAddress,
+  type CardPaymentChannel,
+  type CardPaymentContactInput,
+  type CardPaymentContactV1,
+  type CardPaymentIntentRequest,
+}
 
 export type PaymentCardChannel =
   | 'paypal_ppcp'
@@ -1280,6 +1299,409 @@ export function hashBillingAddress(input: Partial<BillingAddressInput>): string 
     .padStart(8, '0')}`
 }
 
+// --- Wave 1 Card Payment Contact v1 Validation & Non-PII Fingerprinting ---
+
+export interface CardPaymentAddressFormState {
+  first_name: string
+  last_name: string
+  address_1: string
+  address_2: string
+  city: string
+  province: string
+  postal_code: string
+  country_code: string
+  phone: string
+}
+
+export type CardPaymentAddressErrors = Partial<
+  Record<keyof CardPaymentAddressFormState, string>
+>
+
+export const EMPTY_CARD_PAYMENT_ADDRESS: CardPaymentAddressFormState = {
+  first_name: '',
+  last_name: '',
+  address_1: '',
+  address_2: '',
+  city: '',
+  province: '',
+  postal_code: '',
+  country_code: 'US',
+  phone: '',
+}
+
+const CARD_OCEAN_ADDRESS_LIMITS: Record<
+  keyof CardPaymentAddressFormState,
+  number
+> = {
+  first_name: 50,
+  last_name: 50,
+  address_1: 500,
+  address_2: 250,
+  city: 500,
+  province: 100,
+  postal_code: 50,
+  country_code: 2,
+  phone: 50,
+}
+
+const CARD_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+const CARD_US_ZIP_RE = /^\d{5}(?:-?\d{4})?$/
+const CARD_CA_POSTAL_RE = /^[a-z]\d[a-z][ -]?\d[a-z]\d$/i
+const CARD_GENERAL_POSTAL_RE = /^[\p{L}\p{N}][\p{L}\p{N} -]*$/u
+
+function hashDeterministicHex(canonical: string): string {
+  // Four independent 32-bit FNV-1a/mix lanes (128-bit lowercase hex), synchronous, zero raw PII.
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  let h3 = 0x9e3779b9
+  let h4 = 0x85ebca6b
+  for (let i = 0; i < canonical.length; i += 1) {
+    const ch = canonical.charCodeAt(i)
+    h1 ^= ch
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= ch + (i & 0xff)
+    h2 = Math.imul(h2, 0x85ebca6b)
+    h3 ^= ch + ((i >>> 3) & 0xff)
+    h3 = Math.imul(h3, 0xc2b2ae35)
+    h4 ^= (ch << 1) ^ (i & 0x7f)
+    h4 = Math.imul(h4, 0x27d4eb2f)
+  }
+  return [h1, h2, h3, h4]
+    .map((n) => (n >>> 0).toString(16).padStart(8, '0'))
+    .join('')
+}
+
+/**
+ * Strips unknown keys and returns the exact 9 whitelisted Wave 1 `CardPaymentAddress` keys
+ * with trimmed text and lowercased 2-letter `country_code`.
+ */
+export function normalizeCardPaymentAddress(
+  input: Partial<CardPaymentAddress>
+): CardPaymentAddress {
+  return {
+    first_name: (input.first_name ?? '').trim(),
+    last_name: (input.last_name ?? '').trim(),
+    address_1: (input.address_1 ?? '').trim(),
+    address_2: (input.address_2 ?? '').trim(),
+    city: (input.city ?? '').trim(),
+    province: (input.province ?? '').trim(),
+    postal_code: (input.postal_code ?? '').trim(),
+    country_code: (input.country_code ?? '').trim().toLowerCase(),
+    phone: (input.phone ?? '').trim(),
+  }
+}
+
+export function validateCardPaymentEmail(
+  email: string,
+  provider: CustomProvider
+): string | null {
+  if (CARD_CONTROL_CHAR_RE.test(email)) {
+    return 'Enter a valid email address.'
+  }
+  const ocean = isOceanProvider(provider)
+  const clean = email.trim().toLowerCase()
+  if (!clean) {
+    return 'Enter the payer email address.'
+  }
+  const maxLen = ocean ? 50 : 254
+  if (codePointLength(clean) > maxLen) {
+    return ocean
+      ? 'Email address must be 50 characters or fewer for this payment method.'
+      : 'Email address must be 254 characters or fewer.'
+  }
+  const [local, domain, extra] = clean.split('@')
+  if (
+    !domain ||
+    extra !== undefined ||
+    !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local) ||
+    local.startsWith('.') ||
+    local.endsWith('.') ||
+    local.includes('..') ||
+    !domain.includes('.') ||
+    domain
+      .split('.')
+      .some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+  ) {
+    return 'Enter a valid email address.'
+  }
+  if (ocean && local.includes("'")) {
+    return 'Email address cannot include apostrophes for this payment method.'
+  }
+  return null
+}
+
+export function validateCardPaymentAddressFields(
+  input: Partial<CardPaymentAddress>,
+  provider: CustomProvider
+): CardPaymentAddressErrors {
+  const ocean = isOceanProvider(provider)
+  const errors: CardPaymentAddressErrors = {}
+  const rawRecord = input as Record<string, unknown>
+  const limitFor = (key: keyof CardPaymentAddressFormState) =>
+    ocean ? CARD_OCEAN_ADDRESS_LIMITS[key] : 200
+
+  const allKeys: Array<keyof CardPaymentAddressFormState> = [
+    'country_code',
+    'first_name',
+    'last_name',
+    'address_1',
+    'address_2',
+    'city',
+    'province',
+    'postal_code',
+    'phone',
+  ]
+  for (const key of allKeys) {
+    const rawVal = rawRecord[key]
+    if (typeof rawVal === 'string' && CARD_CONTROL_CHAR_RE.test(rawVal)) {
+      errors[key] = 'Remove invalid characters.'
+    }
+  }
+
+  const clean = normalizeCardPaymentAddress(input)
+  const us = clean.country_code === 'us'
+  const ca = clean.country_code === 'ca'
+
+  if (!errors.country_code && !/^[a-z]{2}$/.test(clean.country_code)) {
+    errors.country_code = 'Select a valid country or region.'
+  }
+
+  if (!errors.first_name) {
+    if (!clean.first_name || (ocean && !cleanHostedText(clean.first_name))) {
+      errors.first_name = 'Enter a first name.'
+    } else if (codePointLength(clean.first_name) > limitFor('first_name')) {
+      errors.first_name = `First name must be ${limitFor('first_name')} characters or fewer.`
+    }
+  }
+
+  if (!errors.last_name) {
+    if (!clean.last_name || (ocean && !cleanHostedText(clean.last_name))) {
+      errors.last_name = 'Enter a last name.'
+    } else if (codePointLength(clean.last_name) > limitFor('last_name')) {
+      errors.last_name = `Last name must be ${limitFor('last_name')} characters or fewer.`
+    }
+  }
+
+  if (!errors.address_2 && clean.address_2) {
+    if (codePointLength(clean.address_2) > limitFor('address_2')) {
+      errors.address_2 = `Apartment or suite must be ${limitFor('address_2')} characters or fewer.`
+    }
+  }
+
+  if (!errors.address_1) {
+    const joinedStreet = [clean.address_1, clean.address_2]
+      .filter(Boolean)
+      .join(' ')
+    if (!clean.address_1 || (ocean && !cleanHostedText(clean.address_1))) {
+      errors.address_1 = 'Enter a street address.'
+    } else if (codePointLength(clean.address_1) > limitFor('address_1')) {
+      errors.address_1 = `Street address must be ${limitFor('address_1')} characters or fewer.`
+    } else if (ocean && codePointLength(joinedStreet) > 500) {
+      errors.address_1 =
+        'Combined street address lines must be 500 characters or fewer.'
+    }
+  }
+
+  if (!errors.city) {
+    if (!clean.city) {
+      errors.city = 'Enter a city.'
+    } else if (codePointLength(clean.city) > limitFor('city')) {
+      errors.city = `City must be ${limitFor('city')} characters or fewer.`
+    }
+  }
+
+  if (!errors.province) {
+    if ((us || ca) && !clean.province) {
+      errors.province = us ? 'Select a state.' : 'Select a province.'
+    } else if (
+      clean.province &&
+      codePointLength(clean.province) > limitFor('province')
+    ) {
+      errors.province = `State / Province must be ${limitFor('province')} characters or fewer.`
+    }
+  }
+
+  if (!errors.postal_code) {
+    if ((ocean || us || ca) && !clean.postal_code) {
+      errors.postal_code = us ? 'Enter a ZIP code.' : 'Enter a postal code.'
+    } else if (clean.postal_code) {
+      if (codePointLength(clean.postal_code) > limitFor('postal_code')) {
+        errors.postal_code = `ZIP / Postal code must be ${limitFor('postal_code')} characters or fewer.`
+      } else if (!CARD_GENERAL_POSTAL_RE.test(clean.postal_code)) {
+        errors.postal_code = 'Enter a valid postal code.'
+      } else if (us && !CARD_US_ZIP_RE.test(clean.postal_code)) {
+        errors.postal_code = 'Enter a valid 5-digit or 9-digit US ZIP code.'
+      } else if (ca && !CARD_CA_POSTAL_RE.test(clean.postal_code)) {
+        errors.postal_code =
+          'Enter a valid Canadian postal code (e.g. M5V 3L9).'
+      }
+    }
+  }
+
+  if (!errors.phone) {
+    if (!clean.phone || (ocean && !cleanHostedText(clean.phone))) {
+      errors.phone = 'Enter a phone number.'
+    } else if (codePointLength(clean.phone) > limitFor('phone')) {
+      errors.phone = `Phone number must be ${limitFor('phone')} characters or fewer.`
+    }
+  }
+
+  return errors
+}
+
+export interface CardPaymentContactValidationResult {
+  emailError: string | null
+  shippingErrors: CardPaymentAddressErrors
+  billingErrors: CardPaymentAddressErrors
+  firstError: string | null
+  normalized: CardPaymentContactV1 | null
+}
+
+/**
+ * Validates card payment contact & address fields for the selected payment channel
+ * and cross-checks directly against `@d4u/contracts#assertCardPaymentContact`.
+ */
+export function validateCardPaymentContact(
+  input: {
+    email: string
+    same_address: boolean
+    shipping_address: CardPaymentAddressFormState
+    billing_address: CardPaymentAddressFormState
+  },
+  provider: CustomProvider
+): CardPaymentContactValidationResult {
+  let emailError = validateCardPaymentEmail(input.email, provider)
+  const shippingErrors = validateCardPaymentAddressFields(
+    input.shipping_address,
+    provider
+  )
+  const billingErrors: CardPaymentAddressErrors = input.same_address
+    ? {}
+    : validateCardPaymentAddressFields(input.billing_address, provider)
+
+  const effectiveBillingCountry = (
+    input.same_address
+      ? input.shipping_address.country_code
+      : input.billing_address.country_code
+  )
+    .trim()
+    .toLowerCase()
+
+  if (
+    isOceanInstallmentProvider(provider) &&
+    effectiveBillingCountry !== 'us'
+  ) {
+    const msg = 'Klarna and Afterpay require a United States billing address.'
+    if (input.same_address) {
+      if (!shippingErrors.country_code) shippingErrors.country_code = msg
+    } else if (!billingErrors.country_code) {
+      billingErrors.country_code = msg
+    }
+  }
+
+  let normalized: CardPaymentContactV1 | null = null
+  const hasFieldError =
+    Boolean(emailError) ||
+    Object.keys(shippingErrors).length > 0 ||
+    Object.keys(billingErrors).length > 0
+
+  if (!hasFieldError) {
+    try {
+      const candidate: Record<string, unknown> = {
+        contact_version: 1,
+        email: input.email,
+        same_address: input.same_address,
+        shipping_address: normalizeCardPaymentAddress(input.shipping_address),
+        ...(input.same_address
+          ? {}
+          : {
+              billing_address: normalizeCardPaymentAddress(
+                input.billing_address
+              ),
+            }),
+      }
+      normalized =
+        assertCardPaymentContact(candidate, provider as CardPaymentChannel) ??
+        null
+    } catch (err) {
+      if (err instanceof ContractValidationError) {
+        const field =
+          typeof err.details?.field === 'string' ? err.details.field : ''
+        if (field === 'email') {
+          emailError = 'Enter a valid email address.'
+        } else if (field.startsWith('shipping_address.')) {
+          const key = field.slice(
+            'shipping_address.'.length
+          ) as keyof CardPaymentAddressFormState
+          shippingErrors[key] = 'Please check this field.'
+        } else if (field.startsWith('billing_address.')) {
+          const key = field.slice(
+            'billing_address.'.length
+          ) as keyof CardPaymentAddressFormState
+          if (input.same_address) {
+            shippingErrors[key] = 'Please check this field.'
+          } else {
+            billingErrors[key] = 'Please check this field.'
+          }
+        } else {
+          emailError = 'Please review your contact and address details.'
+        }
+      } else {
+        emailError = 'Please review your contact and address details.'
+      }
+    }
+  }
+
+  const firstShippingError = Object.values(shippingErrors)[0] ?? null
+  const firstBillingError = Object.values(billingErrors)[0] ?? null
+  const firstError = emailError || firstShippingError || firstBillingError
+
+  return {
+    emailError,
+    shippingErrors,
+    billingErrors,
+    firstError,
+    normalized,
+  }
+}
+
+/**
+ * Deterministic, non-reversible hex digest of canonicalized Wave 1 card payment contact
+ * (version, email, same_address, shipping_address, effective billing_address) with zero raw PII.
+ */
+export function hashCardPaymentContact(contact: CardPaymentContactV1): string {
+  const canonical = JSON.stringify({
+    contact_version: contact.contact_version,
+    email: contact.email.trim().toLowerCase(),
+    same_address: contact.same_address,
+    shipping_address: normalizeCardPaymentAddress(contact.shipping_address),
+    billing_address: normalizeCardPaymentAddress(contact.billing_address),
+  })
+  return hashDeterministicHex(canonical)
+}
+
+/**
+ * Builds the browser retry/idempotency fingerprint for a Wave 1 card payment attempt.
+ * Includes hashed card token, card number, provider, sorted selections, and hashed
+ * normalized contact (version, email, same_address, shipping, effective billing) with zero raw PII.
+ */
+export function buildCardPaymentAttemptFingerprint(params: {
+  cardNo: string
+  cardToken: string
+  provider: CustomProvider
+  selectedOrderIds: string[]
+  contact: CardPaymentContactV1
+}): string {
+  return JSON.stringify({
+    card_no: params.cardNo,
+    card_token_hash: hashDeterministicHex(params.cardToken),
+    provider: params.provider,
+    selected: [...params.selectedOrderIds].sort(),
+    contact_version: params.contact.contact_version,
+    contact_hash: hashCardPaymentContact(params.contact),
+  })
+}
+
 // --- SessionStorage Availability Preflight ---
 
 export function assertSessionStorageAvailable(
@@ -1935,6 +2357,11 @@ export function describeStoreError(
         return 'This concierge payment card has expired. Please contact your jewelry advisor for a fresh link.'
       case 'INVALID_INTENT':
         return 'Please review your payment details and billing address, then try again.'
+      case 'COMBINED_CARD_ITEM_INVALID':
+      case 'INVALID_PAYMENT_FIELD':
+        return 'Please review your contact email and address details, then try again.'
+      case 'SESSION_CONTACT_CONFLICT':
+        return 'Your payment details changed since the previous attempt. Please review your details and try again.'
       case 'PAYMENT_CONFLICT':
       case 'CONFLICT':
         return 'This custom order balance or status was recently updated. Please refresh to load the latest balance before continuing.'
@@ -2081,15 +2508,29 @@ export async function fetchPaymentCard(
   )
 }
 
-export interface CreateCardPaymentIntentPayload {
+export type CreateCardPaymentIntentPayload = {
   payment_provider: CustomProvider
   payment_mode?: PaymentMode
   currency_code?: string
   selected_order_ids?: string[]
   idempotency_key: string
   return_path?: string
-  billing_address?: BillingAddressInput
-}
+} & (
+  | {
+      contact_version: 1
+      email: string
+      same_address: boolean
+      shipping_address: CardPaymentAddress
+      billing_address?: CardPaymentAddress
+    }
+  | {
+      contact_version?: undefined
+      email?: undefined
+      same_address?: undefined
+      shipping_address?: undefined
+      billing_address?: BillingAddressInput
+    }
+)
 
 export async function createCardPaymentIntent(
   cardToken: string,
@@ -2119,7 +2560,48 @@ export async function createCardPaymentIntent(
   if (payload.selected_order_ids !== undefined) {
     body.selected_order_ids = payload.selected_order_ids
   }
-  if (payload.billing_address && isOceanProvider(payload.payment_provider)) {
+  if (payload.contact_version === 1) {
+    let contact: CardPaymentContactV1 | undefined
+    try {
+      const candidate: Record<string, unknown> = {
+        contact_version: 1,
+        email: payload.email,
+        same_address: payload.same_address,
+        shipping_address: normalizeCardPaymentAddress(payload.shipping_address),
+        ...(payload.same_address === false && payload.billing_address
+          ? {
+              billing_address: normalizeCardPaymentAddress(
+                payload.billing_address
+              ),
+            }
+          : {}),
+      }
+      contact = assertCardPaymentContact(
+        candidate,
+        payload.payment_provider as CardPaymentChannel
+      )
+    } catch (err) {
+      throw new StoreApiError(
+        400,
+        'INVALID_INTENT',
+        err instanceof Error ? err.message : 'Invalid payment contact details.'
+      )
+    }
+    if (!contact) {
+      throw new StoreApiError(
+        400,
+        'INVALID_INTENT',
+        'Invalid payment contact details.'
+      )
+    }
+    body.contact_version = 1
+    body.email = contact.email
+    body.same_address = contact.same_address
+    body.shipping_address = contact.shipping_address
+    if (!contact.same_address) {
+      body.billing_address = contact.billing_address
+    }
+  } else if (payload.billing_address && isOceanProvider(payload.payment_provider)) {
     body.billing_address = sanitizeBillingAddress(payload.billing_address, {
       includeEmail: true,
     })

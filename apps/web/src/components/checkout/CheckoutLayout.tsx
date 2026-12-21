@@ -27,14 +27,21 @@ export function CheckoutTitle({ children, detail, accessory }: {
   )
 }
 
-export function SameBillingAddress({ checked, onChange }: {
+export function SameBillingAddress({ id, checked, onChange }: {
+  id?: string
   checked: boolean
   onChange: (checked: boolean) => void
 }) {
   return (
     <label className="flex items-center gap-3 text-sm sm:text-base cursor-pointer">
-      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)}
-        className="size-5 shrink-0 accent-black" />
+      <input
+        id={id}
+        data-testid={id}
+        type="checkbox"
+        checked={checked}
+        onChange={e => onChange(e.target.checked)}
+        className="size-5 shrink-0 accent-black"
+      />
       <span>Use same address for billing</span>
     </label>
   )

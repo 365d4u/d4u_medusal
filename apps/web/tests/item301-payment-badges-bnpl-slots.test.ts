@@ -673,9 +673,23 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
       await route.fulfill({ json: { status }, headers: { 'access-control-allow-origin': '*' } })
     })
 
+    const fillCardContact = async () => {
+      await page.fill('#card-email', 'payer@example.com')
+      await page.fill('#card-shipping-first-name', 'Evelyn')
+      await page.fill('#card-shipping-last-name', 'Sterling')
+      await page.fill('#card-shipping-address-1', '725 Fifth Avenue')
+      await page.fill('#card-shipping-city', 'New York')
+      await page.selectOption('#card-shipping-province', 'NY')
+      await page.fill('#card-shipping-postal-code', '10022')
+      await page.fill('#card-shipping-phone', '+12125550194')
+    }
+
     await page.goto(paymentPage)
     const pay = page.getByRole('button', { name: 'Pay $450.00 Securely' })
     const cardMethod = page.getByRole('button', { name: /Credit or Debit Card/ })
+    assert.equal(await pay.isDisabled(), true)
+    await fillCardContact()
+    assert.equal(await pay.isDisabled(), false)
     await pay.click()
     await page.waitForURL(approvalPage)
     await page.goBack()
@@ -687,8 +701,9 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     status = 'cancelled'
     await page.getByRole('button', { name: 'Refresh Status' }).click()
     await cardMethod.click()
-    await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
+    assert.equal(await cardMethod.getAttribute('aria-pressed'), 'true')
     await page.getByRole('button', { name: /PayPal.*Pay in full or Pay in 4 with PayPal/ }).click()
+    await fillCardContact()
     await pay.click()
     await page.waitForURL(approvalPage)
     assert.equal(new Set(attempts).size, 2)
@@ -696,7 +711,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await page.goto(`${origin}/pay/return?ref=${refs[1]}&target=card&cancelled=1&token=local-test`)
     await page.waitForURL(paymentPage)
     await cardMethod.click()
-    await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
+    assert.equal(await cardMethod.getAttribute('aria-pressed'), 'true')
     assert.deepEqual(returnChecks.at(-1), { return_ref: refs[1], cancelled: true })
     await context.close()
   })
