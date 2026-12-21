@@ -576,6 +576,47 @@ test('Item 372 Store Settings cleanup: website saves omit frozen contact fields,
   }
 })
 
+test('Item 402: live GA4 stays visible when Zernio is disabled and cannot bypass production confirmation', () => {
+  const overview = {
+    mode: 'production',
+    enabled_adapters: ['ga4_mp'],
+    counts: { pending: 1, sent: 0, partial_failed: 0, failed: 0, skipped_dry_run: 0 },
+    test_code_configured: false,
+    success_rate_24h: null,
+    warnings: [
+      'ANALYTICS_ZERNIO_ENABLED must be true',
+      'Missing ANALYTICS_ZERNIO_API_KEY',
+      'Missing ANALYTICS_ZERNIO_PROFILE_ID',
+      'Missing ANALYTICS_ZERNIO_TEST_CODE',
+      'Production mode can send real conversions.',
+    ],
+    adapter_cards: [
+      {
+        key: 'zernio', status: 'disabled', enabled: false, mode: 'test', implemented: true,
+        covers: ['meta_capi_relay'], missing_env: ['ANALYTICS_ZERNIO_ENABLED'], note: 'Zernio relay',
+      },
+      {
+        key: 'ga4_mp', status: 'active', enabled: true, mode: 'production', implemented: true,
+        supported_events: ['purchase'], missing_env: [], measurement_id: 'G-TEST402',
+      },
+    ],
+  }
+  const parsed = parseTrackingOverviewStrict(overview)
+  assert.deepEqual(evaluateTrackingReadiness(parsed), { ready: true, reason: 'production_ready' })
+  assert.deepEqual(parsed.warnings, overview.warnings)
+  for (const warning of ['Missing ANALYTICS_GA4_API_SECRET', 'Unknown configuration warning']) {
+    assert.equal(evaluateTrackingReadiness({ ...parsed, warnings: [...parsed.warnings, warning] }).ready, false)
+  }
+  assert.equal(evaluateTrackingReadiness({ ...parsed, adapter_cards: undefined }).ready, false)
+  for (const mode of ['dry_run', 'test']) {
+    assert.throws(() => parseTrackingOverviewStrict({ ...overview, mode }), AdminApiError)
+    const zernio = { ...overview.adapter_cards[0], status: 'active', enabled: true, mode: 'production' }
+    assert.throws(() => parseTrackingOverviewStrict({
+      ...overview, mode, enabled_adapters: ['zernio'], adapter_cards: [zernio],
+    }), AdminApiError)
+  }
+})
+
 test('Item 402 Wave 2: parseTrackingOverviewStrict multi-adapter cards, legacy staggered rollout, GA4 readiness, bilingual labels, and zero backdrop-blur across apps/admin/src', () => {
   const baseCounts = { pending: 2, sent: 14, partial_failed: 0, failed: 1, skipped_dry_run: 3 }
 

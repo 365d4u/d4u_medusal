@@ -716,6 +716,18 @@ export function parseTrackingOverviewStrict(raw: unknown): AdminTrackingOverview
     for (const item of raw.adapter_cards) {
       const parsedCard = parseTrackingAdapterCard(item)
       if (parsedCard === 'unknown') continue
+      // Both dispatch and replay rely on the aggregate mode for confirmation.
+      // A live adapter must never be hidden behind a preview/test preflight.
+      if (
+        mode !== 'production' &&
+        (parsedCard.status === 'active' || (parsedCard.enabled && parsedCard.mode === 'production'))
+      ) {
+        throw new AdminApiError(
+          502,
+          'Tracking overview mode conflicts with production adapter',
+          'INVALID_TRACKING_OVERVIEW'
+        )
+      }
       if (seenKeys.has(parsedCard.key)) {
         throw new AdminApiError(
           502,
@@ -1287,15 +1299,7 @@ const TRACKING_BROWSER_NOTE_LABELS: Record<string, { zh: string; en: string }> =
     },
 }
 
-const TRACKING_WARNING_LABELS: Record<string, { zh: string; en: string }> = {
-  'Dry run only. No network delivery.': {
-    zh: '当前为演练模式，仅落库演练，不会向第三方广告平台发送真实网络请求。',
-    en: 'Dry run only. No external network delivery will be performed.',
-  },
-  'Production mode can send real conversions.': {
-    zh: '当前为生产模式，派发或补发将向广告平台发送真实转化回传。',
-    en: 'Production mode can send real conversion events to ad platforms.',
-  },
+const ZERNIO_WARNING_LABELS = {
   'Invalid ANALYTICS_ZERNIO_DESTINATION_IDS': {
     zh: 'Zernio 目标通道配置无效（ANALYTICS_ZERNIO_DESTINATION_IDS）。',
     en: 'Invalid ANALYTICS_ZERNIO_DESTINATION_IDS configuration.',
@@ -1336,6 +1340,18 @@ const TRACKING_WARNING_LABELS: Record<string, { zh: string; en: string }> = {
   'Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin': {
     zh: '生产模式要求 NODE_ENV=production、BUSINESS_ENVIRONMENT=production（若已设置）及受信任的官网域名。',
     en: 'Production requires NODE_ENV=production, BUSINESS_ENVIRONMENT=production if set, and an allowed storefront origin.',
+  },
+}
+
+const TRACKING_WARNING_LABELS: Record<string, { zh: string; en: string }> = {
+  ...ZERNIO_WARNING_LABELS,
+  'Dry run only. No network delivery.': {
+    zh: '当前为演练模式，仅落库演练，不会向第三方广告平台发送真实网络请求。',
+    en: 'Dry run only. No external network delivery will be performed.',
+  },
+  'Production mode can send real conversions.': {
+    zh: '当前为生产模式，派发或补发将向广告平台发送真实转化回传。',
+    en: 'Production mode can send real conversion events to ad platforms.',
   },
   'Invalid ANALYTICS_GA4_MP_MODE': {
     zh: 'GA4 服务端运行模式配置无效（ANALYTICS_GA4_MP_MODE）。',
@@ -1474,7 +1490,15 @@ export type TrackingChannelReadiness =
 export function evaluateTrackingReadiness(
   overview: AdminTrackingOverviewResponse
 ): TrackingChannelReadiness {
-  const blocking = overview.warnings.filter(w => !INFO_ONLY_WARNINGS.has(w.trim()))
+  const zernioCard = overview.adapter_cards?.find(card => card.key === 'zernio')
+  // The backend retains Zernio diagnostics even when only GA4 is dispatched.
+  // Zernio dry runs still participate. Keep all warnings visible in the UI.
+  const zernioExcluded = zernioCard?.enabled === false && zernioCard.mode !== 'dry_run' &&
+    !overview.enabled_adapters.includes('zernio') && overview.enabled_adapters.includes('ga4_mp')
+  const blocking = overview.warnings.filter(w =>
+    !INFO_ONLY_WARNINGS.has(w.trim()) &&
+    !(zernioExcluded && Object.hasOwn(ZERNIO_WARNING_LABELS, w.trim()))
+  )
   if (overview.mode === 'dry_run') {
     return blocking.length > 0
       ? { ready: false, reason: 'dry_run_config_warnings' }
@@ -1484,7 +1508,6 @@ export function evaluateTrackingReadiness(
     return { ready: false, reason: 'no_adapters' }
   }
   if (overview.mode === 'test') {
-    const zernioCard = overview.adapter_cards?.find(card => card.key === 'zernio')
     const requiresZernioTestCode = zernioCard
       ? zernioCard.enabled && zernioCard.mode === 'test'
       : overview.adapter_cards === undefined || overview.enabled_adapters.includes('zernio')
