@@ -5,6 +5,8 @@ description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高�
 
 # 365D4U 商品运营
 
+仅需本地预压缩时使用 `d4u-media`，不登录、不推送。0.5.0 起可用 `d4u media compress --manifest ./product.json --out ./ready --dry-run --json` 预演，去掉 `--dry-run` 生成独立成品目录。后续获准推送时改用成品目录，先运行 `d4u catalog push ./ready --require-prebuilt --dry-run --json`，预检通过再按下面的授权流程执行。严格模式缺标记、摘要不符或超限会停在上传前，不要自动去掉该选项。仅在明确要求重新编码时使用互斥的 `--force-compress`。报告 `summary` 中的复用、缓存、实际编码和 PUT 次数及较低规格提示。交接保留私有 `.d4u-media.json` 以核对封面和商详视频流。
+
 ## 安装与更新
 
 先运行 `d4u --version`。缺少 CLI 时，准备 Node.js 22+ 和 npm，再按平台运行一行安装命令。
@@ -32,7 +34,7 @@ description: 在 365D4U 用 d4u CLI 将本地商品素材整理成标品或高�
 
 - 检查 `catalog validate --json` 的 `media_tools`。缺少必装的 `sharp` 时先用 `d4u upgrade --force` 修复。JPEG、PNG、WebP 原图最多 50 MiB，强制按方向旋转、等比缩至最长边不超过 2048 px，生成质量 82 的 WebP。仅当原图尺寸达标、体积不超过 10 MiB 且不大于 WebP 时保留原图。上传上限 10 MiB。GIF 不超过 10 MiB，原字节直通。压缩失败须修复后再推。
 - MP4、MOV 原片最多 300 MiB。本机 `ffmpeg` 自动转为 H.264 faststart MP4，产物最多 50 MiB。封面短边上限 720 px、CRF 26、AAC 96k，商详短边上限 1080 px、CRF 24、AAC 128k。无音轨可用。封面不超过 8 MiB、商详不超过 20 MiB 的 MP4 若转码变大则保留原片。
-- 若 `ffmpeg` 为 false，**提醒同事安装**。macOS 运行 `brew install ffmpeg`，Windows 运行 `winget install Gyan.FFmpeg`，可用 `D4U_FFMPEG_PATH` 指定程序。缺失时仅上述小 MP4 可明确标注未转码后直通。MOV 或超限视频须安装后复检，或先自行压成上限内 MP4。
+- 已预压视频需 ffprobe 验证，双视频还需随附记录或 ffmpeg 比对流。原片转码需要 ffmpeg 和 ffprobe，缺失时提醒安装。macOS 运行 `brew install ffmpeg`，Windows 运行 `winget install Gyan.FFmpeg`，可用 `D4U_FFMPEG_PATH` 指定程序。ffmpeg 缺失时仅上述未标记的小 MP4 可明确标注未转码后直通。MOV 或超限视频须安装后复检，或先自行压成上限内 MP4。
 
 ## 草稿与确认
 

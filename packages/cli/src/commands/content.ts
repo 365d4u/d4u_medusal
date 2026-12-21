@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import {
@@ -7,9 +7,13 @@ import {
 } from '../../../contracts/src/content-cli'
 import { api, asJson, output, readJson, saveJson, type Api } from '../runtime'
 import { UpgradeRequired } from '../version'
-import { checkMediaTools, contentAssets, mediaTools, uploadAssets, type MediaReport } from './media'
+import { uploadAssets } from './media'
+import { contentRefs, inputPath, safePath } from '../media/inspect'
+import { mediaTools, type Tools } from '../media/spec'
+import { preflight, type MediaFlags } from '../media/plan'
+import { MediaRun } from '../media/report'
 
-interface Flags {
+interface Flags extends MediaFlags {
   offline?: boolean
   'dry-run'?: boolean
   'source-platform'?: string
@@ -25,18 +29,18 @@ type Item = ReviewSummary | DailySummary
 const key = (domain: ContentDomain) => domain === 'reviews' ? 'reviews' : 'items'
 const moderation: Record<string, ReviewStatus> = { approve: 'approved', hide: 'spam', trash: 'trash' }
 
-function scan(domain: ContentDomain, path: string, tools: ReturnType<typeof mediaTools>, source?: string) {
+async function scan(domain: ContentDomain, path: string, tools: Tools, flags: Flags, run: MediaRun, apiUrl?: string) {
   const name = domain === 'daily' ? 'daily.json' : 'review.json'
-  const root = realpathSync(path)
+  const root = inputPath(path)
   const dirs = statSync(root).isFile() ? (basename(root) === name ? [dirname(root)] : []) :
     existsSync(join(root, name)) ? [root] : readdirSync(root, { withFileTypes: true })
       .filter(e => e.isDirectory() && existsSync(join(root, e.name, name))).map(e => join(root, e.name)).sort()
   if (!dirs.length) throw new Error('No ' + name + ' in ' + root + ' or its immediate subdirectories')
-  const fallback = reviewSourcePlatform(source)
+  const fallback = reviewSourcePlatform(flags['source-platform'])
   const seen = new Set<string>()
-  return dirs.map(dir => {
+  const groups = dirs.map(dir => {
     try {
-      const raw = readJson(join(dir, name))
+      const raw = readJson(safePath(dir, name))
       const input = domain === 'daily' ? validateDailyManifest(raw) : validateReviewManifest(raw)
       if ('reviewer_name' in input && !input.source_platform && fallback) input.source_platform = fallback
       const id = 'id' in input ? input.id : undefined
@@ -45,24 +49,25 @@ function scan(domain: ContentDomain, path: string, tools: ReturnType<typeof medi
         if (seen.has(value)) throw new Error('Duplicate id or source_id: ' + value)
         seen.add(value)
       }
-      const files = contentAssets(domain, dir, input.media ?? [], tools.ffmpeg)
-      checkMediaTools(tools, files)
-      return { dir, input, files, target: id ?? input.source_id ?? basename(dir) }
+      return { dir, input, refs: contentRefs(domain, input.media), target: id ?? input.source_id ?? basename(dir) }
     } catch (error) {
       throw new Error(dir + ': ' + (error as Error).message)
     }
   })
+  return preflight(domain, groups, tools, flags, run, { apiUrl })
 }
 
-async function push(domain: ContentDomain, client: Api, batch: ReturnType<typeof scan>, concurrency: number, ffmpeg: boolean) {
+async function push(domain: ContentDomain, client: Api, batch: Awaited<ReturnType<typeof scan>>, concurrency: number, run: MediaRun) {
   const file = '.d4u-last-' + domain + '-push.json'
-  const rows: Item[] = [], media: MediaReport[] = [], ids: string[] = []
+  const { media } = run
+  const rows: Item[] = [], ids: string[] = []
   const failed: { target: string; message: string }[] = []
   const save = () => saveJson(file, { api_url: client.url, domain, ids })
   save()
-  for (const { dir, input, files, target } of batch) {
+  for (const group of batch) {
+    const { input, target } = group
     try {
-      const replace = await uploadAssets(client, dir, target, files, concurrency, ffmpeg, media)
+      const replace = await uploadAssets(client, group, concurrency, run)
       const data = { ...input, media: input.media?.map(replace) }
       const payload = domain === 'daily' ? validateDailyManifest(data, false) : validateReviewManifest(data, false)
       const item = await client.request<Item>(domain + '/upsert', payload)
@@ -77,9 +82,10 @@ async function push(domain: ContentDomain, client: Api, batch: ReturnType<typeof
   if (failed.length) process.exitCode = 1
   const before_bytes = media.reduce((n, file) => n + file.before_bytes, 0)
   const after_bytes = media.reduce((n, file) => n + file.after_bytes, 0)
-  output({ [key(domain)]: rows, media, before_bytes, after_bytes, failed, batch: file }, () => {
+  output({ [key(domain)]: rows, ...run.result(), before_bytes, after_bytes, failed, batch: file }, () => {
     console.table(rows)
     if (media.length) console.table(media)
+    run.print()
     console.log('Media: ' + before_bytes + ' -> ' + after_bytes + ' bytes')
     if (failed.length) console.table(failed)
     if (ids.length) console.log('Review with d4u ' + domain + ' status --from ' + file)
@@ -170,22 +176,24 @@ export async function content(domain: ContentDomain, [command, ...args]: string[
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error('Choose --concurrency from 1 to 32')
   const checkOnly = command === 'validate' || !!flags['dry-run']
   const client = flags.offline ? undefined : api(checkOnly)
+  const run = new MediaRun()
   const media_tools = mediaTools()
   let batch
   try {
-    batch = scan(domain, args[0], media_tools, flags['source-platform'])
+    batch = await scan(domain, args[0], media_tools, flags, run, client?.url)
   } catch (error) {
     process.exitCode = 1
-    return output({ valid: false, media_tools, error: (error as Error).message })
+    const message = (error as Error).message
+    return output({ valid: false, media_tools, error: message, ...run.result(), failed: [{ message }] })
   }
-  if (client?.configured) await client.request(domain + '/list?limit=1')
+  if (client?.configured && !flags['dry-run']) await client.request(domain + '/list?limit=1')
   if (checkOnly) {
-    const rows = batch.map(({ input, files, target }) => ({
-      target, source_id: input.source_id, local_files: files.length,
+    const rows = batch.map(({ input, jobs, target }) => ({
+      target, source_id: input.source_id, local_files: jobs.length,
       ...('reviewer_name' in input ? { source_platform: input.source_platform, rating: input.rating, status: 'pending' } :
         { product_code: input.product_code, completed_at: input.completed_at, status: 'draft' }),
     }))
-    return output({ valid: true, media_tools, dry_run: !!flags['dry-run'], [key(domain)]: rows })
+    return output({ valid: true, media_tools, dry_run: !!flags['dry-run'], [key(domain)]: rows, ...run.result() })
   }
-  return push(domain, client!, batch, concurrency, media_tools.ffmpeg)
+  return push(domain, client!, batch, concurrency, run)
 }

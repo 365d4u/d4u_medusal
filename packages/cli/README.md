@@ -1,4 +1,4 @@
-# d4u 0.4.0 商品、店铺评价与每日出货 CLI
+# d4u 0.5.0 商品、店铺评价与每日出货 CLI
 
 ## 一分钟上手
 
@@ -16,7 +16,7 @@ Windows PowerShell 5.1 / PowerShell 7
 irm https://madmin.365d4u.com/cli/install.ps1 | iex
 ```
 
-安装后用本人员工账号在浏览器完成 365D IAM 登录。
+只需预压缩时可直接使用 [d4u-media](skills/d4u-media/SKILL.md)，无需登录。要操作店铺时用本人员工账号在浏览器完成 365D IAM 登录。
 
 ```sh
 d4u --version
@@ -45,7 +45,7 @@ d4u skill sync
 - **软提示**。已满足最低版本时可继续操作。交互命令每 12 小时最多在后台检查一次，发现新版会在标准错误流提示一行。检查结果保存在 `~/.d4u/update-check.json`。`--json`、版本查询、升级和离线校验不会触发后台检查。
 - **强制升级**。本次最低版本为 `0.3.0`。本地已知版本过低时，业务命令（含离线校验）退出码为 42，`--json` 返回 `CLI_UPGRADE_REQUIRED`。服务端也会实时检查版本，缺失或过低时返回 HTTP 426，CLI 会清除更新缓存并停止。仍可用 `upgrade`、版本查询、`config`、`logout` 和 `skill sync`。先运行 `d4u upgrade`，核对 `d4u --version` 后重试。老版本若没有升级命令，请重跑上方安装脚本。
 - `d4u skill sync` 将包内的 `d4u-*` 目录同步到 `~/.codex/skills/`，若 `~/.agents/skills/` 已存在也同步一份。只替换包内技能的同名目录，请将个人修改另存。`d4u skill sync --target <dir> --json` 只写入指定目录并列出技能路径。
-- 已有安装包可运行 `npm install -g ./365d4u-cli-0.4.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
+- 已有安装包可运行 `npm install -g ./365d4u-cli-0.5.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
 
 同步 [d4u-catalog](skills/d4u-catalog/SKILL.md) 后，可直接对 Codex 说「用 $d4u-catalog 把这个文件夹整理成草稿，发我预览，等我确认上架」。
 
@@ -59,9 +59,48 @@ npm run build:dist -- --min-version 0.3.0 --base-url https://madmin.365d4u.com/c
 
 默认输出位于仓库根目录下的 `artifacts/cli-dist/`。发布时先放置 `releases/365d4u-cli-<version>.tgz`、`install.sh`、`install.ps1`，最后更新 `manifest.json`。保留历史版本包，同版本内容变化时先提升版本号。
 
+## 提前压缩，稍后上传
+
+`d4u media compress` 完全离线，保留原件，不登录、不上传、不查询升级。已有清单时，生成一份可直接推送的新目录。
+
+```sh
+d4u media compress --manifest ./ring/product.json --out ./ready/ring --dry-run --json
+d4u media compress --manifest ./ring/product.json --out ./ready/ring
+d4u media compress --manifest ./record/review.json --out ./ready/review
+d4u media compress --manifest ./job/daily.json --out ./ready/daily
+```
+
+按清单名推断业务和视频用途。只复制清单引用的本地素材，重写相对路径，保持顺序和远程 URL。清单可能含私有邮箱，请妥善保管。商品视频请随目录保留私有 `.d4u-media.json`，用于识别同一原片导出的不同规格。该文件不上传。不要把成品目录直接放在原批次可扫描的一级子目录内。
+
+无清单时，指定 `--profile catalog|reviews|daily`。可输入多个文件或目录，加 `--recursive` 扫描子目录。商品视频还需明确 `--slot cover|detail`。同批不同用途请用清单或分别处理。
+
+```sh
+d4u media compress front.jpg side.png --profile catalog
+d4u media compress intro.mov --profile catalog --slot cover --out ./ready
+d4u media compress ./clips --recursive --profile reviews --out ./small
+d4u media compress ./shipment --profile daily --out ./daily-ready
+```
+
+默认输出到 `./d4u-ready/<profile>/`。同名 foo.jpg 和 foo.png 会生成 foo.jpg.webp 和 foo.png.webp，仍有冲突会附加短哈希或停止。已存在的目标文件默认报错，核对后可用 `--force` 覆盖输出，禁止覆盖输入。拒绝符号链接、清单越界路径和动画 WebP。GIF 保留原字节，注意其中的注释和画面隐私。其他新制成品会写入固定 WebP XMP 或 MP4 comment，去掉原始 EXIF、定位标签、章节和轨道元数据。内容摘要用于发现意外修改，不能证明作者身份。只使用获准公开的素材。
+
+**上传时指向成品目录或在原清单中明确引用成品文件**。复制到另一台电脑请按原文件发送，聊天软件转码可能导致标记失效。普通 push 自动识别，目标超限会按目标规格处理。使用较低档成品时会提示较低规格，想提高画质需从原片重新生成。
+
+```sh
+d4u catalog push ./ready/ring --require-prebuilt --dry-run --json
+# 获得录入授权后再执行对应的推送
+d4u catalog push ./ready/ring --require-prebuilt
+d4u reviews push ./ready/review --require-prebuilt
+d4u daily push ./ready/daily --require-prebuilt
+```
+
+- `--require-prebuilt` 预检整批，允许合法远程 URL、GIF 和通过标记、摘要、目标规格检查的本地成品。未标记、编辑、超限或缺少探测工具均会在首次 PUT 前停止。即使原件曾上传，严格模式仍会要求本地成品。
+- `--force-compress` 跳过成品复用和 URL 缓存，强制对本地非 GIF 文件重新编码，禁用保留较小原件的回退。与 `--require-prebuilt` 互斥。两者都不改变远程链接。`push --dry-run` 只预演本地决策，不检查线上权限、分类或网络状态。
+- 转码需要 `ffmpeg` 和 `ffprobe`。可设置 `D4U_FFMPEG_PATH`、`D4U_FFPROBE_PATH` 指定程序。未指定探测器时先找 ffmpeg 同目录，再查 PATH。已验证的视频仅需 ffprobe 即可上传。商品双视频还需比对视频流，保留随附记录或提供 ffmpeg 做流复制哈希。缺探测器时会提示安装，避免悄悄重压。
+- `--json` 保留 `media[]`、`cached` 和体积，另给出 `decision`、`reason`、`verified`、`uploaded`。`summary` 按唯一资产统计成品复用 `prebuilt_reused`、命中网址 `url_cache_hit`、编码 `encoded`、GIF、兼容直通、远程和失败项。`image_encodes`、`video_encodes`、`encode_calls` 和 `put_count` 是实际调用次数，含重试。预演仅有计划，调用次数为 0。兼容直通的原件可能保留原始元数据，需标准化时应先用独立命令。
+
 ## 店铺评价和每日出货
 
-`d4u whoami --json` 的 `cli_domains` 显示当前可用模块。超级管理员可使用所有模块。`reviews` 需要评价权限 `reviews`，`daily` 需要 `products` 或 `store-settings`。安装、升级和 `d4u skill sync` 会同步 [d4u-catalog](skills/d4u-catalog/SKILL.md)、[d4u-reviews](skills/d4u-reviews/SKILL.md) 和 [d4u-daily](skills/d4u-daily/SKILL.md)。
+`d4u whoami --json` 的 `cli_domains` 显示当前可用模块。超级管理员可使用所有模块。`reviews` 需要评价权限 `reviews`，`daily` 需要 `products` 或 `store-settings`。安装、升级和 `d4u skill sync` 会同步 [d4u-catalog](skills/d4u-catalog/SKILL.md)、[d4u-reviews](skills/d4u-reviews/SKILL.md)、[d4u-daily](skills/d4u-daily/SKILL.md) 和 [d4u-media](skills/d4u-media/SKILL.md)。
 
 每条记录占一个目录。validate 和 push 接受清单路径、单条目录或批次父目录。批量扫描限一级子目录。支持 `--json`、离线预检 `validate --offline`、推送预览 `push --dry-run` 和媒体并发 `push --concurrency 4`（1–32）。示例只演示结构，推送前替换为获准公开的真实内容和有效链接。
 
@@ -105,7 +144,7 @@ status 和状态变更命令接受空格分隔的 ID 或 `--from`，每批最多
 媒体可用相对路径或可信的 HTTPS 公共文件链接（img.3654u.top 的当前环境 medusa 目录或 img.365d4u.com）。远程链接不会重新压缩或探测。上传完成的媒体 URL 可访问，私有草稿不能保护素材文件本身。仅使用获准公开且已去除个人信息的文件。
 
 - 两个模块均用 sharp 输出 WebP 质量 82，GIF 保留原件，最终图片不超过 10 MiB。评价最长边 1600px，每条最多 10 件媒体。每日出货最长边 2048px。
-- 评价视频必须安装 ffmpeg，短边 720p、CRF 26、AAC 96k，超 10 MiB 自动重试 540p、CRF 30，仍超限请剪短。每日出货短边 1080p、CRF 24、AAC 128k，上限 50 MiB。缺少 ffmpeg 时仅放行每日出货中不超过 20 MiB 的 MP4。转码使用 H.264、yuv420p、faststart。
+- 评价视频需要转码时须安装 ffmpeg 与 ffprobe，短边 720p、CRF 26、AAC 96k，超 10 MiB 自动重试 540p、CRF 30，仍超限请剪短。每日出货短边 1080p、CRF 24、AAC 128k，上限 50 MiB。缺少 ffmpeg 时，未标记视频仅放行每日出货中不超过 20 MiB 的 MP4。转码使用 H.264、yuv420p、faststart。
 
 ## 导入与确认上架
 
@@ -128,7 +167,7 @@ d4u catalog publish --from .d4u-last-push.json
 
 使用相对路径，如 `"images":["front.jpg","side.webp"]`、`"catalog_cover_video":"cover.mov"`、`"video":"detail.mp4"`。已有 HTTPS 地址跳过上传，视频须来自当前店铺媒体库。封面与商详视频内容必须不同，改名或换容器不能代替不同的素材。
 
-`catalog validate` 和 `push --dry-run` 会输出 `media_tools` 中的 `sharp`、`ffmpeg` 可用状态，检查文件与工具要求，不上传或修改商品。实际压缩在推送时进行，保留本地源文件。
+`catalog validate` 和 `push --dry-run` 会输出 `media_tools` 中的 `sharp`、`ffmpeg`、`ffprobe` 可用状态，检查文件与工具要求，不上传或修改商品。推送时复用已验证的成品，以下原件回退规则只适用于普通推送。
 
 - JPEG、PNG、WebP 原图最大 50 MiB。必装的 `sharp` 会按方向旋转，等比缩小至最长边 2048 px 以内，不放大，编码为质量 82 的 WebP。仅当原图最长边已不超过 2048 px、体积不超过 10 MiB 且不大于 WebP 时保留原图。最终上传上限为 10 MiB。缺少 `sharp` 或处理失败会报错，请用 `d4u upgrade --force` 修复安装或检查源文件。
 - GIF 最大 10 MiB，逐字节原样上传，保留动画。
@@ -139,9 +178,9 @@ d4u catalog publish --from .d4u-last-push.json
 | `catalog_cover_video` 首页和目录封面 | 720 px | 26 | AAC 96k | 8 MiB |
 | `video` 商详展示 | 1080 px | 24 | AAC 128k | 20 MiB |
 
-有 `ffmpeg` 时会先转码，仅当原 MP4 在直通上限内且转码后变大才保留原片。转码失败会报错。缺少 `ffmpeg` 时，仅允许表中上限内的 MP4，明细会标注未转码。其他情况请先安装（macOS 运行 `brew install ffmpeg`，Windows 运行 `winget install Gyan.FFmpeg`），或自行压到对应上限内的 MP4。可用 `D4U_FFMPEG_PATH` 指定可执行文件。
+未标记的本地原片有 `ffmpeg` 时会先转码，仅当原 MP4 在直通上限内且转码后变大才保留原片。转码失败会报错。缺少 `ffmpeg` 时，未标记原片仅允许表中上限内的 MP4，明细会标注未转码。其他情况请先安装（macOS 运行 `brew install ffmpeg`，Windows 运行 `winget install Gyan.FFmpeg`），或自行压到对应上限内的 MP4。可用 `D4U_FFMPEG_PATH` 指定可执行文件。
 
-推送用 5 分钟签名直接 PUT 到 R2。商品目录内的 `.d4u-upload-cache.json` 按 API 地址、业务模块、压缩规格和文件 SHA-256 复用 URL，失败后可重跑。终端显示如 `cover.mov: 34.5 MiB -> 2.1 MiB (video/mp4, transcoded 720p)`。`push --json` 的 `media` 逐项列出 `handle`、`name`、`before_bytes`、`after_bytes`、`content_type`、`action` 和 `cached`。请在推送清单中向同事汇报前后体积，并在缺少 `ffmpeg` 时提醒安装。
+推送用 5 分钟签名直接 PUT 到 R2。商品目录内的 `.d4u-upload-cache.json` 按 API 地址、业务模块、压缩规格和文件 SHA-256 复用 URL，失败后可重跑。终端显示如 `cover.mov: 34.5 MiB -> 2.1 MiB (video/mp4, transcoded 720p)`。`push --json` 的 `media` 逐项列出 `handle`、`name`、`before_bytes`、`after_bytes`、`content_type`、`action` 和 `cached`。请在推送清单中向同事汇报前后体积，并在需要转码且缺少工具时提醒安装。
 
 ## 后端配置
 

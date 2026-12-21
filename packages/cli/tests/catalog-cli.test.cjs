@@ -1,51 +1,11 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { spawn, spawnSync, execFileSync } = require('node:child_process')
+const { execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const sharp = require('sharp')
-const http = require('node:http')
-const { once } = require('node:events')
-const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const fs = require('node:fs')
-
-const binary = join(__dirname, '../dist/bin.js')
-const sample = require('../examples/custom-pendant/product.json')
-const token = 'test-iam-session'.repeat(2)
-const secret = 'poll-secret-private'
-const user = { user_id: 'user_1', open_id: 'open_1', name: 'Lin', department_names: ['Ops'],
-  is_super_admin: false, permissions: ['products','orders'], cli_domains: ['catalog'] }
-const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')
-function workspace(t) {
-  const dir = fs.mkdtempSync(join(tmpdir(), 'd4u-cli-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  function put(path, data) {
-    fs.writeFileSync(join(dir, path), Buffer.isBuffer(data) ? data : JSON.stringify(data))
-  }
-  const read = path => JSON.parse(fs.readFileSync(join(dir, path), 'utf8'))
-  async function run(args, { code = 0, env, bin = binary, tty, human } = {}) {
-    const shim = join(dir, 'tty.cjs')
-    if (tty) fs.writeFileSync(shim, 'process.stdin.isTTY = process.stdout.isTTY = true')
-    const child = spawn(process.execPath, [...(tty ? ['--require', shim] : []), bin, ...args, ...(human ? [] : ['--json'])], {
-      cwd: dir, env: { ...process.env, HOME: dir, USERPROFILE: dir, D4U_API_URL: '', D4U_TOKEN: '',
-        D4U_FFMPEG_PATH: '__MISSING__', ...env },
-    })
-    let out = '', err = ''
-    child.stdout.on('data', data => out += data)
-    child.stderr.on('data', data => {
-      err += data
-      if (tty && err.includes('[y/N]') && !child.stdin.writableEnded) child.stdin.end(tty + '\n')
-    })
-    if (!tty) child.stdin.end()
-    const [exit] = await once(child, 'exit')
-    assert.equal(exit, code, out + err)
-    assert.ok(!(out + err).includes(token) && !(out + err).includes(secret))
-    if (args.includes('--no-open')) assert.match(err, /auth\/staff\/iam\/start\?client=cli&cli_tx=fixture/)
-    if (tty) assert.match(err, /Publish 1 product\(s\) to live store\? \[y\/N\]/)
-    return human ? out : JSON.parse(out)
-  }
-  return { dir, read, put, run }
-}
+const { workspace, mock, binary, sample, gif, token, user } = require('./media-fixtures.cjs')
 
 test('default API, URL-only config with mode 0600, env overrides and safe API URLs', async t => {
   const { dir, read, run } = workspace(t)
@@ -85,111 +45,6 @@ test('offline validation checks files, magic bytes, size, duplicate content and 
   }
   assert.match((await run(validate, { code: 1 })).error, /Duplicate handle/)
 })
-
-async function mock(t) {
-  const products = new Map(), calls = [], uploads = [], state = { failOnce: false }
-  const server = http.createServer(async (req, res) => {
-    const path = new URL(req.url, base)
-    const bytes = []
-    for await (const block of req) bytes.push(block)
-    const raw = Buffer.concat(bytes)
-    function send(body, status = 200) {
-      res.writeHead(status, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify(body))
-    }
-    if (req.method === 'PUT') {
-      assert.ok(!req.headers.authorization)
-      assert.equal(req.headers['x-d4u-cli-version'], undefined)
-      const item = uploads[Number(path.pathname.split('/').pop())]
-      assert.equal(req.headers['content-type'], item.content_type)
-      assert.equal(raw.length, item.content_length)
-      item.content = raw
-      return send({})
-    }
-    const body = raw.length ? JSON.parse(raw) : undefined
-    assert.equal(req.headers['x-d4u-cli-version'], '0.4.0')
-    assert.equal(req.headers['user-agent'], 'd4u-cli/0.4.0')
-    const action = path.pathname.replace('/admin/catalog-cli/', '').replace('/auth/staff/iam/cli/', '')
-    calls.push({ action, body })
-    if (action === 'start' || action === 'poll') {
-      assert.equal(req.method, 'POST')
-      assert.equal(req.headers.authorization, undefined)
-      if (action === 'start') return send({ poll_id: 'fixture', poll_secret: secret, expires_in: 300,
-        authorize_url: state.link || base + '/auth/staff/iam/start?client=cli&cli_tx=fixture' })
-      assert.deepEqual(body, { poll_id: 'fixture', poll_secret: secret })
-      if (state.pending) { state.pending = false; return send({ status: 'pending' }) }
-      if (state.failure) return send({ status: 'failed', message: 'Login denied' })
-      return send({ status: 'approved', access_token: token, expires_at: new Date(Date.now()+3600000).toISOString(), user })
-    }
-    assert.equal(req.headers.authorization, 'Bearer ' + token)
-    if (state.minVersion) res.setHeader('X-D4U-CLI-Min-Version', state.minVersion)
-    if (state.upgrade?.action === action) return send(state.upgrade.body, state.upgrade.status)
-    if (state.denied) return send({ message: 'Forbidden' }, 403)
-    if (state.error) return send({ message: 'Access denied', permission: 'products' }, state.error)
-    const [domain, operation] = action.split('/')
-    if (['reviews', 'daily'].includes(domain) && operation !== 'media') {
-      const field = domain === 'reviews' ? 'reviews' : 'items'
-      if (operation === 'list') return send({ [field]: [], filters: Object.fromEntries(path.searchParams) })
-      if (operation === 'upsert') {
-        assert.ok(!body.status)
-        const item = { source_id: body.source_id, source_platform: body.source_platform,
-          ...(domain === 'reviews' ? { id: 'rev-' + body.source_id, status: 'pending' } : { status: 'draft' }) }
-        products.set(item.id || item.source_id, item)
-        return send(item)
-      }
-      if (operation === 'status') {
-        const ids = path.searchParams.get('ids').split(',')
-        assert.ok(ids.length <= 30)
-        return send({ [field]: ids.map(id => products.get(id)).filter(Boolean), missing: ids.filter(id => !products.has(id)) })
-      }
-      assert.equal(body.confirm, true)
-      const result = operation === 'moderate' ? 'updated' : operation === 'publish' ? 'published' : 'unpublished'
-      return send({ [result]: body.ids.map(id => products.get(id)), failed: [] })
-    }
-    switch (action.replace(/^(reviews|daily)\//, '')) {
-      case 'logout': return send({ logged_out: true })
-      case 'whoami': return send({ ...user, environment: 'test', storefront_origin: 'https://www.365d4u.com' })
-      case 'taxonomy': return send({ categories: [{ handle: 'high-custom' }, { handle: 'rings' }] })
-      case 'media/prepare': {
-        const n = uploads.push(body) - 1
-        return send({ upload_url: base + '/r2/' + n, headers: { 'Content-Type': body.content_type }, upload_ticket: String(n) })
-      }
-      case 'media/complete': {
-        const upload = uploads[body.upload_ticket]
-        assert.ok(upload.content)
-        assert.equal(upload.kind, body.kind)
-        if (state.failOnce && upload.kind === 'video') {
-          state.failOnce = false
-          return send({ message: 'temporary failure' }, 502)
-        }
-        return send({ url: 'https://img.3654u.top/test_c365/medusa/' + body.upload_ticket + '-' + upload.filename })
-      }
-      case 'products/upsert': {
-        assert.ok(!body.status || body.status === 'draft')
-        const { handle, title, mode, deposit_cents } = body
-        const item = {
-          product_id: 'prod_' + handle, title, handle, mode, deposit_cents, price_usd: body.variants?.[0]?.price_usd ?? null,
-          status: body.status ?? products.get(handle)?.status ?? 'draft', image_count: body.images.length,
-          has_detail_video: !!body.video, has_cover_video: !!body.catalog_cover_video,
-          admin_url: 'https://madmin.365d4u.com/products?product_id=prod_' + handle,
-          storefront_url: 'https://www.365d4u.com/product/' + handle,
-        }
-        products.set(handle, item)
-        return send(item)
-      }
-      case 'products/status': return send({ products: path.searchParams.get('handles').split(',').map(h => products.get(h)).filter(Boolean) })
-      case 'products/publish':
-        assert.equal(body.confirm, true)
-        return send({ published: body.handles.map(h => Object.assign(products.get(h), { status: 'published' })), failed: [] })
-      default: return send({ message: 'unexpected request' }, 404)
-    }
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const base = 'http://127.0.0.1:' + server.address().port
-  t.after(() => server.close())
-  return { base, state, calls, products, uploads, env: { D4U_API_URL: base, D4U_TOKEN: token } }
-}
 
 test('mock HTTP IAM login, whoami, resumable direct PUT, batch drafts, non-TTY approval, status and logout', async t => {
   const { dir, run, put, read } = workspace(t)
@@ -288,8 +143,9 @@ test('upload forces 2048px WebP, isolates legacy cache keys and recomputes hashe
   assert.equal(uploads[0].content_type, 'image/webp')
   assert.equal((await sharp(uploads[0].content).metadata()).width, 2048)
   assert.ok(uploads[0].content.length < bytes.length)
-  assert.deepEqual(result.media, [{ handle: sample.handle, name: 'image.png', before_bytes: bytes.length,
-    after_bytes: uploads[0].content.length, content_type: 'image/webp', action: 'compressed', cached: false }])
+  assert.deepEqual(result.media.filter(m => m.decision !== 'remote'), [{ handle: sample.handle, name: 'image.png', before_bytes: bytes.length,
+    after_bytes: uploads[0].content.length, content_type: 'image/webp', action: 'compressed', cached: false,
+    decision: 'encoded', reason: 'Unmarked original', verified: true, uploaded: true }])
   assert.match(await run(['catalog','push','.'], { env, human: true }), /image.png: .* -> .*image\/webp, compressed, cached/)
   put('image.png', Buffer.concat([bytes, Buffer.alloc(8)]))
   await run(['catalog','push','.'], { env })
@@ -306,7 +162,7 @@ test('standalone CLI blocks validation and upload without sharp, interactive con
   put('product.json', { ...sample, images: ['image.png'] })
   for (const args of [['validate','.','--offline'], ['push','.','--dry-run'], ['push','.']]) {
     const result = await run(['catalog',...args], { env, bin, code: 1 })
-    assert.deepEqual(result.media_tools, { sharp: false, ffmpeg: false })
+    assert.deepEqual(result.media_tools, { sharp: false, ffmpeg: false, ffprobe: true })
     assert.match(result.error, /sharp.*upgrade --force/)
   }
   assert.equal(uploads.length, 0)
@@ -338,9 +194,9 @@ test('large PNGs compress before the 10 MiB check, GIF and smaller originals kee
   assert.ok(contents('large.webp').length < 10 * MiB)
   assert.deepEqual(contents('small.webp'), small)
   assert.deepEqual(contents('motion.gif'), gif)
-  assert.equal(result.media.length, 3)
+  assert.equal(result.media.filter(m => m.decision !== 'remote').length, 3)
   const keys = Object.keys(read('.d4u-upload-cache.json')[base])
-  assert.equal(keys.filter(key => key.startsWith('catalog:image:v3:2048:q82:')).length, 2)
+  assert.equal(keys.filter(key => key.startsWith('catalog:encode:v4:image:webp-2048-q82:')).length, 2)
   assert.ok(keys.some(key => key.startsWith('catalog:raw:')))
   put('large.png', large.subarray(0, 10))
   assert.match((await run(push, { env, code: 1 })).failed[0].message, /sharp.*large.png/)
@@ -356,7 +212,7 @@ test('missing ffmpeg allows only MP4 up to the exact slot limits and explains pa
     put('product.json', { ...sample, [slot]: 'clip.mov' })
     put('clip.mov', Buffer.from('....ftypqt  '))
     const missing = await run(validate, { code: 1 })
-    assert.deepEqual(missing.media_tools, { sharp: true, ffmpeg: false })
+    assert.deepEqual(missing.media_tools, { sharp: true, ffmpeg: false, ffprobe: true })
     assert.match(missing.error, /brew install ffmpeg.*winget install Gyan.FFmpeg/)
     put('product.json', { ...sample, [slot]: 'clip.mp4' })
     put('clip.mp4', Buffer.from('....ftypisom'))
@@ -384,24 +240,24 @@ test('426, error codes and server minimum headers override the cache, including 
   fs.mkdirSync(join(dir, '.d4u'))
   put('product.json', sample)
   for (const [action, status, body] of [
-    ['whoami', 426, { min_version: '0.4.0', latest_version: '0.5.0' }],
-    ['products/upsert', 400, { code: 'CLI_UPGRADE_REQUIRED', min_version: '0.4.0', latest_version: '0.5.0' }],
+    ['whoami', 426, { min_version: '0.5.0', latest_version: '0.6.0' }],
+    ['products/upsert', 400, { code: 'CLI_UPGRADE_REQUIRED', min_version: '0.5.0', latest_version: '0.6.0' }],
   ]) {
-    put(path, { checked_at: Date.now(), min_version: '0.4.0' })
+    put(path, { checked_at: Date.now(), min_version: '0.5.0' })
     state.upgrade = { action, status, body }
     const result = await run(action === 'whoami' ? ['whoami'] : push, { env, code: 42 })
     assert.equal(result.code, 'CLI_UPGRADE_REQUIRED')
-    assert.equal(result.current_version, '0.4.0')
-    assert.equal(result.min_version, '0.4.0')
-    assert.equal(result.latest_version, '0.5.0')
+    assert.equal(result.current_version, '0.5.0')
+    assert.equal(result.min_version, '0.5.0')
+    assert.equal(result.latest_version, '0.6.0')
     assert.equal(result.upgrade_command, 'd4u upgrade')
     assert.ok(!fs.existsSync(join(dir, path)))
   }
   const images = ['a.gif','b.gif','c.gif','d.gif']
   for (const name of images) put(name, Buffer.concat([gif, Buffer.from(name)]))
   put('product.json', { ...sample, images })
-  state.upgrade = { action: 'media/prepare', status: 426, body: { min_version: '0.5.0' } }
-  assert.equal((await run([...push, '--concurrency', '2'], { env, code: 42 })).min_version, '0.5.0')
+  state.upgrade = { action: 'media/prepare', status: 426, body: { min_version: '0.6.0' } }
+  assert.equal((await run([...push, '--concurrency', '2'], { env, code: 42 })).min_version, '0.6.0')
   assert.ok(calls.filter(c => c.action === 'media/prepare').length <= 2)
   state.minVersion = '0.6.0'
   assert.equal((await run(['whoami'], { env, code: 42 })).min_version, '0.6.0')
@@ -422,18 +278,24 @@ test('video profiles, raw/slot cache isolation, duplicate outputs, encoding fail
     'const args = process.argv.slice(2), fs = require("node:fs")',
     'if (args[0] === "-version") process.exit(0)',
     'if (process.env.FAIL) process.exit(1)',
+    'const hash = "SHA256=" + "a".repeat(64)',
+    'console.log(hash)',
+    'if (!args.includes("-c:v")) process.exit(0)',
     'const out = args.at(-1)',
     'fs.appendFileSync("args.log", JSON.stringify(args) + "\\n")',
-    'fs.writeFileSync(out, "....ftypisom" + "x".repeat(100))',
+    'require("node:child_process").execFileSync("ffmpeg", ["-v","error","-f","lavfi","-i","color=red:s=120x120:r=5","-t","0.4","-c:v","libx264","-movflags","+faststart","-metadata",args[args.indexOf("-metadata")+1],out])',
     'if (process.env.OVERSIZE) fs.truncateSync(out, 50 * 1024 ** 2 + 1)',
-    'if (process.env.GROW) fs.truncateSync(out, 9 * 1024 ** 2)',
+    'if (process.env.GROW) {',
+    '  const free = Buffer.alloc(9 * 1024 ** 2 - fs.statSync(out).size)',
+    '  free.writeUInt32BE(free.length); free.write("free",4); fs.appendFileSync(out,free)',
+    '}',
   ].join('\n'), { mode: 0o755 })
   const engine = { ...env, D4U_FFMPEG_PATH: fake, TMPDIR: temp, TEMP: temp, TMP: temp }
   const original = Buffer.from('....ftypisom')
   put('one.mp4', original)
   put('product.json', { ...sample, catalog_cover_video: 'one.mp4' })
   await run(push, { env })
-  assert.deepEqual((await run(validate, { env: engine })).media_tools, { sharp: true, ffmpeg: true })
+  assert.deepEqual((await run(validate, { env: engine })).media_tools, { sharp: true, ffmpeg: true, ffprobe: true })
   assert.equal((await run(push, { env: engine })).media[0].action, 'kept smaller MP4')
   assert.deepEqual(uploads.at(-1).content, original)
   put('product.json', { ...sample, video: 'one.mp4' })
@@ -441,7 +303,7 @@ test('video profiles, raw/slot cache isolation, duplicate outputs, encoding fail
   await run(push, { env: engine })
   assert.equal(uploads.length, 3)
   const keys = Object.keys(read('.d4u-upload-cache.json')[base])
-  for (const spec of ['raw:', 'video:v3:cover:720p', 'video:v3:detail:1080p'])
+  for (const spec of ['raw:', 'encode:v4:cover:mp4-720-', 'encode:v4:detail:mp4-1080-'])
     assert.ok(keys.some(k => k.startsWith('catalog:' + spec)))
   const args = fs.readFileSync(join(dir, 'args.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   for (const [index, edge, crf, audio] of [[0, '720', '26', '96k'], [1, '1080', '24', '128k']]) {
@@ -480,7 +342,6 @@ test('video profiles, raw/slot cache isolation, duplicate outputs, encoding fail
   assert.equal(larger.after_bytes, 9 * MiB)
 })
 
-if (['ffmpeg', 'ffprobe'].every(name => spawnSync(name, ['-version']).status === 0))
 test('real ffmpeg produces faststart H.264 in both orientations, with optional AAC, and detects remuxed inputs', async t => {
   const { put, dir, run } = workspace(t)
   const { uploads, env } = await mock(t)
@@ -491,7 +352,7 @@ test('real ffmpeg produces faststart H.264 in both orientations, with optional A
     '-t','0.4','-c:v','libx264','-c:a','aac','detail.mov')
   put('product.json', { ...sample, catalog_cover_video: 'cover.mov', video: 'detail.mov' })
   const report = await run(push, { env })
-  assert.deepEqual(report.media.map(m => m.action).sort(), ['transcoded 1080p','transcoded 720p'])
+  assert.deepEqual(report.media.filter(m => m.decision !== 'remote').map(m => m.action).sort(), ['transcoded 1080p','transcoded 720p'])
   for (const file of uploads) {
     const { content, filename } = file
     const cover = filename === 'cover.mp4'
@@ -632,7 +493,8 @@ test('review video retries once at 540p CRF 30 and blocks oversized results befo
     '#!/usr/bin/env node', 'if (process.argv.includes("-version")) process.exit(0)',
     'const fs = require("node:fs"), args = process.argv, file = args.at(-1)',
     'fs.appendFileSync("passes.log", args[args.indexOf("-crf")+1]+"\\n")',
-    'fs.writeFileSync(file,"....ftypisom")',
+    'console.log("SHA256=" + "a".repeat(64))',
+    'require("node:child_process").execFileSync("ffmpeg", ["-y","-v","error","-f","lavfi","-i","color=blue:s=120x120:r=5","-t","0.4","-c:v","libx264","-movflags","+faststart","-metadata",args[args.indexOf("-metadata")+1],file])',
     'if(process.env.TOO_BIG || !args[args.indexOf("-vf")+1].includes("540")) fs.truncateSync(file, 10485761)',
   ].join('\n'), { mode: 0o755 })
   put('video.mov', Buffer.from('....ftypqt  '))
