@@ -64,6 +64,7 @@ const privateInvoicePayHeaders = [
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  env: { NEXT_PUBLIC_META_PIXEL_ID: process.env.NEXT_PUBLIC_META_PIXEL_ID?.trim() || '' },
   poweredByHeader: false,
   experimental: {
     adapterPath: path.resolve(import.meta.dirname, 'src/invoice-routes.mjs'),

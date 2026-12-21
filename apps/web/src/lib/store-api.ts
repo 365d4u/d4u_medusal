@@ -450,6 +450,7 @@ export type PaymentCardReceiptItem =
     })
 
 export interface PaymentCardReceipt {
+  tracking_purchases?: import('./tracking/types.ts').PurchaseSignal[]
   amount_cents: number
   currency_code: string
   payment_method: string

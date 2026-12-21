@@ -669,7 +669,7 @@ export function AskQuestionModal({
       if (!capturedReplyTarget) {
         trackLead({
           leadType: 'product_question',
-          channel: 'qa_modal',
+          placement: 'qa_modal',
           productId: capturedProductId,
           pageType: 'pdp',
         })

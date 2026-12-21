@@ -1,5 +1,6 @@
 'use client'
 
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
   useCallback,
   useEffect,
@@ -1520,12 +1521,12 @@ export function EmailFirstAuthCard({
         >
           <p className="m-0 leading-relaxed">
             Need assistance? Contact{' '}
-            <a
+            <TrackedContactLink placement="login_help"
               href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#111] hover:underline underline-offset-2 whitespace-nowrap"
             >
               {SITE_CONTACT_CONFIG.email.displayValue}
-            </a>
+            </TrackedContactLink>
           </p>
           <p className="m-0 leading-relaxed">
             By continuing, you agree to our{' '}

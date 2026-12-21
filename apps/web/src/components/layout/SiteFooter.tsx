@@ -1,5 +1,6 @@
 'use client'
 
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { useState } from 'react'
 import Link from 'next/link'
 import { NewsletterForm } from '@/components/layout/NewsletterForm'
@@ -161,7 +162,7 @@ export function SiteFooter() {
 
           <div className="mt-[14px] flex flex-wrap lg:flex-nowrap gap-[8px] lg:gap-[10px]">
             {SOCIAL_CHANNELS.map((channel) => (
-              <a
+              <TrackedContactLink placement="footer_social"
                 key={channel.name}
                 href={channel.href}
                 target="_blank"
@@ -170,7 +171,7 @@ export function SiteFooter() {
                 className="inline-block rounded-full border border-white/15 px-[11px] py-[7px] text-[13px] text-[#cbd5e1] no-underline hover:text-white hover:border-white/35 transition-colors whitespace-nowrap"
               >
                 {channel.name}
-              </a>
+              </TrackedContactLink>
             ))}
           </div>
         </section>
@@ -218,12 +219,12 @@ export function SiteFooter() {
         </div>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-white/65">
-          <a
+          <TrackedContactLink placement="footer_contact"
             href={SITE_CONTACT_CONFIG.email.href}
             className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
           >
             {SITE_CONTACT_CONFIG.email.displayValue}
-          </a>
+          </TrackedContactLink>
           <span aria-hidden="true" className="text-white/35 select-none">
             ·
           </span>

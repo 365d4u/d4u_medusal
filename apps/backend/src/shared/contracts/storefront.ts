@@ -1,4 +1,5 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+import { purchaseSignals, type PurchaseSignal } from './tracking'
 import { normalizeCustomProductPricingInput, type StoreCustomProductPricing } from './custom-product-pricing'
 import { ContractValidationError } from './errors'
 import type { WishlistResult } from './account'
@@ -127,7 +128,7 @@ export interface StorefrontCheckoutAttemptView {
   currency_code: string
   expires_at: string
   action?: CheckoutAction
-  order?: { id: string; display_id: string; total: string; currency_code: string; status: string }
+  order?: { tracking_purchases?: PurchaseSignal[]; id: string; display_id: string; total: string; currency_code: string; status: string }
   retry_after_seconds?: number
   failure_code?: string
 }
@@ -201,6 +202,7 @@ export function parseAttributionV1(value: unknown): AttributionV1 {
       const raw = input[field]
       if (typeof raw !== 'string' || raw.length > (field === 'landing_path' ? 1024 : 256)) invalid(field)
       const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g,'').trim()
+      if (field === 'fbclid' && !/^[a-zA-Z0-9_.-]{1,256}$/.test(raw)) invalid(field)
       if (field === 'landing_path') {
         let decoded: string
         try { decoded = decodeURIComponent(clean) } catch { return invalid(field) }
@@ -404,8 +406,8 @@ export function parseStorefrontCheckoutAttemptView(value: unknown): StorefrontCh
     result.action = parseAction(r.action)
   }
   if (state === 'completed' || r.order !== undefined) {
-    const o = record(r.order,['id','display_id','total','currency_code','status'])
-    result.order = {id:string(o.id,'id'),display_id:string(o.display_id,'display_id'),total:major(o.total,'total'),
+    const o = record(r.order,['id','display_id','total','currency_code','status','tracking_purchases'])
+    result.order = {...(o.tracking_purchases !== undefined && {tracking_purchases:purchaseSignals(o.tracking_purchases)}),id:string(o.id,'id'),display_id:string(o.display_id,'display_id'),total:major(o.total,'total'),
       currency_code:string(o.currency_code,'currency_code',3),status:string(o.status,'status')}
   }
   return result

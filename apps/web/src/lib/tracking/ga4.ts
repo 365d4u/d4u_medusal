@@ -102,7 +102,8 @@ const PRIVATE_ROUTE_PREFIX_PATTERN =
   /^\/(?:pay|payit|account|checkout|share-collection|invoices|payment-cards|auth|reset-password)(?:\/|$)/i
 const SEARCH_PATH_PATTERN = /^\/search(?:\/|$)/i
 
-const ALLOWED_GA4_STORE_EVENTS = new Set<StoreTrackingEventName>([
+const ALLOWED_GA4_STORE_EVENTS = new Set<StoreTrackingEventName | 'newsletter_signup'>([
+  'contact', 'newsletter_signup', 'add_payment_info',
   'page_view',
   'view_item',
   'search',
@@ -134,6 +135,10 @@ export const ALLOWED_GA4_PAGE_TYPES = new Set([
   'payment_card_custom',
   'payment_card_invoice',
   'contact',
+  'header_contact', 'mobile_header_contact', 'floating_contact_widget', 'custom365d_notice',
+  'footer_social', 'footer_contact', 'livestream_widget', 'sms_consent', 'editorial_help',
+  'faq', 'custom_process', 'about', 'trade_in', 'policy', 'contact_page', 'login_help', 'checkout_help',
+  'pdp_custom_quote', 'pdp_custom_sticky', 'pdp_custom_how_to_start',
   'contact_channel',
   'custom_inquiry',
   'newsletter',
@@ -823,6 +828,17 @@ export function mapWebEventToGa4(
       }
     }
 
+    case 'newsletter_signup':
+      return { name: 'newsletter_signup', params: baseParams }
+    case 'add_payment_info':
+      return { name: 'add_payment_info', params: { ...baseParams, currency,
+        ...(eventValue !== undefined && { value: eventValue }) } }
+    case 'contact': {
+      const { channel, placement, product_id } = event.metadata
+      return { name: 'contact', params: {
+        ...baseParams, channel, placement, ...(product_id && { item_id: product_id }),
+      } }
+    }
     case 'lead': {
       const leadType = sanitizeGa4Text(event.properties.lead_type, 64)
       const channel = sanitizeGa4Text(event.properties.channel, 64)

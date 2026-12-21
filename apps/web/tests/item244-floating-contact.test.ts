@@ -217,9 +217,12 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     }
   })
 
-  it('keeps the former support address out of storefront sources', () => {
+  it('allows the former support address only as historical text on the brand notice', () => {
     for (const file of collectSourceFiles(SRC_ROOT)) {
-      assert.doesNotMatch(readFileSync(file, 'utf8'), /support@custom365d\.com/i, path.relative(WEB_ROOT, file))
+      const source = readFileSync(file, 'utf8')
+      const text = file === path.join(SRC_ROOT, 'app/custom365d/page.tsx')
+        ? source.replace('support address, support@custom365d.com. We now use', '') : source
+      assert.doesNotMatch(text, /support@custom365d\.com/i, path.relative(WEB_ROOT, file))
     }
   })
 
@@ -556,7 +559,7 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     )
     assert.ok(sharedPanelSrc.includes('FLOATING_CONTACT_CHANNELS'))
     assert.ok(sharedPanelSrc.includes('SITE_CONTACT_CONFIG'))
-    assert.ok(sharedPanelSrc.includes('TrackedLeadAnchor'))
+    assert.ok(sharedPanelSrc.includes('TrackedContactLink'))
     assert.ok(sharedPanelSrc.includes('data-contact-channel-menu="true"'))
     assert.ok(sharedPanelSrc.includes('mx-5 border-t border-[#EFECE6]'))
     assert.ok(sharedPanelSrc.includes('More contact options'))
@@ -1968,6 +1971,55 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     }
   })
 
+  it('fires one Contact per external channel click and keeps newsletters out of the conversion stream', async (t) => {
+    const page = await openPage(t, { width: 390, height: 844 }, { mobile: true })
+    const conversions: {event_name:string;metadata:Record<string,string>}[] = []
+    await page.route('**/shop/api/livestream', route => route.fulfill({
+      json: { link: { url: 'https://www.tiktok.com/@studio', label: 'Studio live' } },
+    }))
+    await page.route('**/shop/api/newsletter', route => route.fulfill({ json: { success: true } }))
+    await page.route('**/api/tracking/events', route => {
+      const body = route.request().postDataJSON()
+      if (['lead', 'contact'].includes(body.event_name)) conversions.push(body)
+      return route.fulfill({ json: { queued: true, event_id: body.event_id } })
+    })
+    const hosts: string[] = []
+    page.on('request', req => { if (req.url().includes('connect.facebook.net')) hosts.push(req.url()) })
+    async function contact(selector: string, channel: string, placement: string) {
+      const anchor = page.locator(selector).first()
+      const sent = page.waitForResponse(r => r.url().includes('/api/tracking/events') &&
+        r.request().postDataJSON().event_name === 'contact')
+      const count = conversions.length
+      await anchor.evaluate(el => {
+        el.addEventListener('click', event => event.preventDefault(), { once: true })
+        ;(el as HTMLAnchorElement).click()
+      })
+      await sent
+      assert.equal(conversions.length, count + 1)
+      assert.equal(conversions[count].metadata.channel, channel)
+      assert.equal(conversions[count].metadata.placement, placement)
+    }
+    await page.goto('/custom365d', { waitUntil: 'networkidle' })
+    await contact('main a[href*="instagram.com"]', 'instagram', 'custom365d_notice')
+    await contact('main a[href*="wa.me"]', 'whatsapp', 'custom365d_notice')
+    await contact('footer a[href*="instagram.com"]', 'instagram', 'footer_social')
+    await contact('footer a[href^="mailto:"]', 'email', 'footer_contact')
+    await contact('aside a[href*="tiktok.com"]', 'tiktok', 'livestream_widget')
+    await page.locator('header button[aria-label="Menu"]').click()
+    await contact('a[aria-label="Mail"]', 'email', 'mobile_header_contact')
+    await page.goto('/contact', { waitUntil: 'networkidle' })
+    await contact('main a[href^="sms:"]', 'sms', 'contact_page')
+    await page.getByTestId('floating-contact-trigger').click()
+    await contact('[data-testid="floating-contact-channel-whatsapp"]', 'whatsapp', 'floating_contact_widget')
+    const beforeSignup = conversions.length
+    await page.locator('footer input[type="email"]').first().fill('test@example.test')
+    await page.locator('footer input[type="email"]').first().press('Enter')
+    await page.getByText('Thanks for subscribing!', { exact: true }).first().waitFor()
+    assert.equal(conversions.length, beforeSignup)
+    assert.deepEqual(hosts, [])
+    assert.equal(await page.locator('script[src*="connect.facebook.net"]').count(), 0)
+  })
+
   it('displays unified numbers on /contact and updates SiteHeader SMS/Phone links to single source of truth', async (t) => {
     const page = await openPage(t, { width: 1440, height: 900 }, { mobile: false })
     await page.goto('/contact')
@@ -2121,7 +2173,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
   it('Item 257: custom PDP Request a Custom Quote (desktop) & sticky Request Quote (desktop + mobile) anchor shared ContactChannelMenuPanel in place without opening FloatingContactWidget', async (t) => {
     // 1. Desktop 1440x900 custom PDP
     const desktopPage = await openPage(t, { width: 1440, height: 900 }, { mobile: false })
-    const trackedLeads: Array<{
+    const conversions: Array<{
       event_name?: string
       properties?: Record<string, unknown>
       metadata?: Record<string, unknown>
@@ -2140,8 +2192,8 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         }
         const batch = Array.isArray(body?.events) ? body.events : [body]
         for (const ev of batch) {
-          if (ev?.event_name === 'lead') {
-            trackedLeads.push(ev)
+          if (ev?.event_name === 'lead' || ev?.event_name === 'contact') {
+            conversions.push(ev)
           }
         }
       } catch {
@@ -2261,7 +2313,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
     )
 
-    // Clicking a channel link preserves lead tracking (with product_id) and auto-closes panel
+    // Clicking a channel link preserves contact tracking (with product_id) and auto-closes panel
     await desktopPage.evaluate(() => {
       document.addEventListener(
         'click',
@@ -2275,17 +2327,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       )
     })
     await desktopPage.waitForTimeout(150)
-    const leadsBeforeChannelClick = trackedLeads.length
-    assert.ok(
-      leadsBeforeChannelClick >= 1 &&
-        trackedLeads.some(
-          (ev) =>
-            ev.event_name === 'lead' &&
-            ev.metadata?.product_id === 'prod_item255_custom' &&
-            ev.metadata?.page_type === 'pdp_custom'
-        ),
-      `Expected custom_quote_cta lead event before channel click, got ${JSON.stringify(trackedLeads)}`
-    )
+    assert.equal(conversions.length, 0, 'opening and closing the menu never converts')
     await desktopQuoteBtn.click()
     await anchoredPanel.waitFor({ state: 'visible' })
     await desktopPage.getByTestId('pdp-custom-quote-channel-sms').click()
@@ -2293,14 +2335,12 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       () => document.querySelector('[data-testid="pdp-custom-quote-panel"]') === null
     )
     await desktopPage.waitForTimeout(150)
-    assert.ok(
-      trackedLeads.length > leadsBeforeChannelClick &&
-        trackedLeads[trackedLeads.length - 1]?.event_name === 'lead' &&
-        trackedLeads[trackedLeads.length - 1]?.metadata?.product_id ===
-          'prod_item255_custom' &&
-        trackedLeads[trackedLeads.length - 1]?.metadata?.page_type === 'pdp_custom',
-      `Expected additional lead event on SMS channel click with product_id, got ${JSON.stringify(trackedLeads)}`
-    )
+    assert.equal(conversions.length, 1)
+    assert.equal(conversions[0].event_name, 'contact')
+    assert.equal(conversions[0].metadata?.channel, 'sms')
+    assert.equal(conversions[0].metadata?.placement, 'pdp_custom_quote')
+    assert.equal(conversions[0].metadata?.product_id, 'prod_item255_custom')
+    assert.equal(conversions[0].metadata?.page_type, 'pdp_custom')
 
     // Scroll down to activate desktop sticky bar -> clicking sticky Request a Custom Quote opens upward sticky panel (NOT floating widget)
     await desktopPage.evaluate(() => {

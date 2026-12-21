@@ -14,10 +14,10 @@ test('card views accept public numbers and invoice IDs but never private checkou
     assert.throws(()=>parse(metadata),TrackingInputError)
 })
 
-test('the eight Store events cannot claim server identities, money, or reserved keys',()=>{
-  assert.equal(new Set(TRACKING_EVENTS).size,12)
+test('Store events cannot claim server identities, revenue or reserved keys',()=>{
+  assert.equal(new Set(TRACKING_EVENTS).size,14)
   for (const event_name of STORE_TRACKING_EVENTS) {
-    const event = parseStoreTrackingEvent({...base,event_name,items:[{item_id:'sku',quantity:1}]})
+    const event = parseStoreTrackingEvent({...base,event_name,...(event_name==='contact' && {metadata:{channel:'email',placement:'faq'}}),items:[{item_id:'sku',quantity:1}]})
     assert.equal(event.event_name,event_name)
     assert.equal(event.value_cents,null)
   }
@@ -90,4 +90,36 @@ test('Store event time accepts both window edges and rejects older or future tim
   for (const event_time of [unix-604801,unix+301,iso(-604800001),iso(300001),0,now,'9999-01-01T00:00:00Z'])
     assert.throws(()=>parseStoreTrackingEvent({...base,event_time}),TrackingInputError)
   assert.equal(parseStoreTrackingEvent(base).event_time,iso(0))
+})
+
+test('contact metadata admits public slugs and controlled channels only',()=>{
+  const metadata = {channel:'whatsapp',placement:'pdp_custom_quote',page_type:'pdp_custom',
+    product_id:'prod_123',product_handle:'gold-chain'}
+  const parse = (patch:object)=>parseStoreTrackingEvent({...base,event_name:'contact',metadata:{...metadata,...patch}})
+  assert.deepEqual(parse({}).metadata,metadata)
+  for (const patch of [{channel:'chat'},{placement:'x'.repeat(65)},{lead_type:'send this'},
+    {page_type:'a@b.com'},{product_id:'212-555-1212'},{product_handle:'x?email=abc'},
+    {product_handle:'a'.repeat(43)},{product_id:'inv_12.'+'a'.repeat(24)}])
+    assert.throws(()=>parse(patch),TrackingInputError)
+})
+
+test('only commerce events accept indicative amounts, including zero',()=>{
+  for (const event_name of ['view_item','add_to_cart','begin_checkout','add_payment_info']) {
+    const event = parseStoreTrackingEvent({...base,event_name,currency:'usd',value_cents:0})
+    assert.equal(event.value_cents,0)
+    assert.equal(event.currency,'USD')
+  }
+  for (const patch of [{event_name:'lead'},{currency:'US'},{value_cents:-1},{value_cents:1.5},{value_cents:'10'}])
+    assert.throws(()=>parseStoreTrackingEvent({...base,currency:'USD',value_cents:10,...patch}),TrackingInputError)
+})
+
+test('Meta clicks round-trip as opaque case-sensitive IDs and require a complete millisecond cookie',()=>{
+  const fbclid = 'IwY2xjawAbCdEf123-_XYZ'.padEnd(512,'a')
+  for (const index of [0,1,2]) {
+    const fbc = 'fb.' + index + '.1767225600123.' + fbclid
+    assert.deepEqual(parseAttributionSnapshot({last_touch:{fbclid,fbc}}).last_touch,{fbclid,fbc})
+  }
+  for (const last_touch of [{fbclid:fbclid+'x'},{fbclid:'abc '},{fbc:'fb.1.1767225600123.'+fbclid+'x'},
+    {fbc:'fb.3.1767225600123.click'},{fbc:'fb.1.1767225600.click'},{fbc:'fb.1.1767225600123.'}])
+    assert.throws(()=>parseAttributionSnapshot({last_touch}),TrackingInputError)
 })

@@ -6,6 +6,12 @@ export interface Identity {
   email?: string
   phone?: string
   externalId?: string
+  firstName?: string
+  lastName?: string
+  city?: string
+  state?: string
+  zip?: string
+  country?: string
 }
 export interface Delivery {
   status: TrackingDeliveryStatus

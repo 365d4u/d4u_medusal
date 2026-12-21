@@ -1,5 +1,6 @@
 'use client'
 
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Play, VolumeX, X } from 'lucide-react'
@@ -150,14 +151,14 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
           >
             <Play size={14} aria-hidden />
           </button>
-          <a
+          <TrackedContactLink placement="livestream_widget"
             href={link.url}
             target="_blank"
             rel="noopener noreferrer"
             className="flex min-w-0 flex-1 items-center justify-center py-2 pr-3 text-center leading-tight [overflow-wrap:anywhere] hover:underline focus-visible:outline-offset-[-3px]"
           >
             {link.label}
-          </a>
+          </TrackedContactLink>
         </div>
       ) : minimized ? (
         <button
@@ -180,7 +181,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
             className="h-full w-full object-contain"
           />
           {link ? (
-            <a
+            <TrackedContactLink placement="livestream_widget"
               ref={liveLink}
               href={link.url}
               target="_blank"
@@ -191,7 +192,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
                 <span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-red-500 align-middle motion-safe:animate-pulse" />
                 {link.label}
               </span>
-            </a>
+            </TrackedContactLink>
           ) : (
             <button
               type="button"

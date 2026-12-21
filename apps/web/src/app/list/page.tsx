@@ -1,3 +1,4 @@
+import { withCampaign } from '@/lib/custom-taxonomy-map'
 import { permanentRedirect } from 'next/navigation'
 
 export const dynamic = 'force-dynamic'
@@ -25,5 +26,5 @@ export default async function LegacyListRedirectPage({ searchParams }: Props) {
   if (cat && SAFE_SLUG.test(cat)) next.set('category', cat)
 
   const qs = next.toString()
-  permanentRedirect(qs ? `/shop?${qs}` : '/shop')
+  permanentRedirect(withCampaign(qs ? `/shop?${qs}` : '/shop', sp))
 }

@@ -1,6 +1,6 @@
 import { sanitizeFreeTextValue } from './attribution.ts'
 import { track, type TrackDispatchOptions } from './dispatcher.ts'
-import type { DispatchedWebEvent, TrackingItem } from './types.ts'
+import type { ContactChannel, DispatchedWebEvent, TrackingItem } from './types.ts'
 
 export const MAX_SEARCH_QUERY_CHARS = 120
 const MAX_PENDING_SEARCH_QUEUE = 8
@@ -365,16 +365,68 @@ export function trackAddToWishlist(
   )
 }
 
-export type LeadEventType =
-  | 'custom_inquiry'
-  | 'contact_channel'
-  | 'newsletter'
-  | 'product_question'
+export type LeadEventType = 'custom_inquiry' | 'product_question'
+
+export function contactChannelForHref(href: string): ContactChannel | undefined {
+  try {
+    const { protocol, hostname } = new URL(href)
+    if (protocol === 'mailto:') return 'email'
+    if (protocol === 'sms:') return 'sms'
+    if (protocol === 'tel:') return 'phone'
+    if (protocol !== 'https:' && protocol !== 'http:') return
+    const matches = (domain: string) => hostname === domain || hostname.endsWith('.' + domain)
+    if (matches('wa.me') || matches('whatsapp.com')) return 'whatsapp'
+    if (matches('youtu.be')) return 'youtube'
+    for (const channel of ['instagram', 'facebook', 'youtube', 'tiktok'] as const) {
+      if (matches(channel + '.com')) return channel
+    }
+  } catch { /* Ignore unrelated or invalid links. */ }
+}
+
+export interface ContactInput {
+  channel: ContactChannel
+  placement: string
+  pageType?: string
+  productId?: string
+  productHandle?: string
+}
+
+export function trackContact(input: ContactInput, options?: TrackDispatchOptions) {
+  if (typeof window !== 'undefined' && /^\/(?:pay|payit|checkout\/(?:callback|return)|reset-password)(?:\/|$)/i.test(window.location?.pathname ?? '')) return null
+  return track({
+    event_name: 'contact',
+    metadata: {
+      channel: input.channel, placement: input.placement, page_type: input.pageType ?? input.placement,
+      product_id: input.productId, product_handle: input.productHandle,
+    },
+  }, options)
+}
+
+export function trackNewsletterSignup() {
+  return track({ event_name: 'newsletter_signup', metadata: { page_type: 'newsletter' },
+    isolated_attribution: true })
+}
+
+export function trackAddPaymentInfo(input: {
+  amountCents: number | null
+  currency: string
+  kind?: 'custom' | 'invoice'
+}, options?: TrackDispatchOptions) {
+  if (input.amountCents == null || !Number.isSafeInteger(input.amountCents) || input.amountCents < 0) return null
+  return track({
+    event_name: 'add_payment_info',
+    isolated_attribution: !!input.kind,
+    metadata: { page_type: input.kind ? 'payment_card_' + input.kind : 'checkout' },
+    value_cents: input.amountCents,
+    currency: input.currency,
+  }, options)
+}
 
 export function trackLead(
   input: {
     leadType: LeadEventType
-    channel?: string | null
+    channel?: ContactChannel | null
+    placement?: string
     productId?: string | null
     pageType?: string | null
   },
@@ -385,6 +437,9 @@ export function trackLead(
     {
       event_name: 'lead',
       metadata: {
+        lead_type: input.leadType,
+        channel: input.channel ?? undefined,
+        placement: input.placement,
         page_type: pageType,
         ...(input.productId ? { product_id: input.productId } : {}),
       },

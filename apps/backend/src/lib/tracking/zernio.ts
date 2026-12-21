@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
-import { parseAttributionTouch, TRACKING_MODES, trackingObject, trackingUnixSeconds,
+import type { TrackingClient, TrackingPayload } from '../../modules/tracking/service'
+import { parseAttributionTouch, isMetaFbc, metaFbc, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
   type StandardTrackingEvent, type StandardTrackingEventName, type TrackingMode } from '../../shared/contracts'
 import { MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 
 const names: Record<StandardTrackingEventName,string> = {
   page_view:'PageView',view_item:'ViewContent',search:'Search',add_to_wishlist:'AddToWishlist',
-  lead:'Lead',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',payment_card_viewed:'PaymentCardViewed',
+  contact:'Contact',lead:'Lead',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',add_payment_info:'AddPaymentInfo',
+  payment_card_viewed:'PaymentCardViewed',
   complete_registration:'CompleteRegistration',purchase:'Purchase',custom_payment_received:'Purchase',order_refunded:'Refund',
 }
 function parseDestinations(raw?: string) {
@@ -81,23 +83,44 @@ function present(fields: Record<string,string | null | undefined>) {
 function hashed(fields: Record<string,string>) {
   return Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,createHash('sha256').update(v).digest('hex')]))
 }
-function wireEvent(event: StandardTrackingEvent, identity: Identity, origin?: string) {
+// https://docs.zernio.com/products/conversions-api/platforms.md
+// v2 platformData is flat. Meta receives it as custom_data.
+function conversionData(metadata: StandardTrackingEvent['metadata']) {
+  const data: Record<string,string> = {}
+  for (const key of ['channel','placement','product_id','product_handle','lead_type']) {
+    if (!metadata[key]) continue
+    try { data[key] = trackingMetadataValue(key,metadata[key]) }
+    catch { /* Exclude malformed historical values. */ }
+  }
+  return data
+}
+
+function wireEvent(event: TrackingPayload, identity: Identity, origin?: string) {
   const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = event.attribution
   const eventTime = trackingUnixSeconds(event.event_time)
-  const sourceUrl = publicSourceUrl(last?.landing_page ?? first?.landing_page,origin)
+  const isolatedPayment = event.event_name==='add_payment_info' && event.metadata.page_type?.startsWith('payment_card')
+  const sourceUrl = publicSourceUrl(isolatedPayment ? '/tracking/meta-payment' :
+    last?.landing_page ?? first?.landing_page,origin)
   const campaign = last?.utm_campaign ?? first?.utm_campaign
-  const fbclid = last?.fbclid ?? first?.fbclid
+  const client = event.client ?? (last as TrackingClient | undefined)
+  const fbc = last?.fbclid ? metaFbc(last,first?.fbc,eventTime*1000)
+    : isMetaFbc(last?.fbc) ? last.fbc : metaFbc(first ?? {},undefined,eventTime*1000)
+  const data = conversionData(event.metadata)
   const clickIds = present({
     fbp:last?.fbp ?? first?.fbp,
-    fbc:last?.fbc ?? first?.fbc ?? (fbclid && `fb.1.${eventTime * 1000}.${fbclid}`),
+    fbc,
     gclid:last?.gclid ?? first?.gclid,ttclid:last?.ttclid ?? first?.ttclid,
   })
   const user = present({
     email:identity.email?.trim().toLowerCase(),phone:identity.phone?.replace(/\D/g,''),
+    ipAddress:client?.client_ip_address,userAgent:client?.client_user_agent,
+    firstName:identity.firstName,lastName:identity.lastName,city:identity.city,
+    state:identity.state,zip:identity.zip,country:identity.country,
     externalId:identity.externalId?.trim() || anonymous_id,visitorId:zernio_visitor_id,
   })
   return {
     eventName:names[event.event_name],eventId:event.event_id,eventTime,
+    ...((event.event_name==='contact' || event.event_name==='lead') && Object.keys(data).length && {platformData:data}),
     actionSource:event.source === 'app' ? 'app' : 'web',
     ...(event.value_cents != null && {value:event.value_cents/100}),
     ...(event.currency && {currency:event.currency}),
@@ -124,7 +147,7 @@ export class ZernioTrackingAdapter implements TrackingDestinationAdapter {
     this.enabled = config.enabled
   }
 
-  async deliver(event: StandardTrackingEvent, identity: Identity = {}): Promise<Delivery> {
+  async deliver(event: TrackingPayload, identity: Identity = {}): Promise<Delivery> {
     const {profileId,destinations,base,origin,apiKey,testCode,errors,mode} = this.config
     const refund = event.event_name === 'order_refunded'
     const original = event.metadata.original_event_id

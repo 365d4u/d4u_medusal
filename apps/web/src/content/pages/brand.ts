@@ -26,7 +26,7 @@ export {
 }
 
 export interface ContactChannel {
-  id: string
+  id: ContactChannelDefinition['id']
   label: string
   value: string
   href: string

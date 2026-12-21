@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Mail, MessageSquare, ShieldCheck } from 'lucide-react'
@@ -115,28 +116,28 @@ export default function SmsConsentPage() {
               <p className="m-0">
                 Questions about your messaging preferences or an active custom jewelry
                 order? Email us at{' '}
-                <a
+                <TrackedContactLink placement="sms_consent"
                   href={SITE_CONTACT_CONFIG.email.href}
                   className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
                 >
                   {SITE_CONTACT_CONFIG.email.displayValue}
-                </a>
+                </TrackedContactLink>
                 , text us via iMessage / SMS at{' '}
-                <a
+                <TrackedContactLink placement="sms_consent"
                   href={SITE_CONTACT_CONFIG.imessageSms.href}
                   className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
                 >
                   {SITE_CONTACT_CONFIG.imessageSms.displayValue}
-                </a>
+                </TrackedContactLink>
                 , or message us on WhatsApp at{' '}
-                <a
+                <TrackedContactLink placement="sms_consent"
                   href={SITE_CONTACT_CONFIG.whatsapp.href}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
                 >
                   {SITE_CONTACT_CONFIG.whatsapp.displayValue}
-                </a>
+                </TrackedContactLink>
                 .
               </p>
             </div>

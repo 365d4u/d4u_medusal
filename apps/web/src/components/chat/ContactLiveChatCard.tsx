@@ -6,7 +6,7 @@ import {
   useIsCrispEnabled,
 } from '@/components/chat/CrispChatProvider'
 import { openCrispChat } from '@/lib/crisp'
-import { trackLead } from '@/lib/tracking'
+import { trackContact } from '@/lib/tracking'
 
 /**
  * Renders a monochrome "Start Live Chat" channel card inside `/contact` when
@@ -28,8 +28,8 @@ export function ContactLiveChatCard() {
       onClick={() => {
         const opened = openCrispChat()
         if (opened) {
-          trackLead({
-            leadType: 'contact_channel',
+          trackContact({
+            placement: 'contact_page',
             channel: 'live_chat',
             pageType: 'contact',
           })

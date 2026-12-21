@@ -82,7 +82,6 @@ import {
 import {
   navigateRespectingPrivacyBoundary,
   trackAddToWishlist,
-  trackLead,
   trackViewItem,
 } from '@/lib/tracking'
 import type {
@@ -1895,12 +1894,6 @@ export function ProductDetailClient({
                     closeCustomQuoteMenu(true)
                     return
                   }
-                  trackLead?.({
-                    leadType: 'custom_inquiry',
-                    channel: 'custom_quote_cta',
-                    productId: product.id,
-                    pageType: 'pdp_custom',
-                  })
                   syncCustomQuotePlacement()
                   notifyContactMenuOpened('pdp_custom_quote_cta')
                   setCustomQuoteMenuOpen(true)
@@ -1922,6 +1915,8 @@ export function ProductDetailClient({
                   }`}
                 >
                   <ContactChannelMenuPanel
+                  trackingPlacement="pdp_custom_quote"
+                  productHandle={product.handle}
                     id={customQuotePanelId}
                     panelRef={customQuotePanelRef}
                     bodyRef={customQuoteBodyRef}
@@ -2314,6 +2309,7 @@ export function ProductDetailClient({
 
       {/* Proposal-C Sticky Bottom Action Bar */}
       <ProductStickyActionBar
+        productHandle={product.handle}
         visible={stickyBarVisible}
         productId={product.id}
         productTitle={product.title}
@@ -2333,14 +2329,6 @@ export function ProductDetailClient({
         onAskAtelier={() => {
           scrollToAtelierSection()
         }}
-        onCustomQuoteClick={() =>
-          trackLead?.({
-            leadType: 'custom_inquiry',
-            channel: 'sticky_custom_quote_cta',
-            productId: product.id,
-            pageType: 'pdp_custom',
-          })
-        }
         savedInWishlist={savedInWishlist}
         favoritesCount={favoritesCount}
         wishlistBusy={wishlistBusy}

@@ -1,5 +1,7 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { parseStorefrontCheckoutAttemptInput, StorefrontInputError } from '../shared/contracts'
+import { checkoutPurchases } from './tracking/native'
+import type { StorefrontCheckoutAttemptView } from '../shared/contracts'
 import { byRef, createAttempt, completeAttempt, readAttempt, cancelCheckoutAttempt } from '../modules/storefront-checkout/attempts'
 import { checkoutNative } from '../modules/storefront-checkout/cart'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
@@ -19,16 +21,24 @@ export function checkoutEndpoint(operation: 'create'|'read'|'complete'|'cancel')
       const db = database(process.env.DATABASE_URL!)
       const secret = process.env.COOKIE_SECRET
       if (!secret) throw new Error('Checkout configuration unavailable')
+      const respond = async (view: StorefrontCheckoutAttemptView, status = 200) => {
+        if (view.state === 'completed' && view.order) {
+          const purchases = await checkoutPurchases(req.scope,view.order.id)
+          // The summary travels in a bounded signed receipt cookie.
+          if (purchases.length && JSON.stringify(purchases).length <= 1500) view.order.tracking_purchases = purchases
+        }
+        return res.status(status).json(view)
+      }
       if (operation === 'create') {
         const input = parseStorefrontCheckoutAttemptInput(req.body)
         const result = await withCartLock(input.cart_id,work=>createAttempt(work,native,input,req.get('idempotency-key') ?? '',caller,secret))
-        return res.status(201).json(result)
+        return respond(result,201)
       }
-      if (operation === 'read') return res.json(await readAttempt(db,native,req.params.ref,caller,secret))
+      if (operation === 'read') return respond(await readAttempt(db,native,req.params.ref,caller,secret))
       if (req.body && Object.keys(req.body).length) throw new CheckoutError(400,'INVALID_INPUT')
       const row = await byRef(db,req.params.ref,caller)
       const act = operation==='cancel' ? cancelCheckoutAttempt : completeAttempt
-      return res.json(await withCartLock(row.cart_id,work=>act(work,native,req.params.ref,caller,secret)))
+      return respond(await withCartLock(row.cart_id,work=>act(work,native,req.params.ref,caller,secret)))
     } catch (err) {
       if (err instanceof StorefrontInputError) return res.status(400).json({code:'INVALID_INPUT'})
       if (err instanceof CheckoutError) return res.status(err.status).json({code:err.code,...(err.cart_revision && {cart_revision:err.cart_revision})})

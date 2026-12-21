@@ -1,6 +1,7 @@
 import { summary } from './order-center'
 import { authoritativeOrder, internalAccess } from './order-authority'
-import { cardTargetType, paymentTargetId } from '../../shared/contracts'
+import { purchaseEventId, recentCapture } from '../../lib/tracking/authoritative'
+import { purchaseSignals, cardTargetType, paymentTargetId } from '../../shared/contracts'
 import { crmCustomerFilter } from './crm'
 import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO, PublicPaymentCard, PaymentCardReceipt } from '../../shared/contracts'
 import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
@@ -76,7 +77,17 @@ export function paidCardReceipt(card: PaymentCard): PaymentCardReceipt | null {
   if (card.status !== 'paid' || !card.receipt_json) return null
   const summary = settledCard(card)
   const receipts: Row[] = card.receipt_json.receipts ?? []
+  // Only project persisted receipts. Skip the in-transaction card snapshot and shipping-only bills.
+  const purchases = recentCapture(card.paid_at) && card.receipt_json.request_fingerprint ? purchaseSignals(receipts.flatMap(r=>{
+    const item = summary.settled_items?.find(i=>i.custom_order_id === r.order?.id)
+    if (!r.tranche_id || !item) return []
+    try {
+      return [{event_id:purchaseEventId('custom',r.tranche_id),value_cents:item.allocated_amount_cents,
+        currency:card.currency_code.toUpperCase(),content_ids:[r.order.sku || r.order.id]}]
+    } catch { return [] }
+  })) : []
   return {
+    ...(purchases.length && {tracking_purchases:purchases}),
     amount_cents: summary.settled_total_cents, currency_code: card.currency_code, payment_method: card.receipt_json.payment_method ?? card.provider,
     masked_customer_email: maskEmail(card.customer_email), paid_at: new Date(card.paid_at).toISOString(),
     items: (summary.settled_items ?? []).map(item => item.item_type === 'shipping_fee_bill' ? {

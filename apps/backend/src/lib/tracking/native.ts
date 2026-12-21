@@ -2,8 +2,8 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import { minorUnits } from '../../modules/payment-shared/money-amount'
 import { database } from '../../modules/payment-shared/security'
 import { attribution, mergeAttribution, snapshot, type TrackingDatabase } from '../../modules/tracking/service'
-import { parseAttributionSnapshot, trackingText, type TrackingItem } from '../../shared/contracts'
-import { recordReceipt } from './authoritative'
+import { purchaseSignals, parseAttributionSnapshot, trackingText, type TrackingItem } from '../../shared/contracts'
+import { purchaseEventId, recentCapture, recordReceipt } from './authoritative'
 
 interface NativeOrder {
   id: string
@@ -16,6 +16,31 @@ interface NativeOrder {
     captures: {amount:unknown}[]
     refunds: {id:string; status:string; amount:unknown; created_at:string | Date}[]
   }[]}[]
+}
+
+// Read-only snapshot from the same captured payments and allocation units as the outbox.
+// The asynchronous order subscriber may not have enqueued its rows yet.
+export function capturedPurchases(order: NativeOrder, type: 'standard' | 'invoice') {
+  try {
+    if (order.metadata?.custom_order_id || order.metadata?.d4u_ledger_authority === 'customization_module') return []
+    const content_ids = order.items.map(i=>i.variant_sku || i.variant_id || i.id)
+    return purchaseSignals(order.payment_collections.flatMap(c=>c.payments ?? []).flatMap(payment=>{
+      if (!payment.captured_at || !recentCapture(payment.captured_at) ||
+          !payment.captures?.length || payment.currency_code?.toLowerCase()!==order.currency_code.toLowerCase()) return []
+      return [{event_id:purchaseEventId(type,payment.id),currency:order.currency_code.toUpperCase(),
+        value_cents:Number(payment.captures.reduce((sum,c)=>sum+minorUnits(c.amount),0n)),content_ids}]
+    }))
+  } catch { return [] }
+}
+
+export async function checkoutPurchases(scope: MedusaContainer, id: string) {
+  try {
+    const {data:[order]} = await scope.resolve('query').graph({entity:'order',filters:{id},fields:[
+      'metadata','currency_code','items.id','items.variant_id','items.variant_sku',
+      ...['id','currency_code','captured_at','captures.amount'].map(key=>'payment_collections.payments.'+key),
+    ]})
+    return capturedPurchases(order as unknown as NativeOrder,'standard')
+  } catch { return [] }
 }
 
 function legacySource(metadata: NativeOrder['metadata']) {

@@ -79,7 +79,7 @@ import {
   type SessionPrefillResult,
 } from '@/lib/pdp-reviews-qa'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
-import { navigateRespectingPrivacyBoundary, trackLead } from '@/lib/tracking'
+import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 
 export type CustomPdpCommunityTab = 'comments' | 'how-to-start' | 'faq' | 'reviews'
 
@@ -1723,12 +1723,6 @@ export function CustomProductCommunityClient({
                       setHowToStartQuoteOpen(false)
                       return
                     }
-                    trackLead?.({
-                      leadType: 'custom_inquiry',
-                      channel: 'how_to_start_quote_cta',
-                      productId,
-                      pageType: 'pdp_custom',
-                    })
                     syncHowToStartQuotePlacement()
                     notifyContactMenuOpened('pdp_how_to_start_quote_cta')
                     setHowToStartQuoteOpen(true)
@@ -1749,6 +1743,8 @@ export function CustomProductCommunityClient({
                     }`}
                   >
                     <ContactChannelMenuPanel
+                    trackingPlacement="pdp_custom_how_to_start"
+                    productHandle={productHandle}
                       id={howToStartQuotePanelId}
                       panelRef={howToStartQuotePanelRef}
                       bodyRef={howToStartQuoteBodyRef}

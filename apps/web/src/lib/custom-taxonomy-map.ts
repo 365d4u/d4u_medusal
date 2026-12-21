@@ -318,7 +318,10 @@ export function appendPreservedQueryParams(
     const lowerKey = cleanKey.toLowerCase()
     if (omitKeys.has(lowerKey)) return
     if (destFixedKeys.has(lowerKey)) return
-    const cleanVal = rawVal.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 240)
+    if (lowerKey === 'fbclid' && !/^[A-Za-z0-9_.-]{1,512}$/.test(rawVal)) return
+    const click = ['fbclid', 'gclid', 'gbraid', 'wbraid', 'ttclid'].includes(lowerKey)
+    if (click && (rawVal.length > 512 || /[\x00-\x1f\x7f]/.test(rawVal))) return
+    const cleanVal = click ? rawVal : rawVal.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 240)
     parsedDest.searchParams.append(cleanKey, cleanVal)
   }
 
@@ -340,4 +343,20 @@ export function appendPreservedQueryParams(
   }
 
   return `${parsedDest.pathname}${parsedDest.search}`
+}
+
+export const PDP_CAMPAIGN_HEADER = 'x-d4u-product-campaign'
+const campaignKeys = new Set([
+  'fbclid', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+  'utm_id', 'ad_id', 'adset_id', 'campaign_id', 'gclid', 'gbraid', 'wbraid', 'ttclid',
+])
+
+export function withCampaign(destination: string, search: URLSearchParams | Record<string, string | string[] | undefined>) {
+  const params = new URLSearchParams()
+  for (const key of campaignKeys) {
+    const value = search instanceof URLSearchParams ? search.get(key) : search?.[key]
+    const first = Array.isArray(value) ? value[0] : value
+    if (first) params.set(key, first)
+  }
+  return appendPreservedQueryParams(destination, params)
 }

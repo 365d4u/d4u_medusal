@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Mail, Scale, ShieldAlert } from 'lucide-react'
@@ -125,12 +126,12 @@ export default function IntellectualPropertyRightsPage() {
               <Mail aria-hidden="true" className="h-4 w-4 shrink-0 text-[#0B0B0B]" />
               <span>
                 <strong>Email:</strong>{' '}
-                <a
+                <TrackedContactLink placement="policy"
                   href={`${SITE_CONTACT_CONFIG.email.href}?subject=Intellectual%20Property%20Notice`}
                   className="font-medium text-[#0B0B0B] underline underline-offset-4"
                 >
                   {SITE_CONTACT_CONFIG.email.displayValue}
-                </a>{' '}
+                </TrackedContactLink>{' '}
                 (Subject line: “Intellectual Property Notice”)
               </span>
             </p>

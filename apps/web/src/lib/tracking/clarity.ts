@@ -91,6 +91,7 @@ export type ClarityFunction = ((...args: unknown[]) => void) & {
 }
 
 export interface ClarityBrowserWindow {
+  d4uPixel?: string
   clarity?: ClarityFunction
   location?: {
     href?: string
@@ -385,10 +386,11 @@ function readStaticClarityEnv(env?: Record<string, string | undefined>): {
   }
 }
 
-/**
- * Returns true if Clarity has been bootstrapped or its script tag is present
- * in the current browser document.
- */
+// The public Pixel also needs a fresh document before private navigation.
+function hasPublicTracker(win: ClarityBrowserWindow, doc: Document) {
+  return !!win.d4uPixel || isClarityActiveInDocument(win, doc)
+}
+
 export function isClarityActiveInDocument(
   win?: ClarityBrowserWindow | null,
   doc?: Document | null
@@ -475,7 +477,7 @@ export function willTriggerHardPrivacyNavigation(
     const win = runtime?.win ?? getDefaultWindow()
     const doc = runtime?.doc ?? getDefaultDocument()
     if (!win || !doc) return false
-    if (!isClarityActiveInDocument(win, doc)) return false
+    if (!hasPublicTracker(win, doc)) return false
     return isSensitiveNavigationTarget(targetHref, win.location?.origin)
   } catch {
     return false
@@ -505,7 +507,7 @@ export function navigateRespectingPrivacyBoundary(
   if (
     win &&
     doc &&
-    isClarityActiveInDocument(win, doc) &&
+    hasPublicTracker(win, doc) &&
     isSensitiveNavigationTarget(targetHref, win.location?.origin)
   ) {
     stopClaritySession(win, doc)
@@ -556,8 +558,10 @@ export function enforcePrivacyNavigationBoundary(
       isSensitiveQueryValue(pathname) ||
       hasSensitiveQueryParams(search)
     if (!isSensitiveTarget) return false
+    if (!isClarityActiveInDocument(win, doc) && /^\/checkout(?:\/success)?\/?$/.test(pathname) &&
+        !hasSensitiveQueryParams(search)) return false
 
-    if (!isClarityActiveInDocument(win, doc)) {
+    if (!hasPublicTracker(win, doc)) {
       return false
     }
 
@@ -608,7 +612,7 @@ export function installPrivacyNavigationBoundaryGuard(
       ) {
         return
       }
-      if (!isClarityActiveInDocument(win, doc)) {
+      if (!hasPublicTracker(win, doc)) {
         return
       }
 

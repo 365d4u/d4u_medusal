@@ -103,18 +103,45 @@ export function dispatcher(scope: MedusaContainer) {
     if (!customer && !order) return {}
     const query = scope.resolve('query')
     const identity: Identity = {externalId:customer ?? undefined}
+    const enrich = ['purchase','custom_payment_received','complete_registration'].includes(row.event_name)
+    const addressFields = ['first_name','last_name','city','province','postal_code','country_code']
     if (customer) {
-      const {data:[person]} = await query.graph({entity:'customer',filters:{id:customer},fields:['email','phone']})
-      identity.email = person?.email ?? undefined
-      identity.phone = person?.phone?.trim() || undefined
-    }
-    if (order && !identity.phone) {
-      const {data:[bill]} = await query.graph({entity:'order',filters:{id:row.entity_id},
-        fields:customer ? ['billing_address.phone'] : ['email','billing_address.phone']})
+      const {data:[person]} = await query.graph({entity:'customer',filters:{id:customer},
+        fields:['email','phone',...(enrich ? ['first_name','last_name','addresses.is_default_billing','addresses.phone',
+          ...addressFields.map(key=>'addresses.'+key)] : [])]})
         .catch(()=>({data:[]}))
-      if (!customer) identity.email = bill?.email ?? undefined
-      identity.phone = bill?.billing_address?.phone?.trim() || undefined
+      identity.email = person?.email?.trim() || undefined
+      identity.phone = person?.phone?.trim() || undefined
+      if (enrich) {
+        identity.firstName = person?.first_name?.trim() || undefined
+        identity.lastName = person?.last_name?.trim() || undefined
+        const address = person?.addresses?.find(a=>a?.is_default_billing)
+        if (address) {
+          applyBillingAddress(identity,address)
+          if (!order) identity.phone ||= address.phone?.trim() || undefined
+        }
+      }
+    }
+    if (order && (enrich || !identity.phone || !identity.email)) {
+      const {data:[bill]} = await query.graph({entity:'order',filters:{id:row.entity_id},
+        fields:['email','billing_address.phone',...(enrich ? addressFields.map(key=>'billing_address.'+key) : [])]})
+        .catch(()=>({data:[]}))
+      identity.email ||= bill?.email?.trim() || undefined
+      identity.phone ||= bill?.billing_address?.phone?.trim() || undefined
+      if (enrich && bill?.billing_address) applyBillingAddress(identity,bill.billing_address)
     }
     return identity
   })
+}
+
+function applyBillingAddress(identity: Identity, address: {
+  first_name?: string | null; last_name?: string | null; city?: string | null
+  province?: string | null; postal_code?: string | null; country_code?: string | null
+}) {
+  identity.firstName ||= address.first_name?.trim() || undefined
+  identity.lastName ||= address.last_name?.trim() || undefined
+  identity.city = address.city?.trim() || identity.city
+  identity.state = address.province?.trim() || identity.state
+  identity.zip = address.postal_code?.trim() || identity.zip
+  identity.country = address.country_code?.trim().toLowerCase() || identity.country
 }

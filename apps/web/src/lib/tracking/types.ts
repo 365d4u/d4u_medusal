@@ -1,4 +1,14 @@
 import {
+  CONTACT_CHANNELS,
+  type ContactChannel,
+  STORE_COMMERCE_EVENTS,
+  STORE_METADATA_KEYS,
+  isMetaClickId,
+  isMetaFbc,
+  metaFbc,
+  trackingMetadataValue,
+  purchaseSignals,
+  type PurchaseSignal,
   SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS,
   TOUCH_LIMITS,
@@ -23,6 +33,16 @@ import {
 } from '../../../../../packages/contracts/src/tracking.ts'
 
 export {
+  CONTACT_CHANNELS,
+  type ContactChannel,
+  STORE_COMMERCE_EVENTS,
+  STORE_METADATA_KEYS,
+  isMetaClickId,
+  isMetaFbc,
+  metaFbc,
+  trackingMetadataValue,
+  purchaseSignals,
+  type PurchaseSignal,
   SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS,
   TOUCH_LIMITS,
@@ -58,13 +78,7 @@ export const RESERVED_SERVER_EVENT_ID_PREFIXES = [
   'ref_',
 ] as const
 
-export const ALLOWED_STORE_METADATA_KEYS = [
-  'product_id',
-  'variant_id',
-  'payment_card_id',
-  'page_type',
-  'search_term',
-] as const
+export const ALLOWED_STORE_METADATA_KEYS = STORE_METADATA_KEYS
 
 export type AllowedStoreMetadataKey = (typeof ALLOWED_STORE_METADATA_KEYS)[number]
 
@@ -87,7 +101,7 @@ export type AdIdentifierTouchKey = (typeof AD_IDENTIFIER_TOUCH_KEYS)[number]
 export type TrackingPropertyValue = string | number | boolean | null | undefined
 
 export interface TrackEventInput {
-  event_name: StoreTrackingEventName
+  event_name: StoreTrackingEventName | 'newsletter_signup'
   event_id?: string
   event_time?: string
   items?: TrackingItem[]
@@ -124,7 +138,7 @@ export interface TrackEventInput {
 
 export interface DispatchedWebEvent {
   event_id: string
-  event_name: StoreTrackingEventName
+  event_name: StoreTrackingEventName | 'newsletter_signup'
   event_time: string
   source: 'web'
   items: TrackingItem[]
@@ -159,11 +173,6 @@ export interface Ga4AdapterConfig {
   measurementId?: string
   debugMode?: boolean
   env?: Record<string, string | undefined>
-}
-
-export interface MetaPixelAdapterConfig {
-  enabled?: boolean
-  pixelId?: string
 }
 
 export interface ClarityAdapterConfig {

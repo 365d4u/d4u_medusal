@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ChevronDown } from 'lucide-react'
@@ -144,24 +145,24 @@ export default function FaqsPage() {
 
                         {item.id === 'start-process' ? (
                           <div className="pt-2 flex flex-wrap gap-3 text-[13px]">
-                            <a
+                            <TrackedContactLink placement="faq"
                               href={SITE_CONTACT_CONFIG.instagram.href}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="font-medium text-[#0B0B0B] underline underline-offset-4"
                             >
                               Instagram {SITE_CONTACT_CONFIG.instagram.displayValue}
-                            </a>
+                            </TrackedContactLink>
                             <span className="text-[#CCCCCC]">·</span>
-                            <a
+                            <TrackedContactLink placement="faq"
                               href={SITE_CONTACT_CONFIG.imessageSms.href}
                               className="font-medium text-[#0B0B0B] underline underline-offset-4"
                             >
                               {SITE_CONTACT_CONFIG.imessageSms.label}{' '}
                               {SITE_CONTACT_CONFIG.imessageSms.displayValue}
-                            </a>
+                            </TrackedContactLink>
                             <span className="text-[#CCCCCC]">·</span>
-                            <a
+                            <TrackedContactLink placement="faq"
                               href={SITE_CONTACT_CONFIG.whatsapp.href}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -169,7 +170,7 @@ export default function FaqsPage() {
                             >
                               {SITE_CONTACT_CONFIG.whatsapp.label}{' '}
                               {SITE_CONTACT_CONFIG.whatsapp.displayValue}
-                            </a>
+                            </TrackedContactLink>
                             <span className="text-[#CCCCCC]">·</span>
                             <Link
                               href="/custom-jewelry-process"

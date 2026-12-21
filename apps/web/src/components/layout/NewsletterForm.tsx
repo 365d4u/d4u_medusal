@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, type FormEvent } from 'react'
-import { trackLead } from '@/lib/tracking'
+import { trackNewsletterSignup } from '@/lib/tracking'
 
 export interface NewsletterFormProps {
   variant?: 'dark' | 'light'
@@ -46,11 +46,7 @@ export function NewsletterForm({ variant = 'dark' }: NewsletterFormProps) {
         setStatus('success')
         setFeedback(data.message || 'Thanks for subscribing!')
         setEmail('')
-        trackLead({
-          leadType: 'newsletter',
-          channel: 'email',
-          pageType: 'newsletter',
-        })
+        trackNewsletterSignup()
       } else {
         setStatus('error')
         setFeedback(data.message || 'Subscription failed, please try again later.')

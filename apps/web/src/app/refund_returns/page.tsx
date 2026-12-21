@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { EditorialCallout, EditorialSection } from '@/components/editorial/EditorialBlocks'
@@ -52,12 +53,12 @@ export default function RefundReturnsPage() {
         <EditorialCallout tone="neutral" title="Need to start a refund or repair request?">
           <p className="m-0">
             Please email{' '}
-            <a
+            <TrackedContactLink placement="policy"
               href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
               {SITE_CONTACT_CONFIG.email.displayValue}
-            </a>{' '}
+            </TrackedContactLink>{' '}
             with your order number, and our team will provide step-by-step instructions for
             completing your refund or return shipment.
           </p>
@@ -128,12 +129,12 @@ export default function RefundReturnsPage() {
             If there is any problem during normal use within 1.5 years from the delivery
             date, you can ship the piece back to us and we will fix it for you. Please
             contact our Customer Service at{' '}
-            <a
+            <TrackedContactLink placement="policy"
               href={SITE_CONTACT_CONFIG.email.href}
               className="font-medium text-[#0B0B0B] underline underline-offset-4"
             >
               {SITE_CONTACT_CONFIG.email.displayValue}
-            </a>{' '}
+            </TrackedContactLink>{' '}
             to obtain the return address and shipping instructions.
           </li>
           <li>

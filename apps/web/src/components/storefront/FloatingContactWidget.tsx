@@ -574,6 +574,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           panelRef={panelRef}
           bodyRef={bodyRef}
           pageType="floating_contact_widget"
+          trackingPlacement="floating_contact_widget"
           testIdPrefix="floating-contact"
           onClickCapture={handlePanelClickCapture}
           onNavigateLinkClick={() => closePanel(false)}

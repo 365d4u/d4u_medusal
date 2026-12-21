@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { trackingSchema } from '../src/modules/tracking/schema-v1'
-import TrackingService, { attribution, mergeAttribution, enqueue, type TrackingDatabase } from '../src/modules/tracking/service'
+import TrackingService, { attribution, mergeAttribution, enqueue, publicEvent, type TrackingDatabase } from '../src/modules/tracking/service'
 import { registration } from '../src/lib/tracking/authoritative'
-import { projectNativeOrder } from '../src/lib/tracking/native'
+import { paidCardReceipt } from '../src/modules/customization/queries'
+import { getCard } from '../src/modules/customization/store'
+import { capturedPurchases, projectNativeOrder } from '../src/lib/tracking/native'
 import { dispatcher, TrackingDispatcher } from '../src/lib/tracking/dispatcher'
 import { ZernioTrackingAdapter, zernioConfig } from '../src/lib/tracking/zernio'
 import { POST as storeEvent } from '../src/api/store/tracking/events/route'
@@ -107,6 +109,11 @@ test('one combined card view joins both receipts while each order keeps its own 
   assert.deepEqual(view.payload_json.metadata,{payment_card_id:issued.id,payment_card_no:issued.card_no})
   assert.ok(!JSON.stringify([view,...results]).includes(issued.access_token))
   assert.equal(results.length,2)
+  const persisted = await getCard(pg,issued.id)
+  const signals = paidCardReceipt({...persisted,paid_at:new Date().toISOString()})?.tracking_purchases
+  assert.equal(signals?.length,2)
+  assert.equal(paidCardReceipt({...persisted,paid_at:'2000-01-01'})?.tracking_purchases,undefined)
+  assert.equal(paidCardReceipt({...persisted,status:'processing'}),null)
   assert.equal(receipt.total_charged_cents,19134)
   assert.equal(results.reduce((sum,r)=>sum+r.payload_json.value_cents,0),receipt.total_charged_cents)
   for (const expected of [
@@ -116,6 +123,9 @@ test('one combined card view joins both receipts while each order keeps its own 
     const row = results.find(r=>r.entity_id===expected.order.id)!
     const payment = receipt.receipts.find((r:Row)=>r.order.id===expected.order.id)
     assert.equal(row.event_id,'cst_pay_'+payment.tranche_id)
+    assert.deepEqual(signals?.find(s=>s.event_id===row.event_id),{
+      event_id:row.event_id,value_cents:row.payload_json.value_cents,currency:'USD',content_ids:[expected.sku],
+    })
     assert.equal(row.event_name,'custom_payment_received')
     assert.equal(row.payment_stage,'custom_deposit')
     assert.equal(Number(row.value_cents),expected.amount)
@@ -192,6 +202,7 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   await projectNativeOrder(pg,order,'cart')
   assert.equal((await rows(pg)).length,0)
   assert.deepEqual((await attribution(pg,'order','order')).first_touch_json,first)
+  assert.deepEqual(capturedPurchases(order,'standard'),[])
   payment.captured_at='2026-12-01'
   await projectNativeOrder(pg,{...order,currency_code:'eur'})
   assert.equal((await rows(pg)).length,0)
@@ -210,6 +221,17 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   assert.equal(results[0].payload_json.items[0].price_cents,1505)
   assert.equal(results[1].payload_json.metadata.original_event_id,'std_pay_pay')
   assert.equal(results[2].payment_stage,'invoice_full')
+  payment.captured_at='2000-01-01'
+  assert.deepEqual(capturedPurchases(order,'standard'),[])
+  payment.captured_at=new Date().toISOString()
+  assert.deepEqual(capturedPurchases({...order,currency_code:'eur'},'standard'),[])
+  assert.deepEqual(capturedPurchases(order,'standard'),[
+    {event_id:results[0].event_id,value_cents:results[0].payload_json.value_cents,currency:'USD',content_ids:['SKU']},
+  ])
+  payment.id='inv'
+  assert.deepEqual(capturedPurchases(order,'invoice'),[
+    {event_id:results[2].event_id,value_cents:results[2].payload_json.value_cents,currency:'USD',content_ids:['SKU']},
+  ])
   assert.deepEqual(viewed.payload_json.metadata,view.metadata)
   assert.deepEqual(results[2].payload_json.metadata,{order_id:invoiceId,payment_card_id:invoiceId})
   assert.deepEqual(results[0].payload_json.metadata,{order_id:order.id})
@@ -317,7 +339,7 @@ test('server conversions take priority, retries are capped and failures have no 
   assert.equal(terminal.dispatched_at,null)
 })
 
-test('order and invoice previews use a missing customer phone fallback without persisting contact details',async t=>{
+test('purchases and registration enrich identities at delivery and hash previews',async t=>{
   const pg = await setup(t)
   const original = {...process.env}
   t.after(()=>{process.env=original})
@@ -328,21 +350,32 @@ test('order and invoice previews use a missing customer phone fallback without p
       items:[],payment_collections:[{payments:[{id,currency_code:'usd',captured_at:'2026-01-01',
         captures:[{amount:1}],refunds:[]}]}]})
   }
+  await registration(pg,'cus_registered')
   const lookedUp: string[] = []
   const query = {graph:async ({entity,filters}:Row)=>{
-    if (entity==='customer') return {data:[{email:'buyer@example.test',phone:filters.id==='cus_known' ? '+1 555 0123' : ' '}]}
+    if (entity==='customer') return {data:[{
+      first_name:'Buyer',addresses:[{is_default_billing:true,city:'London',phone:'202-555-0001'}],
+      email:filters.id==='cus_invoice' ? ' ' : 'buyer@example.test',phone:filters.id==='cus_known' ? '+1 555 0123' : ' '}]}
     lookedUp.push(filters.id)
-    return {data:[{billing_address:{phone:'+1 555 0456'}}]}
+    return {data:[{email:'order@example.test',billing_address:{phone:'+1 555 0456',city:'Paris',country_code:'FR'}}]}
   }}
   const worker = dispatcher({resolve:(key:string)=>key==='tracking' ? {db:pg} : query} as any)
-  assert.equal((await worker.dispatch()).processed,3)
-  assert.deepEqual(lookedUp.sort(),['invoice','order'])
+  assert.equal((await worker.dispatch()).processed,4)
+  assert.deepEqual(lookedUp.sort(),['invoice','known','order'])
   const logs = (await pg.query<Row>('SELECT event_id,request_summary_json FROM d4u_tracking_delivery_log')).rows
-  assert.equal(logs.length,3)
+  assert.equal(logs.length,4)
   const digest = (s:string)=>createHash('sha256').update(s).digest('hex')
   for (const log of logs) {
     const user = log.request_summary_json.body.events[0].user
-    assert.equal(user.email,digest('buyer@example.test'))
+    assert.equal(user.email,digest(log.event_id==='inv_pay_invoice' ? 'order@example.test' : 'buyer@example.test'))
+    assert.equal(user.firstName,digest('Buyer'))
+    if (log.event_id==='cust_reg_cus_registered') {
+      assert.equal(user.city,digest('London'))
+      assert.equal(user.phone,digest('2025550001'))
+      continue
+    }
+    assert.equal(user.city,digest('Paris'))
+    assert.equal(user.country,digest('fr'))
     assert.equal(user.phone,digest(log.event_id==='std_pay_known' ? '15550123' : '15550456'))
   }
   assert.doesNotMatch(JSON.stringify([logs,await rows(pg)]),/example.test|15550123|15550456/)
@@ -386,4 +419,35 @@ test('dispatcher persists partial failure, honors Retry-After, stops unsupported
   assert.equal(await worker.replay(last.id),undefined)
   assert.equal((await pg.query<Row>("SELECT status FROM d4u_tracking_delivery_log WHERE event_id='ref_1'")).rows[0].status,
     'not_supported_by_platform')
+})
+
+test('Contact keeps controlled metadata, captures server context and isolates payment views',async t=>{
+  const pg = await setup(t)
+  const call = http(pg)
+  const headers = {'x-forwarded-for':'invalid, , 2001:db8::1, 192.0.2.1','x-real-ip':'192.0.2.2',
+    'user-agent':'browser/'.padEnd(600,'a')}
+  const source = {anonymous_id:'visitor',first_touch:{fbclid:'first'}}
+  await call(storeAttribution,{body:source,headers})
+  const saved = await attribution(pg,'session','visitor')
+  assert.equal((saved.last_touch_json as Row).client_ip_address,'2001:db8::1')
+  assert.equal((saved.last_touch_json as Row).client_user_agent.length,512)
+  const metadata = {channel:'whatsapp',placement:'pdp_custom_quote',product_id:'prod_1',product_handle:'ring'}
+  const body = {event_name:'contact',event_id:'web_contact',source:'web',metadata,attribution:source}
+  assert.equal((await call(storeEvent,{headers:{...headers,'x-forwarded-for':'bad'},body})).data.queued,true)
+  assert.equal((await call(storeEvent,{headers,body:{...body,event_id:'view',event_name:'payment_card_viewed',
+    metadata:{payment_card_id:'order_a'}}})).data.queued,true)
+  assert.equal((await call(storeEvent,{headers,body:{...body,event_id:'payment',event_name:'add_payment_info',
+    currency:'usd',value_cents:1234,metadata:{page_type:'payment_card_invoice'}}})).data.queued,true)
+  const [contact,view,payment] = await rows(pg)
+  assert.deepEqual(payment.payload_json.attribution,{})
+  assert.equal(payment.payload_json.value_cents,1234)
+  assert.equal(payment.payload_json.currency,'USD')
+  assert.deepEqual(contact.payload_json.metadata,metadata)
+  assert.equal(contact.payload_json.client.client_ip_address,'192.0.2.2')
+  assert.equal(payment.payload_json.client.client_ip_address,'2001:db8::1')
+  assert.equal(payment.customer_id,null)
+  assert.equal(view.payload_json.client,undefined)
+  assert.doesNotMatch(JSON.stringify([publicEvent(contact as any),publicEvent(payment as any)]),/client_ip_address|client_user_agent/)
+  assert.deepEqual(view.payload_json.attribution,{})
+  assert.equal((await call(storeEvent,{body:{...body,attribution:{last_touch:{client_ip_address:'192.0.2.2'}}}})).status,400)
 })

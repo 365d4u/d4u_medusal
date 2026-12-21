@@ -2,6 +2,7 @@
  * Controlled marketing attribution (`d4u_attribution_v1`) and cart metadata safety guards.
  * Strictly mirrors `parseAttributionV1` in `packages/contracts/src/storefront.ts` byte-for-byte.
  */
+import { isMetaClickId } from './tracking/types.ts'
 import {
   sanitizeAdIdentifierValue,
   scrubFreeTextPrivacy,
@@ -29,6 +30,7 @@ function sanitizeLegacyMarketingField(key: string, raw: string): string {
     return scrubFreeTextPrivacy(raw).slice(0, 256).trim()
   }
   if (STRUCTURED_ID_KEYS.has(key)) {
+    if (key === 'fbclid' && !isMetaClickId(raw)) return ''
     const clean = sanitizeAdIdentifierValue(raw, 256)
     if (!clean) return ''
     if (key === 'utm_id' && INTERNATIONAL_CONTACT_ONLY_PATTERN.test(clean)) {
@@ -198,6 +200,7 @@ export function parseAttributionV1(value: unknown): AttributionV1 {
         throw new AttributionInputError(`Invalid ${field}`)
       }
       const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim()
+      if (field === 'fbclid' && !isMetaClickId(raw)) continue
       if (field === 'landing_path') {
         const normalizedPath = normalizePublicLandingPath(clean)
         if (!normalizedPath) {

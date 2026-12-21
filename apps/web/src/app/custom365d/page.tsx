@@ -1,3 +1,4 @@
+import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import {
@@ -171,7 +172,7 @@ export default function Custom365dNoticePage() {
                   Current account
                 </span>
                 <div className="mt-[7px] md:mt-[10px] text-[19px] md:text-[21px] font-bold leading-[1.4] tracking-[-0.018em] text-[#0b0b0b]">
-                  <a
+                  <TrackedContactLink placement="custom365d_notice"
                     href={SITE_CONTACT_CONFIG.instagram.href}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -183,7 +184,7 @@ export default function Custom365dNoticePage() {
                       strokeWidth={1.7}
                       className="h-[17px] w-[17px] shrink-0"
                     />
-                  </a>
+                  </TrackedContactLink>
                 </div>
                 <p className="mt-[4px] mb-0 text-[13.5px] leading-[1.6] text-[#5e5c58]">
                   Message us about custom jewelry or share a design reference.
@@ -253,7 +254,7 @@ export default function Custom365dNoticePage() {
                     {channel.label}
                   </dt>
                   <dd className="m-0 text-[13px] md:text-[14px] font-semibold text-[#0b0b0b]">
-                    <a
+                    <TrackedContactLink placement="custom365d_notice"
                       href={channel.href}
                       target={channel.external ? '_blank' : undefined}
                       rel={channel.external ? 'noopener noreferrer' : undefined}
@@ -273,7 +274,7 @@ export default function Custom365dNoticePage() {
                           className="h-[14px] w-[14px] shrink-0"
                         />
                       )}
-                    </a>
+                    </TrackedContactLink>
                   </dd>
                 </div>
               ))}
@@ -372,9 +373,9 @@ export default function Custom365dNoticePage() {
                 </summary>
                 <p className="m-0 px-[15px] md:px-[19px] pb-[17px] text-[14px] leading-[1.6] text-[#343438] [text-wrap:pretty] [overflow-wrap:anywhere]">
                   Email{' '}
-                  <a href={SITE_CONTACT_CONFIG.email.href} className={INLINE_LINK_CLASS}>
+                  <TrackedContactLink placement="custom365d_notice" href={SITE_CONTACT_CONFIG.email.href} className={INLINE_LINK_CLASS}>
                     {SITE_CONTACT_CONFIG.email.displayValue}
-                  </a>{' '}
+                  </TrackedContactLink>{' '}
                   with your order number or design reference. We’ll check how far along your
                   piece is and let you know what comes next.
                 </p>
@@ -466,7 +467,7 @@ export default function Custom365dNoticePage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-[8px] md:gap-[10px] max-[365px]:w-full">
-              <a
+              <TrackedContactLink placement="custom365d_notice"
                 href={SITE_CONTACT_CONFIG.email.href}
                 className={PRIMARY_BUTTON_CLASS}
               >
@@ -476,7 +477,7 @@ export default function Custom365dNoticePage() {
                   className="h-4 w-4 shrink-0"
                 />
                 <span>Email support</span>
-              </a>
+              </TrackedContactLink>
               <Link
                 href="/contact"
                 prefetch={false}

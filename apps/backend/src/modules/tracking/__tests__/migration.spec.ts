@@ -23,7 +23,7 @@ test('tracking migration is reversible and merges touches without regressing sou
       first_utm_source:'social',last_utm_source:'search',last_utm_medium:'ppc',first_ad_id:'1',last_ad_id:'2',
       gclid:'click',source_locked:true,crm_contact_id:null})
 
-    const ids = {fbp:'browser',fbc:'campaign',fbclid:'meta',gclid:'google',ttclid:'tiktok'}
+    const ids = {fbp:'browser',fbc:'fb.1.1767484800000.meta',fbclid:'meta',gclid:'google',ttclid:'tiktok'}
     await mergeAttribution(db,target,{last_touch:{...ids,captured_at:'2026-01-04T00:00:00.000Z'}})
     const direct = {utm_source:'direct',captured_at:'2026-01-05T00:00:00.000Z'}
     await mergeAttribution(db,target,{last_touch:direct})
@@ -34,6 +34,14 @@ test('tracking migration is reversible and merges touches without regressing sou
     expect(saved.last_touch_json).toEqual(direct)
     const next = await mergeAttribution(db,target,{last_touch:{fbp:'new',captured_at:'2026-01-06T00:00:00.000Z'}})
     expect(next).toMatchObject({...ids,fbp:'new'})
+    const captured_at = '2026-01-07T00:00:00.123Z'
+    const fbclid = 'IwY2xjawAbCdEf123-_XYZ'
+    const touch = {utm_source:'meta',fbclid,captured_at}
+    await mergeAttribution(db,target,{last_touch:{...touch,fbc:ids.fbc}})
+    await mergeAttribution(db,target,{last_touch:{...touch,fbp:'late'}})
+    await mergeAttribution(db,target,{last_touch:{...touch,fbclid:'other',utm_source:'other'}})
+    const click = await attribution(db,'cart','cart_1')
+    expect(click).toMatchObject({fbp:'late',fbclid,fbc:'fb.1.'+Date.parse(captured_at)+'.'+fbclid,last_utm_source:'meta'})
   } finally { await db.close() }
 },30000)
 
@@ -46,7 +54,7 @@ test('registration claims one owner and copies retained IDs without replacing an
     const session = {entity_type:'session' as const,entity_id:'shared'}
     const first = {utm_source:'first',captured_at:'2026-01-01T00:00:00.000Z'}
     const last = {utm_source:'direct',captured_at:'2026-01-03T00:00:00.000Z'}
-    const ids = {fbclid:'click',gclid:'google',fbp:'browser',fbc:'campaign'}
+    const ids = {fbclid:'click',gclid:'google',fbp:'browser',fbc:'fb.1.1767312000000.click'}
     await mergeAttribution(db,session,{anonymous_id:'shared',first_touch:first,
       last_touch:{...ids,captured_at:'2026-01-02T00:00:00.000Z'}})
     await mergeAttribution(db,session,{last_touch:last})

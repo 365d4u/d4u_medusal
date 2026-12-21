@@ -30,6 +30,9 @@ function loadTsxModule<T>(relPath: string, mocks: Record<string, unknown> = {}):
   const mod = { exports: {} as T }
   const req = (spec: string) => {
     if (spec === 'react') return React
+    if (spec === '@/components/tracking/TrackedContactLink') return loadTsxModule(
+      'src/components/tracking/TrackedContactLink.tsx', { '@/lib/tracking': {} }
+    )
     if (spec in mocks) return mocks[spec]
     throw new Error(`Unexpected import ${spec} in ${relPath}`)
   }

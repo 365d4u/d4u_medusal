@@ -9,7 +9,7 @@ const event: StandardTrackingEvent = {
   event_time:'2026-01-01T08:00:00+08:00',order_type:'custom',payment_stage:'custom_installment',
   items:[{item_id:'ring',sku:'R01',quantity:2,price_cents:6172},{item_id:'box',quantity:1}],metadata:{custom_order_id:'co_id'},
   attribution:{zernio_visitor_id:'v-id',first_touch:{fbclid:'fbclick',fbp:'browser',utm_campaign:'first'},
-    last_touch:{gclid:'gclick',fbc:'meta-click',ttclid:'tt-click',utm_campaign:'last',landing_page:'/rings?private=abc'}},
+    last_touch:{gclid:'gclick',fbc:'fb.1.1767225600000.fbclick',ttclid:'tt-click',utm_campaign:'last',landing_page:'/rings?private=abc'}},
 }
 const identity = {email:' Buyer@Example.test ',phone:'+1 (212) 555-0111',externalId:'cus_123'}
 function setup(env: NodeJS.ProcessEnv, payload: unknown = {}, status=200, retryAfter='120') {
@@ -48,12 +48,12 @@ test('test mode sends exactly the v2 fields and hashes identities and click IDs 
       value:123.45,currency:'USD',sourceUrl:'https://store.test/rings',campaign:{name:'last'},
       items:[{id:'R01',quantity:2,price:61.72},{id:'box',quantity:1}],
       user:{email:'buyer@example.test',phone:'12125550111',externalId:'cus_123',visitorId:'v-id',
-        clickIds:{fbp:'browser',gclid:'gclick',fbc:'meta-click',ttclid:'tt-click'}},
+        clickIds:{fbp:'browser',gclid:'gclick',fbc:'fb.1.1767225600000.fbclick',ttclid:'tt-click'}},
     }]})
   const digest = (s:string)=>createHash('sha256').update(s).digest('hex')
   expect(result.request.body).toMatchObject({testCode:'[redacted]',events:[{user:{
     email:digest('buyer@example.test'),phone:digest('12125550111'),externalId:digest('cus_123'),visitorId:digest('v-id'),
-    clickIds:{fbp:digest('browser'),gclid:digest('gclick'),fbc:digest('meta-click'),ttclid:digest('tt-click')},
+    clickIds:{fbp:digest('browser'),gclid:digest('gclick'),fbc:digest('fb.1.1767225600000.fbclick'),ttclid:digest('tt-click')},
   }}]})
   expect(JSON.stringify(result)).not.toMatch(/secret-code|private-key|example.test|5550111|cus_123|browser|gclick|meta-click|tt-click|v-id/)
 })
@@ -153,4 +153,61 @@ test('refunds encode profile and event IDs without a body and stop on unsupporte
   expect(failed).toMatchObject({status:'partial_failed',retry:true})
   const mixed = await setup(testEnv,{destinations:[unsupported,{status:'retracted'}]}).adapter.deliver(refund)
   expect(mixed.status).toBe('sent')
+})
+
+test('Contact uses flat v2 platformData, server hints and hashed user previews',async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  const metadata = {channel:'whatsapp',placement:'pdp_custom_quote',product_id:'prod_1',product_handle:'ring'}
+  const last_touch = {fbclid:'fresh',captured_at:'2026-01-01T00:00:00.123Z',
+    client_ip_address:'192.0.2.1',client_user_agent:'TestBrowser'}
+  const person = {firstName:'Name',lastName:'Surname',city:'Paris',country:'fr',state:'IDF',zip:'75001'}
+  const result = await adapter.deliver({...event,event_name:'contact',metadata:{...metadata,private:'not-for-meta'},
+    attribution:{last_touch}},person)
+  const wire = calls[0].body.events[0]
+  expect(wire.eventName).toBe('Contact')
+  expect(wire.eventId).toBe(event.event_id)
+  expect(wire.platformData).toEqual(metadata)
+  expect(wire.user).toMatchObject({...person,ipAddress:'192.0.2.1',userAgent:'TestBrowser'})
+  expect(JSON.stringify(result)).not.toMatch(/192\.0\.2|TestBrowser|Surname|Paris|not-for-meta/)
+  await adapter.deliver({...event,event_name:'contact',metadata:{...metadata,placement:'user@example.test',
+    product_id:'2125551234',product_handle:'secret?token=abc'}})
+  expect(calls[1].body.events[0].platformData).toEqual({channel:'whatsapp'})
+})
+
+test('click time survives later conversions and a stale fbc never overrides a new fbclid',async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  const last_touch = {fbclid:'IwY2xjawAbCdEf123-_XYZ',captured_at:'2026-01-01T00:00:00.123Z'}
+  for (const event_name of ['contact','lead','add_to_cart','purchase'] as const) {
+    await adapter.deliver({...event,event_name,event_time:'2026-01-03T00:00:00Z',
+      attribution:{first_touch:{fbc:'fb.1.1767225500111.old'},last_touch}})
+    expect(calls.at(-1)!.body.events[0].user.clickIds.fbc).toBe('fb.1.1767225600123.IwY2xjawAbCdEf123-_XYZ')
+  }
+  await adapter.deliver({...event,attribution:{last_touch:{...last_touch,fbc:'fb.1.1767225600101.IwY2xjawAbCdEf123-_XYZ'}}})
+  expect(calls.at(-1)!.body.events[0].user.clickIds.fbc).toBe('fb.1.1767225600101.IwY2xjawAbCdEf123-_XYZ')
+  await adapter.deliver({...event,attribution:{first_touch:{...last_touch,captured_at:'bad'}}})
+  expect(calls.at(-1)!.body.events[0].user.clickIds.fbc).toBe('fb.1.1767225600000.IwY2xjawAbCdEf123-_XYZ')
+})
+
+test('Lead parameters and ecommerce values reach the v2 wire with their browser IDs', async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  const metadata = {lead_type:'product_question',placement:'qa_modal',product_id:'prod_a'}
+  await adapter.deliver({...event,event_name:'lead',metadata})
+  expect(calls[0].body.events[0]).toMatchObject({eventName:'Lead',platformData:metadata})
+  const names = {add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',add_payment_info:'AddPaymentInfo'}
+  for (const event_name of Object.keys(names) as (keyof typeof names)[]) {
+    const event_id = 'web_' + event_name
+    await adapter.deliver({...event,event_name,event_id,currency:'USD',value_cents:3250})
+    expect(calls.at(-1)!.body.events[0]).toMatchObject({eventName:names[event_name],eventId:event_id,value:32.5,currency:'USD'})
+  }
+})
+
+test('isolated AddPaymentInfo uses the public frame URL and request context without payer attribution',async ()=>{
+  const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
+  const result = await adapter.deliver({...event,event_name:'add_payment_info',source:'web',
+    event_id:'web_payment',metadata:{page_type:'payment_card_custom'},items:[],attribution:{},
+    client:{client_ip_address:'192.0.2.1',client_user_agent:'TestBrowser'}})
+  const wire = calls[0].body.events[0]
+  expect(wire.sourceUrl).toBe('https://store.test/tracking/meta-payment')
+  expect(wire.user).toEqual({ipAddress:'192.0.2.1',userAgent:'TestBrowser'})
+  expect(JSON.stringify(result)).not.toMatch(/192\.0\.2|TestBrowser/)
 })
