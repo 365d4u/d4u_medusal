@@ -317,6 +317,7 @@ const ALLOWED_EXACT_ACCOUNT_PATHS = new Set([
   '/account/addresses',
   '/account/orders',
   '/account/custom-orders',
+  '/account/products',
   '/account/wishlist',
   '/account/chat-history',
   '/account/checkout-resume',
@@ -431,7 +432,7 @@ export function readLoginReturnParam(
  * Allows ONLY real existing storefront and account routes:
  * - `/account`, `/account/profile`, `/account/addresses`, `/account/orders`,
  *   `/account/custom-orders`, `/account/custom-orders/<id>`, `/account/wishlist`,
- *   `/account/checkout-resume`
+ *   `/account/products`, `/account/chat-history`, `/account/checkout-resume`
  * - exact `/checkout` (mapped to `/account/checkout-resume` so guest cart binding runs cleanly)
  * - `/cart`, `/shop`
  * - `/pay/return` (optional `?resume=1`)
