@@ -8,6 +8,10 @@ import { after, before, describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser } from 'playwright'
 import {
+  CONTACT_CHANNELS_API_PATH,
+  buildFallbackContactChannelsResponse,
+} from '../src/lib/contact-channels.ts'
+import {
   DEFAULT_PRIMARY_SMS_CONTACT,
   SMS_PIN_COOKIE_NAME,
   SMS_ROTATION_API_PATH,
@@ -260,8 +264,11 @@ describe('Item 367 Unit: Sticky-Cookie SMS Rotation Resolver, Distribution & San
       ['/pay/callback', 'GET'],
       ['/pay/return', 'GET'],
       ['/payit/100/secret', 'GET'],
+      ['/checkout', 'GET'],
+      ['/checkout/success', 'GET'],
       ['/checkout/callback', 'GET'],
       ['/checkout/return', 'GET'],
+      ['/account/checkout-resume', 'GET'],
       ['/tracking/meta-payment', 'GET'],
       ['/favicon.ico', 'GET'],
       ['/robots.txt', 'GET'],
@@ -277,8 +284,12 @@ describe('Item 367 Unit: Sticky-Cookie SMS Rotation Resolver, Distribution & San
 
     assert.equal(isSmsRotationClientExcludedRoute('/pay/inv_1.abc'), true)
     assert.equal(isSmsRotationClientExcludedRoute('/payit/100/key'), true)
+    assert.equal(isSmsRotationClientExcludedRoute('/checkout'), true)
+    assert.equal(isSmsRotationClientExcludedRoute('/checkout/success'), true)
     assert.equal(isSmsRotationClientExcludedRoute('/checkout/callback'), true)
     assert.equal(isSmsRotationClientExcludedRoute('/checkout/return'), true)
+    assert.equal(isSmsRotationClientExcludedRoute('/account/checkout-resume'), true)
+    assert.equal(isSmsRotationClientExcludedRoute('/tracking/meta-payment'), true)
     assert.equal(isSmsRotationClientExcludedRoute('/contact'), false)
     assert.equal(isSmsRotationClientExcludedRoute('/'), false)
 
@@ -362,6 +373,42 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
 
     medusa = createServer((req, res) => {
       const url = new URL(req.url || '/', `http://${host}`)
+      if (url.pathname === '/store/contact-channels') {
+        upstreamHomepageCalls += 1
+        const base = buildFallbackContactChannelsResponse()
+        const rawNumbers = Array.isArray(currentSmsRotation.numbers)
+          ? (currentSmsRotation.numbers as Array<{
+              id: string
+              phone: string
+              display: string
+              enabled?: boolean
+            }>)
+          : []
+        const activeNumbers = rawNumbers
+          .filter((row) => row.enabled !== false)
+          .map(({ id, phone, display }) => ({ id, phone, display }))
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        })
+        res.end(
+          JSON.stringify({
+            schema_version: 1,
+            crisp_enabled: false,
+            channels: {
+              ...base.channels,
+              sms: {
+                public_label: 'iMessage / SMS',
+                cookie_days: Number(currentSmsRotation.cookie_days) || 30,
+                numbers: activeNumbers,
+              },
+            },
+            surfaces: base.surfaces,
+            support: base.support,
+          })
+        )
+        return
+      }
       if (url.pathname === '/store/legacy' && url.searchParams.get('action') === 'homepage_settings') {
         upstreamHomepageCalls += 1
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -515,13 +562,12 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     )
     assert.notEqual(payitRes.status, 500)
 
-    // 5. /shop/api/sms-rotation returns 60s CDN Cache-Control and strips internal labels & disabled entries
+    // 5. /shop/api/sms-rotation returns strict no-store headers and strips internal labels & disabled entries
     const apiRes = await fetch(`${origin}${SMS_ROTATION_API_PATH}`)
     assert.equal(apiRes.status, 200)
-    assert.equal(
-      apiRes.headers.get('cache-control'),
-      'public, s-maxage=60, stale-while-revalidate=180'
-    )
+    assert.equal(apiRes.headers.get('cache-control'), 'no-store, max-age=0')
+    assert.equal(apiRes.headers.get('referrer-policy'), 'no-referrer')
+    assert.equal(apiRes.headers.getSetCookie().length, 0)
     const apiBody = (await apiRes.json()) as PublicSmsRotationConfig
     assert.deepEqual(apiBody, THREE_NUMBERS)
     assert.equal(JSON.stringify(apiBody).includes('客服'), false)
@@ -567,6 +613,25 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
       if (url.origin === origin) {
+        if (url.pathname === CONTACT_CHANNELS_API_PATH && overrideSmsApiResponse) {
+          const base = buildFallbackContactChannelsResponse()
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'Cache-Control': 'no-store, max-age=0' },
+            body: JSON.stringify({
+              ...base,
+              channels: {
+                ...base.channels,
+                sms: {
+                  public_label: 'iMessage / SMS',
+                  cookie_days: overrideSmsApiResponse.cookie_days,
+                  numbers: overrideSmsApiResponse.numbers,
+                },
+              },
+            }),
+          })
+        }
         if (url.pathname === SMS_ROTATION_API_PATH && overrideSmsApiResponse) {
           return route.fulfill({
             status: 200,

@@ -1,12 +1,14 @@
-import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ArrowRight, Award, Gem, ShieldCheck } from 'lucide-react'
+import {
+  AboutOrderSupportEmailClause,
+  AboutWarrantyHighlightNote,
+} from '@/components/contact/DynamicContactSurfaces'
 import { EditorialSection } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { ABOUT_PILLARS, CRAFTSMANSHIP_SETTING_SHOWCASE } from '@/content/pages/brand'
-import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import { VERIFIED_EDITORIAL_MEDIA } from '@/content/pages/editorial-routes'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 import { toSafeImageUrl } from '@/lib/media-url'
@@ -45,7 +47,7 @@ export default function AboutPage() {
         {
           label: 'Warranty Coverage',
           value: '1.5 Years',
-          note: 'Backed by 24/7 North American client support',
+          note: <AboutWarrantyHighlightNote />,
         },
         {
           label: 'Operating Entity',
@@ -114,11 +116,7 @@ export default function AboutPage() {
                 365D4U / Custom365D provides custom jewelry design, production updates,
                 and after-sales support for customers in North America and worldwide.{' '}
                 <strong className="text-[#0B0B0B]">365d4u.com</strong> is our official
-                website. For help with an order, email{' '}
-                <TrackedContactLink placement="about" href={SITE_CONTACT_CONFIG.email.href} className="underline">
-                  {SITE_CONTACT_CONFIG.email.displayValue}
-                </TrackedContactLink>
-                .
+                website. <AboutOrderSupportEmailClause />
               </p>
             </div>
           </div>

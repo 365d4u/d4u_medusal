@@ -552,13 +552,13 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     assert.equal(flippedTopPlacement.placement, 'top')
     assert.equal(flippedTopPlacement.maxHeightPx, 602)
 
-    // 6. Source guards: FloatingContactWidget, ProductDetailClient & ProductStickyActionBar 100% share ContactChannelMenuPanel & SITE_CONTACT_CONFIG
+    // 6. Source guards: FloatingContactWidget, ProductDetailClient & ProductStickyActionBar 100% share ContactChannelMenuPanel & unified ContactChannelsProvider
     const sharedPanelSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/storefront/ContactChannelMenuPanel.tsx'),
       'utf8'
     )
-    assert.ok(sharedPanelSrc.includes('FLOATING_CONTACT_CHANNELS'))
-    assert.ok(sharedPanelSrc.includes('SITE_CONTACT_CONFIG'))
+    assert.ok(sharedPanelSrc.includes('useContactChannels'))
+    assert.ok(sharedPanelSrc.includes('PROTECTED_CONTACT_CONFIG'))
     assert.ok(sharedPanelSrc.includes('TrackedContactLink'))
     assert.ok(sharedPanelSrc.includes('data-contact-channel-menu="true"'))
     assert.ok(sharedPanelSrc.includes('mx-5 border-t border-[#EFECE6]'))
@@ -2112,6 +2112,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       )
 
       // 3. /checkout -> /shop via empty-checkout "Browse Jewelry" <Link>
+      // Item 372 hard-isolates /checkout* so leaving /checkout crosses a clean full-document boundary!
       await page.goto('/checkout', { waitUntil: 'load' })
       await page.waitForTimeout(200)
       assert.equal(
@@ -2125,10 +2126,10 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
         page.getByRole('link', { name: 'Browse Jewelry' }).click(),
       ])
       await page.getByTestId('floating-contact-trigger').waitFor()
-      assert.equal(
+      assert.notEqual(
         await page.evaluate(() => performance.timeOrigin),
         checkoutOriginTime,
-        `Expected true client-side <Link> transition from /checkout to /shop at ${vp.width}x${vp.height}`
+        `Leaving hard-isolated /checkout to /shop must cross a full-document boundary at ${vp.width}x${vp.height}`
       )
       assert.equal(
         await page.getByTestId('floating-contact-widget').getAttribute('data-layout-mode'),

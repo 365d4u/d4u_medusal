@@ -4,6 +4,7 @@ import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Play, VolumeX, X } from 'lucide-react'
+import { isCrispExcludedRoute } from '@/lib/crisp'
 import type { LivestreamLink } from '@/lib/storefront-api'
 
 const baseUrl = 'https://img.3654u.top/c365/r2/15372874-a0d6-4826-bc2d-ff39c01660d6/2026/12/official-account-update'
@@ -11,10 +12,14 @@ const previewUrl = baseUrl + '-mini.mp4'
 const fullUrl = baseUrl + '-web-e8d5857f.mp4'
 const storageKey = 'statement-video:minimized:' + previewUrl
 
-function useLivestreamLink() {
+function useLivestreamLink(disabled: boolean) {
   const [link, setLink] = useState<LivestreamLink | null>()
 
   useEffect(() => {
+    if (disabled) {
+      setLink(null)
+      return
+    }
     let pending: AbortController | undefined
     async function refresh() {
       if (document.hidden) return
@@ -44,15 +49,22 @@ function useLivestreamLink() {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [])
+  }, [disabled])
 
   return link
 }
 
 export function StatementVideo() {
-  const link = useLivestreamLink()
+  const pathname = usePathname()
+  const browserPath =
+    typeof window !== 'undefined' && window.location?.pathname
+      ? window.location.pathname
+      : pathname
+  const excluded =
+    isCrispExcludedRoute(pathname) || isCrispExcludedRoute(browserPath)
+  const link = useLivestreamLink(excluded)
   // Wait for the initial setting so live visitors never see the recorded-video action first.
-  if (link === undefined) return null
+  if (excluded || link === undefined) return null
   return <FloatingVideo link={link} />
 }
 

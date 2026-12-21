@@ -18,6 +18,10 @@ import {
   updateAccountProfile,
 } from '../src/lib/account-api.ts'
 import {
+  buildFallbackContactChannelsResponse,
+  filterSurfacesByAvailability,
+} from '../src/lib/contact-channels.ts'
+import {
   CRISP_AUTH_MARKER_STORAGE_KEY,
   CRISP_MAX_SCRIPT_LOAD_ATTEMPTS,
   CRISP_SCRIPT_ATTR,
@@ -312,7 +316,7 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
     assert.equal(computeCrispAccountFingerprint('not-an-email'), null)
   })
 
-  it('enforces bearer-token /pay* and /payit* privacy exclusion while allowing storefront, /cart, /checkout, and /account/*', () => {
+  it('enforces hard isolation on /pay*, /payit*, /checkout*, /account/checkout-resume, and /tracking* while allowing storefront, /cart, and ordinary /account/*', () => {
     const enabledEnv = { NEXT_PUBLIC_CRISP_WEBSITE_ID: SYNTHETIC_CRISP_WEBSITE_ID }
     const disabledEnv = { NEXT_PUBLIC_CRISP_WEBSITE_ID: '' }
 
@@ -326,8 +330,6 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       '/contact',
       '/faqs',
       '/shipping-policy',
-      '/checkout',
-      '/checkout/success',
       '/account',
       '/account/orders',
       '/account/custom-orders',
@@ -354,8 +356,17 @@ describe('Item 300: Crisp Live Chat unit logic, R2 hardening, route scope, ident
       '/pay/return?card_token=ct_1&code=123',
       '/payit',
       '/payit/legacy-token',
+      '/checkout',
+      '/checkout/',
+      '/CHECKOUT/SUCCESS/',
+      '/checkout/success',
       '/checkout/callback',
       '/checkout/return',
+      '/checkout/order-pay/inv_123',
+      '/account/checkout-resume',
+      '/account/checkout-resume/',
+      '/tracking',
+      '/tracking/meta-payment',
     ]
     for (const route of excludedRoutes) {
       assert.equal(isCrispExcludedRoute(route), true, `Route must be excluded: ${route}`)
@@ -1096,6 +1107,31 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
   const medusa = createServer((req, res) => {
     const url = req.url ?? '/'
     const [pathname = '/', rawQuery = ''] = url.split('?', 2)
+    if (pathname === '/store/contact-channels') {
+      const base = buildFallbackContactChannelsResponse()
+      const payload = {
+        schema_version: 1 as const,
+        crisp_enabled: true,
+        channels: base.channels,
+        surfaces: filterSurfacesByAvailability(
+          {
+            ...base.surfaces,
+            quick: ['live_chat', 'sms', 'whatsapp', 'phone'],
+            contact: ['live_chat', 'sms', 'whatsapp', 'phone', 'email', 'instagram'],
+          },
+          base.channels,
+          true
+        ),
+        support: base.support,
+      }
+      res
+        .writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        })
+        .end(JSON.stringify(payload))
+      return
+    }
     if (pathname === '/store/legacy') {
       const params = new URLSearchParams(rawQuery)
       if (params.get('action') === 'homepage_settings') {
@@ -1237,7 +1273,10 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       }
       if (url.startsWith(origin)) {
         const parsed = new URL(url)
-        if (parsed.pathname === '/shop/api/runtime-config') {
+        if (
+          parsed.pathname === '/shop/api/contact-channels' ||
+          parsed.pathname === '/shop/api/runtime-config'
+        ) {
           options.onRuntimeConfigRequest?.(parsed.pathname)
           await route.continue()
           return
@@ -1511,7 +1550,7 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
     assert.deepEqual(pageErrors, [])
   })
 
-  it('Bearer-token privacy boundary: excludes ALL /pay* and /payit* routes (cold load & SPA transition) while allowing /checkout', async (t) => {
+  it('Hard privacy boundary: excludes ALL /pay*, /payit*, /checkout*, /account/checkout-resume, and /tracking* routes (cold load & SPA transition) while allowing /cart', async (t) => {
     const crispRequests: string[] = []
     const runtimeConfigRequests: string[] = []
     const sessionProbes: string[] = []
@@ -1528,24 +1567,29 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       }
     )
 
-    // 1. /checkout loads Crisp once and immediately hides native bubble
-    await page.goto('/checkout', { waitUntil: 'load' })
+    // 1. /cart loads Crisp once and immediately hides native bubble
+    await page.goto('/cart', { waitUntil: 'load' })
     await page.waitForFunction(() => (window as unknown as { __crispLoadedCount?: number }).__crispLoadedCount === 1)
     assert.equal(crispRequests.length, 1)
 
-    // 2. Cold loads on /pay/[token], /pay/return, /pay/callback, /payit/* -> ZERO runtime-config, ZERO Crisp scripts, ZERO session probes!
+    // 2. Cold loads on /pay/*, /payit/*, /checkout*, /account/checkout-resume, /tracking/* -> ZERO contact-channels, ZERO Crisp scripts, ZERO session probes!
     for (const payUrl of [
       '/pay/card_secret_tok_300?card_token=ct_leak_999&rt_=rt_777',
       '/pay/return?token=tok_return_1&code=ok',
       '/pay/callback?token=tok_cb_1',
       '/payit/legacy-token-300',
+      '/checkout',
+      '/checkout/success',
+      '/checkout/callback',
+      '/checkout/return',
+      '/account/checkout-resume',
     ]) {
       crispRequests.length = 0
       runtimeConfigRequests.length = 0
       sessionProbes.length = 0
       await page.goto(payUrl, { waitUntil: 'load' })
       await page.waitForTimeout(150)
-      assert.equal(runtimeConfigRequests.length, 0, `${payUrl} must NEVER request /shop/api/runtime-config`)
+      assert.equal(runtimeConfigRequests.length, 0, `${payUrl} must NEVER request /shop/api/contact-channels`)
       assert.equal(crispRequests.length, 0, `${payUrl} must NEVER load client.crisp.chat/l.js`)
       assert.equal(sessionProbes.length, 0, `${payUrl} must NEVER probe /account/api/auth/session`)
       assert.equal(
@@ -2356,8 +2400,8 @@ describe('Item 300: Production Next.js & Playwright Chromium Crisp Live Chat E2E
       'undefined'
     )
 
-    // 2. Tab 3 sits on /checkout (allowed route with active Crisp synced to Alice)
-    await tab3.goto('/checkout', { waitUntil: 'load' })
+    // 2. Tab 3 sits on /cart (allowed route with active Crisp synced to Alice)
+    await tab3.goto('/cart', { waitUntil: 'load' })
     await tab3.waitForFunction(() => {
       const log = (window as unknown as { __crispLog?: unknown[] }).__crispLog ?? []
       return log.some(

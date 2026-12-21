@@ -408,7 +408,7 @@ export function ProductDetailClient({
       }
       const firstChannel =
         customQuotePanelRef.current?.querySelector<HTMLElement>(
-          '[data-contact-channel-id="sms"]'
+          '[data-contact-channel-action="true"], [data-contact-channel-more-options="true"]'
         )
       firstChannel?.focus({ preventScroll: true })
     })

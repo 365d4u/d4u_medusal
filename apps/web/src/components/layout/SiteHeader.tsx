@@ -23,14 +23,13 @@ import {
   X,
 } from 'lucide-react'
 import { useCart } from '@/components/cart/CartProvider'
-import { useSmsContact } from '@/components/contact/SmsContactProvider'
+import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { BrandLogo } from '@/components/layout/BrandLogo'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { Drawer } from '@/components/ui/Drawer'
-import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
+import { getResolvedChannelDefinition } from '@/lib/contact-channels'
 import {
   navigateRespectingPrivacyBoundary,
-  trackContact,
   trackSearch,
   willTriggerHardPrivacyNavigation,
 } from '@/lib/tracking'
@@ -210,7 +209,10 @@ export function SiteHeader({
 }: SiteHeaderProps) {
   const router = useRouter()
   const { itemCount, openDrawer } = useCart()
-  const smsContact = useSmsContact()
+  const contactChannels = useContactChannels()
+  const headerChannels = contactChannels.surfaces.header
+    .map((id) => getResolvedChannelDefinition(contactChannels, id))
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -712,108 +714,132 @@ export function SiteHeader({
             {/* Right: Utility Icon Group (Mail desktop-only >= lg, Search, Account, Bag) */}
             <div className="flex items-center justify-end gap-1">
               {/* Desktop Mail / Quick Contact Hover Popover */}
-              <div
-                className="relative hidden lg:inline-flex items-center"
-                onMouseEnter={() => {
-                  closeMenuImmediately()
-                  setContactOpen(true)
-                }}
-                onMouseLeave={() => setContactOpen(false)}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
+              {headerChannels.length > 0 ? (
+                <div
+                  className="relative hidden lg:inline-flex items-center"
+                  onMouseEnter={() => {
                     closeMenuImmediately()
-                    setContactOpen((v) => !v)
+                    setContactOpen(true)
                   }}
+                  onMouseLeave={() => setContactOpen(false)}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeMenuImmediately()
+                      setContactOpen((v) => !v)
+                    }}
+                    aria-label="Contact 365D4U"
+                    aria-expanded={contactOpen}
+                    title="Contact 365D4U"
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
+                  >
+                    <Mail
+                      aria-hidden="true"
+                      className="h-[19px] w-[19px]"
+                      strokeWidth={1.65}
+                    />
+                  </button>
+
+                  {contactOpen ? (
+                    <div className="absolute right-0 top-full pt-[8px] z-50">
+                      <div className="flex items-center gap-[8px] rounded-[8px] border border-[#e5e7eb] bg-white p-[10px] shadow-[0_10px_20px_rgba(0,0,0,0.15)]">
+                        {headerChannels.map((channel) => {
+                          if (channel.id === 'email') {
+                            return (
+                              <TrackedContactLink
+                                key="email"
+                                href={channel.href}
+                                channel="email"
+                                placement="header_contact"
+                                pageType="header_contact"
+                                title={channel.label === 'Email Support' ? 'Mail' : channel.label}
+                                aria-label="Email support"
+                                className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
+                              >
+                                <svg fill="none" height="22" viewBox="0 0 24 24" width="22">
+                                  <path
+                                    d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"
+                                    stroke="currentColor"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    strokeWidth="2"
+                                  />
+                                  <polyline
+                                    points="22,6 12,13 2,6"
+                                    stroke="currentColor"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    strokeWidth="2"
+                                  />
+                                </svg>
+                              </TrackedContactLink>
+                            )
+                          }
+                          if (channel.id === 'sms') {
+                            return (
+                              <TrackedContactLink
+                                key="sms"
+                                href={channel.href}
+                                channel="sms"
+                                placement="header_contact"
+                                pageType="header_contact"
+                                title={channel.label}
+                                aria-label="Send SMS"
+                                className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
+                              >
+                                <svg fill="none" height="22" viewBox="0 0 24 24" width="22">
+                                  <path
+                                    d="M21 11.5C21.0034 12.8199 20.6951 14.1219 20.1 15.3C19.3944 16.7118 18.3098 17.8992 16.9674 18.7293C15.6251 19.5594 14.0782 19.9994 12.5 20C11.1801 20.0035 9.87812 19.6951 8.7 19.1L3 21L4.9 15.3C4.30493 14.1219 3.99656 12.8199 4 11.5C4.00061 9.92179 4.44061 8.37488 5.27072 7.03258C6.10083 5.69028 7.28825 4.6056 8.7 3.90003C9.87812 3.30496 11.1801 2.99659 12.5 3.00003H13C15.0843 3.11502 17.053 3.99479 18.5291 5.47089C20.0052 6.94699 20.885 8.91568 21 11V11.5Z"
+                                    stroke="currentColor"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    strokeWidth="2"
+                                  />
+                                </svg>
+                              </TrackedContactLink>
+                            )
+                          }
+                          return (
+                            <TrackedContactLink
+                              key="phone"
+                              href={channel.href}
+                              channel="phone"
+                              placement="header_contact"
+                              pageType="header_contact"
+                              title={channel.label}
+                              aria-label="Call support"
+                              className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
+                            >
+                              <svg fill="none" height="22" viewBox="-3 -3 30 30" width="22">
+                                <path
+                                  d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
+                                  fill="currentColor"
+                                />
+                              </svg>
+                            </TrackedContactLink>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <Link
+                  href="/contact"
+                  prefetch={false}
+                  onClick={closeMenuImmediately}
                   aria-label="Contact 365D4U"
-                  aria-expanded={contactOpen}
                   title="Contact 365D4U"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
+                  className="hidden lg:inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors"
                 >
                   <Mail
                     aria-hidden="true"
                     className="h-[19px] w-[19px]"
                     strokeWidth={1.65}
                   />
-                </button>
-
-                {contactOpen ? (
-                  <div className="absolute right-0 top-full pt-[8px] z-50">
-                    <div className="flex items-center gap-[8px] rounded-[8px] border border-[#e5e7eb] bg-white p-[10px] shadow-[0_10px_20px_rgba(0,0,0,0.15)]">
-                      <a
-                        href={SITE_CONTACT_CONFIG.email.href}
-                        onClick={() =>
-                          trackContact({
-                            placement: 'header_contact',
-                            channel: 'email',
-                            pageType: 'header_contact',
-                          })
-                        }
-                        title="Mail"
-                        aria-label="Email support"
-                        className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
-                      >
-                        <svg fill="none" height="22" viewBox="0 0 24 24" width="22">
-                          <path
-                            d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"
-                            stroke="currentColor"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                          />
-                          <polyline
-                            points="22,6 12,13 2,6"
-                            stroke="currentColor"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                          />
-                        </svg>
-                      </a>
-                      <TrackedContactLink
-                        href={smsContact.href}
-                        channel="sms"
-                        placement="header_contact"
-                        pageType="header_contact"
-                        title={SITE_CONTACT_CONFIG.imessageSms.label}
-                        aria-label="Send SMS"
-                        className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
-                      >
-                        <svg fill="none" height="22" viewBox="0 0 24 24" width="22">
-                          <path
-                            d="M21 11.5C21.0034 12.8199 20.6951 14.1219 20.1 15.3C19.3944 16.7118 18.3098 17.8992 16.9674 18.7293C15.6251 19.5594 14.0782 19.9994 12.5 20C11.1801 20.0035 9.87812 19.6951 8.7 19.1L3 21L4.9 15.3C4.30493 14.1219 3.99656 12.8199 4 11.5C4.00061 9.92179 4.44061 8.37488 5.27072 7.03258C6.10083 5.69028 7.28825 4.6056 8.7 3.90003C9.87812 3.30496 11.1801 2.99659 12.5 3.00003H13C15.0843 3.11502 17.053 3.99479 18.5291 5.47089C20.0052 6.94699 20.885 8.91568 21 11V11.5Z"
-                            stroke="currentColor"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                          />
-                        </svg>
-                      </TrackedContactLink>
-                      <a
-                        href={SITE_CONTACT_CONFIG.call.href}
-                        onClick={() =>
-                          trackContact({
-                            placement: 'header_contact',
-                            channel: 'phone',
-                            pageType: 'header_contact',
-                          })
-                        }
-                        title={SITE_CONTACT_CONFIG.call.label}
-                        aria-label="Call support"
-                        className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-full border border-[#ddd] bg-[#fafafa] text-[#111] hover:bg-[#333] hover:text-white transition-colors"
-                      >
-                        <svg fill="none" height="22" viewBox="-3 -3 30 30" width="22">
-                          <path
-                            d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
-                            fill="currentColor"
-                          />
-                        </svg>
-                      </a>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
+                </Link>
+              )}
 
               {/* Search Icon */}
               <button
@@ -1028,65 +1054,84 @@ export function SiteHeader({
             </button>
           </div>
 
-          {/* Mobile Contact Bar (Mail, SMS, Phone) */}
-          <div className="flex items-center gap-[8px] px-[20px] py-[8px]">
-            <a
-              href={SITE_CONTACT_CONFIG.email.href}
-              onClick={() => trackContact({ channel: 'email', placement: 'mobile_header_contact' })}
-              title="Mail"
-              aria-label="Mail"
-              className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
-            >
-              <svg fill="none" height="18" viewBox="0 0 24 24" width="18">
-                <path
-                  d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                />
-                <polyline
-                  points="22,6 12,13 2,6"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                />
-              </svg>
-            </a>
-            <TrackedContactLink
-              href={smsContact.href}
-              channel="sms"
-              placement="mobile_header_contact"
-              title={SITE_CONTACT_CONFIG.imessageSms.label}
-              aria-label="SMS"
-              className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
-            >
-              <svg fill="none" height="18" viewBox="0 0 24 24" width="18">
-                <path
-                  d="M21 11.5C21.0034 12.8199 20.6951 14.1219 20.1 15.3C19.3944 16.7118 18.3098 17.8992 16.9674 18.7293C15.6251 19.5594 14.0782 19.9994 12.5 20C11.1801 20.0035 9.87812 19.6951 8.7 19.1L3 21L4.9 15.3C4.30493 14.1219 3.99656 12.8199 4 11.5C4.00061 9.92179 4.44061 8.37488 5.27072 7.03258C6.10083 5.69028 7.28825 4.6056 8.7 3.90003C9.87812 3.30496 11.1801 2.99659 12.5 3.00003H13C15.0843 3.11502 17.053 3.99479 18.5291 5.47089C20.0052 6.94699 20.885 8.91568 21 11V11.5Z"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                />
-              </svg>
-            </TrackedContactLink>
-            <a
-              href={SITE_CONTACT_CONFIG.call.href}
-              onClick={() => trackContact({ channel: 'phone', placement: 'mobile_header_contact' })}
-              title={SITE_CONTACT_CONFIG.call.label}
-              aria-label="Call us"
-              className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
-            >
-              <svg fill="none" height="18" viewBox="-3 -3 30 30" width="18">
-                <path
-                  d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
-                  fill="currentColor"
-                />
-              </svg>
-            </a>
-          </div>
+          {/* Mobile Contact Bar (ordered by surfaces.header; hidden cleanly when empty) */}
+          {headerChannels.length > 0 ? (
+            <div className="flex items-center gap-[8px] px-[20px] py-[8px]">
+              {headerChannels.map((channel) => {
+                if (channel.id === 'email') {
+                  return (
+                    <TrackedContactLink
+                      key="email"
+                      href={channel.href}
+                      channel="email"
+                      placement="mobile_header_contact"
+                      title={channel.label === 'Email Support' ? 'Mail' : channel.label}
+                      aria-label="Mail"
+                      className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
+                    >
+                      <svg fill="none" height="18" viewBox="0 0 24 24" width="18">
+                        <path
+                          d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                        />
+                        <polyline
+                          points="22,6 12,13 2,6"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                        />
+                      </svg>
+                    </TrackedContactLink>
+                  )
+                }
+                if (channel.id === 'sms') {
+                  return (
+                    <TrackedContactLink
+                      key="sms"
+                      href={channel.href}
+                      channel="sms"
+                      placement="mobile_header_contact"
+                      title={channel.label}
+                      aria-label="SMS"
+                      className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
+                    >
+                      <svg fill="none" height="18" viewBox="0 0 24 24" width="18">
+                        <path
+                          d="M21 11.5C21.0034 12.8199 20.6951 14.1219 20.1 15.3C19.3944 16.7118 18.3098 17.8992 16.9674 18.7293C15.6251 19.5594 14.0782 19.9994 12.5 20C11.1801 20.0035 9.87812 19.6951 8.7 19.1L3 21L4.9 15.3C4.30493 14.1219 3.99656 12.8199 4 11.5C4.00061 9.92179 4.44061 8.37488 5.27072 7.03258C6.10083 5.69028 7.28825 4.6056 8.7 3.90003C9.87812 3.30496 11.1801 2.99659 12.5 3.00003H13C15.0843 3.11502 17.053 3.99479 18.5291 5.47089C20.0052 6.94699 20.885 8.91568 21 11V11.5Z"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                        />
+                      </svg>
+                    </TrackedContactLink>
+                  )
+                }
+                return (
+                  <TrackedContactLink
+                    key="phone"
+                    href={channel.href}
+                    channel="phone"
+                    placement="mobile_header_contact"
+                    title={channel.label}
+                    aria-label="Call us"
+                    className="inline-flex h-[36px] w-[36px] items-center justify-center text-[#111]"
+                  >
+                    <svg fill="none" height="18" viewBox="-3 -3 30 30" width="18">
+                      <path
+                        d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
+                        fill="currentColor"
+                      />
+                    </svg>
+                  </TrackedContactLink>
+                )
+              })}
+            </div>
+          ) : null}
 
           {/* Mobile Category Tree */}
           <nav aria-label="Mobile navigation" className="mt-1">

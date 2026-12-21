@@ -1,18 +1,16 @@
-import {
-  SmsContactDisplayValue,
-  SmsTrackedContactLink,
-} from '@/components/contact/SmsContactProvider'
-import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ArrowRight, CheckCircle2, MessageCircle, PackageCheck } from 'lucide-react'
+import {
+  CustomProcessContactParagraph,
+  CustomProcessWarrantyNote,
+} from '@/components/contact/DynamicContactSurfaces'
 import { EditorialCallout } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import {
   CRAFTSMANSHIP_SETTING_SHOWCASE,
   CUSTOM_PROCESS_STEPS,
-  SITE_CONTACT_CONFIG,
 } from '@/content/pages/brand'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 import { toSafeImageUrl } from '@/lib/media-url'
@@ -54,7 +52,7 @@ export default function CustomJewelryProcessPage() {
         {
           label: 'Warranty Included',
           value: '1.5 Years',
-          note: 'Backed by 24/7 after-sales support',
+          note: <CustomProcessWarrantyNote />,
         },
       ]}
     >
@@ -153,32 +151,7 @@ export default function CustomJewelryProcessPage() {
             quotes, design previews, 3D mock-ups, production updates, shipping updates, and
             customer support.
           </p>
-          <p className="m-0">
-            Reach us directly via iMessage / SMS at{' '}
-            <SmsTrackedContactLink
-              placement="custom_process"
-              className="font-medium text-[#0B0B0B] underline underline-offset-4"
-            >
-              <SmsContactDisplayValue />
-            </SmsTrackedContactLink>
-            , on WhatsApp at{' '}
-            <TrackedContactLink placement="custom_process"
-              href={SITE_CONTACT_CONFIG.whatsapp.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium text-[#0B0B0B] underline underline-offset-4"
-            >
-              {SITE_CONTACT_CONFIG.whatsapp.displayValue}
-            </TrackedContactLink>
-            , or email{' '}
-            <TrackedContactLink placement="custom_process"
-              href={SITE_CONTACT_CONFIG.email.href}
-              className="font-medium text-[#0B0B0B] underline underline-offset-4"
-            >
-              {SITE_CONTACT_CONFIG.email.displayValue}
-            </TrackedContactLink>
-            .
-          </p>
+          <CustomProcessContactParagraph />
         </EditorialCallout>
 
         <div className="rounded-2xl border border-[#111111] bg-[#0F1014] p-6 sm:p-8 text-white">

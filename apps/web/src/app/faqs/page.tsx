@@ -1,14 +1,11 @@
-import {
-  SmsContactDisplayValue,
-  SmsTrackedContactLink,
-} from '@/components/contact/SmsContactProvider'
-import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
-import Link from 'next/link'
 import { ChevronDown } from 'lucide-react'
+import {
+  FaqStartProcessIntro,
+  FaqStartProcessLinks,
+} from '@/components/contact/DynamicContactSurfaces'
 import { EditorialCallout } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
-import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import {
   buildFaqJsonLd,
   FAQ_ITEMS,
@@ -107,11 +104,22 @@ export default function FaqsPage() {
                         />
                       </summary>
                       <div className="border-t border-[#F0F0F0] bg-[#FCFCFD] px-5 py-5 sm:px-6 sm:py-6 space-y-3.5 text-[15px] leading-[1.72] text-[#333333]">
-                        {item.answerParagraphs.map((para, pIdx) => (
-                          <p key={pIdx} className="m-0">
-                            {para}
-                          </p>
-                        ))}
+                        {item.id === 'start-process' ? (
+                          <>
+                            <FaqStartProcessIntro />
+                            {item.answerParagraphs.slice(1).map((para, pIdx) => (
+                              <p key={pIdx + 1} className="m-0">
+                                {para}
+                              </p>
+                            ))}
+                          </>
+                        ) : (
+                          item.answerParagraphs.map((para, pIdx) => (
+                            <p key={pIdx} className="m-0">
+                              {para}
+                            </p>
+                          ))
+                        )}
 
                         {item.steps ? (
                           <ol className="m-0 pl-5 space-y-3 list-decimal marker:font-semibold marker:text-[#0B0B0B]">
@@ -148,42 +156,7 @@ export default function FaqsPage() {
                         ) : null}
 
                         {item.id === 'start-process' ? (
-                          <div className="pt-2 flex flex-wrap gap-3 text-[13px]">
-                            <TrackedContactLink placement="faq"
-                              href={SITE_CONTACT_CONFIG.instagram.href}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="font-medium text-[#0B0B0B] underline underline-offset-4"
-                            >
-                              Instagram {SITE_CONTACT_CONFIG.instagram.displayValue}
-                            </TrackedContactLink>
-                            <span className="text-[#CCCCCC]">·</span>
-                            <SmsTrackedContactLink
-                              placement="faq"
-                              className="font-medium text-[#0B0B0B] underline underline-offset-4"
-                            >
-                              {SITE_CONTACT_CONFIG.imessageSms.label}{' '}
-                              <SmsContactDisplayValue />
-                            </SmsTrackedContactLink>
-                            <span className="text-[#CCCCCC]">·</span>
-                            <TrackedContactLink placement="faq"
-                              href={SITE_CONTACT_CONFIG.whatsapp.href}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="font-medium text-[#0B0B0B] underline underline-offset-4"
-                            >
-                              {SITE_CONTACT_CONFIG.whatsapp.label}{' '}
-                              {SITE_CONTACT_CONFIG.whatsapp.displayValue}
-                            </TrackedContactLink>
-                            <span className="text-[#CCCCCC]">·</span>
-                            <Link
-                              href="/custom-jewelry-process"
-                              prefetch={false}
-                              className="font-medium text-[#0B0B0B] underline underline-offset-4"
-                            >
-                              Full 10-step process →
-                            </Link>
-                          </div>
+                          <FaqStartProcessLinks />
                         ) : null}
                       </div>
                     </details>

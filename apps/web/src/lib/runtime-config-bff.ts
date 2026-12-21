@@ -5,10 +5,18 @@ import {
   UpstreamResponseTooLargeError,
   UpstreamTimeoutError,
 } from './bff-auth.ts'
+import {
+  buildFallbackContactChannelsResponse,
+  filterSurfacesByAvailability,
+  projectLegacySmsRotationFromContactChannels,
+  validatePublicContactChannelsSettings,
+  type ContactChannelsPublicSettings,
+  type StorefrontContactChannelsResponse,
+} from './contact-channels.ts'
 import { parseCrispWebsiteId } from './crisp.ts'
 
 export const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 3_000
-// 1 MiB safely covers backend's 300,000-character homepage_settings limit including multi-byte UTF-8.
+// 1 MiB safely covers backend's 300,000-character settings limit including multi-byte UTF-8.
 export const MAX_RUNTIME_CONFIG_UPSTREAM_BYTES = 1024 * 1024
 
 export interface StorefrontRuntimeConfig {
@@ -28,16 +36,43 @@ const DISABLED_RUNTIME_CONFIG: Readonly<StorefrontRuntimeConfig> = Object.freeze
   crisp_website_id: null,
 })
 
+const NO_STORE_STRICT_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'Cache-Control': 'no-store, max-age=0',
+  'Referrer-Policy': 'no-referrer',
+  'X-Content-Type-Options': 'nosniff',
+})
+
+interface UpstreamContactChannelsFetchResult {
+  ok: boolean
+  settings: ContactChannelsPublicSettings | null
+}
+
+// Coalesce ONLY concurrently in-flight upstream fetches per (fetchImpl, upstream key).
+// Entries are deleted in `.finally()` immediately on settlement: ZERO cross-request caching,
+// NEVER caches a positive Crisp ON grant across sequential requests, ZERO stale-while-revalidate.
+const inflightContactChannelsByFetch = new WeakMap<
+  typeof fetch,
+  Map<string, Promise<UpstreamContactChannelsFetchResult>>
+>()
+
+function getInflightMap(
+  fetchImpl: typeof fetch
+): Map<string, Promise<UpstreamContactChannelsFetchResult>> {
+  let map = inflightContactChannelsByFetch.get(fetchImpl)
+  if (!map) {
+    map = new Map()
+    inflightContactChannelsByFetch.set(fetchImpl, map)
+  }
+  return map
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /**
  * Strictly extracts `crisp_enabled` from `GET /store/legacy?action=homepage_settings`.
- * - Enveloped records (`{ data: { crisp_enabled } }`): reads ONLY `data.crisp_enabled`.
- * - Legacy flat records (no `data` property): reads root `crisp_enabled`.
- * - Only strict boolean `true` enables Crisp; missing, null, strings, numbers, or
- *   malformed payloads fail closed to `false`.
+ * Retained for legacy unit/migration compatibility checks.
  */
 export function extractCrispEnabledFromHomepageSettings(raw: unknown): boolean {
   if (!isPlainObject(raw)) {
@@ -56,6 +91,9 @@ export function extractCrispEnabledFromHomepageSettings(raw: unknown): boolean {
  * Resolves the runtime Crisp Website ID from server environment variables.
  * Uses dynamic property access on `env` so Next.js does not freeze `NEXT_PUBLIC_*`
  * at build time, allowing runtime changes without rebuilding.
+ * - Trimmed case-insensitive `CRISP_ENABLED=false` hard-kills Crisp (`null`).
+ * - Nonempty `CRISP_WEBSITE_ID` takes precedence; if invalid, fails closed even when
+ *   `NEXT_PUBLIC_CRISP_WEBSITE_ID` is valid.
  */
 export function resolveRuntimeCrispWebsiteId(
   env: Record<string, string | undefined> = process.env
@@ -74,26 +112,98 @@ function disabledConfigResponse(): Response {
   return jsonBffResponse(DISABLED_RUNTIME_CONFIG, { status: 200 })
 }
 
+function fetchUpstreamContactChannelsCoalesced(
+  backendUrl: string,
+  publishableKey: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  maxBytes: number
+): Promise<UpstreamContactChannelsFetchResult> {
+  const inflightMap = getInflightMap(fetchImpl)
+  const key = `${backendUrl}|${publishableKey}|${timeoutMs}|${maxBytes}`
+  const existing = inflightMap.get(key)
+  if (existing) {
+    return existing
+  }
+
+  const run = (async (): Promise<UpstreamContactChannelsFetchResult> => {
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    if (typeof timer.unref === 'function') {
+      timer.unref()
+    }
+
+    try {
+      const response = await fetchImpl(
+        `${backendUrl}/store/contact-channels`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          headers: {
+            'x-publishable-api-key': publishableKey,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        }
+      )
+
+      if (!response.ok) {
+        return { ok: false, settings: null }
+      }
+
+      const payload = await readBoundedJson(response, maxBytes, {
+        signal: controller.signal,
+        isTimedOut: () => timedOut,
+      })
+
+      const validated = validatePublicContactChannelsSettings(payload)
+      if (!validated) {
+        return { ok: false, settings: null }
+      }
+
+      return { ok: true, settings: validated }
+    } catch (err) {
+      if (
+        timedOut ||
+        err instanceof UpstreamTimeoutError ||
+        err instanceof UpstreamResponseTooLargeError
+      ) {
+        return { ok: false, settings: null }
+      }
+      return { ok: false, settings: null }
+    } finally {
+      clearTimeout(timer)
+    }
+  })()
+
+  inflightMap.set(key, run)
+  void run.finally(() => {
+    if (inflightMap.get(key) === run) {
+      inflightMap.delete(key)
+    }
+  })
+  return run
+}
+
 /**
- * Public uncached runtime configuration endpoint (`GET /shop/api/runtime-config`).
- * - Always returns HTTP 200 with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
- * - Fails closed to `{ crisp_enabled: false, crisp_website_id: null }` whenever the kill switch
- *   is active, the website ID is missing/invalid, upstream is unavailable/slow/5xx, or
- *   `homepage_settings` does not strictly set `crisp_enabled === true`.
+ * Unified public contact-channels resolver shared by:
+ * - `GET /shop/api/contact-channels` (primary storefront runtime endpoint)
+ * - `GET /shop/api/runtime-config` (thin Crisp compatibility alias)
+ * - `GET /shop/api/sms-rotation` (thin SMS rotation compatibility alias)
  */
-export async function handleRuntimeConfigQuery(
-  _request: Request,
+export async function resolveStorefrontContactChannels(
   options: RuntimeConfigBffOptions = {}
-): Promise<Response> {
+): Promise<StorefrontContactChannelsResponse> {
   const env = options.env ?? process.env
   const websiteId = resolveRuntimeCrispWebsiteId(env)
-  if (!websiteId) {
-    return disabledConfigResponse()
-  }
 
   const upstream = resolveBffUpstreamConfig(env)
   if (!upstream.ok) {
-    return disabledConfigResponse()
+    return buildFallbackContactChannelsResponse({ degraded: true })
   }
 
   const fetchImpl = options.fetchImpl ?? fetch
@@ -110,60 +220,96 @@ export async function handleRuntimeConfigQuery(
       ? Math.floor(options.maxResponseBytes)
       : MAX_RUNTIME_CONFIG_UPSTREAM_BYTES
 
-  const controller = new AbortController()
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, timeoutMs)
-  if (typeof timer.unref === 'function') {
-    timer.unref()
+  const result = await fetchUpstreamContactChannelsCoalesced(
+    upstream.config.backendUrl,
+    upstream.config.publishableKey,
+    fetchImpl,
+    timeoutMs,
+    maxBytes
+  )
+
+  if (!result.ok || !result.settings) {
+    return buildFallbackContactChannelsResponse({ degraded: true })
   }
 
-  try {
-    const response = await fetchImpl(
-      `${upstream.config.backendUrl}/store/legacy?action=homepage_settings`,
-      {
-        method: 'GET',
-        cache: 'no-store',
-        headers: {
-          'x-publishable-api-key': upstream.config.publishableKey,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
-      }
-    )
+  const effectiveOn = result.settings.crisp_enabled === true && websiteId !== null
+  return {
+    schema_version: 1,
+    crisp_enabled: effectiveOn,
+    crisp_website_id: effectiveOn ? websiteId : null,
+    channels: result.settings.channels,
+    surfaces: filterSurfacesByAvailability(
+      result.settings.surfaces,
+      result.settings.channels,
+      effectiveOn
+    ),
+    support: result.settings.support,
+  }
+}
 
-    if (!response.ok) {
-      return disabledConfigResponse()
-    }
+/**
+ * Unified public contact-channels endpoint (`GET /shop/api/contact-channels`).
+ * - Always HTTP 200 with `Cache-Control: no-store, max-age=0`, `Referrer-Policy: no-referrer`,
+ *   `X-Content-Type-Options: nosniff`, and zero `Set-Cookie`.
+ * - Fails closed on Crisp (`crisp_enabled: false, crisp_website_id: null`) and returns
+ *   a safe fallback operational payload with `degraded: true` on upstream/parse failure.
+ */
+export async function handleContactChannelsQuery(
+  _request: Request,
+  options: RuntimeConfigBffOptions = {}
+): Promise<Response> {
+  const resolved = await resolveStorefrontContactChannels(options)
+  return jsonBffResponse(resolved, {
+    status: 200,
+    extraHeaders: NO_STORE_STRICT_HEADERS,
+  })
+}
 
-    const payload = await readBoundedJson(response, maxBytes, {
-      signal: controller.signal,
-      isTimedOut: () => timedOut,
-    })
-
-    if (!extractCrispEnabledFromHomepageSettings(payload)) {
-      return disabledConfigResponse()
-    }
-
-    return jsonBffResponse(
-      {
-        crisp_enabled: true,
-        crisp_website_id: websiteId,
-      } satisfies StorefrontRuntimeConfig,
-      { status: 200 }
-    )
-  } catch (err) {
-    if (
-      timedOut ||
-      err instanceof UpstreamTimeoutError ||
-      err instanceof UpstreamResponseTooLargeError
-    ) {
-      return disabledConfigResponse()
-    }
+/**
+ * Thin compatibility projection (`GET /shop/api/runtime-config`) backed by the
+ * unified contact-channels resolver.
+ * - Preserves exact `{ crisp_enabled, crisp_website_id }` shape.
+ * - Preserves early zero-upstream-call short-circuit when `CRISP_ENABLED=false`
+ *   or Crisp Website ID is missing/invalid.
+ */
+export async function handleRuntimeConfigQuery(
+  _request: Request,
+  options: RuntimeConfigBffOptions = {}
+): Promise<Response> {
+  const env = options.env ?? process.env
+  const websiteId = resolveRuntimeCrispWebsiteId(env)
+  if (!websiteId) {
     return disabledConfigResponse()
-  } finally {
-    clearTimeout(timer)
   }
+
+  const resolved = await resolveStorefrontContactChannels(options)
+  if (!resolved.crisp_enabled || !resolved.crisp_website_id) {
+    return disabledConfigResponse()
+  }
+
+  return jsonBffResponse(
+    {
+      crisp_enabled: true,
+      crisp_website_id: resolved.crisp_website_id,
+    } satisfies StorefrontRuntimeConfig,
+    { status: 200 }
+  )
+}
+
+/**
+ * Thin `no-store` compatibility projection (`GET /shop/api/sms-rotation`) backed
+ * by the unified contact-channels resolver.
+ * - Preserves exact `{ enabled, cookie_days, numbers: [{ id, phone, display }] }` shape.
+ * - Zero cross-request cache, zero stale-while-revalidate, zero internal labels.
+ */
+export async function handleSmsRotationQuery(
+  _request: Request,
+  options: RuntimeConfigBffOptions = {}
+): Promise<Response> {
+  const resolved = await resolveStorefrontContactChannels(options)
+  const body = projectLegacySmsRotationFromContactChannels(resolved)
+  return jsonBffResponse(body, {
+    status: 200,
+    extraHeaders: NO_STORE_STRICT_HEADERS,
+  })
 }

@@ -18,13 +18,14 @@ export interface SmsConsentLinkConfig {
 const SUPPORT_EMAIL = 'support@365d4u.com'
 
 /**
- * Authoritative single static source of truth for all 365D4U storefront
- * customer contact channels (iMessage/SMS, WhatsApp, Phone, Email, Instagram,
- * and TCPA SMS Opt-In & Consent disclosures).
+ * Immutable protected contact constants for legal policies, 10DLC SMS consent
+ * disclosures, historical brand notices, payment/checkout recovery, and auth
+ * recovery copy. Operational storefront channels are resolved dynamically by
+ * `ContactChannelsProvider` and MUST NEVER mutate or override these constants.
  */
-export const SITE_CONTACT_CONFIG = {
-  imessageSms: {
-    id: 'sms',
+export const PROTECTED_CONTACT_CONFIG = Object.freeze({
+  imessageSms: Object.freeze({
+    id: 'sms' as const,
     label: 'iMessage / SMS',
     shortLabel: 'iMessage / SMS',
     displayValue: '+1 (929) 872-7151',
@@ -33,9 +34,9 @@ export const SITE_CONTACT_CONFIG = {
     external: false,
     helper:
       'Text our concierge via iMessage or SMS for custom quotes, sizing guidance, and order updates.',
-  },
-  whatsapp: {
-    id: 'whatsapp',
+  }),
+  whatsapp: Object.freeze({
+    id: 'whatsapp' as const,
     label: 'WhatsApp',
     shortLabel: 'WhatsApp',
     displayValue: '+1 (617) 309-7363',
@@ -44,9 +45,9 @@ export const SITE_CONTACT_CONFIG = {
     external: true,
     helper:
       'Direct WhatsApp messaging for custom quotes, design previews, and production videos.',
-  },
-  call: {
-    id: 'phone',
+  }),
+  call: Object.freeze({
+    id: 'phone' as const,
     label: 'Call Us',
     shortLabel: 'Phone Support',
     displayValue: '+1 (617) 309-7891',
@@ -55,15 +56,15 @@ export const SITE_CONTACT_CONFIG = {
     external: false,
     helper:
       'Call our client service line directly for urgent order assistance.',
-  },
-  smsConsent: {
+  }),
+  smsConsent: Object.freeze({
     label: 'SMS Opt-In & Consent',
-    href: '/sms-consent',
+    href: '/sms-consent' as const,
     tcpaNotice:
       'Message & data rates may apply. Reply STOP to opt out, HELP for help.',
-  } satisfies SmsConsentLinkConfig,
-  email: {
-    id: 'email',
+  } satisfies SmsConsentLinkConfig),
+  email: Object.freeze({
+    id: 'email' as const,
     label: 'Email Support',
     shortLabel: 'Email',
     displayValue: SUPPORT_EMAIL,
@@ -71,9 +72,9 @@ export const SITE_CONTACT_CONFIG = {
     external: false,
     helper:
       'Best for order inquiries, invoices, design files, and warranty requests.',
-  },
-  instagram: {
-    id: 'instagram',
+  }),
+  instagram: Object.freeze({
+    id: 'instagram' as const,
     label: 'Instagram Direct',
     shortLabel: 'Instagram',
     displayValue: '@365d4u',
@@ -81,8 +82,8 @@ export const SITE_CONTACT_CONFIG = {
     external: true,
     helper:
       'Share reference images and browse recent completed custom commissions.',
-  },
-} as const satisfies {
+  }),
+}) satisfies {
   readonly imessageSms: ContactChannelDefinition
   readonly whatsapp: ContactChannelDefinition
   readonly call: ContactChannelDefinition
@@ -92,8 +93,26 @@ export const SITE_CONTACT_CONFIG = {
 }
 
 /**
- * Ordered primary concierge channels displayed inside the global
- * bottom-right floating contact widget.
+ * Default static channel definitions & fallback metadata.
+ * Protected pages and recovery error messages bind to `PROTECTED_CONTACT_CONFIG`
+ * (aliased here for backwards-compatible static imports), whereas operational
+ * surfaces derive live values from `ContactChannelsProvider`.
+ */
+export const SITE_CONTACT_CONFIG = PROTECTED_CONTACT_CONFIG
+
+export const CONTACT_CHANNEL_DEFAULT_HELPERS: Readonly<
+  Record<ContactChannelDefinition['id'], string>
+> = Object.freeze({
+  sms: PROTECTED_CONTACT_CONFIG.imessageSms.helper,
+  whatsapp: PROTECTED_CONTACT_CONFIG.whatsapp.helper,
+  phone: PROTECTED_CONTACT_CONFIG.call.helper,
+  email: PROTECTED_CONTACT_CONFIG.email.helper,
+  instagram: PROTECTED_CONTACT_CONFIG.instagram.helper,
+})
+
+/**
+ * Default ordered primary concierge channels used as the initial deterministic
+ * fallback before live `ContactChannelsProvider` state resolves.
  */
 export const FLOATING_CONTACT_CHANNELS: readonly ContactChannelDefinition[] = [
   SITE_CONTACT_CONFIG.imessageSms,
@@ -107,6 +126,7 @@ export const FLOATING_CONTACT_SILENT_PREFIXES = [
   '/payit',
   '/account',
   '/cart',
+  '/tracking',
   '/_not-found',
 ] as const
 

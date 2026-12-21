@@ -90,7 +90,7 @@ export const config = {
   matcher: [
     '/pay/:token',
     '/payit/:number/:key',
-    '/((?!_next/|api/|shop/api/|account/api/|pay/|payit/|tracking/|checkout/callback|checkout/return|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$|.*\\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|eot|mp4|webm|ogg|mp3|pdf|txt|xml|json)$).*)',
+    '/((?!_next/|api/|shop/api/|account/api/|pay$|pay/|payit$|payit/|tracking$|tracking/|checkout$|checkout/|account/checkout-resume$|account/checkout-resume/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$|.*\\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|eot|mp4|webm|ogg|mp3|pdf|txt|xml|json)$).*)',
   ],
   runtime: 'nodejs',
 }

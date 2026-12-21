@@ -1,3 +1,5 @@
+import { OurServiceSupportPhrase } from '@/components/contact/DynamicContactSurfaces'
+
 /**
  * Refined 3-card trust & service band on `#f8f9fa` preserving the exact 1:1
  * layout and core copy without redundant system Emojis in card headings.
@@ -89,7 +91,7 @@ export function OurServiceSection() {
             Concierge Service &amp; Guaranteed Care
           </h3>
           <p className="m-0 text-[13px] md:text-[14px] text-[#555555] leading-relaxed">
-            Enjoy 1.5 years of free warranty and 24/7 online support — premium service that keeps your jewelry shining beyond delivery
+            Enjoy 1.5 years of free warranty and <OurServiceSupportPhrase /> — premium service that keeps your jewelry shining beyond delivery
           </p>
         </div>
       </div>

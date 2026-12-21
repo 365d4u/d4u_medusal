@@ -5,7 +5,7 @@ import { Mail, MessageSquare, ShieldCheck } from 'lucide-react'
 import { EditorialSection } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
 import { SmsConsentForm } from '@/components/editorial/SmsConsentForm'
-import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
+import { PROTECTED_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import { SMS_CONSENT_DISCLOSURES } from '@/content/pages/legal'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
@@ -117,26 +117,26 @@ export default function SmsConsentPage() {
                 Questions about your messaging preferences or an active custom jewelry
                 order? Email us at{' '}
                 <TrackedContactLink placement="sms_consent"
-                  href={SITE_CONTACT_CONFIG.email.href}
+                  href={PROTECTED_CONTACT_CONFIG.email.href}
                   className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
                 >
-                  {SITE_CONTACT_CONFIG.email.displayValue}
+                  {PROTECTED_CONTACT_CONFIG.email.displayValue}
                 </TrackedContactLink>
                 , text us via iMessage / SMS at{' '}
                 <TrackedContactLink placement="sms_consent"
-                  href={SITE_CONTACT_CONFIG.imessageSms.href}
+                  href={PROTECTED_CONTACT_CONFIG.imessageSms.href}
                   className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
                 >
-                  {SITE_CONTACT_CONFIG.imessageSms.displayValue}
+                  {PROTECTED_CONTACT_CONFIG.imessageSms.displayValue}
                 </TrackedContactLink>
                 , or message us on WhatsApp at{' '}
                 <TrackedContactLink placement="sms_consent"
-                  href={SITE_CONTACT_CONFIG.whatsapp.href}
+                  href={PROTECTED_CONTACT_CONFIG.whatsapp.href}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="font-medium text-[#0B0B0B] underline decoration-[#B5B0A6] underline-offset-4 hover:decoration-[#0B0B0B] transition-colors"
                 >
-                  {SITE_CONTACT_CONFIG.whatsapp.displayValue}
+                  {PROTECTED_CONTACT_CONFIG.whatsapp.displayValue}
                 </TrackedContactLink>
                 .
               </p>

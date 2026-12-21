@@ -7,6 +7,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import * as contactConfig from '../src/content/pages/contact-config.ts'
+import * as contactChannelsLib from '../src/lib/contact-channels.ts'
 
 import nextConfig from '../next.config.ts'
 import * as siteAssets from '../src/lib/site-assets.ts'
@@ -1367,6 +1368,9 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
           React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
       },
       '@/content/pages/contact-config': contactConfig,
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => contactChannelsLib.DEFAULT_CONTACT_CHANNELS_VIEW,
+      },
       '@/lib/site-assets': siteAssets,
       '@/lib/site-header-layout': siteHeaderLayout,
       '@/lib/payment-methods-registry': paymentMethodsRegistry,
