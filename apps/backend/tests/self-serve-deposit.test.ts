@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { startSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
+import { cardDetail } from '../src/lib/customization-http'
 import { fixture } from './customization-fixture'
 import { createHmac } from 'node:crypto'
 import { feishuSender } from '../src/adapters/custom-outbox-feishu'
@@ -27,6 +28,26 @@ async function depositFixture(t: TestContext) {
   })
   return { ...setup, submit }
 }
+
+test('deposit checkout exposes only the product preview and still works without one', async t => {
+  const { rt, pg, submit } = await depositFixture(t)
+  const { card_token, draft_id } = await submit('preview', { notes: 'private brief' })
+  const read = async () => await cardDetail(rt, {
+    actor: { type: 'card', id: 'token-holder' }, id: card_token, body: {},
+  }) as Row
+  await pg.exec('CREATE TEMP TABLE image(product_id text, id text, url text, rank int, deleted_at timestamptz)')
+  const original = await read()
+  assert.equal(original.items[0].thumbnail, undefined)
+  await pg.exec("INSERT INTO image VALUES ('one','i','https://example.test/catalog.jpg',0,null)")
+  assert.equal((await read()).items[0].thumbnail, 'https://example.test/catalog.jpg')
+  await pg.query(`UPDATE d4u_custom_order SET spec_json=spec_json || $2::jsonb WHERE id=$1`,
+    [draft_id, JSON.stringify({ thumbnail: 'https://example.test/initial.jpg', reference_image_urls: ['private'] })])
+  const preview = await read()
+  assert.deepEqual(preview, { ...original, items: [{ ...original.items[0], thumbnail: 'https://example.test/initial.jpg' }] })
+  assert.doesNotMatch(JSON.stringify(preview), /private/)
+  await pg.exec('DROP TABLE image')
+  assert.deepEqual(await read(), original)
+})
 
 test('self-serve validates the account, rolls back a failed card and snapshots each customer/product/key independently', async t => {
   const { rt, pg } = await depositFixture(t)

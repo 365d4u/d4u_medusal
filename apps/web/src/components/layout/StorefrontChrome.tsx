@@ -19,12 +19,7 @@ export interface StorefrontChromeProps {
   children: ReactNode
 }
 
-/**
- * Wraps the global storefront chrome (`SiteHeader` + `SiteFooter`) and suppresses
- * it cleanly during both SSR and client hydration ONLY on `/account/login`, where
- * the standalone full-viewport (`100dvh`) Atelier login shell renders instead.
- * Shared invoices use the compact order-payment header without storefront overlays.
- */
+// Invoices share the storefront navigation and footer, but keep overlays off the payment form.
 export function StorefrontChrome({
   announcement,
   announcements,
@@ -33,10 +28,8 @@ export function StorefrontChrome({
 }: StorefrontChromeProps) {
   const pathname = usePathname()
   const maskSensitiveRoute = isSensitivePrivacyRoute(pathname)
-  if (/^\/payit\/\d+\/[^/]+\/?$/.test(pathname) || (pathname.startsWith('/pay/') && isUnifiedInvoiceToken(pathname.split('/')[2]))) {
-    return <>{children}</>
-  }
-
+  const invoice = /^\/payit\/\d+\/[^/]+\/?$/.test(pathname) ||
+    (pathname.startsWith('/pay/') && isUnifiedInvoiceToken(pathname.split('/')[2]))
   const standalone = isStandaloneAuthPath(pathname)
 
   return (
@@ -60,10 +53,12 @@ export function StorefrontChrome({
           </div>
         </>
       )}
-      <FloatingContactWidget>
-        <StatementVideo />
-        <DailyShipmentsToast />
-      </FloatingContactWidget>
+      {!invoice && (
+        <FloatingContactWidget>
+          <StatementVideo />
+          <DailyShipmentsToast />
+        </FloatingContactWidget>
+      )}
       {!standalone && <SiteFooter />}
     </>
   )

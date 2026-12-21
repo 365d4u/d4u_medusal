@@ -22,7 +22,6 @@ test('order notes follow staff order access while draft aliases stay private', a
   })
   await nativeReadFixture(db)
   await db.exec(`CREATE TABLE "user"(id text PRIMARY KEY, email text, first_name text, last_name text, deleted_at timestamptz);
-    ALTER TABLE payment ADD amount numeric, ADD canceled_at timestamptz;
     ALTER TABLE "order" ADD billing_address_id text;
     CREATE TABLE d4u_custom_order(medusa_order_id text, deleted_at timestamptz);
     ALTER TABLE d4u_content_record ADD PRIMARY KEY(id), ADD UNIQUE(key), ADD created_at timestamptz, ADD updated_at timestamptz;

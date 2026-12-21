@@ -10,6 +10,12 @@ import styles from './InvoiceReceipt.module.css'
 const paidDate = new Intl.DateTimeFormat('en-US', {
   month: 'short', day: 'numeric', year: 'numeric', timeZone: 'Asia/Shanghai',
 })
+const paidClock = new Intl.DateTimeFormat('en-GB', {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai',
+})
+function receiptTime(value: number) {
+  return <time dateTime={new Date(value).toISOString()}>{paidDate.format(value)} {paidClock.format(value)} (UTC+8)</time>
+}
 const countries = new Intl.DisplayNames(['en-US'], { type: 'region' })
 const paymentLabels = new Map([
   ['pp_paypal_paypal', 'PayPal'],
@@ -41,6 +47,7 @@ function BillingAddress({ address }: { address?: InvoiceAddress | null }) {
 export function InvoiceReceipt({ invoice }: { invoice: PublicInvoiceView }) {
   const payment = invoice.receipt_payment
   const paidAt = Date.parse(payment?.paid_at ?? '')
+  const heldAt = Date.parse(payment?.held_at ?? '')
   const method = payment && (paymentLabels.get(payment.provider_id) ?? installmentMethod(payment.provider_id))
   const total = formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)
 
@@ -51,8 +58,12 @@ export function InvoiceReceipt({ invoice }: { invoice: PublicInvoiceView }) {
         <p className={styles.thanks}>Thank you. Your order has been received.</p>
         <dl className={styles.summary}>
           <div className={styles.highlight}><dt>Order #:</dt><dd>{invoice.display_id}</dd></div>
-          {Number.isFinite(paidAt) && (
-            <div><dt>Paid Date:</dt><dd><time dateTime={new Date(paidAt).toISOString()}>{paidDate.format(paidAt)}</time></dd></div>
+          {Number.isFinite(heldAt) && heldAt < paidAt && (
+            <div><dt>On Hold:</dt><dd>{receiptTime(heldAt)}</dd></div>
+          )}
+          {Number.isFinite(paidAt) && (payment?.time_basis === 'receipt_received_at'
+            ? <div><dt>Payment successful:</dt><dd>{receiptTime(paidAt)}</dd></div>
+            : <div><dt>Paid Date:</dt><dd><time dateTime={new Date(paidAt).toISOString()}>{paidDate.format(paidAt)}</time></dd></div>
           )}
           <div><dt>Total:</dt><dd data-testid="invoice-receipt-total">{total}</dd></div>
           {invoice.email && (

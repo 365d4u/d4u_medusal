@@ -1592,8 +1592,10 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.goto(sharePath)
     await page.getByTestId('invoice-pay-button').waitFor()
     assert.equal(page.url(), origin + sharePath)
-    assert.equal(await page.locator('footer').count(), 0)
-    assert.equal(await page.locator('#invoice-navigation').count(), 1)
+    assert.equal(await page.getByTestId('header-main-nav').count(), 1)
+    assert.equal(await page.locator('footer').count(), 1)
+    assert.equal(await page.locator('#invoice-navigation').count(), 0)
+    assert.equal(await page.getByTestId('footer-payment-badges').count(), 1)
     const unpaidText = await page.locator('main').innerText()
     assert.match(unpaidText, /Custom Engraving Adjustment/)
     assert.match(unpaidText, /\$120\.50/)
@@ -1606,6 +1608,10 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
   })
 
   it('Item 347: renders clean single custom deposit checkout without internal UUIDs, redundant badges, or idle Refresh Status', async () => {
+    await page.route('https://img.365d4u.com/test-ring.svg', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="20"/></svg>',
+    }))
     const token = 'tok_item347_single_deposit_01'
     const internalCardNo = '550e8400-e29b-41d4-a716-446655440000'
     const internalOrderNo = 'CO_550e8400-e29b-41d4-a716-446655440001'
@@ -1614,6 +1620,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       target_type: 'custom_draft',
       item_kind: 'new_draft_deposit',
       custom_order_id: 'co_item347_deposit_01',
+      thumbnail: 'https://img.365d4u.com/test-ring.svg',
       custom_order_no: internalOrderNo,
       label: 'Bespoke Oval Solitaire Ring',
       amount_cents: 10000,
@@ -1641,6 +1648,14 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.getByRole('heading', { name: 'Your Piece', level: 2 }).waitFor()
 
     const itemCard = page.getByTestId(`card-item-${depositItem.custom_order_id}`)
+    const thumbnail = itemCard.locator('img')
+    await thumbnail.waitFor()
+    await thumbnail.evaluate((img: HTMLImageElement) => img.decode())
+    await page.setViewportSize({ width: 375, height: 812 })
+    assert.ok(await itemCard.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await page.setViewportSize({ width: 1440, height: 960 })
+    assert.equal(await thumbnail.getAttribute('src'), depositItem.thumbnail)
+    assert.equal(await thumbnail.getAttribute('referrerpolicy'), 'no-referrer')
     assert.equal(await itemCard.locator('input[type="checkbox"]').count(), 0)
     assert.equal(
       await page.getByRole('button', { name: 'Refresh Status' }).count(),

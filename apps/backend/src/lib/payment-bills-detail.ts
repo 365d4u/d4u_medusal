@@ -2,6 +2,7 @@ import { MedusaError } from '@medusajs/framework/utils'
 import type { Row } from '../modules/customization/store'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { database } from '../modules/payment-shared/security'
+import { oceanPaidTimeSql, oceanHeldTimeSql } from '../modules/payment-shared/ocean-payment-time'
 import type { PaymentBillAttempt, PaymentBillAuditValue, PaymentBillDetail } from '../shared/contracts'
 import { invoiceHistory, invoiceNotifications, paymentDetails } from './invoice-reporting'
 import { selectedBills, type BillAccess } from './payment-bills-query'
@@ -73,10 +74,12 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
   }
   const collection = [row.payload.payment_collection_id]
   const [sessions,payments,captures,refunds,notifications,history,names] = await Promise.all([
-    db.query(`SELECT s.*,r.payload AS receipt FROM payment_session s LEFT JOIN d4u_content_record r
+    db.query(`SELECT s.*,r.payload AS receipt,${oceanHeldTimeSql('s')} AS held_at
+      FROM payment_session s LEFT JOIN d4u_content_record r
       ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL
       WHERE s.payment_collection_id=$1 ORDER BY s.created_at DESC,s.id`,collection),
-    db.query(`SELECT p.*,r.payload AS receipt FROM payment p LEFT JOIN d4u_content_record r
+    db.query(`SELECT p.*,r.payload AS receipt,${oceanPaidTimeSql} AS callback_at
+      FROM payment p LEFT JOIN d4u_content_record r
       ON r.key='ocean-receipt:'||coalesce(p.payment_session_id,p.data#>>'{binding,session_id}') AND r.deleted_at IS NULL
       WHERE p.payment_collection_id=$1 ORDER BY p.created_at DESC,p.id`,collection),
     db.query(`SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id
@@ -97,6 +100,7 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
   detail.no_ocean_limit = row.info.no_ocean_limit===true
   detail.attempts = sessions.rows.map(attempt)
   detail.payments = payments.rows.map(attempt)
+  detail.receipt_events = callbackEvents(sessions.rows,payments.rows)
   detail.ocean_verified_receipt = [...detail.payments,...detail.attempts].find(p=>p.receipt)?.receipt ?? null
   detail.captures = captures.rows.map(c=>({id:c.id,payment_id:c.payment_id,amount_cents:cents(c.amount),created_at:iso(c.created_at)}))
   detail.refunds = refunds.rows.map(r=>({id:r.id,payment_id:r.payment_id,status:r.status,note:text(r.note),
@@ -108,4 +112,22 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
     before_value:auditValue(h.before_value),after_value:auditValue(h.after_value)}))
   detail.audit_next_cursor = text(history.next_cursor)
   return detail
+}
+
+// Native receipt events are separate from Medusa's immutable capture audit.
+export function callbackEvents(sessions: Row[], payments: Row[]): PaymentBillDetail['receipt_events'] {
+  const events: PaymentBillDetail['receipt_events'] = []
+  for (const s of sessions) {
+    if (!s.held_at || !s.receipt?.payment_id) continue
+    if (String(s.receipt.payment_status)==='1' && !payments.some(p=>p.callback_at && new Date(p.callback_at)>new Date(s.held_at) &&
+      p.payment_session_id===s.id && p.receipt?.payment_id===s.receipt.payment_id)) continue
+    events.push({state:'pending',method:s.provider_id,transaction_id:s.receipt.payment_id,
+      amount_cents:cents(s.amount),created_at:iso(s.held_at),time_basis:'receipt_received_at'})
+  }
+  for (const p of payments) {
+    if (!p.callback_at || !p.receipt?.payment_id) continue
+    events.push({state:'captured',method:p.provider_id,transaction_id:p.receipt.payment_id,
+      amount_cents:cents(p.amount),created_at:iso(p.callback_at),time_basis:'receipt_received_at'})
+  }
+  return events.sort((a,b)=>(a.created_at??'').localeCompare(b.created_at??''))
 }

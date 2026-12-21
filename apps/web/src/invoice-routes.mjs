@@ -15,6 +15,8 @@ export default {
     )
     if (!slash) throw new Error('Check the Next.js trailing slash redirect before releasing invoice links.')
     const guardedTrailingSlashPatterns = [
+      // The production proxy redirects /cart to /cart/. Serve that URL without redirecting back.
+      '/cart/$',
       '/payit/[^/]+/[^/]+/$',
       '/checkout/order-pay/[^/]+/$',
       '/pay/inv_[a-z0-9]{1,11}[.][a-z0-9_-]{24}/$',

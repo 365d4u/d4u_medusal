@@ -155,8 +155,8 @@ export default function ShippingPolicyPage() {
             title="Important Advisory on UPS Free Shipping & Customs Clearance"
           >
             <p className="m-0">
-              <strong>UPS Free Shipping Delay Notice:</strong> UPS Free Shipping (orders over
-              $300) is currently experiencing significant delays (several weeks) due to
+              <strong>UPS Free Shipping Delay Notice:</strong> UPS Free Shipping (orders of
+              $300 or more) is currently experiencing significant delays (several weeks) due to
               limited flight availability and customs clearance issues. We strongly recommend
               choosing an upgraded FedEx ($25) or DHL ($28) shipping option instead. If you
               choose the Free Shipping option, any shipping delays, package loss, or

@@ -10,17 +10,26 @@ export interface ShippingRateRow {
   advisory?: boolean
 }
 
+const UPS_FREE_SHIPPING = {
+  service: 'Free Shipping',
+  carrier: 'UPS',
+  fee: 'Free',
+  transitTime: '9–15 business days',
+  notes:
+    'Currently experiencing significant delays (several weeks) due to limited flight availability and customs clearance issues. Upgraded shipping strongly recommended.',
+  advisory: true,
+} as const
+
 export const US_SHIPPING_RATES: readonly ShippingRateRow[] = [
   {
-    orderValue: 'Over $300',
-    service: 'Free Shipping',
-    carrier: 'UPS',
-    fee: 'Free',
-    transitTime: '9–15 business days',
+    ...UPS_FREE_SHIPPING,
+    orderValue: '$300–$500',
     signature: 'Available if requested',
-    notes:
-      'Currently experiencing significant delays (several weeks) due to limited flight availability and customs clearance issues. Upgraded shipping strongly recommended.',
-    advisory: true,
+  },
+  {
+    ...UPS_FREE_SHIPPING,
+    orderValue: 'Over $500',
+    signature: 'Required upon delivery',
   },
   {
     orderValue: 'Over $300',

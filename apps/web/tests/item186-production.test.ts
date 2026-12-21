@@ -148,6 +148,17 @@ async function proxied(method: string, path: string) {
 }
 
 describe('Production Next behind the shop reverse proxy', () => {
+  it('serves the cart directly after the proxy adds a trailing slash', async () => {
+    for (const path of ['/cart', '/cart/', '/cart/?ref=bag']) {
+      const res = await proxied('GET', path)
+      assert.equal(res.statusCode, 200, path)
+      assert.equal(res.headers.location, undefined)
+      assert.match(res.headers['content-type'], /text\/html/)
+      assert.match(res.headers['cache-control'], /no-store/)
+      assert.equal(res.headers['x-robots-tag'], 'noindex, nofollow')
+    }
+  })
+
   it('temporarily redirects bare /pay to custom orders without forwarding query parameters', async () => {
     for (const path of ['/pay', '/pay?ref=unused']) {
       const res = await proxied('GET', path)
@@ -183,6 +194,7 @@ describe('Production Next behind the shop reverse proxy', () => {
 
   for (const path of [
     '/shop/?q=a%20b&x=2&x=3', '/product/example/', '/vendor/oceanpayment-0e7a4e5cebd8.js/',
+    '/cart/items/', '/account/api/cart/', '/checkout/',
     '/account/profile/', '/account/login/', '/_next/static/test.js/', '/_next/image/', '/favicon.ico/',
   ]) {
     it(`GET ${path} keeps the native relative 308`, async () => {
@@ -374,7 +386,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 } }
     const held = { body: { invoice: { ...order, status: 'on_hold' } } }
     const confirmed = { body: { invoice: {
-      ...order, status: 'paid', receipt_payment: { provider_id: klarna, paid_at: '2026-12-20T06:00:17Z' },
+      ...order, status: 'paid', receipt_payment: { provider_id: klarna, time_basis: 'receipt_received_at',
+        held_at: '2026-12-20T05:00:59.951Z', paid_at: '2026-12-20T06:00:17.200Z' },
     } } }
     replies.push(held, held, confirmed, confirmed)
     const connection = page.waitForResponse(r => r.url().endsWith('/events') && r.ok())
@@ -395,6 +408,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     notifyStatus('paid')
     await receipt.waitFor()
     assert.equal(page.url(), origin + thankYou)
+    const timeline = await receipt.locator('dl').innerText()
+    assert.match(timeline, /On Hold:\s*Dec 20, 2026 13:00:59 \(UTC\+8\)/)
+    assert.match(timeline, /Payment successful:\s*Dec 20, 2026 14:00:17 \(UTC\+8\)/)
     assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET'])
   })
 
