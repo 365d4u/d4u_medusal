@@ -84,7 +84,11 @@ test('Card replay checks selection, amounts, channel, mode, method and actor; no
   await assert.rejects(settle({ note: 'cash', payment_provider: 'manual_recorded' }, clerk), { httpStatus: 403 })
   assert.equal(verify.mock.callCount(), 1)
   const view = await cardDetail(rt, { actor: holder, id: issued.access_token, body: {} }) as Row
-  assert.deepEqual(view, receipt.card)
+  assert.deepEqual(view, { ...receipt.card, receipt: { ...receipt.card.receipt,
+    tracking_purchases: receipt.receipts.map((r: Row) => ({
+      event_id: 'cst_pay_' + r.tranche_id, value_cents: 200, currency: 'USD', content_ids: [r.order.sku],
+    })),
+  } })
   assert.equal(view.suggested_total_cents, 600)
   assert.equal(view.status, 'paid')
   assert.equal(view.settled_total_cents, 400)

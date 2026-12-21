@@ -176,7 +176,13 @@ medusaIntegrationTestRunner({
       const tranches = (await db.query('SELECT * FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [result.draft_id])).rows
       expect(tranches).toHaveLength(1)
       expect(tranches[0]).toMatchObject({ payment_card_id: result.card_id, amount_cents: 12500, status: 'captured' })
-      expect((await api.get('/store/custom-orders/' + result.draft_id, member)).data.remaining_balance_cents).toBe(83500)
+      const invoiceNumber = 'INV-'+native.display_id
+      expect(invoiceNumber).toMatch(/^INV-\d+$/)
+      expect(settled.data.receipt.items[0].order_no).toBe(invoiceNumber)
+      expect((await api.get(card, store)).data.receipt.items[0].order_no).toBe(invoiceNumber)
+      expect((await api.get('/store/custom-orders/' + result.draft_id, member)).data).toMatchObject({
+        remaining_balance_cents:83500,order:{order_no:invoiceNumber},
+      })
       for (const response of [await api.get('/store/custom-orders', member), await api.get('/admin/custom-orders', admin)])
         expect(response.data.orders).toContainEqual(expect.objectContaining({ id: result.draft_id, paid_total_cents: 12500, status: 'active' }))
       const events = (await db.query('SELECT * FROM d4u_custom_outbox_event WHERE aggregate_id IN ($1,$2)', [result.draft_id, result.card_id])).rows
@@ -201,7 +207,8 @@ medusaIntegrationTestRunner({
       expect(await dispatch()).toBe(0)
       expect(sent).toHaveLength(2)
       for (const body of sent) {
-        expect(body).toContain(result.draft_number)
+        expect(body).toContain(invoiceNumber)
+        expect(body).not.toContain(result.draft_number)
         expect(body).toContain('125.00 USD')
         expect(body).toContain(design.title)
         expect(body).not.toContain(result.card_token)
@@ -210,8 +217,8 @@ medusaIntegrationTestRunner({
       expect(sent.some(body=>body.includes('收到新的高定自助定金'))).toBe(true)
 
       const bill = (await api.get('/admin/payment-bills/self_serve_deposit/'+result.draft_id,admin)).data
-      expect(bill).toMatchObject({display_number:result.draft_number,customer_name:'Dee Lee',pdf_available:false,
-        captured_cents:12500,net_cents:12500,self_serve_deposit:{reference_product_title:design.title,
+      expect(bill).toMatchObject({display_number:invoiceNumber,customer_name:'Dee Lee',pdf_available:false,
+        captured_cents:12500,net_cents:12500,self_serve_deposit:{custom_order_no:result.draft_number,reference_product_title:design.title,
           reference_product_sku:expect.stringMatching(/^published-[78]$/),reference_product_handle:design.handle,
           reference_product_thumbnail_url:design.thumbnail,customer_email:customer.email,customer_phone:'+12125550123',
           customization_notes:'Round stone',preferred_contact:'Email',size_note:'7',metal_preference:'Gold'}})
@@ -225,9 +232,10 @@ medusaIntegrationTestRunner({
         const viewer = {headers:{authorization:'Bearer '+token},validateStatus:()=>true}
         for (const prefix of ['/admin/order-center','/admin/order-center/orders']) {
           const list = await api.get(prefix+'?order_kind=custom&source=storefront_self_serve',viewer)
-          expect(list.data).toMatchObject({count:1,orders:[{order_id:native.id,source:'storefront_self_serve'}]})
+          expect(list.data).toMatchObject({count:1,orders:[{order_id:native.id,order_no:invoiceNumber,source:'storefront_self_serve'}]})
           const detail = await api.get(prefix+'/'+native.id,viewer)
-          expect(detail.data.order.order_no).toBe(result.draft_number)
+          expect(detail.data.order.order_no).toBe(invoiceNumber)
+          expect(detail.data.order.aliases).toContainEqual({source:'custom_number',value:result.draft_number})
           if (page!=='custom-orders') expect(detail.data.order.allowed_actions).toEqual([])
         }
       }

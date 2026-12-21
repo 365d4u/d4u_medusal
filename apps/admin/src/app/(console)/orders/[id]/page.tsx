@@ -34,6 +34,7 @@ import {
   type OrderCenterDetailWithFinance,
 } from '@/lib/phase4-orders-api'
 import {
+  customOrderIdentity,
   isMatchingCustomDetailForOrder,
   isMatchingDepositBillForOrder,
 } from '@/lib/payment-bills-helpers'
@@ -129,7 +130,7 @@ export default function OrderDetailPage() {
           if (!active || controller.signal.aborted) return
 
           let issue: SupplementaryOrderLoadIssue = null
-          const expected = { orderId, customOrderId: authCustomId || '', orderNo: oc.order_no }
+          const expected = customOrderIdentity(oc, authCustomId || '')
 
           if (shouldFetchDeposit) {
             if (depRes.status === 'fulfilled' && depRes.value) {

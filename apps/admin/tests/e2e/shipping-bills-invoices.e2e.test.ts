@@ -1788,12 +1788,12 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
 
   await new Promise<void>(resolve => mockServer.listen(mockPort, '127.0.0.1', () => resolve()))
 
-  const nextBin = path.join(ADMIN_ROOT, 'node_modules/.bin/next')
+  const nextBin = path.join(ADMIN_ROOT, 'node_modules/next/dist/bin/next')
   let nextProc: ChildProcess | null = null
   const browser = await chromium.launch({ headless: true })
 
   try {
-    nextProc = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(adminPort)], {
+    nextProc = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(adminPort)], {
       cwd: ADMIN_ROOT,
       env: {
         ...process.env,
@@ -1976,6 +1976,7 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
     await t.test('3. Tab 3: Manual Invoices summary, create with UUID Idempotency-Key retry, detail edit with 409 refresh, resend, void', async () => {
       await page.click('[data-testid="tab-manual-invoices"]')
       await page.waitForSelector('[data-testid="manual-invoices-table"]')
+      assert.match(await page.getByTestId('manual-invoice-row-9102').innerText(), /INV-9102/)
 
       // Verify summary strip
       assert.equal(await page.locator('[data-testid="manual-invoices-paid-count"]').textContent(), '1')
@@ -2062,7 +2063,7 @@ test('Item 282 Admin E2E: 3-Tab Payment & Billing Workbench + Order Drawers Soft
         await row.getByText(label).waitFor()
         await row.click()
         const sheet = page.getByTestId('manual-invoice-detail-sheet')
-        await sheet.getByRole('heading', { name: '#' + number }).locator('..').getByText(label).waitFor()
+        await sheet.getByRole('heading', { name: 'INV-' + number }).locator('..').getByText(label).waitFor()
         for (const action of ['edit-email-input', 'edit-note-input', 'save-contact-btn', 'resend-btn', 'void-btn']) {
           const control = sheet.getByTestId('manual-invoice-' + action)
           if (editable) assert.ok(await control.isEnabled())

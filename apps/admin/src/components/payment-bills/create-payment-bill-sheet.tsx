@@ -27,6 +27,7 @@ import {
 } from '@/lib/shipping-bills-helpers'
 import {
   billStatusTone,
+  formatBillNumber,
   translateBillStatus,
 } from '@/lib/payment-bills-helpers'
 import { useAdminI18n } from '@/lib/i18n'
@@ -357,9 +358,8 @@ export function CreatePaymentBillSheet({
         setPendingRecovery(prev => (prev?.key === idempotencyKey ? null : prev))
       }
 
-      toast.success(
-        t(`已创建支付账单 #${invoice.display_id}`, `Created payment bill #${invoice.display_id}`)
-      )
+      const billNumber = formatBillNumber('medusa_invoice', invoice.display_id)
+      toast.success(t(`已创建支付账单 ${billNumber}`, `Created payment bill ${billNumber}`))
       onCreated(invoice)
 
       // P1-3: If the open drawer STILL represents this exact submission intent (including Back -> Forward reopen!),
@@ -474,7 +474,7 @@ export function CreatePaymentBillSheet({
                     <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                     <div>
                       <div className="text-sm font-semibold text-foreground tabular-nums">
-                        {t(`账单 #${receipt.displayId}`, `Bill #${receipt.displayId}`)}
+                        {t('账单', 'Bill')} {formatBillNumber('medusa_invoice', receipt.displayId)}
                       </div>
                       <div className="text-xs text-muted-foreground mt-0.5 tabular-nums">
                         {authDetail

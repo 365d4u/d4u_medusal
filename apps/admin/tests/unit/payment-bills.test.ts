@@ -8,12 +8,14 @@ import { resolveNavPermissions } from '../../src/lib/permissions.ts'
 import { translateStaffPage } from '../../src/lib/phase3-api.ts'
 import {
   billStatusTone,
+  customOrderIdentity,
   displayOrUnfilled,
   encodeBillQueryParam,
   extractAuditDiffEntries,
   formatAuditEventTitle,
   formatAuditFieldValue,
   formatBillMoneyOrDash,
+  formatBillNumber,
   formatPaymentBillPdfError,
   formatPaymentBillsError,
   formatShanghaiDateTime,
@@ -710,6 +712,11 @@ test('Codex P1-1, P1-3, P2-2, P2-3 regressions: selection pruning, 401 returnTo 
     else process.env.NEXT_PUBLIC_BASE_PATH = prevBasePath
   }
 
+  assert.equal(formatBillNumber('medusa_invoice', 200169), 'INV-200169')
+  assert.equal(formatBillNumber('self_serve_deposit', 'INV-200175'), 'INV-200175')
+  assert.equal(formatBillNumber('self_serve_deposit', 'CO_internal'), '—')
+  assert.equal(formatBillNumber('woo_legacy', '189760'), '#189760')
+
   // P2-2: Strict ownership checks reject mismatched linked deposit bill or custom order detail
   const validBill = {
     source: 'self_serve_deposit' as const,
@@ -720,6 +727,16 @@ test('Codex P1-1, P1-3, P2-2, P2-3 regressions: selection pruning, 401 returnTo 
       custom_order_no: 'CO_20261220_0001',
     },
   } as unknown as import('@d4u/contracts').PaymentBillDetail
+  const expected = customOrderIdentity({
+    order_id: 'order_ss_001',
+    order_no: 'INV-200175',
+    aliases: [{ source: 'custom_number', value: 'CO_20261220_0001' }],
+  }, 'co_ss_001')
+  assert.equal(isMatchingDepositBillForOrder(validBill, expected), true)
+  assert.equal(isMatchingCustomDetailForOrder({
+    order: { id: 'co_ss_001', medusa_order_id: 'order_ss_001', order_no: 'CO_20261220_0001' },
+  }, expected), true)
+  assert.equal(isMatchingDepositBillForOrder(validBill, { ...expected, orderNo: 'CO_wrong' }), false)
   assert.equal(
     isMatchingDepositBillForOrder(validBill, {
       orderId: 'order_ss_001',

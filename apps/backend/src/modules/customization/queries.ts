@@ -1,6 +1,7 @@
 import { summary } from './order-center'
 import { authoritativeOrder, internalAccess } from './order-authority'
 import { purchaseEventId, recentCapture } from '../../lib/tracking/authoritative'
+import { depositOrderNumbers } from '../../lib/deposit-bill'
 import { purchaseSignals, cardTargetType, paymentTargetId } from '../../shared/contracts'
 import { crmCustomerFilter } from './crm'
 import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO, PublicPaymentCard, PaymentCardReceipt } from '../../shared/contracts'
@@ -38,6 +39,14 @@ export function publicOrder(o: CustomOrder) {
     product_total_cents, shipping_fee_cents, paid_total_cents, refunded_total_cents, version,
     shipping_carrier, tracking_number, tracking_url, shipped_at, completed_at }
 }
+
+// Only format outward reads. publicOrder and publicCard also build immutable ledger snapshots.
+async function customerOrders(db: Connection, customerId: string, orders: CustomOrder[]) {
+  const ids = orders.filter(o=>o.source==='storefront_self_serve' && o.medusa_order_id).map(o=>o.id)
+  const numbers = await depositOrderNumbers(db,customerId,ids)
+  return orders.map(o=>({ ...publicOrder(o), order_no:numbers.get(o.id) ?? o.order_no }))
+}
+
 // V1 cards stored the captured amounts in their per-order payment events. Their execution-time Ocean policy was not recorded.
 function publicShippingItem(item: Row) {
   const { shipping_fee_bill_id, bill_no, source_order_type, source_order_id, source_order_no, original_shipping_method, requested_shipping_method } = item
@@ -100,9 +109,18 @@ export function paidCardReceipt(card: PaymentCard): PaymentCardReceipt | null {
     }),
   }
 }
-export function requirePaidReceipt(card: PaymentCard) {
+async function numberDepositReceipt(db: Connection, card: PaymentCard, receipt: PaymentCardReceipt | null) {
+  const [item] = card.items_json
+  if (card.source==='storefront_self_serve' && card.items_json.length===1 && item.custom_order_id &&
+      receipt?.items.length===1 && receipt.items[0].order_no===item.custom_order_no) {
+    const numbers = await depositOrderNumbers(db,card.customer_id,[item.custom_order_id])
+    receipt.items[0].order_no = numbers.get(item.custom_order_id) ?? '—'
+  }
+}
+export async function requirePaidReceipt(db: Connection, card: PaymentCard) {
   const receipt = paidCardReceipt(card)
   if (!receipt) throw new CustomizationError(503, 'RECEIPT_UNAVAILABLE', 'Payment receipt unavailable')
+  await numberDepositReceipt(db,card,receipt)
   return receipt
 }
 export function publicCard(c: PaymentCard, snapshotStatus = c.status): PublicPaymentCard {
@@ -125,6 +143,7 @@ export function publicCard(c: PaymentCard, snapshotStatus = c.status): PublicPay
 // reference images or the generic fulfillment SKU to a shared-link holder.
 export async function checkoutCard(db: Connection, card: PaymentCard) {
   const view = publicCard(card)
+  if (view.receipt) await numberDepositReceipt(db, card, view.receipt)
   if (view.effective_status !== 'open') return view
   const ids = view.items.flatMap(item => item.item_kind === 'new_draft_deposit' ? [item.custom_order_id] : [])
   if (!ids.length) return view
@@ -165,7 +184,8 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
   const history = async (table: string) => (await db.query(`SELECT * FROM d4u_custom_${table}
     WHERE custom_order_id=$1 AND deleted_at IS NULL ORDER BY created_at,id`, [id])).rows
   const artifacts = await history('artifact')
-  if (actor.type !== 'staff') return { can_ship: p.can_ship, ship_blocked_reason: p.ship_blocked_reason, order: publicOrder(o), stages: p.stages.map(s => ({
+  if (actor.type !== 'staff') return { can_ship: p.can_ship, ship_blocked_reason: p.ship_blocked_reason,
+    order: (await customerOrders(db,actor.id,[o]))[0], stages: p.stages.map(s => ({
     stage_no: s.stage_no, label: s.label, unlock_threshold_cents: s.unlock_threshold_cents,
     is_already_unlocked: s.is_already_unlocked, is_threshold_met: s.is_threshold_met, shortfall_cents: s.shortfall_cents,
   })), remaining_balance_cents: p.remaining_balance_cents, artifacts: artifacts.map(a => ({
@@ -209,5 +229,5 @@ export async function listOrders(db: Connection, filter: Row, actor: Actor) {
   const from = ' FROM d4u_custom_order WHERE ' + where.join(' AND ')
   const count = Number((await db.query('SELECT count(*) AS count' + from, args)).rows[0].count)
   const { rows } = await db.query<CustomOrder>('SELECT *' + from + ` ORDER BY created_at DESC,id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`, [...args, limit, offset])
-  return { orders: actor.type === 'staff' ? rows : rows.map(publicOrder), count, limit, offset }
+  return { orders: actor.type === 'staff' ? rows : await customerOrders(db,actor.id,rows), count, limit, offset }
 }

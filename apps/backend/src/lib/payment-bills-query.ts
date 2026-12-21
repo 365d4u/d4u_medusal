@@ -103,7 +103,7 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
   const q = parseBillQuery(input)
   const {sql} = await projection(access,!!q.q)
   const order = (q.sort==='paid_desc' ? 'paid_at DESC NULLS LAST,' : q.sort==='amount_desc' ? 'gross DESC,' :
-    q.sort==='number_desc' ? "CASE WHEN number ~ '^[0-9]{1,18}$' THEN number::bigint END DESC NULLS LAST,number DESC," : '')+'created_at DESC NULLS LAST,bill_key ASC'
+    q.sort==='number_desc' ? "CASE WHEN number ~ '^[0-9]{1,18}$' THEN number::bigint END DESC NULLS LAST,coalesce(number,info->>'custom_order_no') DESC," : '')+'created_at DESC NULLS LAST,bill_key ASC'
   const result = sql ? await db().query(sql + `, scoped AS MATERIALIZED (
       SELECT *,paid_at >= ($4::date::timestamp AT TIME ZONE '${INVOICE_TIMEZONE}') AND
         paid_at < (($4::date+1)::timestamp AT TIME ZONE '${INVOICE_TIMEZONE}') AS today,

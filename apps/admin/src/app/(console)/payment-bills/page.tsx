@@ -33,6 +33,7 @@ import {
   encodeBillQueryParam,
   formatPaymentBillPdfError,
   formatPaymentBillsError,
+  formatBillNumber,
   formatShanghaiDateTime,
   formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
@@ -1409,7 +1410,7 @@ function PaymentBillsContent() {
                     const selected = exportable && selectedMap.has(row.bill_key)
                     const txId = row.transaction_id || row.paypal_order_id
                     const primaryEmail = row.payer_email || row.recipient_email
-                    const displayLabel = isSelfServe ? row.display_number : `#${row.display_number}`
+                    const displayLabel = formatBillNumber(row.source, row.display_number)
                     return (
                       <TableRow
                         key={row.bill_key}
@@ -1594,7 +1595,7 @@ function PaymentBillsContent() {
                 const exportable = isBillPdfExportable(row)
                 const selected = exportable && selectedMap.has(row.bill_key)
                 const primaryEmail = row.payer_email || row.recipient_email
-                const displayLabel = isSelfServe ? row.display_number : `#${row.display_number}`
+                const displayLabel = formatBillNumber(row.source, row.display_number)
                 return (
                   <div
                     key={row.bill_key}

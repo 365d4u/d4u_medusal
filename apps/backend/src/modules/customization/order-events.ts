@@ -84,7 +84,8 @@ export async function recordOrderEvents(db:Connection,id:string) {
     const event_id=orderEventId(environment,id,cause.event_type,causeKey)
     // The epoch is a non-replayable sentinel for an unprovable historical time.
     const known=at!=null && Number.isFinite(new Date(at).getTime())
-    const event=assertOrderCenterEvent({environment,event_id,order_id:id,order_no:order.order_no,order_kind:order.order_kind,
+    // Integrations correlate custom events by the original order number, including deposits.
+    const event=assertOrderCenterEvent({environment,event_id,order_id:id,order_no:row.custom_number ?? order.order_no,order_kind:order.order_kind,
       version:order.version,occurred_at:new Date(known?at:0).toISOString(),
       amounts:{...snapshot,currency_code:order.currency_code},...routing,...cause})
     const {rows:inserted}=await db.query(`INSERT INTO d4u_order_event

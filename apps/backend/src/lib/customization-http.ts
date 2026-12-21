@@ -104,7 +104,7 @@ export const sessionFields = new Set(['payment_provider','payment_mode','currenc
   'selected_order_ids','amount_overrides_cents','return_path','billing_address'])
 export const captureCardIntent: Execute = async (rt, c) => {
   await capturePaymentIntent(rt, c)
-  return { status: 'settled', receipt: requirePaidReceipt(await getCard(rt.reader, c.cardToken!, true)) }
+  return { status: 'settled', receipt: await requirePaidReceipt(rt.reader,await getCard(rt.reader, c.cardToken!, true)) }
 }
 
 export const capturePublicIntent: Execute = async (rt, c) => {

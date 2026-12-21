@@ -247,15 +247,16 @@ async function verifyReceipt(rt:CustomizationRuntime,event:Delivery) {
     if ([r.current_email,r.native_email].some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))
       return 'SUPPRESS_RECIPIENT_CHANGED'
     if (item.item_type==='shipping_fee_bill') return 'INVALID_OUTBOX_PAYLOAD'
-    if (r.deposit && rows.length===1) {
-      email.self_serve_deposit=true
-      item.label=r.reference_title
-    }
     const row=await authoritativeOrder(db,r.medusa_order_id,internalAccess)
     if (row.order_status==='cancelled' || ['cancelled','canceled'].includes(row.native_status)) return 'SUPPRESS_ORDER_CANCELLED'
     if (row.refund_status==='full') return 'SUPPRESS_FULL_REFUND'
     if (!row.valid_owner || row.custom_id!==r.id || !row.priced || row.refund_status!=='none' || row.order_status==='review')
       return 'SUPPRESS_LEDGER_REVIEW'
+    if (r.deposit && rows.length===1) {
+      email.self_serve_deposit=true
+      item.label=r.reference_title
+      item.order_no=row.order_no
+    }
   }
   return null
 }

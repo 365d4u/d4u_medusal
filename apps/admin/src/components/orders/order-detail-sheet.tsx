@@ -55,6 +55,7 @@ import {
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
+  customOrderIdentity,
   isMatchingCustomDetailForOrder,
   isMatchingDepositBillForOrder,
 } from '@/lib/payment-bills-helpers'
@@ -240,7 +241,7 @@ export function OrderDetailSheet({
             if (!isStillValid()) return
 
             let issue: SupplementaryOrderLoadIssue = null
-            const expected = { orderId, customOrderId: authCustomId || '', orderNo: oc.order_no }
+            const expected = customOrderIdentity(oc, authCustomId || '')
 
             if (shouldFetchDeposit) {
               if (depRes.status === 'fulfilled' && depRes.value) {
@@ -571,7 +572,7 @@ export function OrderDetailSheet({
         <SheetHeader>
           <div className="flex items-center gap-2">
             <SheetTitle className="tabular-nums">
-              {customDetail?.order.order_no || orderCenterDetail?.order_no || order?.orderNo || '—'}
+              {orderCenterDetail?.order_no || customDetail?.order.order_no || order?.orderNo || '—'}
             </SheetTitle>
             {effectiveKind && (
               <Badge variant={effectiveKind === 'custom' ? 'default' : 'secondary'}>

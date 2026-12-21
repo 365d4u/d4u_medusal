@@ -290,7 +290,7 @@ export function billProjection(native: boolean, legacy: boolean, search: boolean
     FROM legacy WHERE linked IS NULL OR (collected AND (NOT native_paid OR (receipt_debit AND NOT same_capture)))`)
   if (deposits) {
     ctes.push(`deposits AS MATERIALIZED (${depositSql(selected ? 'selected' : 'list')})`)
-    const term = match(`number,ref,info->>'customer_email',info->>'customer_name',info->>'customer_phone',info->>'preferred_contact',
+    const term = match(`number,ref,info->>'custom_order_no',info->>'customer_email',info->>'customer_name',info->>'customer_phone',info->>'preferred_contact',
       regexp_replace(info->>'customer_phone','[^0-9]','','g'),info->>'reference_product_title',info->>'reference_product_sku'`)
     branches.push(`SELECT 'self_serve_deposit'::text AS source,number,ref,medusa_id,created_at,paid_at,
       'payment_captured_at'::text AS basis,gross,gross AS captured,'paid'::text AS state,gateway,tx,NULL::text AS paypal,info,

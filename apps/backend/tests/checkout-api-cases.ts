@@ -116,11 +116,13 @@ export async function verifyCheckoutRoutes(request: Request, db: Connection, psp
   assert.ok(parallel.some(s => s.status === 'settled'))
   const result = await confirm({ return_ref: session.return_ref })
   privateFields(result)
+  const tranches = (await db.query('SELECT id FROM d4u_custom_payment_tranche WHERE payment_card_id=$1', [card.id])).rows
+  assert.equal(tranches.length, 1)
   assert.deepEqual(result, { status: 'settled', receipt: { amount_cents: 320, currency_code: 'usd', masked_customer_email: 'o***@shop.test',
+    tracking_purchases: [{ event_id: 'cst_pay_' + tranches[0].id, value_cents: 320, currency: 'USD', content_ids: [draft.sku] }],
     paid_at: result.receipt.paid_at, payment_method: 'paypal_ppcp', items: [{ order_no: draft.order_no, title: input.title, amount_cents: 320 }] } })
   assert.ok(Number.isFinite(Date.parse(result.receipt.paid_at)))
   assert.equal(psp.operations.filter(x => x.endsWith('/capture')).length - before, 1)
-  assert.equal((await db.query('SELECT id FROM d4u_custom_payment_tranche WHERE payment_card_id=$1', [card.id])).rows.length, 1)
   assert.deepEqual((await request(cardPath, 200)).receipt, result.receipt)
   await request(cardPath + '/payment-intents', 409, undefined, { ...paypalBody, idempotency_key: 'again' })
   const deliveries = (await db.query('SELECT delivery_channel,payload_json FROM d4u_custom_outbox_event WHERE aggregate_id=$1', [card.id])).rows
