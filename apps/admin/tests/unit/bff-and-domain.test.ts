@@ -679,6 +679,16 @@ test('Bilingual status translators cover all business enums without raw English 
   assert.equal(translatePaymentTrancheStatus('captured', 'en'), 'Captured')
 })
 
+test('WooCommerce fee-only bills show charges without counting tax or shipping twice', () => {
+  const order = normalizeLegacyWpOrder({ id: 7, items: [
+    { type: 'fee', name: 'Deposit', metadata: { _fee_amount: '45.00' } },
+    { type: 'fee', name: 'Adjustment', metadata: { _line_total: '-5.00', _fee_amount: '9.00' } },
+    { type: 'tax', name: 'Tax' },
+  ] })
+  assert.deepEqual(order.lineItems.map(x => [x.name, x.isFee, x.total]),
+    [['Deposit', true, '45.00'], ['Adjustment', true, '-5.00']])
+})
+
 test('WP legacy order adapter maps real export-history/import-history payload fields', () => {
   const normalized = normalizeLegacyWpOrder({
     id: 55102,

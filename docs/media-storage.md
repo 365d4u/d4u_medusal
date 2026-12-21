@@ -17,9 +17,9 @@
 
 原生商品导入和商品/订单 CSV 导出可沿用当前 Medusa 默认本地 File provider，配置 `MEDUSA_NONMEDIA_PROVIDER=medusa-local`。公开图片和视频使用 R2，已有本地文件键和非媒体流程继续使用原来的路径及 URL。默认本地 provider 的 `/static` 可公开访问，请沿用现有部署范围处理旧文件。需要把这些业务文件改用私有 R2 的环境，配置另一个 **未绑定公开域名且关闭公共访问** 的桶，以及 `R2_PRIVATE_BUCKET`、`R2_PRIVATE_ACCESS_KEY_ID`、`R2_PRIVATE_SECRET_ACCESS_KEY`。启用后台浏览器直传导入时，在私有桶 CORS 中允许对应后台来源发起 `PUT`。公开媒体模式可以独立运行，未配置非媒体后端的环境会拒绝私有操作。
 
-测试部署的私有环境文件位于 `/var/www/d4u_medusa/apps/backend/.env` 和 `/var/www/d4u_medusa/apps/storefront/.env`。正式位置为 `/data/d4u_medusal/apps/backend/.env` 和 `/data/d4u_medusal/apps/storefront/.env`。部署时沿用各环境已有的配置管理和后台构建步骤。
+正式机的 `/var/www/d4u_medusa` 指向 `/data/d4u_medusal/releases/` 下的活动版本。增量发布在服务器内沿用各服务的私有配置，不上传本地环境文件。
 
-`scripts/deploy-test.py` 保留测试服务器当前使用的媒体配置组合。`scripts/deploy-production.py` 是首次部署入口，首次初始化从调用环境读取 R2 配置并使用 `c365/medusa/`。已存在的正式环境文件保持原样。现有站点仅更新媒体功能时使用对应服务的增量发布及受保护的备份，避免重新执行初始化和历史导入。
+`scripts/deploy-test.py` 保留测试服务器当前使用的媒体配置组合。正式站用 `python scripts/deploy-production.py` 预检，再按[增量发布流程](production-deployment.md)更新对应服务。日常更新不执行历史导入。
 
 ### 浏览器视频直传
 
@@ -34,6 +34,8 @@
 - 回滚正式发布时，使用 `/data/d4u_medusal/shared/backups/r2-media-production-_z6vq88t` 中的现场备份恢复源码、编译产物和原私有环境，再验证后台和前台健康。测试前一版本备份为 `/var/www/d4u_medusa/shared/backups/r2-media-test-zj8fl05s`。测试恢复旧 COS 上传使用原有 `COS_*` 配置。已写入 R2 的正式媒体仍由原公开地址读取。
 
 ### 复用 WordPress 历史媒体
+
+2026-12-20 清理了旧站 `wp-content/uploads/2026/` 下 5,532 个本地副本。每个文件都从 R2 读回并核对 SHA-256，删除前再次检查本地内容。另有 67 个文件未匹配，保留原件。线上受限目录 `/var/backups/d365-media-retire-20261220-0612/` 中的 `removed.jsonl` 记录了相对路径、R2 键、大小、摘要及原权限。恢复单个文件时先核对 `audit.sha256`，按对应键读回并比对大小和摘要，仅当原路径仍为空时恢复。旧路径不会自动重定向到 R2。
 
 WordPress 历史图片、商品相册、评论附件及视频复用原路径下已通过迁移表和 SHA-256 核验的 R2 对象。既有 Medusa 数据用 `scripts/migrate-existing-media.cjs` 生成只读计划，按环境校验数据库身份，并按同一计划和字段摘要应用或回滚。命中验证表的旧 URL 改用 R2 地址，其余引用继续用旧地址。具体参数见 `node scripts/migrate-existing-media.cjs --help`。
 

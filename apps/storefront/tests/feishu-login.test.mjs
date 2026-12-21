@@ -8,6 +8,67 @@ import {createRequire} from 'node:module'
 const backendRequire=createRequire(new URL('../../backend/package.json',import.meta.url))
 const session=backendRequire('express-session')
 
+test('separate admin domain finishes Feishu only in the initiating console browser',async t=>{
+ const previous={...process.env}
+ t.after(()=>{for(const k in process.env)if(!(k in previous))delete process.env[k];Object.assign(process.env,previous)})
+ const consoleHost='staff.example.test',callbackHost='callback.example.test'
+ Object.assign(process.env,{FEISHU_ENABLED:'true',FEISHU_ADMIN_ONLY:'true',FEISHU_APP_ID:'cli_fixture',
+  FEISHU_BRIDGE_SECRET:'fixture-secret',STOREFRONT_URL:'https://shop.example.test',COOKIE_SECURE:'true',
+  FEISHU_CONSOLE_BASE_PATH:'/app',FEISHU_CONSOLE_ORIGIN:'https://'+consoleHost,FEISHU_CALLBACK_ORIGIN:'https://'+callbackHost})
+ const routes=new Map()
+ let exchanged=0,admin=true
+ mountFeishuLogin({get:(path,fn)=>routes.set(path,fn)},{
+  cookie:(req,key)=>req.cookies[key],setCookie:(res,key,value)=>{res.cookies[key]=value},
+  medusa:async(path,{body})=>{
+   if(path==='/auth/user/feishu'){
+    exchanged++
+    const data=JSON.parse(body.assertion)
+    assert.equal(data.code,'single-use-authorization')
+    assert.equal(data.redirect_uri,'https://'+callbackHost+'/api/staff/feishu/callback')
+    return {token:'fixture-admin-token'}
+   }
+   if(path==='/admin/users/me')return {user:{id:'staff'}}
+   assert.equal(path,'/admin/staff-access/me')
+   return {grant:{enabled:true,super_admin:admin}}
+  }
+ })
+ async function request(host,path,query={},cookies={}){
+  const res={cookies:{},set(headers){this.headers=headers;return this},sendStatus(status){this.status=status},
+   redirect(status,location){this.status=status;this.location=location},clearCookie(){},
+   cookie(key,value,opts){this.cookies[key]=value;this.options=opts}}
+  await routes.get('/api/staff/feishu/'+path)({headers:{host},query,cookies},res)
+  return res
+ }
+ const old=await request(callbackHost,'start',{target:'admin'})
+ assert.equal(old.location,'https://'+consoleHost+'/api/staff/feishu/start?target=admin')
+ for(const mode of ['ok','no cookie','different browser','no permission']){
+  admin=mode!=='no permission'
+  const start=await request(consoleHost,'start',{target:'admin'})
+  const params=new URL(start.location).searchParams
+  const query={state:params.get('state'),code:'single-use-authorization'}
+  assert.equal(params.get('redirect_uri'),'https://'+callbackHost+'/api/staff/feishu/callback')
+  assert.equal((await request(consoleHost,'callback',query)).status,404)
+  const hop=await request(callbackHost,'callback',query)
+  assert.deepEqual(hop.cookies,{})
+  assert.match(hop.location,/^https:\/\/staff\.example\.test\/api\/staff\/feishu\/finish\?ticket=[\w-]{43}$/)
+  assert.equal(hop.headers['Referrer-Policy'],'no-referrer')
+  const ticket=Object.fromEntries(new URL(hop.location).searchParams)
+  const browser=mode==='no cookie'?{}:mode==='different browser'?(await request(consoleHost,'start',{target:'admin'})).cookies:start.cookies
+  assert.equal((await request(callbackHost,'finish',ticket,browser)).status,404)
+  const done=await request(consoleHost,'finish',ticket,browser)
+  if(mode==='ok'){
+   assert.equal(done.location,'/app/orders')
+   assert.equal(done.cookies.d4u_admin_token,'fixture-admin-token')
+   assert.equal(done.options.secure&&done.options.httpOnly,true)
+   assert.equal(done.options.path,'/app')
+   assert.equal(done.options.domain,undefined)
+  }else assert.equal(done.cookies.d4u_admin_token,undefined)
+  const replay=await request(consoleHost,'finish',ticket,start.cookies)
+  assert.equal(replay.cookies.d4u_admin_token,undefined)
+ }
+ assert.equal(exchanged,2)
+})
+
 test('Internal HTTP session hop preserves the HTTPS context required for a real secure cookie',async()=>{
  const previous={...process.env};Object.assign(process.env,{FEISHU_ENABLED:'true',FEISHU_APP_ID:'cli_fixture',FEISHU_BRIDGE_SECRET:'fixture-secret-with-more-than-32-characters',STOREFRONT_URL:'https://example.invalid',COOKIE_SECURE:'true'})
  const backendApp=express()

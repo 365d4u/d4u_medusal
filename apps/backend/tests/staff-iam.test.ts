@@ -1087,14 +1087,14 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       process.env.STAFF_PASSWORD_LOGIN_ENABLED='true'
       // Even a legacy, unscoped binding prevents the use of a local grant.
       await bind(id,null)
-      await request(profile,403,'',undefined,existing)
+      await request(profile,401,'',undefined,existing)
       assert.match((await signIn(200)).text,/login_error/)
       await pg.query('DELETE FROM d4u_staff_iam_binding WHERE user_id=$1',[id])
       await pg.query(`UPDATE d4u_content_record SET payload=jsonb_set(payload,'{enabled}','false') WHERE key=$1`,['staff:'+id])
-      await request(profile,403,'',undefined,basic)
+      await request(profile,401,'',undefined,basic)
       assert.match((await signIn(200)).text,/login_error/)
       await pg.query(`UPDATE d4u_content_record SET payload=$1,deleted_at=now() WHERE key=$2`,[JSON.stringify(grant),'staff:'+id])
-      await request(profile,403,'',undefined,existing)
+      await request(profile,401,'',undefined,existing)
     })
   })
 

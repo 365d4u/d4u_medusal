@@ -53,9 +53,9 @@ async function mobileGrant(id:string, email:string):Promise<StaffGrant|null> {
     WHERE u.id=$1 AND u.email=$2 AND u.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM d4u_staff_iam_binding b WHERE b.user_id=u.id)`, [id,email])
   const saved = rows[0]?.payload
-  if (saved?.enabled !== true) return null
+  if (saved?.enabled !== true || !Array.isArray(saved.pages)) throw unauthorized()
   return {
-    enabled:true, super_admin:saved.super_admin === true, pages:Array.isArray(saved.pages) ? saved.pages : [],
+    enabled:true, super_admin:saved.super_admin === true, pages:saved.pages,
     create_invoices:saved.create_invoices === true, manage_payment_limit:false,
   }
 }

@@ -25,19 +25,21 @@ async function listen(server: Server) {
 type Reply = { body: unknown; status?: number; wait?: Promise<void> }
 const calls: { path: string; body: Record<string, unknown> }[] = []
 const replies: Reply[] = []
-let notifyPaid: (() => void) | undefined
+let notifyStatus: ((status: string) => void) | undefined
 const medusa = createServer(async (req, res) => {
-  if (req.url === '/store/invoices/200005/events' && req.method === 'GET' && req.headers['x-invoice-key'] === token) {
+  if (req.url === '/store/invoices/200005/events' && req.method === 'GET' &&
+      req.headers['x-invoice-key'] === token && req.headers['x-publishable-api-key'] === 'pk_invoice_test' &&
+      !req.headers.cookie && !req.headers.authorization) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     res.write('retry: 3000\n\n')
-    const notify = () => res.write('event: payment-status\ndata: {"status":"paid"}\n\n')
-    notifyPaid = notify
-    res.on('close', () => { if (notifyPaid === notify) notifyPaid = undefined })
+    const notify = (status: string) => { res.write('event: payment-status\ndata: ' + JSON.stringify({status}) + '\n\n') }
+    notifyStatus = notify
+    res.on('close', () => { if (notifyStatus === notify) notifyStatus = undefined })
     return
   }
   res.setHeader('Content-Type', 'application/json')
   if (req.url === '/store/invoices/200005' && req.method === 'GET' &&
-      req.headers['x-invoice-key'] === legacyKey &&
+      [legacyKey, 'wc_order_' + 'F2ab7'.repeat(2)+'1Zz', 'wc_order_'+ 'a'.repeat(32)].includes(String(req.headers['x-invoice-key'])) &&
       req.headers['x-publishable-api-key'] === 'pk_invoice_test' &&
       !req.headers.cookie && !req.headers.authorization) {
     res.end(JSON.stringify({ invoice: { payment_path: link } }))
@@ -189,6 +191,22 @@ describe('Production Next behind the shop reverse proxy', () => {
       assert.equal(res.headers.location, path.replace(/\/(?=\?|$)/, ''))
     })
   }
+  it('serves payit privately without a document redirect, with or without its final slash', async () => {
+    for (const key of [legacyKey, 'wc_order_' + 'F2ab7'.repeat(2)+'1Zz', 'wc_order_'+ 'a'.repeat(32)]) {
+      for (const slash of ['', '/']) {
+        const response = await proxied('GET', '/payit/200005/' + key + slash)
+        assert.equal(response.statusCode, 200)
+        assert.equal(response.headers.location, undefined)
+        assert.match(response.headers['content-type'], /text\/html/)
+        assert.match(response.headers['cache-control'], /no-store/)
+        assert.equal(response.headers['referrer-policy'], 'no-referrer')
+        assert.equal(response.headers['x-robots-tag'], 'noindex, nofollow')
+      }
+    }
+    const invalid = await proxied('GET', '/payit/200005/wc_order_' + 'x'.repeat(13))
+    assert.equal(invalid.statusCode, 404)
+    assert.equal(invalid.headers.location, undefined)
+  })
   it('preserves privacy and the query on a canonical invoice GET redirect', async () => {
     const canonical = await proxied('GET', link + '/?payment_return=1')
     assert.equal(canonical.statusCode, 308)
@@ -272,15 +290,17 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   let browser: Browser
   let page: Page
   let pay: Locator, recheck: Locator, refresh: Locator, choosePaypal: Locator, receipt: Locator
-  let processing: Locator, terms: Locator, email: Locator, street: Locator
+  let secure: Locator, processing: Locator, terms: Locator, email: Locator, street: Locator
   const errors: string[] = []
 
   before(async () => { browser = await chromium.launch() })
   after(async () => { await browser?.close() })
-  beforeEach(async () => {
+  async function setupPage(scale = 1) {
+    notifyStatus = undefined
     calls.length = replies.length = errors.length = 0
     page = await browser.newPage({
       baseURL: origin,
+      ...(scale > 1 && { isMobile: true, hasTouch: true, deviceScaleFactor: scale, viewport: {width: 375, height: 667} }),
       extraHTTPHeaders: { 'X-Real-IP': '203.0.113.45', 'CF-Connecting-IP': '192.0.2.99' },
     })
     page.setDefaultTimeout(5000)
@@ -290,20 +310,18 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     })
     await page.route('**/*', route => {
       const url = new URL(route.request().url())
+      if (url.origin === 'https://frame.example.test') return route.fulfill({
+        contentType:'text/html',
+        body:'<!doctype html><style>body{margin:0}input{height:44px;box-sizing:border-box;width:50%}input:first-child{width:100%;margin-bottom:18px}</style><body><input id="first"><input id="second"><input id="third"></body>',
+      })
       if (url.origin !== origin) return route.abort()
       if (url.pathname.startsWith('/vendor/oceanpayment-')) {
         return route.fulfill({ contentType: 'application/javascript', body:
-          `window.onePageApplePay = window.Oceanpayment = {
-            init() {
-              const host = document.getElementById('oceanpayment-element')
-              if (!host) return
-              const frame = document.createElement('iframe')
-              frame.id = 'oceanpayment-iframe-card'
-              frame.srcdoc = '<!doctype html><body>Local card form</body>'
-              host.replaceChildren(frame)
-            },
-            checkout(fields) { window.submitted = fields.order_number }
-          }` })
+          `window.onePageApplePay = window.Oceanpayment = { init(sandbox, cssUrl) {
+             const node=document.getElementById('oceanpayment-element')
+             if (node) node.dataset.cardStyle = cssUrl || ''
+             if (node) node.innerHTML='<iframe id="oceanpayment-iframe-card" width="100%" height="125" ${scale > 1 ? 'src="https://frame.example.test/"' : 'srcdoc="test"'}></iframe>'
+          }, checkout(fields) { window.submitted = fields.order_number; window.submissionCount = (window.submissionCount || 0) + 1 } }` })
       }
       return route.continue()
     })
@@ -312,11 +330,13 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     refresh = page.getByRole('button', { name: 'Refresh Status' })
     choosePaypal = page.getByTestId('invoice-method-' + paypal)
     receipt = page.getByTestId('invoice-paid-receipt')
-    processing = page.getByRole('button', { name: 'Processing Secure Payment…' })
+    secure = page.locator('#oceanpayment-iframe-card')
     terms = page.locator('#invoice-terms')
+    processing = page.getByRole('button', { name: 'Processing Secure Payment…' })
     email = page.getByTestId('invoice-email')
     street = page.getByTestId('invoice-shipping-address-1')
-  })
+  }
+  beforeEach(async () => { await setupPage() })
   afterEach(async () => {
     await page?.close()
     assert.deepEqual(errors, [])
@@ -327,6 +347,10 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       assert.ok(await btn.isDisabled())
       await btn.evaluate(element => (element as HTMLElement).click())
     }
+  }
+  async function waitForSubmission() {
+    await page.waitForFunction('window.submitted === "test"')
+    assert.equal(await page.evaluate('window.submissionCount'), 1)
   }
   async function openCard() {
     replies.push(unpaid, session)
@@ -342,6 +366,171 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.ok(await pay.isEnabled())
   }
   const returning = link + '?payment_return=1'
+
+  const thankYou = link + '/thank-you'
+
+  it('recovers an early return by verifying an event with GET, then locks the original link', async () => {
+    replies.push({ ...failure, status: 400 }, unpaid, paid, { body: { invoice: {
+      ...paid.body.invoice, receipt_payment: { provider_id: card, paid_at: '2026-12-01T15:15:25Z' },
+    } } }, paid)
+    await page.goto(returning)
+    await page.getByText('Payment Confirmation Pending').waitFor()
+    for (let i = 0; !notifyStatus && i < 40; i++) await page.waitForTimeout(20)
+    assert.ok(notifyStatus)
+    const read = page.waitForResponse(r => r.url().endsWith('/pay/api/invoices/' + token))
+    notifyStatus('paid')
+    await read
+    assert.equal(await receipt.count(), 0)
+    notifyStatus('paid')
+    await receipt.waitFor()
+    assert.equal(page.url(), origin + thankYou)
+    await receipt.getByText('Debit or Credit Card Payment', {exact:true}).waitFor()
+    await page.goto(link)
+    await page.getByTestId('invoice-already-paid').waitFor()
+    assert.equal(await pay.count(), 0)
+    assert.deepEqual(apiPaths(), ['/complete','GET','GET','GET','GET'])
+  })
+
+  it('rechecks a delayed return without replaying capture when events are offline', async () => {
+    await page.addInitScript('window.EventSource = undefined')
+    replies.push(unpaid, paid, paid)
+    await page.goto(returning)
+    await receipt.waitFor()
+    assert.equal(page.url(), origin + thankYou)
+    assert.deepEqual(apiPaths(), ['/complete','GET','GET'])
+  })
+
+  it('never accepts a thank-you path or a return parameter as proof of payment', async () => {
+    replies.push(unpaid)
+    await page.goto(thankYou + '?payment_return=1')
+    await page.getByText('Payment not confirmed').waitFor()
+    assert.equal(await receipt.count(), 0)
+    assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  it('shows only MM/YY when the hosted expiry field is empty', async () => {
+    replies.push(unpaid)
+    await page.goto(link)
+    await secure.waitFor()
+    const css = await page.locator('#oceanpayment-element').getAttribute('data-card-style')
+    assert.equal(css, origin + '/vendor/card-expiry-v1.css')
+    // Exercise the provider's expiry markup in the local SDK stub only.
+    await secure.evaluate((frame, url) => {
+      (frame as HTMLIFrameElement).srcdoc = `<!doctype html><link rel="stylesheet" href="${url}">
+        <div class="expiration_date"><div class="field__input-wrapper" style="width:110px">
+          <label for="checkout_expiration_date" hidden>Expiration Date</label>
+          <input id="checkout_expiration_date" style="width:100px" placeholder="Expiration Date(MM/YY)">
+        </div></div>`
+    }, css)
+    const expiry = page.frameLocator('#oceanpayment-iframe-card').locator('#checkout_expiration_date')
+    await expiry.waitFor()
+    const hint = () => expiry.evaluate(input => getComputedStyle(input.parentElement!, '::before').content)
+    assert.equal(await hint(), '"MM/YY"')
+    assert.equal(await expiry.evaluate(input => getComputedStyle(input, '::placeholder').opacity), '0')
+    await expiry.fill('1')
+    assert.equal(await hint(), 'none')
+    await expiry.clear()
+    assert.equal(await hint(), '"MM/YY"')
+    assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  for (const scale of [2, 3]) it('keeps all three card fields visible and tappable at mobile scale ' + scale, async () => {
+    await page.close()
+    await setupPage(scale)
+    replies.push(unpaid)
+    await page.goto(link)
+    const host = page.locator('#oceanpayment-element')
+    const fields = page.frameLocator('#oceanpayment-iframe-card').locator('input')
+    await fields.nth(2).waitFor()
+    await page.locator('iframe[title="Layout measurement"]').waitFor({ state: 'detached' })
+    for (const [width, height] of [[375,667], [667,375], [320,568]]) {
+      await page.setViewportSize({width,height})
+      // Start with the form in the middle of the screen. A real buyer has
+      // not focused the card frame before tapping the first field.
+      const firstView = width === 375
+      await host.evaluate((el, first) => el.scrollIntoView({
+        block: first ? 'center' : 'start', behavior: 'instant',
+      }), firstView)
+      if (!firstView) await secure.focus()
+      await page.waitForFunction(() => {
+        const container = document.getElementById('oceanpayment-element')!
+        return !container.style.clipPath ||
+          Math.abs(container.getBoundingClientRect().top - (window.visualViewport?.offsetTop ?? 0)) < 2
+      })
+      const box = await host.boundingBox()
+      assert.ok(box && box.width >= 240 && box.height >= 120 && box.height <= 135)
+      const viewport = await fields.first().evaluate(el => [el.ownerDocument.documentElement.clientWidth,el.ownerDocument.documentElement.clientHeight])
+      assert.ok(Math.abs(viewport[0] - box.width) <= 1 && viewport[1] >= 122)
+      for (const [index,x,y] of [[0,.5,22],[1,.25,84],[2,.75,84]]) {
+        await page.touchscreen.tap(box.x + x*box.width, box.y + y)
+        assert.ok(await fields.nth(index).evaluate(el => el.ownerDocument.activeElement === el))
+      }
+      // Chrome can preserve a slight pinch zoom across orientation changes.
+      const visible = await page.evaluate(() => ({
+        scroll: window.scrollX, width: visualViewport!.width, scale: visualViewport!.scale,
+      }))
+      assert.equal(visible.scroll, 0)
+      assert.ok(box.x >= 0 && box.x + box.width <= visible.width + 1)
+      assert.ok(Math.abs(width - visible.width * visible.scale) < 1)
+      await pay.scrollIntoViewIfNeeded()
+      assert.ok(await pay.isVisible())
+    }
+    await secure.evaluate(el => el.setAttribute('height','195'))
+    await page.waitForFunction(() => document.getElementById('oceanpayment-element')?.clientHeight === 195)
+    assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  it('retains the shared address while showing the verified payment form', async () => {
+    replies.push(unpaid)
+    const alias = '/payit/200005/wc_order_F2ab7F2ab71Zz'
+    const doc = await page.goto(alias)
+    assert.equal(doc?.status(), 200)
+    assert.equal(doc?.request().redirectedFrom(), null)
+    await secure.waitFor()
+    assert.equal(page.url(), origin + alias)
+    assert.equal(await page.locator('header').count(), 1)
+    assert.equal(await pay.count(), 1)
+    assert.deepEqual(apiPaths(), ['GET'])
+  })
+
+  it('shows inline card fields before submission and retains them while fixing missing contact details', async () => {
+    await page.setViewportSize({ width: 375, height: 667 })
+    replies.push({body:{invoice:{...invoice,email:''}}}, session)
+    await page.goto(link)
+    await secure.waitFor()
+    const frame = await secure.elementHandle()
+    assert.ok(frame)
+    assert.equal(await page.getByRole('button', {name:'Pay for order'}).count(), 1)
+    assert.equal(await page.locator('button[type=submit]').count(), 1)
+    assert.doesNotMatch(await page.locator('main').innerText(), /oceanpayment|go to card details|pay securely/i)
+    assert.deepEqual(apiPaths(), ['GET'])
+    await pay.click()
+    await page.waitForFunction('document.activeElement.id === "invoice-email"')
+    await email.fill(invoice.email)
+    assert.ok(await frame.evaluate(el => el.isConnected))
+    assert.deepEqual(apiPaths(), ['GET'])
+    await pay.click()
+    await waitForSubmission()
+    assert.deepEqual(apiPaths(), ['GET','/payment'])
+  })
+
+  it('mounts the frame during a method switch and requires confirmation before payment', async () => {
+    const pending = gate()
+    replies.push(switched, { ...unpaid, wait: pending.wait }, session)
+    await page.goto(link)
+    await page.getByTestId('invoice-method-' + card).click()
+    let frame
+    try {
+      await secure.waitFor()
+      frame = await secure.elementHandle()
+      assert.ok(frame)
+      await blocked(pay)
+    } finally { pending.release() }
+    await pay.click()
+    await waitForSubmission()
+    assert.ok(await frame.evaluate(el => el.isConnected))
+    assert.deepEqual(apiPaths(), ['GET','/method','/payment'])
+  })
 
   for (const [device, viewport] of [
     ['desktop', { width: 1440, height: 900 }],
@@ -359,8 +548,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       await page.goto(originalLink)
       await pay.waitFor()
       await connection
-      assert.ok(notifyPaid)
-      notifyPaid()
+      assert.ok(notifyStatus)
+      notifyStatus('paid')
       await receipt.waitFor()
       assert.equal(page.url(), origin + link + '/thank-you')
       assert.equal(await heading.innerText(), 'Order received')
@@ -581,6 +770,11 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
   it('keeps the mobile pay bar disabled during verification and preserves a draft on refresh', async () => {
     const pending = gate()
     replies.push(unpaid, unpaid, { ...paid, wait: pending.wait }, paid)
+    // This case exercises manual checks. Keep the 1.2s automatic status poll
+    // from consuming the reply reserved for the second verification.
+    const now = Date.now()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now + 1000)
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(returning)
     await street.fill('Draft St')
@@ -742,6 +936,65 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await processing.waitFor()
     assert.deepEqual(apiPaths(), ['GET', '/method', 'GET', '/method', '/payment'])
     assert.deepEqual(calls.filter(c => c.path !== 'GET').map(c => c.body.payment_version), [1, 4, 5])
+  })
+
+  it('restores a pending installment, rejects unconfirmed cancellation and unlocks after verified cancellation', async () => {
+    const plan = 'pp_oceanpayment-klarna_oceanpayment'
+    const plan2 = 'pp_oceanpayment-afterpay_oceanpayment'
+    const appleMethod = {id:apple,label:'Apple Pay',enabled:true}
+    const cart = {
+      id:'cart_pending', cart_revision:'rev1', currency_code:'usd', email:invoice.email,
+      shipping_address:address, billing_address:address,item_count:1,promotions:[],
+      items:[{id:'line',product_title:'Test ring',quantity:1,line_total:'59.97'}],
+      shipping_methods:[{shipping_option_id:'standard'}],item_subtotal:'59.97',total:'59.97',
+      shipping_total:'0.00',discount_total:'0.00',tax_total:'0.00',
+    }
+    const attempt = { cart_id:cart.id,cart_revision:cart.cart_revision,provider_id:plan,
+      attempt_ref:'chk_browser_test',safe_to_retry:false,state:'awaiting_provider',
+      action:{kind:'ocean_redirect',method:'Klarna',sandbox:false,approval_url:'https://secure.oceanpayment.com/test'},
+    }
+    let closed = false, cancelCalls = 0, payments = 0
+    await page.route('**/account/api/**',route=>{
+      const action = new URL(route.request().url()).pathname.split('/').at(-1)
+      if (action==='cart') return route.fulfill({json:{cart}})
+      if (action==='payment-methods') return route.fulfill({json:{
+        methods:[...methods,appleMethod,{id:plan,enabled:true,label:'Klarna'},{id:plan2,label:'Afterpay',enabled:true}],
+        applepay_enabled:true,applepay_hosted:true,ocean_sandbox:false,ocean:{enabled:true,threshold:1000},
+      }})
+      if (action==='status' && !closed) return route.fulfill({json:cancelCalls
+        ? {...attempt,state:'expired',action:undefined} : attempt})
+      if (action==='cancel') {
+        assert.deepEqual(route.request().postDataJSON(),{ref:attempt.attempt_ref,provider_id:plan})
+        if (++cancelCalls===1) return route.fulfill({status:409,json:{code:'CANCELLATION_UNCONFIRMED'}})
+        if (cancelCalls===2) return route.fulfill({status:404,json:{code:'ATTEMPT_NOT_FOUND'}})
+        assert.equal(cancelCalls,3)
+        closed = true
+        return route.fulfill({json:{...attempt,state:'cancelled',safe_to_retry:true,action:undefined}})
+      }
+      if (action==='payment') payments++
+      return route.fulfill({status:404,json:{}})
+    })
+    await page.goto('/checkout')
+    await page.getByText('Continue with Klarna',{exact:true}).waitFor()
+    const cancel = page.getByRole('button',{name:/Cancel Klarna/})
+    assert.ok(await page.getByTestId('payment-method-'+plan2).isDisabled())
+    page.on('dialog',d=>void d.accept())
+    await cancel.click()
+    await page.getByText(/Cancellation has not been confirmed/).waitFor()
+    assert.ok(await page.getByTestId('payment-method-'+apple).isDisabled())
+    await cancel.click()
+    await page.getByText(/The payment window has closed/).waitFor()
+    assert.ok(await page.getByTestId('payment-method-'+plan2).isDisabled())
+    assert.doesNotMatch(await page.locator('main').innerText(),/could not find an active checkout session/i)
+    await cancel.click()
+    await page.getByTestId('payment-method-'+plan2).click()
+    assert.equal(await page.getByText('Pending Klarna payment').count(),0)
+    assert.equal(await page.getByText('Payment Notice').count(),0)
+    assert.equal(cancelCalls,3)
+    assert.equal(await page.getByTestId('payment-method-'+plan2).getAttribute('aria-checked'),'true')
+    await page.getByTestId('payment-method-'+apple).click()
+    assert.doesNotMatch(await page.locator('main').innerText(),/oceanpayment/i)
+    assert.equal(payments,0)
   })
 
   it('keeps standard checkout card submission and the original return reference', async () => {
