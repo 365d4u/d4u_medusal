@@ -13,11 +13,13 @@ import {
   type PaymentCardChannel,
   type PaymentCardPolicy,
 } from '@/lib/store-api'
+import { checkoutUI } from './checkout/CheckoutLayout'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Input, Select } from '@/components/ui/Input'
 
 interface PaymentMethodSelectorProps {
+  checkout?: boolean
   selectedProvider: CustomProvider
   onSelectProvider: (provider: CustomProvider) => void
   /** Optional server policy controlling enabled channels, hosted Apple Pay, and installment eligibility. */
@@ -61,6 +63,7 @@ export function detectApplePaySupport(): boolean {
 }
 
 export function PaymentMethodSelector({
+  checkout = false,
   selectedProvider,
   onSelectProvider,
   paymentPolicy,
@@ -178,9 +181,9 @@ export function PaymentMethodSelector({
 
   return (
     <div className="space-y-4">
-      <h3 className="text-base sm:text-lg font-semibold text-[#0B0B0B]">
-        Select Payment Method
-      </h3>
+      {checkout ? <h2 className={checkoutUI.heading}>Payment</h2> : (
+        <h3 className="text-base sm:text-lg font-semibold text-[#0B0B0B]">Select Payment Method</h3>
+      )}
 
       {oceanBlocked ? (
         <Alert variant="warning" title="Single-Transaction Card Limit Reached">
@@ -200,7 +203,7 @@ export function PaymentMethodSelector({
         </Alert>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-2.5">
+      <div className={checkout ? checkoutUI.methods : 'grid grid-cols-1 gap-2.5'}>
         {methods.map((method) => {
           const isSelected = selectedProvider === method.id
           const isDisabled = disabled || Boolean(method.blocked)
@@ -212,7 +215,11 @@ export function PaymentMethodSelector({
               data-testid={`card-payment-method-${method.id}`}
               disabled={isDisabled}
               onClick={() => onSelectProvider(method.id)}
-              className={`w-full text-left rounded-xl border p-4 transition-all ${
+              aria-pressed={isSelected}
+              className={checkout ? (
+                'block w-full text-left p-3 sm:p-4 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' +
+                (isSelected ? 'relative rounded-lg outline-1 outline-[#111] -outline-offset-1' : 'hover:bg-[#fafafa]')
+              ) : `w-full text-left rounded-xl border p-4 transition-all ${
                 isSelected
                   ? 'border-[#0B0B0B] bg-[#F6F6F6] ring-1 ring-[#0B0B0B]'
                   : isDisabled
@@ -234,7 +241,7 @@ export function PaymentMethodSelector({
                 </span>
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-[#0B0B0B]">
+                    <span className={checkout ? 'text-sm sm:text-base font-medium' : 'text-sm font-semibold text-[#0B0B0B]'}>
                       {method.title}
                     </span>
                     {method.badge ? (

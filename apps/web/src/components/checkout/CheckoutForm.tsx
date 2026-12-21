@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { Award, ChevronDown, Package, ShieldCheck } from 'lucide-react'
 import { useState, type InputHTMLAttributes } from 'react'
 import type { StorefrontCartAddress } from '@/lib/cart-api'
+import { checkoutUI } from './CheckoutLayout'
 import { states } from '@/lib/us-states'
 
 export function CheckoutPerks() {
@@ -41,13 +42,13 @@ export function CheckoutReviews() {
   )
 }
 
-const fieldStyle = 'block w-full h-[46px] lg:h-[66px] rounded-[6px] border border-[#ddd] bg-white px-2 lg:px-3 pt-3 lg:pt-4 text-base lg:text-xl text-[#111] focus:outline-2 focus:outline-[#111] focus:outline-offset-0 scroll-mt-48'
+export const fieldStyle = 'block w-full h-[50px] lg:h-[56px] rounded-[6px] border border-[#ddd] bg-white px-2 lg:px-3 pt-3 lg:pt-4 text-base text-[#111] focus:outline-2 focus:outline-[#111] focus:outline-offset-0 scroll-mt-48'
 
 export function CheckoutField({ id, label, ...props }: InputHTMLAttributes<HTMLInputElement> & {id:string; label:string}) {
   return (
     <label htmlFor={id} className="relative block min-w-0">
       <input className={fieldStyle+' peer placeholder:text-transparent'} id={id} data-testid={id} placeholder=" " {...props} />
-      <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-sm text-[#595959] transition-all pointer-events-none peer-placeholder-shown:top-3 peer-placeholder-shown:text-sm lg:peer-placeholder-shown:top-5 lg:peer-placeholder-shown:text-xl peer-focus:top-1 peer-focus:text-[11px] lg:peer-focus:top-1.5 lg:peer-focus:text-sm">
+      <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-xs text-[#595959] transition-all pointer-events-none peer-placeholder-shown:top-3 peer-placeholder-shown:text-sm lg:peer-placeholder-shown:top-4 lg:peer-placeholder-shown:text-base peer-focus:top-1 peer-focus:text-[11px] lg:peer-focus:top-1.5 lg:peer-focus:text-xs">
         {label}
       </span>
     </label>
@@ -70,8 +71,8 @@ export function CheckoutAddress({ kind, value, countries, onChange, saved }: {
   )
   return (
     <section className="flex flex-col gap-3 lg:gap-4">
-      <h2 className="m-0 text-[18px] lg:text-[26px] font-semibold">{kind==='shipping'?'Delivery':'Billing address'}</h2>
-      <p className="m-0 text-[13px] lg:text-lg">{kind==='shipping'?'Enter the address where you want your order delivered.':'Enter the billing address that matches your payment method.'}</p>
+      <h2 className={checkoutUI.heading}>{kind==='shipping'?'Delivery':'Billing address'}</h2>
+      <p className="m-0 text-[13px] lg:text-base">{kind==='shipping'?'Enter the address where you want your order delivered.':'Enter the billing address that matches your payment method.'}</p>
       {validSaved && !editing ? (
         <div className="flex justify-between items-start border border-[#ddd] rounded p-4 text-sm">
           <div className="min-w-0 break-words">
@@ -85,7 +86,7 @@ export function CheckoutAddress({ kind, value, countries, onChange, saved }: {
       ) : (
         <div className="space-y-2.5 lg:space-y-4">
           <label className="relative block">
-            <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-sm text-[#595959] pointer-events-none">Country/Region</span>
+            <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-xs text-[#595959] pointer-events-none">Country/Region</span>
             <select id={kind+'-country'} data-testid={kind+'-country'} className={fieldStyle} required
               autoComplete={kind+' country'} value={value.country_code}
               onChange={e=>onChange({...value,country_code:e.target.value.toUpperCase(),province:''})}>
@@ -99,13 +100,13 @@ export function CheckoutAddress({ kind, value, countries, onChange, saved }: {
           {field('address_1','Address','address-line1')}
           {apartment || value.address_2
             ? field('address_2','Apartment, suite, etc. (optional)','address-line2',false)
-            : <button type="button" className="text-sm lg:text-lg cursor-pointer hover:underline"
+            : <button type="button" className="text-sm lg:text-base cursor-pointer hover:underline"
                 onClick={()=>setApartment(true)}>+ Add apartment, suite, etc.</button>}
           <div className="grid grid-cols-2 gap-2.5 lg:gap-4">
             {field('city','City','address-level2')}
             {us ? (
               <label className="relative block">
-                <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-sm text-[#595959] pointer-events-none">State</span>
+                <span className="absolute left-2 lg:left-3 top-1 lg:top-1.5 text-[11px] lg:text-xs text-[#595959] pointer-events-none">State</span>
                 <select className={fieldStyle} id={kind+'-province'} data-testid={kind+'-province'} required
                   autoComplete={kind+' address-level1'} value={value.province}
                   onChange={e=>onChange({...value,province:e.target.value})}>

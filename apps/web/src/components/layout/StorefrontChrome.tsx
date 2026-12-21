@@ -10,7 +10,6 @@ import { FloatingContactWidget } from '@/components/storefront/FloatingContactWi
 import { isStandaloneAuthPath } from '@/lib/login-showcase'
 import type { NavMenuItem, TopAnnouncement } from '@/lib/storefront-api'
 import { isSensitivePrivacyRoute } from '@/lib/tracking'
-import { isUnifiedInvoiceToken } from '../../../../../packages/contracts/src/invoice-token.ts'
 
 export interface StorefrontChromeProps {
   announcement?: TopAnnouncement
@@ -19,7 +18,7 @@ export interface StorefrontChromeProps {
   children: ReactNode
 }
 
-// Invoices share the storefront navigation and footer, but keep overlays off the payment form.
+// Keep floating promotions out of payment forms without changing global navigation.
 export function StorefrontChrome({
   announcement,
   announcements,
@@ -28,8 +27,9 @@ export function StorefrontChrome({
 }: StorefrontChromeProps) {
   const pathname = usePathname()
   const maskSensitiveRoute = isSensitivePrivacyRoute(pathname)
-  const invoice = /^\/payit\/\d+\/[^/]+\/?$/.test(pathname) ||
-    (pathname.startsWith('/pay/') && isUnifiedInvoiceToken(pathname.split('/')[2]))
+  const checkout = /^\/checkout\/?$/.test(pathname) ||
+    /^\/payit\/\d+\/[^/]+\/?$/.test(pathname) ||
+    /^\/pay\/[^/]+(?:\/thank-you)?\/?$/.test(pathname)
   const standalone = isStandaloneAuthPath(pathname)
 
   return (
@@ -53,7 +53,7 @@ export function StorefrontChrome({
           </div>
         </>
       )}
-      {!invoice && (
+      {!checkout && (
         <FloatingContactWidget>
           <StatementVideo />
           <DailyShipmentsToast />

@@ -65,6 +65,7 @@ import {
   type PublicPaymentCard,
   type PublicPaymentCardItem,
 } from '@/lib/store-api'
+import { CheckoutTitle, checkoutUI } from './checkout/CheckoutLayout'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
@@ -899,7 +900,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   }
 
   return (
-    <PageContainer maskSensitiveContent>
+    <PageContainer maskSensitiveContent className={checkoutUI.page}>
       {loading ? (
         <Card padding="lg" className="text-center space-y-3">
           <div className="mx-auto h-8 w-8 rounded-full border-2 border-[#E5E5E5] border-t-[#0B0B0B] animate-spin" />
@@ -1265,36 +1266,26 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           </div>
         </Card>
       ) : (
-        <div className="space-y-8 pb-24 lg:pb-0">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#E5E5E5] pb-6">
-            <div>
-              <h1 className="text-3xl sm:text-4xl font-bold text-[#0B0B0B]">
-                {cardComposition.isShippingOnly
-                  ? cardComposition.allShippingUpgrades
-                    ? 'Review Your Logistics Upgrade'
-                    : 'Review Your Shipping Fee'
-                  : cardComposition.isMixed
-                    ? 'Review Your Order & Shipping'
-                    : cardComposition.isSingleCustomDeposit
-                      ? 'Custom Deposit'
-                      : 'Review Your Order'}
-              </h1>
-              {card.masked_customer_email ? (
-                <p className="mt-2 text-xs font-medium text-[#111111]">
-                  Order for{' '}
-                  <span className="rounded-full border border-[#E5E5E5] bg-[#F6F6F6] px-2.5 py-0.5 font-mono text-[11px]">
-                    {card.masked_customer_email}
-                  </span>
-                </p>
-              ) : null}
-            </div>
-            {countdown ? (
+        <div className="space-y-8">
+          <CheckoutTitle
+            detail={card.masked_customer_email && <>Order for {card.masked_customer_email}</>}
+            accessory={countdown && (
               <Badge variant="neutral" className="shrink-0 py-1 px-3">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#0B0B0B]" />
                 <span className="tabular-nums">{countdown}</span>
               </Badge>
-            ) : null}
-          </div>
+            )}
+          >
+            {cardComposition.isShippingOnly
+              ? cardComposition.allShippingUpgrades
+                ? 'Review Your Logistics Upgrade'
+                : 'Review Your Shipping Fee'
+              : cardComposition.isMixed
+                ? 'Review Your Order & Shipping'
+                : cardComposition.isSingleCustomDeposit
+                  ? 'Custom Deposit'
+                  : 'Review Your Order'}
+          </CheckoutTitle>
 
           {isShippingConflictBlockingCurrentSelection ? (
             <Alert
@@ -1365,12 +1356,12 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             </Alert>
           ) : null}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div className={checkoutUI.columns}>
             {/* Left Column: Items & Payment Method */}
-            <div className="lg:col-span-7 min-w-0 space-y-6">
-              <Card padding="md" className="space-y-4 min-w-0 overflow-hidden">
+            <div className="min-w-0 space-y-8">
+              <section className="space-y-4 min-w-0">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-bold text-[#0B0B0B]">
+                  <h2 className={checkoutUI.heading}>
                     {card.items.length <= 1
                       ? cardComposition.isShippingOnly
                         ? 'Shipping Fee'
@@ -1404,7 +1395,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                           key={targetId}
                           data-testid={`card-item-${targetId}`}
                           data-item-type="shipping_fee_bill"
-                          className={`rounded-xl border p-4 sm:p-5 transition-colors ${
+                          className={`rounded-lg border p-4 sm:p-5 transition-colors ${
                             itemConflict || isShippingRowConflicted
                               ? 'border-[#B45309] bg-[#FFFBEB]/50'
                               : isSelected
@@ -1489,7 +1480,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         key={targetId}
                         data-testid={`card-item-${targetId}`}
                         data-item-type="custom_order"
-                        className={`rounded-xl border p-4 sm:p-5 transition-colors ${
+                        className={`rounded-lg border p-4 sm:p-5 transition-colors ${
                           itemConflict
                             ? 'border-[#B45309] bg-[#FFFBEB]/50'
                             : isSelected
@@ -1558,9 +1549,9 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     )
                   })}
                 </div>
-              </Card>
+              </section>
 
-              <Card padding="md">
+              <section>
                 {pendingReturnMessage ? (
                   <div className="mb-4">
                     <Alert
@@ -1582,6 +1573,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   </div>
                 ) : null}
                 <PaymentMethodSelector
+                  checkout
                   selectedProvider={provider}
                   onSelectProvider={handleSelectProvider}
                   paymentPolicy={card.payment_policy}
@@ -1600,15 +1592,15 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   requireCityAndPostal
                   disabled={submitting || Boolean(pendingReturnMessage)}
                 />
-              </Card>
+              </section>
             </div>
 
             {/* Right Column: Sticky Payment Summary */}
-            <aside className="lg:col-span-5 min-w-0 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5">
-              <Card padding="md" className="space-y-5">
-                <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-4">
-                  <h2 className="text-lg font-bold text-[#0B0B0B]">
-                    Payment Summary
+            <aside className="min-w-0 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5">
+              <div className={checkoutUI.summary}>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className={checkoutUI.summaryTitle}>
+                    Payment summary
                   </h2>
                   <span className="text-xs text-[#737373] tabular-nums">
                     {cardComposition.isMixed
@@ -1672,7 +1664,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       Total Due Today
                     </span>
                     <span
-                      className="text-2xl sm:text-3xl font-bold text-[#0B0B0B] tabular-nums"
+                      className={checkoutUI.total}
                       data-testid="card-summary-total"
                     >
                       <MoneyText
@@ -1716,6 +1708,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     !hasSelectableProvider
                   }
                   onClick={handleSubmitPayment}
+                  className={checkoutUI.action}
                   data-testid="card-pay-button"
                 >
                   {submitting
@@ -1735,50 +1728,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     ? 'Covers shipping & delivery arrangements only.'
                     : '100% credited toward your custom piece · Insured worldwide delivery.'}
                 </p>
-              </Card>
-            </aside>
-          </div>
-
-          {/* Mobile Sticky Bottom Pay Bar */}
-          <div className="lg:hidden fixed inset-x-0 bottom-0 z-20 border-t border-[#E5E5E5] bg-white px-4 py-3 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
-            <div className="mx-auto max-w-6xl flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
-                  Total Due Today
-                </p>
-                <p className="text-lg font-bold text-[#0B0B0B] tabular-nums">
-                  <MoneyText
-                    cents={computedSelection.totalCents}
-                    currencyCode={card.currency_code}
-                  />
-                </p>
               </div>
-              <Button
-                variant="primary"
-                size="md"
-                loading={submitting}
-                disabled={
-                  Boolean(pendingReturnMessage) ||
-                  selectedIds.length === 0 ||
-                  computedSelection.totalCents <= 0 ||
-                  isShippingConflictBlockingCurrentSelection ||
-                  !hasSelectableProvider
-                }
-                onClick={handleSubmitPayment}
-                className="shrink-0 min-w-[170px]"
-              >
-                {submitting
-                  ? 'Connecting…'
-                  : isShippingConflictBlockingCurrentSelection
-                    ? allConflictedShippingMandatory
-                      ? 'Unavailable'
-                      : 'Update Selection'
-                    : `Pay ${formatMoney(
-                        computedSelection.totalCents,
-                        card.currency_code
-                      )}`}
-              </Button>
-            </div>
+            </aside>
           </div>
         </div>
       )}

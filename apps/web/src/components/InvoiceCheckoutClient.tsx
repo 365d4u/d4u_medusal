@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
+import { CheckoutTitle, SameBillingAddress, checkoutUI } from './checkout/CheckoutLayout'
 import { InvoiceAddressFields, InvoiceOrder } from '@/components/invoice/InvoiceOrder'
 import { InvoiceAlreadyPaid, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import styles from '@/components/invoice/OrderPay.module.css'
@@ -636,7 +637,7 @@ export function InvoiceCheckoutClient({
     : 'Pay for order'
 
   return (
-    <PageContainer maskSensitiveContent className={styles.page}>
+    <PageContainer maskSensitiveContent className={checkoutUI.page}>
       {verifyingReturn && !invoice ? (
         <Card
           padding="lg"
@@ -765,10 +766,10 @@ export function InvoiceCheckoutClient({
           </div>
         </Card>
       ) : (
-        <div className={styles.invoice} data-testid="invoice-unpaid-checkout">
+        <div className="space-y-8" data-testid="invoice-unpaid-checkout">
           {availableMethods.some(method => method.available && method.id === cardProvider) &&
             <CardResources sandbox={cardSandbox} />}
-          <InvoiceOrder invoice={invoice} />
+          <CheckoutTitle detail={<>Order #{invoice.display_id}</>}>Invoice payment</CheckoutTitle>
           {invoice.status === 'failed' && !activeOceanSession ? (
             <Alert variant="danger" title="Payment Failed">
               Your last payment was unsuccessful. Check your details and try again or choose another payment method.
@@ -796,134 +797,134 @@ export function InvoiceCheckoutClient({
             </Alert>
           ) : null}
 
-          <form noValidate onSubmit={event => { event.preventDefault(); void handleSubmitPayment() }}>
-            {detailsLocked && (
-              <p role="status" className={styles.notice}>
-                A payment is open with these saved details. To change your email or address, choose a different method.
-              </p>
-            )}
-            <fieldset disabled={fieldsDisabled}>
-              <InvoiceAddressFields kind="shipping" address={shipping} errors={shippingErrors}
-                email={email} emailError={emailError} onEmail={value => {
-                  setEmail(value)
-                  setEmailError(null)
-                  setSubmitError(null)
-                  setActiveOceanSession(null)
-                }}
-                onChange={(key, value) => editAddress('shipping', key, value)} />
-              <label className={styles.same}>
-                <input type="checkbox" checked={sameAddress} onChange={event => {
-                  setSameAddress(event.target.checked)
+          <div className={checkoutUI.columns}>
+            <InvoiceOrder invoice={invoice} />
+            <form className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1" noValidate onSubmit={event => { event.preventDefault(); void handleSubmitPayment() }}>
+              {detailsLocked && (
+                <p role="status" className={styles.notice}>
+                  A payment is open with these saved details. To change your email or address, choose a different method.
+                </p>
+              )}
+              <fieldset disabled={fieldsDisabled} className="space-y-5 min-w-0">
+                <InvoiceAddressFields kind="shipping" address={shipping} errors={shippingErrors}
+                  email={email} emailError={emailError} onEmail={value => {
+                    setEmail(value)
+                    setEmailError(null)
+                    setSubmitError(null)
+                    setActiveOceanSession(null)
+                  }}
+                  onChange={(key, value) => editAddress('shipping', key, value)} />
+                <SameBillingAddress checked={sameAddress} onChange={checked => {
+                  setSameAddress(checked)
                   setBillingErrors({})
                   setSubmitError(null)
                   setActiveOceanSession(null)
                 }} />
-                Use Shipping Address as Billing Address
-              </label>
-              {!sameAddress && <InvoiceAddressFields kind="billing" address={billing} errors={billingErrors}
-                onChange={(key, value) => editAddress('billing', key, value)} />}
-            </fieldset>
+                {!sameAddress && <InvoiceAddressFields kind="billing" address={billing} errors={billingErrors}
+                  onChange={(key, value) => editAddress('billing', key, value)} />}
+              </fieldset>
 
-            <section id="invoice-payment-methods" className={styles.payment}>
-              <h2>Payment</h2>
-              {invoice.ocean_allowed === false && selectedProvider && (
-                <p className={styles.notice}>Credit Card and Apple Pay are unavailable for this order total.
-                  {availableMethods.some(m => m.available && installmentMethod(m.id))
-                    ? ' Choose PayPal or an installment option below. Installments are subject to approval.'
-                    : ' Please complete checkout securely with PayPal.'}</p>
-              )}
-              {!selectedProvider ? (
-                <Alert variant="warning" title="Payment Methods Unavailable">
-                  Please contact {SITE_CONTACT_CONFIG.email.displayValue} for assistance.
-                </Alert>
-              ) : (
-                <div className={styles.options} role="radiogroup" aria-label="Payment method">
-                  {availableMethods.map(method => {
-                    const selected = selectedProvider === method.id
-                    const plan = installmentMethod(method.id)
-                    const card = method.id === cardProvider
-                    const label = card ? 'Debit or Credit Card Payment' : plan === 'Klarna'
-                      ? 'Pay with Klarna' : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal' : 'Apple Pay')
-                    return (
-                      <div key={method.id} className={styles.option} data-selected={selected}>
-                        <label>
-                          <input type="radio" name="payment_method" value={method.id}
-                            aria-checked={selected} checked={selected} disabled={busy || !method.available}
-                            data-testid={'invoice-method-' + method.id}
-                            onChange={() => void handleSelectMethod(method.id)} />
-                          <span>{label}</span>
-                          {(!card || !selected) && (
-                            <span className={styles.methodLogo} aria-hidden="true">
-                              <InstallmentBadge provider={method.id} compact />
-                            </span>
-                          )}
-                          {!method.available && <small>{method.unavailableReason}</small>}
-                        </label>
-                        {selected && (
-                          <div className={styles.detail}>
-                            {card ? (
-                              <div id="invoice-ocean-panel" tabIndex={-1}>
-                                <div className={styles.brands}><InstallmentBadge provider={method.id} /></div>
-                                <OceanEmbeddedPanel key={cardEpoch}
-                                  attemptRef={'invoice-card-' + invoice.display_id + '-' + cardEpoch}
-                                  method="Credit Card" sandbox={cardSandbox} fields={emptyFields}
-                                  onInlineCardChange={setInlineCard}
-                                  onDeclinedOrError={handleOceanDeclinedOrError}
-                                  onProcessingChange={handleOceanProcessing}
-                                  onPaymentComplete={() => void runQuery('verify')} />
-                              </div>
-                            ) : activeOceanSession?.method === 'ApplePay' ? (
-                              <div id="invoice-ocean-panel" tabIndex={-1}>
-                                <OceanEmbeddedPanel attemptRef={activeOceanSession.id} method="ApplePay"
-                                  sandbox={activeOceanSession.sandbox} fields={activeOceanSession.fields}
-                                  onDeclinedOrError={handleOceanDeclinedOrError}
-                                  onProcessingChange={handleOceanProcessing}
-                                  onPaymentComplete={() => void runQuery('verify')} />
-                              </div>
-                            ) : (
-                              <p>{plan ? 'Continue with ' + plan + ' to view your payment options.'
-                                : method.id === 'pp_paypal_paypal' ? 'Pay via PayPal.'
-                                : 'Pay with Apple Pay on a compatible Apple device.'}</p>
+              <section id="invoice-payment-methods" className="space-y-4">
+                <h2 className={checkoutUI.heading}>Payment</h2>
+                {invoice.ocean_allowed === false && selectedProvider && (
+                  <p className={styles.notice}>Credit Card and Apple Pay are unavailable for this order total.
+                    {availableMethods.some(m => m.available && installmentMethod(m.id))
+                      ? ' Choose PayPal or an installment option below. Installments are subject to approval.'
+                      : ' Please complete checkout securely with PayPal.'}</p>
+                )}
+                {!selectedProvider ? (
+                  <Alert variant="warning" title="Payment Methods Unavailable">
+                    Please contact {SITE_CONTACT_CONFIG.email.displayValue} for assistance.
+                  </Alert>
+                ) : (
+                  <div className={checkoutUI.methods} role="radiogroup" aria-label="Payment method">
+                    {availableMethods.map(method => {
+                      const selected = selectedProvider === method.id
+                      const plan = installmentMethod(method.id)
+                      const card = method.id === cardProvider
+                      const label = card ? 'Debit or Credit Card Payment' : plan === 'Klarna'
+                        ? 'Pay with Klarna' : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal' : 'Apple Pay')
+                      return (
+                        <div key={method.id} className={styles.option} data-selected={selected}>
+                          <label>
+                            <input type="radio" name="payment_method" value={method.id}
+                              aria-checked={selected} checked={selected} disabled={busy || !method.available}
+                              data-testid={'invoice-method-' + method.id}
+                              onChange={() => void handleSelectMethod(method.id)} />
+                            <span>{label}</span>
+                            {(!card || !selected) && (
+                              <span className={styles.methodLogo} aria-hidden="true">
+                                <InstallmentBadge provider={method.id} compact />
+                              </span>
                             )}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </section>
+                            {!method.available && <small>{method.unavailableReason}</small>}
+                          </label>
+                          {selected && (
+                            <div className={styles.detail}>
+                              {card ? (
+                                <div id="invoice-ocean-panel" tabIndex={-1}>
+                                  <div className={styles.brands}><InstallmentBadge provider={method.id} /></div>
+                                  <OceanEmbeddedPanel key={cardEpoch}
+                                    attemptRef={'invoice-card-' + invoice.display_id + '-' + cardEpoch}
+                                    method="Credit Card" sandbox={cardSandbox} fields={emptyFields}
+                                    onInlineCardChange={setInlineCard}
+                                    onDeclinedOrError={handleOceanDeclinedOrError}
+                                    onProcessingChange={handleOceanProcessing}
+                                    onPaymentComplete={() => void runQuery('verify')} />
+                                </div>
+                              ) : activeOceanSession?.method === 'ApplePay' ? (
+                                <div id="invoice-ocean-panel" tabIndex={-1}>
+                                  <OceanEmbeddedPanel attemptRef={activeOceanSession.id} method="ApplePay"
+                                    sandbox={activeOceanSession.sandbox} fields={activeOceanSession.fields}
+                                    onDeclinedOrError={handleOceanDeclinedOrError}
+                                    onProcessingChange={handleOceanProcessing}
+                                    onPaymentComplete={() => void runQuery('verify')} />
+                                </div>
+                              ) : (
+                                <p>{plan ? 'Continue with ' + plan + ' to view your payment options.'
+                                  : method.id === 'pp_paypal_paypal' ? 'Pay via PayPal.'
+                                  : 'Pay with Apple Pay on a compatible Apple device.'}</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
 
-            <div className={styles.submit}>
-              <label className={styles.terms}>
-                <input id="invoice-terms" type="checkbox" checked={termsAccepted} disabled={busy}
-                  aria-invalid={termsError ? true : undefined}
-                  onChange={event => {
-                    setTermsAccepted(event.target.checked)
-                    if (!event.target.checked) setActiveOceanSession(null)
-                    setTermsError(null)
-                    setSubmitError(null)
-                  }} />
-                <span>
-                  By proceeding with your purchase, you agree to our{' '}
-                  <Link href="/terms-conditions" target="_blank">Terms and Conditions</Link> ,{' '}
-                  <Link href="/privacy-policy" target="_blank">Privacy Policy</Link> and{' '}
-                  <Link href="/refund_returns" target="_blank">Refund &amp; Warranty</Link>
-                </span>
-              </label>
-              {submitError && (
-                <div id="invoice-error-message" tabIndex={-1} className="my-4 outline-none">
-                  <Alert variant="danger">{submitError}</Alert>
-                </div>
-              )}
-              <button className={styles.pay} type="submit" disabled={busy || !selectedProvider || (cardSelected && !inlineCard)}
-                data-testid="invoice-pay-button">
-                {primaryButtonLabel}
-              </button>
-              <button className={styles.refresh} type="button" disabled={busy}
-                onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}>Refresh Status</button>
-            </div>
-          </form>
+              <div className="space-y-5">
+                <label className={styles.terms}>
+                  <input id="invoice-terms" type="checkbox" checked={termsAccepted} disabled={busy}
+                    aria-invalid={termsError ? true : undefined}
+                    onChange={event => {
+                      setTermsAccepted(event.target.checked)
+                      if (!event.target.checked) setActiveOceanSession(null)
+                      setTermsError(null)
+                      setSubmitError(null)
+                    }} />
+                  <span>
+                    By proceeding with your purchase, you agree to our{' '}
+                    <Link href="/terms-conditions" target="_blank">Terms and Conditions</Link>,{' '}
+                    <Link href="/privacy-policy" target="_blank">Privacy Policy</Link> and{' '}
+                    <Link href="/refund_returns" target="_blank">Refund &amp; Warranty</Link>
+                  </span>
+                </label>
+                {submitError && (
+                  <div id="invoice-error-message" tabIndex={-1} className="my-4 outline-none">
+                    <Alert variant="danger">{submitError}</Alert>
+                  </div>
+                )}
+                <button className={'w-full bg-[#111] text-white hover:bg-[#262626] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' + checkoutUI.action} type="submit" disabled={busy || !selectedProvider || (cardSelected && !inlineCard)}
+                  data-testid="invoice-pay-button">
+                  {primaryButtonLabel}
+                </button>
+                <button className={styles.refresh} type="button" disabled={busy}
+                  onClick={() => void runQuery(detailsLocked ? 'load' : 'refresh')}>Refresh Status</button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </PageContainer>

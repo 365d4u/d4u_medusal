@@ -972,7 +972,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await page.goto(link)
     assert.equal(await street.inputValue(), '')
     assert.equal(await page.locator('#invoice-billing-address-1').inputValue(), '20 Billing St')
-    assert.equal(await page.getByRole('checkbox', { name: /Use Shipping Address/ }).isChecked(), false)
+    assert.equal(await page.getByRole('checkbox', { name: /Use same address for billing/ }).isChecked(), false)
   })
 
   for (const [name, policy] of [

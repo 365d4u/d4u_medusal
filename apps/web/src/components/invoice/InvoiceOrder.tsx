@@ -10,52 +10,53 @@ import {
   type PublicInvoiceView,
 } from '@/lib/invoice-api'
 import { toSafeHttpUrl } from '@/lib/format'
+import { CheckoutField, fieldStyle } from '../checkout/CheckoutForm'
+import { checkoutUI } from '../checkout/CheckoutLayout'
 import styles from './OrderPay.module.css'
-
-const assets = 'https://img.3654u.top/c365'
-const benefits = [
-  ['111', '50+ repurchases'],
-  ['2222', '1.5-year warranty'],
-  ['333', 'You’re part of every step'],
-]
 
 export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
   return (
-    <>
-      <div className={styles.benefits}>
-        {benefits.map(([name, alt]) => (
-          <img src={assets + '/2025/11/' + name + '.png'} key={name} alt={alt} />
-        ))}
-      </div>
-      <h1 className={styles.number}>Order Number : {invoice.display_id}</h1>
-      <table className={styles.summary}>
-        <thead><tr><th scope="col">Product</th><th scope="col">Qty</th><th scope="col">Totals</th></tr></thead>
-        <tbody>
+    <aside className="min-w-0 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)]">
+      <div className={checkoutUI.summary}>
+        <h2 className={checkoutUI.summaryTitle}>Order summary</h2>
+        <ul className="divide-y divide-[#eee] max-h-[300px] overflow-y-auto">
           {invoice.items.map((item, index) => {
             const thumb = toSafeHttpUrl(item.thumbnail)
             return (
-              <tr key={index}>
-                <td>
-                  {thumb && <img src={thumb} alt="" width="60" height="60" />}
-                  {item.title}
-                </td>
-                <td>{item.quantity}</td>
-                <td>{formatInvoiceLineTotal(item.unit_price, item.quantity, invoice.currency_code)}</td>
-              </tr>
+              <li key={index} className="flex gap-3 py-3 first:pt-0 last:pb-0">
+                {thumb && <img src={thumb} alt="" width={52} height={52} referrerPolicy="no-referrer"
+                  className="size-13 shrink-0 rounded-md border border-[#eee] object-cover"
+                  onError={event => { event.currentTarget.hidden = true }} />}
+                <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
+                  <p className="text-sm sm:text-base font-semibold">{item.title}</p>
+                  <p className="text-sm text-[#595959]">Qty {item.quantity}</p>
+                </div>
+                <span className="text-sm sm:text-base font-semibold tabular-nums">
+                  {formatInvoiceLineTotal(item.unit_price, item.quantity, invoice.currency_code)}
+                </span>
+              </li>
             )
           })}
-        </tbody>
-        <tfoot>
-          <tr>
-            <th colSpan={2} scope="row">Total:</th>
-            <td data-testid="invoice-total-due" data-long={invoice.amount >= 1000}>
-              {formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)}
-            </td>
-          </tr>
-        </tfoot>
-      </table>
-      {invoice.customer_note && <p className={styles.note}>{invoice.customer_note}</p>}
-    </>
+        </ul>
+        {invoice.customer_note && <p className="whitespace-pre-line text-sm text-[#595959] [overflow-wrap:anywhere]">{invoice.customer_note}</p>}
+        <div className="border-t border-[#e5e5e5] pt-3 flex items-baseline justify-between gap-2">
+          <span className="font-semibold">Total</span>
+          <span className={checkoutUI.total} data-testid="invoice-total-due">
+            {formatInvoiceMajorMoney(invoice.amount, invoice.currency_code)}
+          </span>
+        </div>
+      </div>
+      <div className="flex justify-between gap-3 mt-5">
+        {[
+          ['111', '50+ repurchases'],
+          ['2222', '1.5-year warranty'],
+          ['333', 'You’re part of every step'],
+        ].map(([name, alt]) => (
+          <img key={name} alt={alt} src={'https://img.3654u.top/c365/2025/11/' + name + '.png'}
+            className="w-[30%] aspect-[4.2] object-contain" />
+        ))}
+      </div>
+    </aside>
   )
 }
 
@@ -80,7 +81,7 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
   const regions = us ? states : ca ? provinces : null
   const field = (
     key: keyof InvoiceAddressFormState, label: string, completion: string,
-    required = true, placeholder = ''
+    required = true
   ) => {
     const id = 'invoice-' + kind + '-' + (key === 'country_code' ? 'country' : key.replaceAll('_', '-'))
     const value = address[key]
@@ -91,22 +92,25 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
     }
     return (
       <div className={styles.field}>
-        <label htmlFor={id} className={key === 'address_2' ? 'sr-only' : undefined}>
-          {label}{required && <span> *</span>}
-        </label>
         {key === 'country_code' ? (
-          <select {...props} onChange={e => onChange(key, e.target.value)}>
-            <option value="">Select a country / region…</option>
-            {countries.map(c => <option key={c.code} value={c.code}>{c.name}{c.code === 'US' ? ' (US)' : ''}</option>)}
-          </select>
+          <label className="relative block">
+            <span className={styles.selectLabel}>{label}</span>
+            <select {...props} className={fieldStyle} onChange={e => onChange(key, e.target.value)}>
+              <option value="">Select a country / region…</option>
+              {countries.map(c => <option key={c.code} value={c.code}>{c.name}{c.code === 'US' ? ' (US)' : ''}</option>)}
+            </select>
+          </label>
         ) : key === 'province' && regions ? (
-          <select {...props} onChange={e => onChange(key, e.target.value)}>
-            <option value="">Select an option…</option>
-            {value && !Object.hasOwn(regions, value) && <option value={value}>{value}</option>}
-            {Object.entries(regions).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-          </select>
+          <label className="relative block">
+            <span className={styles.selectLabel}>{label}</span>
+            <select {...props} className={fieldStyle} onChange={e => onChange(key, e.target.value)}>
+              <option value="">Select an option…</option>
+              {value && !Object.hasOwn(regions, value) && <option value={value}>{value}</option>}
+              {Object.entries(regions).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+            </select>
+          </label>
         ) : (
-          <input {...props} type={key === 'phone' ? 'tel' : 'text'} placeholder={placeholder} maxLength={200}
+          <CheckoutField {...props} label={label} type={key === 'phone' ? 'tel' : 'text'} maxLength={200}
             onChange={e => onChange(key, e.target.value)} />
         )}
         {errors[key] && <p id={id + '-error'}>{errors[key]}</p>}
@@ -114,32 +118,38 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
     )
   }
   return (
-    <section className={styles.address}>
-      <h2>{kind === 'shipping' ? 'Shipping Address' : 'Billing Address'}</h2>
+    <div className="space-y-7">
       {onEmail && (
-        <div className={styles.field}>
-          <label htmlFor="invoice-email">Email address<span> *</span></label>
-          <input id="invoice-email" data-testid="invoice-email" type="email" autoComplete="email" required
-            maxLength={254} value={email} onChange={e => onEmail(e.target.value)}
-            aria-invalid={emailError ? true : undefined} aria-describedby={emailError ? 'invoice-email-error' : undefined} />
-          {emailError && <p id="invoice-email-error">{emailError}</p>}
-        </div>
+        <section className="space-y-3">
+          <h2 className={checkoutUI.heading}>Contact</h2>
+          <p className="text-[13px] lg:text-base">We'll use this email to send you details and updates about your order.</p>
+          <div className={styles.field}>
+            <CheckoutField id="invoice-email" label="Email address" type="email" autoComplete="email" required
+              maxLength={254} value={email} onChange={e => onEmail(e.target.value)}
+              aria-invalid={emailError ? true : undefined} aria-describedby={emailError ? 'invoice-email-error' : undefined} />
+            {emailError && <p id="invoice-email-error">{emailError}</p>}
+          </div>
+        </section>
       )}
-      <div className={styles.names}>
-        {field('first_name', 'First name', 'given-name')}
-        {field('last_name', 'Last name', 'family-name')}
-      </div>
-      {field('address_1', 'Street address', 'address-line1', true, 'House number and street name')}
-      {field('address_2', 'Apartment, suite, unit, etc.', 'address-line2', false, 'Apartment, suite, unit, etc. (optional)')}
-      {field('country_code', 'Country / Region', 'country')}
-      <div className={styles.pair}>
-        {field('province', ca ? 'Province' : 'State', 'address-level1', !!regions)}
-        {field('city', 'Town / City', 'address-level2')}
-      </div>
-      <div className={styles.pair}>
-        {field('postal_code', us ? 'ZIP Code' : 'Postcode / ZIP', 'postal-code', false)}
-        {field('phone', 'Phone', 'tel')}
-      </div>
-    </section>
+      <section className="space-y-3 lg:space-y-4">
+        <h2 className={checkoutUI.heading}>{kind === 'shipping' ? 'Delivery' : 'Billing address'}</h2>
+        <p className="text-[13px] lg:text-base">{kind === 'shipping'
+          ? 'Enter the address where you want your order delivered.'
+          : 'Enter the billing address that matches your payment method.'}</p>
+        {field('country_code', 'Country/Region', 'country')}
+        <div className={styles.pair}>
+          {field('first_name', 'First name', 'given-name')}
+          {field('last_name', 'Last name', 'family-name')}
+        </div>
+        {field('address_1', 'Address', 'address-line1')}
+        {field('address_2', 'Apartment, suite, etc. (optional)', 'address-line2', false)}
+        <div className={styles.pair}>
+          {field('city', 'City', 'address-level2')}
+          {field('province', ca ? 'Province' : us ? 'State' : 'State / Region (optional)', 'address-level1', !!regions)}
+          {field('postal_code', us ? 'ZIP Code' : 'Postal code', 'postal-code', false)}
+          {field('phone', 'Phone', 'tel')}
+        </div>
+      </section>
+    </div>
   )
 }

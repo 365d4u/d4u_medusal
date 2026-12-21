@@ -24,6 +24,7 @@ import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
+import { CheckoutTitle, SameBillingAddress, checkoutUI } from './CheckoutLayout'
 import { CheckoutField, CheckoutAddress, CheckoutPerks, CheckoutReviews } from './CheckoutForm'
 import { useCart } from '@/components/cart/CartProvider'
 import { OceanEmbeddedPanel, type InlineCardControl } from './OceanEmbeddedPanel'
@@ -1171,9 +1172,9 @@ export function CheckoutPageClient() {
     buildShippingAddressKey(billing)===buildShippingAddressKey(cart.billing_address)
   const price = formatMajorDecimalCurrency(cart.total,cart.currency_code)
   return (
-    <PageContainer width="default" maskSensitiveContent className="checkout-form !max-w-[1250px]">
-      <div className="space-y-6">
-        <h1 className="sr-only">Checkout</h1>
+    <PageContainer width="default" maskSensitiveContent className={'checkout-form ' + checkoutUI.page}>
+      <div className="space-y-8">
+        <CheckoutTitle>Checkout</CheckoutTitle>
         {sessionRevokedBanner ? (
           <Alert variant="warning" title="Session Expired — Please Sign In Again">
             <div className="space-y-3" data-testid="checkout-session-revoked">
@@ -1223,7 +1224,7 @@ export function CheckoutPageClient() {
           </Alert>
         ) : null}
 
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-10 lg:gap-[6.8%] items-start">
+        <div className={checkoutUI.columns}>
           {/* Left Column: 1. Contact & Account, 2. Address, 3. Delivery, 4. Payment */}
           <div className="min-w-0 space-y-7">
             <CheckoutPerks />
@@ -1277,10 +1278,10 @@ export function CheckoutPageClient() {
               <fieldset disabled={busy} className="space-y-8 lg:space-y-12 min-w-0">
                 <section className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="m-0 text-[18px] lg:text-[26px] font-semibold">Contact</h2>
+                    <h2 className={checkoutUI.heading}>Contact</h2>
                     {!signedIn && <Link href="/account/login?next=%2Faccount%2Fcheckout-resume" data-testid="checkout-signin-link" className="text-sm underline">Sign in</Link>}
                   </div>
-                  <p className="m-0 text-[13px] lg:text-lg">We'll use this email to send you details and updates about your order.</p>
+                  <p className="text-[13px] lg:text-base">We'll use this email to send you details and updates about your order.</p>
                   <CheckoutField id="checkout-email" label="Email address" type="email" required autoComplete="email"
                     value={email} onChange={e=>setEmail(e.target.value)} />
                   {!signedIn && <p className="m-0 text-sm">You are currently checking out as a guest.</p>}
@@ -1288,10 +1289,7 @@ export function CheckoutPageClient() {
                 </section>
                 <div className="space-y-4">
                   <CheckoutAddress kind="shipping" value={shipping} countries={countryList} onChange={setShipping} saved={savedShipping} />
-                  <label className="flex items-center gap-3 text-sm lg:text-base cursor-pointer">
-                    <input type="checkbox" checked={sameAsShipping} onChange={e=>setSameAsShipping(e.target.checked)} className="size-5 accent-black" />
-                    <span>Use same address for billing</span>
-                  </label>
+                  <SameBillingAddress checked={sameAsShipping} onChange={setSameAsShipping} />
                   {signedIn ? (
                     <label className="flex items-center gap-2.5 text-sm text-[#404040] cursor-pointer">
                       <input
@@ -1311,9 +1309,9 @@ export function CheckoutPageClient() {
                   onChange={setBilling} saved={savedBilling} />}
                 {addressError && <Alert variant="danger" title="Address Verification">{addressError}</Alert>}
                 <section className="flex flex-col gap-3 lg:gap-5">
-                  <h2 className="m-0 text-[18px] lg:text-[26px] font-semibold">Delivery options</h2>
+                  <h2 className={checkoutUI.heading}>Delivery options</h2>
                   {shippingError && <Alert variant="danger" title="Delivery Option">{shippingError}</Alert>}
-                  <div data-testid="checkout-shipping-options" className="flex items-center gap-6 p-2.5 lg:p-4 border border-[#111] rounded-sm text-sm lg:text-lg">
+                  <div data-testid="checkout-shipping-options" className="flex items-center gap-6 p-2.5 lg:p-4 border border-[#111] rounded-sm text-sm lg:text-base">
                     <input type="radio" checked readOnly aria-label="Free shipping" className="size-4 accent-black" />
                     <span>Free shipping</span>
                     <strong className="ml-auto">FREE</strong>
@@ -1322,7 +1320,7 @@ export function CheckoutPageClient() {
               </fieldset>
             </form>
             <section className="flex flex-col gap-4 lg:gap-6">
-              <h2 className="m-0 text-[18px] lg:text-[26px] font-semibold">Payment</h2>
+              <h2 className={checkoutUI.heading}>Payment</h2>
 
               <div id="checkout-payment-notice" className="empty:hidden space-y-3">
               {pending && (
@@ -1380,7 +1378,7 @@ export function CheckoutPageClient() {
                   role="radiogroup"
                   aria-label="Payment method"
                   data-testid="checkout-payment-methods"
-                  className="rounded border border-[#ccc] divide-y divide-[#ccc]"
+                  className={checkoutUI.methods}
                 >
                   {enabledPaymentMethods.map(method => {
                     const plan=installmentMethod(method.id)
@@ -1397,20 +1395,19 @@ export function CheckoutPageClient() {
                           setPaymentError(null)
                         }}
                         className={'block w-full py-3 px-2.5 lg:p-4 text-left bg-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer '+
-                          (selected?'relative z-[1] rounded-sm outline-1 outline-[#111] -outline-offset-1':'hover:bg-[#fafafa]')}>
-                        <span className="flex items-center gap-6">
-                          <span className={'size-4 shrink-0 rounded-[5px] border '+(selected?'border-[#ddd] bg-[radial-gradient(circle,#111_4px,white_4.5px)]':'border-[#aaa]')} />
-                          <span className="flex flex-col items-start gap-y-0 text-sm lg:text-lg">
-                            <span>{apple?'Apple Pay':plan==='Klarna'?'Pay with Klarna':method.label}</span>
-                            {!paypal && !plan && <InstallmentBadge provider={method.id} />}
-                            {plan==='Afterpay' && <span className="inline-flex items-center text-[10px] font-bold"><InstallmentBadge provider={method.id} />Afterpay</span>}
+                          (selected?'relative z-[1] rounded-lg outline-1 outline-[#111] -outline-offset-1':'hover:bg-[#fafafa]')}>
+                        <span className="flex items-center gap-3">
+                          <span className={'size-4 shrink-0 rounded-full border '+(selected?'border-[#111] bg-[radial-gradient(circle,#fff_3px,#111_3.5px)]':'border-[#aaa]')} />
+                          <span className="flex-1 min-w-0 text-sm lg:text-base font-medium">
+                            {apple?'Apple Pay':plan==='Klarna'?'Pay with Klarna':plan ?? method.label}
                           </span>
+                          <InstallmentBadge provider={method.id} compact />
                         </span>
-                        {selected && <span className="block pt-6 pb-4 px-1 text-sm lg:text-lg leading-5 lg:leading-7">
-                          {paypal ? <>Pay via PayPal.<span className="block mt-4 px-4 text-center">Clicking “Proceed to PayPal” will redirect you to PayPal to complete your purchase.</span></>
+                        {selected && <span className="block mt-2 pl-7 text-sm text-[#595959] leading-5">
+                          {paypal ? 'Continue to PayPal to complete your purchase.'
                             : plan ? 'Continue to '+plan+' to view your payment options.'
                             : apple ? 'Pay with Apple Pay on a compatible Apple device.'
-                            : 'Enter your card details below to pay securely.'}
+                            : <><span className="block mb-2"><InstallmentBadge provider={method.id} /></span>Enter your card details below to pay securely.</>}
                         </span>}
                       </button>
                     )
@@ -1459,7 +1456,7 @@ export function CheckoutPageClient() {
                 <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-4">
                   <Link href="/cart" className="text-sm hover:underline">← Return to Cart</Link>
                   <Button type="submit" form="checkout-form" size="lg" loading={processing} disabled={processing || !selectedProvider || (cardSelected && !inlineCard)}
-                    data-testid="checkout-pay-button" className="w-full sm:w-1/2 !rounded-[5px] !py-2.5 lg:!py-4 !text-sm !font-semibold"
+                    data-testid="checkout-pay-button" className={'w-full sm:w-1/2 ' + checkoutUI.action}
                     aria-label={sdkSubmitting?'Processing Secure Payment…':(cardSelected?'Pay Securely':selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':'Place order')+' · '+price}>
                     {cardSelected ? (inlineCard?'Pay Securely':'Loading card form…') : selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':
                       installmentMethod(selectedProvider)?'Continue to '+installmentMethod(selectedProvider):
@@ -1471,14 +1468,14 @@ export function CheckoutPageClient() {
           </div>
 
           {/* Right Sticky Order Summary */}
-          <aside className="min-w-0 lg:relative">
-            <div className="space-y-4 p-3 lg:p-4 border border-[#ddd] rounded-sm">
+          <aside className="contents lg:block lg:min-w-0">
+            <div className={checkoutUI.summary + ' order-first lg:order-none'}>
               <div className="flex items-center justify-between gap-2">
-                <h2 className="m-0 text-[15px] lg:text-xl font-medium text-[#111111]">
+                <h2 className={checkoutUI.summaryTitle}>
                   Order summary
                 </h2>
               </div>
-              <ul className="m-0 p-0 list-none divide-y divide-[#eeeeee] max-h-[300px] overflow-y-auto pr-1">
+              <ul className="m-0 p-0 list-none divide-y divide-[#eeeeee] max-h-[300px] overflow-y-auto pr-1 pt-1.5">
                 {cart.items.map((item) => (
                   <li key={item.id} className="py-3 first:pt-0 flex gap-3">
                     <div className="relative h-10 w-10 lg:h-12 lg:w-12 shrink-0 rounded border border-[#ebebeb] bg-[#f5f5f5]">
@@ -1492,7 +1489,7 @@ export function CheckoutPageClient() {
                       </span>
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="m-0 text-sm lg:text-lg font-semibold text-[#111111] line-clamp-3 leading-snug">
+                      <p className="m-0 text-sm lg:text-base font-semibold text-[#111111] [overflow-wrap:anywhere] line-clamp-3 leading-snug">
                         {item.product_title}
                       </p>
                       <p className="m-0 mt-2 text-sm lg:text-base font-medium">{formatMajorDecimalCurrency(item.unit_price,cart.currency_code)}</p>
@@ -1502,7 +1499,7 @@ export function CheckoutPageClient() {
                         </p>
                       ) : null}
                     </div>
-                    <span className="text-sm lg:text-lg font-semibold text-[#111111] tabular-nums shrink-0">
+                    <span className="text-sm lg:text-base font-semibold text-[#111111] tabular-nums shrink-0">
                       {formatMajorDecimalCurrency(
                         item.line_total,
                         cart.currency_code
@@ -1514,7 +1511,7 @@ export function CheckoutPageClient() {
 
               {/* Inline Promo Code */}
               <details className="group space-y-3 border-y border-[#ddd] py-3" open={!!promoFeedback || cart.promotions.length>0}>
-                <summary className="flex items-center justify-between cursor-pointer font-medium text-sm lg:text-lg">
+                <summary className="flex items-center justify-between cursor-pointer font-medium text-sm lg:text-base">
                   Add coupons <ChevronDown className="size-4 group-open:rotate-180" />
                 </summary>
                 <form
@@ -1585,7 +1582,7 @@ export function CheckoutPageClient() {
               </details>
 
               {/* Authoritative Totals */}
-              <dl className="m-0 space-y-2 text-sm lg:text-lg">
+              <dl className="m-0 space-y-2 text-sm lg:text-base">
                 <div className="flex items-center justify-between text-[#595959]">
                   <dt>Subtotal</dt>
                   <dd className="m-0 font-medium text-[#111111] tabular-nums">
@@ -1644,7 +1641,7 @@ export function CheckoutPageClient() {
                   </dt>
                   <dd
                     data-testid="checkout-total"
-                    className="m-0 text-xl font-semibold text-[#111111] tabular-nums"
+                    className={checkoutUI.total}
                   >
                     {formatMajorDecimalCurrency(cart.total, cart.currency_code)}
                   </dd>
