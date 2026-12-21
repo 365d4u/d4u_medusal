@@ -7,7 +7,6 @@ import { saleHoldUsage } from '../modules/storefront-checkout/holds'
 import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
 import { storefrontProductVideoUrl } from '../shared/contracts'
 import { managementDb } from './store-management'
-import { freshDropsWeight } from './catalog-pricing'
 import { catalogCardVideo } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
 import { catalogOffer, comparePrice, priceAmount, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
@@ -30,7 +29,6 @@ function candidate(p: any) {
     product:p, id:String(p.id), createdAt:new Date(p.created_at).toISOString(), handles:handles.sort(),
     ready:(p.metadata?.is_ready_to_ship ?? legacy.is_ready_to_ship) === true,
     rank:finite(legacy.sort ?? p.metadata?.menu_order),
-    freshWeight:freshDropsWeight(legacy.fresh_drops_weight),
     sales:legacy.total_sales ?? p.metadata?.total_sales,
     favorites:legacyFavorites(p.favorites_count ?? legacy.favorites_count),
     reviewIds, reviewCount:0, rating:null as number | null, card:undefined as CatalogProductCard | undefined,
@@ -132,7 +130,6 @@ function selectPage(entries: Candidate[], input: CatalogProductsQuery) {
   const sort = input.feed === 'fresh' ? 'date' : input.sort ?? 'menu_order'
   if (saleFeed(input)) entries = entries.filter(e=>e.card?.sale?.is_live === (input.feed === 'live'))
   entries.sort((a,b)=>{
-    if (input.feed === 'fresh' && a.freshWeight !== b.freshWeight) return b.freshWeight-a.freshWeight
     let primary = 0
     if (sort === 'date') primary = b.createdAt.localeCompare(a.createdAt)
     if (sort === 'menu_order') primary = b.rank-a.rank
