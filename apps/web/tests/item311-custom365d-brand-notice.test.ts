@@ -34,7 +34,19 @@ function loadTsxModule<T>(relPath: string, mocks: Record<string, unknown> = {}):
     if (spec === '@/components/tracking/TrackedContactLink') return loadTsxModule(
       'src/components/tracking/TrackedContactLink.tsx', { '@/lib/tracking': {} }
     )
-    if (spec === '@/components/contact/ContactChannelsProvider') return {
+    if (spec === './QuickContacts') return loadQuickContacts()
+    if (spec === '@/components/storefront/ContactChannelMenuPanel') return loadTsxModule(
+      'src/components/storefront/ContactChannelMenuPanel.tsx',
+      {
+        'next/link': nextLinkStub,
+        'lucide-react': lucideStub,
+        '@/content/pages/contact-config': contactConfig,
+        '@/lib/contact-channels': contactChannelsLib,
+        '@/lib/crisp': {},
+        '@/lib/tracking': {},
+      }
+    )
+    if (spec === '@/components/contact/ContactChannelsProvider' && !(spec in mocks)) return {
       useContactChannels: () => contactChannelsLib.DEFAULT_CONTACT_CHANNELS_VIEW,
     }
     if (spec === '@/components/chat/CrispChatProvider') return {
@@ -101,6 +113,15 @@ const nextLinkStub = {
     ),
 }
 
+function loadQuickContacts(channels = contactChannelsLib.DEFAULT_CONTACT_CHANNELS_VIEW) {
+  return loadTsxModule<{ QuickContacts: React.ComponentType }>('src/app/custom365d/QuickContacts.tsx', {
+    'next/link': nextLinkStub,
+    'lucide-react': lucideStub,
+    '@/lib/contact-channels': contactChannelsLib,
+    '@/components/contact/ContactChannelsProvider': { useContactChannels: () => channels },
+  })
+}
+
 describe('Item 311: Official Custom365D -> 365D4U brand notice page (/custom365d)', () => {
   const pageMod = loadTsxModule<{
     default: React.ComponentType
@@ -120,16 +141,14 @@ describe('Item 311: Official Custom365D -> 365D4U brand notice page (/custom365d
 
   it('renders approved English copy, channels, gift offer, safety checks, and FAQs verbatim', () => {
     const expectedPhrases = [
-      'A note to our Custom365D customers',
-      'We’re still here for you.',
-      'We’re sorry you’ve had trouble reaching us on Instagram.',
-      'We’re processing existing orders as usual.',
-      'If you’d like an update, our team at 365D4U can help.',
-      'Get order support',
-      'Our Instagram',
-      'A gift for returning customers',
-      '1.4-inch silver cross pendant set with moissanite',
-      'at no extra charge',
+      'To our',
+      'Custom365D Clients',
+      'Our original Instagram account is currently unavailable.',
+      'We’re processing orders as usual.',
+      'If you’ve contacted us and ordered before,',
+      'your next shipment includes a complimentary',
+      '1.4″ silver cross pendant set with moissanite.',
+      'Brand information &amp; order FAQs',
       'Instagram accounts',
       '365D4U and Custom365D',
       'Current account',
@@ -198,8 +217,20 @@ describe('Item 311: Official Custom365D -> 365D4U brand notice page (/custom365d
     assert.doesNotMatch(renderedHtml, /href="https?:\/\/www\.365d4u\.com/)
     assert.doesNotMatch(renderedHtml, /href="\/refund_returns\//)
 
-    // First FAQ <details> is open by default; 3 total FAQ accordions
-    const detailsMatches = renderedHtml.match(/<details\b[^>]*>/g) ?? []
+    // Keep the original notice available without crowding the three direct actions.
+    const [landing, ...info] = renderedHtml.split('<details')
+    assert.match(landing, /src="\/images\/custom365d-cross.webp"/)
+    assert.doesNotMatch(landing, /Get order support|href="\/contact"|mailto:|instagram\.com|username/i)
+    assert.deepEqual(
+      Array.from(landing.matchAll(/<a [^>]*?href="([^"]+)"/g), (match) => match[1]),
+      ['sms:+19298727151', 'https://wa.me/16173097363', 'tel:+16173097891']
+    )
+    assert.match(landing, /iMessage \/ SMS[\s\S]*WhatsApp[\s\S]*Call us/)
+    assert.ok(landing.indexOf('tel:+16173097891') < landing.indexOf('<figure'))
+    assert.equal(info.length, 4)
+    assert.doesNotMatch(info[0].split('>')[0], /\sopen/)
+    // First FAQ is open inside the initially closed brand disclosure.
+    const detailsMatches = (renderedHtml.match(/<details\b[^>]*>/g) ?? []).slice(1)
     assert.equal(detailsMatches.length, 3)
     const openAttrRe = /\sopen(?:=""|(?=\s|>))/
     assert.match(detailsMatches[0], openAttrRe)
@@ -210,6 +241,25 @@ describe('Item 311: Official Custom365D -> 365D4U brand notice page (/custom365d
     assert.equal(renderedHtml.includes('Back to top'), false)
     assert.equal(renderedHtml.includes('mini-footer'), false)
     assert.equal(renderedHtml.includes('site-topbar'), false)
+  })
+
+  it('follows quick menu availability, order and number changes without adding chat or hidden channels', () => {
+    const view = contactChannelsLib.DEFAULT_CONTACT_CHANNELS_VIEW
+    const { QuickContacts } = loadQuickContacts({
+      ...view,
+      sms: null,
+      phone: { publicLabel: 'Call Us', phone: '+14155550123', display: '+1 (415) 555-0123', href: 'tel:+14155550123' },
+      surfaces: { ...view.surfaces, quick: ['live_chat', 'phone', 'sms', 'whatsapp'] },
+    })
+    const html = renderToStaticMarkup(React.createElement(QuickContacts))
+    assert.deepEqual(Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]), [
+      'tel:+14155550123', 'https://wa.me/16173097363',
+    ])
+    assert.ok(html.includes('+1 (415) 555-0123'))
+    const { QuickContacts: Fallback } = loadQuickContacts({
+      ...view, surfaces: { ...view.surfaces, quick: [] },
+    })
+    assert.match(renderToStaticMarkup(React.createElement(Fallback)), /href="\/contact"/)
   })
 
   it('guards the temporary gift offer behind a top-level boolean constant and sets sticky-header scroll margins', () => {

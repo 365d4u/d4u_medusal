@@ -70,6 +70,7 @@ export function StatementVideo() {
 
 function FloatingVideo({ link }: { link: LivestreamLink | null }) {
   const pathname = usePathname()
+  const brandNotice = pathname === '/custom365d'
   const studioDetail = pathname.startsWith('/account/custom-orders/studio/')
   const watchButton = useRef<HTMLButtonElement>(null)
   const liveLink = useRef<HTMLAnchorElement>(null)
@@ -82,14 +83,14 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
-    // Leave the progress timeline visible without changing the saved site-wide preference.
-    const compact = studioDetail && window.matchMedia('(max-width: 767px)').matches
+    // Keep the brand notice and mobile timeline readable without changing the saved preference.
+    const compact = brandNotice || (studioDetail && window.matchMedia('(max-width: 767px)').matches)
     try {
       setMinimized(compact || sessionStorage.getItem(storageKey) === '1')
     } catch {
       setMinimized(compact)
     }
-  }, [studioDetail])
+  }, [brandNotice, studioDetail])
 
   function minimize(value: boolean) {
     setMinimized(value)
