@@ -1,9 +1,12 @@
 'use client'
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -43,6 +46,14 @@ import {
 } from '@/content/pages/contact-config'
 
 export { openFloatingContactWidget }
+
+const StorefrontDockContext = createContext<{ orderHelpExpanded: boolean }>({
+  orderHelpExpanded: false,
+})
+
+export function useStorefrontDockState() {
+  return useContext(StorefrontDockContext)
+}
 
 function BrandBadgeGlyph() {
   return (
@@ -169,6 +180,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
+  const [orderHelpExpanded, setOrderHelpExpanded] = useState(false)
   const [focusSeq, setFocusSeq] = useState(0)
   const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
   const [pdpMobileZoneHidden, setPdpMobileZoneHidden] = useState(false)
@@ -548,10 +560,20 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     }
   }, [dockMode, pathname])
 
-  if (!mounted) return null
-
   const showContact = layoutMode !== 'hidden'
   const showOrderHelp = dockMode !== 'hidden' && !(isCrispEnabled && chatOpen)
+  const dockContextValue = useMemo(
+    () => ({ orderHelpExpanded: showOrderHelp && orderHelpExpanded }),
+    [showOrderHelp, orderHelpExpanded]
+  )
+
+  useEffect(() => {
+    if (!showOrderHelp) {
+      setOrderHelpExpanded(false)
+    }
+  }, [showOrderHelp])
+
+  if (!mounted) return null
   const positionClasses = dockMode !== 'hidden'
     ? getPositionClasses(dockMode)
     : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
@@ -660,7 +682,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   )
 
   return (
-    <>
+    <StorefrontDockContext.Provider value={dockContextValue}>
       {!isHardIsolatedPath ? (
         <div
           ref={updatesRef}
@@ -670,10 +692,12 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           } ${open || hideForMobileProtectedZone || updatesOverlap ? 'invisible' : ''}`}
         >
           {children}
-          {showOrderHelp && <OrderHelp key={pathname} />}
+          {showOrderHelp && (
+            <OrderHelp key={pathname} onExpandedChange={setOrderHelpExpanded} />
+          )}
         </div>
       ) : null}
       {contact}
-    </>
+    </StorefrontDockContext.Provider>
   )
 }

@@ -10,30 +10,33 @@ import {
 } from '@/lib/floating-contact-bus'
 import styles from './OrderHelp.module.css'
 
-const SEEN_KEY = '365d4u.order-help.seen.v1'
-const DESKTOP = '(min-width: 1280px) and (min-height: 580px)'
-let seenInDocument = false
+export const ORDER_HELP_DISMISSED_KEY = '365d4u.order-help.dismissed.v1'
+let dismissedInDocument = false
 
 // No account lookup or customer information is needed for this reminder.
-function rememberVisit() {
-  seenInDocument = true
+function rememberDismissal() {
+  dismissedInDocument = true
   try {
-    window.localStorage.setItem(SEEN_KEY, '1')
+    window.localStorage.setItem(ORDER_HELP_DISMISSED_KEY, '1')
   } catch {
-    // In private browsing we can still remember client-side navigation.
+    // In private browsing we can still remember client-side dismissal.
   }
 }
 
-function firstDesktopVisit() {
-  if (seenInDocument || !window.matchMedia(DESKTOP).matches) return false
+function isDismissed() {
+  if (dismissedInDocument) return true
   try {
-    return window.localStorage.getItem(SEEN_KEY) !== '1'
+    return window.localStorage.getItem(ORDER_HELP_DISMISSED_KEY) === '1'
   } catch {
-    return true
+    return false
   }
 }
 
-export function OrderHelp() {
+export function OrderHelp({
+  onExpandedChange,
+}: {
+  onExpandedChange?: (expanded: boolean) => void
+} = {}) {
   const [expanded, setExpanded] = useState(false)
   const root = useRef<HTMLElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -42,26 +45,71 @@ export function OrderHelp() {
   const titleId = useId()
 
   useEffect(() => {
-    if (!firstDesktopVisit()) return
-    rememberVisit()
-    // Don't take keyboard focus when the reminder appears automatically.
+    if (isDismissed()) return
+    // Default expanded on both desktop and mobile until explicitly dismissed via close (×).
+    // Don't steal keyboard focus when the reminder appears automatically.
     setExpanded(true)
   }, [])
 
-  function minimize() {
+  useEffect(() => {
+    onExpandedChange?.(expanded)
+  }, [expanded, onExpandedChange])
+
+  useEffect(() => {
+    return () => {
+      onExpandedChange?.(false)
+    }
+  }, [onExpandedChange])
+
+  function dismiss() {
+    rememberDismissal()
     setExpanded(false)
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
   }
 
   useEffect(() => {
     if (!expanded) return
-    function onOutside(event: Event) {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) {
-        setExpanded(false)
+    let deferredTimer: number | null = null
+    let deferredCleanup: (() => void) | null = null
+
+    function clearDeferred() {
+      if (deferredTimer !== null) {
+        window.clearTimeout(deferredTimer)
+        deferredTimer = null
       }
+      deferredCleanup?.()
+      deferredCleanup = null
+    }
+
+    function onOutside(event: Event) {
+      const target = event.target
+      if (!(target instanceof Node) || root.current?.contains(target)) return
+      // Let taps on the bottom-left StatementVideo/Livestream bar complete their click before collapsing.
+      const targetEl = target instanceof Element ? target : target.parentElement
+      if (
+        event.type === 'pointerdown' &&
+        targetEl?.closest('[data-statement-video="true"]')
+      ) {
+        clearDeferred()
+        const onPointerFinish = () => {
+          clearDeferred()
+          deferredTimer = window.setTimeout(() => {
+            deferredTimer = null
+            setExpanded(false)
+          }, 0)
+        }
+        window.addEventListener('pointerup', onPointerFinish, { once: true })
+        window.addEventListener('pointercancel', onPointerFinish, { once: true })
+        deferredCleanup = () => {
+          window.removeEventListener('pointerup', onPointerFinish)
+          window.removeEventListener('pointercancel', onPointerFinish)
+        }
+        return
+      }
+      setExpanded(false)
     }
     function onKey(event: KeyboardEvent) {
-      if (!event.defaultPrevented && event.key === 'Escape') minimize()
+      if (!event.defaultPrevented && event.key === 'Escape') dismiss()
     }
 
     const unsubscribe = subscribeContactMenuOpened('order_help', () => setExpanded(false))
@@ -69,6 +117,7 @@ export function OrderHelp() {
     document.addEventListener('focusin', onOutside)
     document.addEventListener('keydown', onKey)
     return () => {
+      clearDeferred()
       unsubscribe()
       document.removeEventListener('pointerdown', onOutside)
       document.removeEventListener('focusin', onOutside)
@@ -95,6 +144,7 @@ export function OrderHelp() {
       ref={root}
       aria-label="Order help"
       data-testid="order-help"
+      data-expanded={expanded ? 'true' : 'false'}
       className={expanded ? styles.expanded : styles.compact}
     >
       <button
@@ -105,7 +155,6 @@ export function OrderHelp() {
         aria-controls={expanded ? panelId : undefined}
         className={styles.trigger}
         onClick={() => {
-          rememberVisit()
           notifyContactMenuOpened('order_help')
           setExpanded(true)
           requestAnimationFrame(() => close.current?.focus({ preventScroll: true }))
@@ -121,7 +170,7 @@ export function OrderHelp() {
             ref={close}
             aria-label="Minimize order help"
             className={styles.close}
-            onClick={minimize}
+            onClick={dismiss}
           >
             <X aria-hidden="true" size={19} />
           </button>

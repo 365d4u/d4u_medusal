@@ -4,6 +4,7 @@ import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Play, VolumeX, X } from 'lucide-react'
+import { useStorefrontDockState } from '@/components/storefront/FloatingContactWidget'
 import { isCrispExcludedRoute } from '@/lib/crisp'
 import type { LivestreamLink } from '@/lib/storefront-api'
 
@@ -78,9 +79,25 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
   const preview = useRef<HTMLVideoElement>(null)
   const player = useRef<HTMLVideoElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
+  const { orderHelpExpanded } = useStorefrontDockState()
+  const [narrowViewport, setNarrowViewport] = useState(false)
   const [minimized, setMinimized] = useState<boolean | null>(null)
   const [previewPaused, setPreviewPaused] = useState(false)
   const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return
+    }
+    const mql = window.matchMedia('(max-width: 767px)')
+    const syncViewport = () => setNarrowViewport(mql.matches)
+    syncViewport()
+    mql.addEventListener('change', syncViewport)
+    return () => mql.removeEventListener('change', syncViewport)
+  }, [])
+
+  const effectiveMinimized =
+    minimized === null ? null : minimized || (narrowViewport && orderHelpExpanded)
 
   useEffect(() => {
     // Keep the brand notice and mobile timeline readable without changing the saved preference.
@@ -126,7 +143,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
       modal.removeEventListener('close', syncPlayback)
       clip.pause()
     }
-  }, [minimized])
+  }, [effectiveMinimized])
 
   function watch() {
     const video = player.current
@@ -149,11 +166,15 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
     video.load()
   }
 
-  if (minimized === null) return null
+  if (effectiveMinimized === null) return null
 
   return (
-    <aside aria-label={link?.label ?? 'Official update'} className="pointer-events-auto flex shrink-0 flex-col items-center text-[11px] md:text-[13px] font-semibold text-white">
-      {minimized && link ? (
+    <aside
+      data-statement-video="true"
+      aria-label={link?.label ?? 'Official update'}
+      className="pointer-events-auto flex shrink-0 flex-col items-center text-[11px] md:text-[13px] font-semibold text-white"
+    >
+      {effectiveMinimized && link ? (
         <div className="flex min-h-11 max-w-[108px] items-stretch overflow-hidden rounded-full bg-[#171717] shadow-lg md:max-w-[200px]">
           <button
             type="button"
@@ -173,7 +194,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
             {link.label}
           </TrackedContactLink>
         </div>
-      ) : minimized ? (
+      ) : effectiveMinimized ? (
         <button
           type="button"
           ref={restoreButton}

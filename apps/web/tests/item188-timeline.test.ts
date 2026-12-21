@@ -881,6 +881,24 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
         })
       })
       const card = page.getByTestId('daily-shipments-toast-card')
+      if (mobile) {
+        // On mobile (< 768px), DailyShipmentsToast is completely hidden while OrderHelp defaults open
+        // and survives SecurityError with in-document dismissal memory.
+        for (const route of ['/about', '/']) {
+          await page.goto(route)
+          await page.clock.fastForward(2600)
+          await checkLayout(page)
+          assert.equal(await card.count(), 0)
+          assert.equal(calls.length, 0)
+        }
+        const orderHelp = page.getByTestId('order-help')
+        const closeOrderHelp = orderHelp.getByRole('button', { name: 'Minimize order help' })
+        await closeOrderHelp.waitFor({ state: 'visible' })
+        assert.equal(await page.getByTestId('floating-contact-trigger').isVisible(), true)
+        await closeOrderHelp.click()
+        await orderHelp.getByRole('button', { name: 'Find my order' }).waitFor({ state: 'visible' })
+        return
+      }
       for (const route of ['/about', '/']) {
         const fetched = page.waitForResponse(origin + DAILY_SHIPMENTS_API_PATH)
         await page.goto(route)
@@ -990,7 +1008,7 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
       await dialog.waitFor({ state: 'detached' })
       await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'timeline-media-thumb')
       assert.ok(await single.evaluate(el => el === document.activeElement))
-      assert.equal(calls.length, 1)
+      assert.equal(calls.length, mobile ? 0 : 1)
     })
   }
 
@@ -1092,6 +1110,13 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
         assert.equal(await page.locator('dialog[open]').count(), 0)
       }
       await page.goto('/')
+      if (mobile) {
+        // On mobile, OrderHelp starts expanded above the compact livestream pill; dismissing OrderHelp restores the full video preview.
+        const orderHelpClose = page.getByTestId('order-help').getByRole('button', { name: 'Minimize order help' })
+        await orderHelpClose.waitFor()
+        await page.getByRole('link', { name: 'Watch live', exact: true }).waitFor()
+        await orderHelpClose.click()
+      }
       const link = page.getByRole('link', { name: 'Watch live', exact: true })
       await link.waitFor()
       assert.equal(await link.getAttribute('href'), url)
@@ -1148,6 +1173,57 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
           assert.equal(await page.getByTestId('order-help').count(), 0)
           continue
         }
+        if (mobile) {
+          await page.goto(route)
+          await page.clock.fastForward(2600)
+          // Mobile (< 768px) completely omits DailyShipmentsToast across all routes
+          assert.equal(await card.count(), 0, route)
+          const orderHelp = page.getByTestId('order-help')
+          const isSilent = route === '/cart' || route === '/account/login'
+          assert.equal(await orderHelp.count(), isSilent ? 0 : 1, route)
+          if (isSilent) {
+            await watch.waitFor()
+            continue
+          }
+          const contact = page.getByTestId('floating-contact-trigger')
+          await contact.waitFor({ state: 'visible' })
+          if (route === '/') {
+            // Default expanded OrderHelp sits cleanly above bottom bar (Official update pill + Contact us FAB)
+            const closeOrderHelp = orderHelp.getByRole('button', { name: 'Minimize order help' })
+            const restoreVideo = page.getByRole('button', { name: 'Restore official update' })
+            await closeOrderHelp.waitFor({ state: 'visible' })
+            await restoreVideo.waitFor({ state: 'visible' })
+            const helpBox = await orderHelp.boundingBox()
+            const contactBox = await contact.boundingBox()
+            const pillBox = await restoreVideo.boundingBox()
+            assert.ok(helpBox && contactBox && pillBox)
+            assert.ok(helpBox.y + helpBox.height <= contactBox.y)
+            assert.ok(helpBox.y + helpBox.height <= pillBox.y)
+            // Dismissing OrderHelp restores full official update video cleanly on bottom-left
+            await closeOrderHelp.click()
+            await watch.waitFor({ state: 'visible' })
+            await watch.click()
+            const modal = page.getByRole('dialog', { name: 'Official update' })
+            await modal.waitFor()
+            assert.match((await modal.locator('video').getAttribute('src'))!, /-web-.*\.mp4$/)
+            await page.waitForFunction(() => {
+              const full = document.querySelector<HTMLVideoElement>('dialog[open] video')
+              return full && !full.muted && !full.paused && full.readyState >= 2
+            })
+            await page.keyboard.press('Escape')
+            await modal.waitFor({ state: 'hidden' })
+            await page.getByLabel('Minimize official update').click()
+            await page.getByLabel('Restore official update').click()
+            await watch.waitFor()
+          } else {
+            // Subsequent public routes remember OrderHelp dismissal so full video is directly visible
+            await watch.waitFor({ state: 'visible' })
+            const video = await watch.boundingBox()
+            const circle = await contact.boundingBox()
+            assert.ok(video && circle && video.x <= 24 && video.x + video.width < circle.x, route)
+          }
+          continue
+        }
         const fetched = page.waitForResponse(origin65 + DAILY_SHIPMENTS_API_PATH)
         await page.goto(route)
         await fetched
@@ -1184,9 +1260,11 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
           await watch.waitFor()
         }
       }
-      await page.clock.fastForward(DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS + 200)
-      await page.getByTestId('daily-shipments-toast-pill').click()
-      await card.waitFor()
+      if (!mobile) {
+        await page.clock.fastForward(DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS + 200)
+        await page.getByTestId('daily-shipments-toast-pill').click()
+        await card.waitFor()
+      }
     })
   }
 
