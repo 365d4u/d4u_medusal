@@ -6,6 +6,7 @@ import {
   LazyAmbientVideo,
   useViewportMediaPreferences,
 } from './LazyAmbientVideo'
+import { SafeMediaImage } from './SafeMediaImage'
 
 export interface VideoShowcaseSectionProps {
   videos: HomepageVideoItem[]
@@ -52,15 +53,23 @@ export function VideoShowcaseSection({ videos }: VideoShowcaseSectionProps) {
               <div
                 key={v.id}
                 title={v.title}
-                className="relative cursor-pointer shrink-0 flex-[0_0_100%] md:flex-auto snap-start"
+                className="relative cursor-pointer shrink-0 flex-[0_0_100%] md:flex-auto snap-start aspect-square overflow-hidden rounded-none md:rounded-[16px] bg-black"
               >
+                {v.posterUrl ? (
+                  <SafeMediaImage
+                    src={v.posterUrl}
+                    alt={v.title || 'Jewelry video showcase'}
+                    data-lazy-video-poster="true"
+                    className="relative z-0 w-full h-full object-cover block opacity-100"
+                  />
+                ) : null}
                 <LazyAmbientVideo
                   src={v.videoUrl}
                   poster={v.posterUrl || undefined}
                   active={isSlideActive}
                   allowClickToggle
                   preferences={mediaPrefs}
-                  className="w-full aspect-square object-cover rounded-none md:rounded-[16px] block bg-black"
+                  className="absolute inset-0 w-full h-full object-cover block"
                 />
               </div>
             )

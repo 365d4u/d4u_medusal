@@ -33,6 +33,12 @@ const THUMB_A = 'https://img.365d4u.com/c365/medusa/item319-thumb-a.jpg'
 const HOVER_A = 'https://img.365d4u.com/c365/medusa/item319-hover-a.jpg'
 const THUMB_B = 'https://img.365d4u.com/c365/medusa/item319-thumb-b.jpg'
 const HOVER_B = 'https://img.365d4u.com/c365/medusa/item319-hover-b.jpg'
+const SHOWCASE_VIDEO = 'https://img.365d4u.com/c365/medusa/item404-showcase.mp4'
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK9sAAAAASUVORK5CYII=',
+  'base64'
+)
+const FIXTURE_MP4_PATH = path.join(WEB_ROOT, 'public/videos/showcase/ct26novl019744.mp4')
 
 const TEST_ENV: Record<string, string | undefined> = {
   NODE_ENV: 'production',
@@ -69,12 +75,14 @@ async function waitForHttp(url: string, timeoutMs = 30_000): Promise<void> {
 }
 
 describe('Item 319 Unit: Cover video validation, projection, waterfall sizing, and PDP isolation', () => {
-  it('enforces zero backdrop-blur/backdrop-filter in CardCoverVideo and updated card components', () => {
+  it('enforces zero backdrop-blur/backdrop-filter and Safari-safe frame-readiness guards in video components', () => {
     for (const rel of [
       'components/storefront/CardCoverVideo.tsx',
+      'components/storefront/LazyAmbientVideo.tsx',
       'components/storefront/EditorialShowcaseCard.tsx',
       'components/storefront/ProductCard.tsx',
       'components/storefront/LiveSaleSection.tsx',
+      'components/storefront/VideoShowcaseSection.tsx',
       'components/catalog/WaterfallProductCard.tsx',
     ]) {
       const src = readFileSync(path.join(SRC_ROOT, rel), 'utf8')
@@ -87,6 +95,24 @@ describe('Item 319 Unit: Cover video validation, projection, waterfall sizing, a
         `Unexpected backdrop-blur/filter in ${rel}`
       )
     }
+
+    const coverSrc = readFileSync(
+      path.join(SRC_ROOT, 'components/storefront/CardCoverVideo.tsx'),
+      'utf8'
+    )
+    assert.ok(coverSrc.includes('SafeMediaImage'))
+    assert.ok(coverSrc.includes('data-cover-video-poster="true"'))
+    assert.ok(coverSrc.includes('data-cover-video-ready='))
+    assert.ok(coverSrc.includes('video.readyState >= 2'))
+    assert.ok(coverSrc.includes('video.videoWidth > 0'))
+
+    const lazySrc = readFileSync(
+      path.join(SRC_ROOT, 'components/storefront/LazyAmbientVideo.tsx'),
+      'utf8'
+    )
+    assert.ok(lazySrc.includes('data-lazy-video-ready='))
+    assert.ok(lazySrc.includes('video.readyState >= 2'))
+    assert.ok(lazySrc.includes('video.videoWidth > 0'))
   })
 
   it('validates cover_video_url strictly per Wave 1 contract and keeps it isolated from video_url/images', () => {
@@ -676,6 +702,14 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
                 collections: [
                   { id: 'col_1', name: 'Signature Chains', slug: 'signature-chains', count: 4 },
                 ],
+                videos: [
+                  {
+                    id: 'vid_showcase_1',
+                    title: 'Iced Showcase Clip',
+                    video_url: SHOWCASE_VIDEO,
+                    poster_url: THUMB_A,
+                  },
+                ],
                 top_ads: [],
               },
             })
@@ -742,16 +776,44 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
 
     // Stub external CDN image/video requests cleanly so headless Chromium never hangs on external hosts
     await page.route('https://img.365d4u.com/**', (route) => route.abort())
-    await page.route('https://img.3654u.top/**', (route) => route.abort())
+    await page.route('https://img.3654u.top/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.fulfill({ status: 204, body: '' })
+    })
 
     await page.goto(`${webOrigin}/`, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('[data-home-unified-section="fresh-drops"]')
 
-    // 1. LiveSaleSection: cover card renders ONLY cover video with poster, photo card keeps image
+    // 1. LiveSaleSection: cover card renders permanent poster underlay + frame-gated cover video (zero hover swap), photo card keeps image
     const liveCoverCard = page.locator(`[data-live-sale-card="${CARD_COVER_AND_DETAIL.id}"]`)
     assert.equal(await liveCoverCard.getAttribute('data-has-cover-video'), 'true')
     assert.equal(await liveCoverCard.locator('video[data-cover-video="true"]').count(), 1)
-    assert.equal(await liveCoverCard.locator('img').count(), 0)
+    assert.equal(await liveCoverCard.locator('img[data-cover-video-poster="true"]').count(), 1)
+    assert.equal(await liveCoverCard.locator('img[data-hover-image="true"]').count(), 0)
+    assert.equal(
+      await liveCoverCard
+        .locator('img[data-cover-video-poster="true"]')
+        .evaluate((el) => getComputedStyle(el).opacity),
+      '1'
+    )
+    assert.equal(
+      await liveCoverCard.locator('video[data-cover-video="true"]').getAttribute('data-cover-video-ready'),
+      'false'
+    )
+    assert.equal(
+      await liveCoverCard
+        .locator('video[data-cover-video="true"]')
+        .evaluate((el) => getComputedStyle(el).opacity),
+      '0'
+    )
     assert.equal(
       await liveCoverCard.locator('video[data-cover-video="true"]').getAttribute('data-cover-video-url'),
       COVER_VIDEO_A
@@ -765,7 +827,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     assert.equal(await livePhotoCard.locator('video[data-cover-video="true"]').count(), 0)
     assert.equal(await livePhotoCard.locator('img').count(), 1)
 
-    // 2. Fresh Drops, What's Hot, Collections: EditorialShowcaseCard with cover_video_url renders ONLY video (zero img, zero hover swap)
+    // 2. Fresh Drops, What's Hot, Collections: EditorialShowcaseCard with cover_video_url keeps permanent poster underlay (zero hover swap) and hides video until decoded
     for (const section of ['fresh-drops', 'whats-hot', 'collections'] as const) {
       const coverCard = page
         .locator(`[data-home-unified-section="${section}"] [data-editorial-card="${section}"][data-has-cover-video="true"]`)
@@ -773,7 +835,14 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       assert.equal(await coverCard.count(), 1, `Expected cover video card in ${section}`)
       assert.equal(await coverCard.getAttribute('data-has-hover-image'), null)
       assert.equal(await coverCard.locator('video[data-cover-video="true"]').count(), 1)
-      assert.equal(await coverCard.locator('img').count(), 0)
+      assert.equal(await coverCard.locator('img[data-cover-video-poster="true"]').count(), 1)
+      assert.equal(await coverCard.locator('img[data-hover-image="true"]').count(), 0)
+      assert.equal(
+        await coverCard
+          .locator('img[data-cover-video-poster="true"]')
+          .evaluate((el) => getComputedStyle(el).opacity),
+        '1'
+      )
       const videoAttrs = await coverCard.locator('video[data-cover-video="true"]').evaluate((el) => {
         const v = el as HTMLVideoElement
         return {
@@ -782,6 +851,9 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
           playsInline: v.playsInline,
           poster: v.getAttribute('poster'),
           coverUrl: v.getAttribute('data-cover-video-url'),
+          ready: v.getAttribute('data-cover-video-ready'),
+          opacity: getComputedStyle(v).opacity,
+          hasBackfaceHidden: v.className.includes('backface-hidden'),
         }
       })
       assert.equal(videoAttrs.muted, true)
@@ -789,6 +861,9 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       assert.equal(videoAttrs.playsInline, true)
       assert.equal(videoAttrs.poster, THUMB_A)
       assert.equal(videoAttrs.coverUrl, COVER_VIDEO_A)
+      assert.equal(videoAttrs.ready, 'false')
+      assert.equal(videoAttrs.opacity, '0')
+      assert.equal(videoAttrs.hasBackfaceHidden, false)
 
       // Photo-only card in same shelf retains standard image + hover behavior
       const photoCard = page
@@ -806,7 +881,12 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       .locator('[data-home-unified-section="whats-hot"] [data-editorial-card="whats-hot"][data-has-cover-video="true"]')
       .first()
     assert.equal(await tabCoverCard.locator('video[data-cover-video="true"]').count(), 1)
-    assert.equal(await tabCoverCard.locator('img').count(), 0)
+    assert.equal(await tabCoverCard.locator('img[data-cover-video-poster="true"]').count(), 1)
+    assert.equal(await tabCoverCard.locator('img[data-hover-image="true"]').count(), 0)
+    assert.equal(
+      await tabCoverCard.locator('video[data-cover-video="true"]').getAttribute('data-cover-video-ready'),
+      'false'
+    )
 
     await context.close()
   })
@@ -815,20 +895,54 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
     await page.route('https://img.365d4u.com/**', (route) => route.abort())
-    await page.route('https://img.3654u.top/**', (route) => route.abort())
+    await page.route('https://img.3654u.top/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.fulfill({ status: 204, body: '' })
+    })
 
     for (const routePath of ['/shop', '/product-category/chains', '/search?q=cuban']) {
       // Wait for full stream commit (`load`) so routes with `loading.tsx` Suspense boundaries
       // finish swapping out Next.js's transient hidden `<div hidden id="S:...">` streaming chunk.
       await page.goto(`${webOrigin}${routePath}`, { waitUntil: 'load' })
-      await page.waitForSelector(`[data-waterfall-card="${CARD_COVER_AND_DETAIL.id}"]`)
+      await page.waitForFunction(
+        (id) =>
+          document.querySelectorAll(`main [data-waterfall-card="${id}"]`).length === 1 &&
+          document.querySelectorAll(`[data-waterfall-card="${id}"]`).length === 1,
+        CARD_COVER_AND_DETAIL.id,
+        { timeout: 10_000 }
+      )
 
-      // Card with cover_video_url + legacy video_url: ONLY cover video, NO <img>, NO hover image, NO legacy detail video!
-      const coverCard = page.locator(`[data-waterfall-card="${CARD_COVER_AND_DETAIL.id}"]`)
+      // Card with cover_video_url + legacy video_url: cover video + permanent poster underlay, NO hover image, NO legacy detail video
+      const coverCard = page.locator(`main [data-waterfall-card="${CARD_COVER_AND_DETAIL.id}"]`)
       assert.equal(await coverCard.getAttribute('data-has-cover-video'), 'true')
       assert.equal(await coverCard.getAttribute('data-has-hover-image'), null)
       assert.equal(await coverCard.locator('video[data-cover-video="true"]').count(), 1)
-      assert.equal(await coverCard.locator('img').count(), 0)
+      assert.equal(await coverCard.locator('img[data-cover-video-poster="true"]').count(), 1)
+      assert.equal(await coverCard.locator('img[data-hover-image="true"]').count(), 0)
+      assert.equal(
+        await coverCard
+          .locator('img[data-cover-video-poster="true"]')
+          .evaluate((el) => getComputedStyle(el).opacity),
+        '1'
+      )
+      assert.equal(
+        await coverCard.locator('video[data-cover-video="true"]').getAttribute('data-cover-video-ready'),
+        'false'
+      )
+      assert.equal(
+        await coverCard
+          .locator('video[data-cover-video="true"]')
+          .evaluate((el) => getComputedStyle(el).opacity),
+        '0'
+      )
       assert.equal(
         await coverCard.locator('video[data-cover-video="true"]').getAttribute('data-cover-video-url'),
         COVER_VIDEO_A
@@ -867,7 +981,18 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     ])
     const page = await context.newPage()
     await page.route('https://img.365d4u.com/**', (route) => route.abort())
-    await page.route('https://img.3654u.top/**', (route) => route.abort())
+    await page.route('https://img.3654u.top/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.fulfill({ status: 204, body: '' })
+    })
 
     for (const routePath of [
       '/account/wishlist',
@@ -880,7 +1005,24 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
       assert.equal(await coverCard.getAttribute('data-has-cover-video'), 'true')
       assert.equal(await coverCard.getAttribute('data-has-hover-image'), null)
       assert.equal(await coverCard.locator('video[data-cover-video="true"]').count(), 1)
-      assert.equal(await coverCard.locator('img').count(), 0)
+      assert.equal(await coverCard.locator('img[data-cover-video-poster="true"]').count(), 1)
+      assert.equal(await coverCard.locator('img[data-hover-image="true"]').count(), 0)
+      assert.equal(
+        await coverCard
+          .locator('img[data-cover-video-poster="true"]')
+          .evaluate((el) => getComputedStyle(el).opacity),
+        '1'
+      )
+      assert.equal(
+        await coverCard.locator('video[data-cover-video="true"]').getAttribute('data-cover-video-ready'),
+        'false'
+      )
+      assert.equal(
+        await coverCard
+          .locator('video[data-cover-video="true"]')
+          .evaluate((el) => getComputedStyle(el).opacity),
+        '0'
+      )
       assert.equal(
         await coverCard.locator('video[data-cover-video="true"]').getAttribute('data-cover-video-url'),
         COVER_VIDEO_A
@@ -899,11 +1041,361 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     await context.close()
   })
 
+  it('prevents Fresh Drops black screen across scroll-down (>240px) -> scroll-up, stalled reload, and mid-load pause', async () => {
+    const mp4Bytes = readFileSync(FIXTURE_MP4_PATH)
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    const consoleErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
+
+    let stallCoverVideo = false
+    const pendingCoverResolvers: Array<() => void> = []
+
+    await page.route('https://img.365d4u.com/**', async (route) => {
+      const url = route.request().url()
+      if (url === THUMB_A || url === THUMB_B || url === HOVER_A || url === HOVER_B) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          headers: { 'cache-control': 'public, max-age=3600' },
+          body: TINY_PNG,
+        })
+        return
+      }
+      if (url === COVER_VIDEO_A) {
+        if (stallCoverVideo) {
+          await new Promise<void>((resolve) => pendingCoverResolvers.push(resolve))
+        }
+        try {
+          await route.fulfill({
+            status: 200,
+            contentType: 'video/mp4',
+            headers: {
+              'accept-ranges': 'bytes',
+              'cache-control': 'no-store',
+            },
+            body: mp4Bytes,
+          })
+        } catch {
+          // Route may close if page closed
+        }
+        return
+      }
+      await route.abort()
+    })
+    await page.route('https://img.3654u.top/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.fulfill({ status: 204, body: '' })
+    })
+
+    await page.goto(`${webOrigin}/`, { waitUntil: 'load' })
+    await page.waitForSelector('[data-home-unified-section="fresh-drops"]')
+
+    // Ensure enough vertical travel so Fresh Drops scrolls >600px (>240px mount buffer) above the viewport
+    await page.evaluate(() => {
+      const main = document.querySelector('main')
+      if (main) main.style.paddingBottom = '2600px'
+    })
+
+    const freshCard = page
+      .locator('[data-home-unified-section="fresh-drops"] [data-editorial-card="fresh-drops"][data-has-cover-video="true"]')
+      .first()
+    const posterImg = freshCard.locator('img[data-cover-video-poster="true"]')
+    const coverVideo = freshCard.locator('video[data-cover-video="true"]')
+
+    // 1. Scroll Fresh Drops into view and verify real decoded playback reveals <video> while poster stays opacity: 1 underneath
+    await freshCard.evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'center' }))
+    await page.waitForFunction(
+      () => {
+        const v = document.querySelector(
+          '[data-home-unified-section="fresh-drops"] video[data-cover-video="true"]'
+        ) as HTMLVideoElement | null
+        return Boolean(
+          v &&
+            v.getAttribute('data-cover-video-ready') === 'true' &&
+            v.readyState >= 2 &&
+            v.videoWidth > 0
+        )
+      },
+      { timeout: 10_000 }
+    )
+    await page.waitForTimeout(260)
+
+    const playingState = await freshCard.evaluate((card) => {
+      const img = card.querySelector('img[data-cover-video-poster="true"]') as HTMLImageElement
+      const vid = card.querySelector('video[data-cover-video="true"]') as HTMLVideoElement
+      return {
+        imgComplete: img.complete,
+        imgWidth: img.naturalWidth,
+        imgOpacity: getComputedStyle(img).opacity,
+        vidReady: vid.getAttribute('data-cover-video-ready'),
+        vidOpacity: getComputedStyle(vid).opacity,
+        vidReadyState: vid.readyState,
+        vidWidth: vid.videoWidth,
+      }
+    })
+    assert.equal(playingState.imgComplete, true)
+    assert.ok(playingState.imgWidth > 0)
+    assert.equal(playingState.imgOpacity, '1')
+    assert.equal(playingState.vidReady, 'true')
+    assert.equal(playingState.vidOpacity, '1')
+    assert.ok(playingState.vidReadyState >= 2)
+    assert.ok(playingState.vidWidth > 0)
+
+    // 2. Scroll down well past the +-240px mount zone -> decoder releases and video drops immediately to opacity: 0
+    stallCoverVideo = true
+    await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' }))
+    await page.waitForFunction(
+      () => {
+        const v = document.querySelector(
+          '[data-home-unified-section="fresh-drops"] video[data-cover-video="true"]'
+        ) as HTMLVideoElement | null
+        return Boolean(
+          v &&
+            v.getAttribute('data-cover-video-mounted') === 'false' &&
+            v.getAttribute('data-cover-video-ready') === 'false' &&
+            !v.hasAttribute('src')
+        )
+      },
+      { timeout: 5_000 }
+    )
+    await page.waitForTimeout(260)
+    assert.equal(await coverVideo.evaluate((el) => getComputedStyle(el).opacity), '0')
+
+    // 3. Scroll BACK UP while MP4 is stalled -> play() runs at readyState === 0; video MUST stay opacity: 0 and poster MUST stay opacity: 1
+    await freshCard.evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'center' }))
+    await page.waitForFunction(
+      () => {
+        const v = document.querySelector(
+          '[data-home-unified-section="fresh-drops"] video[data-cover-video="true"]'
+        ) as HTMLVideoElement | null
+        return Boolean(
+          v &&
+            v.getAttribute('data-cover-video-mounted') === 'true' &&
+            v.hasAttribute('src')
+        )
+      },
+      { timeout: 5_000 }
+    )
+    // Wait past WaterfallVideoProvider's 100ms promote debounce so play() has fired while MP4 is stalled
+    await page.waitForTimeout(300)
+
+    const stalledPlayState = await freshCard.evaluate((card) => {
+      const img = card.querySelector('img[data-cover-video-poster="true"]') as HTMLImageElement
+      const vid = card.querySelector('video[data-cover-video="true"]') as HTMLVideoElement
+      return {
+        imgOpacity: getComputedStyle(img).opacity,
+        imgWidth: img.naturalWidth,
+        vidReady: vid.getAttribute('data-cover-video-ready'),
+        vidOpacity: getComputedStyle(vid).opacity,
+        vidReadyState: vid.readyState,
+        vidHasSrc: vid.hasAttribute('src'),
+      }
+    })
+    assert.equal(stalledPlayState.vidHasSrc, true)
+    assert.equal(stalledPlayState.vidReadyState, 0)
+    assert.equal(stalledPlayState.vidReady, 'false')
+    assert.equal(stalledPlayState.vidOpacity, '0')
+    assert.equal(stalledPlayState.imgOpacity, '1')
+    assert.ok(stalledPlayState.imgWidth > 0)
+
+    // 4. Simulate mid-load pause() while still mounted at readyState === 0 -> poster MUST stay visible (zero stuck black box)
+    await coverVideo.evaluate((el) => {
+      ;(el as HTMLVideoElement).pause()
+    })
+    await page.waitForTimeout(150)
+    assert.equal(await coverVideo.getAttribute('data-cover-video-ready'), 'false')
+    assert.equal(await coverVideo.evaluate((el) => getComputedStyle(el).opacity), '0')
+    assert.equal(await posterImg.evaluate((el) => getComputedStyle(el).opacity), '1')
+    assert.ok((await posterImg.evaluate((el) => (el as HTMLImageElement).naturalWidth)) > 0)
+
+    // 5. Unstall MP4 and resume playback -> video decodes and transitions cleanly back to opacity: 1
+    stallCoverVideo = false
+    while (pendingCoverResolvers.length > 0) {
+      pendingCoverResolvers.shift()?.()
+    }
+    await coverVideo.evaluate((el) => {
+      ;(el as HTMLVideoElement).play().catch(() => {})
+    })
+    await page.waitForFunction(
+      () => {
+        const v = document.querySelector(
+          '[data-home-unified-section="fresh-drops"] video[data-cover-video="true"]'
+        ) as HTMLVideoElement | null
+        return Boolean(
+          v &&
+            v.getAttribute('data-cover-video-ready') === 'true' &&
+            v.readyState >= 2 &&
+            v.videoWidth > 0
+        )
+      },
+      { timeout: 10_000 }
+    )
+    await page.waitForTimeout(260)
+    assert.equal(await coverVideo.evaluate((el) => getComputedStyle(el).opacity), '1')
+    assert.deepEqual(pageErrors, [])
+    assert.deepEqual(
+      consoleErrors.filter((msg) => !msg.includes('Failed to load resource')),
+      []
+    )
+
+    await context.close()
+  })
+
+  it('gates LazyAmbientVideo opacity behind decoded frame readiness and keeps poster underlay visible during stalled load & emptied reset', async () => {
+    const mp4Bytes = readFileSync(FIXTURE_MP4_PATH)
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    let stallShowcaseVideo = true
+    const pendingShowcaseResolvers: Array<() => void> = []
+
+    await page.route('https://img.365d4u.com/**', async (route) => {
+      const url = route.request().url()
+      if (url === THUMB_A || url === THUMB_B || url === HOVER_A || url === HOVER_B) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      if (url === SHOWCASE_VIDEO) {
+        if (stallShowcaseVideo) {
+          await new Promise<void>((resolve) => pendingShowcaseResolvers.push(resolve))
+        }
+        try {
+          await route.fulfill({
+            status: 200,
+            contentType: 'video/mp4',
+            headers: { 'accept-ranges': 'bytes', 'cache-control': 'no-store' },
+            body: mp4Bytes,
+          })
+        } catch {
+          // Route may close if page closed
+        }
+        return
+      }
+      await route.abort()
+    })
+    await page.route('https://img.3654u.top/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.fulfill({ status: 204, body: '' })
+    })
+
+    await page.goto(`${webOrigin}/`, { waitUntil: 'load' })
+    const showcaseSection = page.locator('section[aria-label="Jewelry Video Showcase"]')
+    await showcaseSection.waitFor()
+    await showcaseSection.evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'center' }))
+
+    const lazyPoster = showcaseSection.locator('img[data-lazy-video-poster="true"]').first()
+    const lazyVideo = showcaseSection.locator('video[data-lazy-ambient-video="true"]').first()
+
+    // While showcase MP4 is stalled at readyState === 0: poster underlay is opacity: 1 and <video> stays opacity: 0
+    await page.waitForFunction(
+      () => {
+        const v = document.querySelector(
+          'section[aria-label="Jewelry Video Showcase"] video[data-lazy-ambient-video="true"]'
+        ) as HTMLVideoElement | null
+        return Boolean(v && v.getAttribute('data-lazy-video-active') === 'true')
+      },
+      { timeout: 5_000 }
+    )
+    await page.waitForTimeout(200)
+
+    assert.equal(await lazyPoster.evaluate((el) => getComputedStyle(el).opacity), '1')
+    assert.ok((await lazyPoster.evaluate((el) => (el as HTMLImageElement).naturalWidth)) > 0)
+    assert.equal(await lazyVideo.getAttribute('data-lazy-video-ready'), 'false')
+    assert.equal(await lazyVideo.evaluate((el) => getComputedStyle(el).opacity), '0')
+    assert.equal(
+      await lazyVideo.evaluate((el) => el.className.includes('backface-hidden')),
+      false
+    )
+
+    // Mid-load pause keeps video hidden and poster visible
+    await lazyVideo.evaluate((el) => {
+      ;(el as HTMLVideoElement).pause()
+    })
+    await page.waitForTimeout(100)
+    assert.equal(await lazyVideo.getAttribute('data-lazy-video-ready'), 'false')
+    assert.equal(await lazyVideo.evaluate((el) => getComputedStyle(el).opacity), '0')
+
+    // Release stalled MP4 and play -> transitions to data-lazy-video-ready="true" and opacity: 1
+    stallShowcaseVideo = false
+    while (pendingShowcaseResolvers.length > 0) {
+      pendingShowcaseResolvers.shift()?.()
+    }
+    await lazyVideo.evaluate((el) => {
+      ;(el as HTMLVideoElement).play().catch(() => {})
+    })
+    await page.waitForFunction(
+      () => {
+        const v = document.querySelector(
+          'section[aria-label="Jewelry Video Showcase"] video[data-lazy-ambient-video="true"]'
+        ) as HTMLVideoElement | null
+        return Boolean(
+          v &&
+            v.getAttribute('data-lazy-video-ready') === 'true' &&
+            v.readyState >= 2 &&
+            v.videoWidth > 0
+        )
+      },
+      { timeout: 10_000 }
+    )
+    await page.waitForTimeout(260)
+    assert.equal(await lazyVideo.evaluate((el) => getComputedStyle(el).opacity), '1')
+
+    // Emptied event drops video back to opacity: 0 immediately so poster shows through
+    await lazyVideo.evaluate((el) => {
+      el.dispatchEvent(new Event('emptied'))
+    })
+    await page.waitForTimeout(260)
+    assert.equal(await lazyVideo.getAttribute('data-lazy-video-ready'), 'false')
+    assert.equal(await lazyVideo.evaluate((el) => getComputedStyle(el).opacity), '0')
+    assert.equal(await lazyPoster.evaluate((el) => getComputedStyle(el).opacity), '1')
+    assert.deepEqual(pageErrors, [])
+
+    await context.close()
+  })
+
   it('strictly isolates both standard and custom /product/[handle] galleries from cover_video_url', async () => {
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
     await page.route('https://img.365d4u.com/**', (route) => route.abort())
-    await page.route('https://img.3654u.top/**', (route) => route.abort())
+    await page.route('https://img.3654u.top/**', async (route) => {
+      const url = route.request().url()
+      if (/\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          body: TINY_PNG,
+        })
+        return
+      }
+      await route.fulfill({ status: 204, body: '' })
+    })
 
     // 1. Standard PDP with cover A + detail B -> MUST NOT contain cover A anywhere; keeps detail B
     await page.goto(`${webOrigin}/product/${CARD_COVER_AND_DETAIL.handle}`, {

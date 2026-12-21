@@ -1277,12 +1277,18 @@ describe('Item 348 Stage 2: Direct primary nav, click feedback, selective prefet
     assert.equal(categorySrc.includes('loading="eager"'), false)
     assert.ok(categorySrc.includes('loading="lazy"'))
 
-    // LazyAmbientVideo enforces IntersectionObserver (250px), preload="none", reduced-motion & saveData
+    // LazyAmbientVideo enforces IntersectionObserver (250px), preload="none", reduced-motion, saveData,
+    // and Safari-safe decoded-frame opacity gating (no black flash on scroll or mid-load pause)
     assert.ok(lazyVideoSrc.includes('IntersectionObserver'))
     assert.ok(lazyVideoSrc.includes("rootMargin = '250px 0px'"))
     assert.ok(lazyVideoSrc.includes('preload="none"'))
     assert.ok(lazyVideoSrc.includes('prefers-reduced-motion: reduce'))
     assert.ok(lazyVideoSrc.includes('saveData'))
+    assert.ok(lazyVideoSrc.includes('data-lazy-video-ready='))
+    assert.ok(lazyVideoSrc.includes('video.readyState >= 2'))
+    assert.ok(lazyVideoSrc.includes('video.videoWidth > 0'))
+    assert.ok(videoShowcaseSrc.includes('data-lazy-video-poster="true"'))
+    assert.ok(liveSaleSrc.includes('data-lazy-video-poster="true"'))
 
     // Below-the-fold product shelves no longer force eager / high priority images
     assert.equal(homePageSrc.includes('priorityImages'), false)

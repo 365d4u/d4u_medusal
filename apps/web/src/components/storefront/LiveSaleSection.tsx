@@ -91,12 +91,26 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
               >
                 <CardNavigationFeedback />
                 {liveAd.videoUrl ? (
-                  <LazyAmbientVideo
-                    src={liveAd.videoUrl}
-                    poster={liveAd.imageUrl || undefined}
-                    preferences={mediaPrefs}
-                    className="w-full h-auto block md:rounded-[16px] bg-black"
-                  />
+                  <div className="relative w-full overflow-hidden md:rounded-[16px] bg-black">
+                    {liveAd.imageUrl ? (
+                      <SafeMediaImage
+                        src={liveAd.imageUrl}
+                        alt="Live Ad"
+                        data-lazy-video-poster="true"
+                        className="relative z-0 w-full h-auto block md:rounded-[16px] opacity-100"
+                      />
+                    ) : null}
+                    <LazyAmbientVideo
+                      src={liveAd.videoUrl}
+                      poster={liveAd.imageUrl || undefined}
+                      preferences={mediaPrefs}
+                      className={
+                        liveAd.imageUrl
+                          ? 'absolute inset-0 w-full h-full object-cover block md:rounded-[16px]'
+                          : 'w-full h-auto block md:rounded-[16px] bg-black'
+                      }
+                    />
+                  </div>
                 ) : (
                   <SafeMediaImage
                     src={liveAd.imageUrl}
@@ -106,12 +120,26 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                 )}
               </Link>
             ) : liveAd.videoUrl ? (
-              <LazyAmbientVideo
-                src={liveAd.videoUrl}
-                poster={liveAd.imageUrl || undefined}
-                preferences={mediaPrefs}
-                className="w-full h-auto block md:rounded-[16px] bg-black"
-              />
+              <div className="relative w-full overflow-hidden md:rounded-[16px] bg-black">
+                {liveAd.imageUrl ? (
+                  <SafeMediaImage
+                    src={liveAd.imageUrl}
+                    alt="Live Ad"
+                    data-lazy-video-poster="true"
+                    className="relative z-0 w-full h-auto block md:rounded-[16px] opacity-100"
+                  />
+                ) : null}
+                <LazyAmbientVideo
+                  src={liveAd.videoUrl}
+                  poster={liveAd.imageUrl || undefined}
+                  preferences={mediaPrefs}
+                  className={
+                    liveAd.imageUrl
+                      ? 'absolute inset-0 w-full h-full object-cover block md:rounded-[16px]'
+                      : 'w-full h-auto block md:rounded-[16px] bg-black'
+                  }
+                />
+              </div>
             ) : (
               <SafeMediaImage
                 src={liveAd.imageUrl}
@@ -232,23 +260,38 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                         className="relative block rounded-[12px] border border-[#eee] bg-[#f2f2f2] p-[10px] md:p-[12px] shrink-0 w-[58vw] min-w-[190px] max-w-[230px] md:w-[calc(25%-12px)] md:min-w-[260px] md:max-w-none snap-start no-underline text-inherit"
                       >
                         <CardNavigationFeedback />
-                        <div className="w-full aspect-square rounded-[8px] bg-[#f7f7f7] overflow-hidden mb-[8px] md:mb-[10px]">
+                        <div className="relative w-full aspect-square rounded-[8px] bg-[#f7f7f7] overflow-hidden mb-[8px] md:mb-[10px]">
                           {coverVideoUrl ? (
                             <CardCoverVideo
                               productId={item.id}
                               coverVideoUrl={coverVideoUrl}
                               posterUrl={item.image}
+                              alt={item.title}
                               order={idx}
                               hovered={hoveredProductId === item.id}
                               className="w-full h-full object-cover block"
                             />
                           ) : item.video ? (
-                            <LazyAmbientVideo
-                              src={item.video}
-                              poster={item.image || undefined}
-                              preferences={mediaPrefs}
-                              className="w-full h-full object-cover block"
-                            />
+                            <div className="relative w-full h-full">
+                              {item.image ? (
+                                <SafeMediaImage
+                                  src={item.image}
+                                  alt={item.title}
+                                  data-lazy-video-poster="true"
+                                  className="relative z-0 w-full h-full object-cover block opacity-100"
+                                />
+                              ) : null}
+                              <LazyAmbientVideo
+                                src={item.video}
+                                poster={item.image || undefined}
+                                preferences={mediaPrefs}
+                                className={
+                                  item.image
+                                    ? 'absolute inset-0 w-full h-full object-cover block'
+                                    : 'w-full h-full object-cover block'
+                                }
+                              />
+                            </div>
                           ) : (
                             <SafeMediaImage
                               src={item.image}
