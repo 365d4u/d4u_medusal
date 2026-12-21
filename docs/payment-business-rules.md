@@ -10,9 +10,19 @@
 - 账单页面、购物车页面、账单 method/payment API、Oceanpayment provider 都执行限制。provider 通过数据库里的 session → collection → order 关联读取豁免，不信任客户端传入的金额限制或豁免字段。
 - 配置：`OCEAN_LIMIT_ENABLED`、`OCEAN_ORDER_LIMIT`。已发起的外部交易不会因调整额度而被取消；已确认的有效收款仍处理回执。
 
-## 付款成功通知
+## 账单待确认与付款成功通知
 
-确认原 `sendEmail.php` 在未付状态转为 processing/completed/paid 时通知指定邮箱，并调用 RabbitMQ management publish API。原手工 `paypal` / `Paypal Direct` 方式排除；线上 PPCP PayPal、Ocean 信用卡、Ocean Apple Pay 参与。
+沿用原 `sendEmail.php` 从未付转为 processing、completed 或 paid 时的内部邮件和队列规则。支持 PayPal API、钱海信用卡、Apple Pay、Klarna 和 Cash App Afterpay。手工 `paypal` 和 `Paypal Direct` 仍排除。
+
+| 状态 | 内部邮件主题 | 付款成功队列 |
+|---|---|---|
+| 仅创建账单或打开付款页 | 无 | 无 |
+| 账单待确认 | `Order On Hold#订单号` | 无 |
+| 已核实足额收款 | `Order Pay Success#订单号` | 一条付款事件 |
+
+PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款时保存的联系信息生成内部邮件。每分钟复查未生成提醒的在途账单，覆盖已有渠道确认但尚无收款分配记录的账单。发送前重查状态，已取消、失败、已收款或已分配的交易会停止发送旧提醒。每个账单的 `on_hold_email` 独立去重，不向客户发送待确认邮件，不占用成功通知的键。
+
+钱海分期按[交易通知](https://dev.oceanpayment.com/docs/webhook/payments/checkout/)判定结果。`payment_authType` 描述交易类型，预授权交易的 `payment_status` 可以从 `-1` 变为 `1`。只有通过验签并匹配分期方式、会话、交易号、金额、币种的服务器通知才进入原收款流程。浏览器返回不确认收款。查单接口的 `auth_status` 单独判断。
 
 新实现只对服务端已确认 capture、且订单足额收款的记录入队，订阅 `payment.captured`、`order.placed`。每分钟对账任务补漏，处理付款先于订单生成、回调和浏览器同时完成、进程中断等情况。历史导入不发送通知，捕获时间必须在 `PAID_NOTIFICATIONS_START_AT` 之后。
 
@@ -23,11 +33,11 @@
 
 用户明确要求测试邮件与测试队列都启用。环境由 `BUSINESS_ENVIRONMENT` 指定，不能用 `NODE_ENV=production` 判断业务环境。生产通知额外校验正式站域名，避免测试站配置错误向生产队列投递。
 
-沿用邮件主题 `Order Pay Success#订单号`，保留原队列字段：email、transaction_id、paypal_transaction_id、ocean_transaction_id、order_no、pay_time、shipping、billing、amount、method、source_type、order_date。PayPal 使用真实 capture ID，Ocean 使用签名回执的 payment_id；时间格式保持上海时区，method 对应原 Woo gateway ID。通知 HTML 对动态字段进行转义。
+成功消息保留 email、transaction_id、paypal_transaction_id、ocean_transaction_id、order_no、pay_time、shipping、billing、amount、method、source_type、order_date 和 crm_payment_evidence。PayPal 使用真实 capture ID，Ocean 使用签名回执的 payment_id。pay_time 和 order_date 使用上海时区。CRM 付款凭证使用 `woo-order-paid-proof-v1`、对外订单号与 UTC 收款时间。通知 HTML 对动态字段进行转义。
 
-通知在 `d4u_content_record` 中以 `paid-notification:环境:order_id:channel` 唯一存储。邮件与队列独立发送、独立重试，发送失败不回滚已收款订单。工作者使用原子领取、两分钟租约、指数退避；SMTP 必须确认接收，RabbitMQ 必须返回 `routed=true`，并启用 TLS 验证。日志不输出订单地址或通道密钥。
+通知在 `d4u_content_record` 中以 `paid-notification:环境:order_id:channel` 唯一存储。邮件与队列独立发送、独立重试，发送失败不回滚已收款订单。工作者使用原子领取、两分钟租约和指数退避。SMTP 必须确认接收，发送结果不明确时标记为 uncertain，留待人工核对。队列转发服务须返回 `routed=true` 和对应的 `message_id`。日志不输出订单地址或通道密钥。
 
-同一业务事件只建立一条通知任务。网络在远端已接收后断开仍可能重试，因此外部投递是至少一次；消息属性 `message_id` 和邮件 Message-ID 固定。队列消费者如需严格去重，应使用 message_id 或订单号，不能将 RabbitMQ publish 回应当成下游处理完成。
+队列在远端已接收后断开仍可能重试。消息属性 `message_id` 和邮件 Message-ID 固定。队列消费者应使用 message_id 或订单号去重。RabbitMQ 的确认只证明消息已路由，下游处理结果需要另行核实。
 
 ## 验证
 

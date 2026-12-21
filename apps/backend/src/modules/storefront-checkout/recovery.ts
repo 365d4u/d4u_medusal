@@ -44,7 +44,7 @@ async function verified(db: AccountWork, native: CheckoutNative, row: Row) {
   const paypal = row.provider_id==='pp_paypal_paypal'
   let evidence = await allocated(db,row)
   if (!evidence && session) {
-    const id = paypal ? session.payment?.capture_id : oceanFinality('notification',session.payload)==='captured' && session.payload.payment_id
+    const id = paypal ? session.payment?.capture_id : oceanFinality('notification',session.payload,session.data?.binding)==='captured' && session.payload.payment_id
     if (id) {
       await db.transaction(tx=>recordEvidence(tx,{family:paypal?'paypal':'ocean',id,session:row.payment_session_id,
         targetType:'storefront_checkout',targetRef:row.cart_id,amount:minorUnits(row.amount_major),currency:row.currency_code}))

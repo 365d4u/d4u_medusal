@@ -1,4 +1,5 @@
 import { guardedPayPalRefund } from '../payment-shared/refund-guard'
+import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { paymentCurrency } from '../payment-shared/money-amount'
 import { recordNativeCapture } from '../payment-shared/native-receipts'
 import { beginStorefrontCapture } from '../storefront-checkout/receipts'
@@ -101,6 +102,7 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
         AND NOT (d4u_content_record.payload @> '{"status":"pending","reason":"ECHECK"}'::jsonb AND EXCLUDED.payload = '{"status":"pending"}'::jsonb)
         AND (EXCLUDED.payload->>'status'='completed' OR d4u_content_record.payload->>'status'='pending')`,
     ['paypal_'+sessionId, 'paypal-receipt:'+sessionId, JSON.stringify(payload)])
+    if (status==='pending') await notifyInvoiceHold(database(this.options.database_url),sessionId)
   }
   async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
     let { order, binding, options } = await this.order(input.data)

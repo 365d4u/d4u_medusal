@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { oceanAllowed, oceanPolicy } from '../src/lib/payment-policy'
-import { paidPayload, paidEmail, notificationTargets, notificationKey } from '../src/lib/paid-notifications'
+import { paidPayload, paidEmail, notificationTargets, notificationKey, deliverNotification } from '../src/lib/paid-notifications'
 test('Ocean limit includes equality, rejects other currencies, and only explicit staff exemption bypasses it',()=>{
   const policy=oceanPolicy({OCEAN_ORDER_LIMIT:'1000',OCEAN_LIMIT_ENABLED:'true'})
   assert.equal(oceanAllowed('999.99','usd',false,policy),true)
@@ -32,4 +32,33 @@ test('One stable notification key per order and channel regardless of repeated p
   assert.equal(notificationKey('test','order_1','email'),notificationKey('test','order_1','email'))
   assert.notEqual(notificationKey('test','order_1','email'),notificationKey('test','order_1','queue'))
   assert.notEqual(notificationKey('test','order_1','email'),notificationKey('production','order_1','email'))
+})
+
+test('production paid delivery requires the Aliyun relay to confirm the correct order_paid message', async t=>{
+  const previous=process.env
+  const endpoint='https://www.365d4u.com/v1/order-paid'
+  process.env={...previous,BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://www.365d4u.com',
+    PAID_RABBIT_PUBLISH_URL:endpoint,PAID_RABBIT_USER:'fixture',PAID_RABBIT_PASSWORD:'fixture'}
+  t.after(()=>{process.env=previous})
+  const message_id='a'.repeat(64), targets=notificationTargets()
+  assert.equal(targets.email,'salted_fish@qq.com')
+  const envelope={...targets,channel:'queue',message_id,payload:{order_no:'17',transaction_id:'sale',method:'ppcp-gateway'}}
+  const confirmations=[{routed:false,message_id},{routed:true,message_id:'other'},{routed:true,message_id}]
+  const requests:string[]=[]
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    assert.equal(url,endpoint)
+    assert.equal(init.redirect,'error')
+    const body=JSON.parse(String(init.body))
+    assert.equal(body.routing_key,'order_paid')
+    assert.deepEqual(body.properties,{message_id,delivery_mode:2,content_type:'application/json'})
+    assert.deepEqual(JSON.parse(body.payload),envelope.payload)
+    requests.push(String(init.body))
+    return Response.json(confirmations.shift())
+  })
+  for(let i=0;i<2;i++) await assert.rejects(deliverNotification(envelope),/did not confirm/)
+  assert.deepEqual(await deliverNotification(envelope),{routed:true,message_id})
+  assert.equal(new Set(requests).size,1)
+  process.env.PAID_RABBIT_PUBLISH_URL='https://medusa.365d4u.com/v1/order-paid-test'
+  await assert.rejects(deliverNotification(envelope),/endpoint mismatch/)
+  assert.equal(requests.length,3)
 })

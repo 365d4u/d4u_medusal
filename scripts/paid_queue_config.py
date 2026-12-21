@@ -21,7 +21,8 @@ def install_client(sftp, run, environment):
     template = ROOT/'deploy'/'paid-queue'/environment/'65-order-paid-relay.conf'
     target = '/etc/systemd/system/d4u-medusa-backend.service.d'
     identity = '/etc/order-paid-relay/medusa'+('-test' if environment == 'test' else '')+'-client.env'
-    expected = 'https://medusa.365d4u.com/v1/order-paid'+('-test' if environment == 'test' else '')
+    expected = ('https://medusa.365d4u.com/v1/order-paid-test' if environment == 'test'
+                else 'https://www.365d4u.com/v1/order-paid')
     # Validate the protected host file without returning any of its contents to the deploy client.
     validate = ("import sys,shlex; from pathlib import Path; "
                 "fields=dict(word.split('=',1) for word in shlex.split(Path(sys.argv[1]).read_text(),comments=True)); "

@@ -242,15 +242,25 @@ for (const plan of plans) {
     assert.throws(()=>verifyRedirect(response().replace('</response>','<payment_id>010242</payment_id></response>'),fields,credentials.code))
     assert.throws(()=>verifyRedirect('<!DOCTYPE root>'+response(),fields,credentials.code))
   })
-  test(method+' authorizations stay on hold, captures use the original CRM payment method',()=>{
-    const binding={method,trade_id:'010242'}
+  test(method+' distinguishes a pending authorization from a verified final result on the same trade',()=>{
+    const binding={method,trade_id:'010242',session_id:input.id}
     const receipt:any={methods:method,response_type:'1',notice_type:'transaction',account:'001',terminal:'002',order_number:input.id,order_currency:'USD',
       order_amount:'21.01',payment_id:'010242',payment_status:'1',payment_authType:'1'}
-    const session={id:input.id,provider_id:plan.id,status:'pending',data:{mode:'installment'}}
+    const session={id:input.id,provider_id:plan.id,status:'pending',data:{mode:'installment',binding}}
     const state=()=>invoicePaymentState({amount:21.01},{status:'pending',payment_collections:[{payment_sessions:[session]}],
       invoice_receipts:{['ocean-receipt:'+input.id]:receipt}})
     assert.equal(state().status,'on_hold')
     assert.equal(oceanFinality('notification',receipt),'pending')
+    for (const payment_authType of ['1','3']) {
+      const pending={...receipt,payment_authType,payment_status:'-1'}
+      assert.equal(oceanFinality('notification',pending,binding),'pending')
+      assert.equal(oceanFinality('notification',{...pending,payment_status:'0'},binding),'declined')
+      const success={...pending,payment_status:'1'}
+      assert.equal(oceanFinality('notification',success,binding),'captured')
+      for(const changed of [{response_type:'0'},{notice_type:'refund'},{payment_id:'different'},{order_number:'other'},{methods:'Credit Card'}])
+        assert.equal(oceanFinality('notification',{...success,...changed},binding),'pending')
+      assert.equal(oceanFinality('query',{...success,payment_results:'1',auth_status:'2'},binding),'pending')
+    }
     assert.throws(()=>verifyPlanIdentity(method,binding,{...receipt,payment_id:'123'}))
     assert.throws(()=>verifyPlanIdentity(method,binding,{...receipt,response_type:'0'}))
     receipt.payment_authType='0'

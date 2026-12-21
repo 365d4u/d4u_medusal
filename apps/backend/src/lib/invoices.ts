@@ -281,7 +281,7 @@ export async function completeInvoicePayment(scope:any,record:any){
     for(const session of sessions){
       if(!OCEAN_INVOICE_PROVIDERS.includes(session.provider_id))continue
       const receipt=order.invoice_receipts[invoiceAttemptKey(session)]
-      if(oceanFinality('notification',receipt)==='captured')confirmed.push(session)
+      if(oceanFinality('notification',receipt,session.data?.binding)==='captured')confirmed.push(session)
     }
     const {rows:[winner]}=await db().query("SELECT session_id FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND target_type='invoice' AND target_ref=$2 AND allocation_status='allocated'",
       [businessEnvironment(),record.order_id])
