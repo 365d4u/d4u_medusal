@@ -26,6 +26,7 @@ import {
 } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
+import { DailySyncPanel } from './daily-sync-panel'
 import {
   applyTopAdsToHomepage,
   extractTopAdsFromHomepage,
@@ -782,6 +783,7 @@ export function StoreSettingsPanel() {
       {/* Sub-section 1: Top Ads & Website Content */}
       {section === 'website' && (
         <div className="space-y-4" data-testid="store-section-website">
+          {canWriteWebsite && <DailySyncPanel />}
           {!canWriteWebsite && (
             <Alert variant="warning" data-testid="store-website-readonly-alert">
               <Lock className="h-4 w-4" />

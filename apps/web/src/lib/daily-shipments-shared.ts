@@ -60,6 +60,16 @@ export const DAILY_SHIPMENTS_COLLAPSED_UNTIL_KEY =
   'd4u_daily_shipments_collapsed_until'
 export const DAILY_SHIPMENTS_TOAST_ENTRANCE_DELAY_MS = 2500
 export const DAILY_SHIPMENTS_TOAST_ROTATE_INTERVAL_MS = 9000
+const dayMs = 24 * 60 * 60 * 1000
+
+export function recentShipments(items: DailyShipmentItem[], now: number) {
+  return items.filter(item => item.timestampMs > 0 && item.timestampMs <= now && now - item.timestampMs < 30 * dayMs)
+}
+
+export function shipmentLabel(item: DailyShipmentItem, now: number) {
+  if (item.status !== 'completed') return 'IN STUDIO QC'
+  return now >= item.timestampMs && now - item.timestampMs < dayMs ? 'JUST COMPLETED' : 'RECENTLY COMPLETED'
+}
 export const DAILY_SHIPMENTS_LISTING_AUTO_COLLAPSE_MS = 6000
 export const MAX_SHIPMENT_ANCHOR_LENGTH = 80
 

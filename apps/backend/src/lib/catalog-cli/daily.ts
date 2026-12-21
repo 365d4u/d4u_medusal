@@ -5,10 +5,9 @@ import { bad, contentRecord, managementDb } from '../store-management'
 import { validCliMedia } from '../media-storage'
 import { changeContent, list, lookup, queryIds, saveContent, type Actor, type Query } from './content'
 import { anchor, snapshot, timeline, timelineUrl } from './timeline'
+import { indexKey, keyOf, limit, liveKey as live } from '../daily-sync/reconcile'
 
 const drafts = 'daily_shipments_drafts'
-const live = 'feishu_daily_shipments'
-const limit = 1.95 * 1024 ** 2
 type Draft = DailyManifest & {
   actor: string
   updated_at: string
@@ -84,6 +83,10 @@ export async function daily(action: string, actor: Actor, body: unknown, query: 
     const doc = await contentRecord(drafts, db)
     const { rows, missing } = lookup<Draft>(ids, doc?.items ?? [], matches)
     const { items, payload } = snapshot(await contentRecord(live, db))
+    if (publish) {
+      const veto = new Set(Object.values((await contentRecord(indexKey, db))?.blocked ?? {}))
+      if (rows.some(row => veto.has(keyOf(row.product_code)))) throw bad('This product is marked NO POST in Feishu')
+    }
     const prepend: ReturnType<typeof project>[] = []
     const previousCount = items.length
     for (const row of rows) {

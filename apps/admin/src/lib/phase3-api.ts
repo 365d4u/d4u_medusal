@@ -765,7 +765,30 @@ async function phase3Request<T>(
   return parsed as T
 }
 
+export interface DailySyncStatus {
+  enabled: boolean
+  running: boolean
+  report: {
+    started: string
+    finished?: string
+    error?: string
+    scanned: number
+    added: number
+    updated: number
+    removed: number
+    pending: number
+    failed: number
+    failures: Array<{ id: string; code: string; reason: string }>
+  } | null
+}
+
 export const phase3Api = {
+  dailySyncStatus(signal?: AbortSignal) {
+    return phase3Request<DailySyncStatus>('/api/admin/store-management/daily-sync', { signal })
+  },
+  startDailySync(mode: 'manual' | 'retry') {
+    return phase3Request('/api/admin/store-management/daily-sync', { method: 'POST', body: { mode } })
+  },
   // ---- Tracking & Attribution ----
   async getTrackingOverview(signal?: AbortSignal): Promise<AdminTrackingOverviewResponse> {
     const raw = await phase3Request<unknown>('/api/admin/tracking/overview', { signal })

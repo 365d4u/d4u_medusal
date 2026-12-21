@@ -13,6 +13,8 @@ import {
   DAILY_SHIPMENTS_TOAST_ENTRANCE_DELAY_MS,
   DAILY_SHIPMENTS_TOAST_ROTATE_INTERVAL_MS,
   formatShipmentMonth,
+  recentShipments,
+  shipmentLabel,
   getSafeBrowserStorage,
   isDailyShipmentsToastListingPath,
   readDailyShipmentsCollapsed,
@@ -96,7 +98,7 @@ export function DailyShipmentsToast() {
     const refresh = async () => {
       const loaded = await loadClientDailyShipments()
       if (cancelled) return
-      setItems(loaded.items)
+      setItems(recentShipments(loaded.items, Date.now()))
       refreshTimer = window.setTimeout(
         refresh,
         Math.max(0, loaded.expiresAt - Date.now())
@@ -357,9 +359,7 @@ export function DailyShipmentsToast() {
                   className="inline-block h-[6px] w-[6px] shrink-0 rounded-full bg-[#16A34A]"
                 />
                 <span className="truncate">
-                  {current.status === 'completed'
-                    ? 'JUST COMPLETED'
-                    : 'IN STUDIO QC'}
+                  {shipmentLabel(current, Date.now())}
                 </span>
               </div>
 

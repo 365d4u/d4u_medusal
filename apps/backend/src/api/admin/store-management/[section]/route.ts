@@ -1,4 +1,5 @@
 import {hasFinanceAccess} from '../../../../lib/staff-access'
+import {startSync,syncStatus} from '../../../../lib/daily-sync/service'
 import type {MedusaRequest,MedusaResponse} from '@medusajs/framework/http'
 import {MedusaError,Modules} from '@medusajs/framework/utils'
 import {randomUUID} from 'node:crypto'
@@ -22,6 +23,10 @@ async function settingsResponse(res:MedusaResponse,work:()=>Promise<unknown>){
 const baselineVideo=(value:unknown)=>typeof value==='string'?value.trim():''
 export async function GET(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section
+ if(section==='daily-sync'){
+  if(!(req as any).staff_grant?.super_admin)return res.status(403).json({code:'FORBIDDEN'})
+  return settingsResponse(res,syncStatus)
+ }
  if(section==='contact-channels')return settingsResponse(res,readAdminContactChannels)
  res.setHeader('Cache-Control','private, no-store')
  if(section==='payments')return res.json({settings:await paymentSettings(),environment:process.env.BUSINESS_ENVIRONMENT})
@@ -57,6 +62,13 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
 }
 export async function POST(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section,body=req.body as any
+ if(section==='daily-sync'){
+  res.setHeader('Cache-Control','private, no-store')
+  if(!(req as any).staff_grant?.super_admin || !actor(req))return res.status(403).json({code:'FORBIDDEN'})
+  if(body?.mode!=='manual' && body?.mode!=='retry')return res.status(400).json({code:'INVALID_MODE'})
+  const state=await startSync(body.mode,actor(req))
+  return res.status(state==='started'?202:state==='busy'?409:503).json({state})
+ }
  if(section==='contact-channels')return settingsResponse(res,()=>saveContactChannels(body,actor(req)))
  if(['payments','payment-policy','payment-connections'].includes(section) && !await hasFinanceAccess(req))
    return res.status(403).json({code:'FORBIDDEN'})
