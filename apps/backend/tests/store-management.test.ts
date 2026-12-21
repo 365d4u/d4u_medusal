@@ -76,6 +76,16 @@ test('All original disabled WooCommerce state emails stay disabled even if a cli
  assert.equal(renderMailTemplate({subject:'Order {{ORDER_ID}}',html:'<p>{{EMAIL}}</p>{{CONTENT}}'},{ORDER_ID:'123',EMAIL:'<script>bad</script>'},'<table></table>').html,'<p>&lt;script&gt;bad&lt;/script&gt;</p><table></table>')
 })
 
+test('store review source is optional, normalized and preserved when an Admin edit omits it', () => {
+ const review={reviewer_name:'Example',content:'Store review',rating:5}
+ const old=validateReview(review)
+ assert.ok(!Object.hasOwn(old,'source_platform'))
+ const prior=validateReview({...review,source_platform:' WhatsAPP '})
+ assert.equal(prior.source_platform,'whatsapp')
+ assert.equal({...prior,...validateReview({...review,status:'pending'})}.source_platform,'whatsapp')
+ assert.throws(()=>validateReview({...review,source_platform:'bogus'}),/source_platform/)
+})
+
 test('Review import refuses the other review type and product reply graphs cannot cross products or form cycles',()=>{
  assert.throws(()=>reviewImport({kind:'store-reviews',reviews:[]},true),/other review type/)
  assert.throws(()=>reviewImport({reviews:[{review_kind:'product-comments'}]},false),/cannot be mixed/)

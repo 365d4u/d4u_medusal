@@ -15,7 +15,7 @@ import {
   alreadyPublished, discardInvalid, openStorage, presignPut, publish, storageStatus, UploadError, type Storage,
 } from './r2-direct-upload'
 
-type Scope = 'admin-product' | 'store-review'
+type Scope = 'admin-product' | 'store-review' | 'admin-daily'
 type Owner = { scope: Scope; actor_id: string; guest?: true }
 type Ticket = Owner & {
   pending_key: string
@@ -64,7 +64,8 @@ async function prepare(storage: Storage, owner: Owner, request: DirectImageUploa
     pending_key: pending,
     expected_content_type: content_type,
     expected_size_bytes: content_length,
-    filename_slug: owner.scope === 'store-review' ? 'review-' + id : imageUploadFilenameSlug(filename)!,
+    filename_slug: owner.scope === 'store-review' ? 'review-' + id :
+      owner.scope === 'admin-daily' ? 'daily-' + id : imageUploadFilenameSlug(filename)!,
     publication_id: generateEntityId(),
     exp: Math.floor(Date.now() / 1000) + lifetime,
   }

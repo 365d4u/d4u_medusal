@@ -33,10 +33,40 @@ import { POST as upsert } from '../src/api/admin/catalog-cli/products/upsert/rou
 import { POST as publish } from '../src/api/admin/catalog-cli/products/publish/route'
 import { GET as status } from '../src/api/admin/catalog-cli/products/status/route'
 
+import { POST as reviewsMediaPrepare } from '../src/api/admin/catalog-cli/reviews/media/prepare/route'
+import { POST as reviewsMediaComplete } from '../src/api/admin/catalog-cli/reviews/media/complete/route'
+import { GET as reviewsList } from '../src/api/admin/catalog-cli/reviews/list/route'
+import { GET as reviewsStatus } from '../src/api/admin/catalog-cli/reviews/status/route'
+import { POST as reviewsUpsert } from '../src/api/admin/catalog-cli/reviews/upsert/route'
+import { POST as reviewsModerate } from '../src/api/admin/catalog-cli/reviews/moderate/route'
+import { POST as dailyMediaPrepare } from '../src/api/admin/catalog-cli/daily/media/prepare/route'
+import { POST as dailyMediaComplete } from '../src/api/admin/catalog-cli/daily/media/complete/route'
+import { GET as dailyList } from '../src/api/admin/catalog-cli/daily/list/route'
+import { GET as dailyStatus } from '../src/api/admin/catalog-cli/daily/status/route'
+import { POST as dailyUpsert } from '../src/api/admin/catalog-cli/daily/upsert/route'
+import { POST as dailyPublish } from '../src/api/admin/catalog-cli/daily/publish/route'
+import { POST as dailyUnpublish } from '../src/api/admin/catalog-cli/daily/unpublish/route'
+import { GET as legacy } from '../src/api/store/legacy/route'
+import { contentRecord } from '../src/lib/store-management'
+
 const example = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../packages/cli/examples', name, 'product.json'), 'utf8'))
 const ring = example('standard-ring'), pendant = example('custom-pendant')
 const routes = { whoami, taxonomy, 'media/prepare': prepare, 'media/complete': complete,
-  'products/upsert': upsert, 'products/publish': publish, 'products/status': status }
+  'products/upsert': upsert, 'products/publish': publish, 'products/status': status,
+  'reviews/media/prepare': reviewsMediaPrepare,
+  'reviews/media/complete': reviewsMediaComplete,
+  'reviews/list': reviewsList,
+  'reviews/status': reviewsStatus,
+  'reviews/upsert': reviewsUpsert,
+  'reviews/moderate': reviewsModerate,
+  'daily/media/prepare': dailyMediaPrepare,
+  'daily/media/complete': dailyMediaComplete,
+  'daily/list': dailyList,
+  'daily/status': dailyStatus,
+  'daily/upsert': dailyUpsert,
+  'daily/publish': dailyPublish,
+  'daily/unpublish': dailyUnpublish,
+}
 
 const env = {
   NODE_ENV: 'test', BUSINESS_ENVIRONMENT: 'test', COOKIE_SECRET: 'fixture-cookie', MEDUSA_MEDIA_PROVIDER: 'r2',
@@ -52,6 +82,9 @@ const pg = new PGlite()
 const sid = randomToken(), other = randomToken()
 const one = cliBearer(config, sid), two = cliBearer(config, other)
 before(async () => {
+  await pg.exec(`CREATE TABLE d4u_content_record (id text PRIMARY KEY, key text, payload jsonb,
+    created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
+    CREATE UNIQUE INDEX active_content ON d4u_content_record(key) WHERE deleted_at IS NULL`)
   await pg.exec('CREATE TABLE "user"(id text PRIMARY KEY,email text,metadata jsonb,deleted_at timestamptz)')
   for (const Migration of [Initial, Lifetime, Console, Directory]) {
     const migration = new Migration(null!, null!)
@@ -110,7 +143,7 @@ function response() {
 
 async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.3.0') {
   const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
-    method: ['whoami','taxonomy','products/status'].includes(path) ? 'GET' : 'POST',
+    method: ['whoami','taxonomy','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
     get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
       name === 'Authorization' && token ? 'Bearer ' + token : undefined }
   const res = response()
@@ -127,7 +160,7 @@ test('catalog rejects old or missing versions before IAM and reports the configu
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.3.0', latest_version: '0.3.0',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.3.0', latest_version: '0.4.0',
       message: '当前 d4u CLI 版本过低（需 >= 0.3.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
@@ -200,17 +233,18 @@ test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolatio
   const { access_token: token, user, expires_at } = pair.find(x => x.status === 'approved')
   assert.ok(Date.parse(expires_at) > Date.now())
   assert.deepEqual(user, { user_id: 'staff-1', open_id: 'open-employee', name: 'Lin', department_names: ['Catalog'],
-    is_super_admin: false, permissions: ['orders','products'], cli_domains: ['catalog'] })
+    is_super_admin: false, permissions: ['orders','products'], cli_domains: ['catalog','daily'] })
   assert.equal(await validateSession(config, token, false, true), null)
   const me = () => call('whoami', {}, {}, token)
-  assert.deepEqual((await me()).data.cli_domains, ['catalog'])
+  assert.deepEqual((await me()).data.cli_domains, ['catalog','daily'])
   assert.equal((await call('products/publish', {}, {}, token)).code, 400)
   await pg.exec('DELETE FROM d4u_staff_role_permission')
   assert.deepEqual((await me()).data.cli_domains, [])
   for (const path of Object.keys(routes) as (keyof typeof routes)[]) if (path !== 'whoami') {
     const denied = await call(path, {}, {}, token)
     assert.equal(denied.code, 403)
-    assert.equal(denied.data.permission, 'products')
+    assert.equal(denied.data.permission, path.startsWith('reviews/') ? 'reviews' :
+      path.startsWith('daily/') ? 'products or store-settings' : 'products')
   }
   await pg.exec("UPDATE d4u_staff_direct_grant SET is_super_admin=true WHERE open_id='open-employee'")
   assert.equal((await me()).data.is_super_admin, true)
@@ -224,9 +258,12 @@ test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolatio
   await pg.exec("UPDATE d4u_staff_directory_employee SET listed=true,departed=false WHERE open_id='open-employee'")
   assert.equal((await me()).code, 200)
   assert.equal(validate.mock.callCount(), 2)
+  await pg.exec("UPDATE d4u_staff_direct_grant SET is_super_admin=false,permissions='{}' WHERE open_id='open-employee'")
   const second = await begin()
   await second.finish()
-  const another = (await poll(second.tx)).access_token
+  const handoff = await poll(second.tx)
+  assert.deepEqual(handoff.user.cli_domains, [])
+  const another = handoff.access_token
   assert.equal((await request(logoutCli, {}, {}, {}, sid)).code, 401)
   assert.equal((await request(logoutCli, {}, {}, {}, token)).data.logged_out, true)
   assert.equal((await me()).code, 401)
@@ -533,4 +570,191 @@ test('publish returns per-item failures for missing title/media/price/spec or un
   p.variants = []
   assert.match(JSON.stringify((await live(request)).data.failed), /USD/)
   assert.ok(products.every(product => product.status === 'draft'))
+})
+
+async function grant(permissions: string[], admin = false) {
+  await pg.query("UPDATE d4u_staff_direct_grant SET permissions=$1,is_super_admin=$2 WHERE open_id='alice'", [permissions, admin])
+}
+
+test('live per-method CLI domains include active staff with no grants and deny unknown paths', async t => {
+  setup(t)
+  t.after(() => grant(['products']))
+  for (const [permission, expected] of [
+    ['super_admin', ['catalog','reviews','daily']], ['products', ['catalog','daily']],
+    ['reviews', ['reviews']], ['store-settings', ['daily']], ['', []],
+  ] as [string, string[]][]) {
+    await grant(permission && permission !== 'super_admin' ? [permission] : [], permission === 'super_admin')
+    const me = await call('whoami')
+    assert.equal(me.code, 200)
+    assert.deepEqual(me.data.cli_domains, expected)
+    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.4.0')
+    for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
+      assert.equal((await call(path)).code, expected.includes(domain) ? 400 : 403)
+      assert.equal((await call(path, {}, {}, '')).code, 401)
+      assert.equal((await call(path, {}, {}, one, '0.2.0')).code, 426)
+    }
+  }
+  for (const path of ['reviews/upsert', 'daily/publish', 'daily/list/extra', 'whoami/', 'products/publish']) {
+    const res = response()
+    catalogAccess({ method: 'GET', originalUrl: '/admin/catalog-cli/' + path } as any, res as any, () => assert.fail())
+    assert.equal(res.code, 403)
+  }
+})
+
+for (const kind of ['image','video']) test(kind + ' tickets stay bound to actor and CLI purpose across all domains', async t => {
+  setup(t)
+  await grant(['products','reviews'])
+  t.after(() => grant(['products']))
+  const video = kind === 'video'
+  const data = { kind, filename: video ? 'show.mp4' : 'photo.png', content_type: video ? 'video/mp4' : 'image/png', content_length: 64 }
+  let valid = false
+  t.mock.method(S3Client.prototype, 'send', async (cmd: any) => {
+    const file = { ContentLength: 64, ContentType: data.content_type, ETag: '"etag"' }
+    if (cmd instanceof HeadObjectCommand) {
+      if (!cmd.input.Key?.includes('pending-')) throw { $metadata: { httpStatusCode: 404 } }
+      return file
+    }
+    if (cmd instanceof GetObjectCommand) {
+      const bytes = Buffer.alloc(video ? 12 : 32)
+      if (valid) (video ? Buffer.from('....ftypisom') : Buffer.from([137,80,78,71,13,10,26,10])).copy(bytes)
+      return { ...file, ContentLength: bytes.length, ContentRange: 'bytes 0-' + (bytes.length - 1) + '/64',
+        Body: { transformToByteArray: async () => bytes } }
+    }
+    if (cmd instanceof CopyObjectCommand) assert.match(cmd.input.CacheControl!, /31536000, immutable/)
+    return {}
+  })
+  const prefixes = ['', 'reviews/', 'daily/'] as const
+  for (const domain of prefixes) {
+    const max = (video && domain !== 'reviews/' ? 50 : 10) * 1024 ** 2
+    assert.equal((await call(`${domain}media/prepare`, { ...data, content_length: max + 1 })).code, 400)
+    const signed = (await call(`${domain}media/prepare`, data)).data
+    assert.equal(new URL(signed.upload_url).searchParams.get('X-Amz-Expires'), '300')
+    const ticket = { kind, upload_ticket: signed.upload_ticket }
+    for (const other of prefixes) if (domain !== other)
+      assert.equal((await call(`${other}media/complete`, ticket)).code, video ? 400 : 403)
+    valid = false
+    assert.equal((await call(`${domain}media/complete`, ticket)).code, 400)
+    valid = true
+    const done = await call(`${domain}media/complete`, ticket)
+    assert.equal(done.code, 200)
+    if (domain) assert.ok(done.data.url.includes('/medusa/' + (domain === 'reviews/' ? 'review-' : video ? 'daily-video-' : 'daily-')))
+  }
+})
+
+async function storefront(action: string, context?: string) {
+  const res = response()
+  await legacy({ query: { action, context }, scope: { resolve: () => ({
+    listContentRecords: async ({ key }: { key: string }) => [{ payload: await contentRecord(key) }],
+  }) } } as any, res as any)
+  return res.data
+}
+const mediaUrl = 'https://img.3654u.top/test_c365/medusa/fixture.mp4'
+
+test('store reviews stay pending until confirmed, preserve identity, dates, media and counts across edits', async t => {
+  setup(t)
+  await grant(['reviews'])
+  t.after(() => grant(['products']))
+  const input = { source_id: 'customer-1', source_platform: ' Instagram ', reviewer_name: 'Test', reviewer_email: 'test@example.com',
+    rating: 4, review_date: '2026-01-02', content: 'Example review', media: [mediaUrl], helpful_count: 3 }
+  const push = (body: unknown) => call('reviews/upsert', body)
+  assert.equal((await push({ ...input, status: 'approved' })).code, 400)
+  assert.equal((await push({ ...input, source_platform: 'unknown' })).code, 400)
+  const first = (await push(input)).data
+  assert.equal(first.source_platform, 'instagram')
+  assert.equal(first.status, 'pending')
+  assert.equal((await push({ ...input, id: 'another-id' })).code, 400)
+  assert.equal((await push({ ...input, source_id: first.id })).code, 400)
+  const ids = [input.source_id]
+  const key = 'review-private:reviews:' + first.id
+  assert.deepEqual(await contentRecord(key), { review_id: first.id, email: input.reviewer_email })
+  assert.equal((await storefront('reviews')).total, 0)
+  const list = (await call('reviews/list', { status: 'pending', q: 'Example' })).data
+  assert.equal(list.reviews[0].has_video, true)
+  assert.equal(list.reviews[0].source_platform, 'instagram')
+  const status = (await call('reviews/status', { ids: first.id + ',missing' })).data
+  assert.deepEqual(status.missing, ['missing'])
+  assert.deepEqual(list.reviews, status.reviews)
+  assert.ok(!JSON.stringify([first, status, list, await contentRecord('reviews')]).includes(input.reviewer_email))
+  const moderate = (status: string, confirm?: boolean) => call('reviews/moderate', { ids, status, confirm })
+  for (const confirm of [undefined, false]) assert.equal((await moderate('approved', confirm)).code, 400)
+  for (const status of ['approved','spam','trash','pending','approved']) {
+    const result = await moderate(status, true)
+    assert.equal(result.data.updated[0].status, status)
+    assert.equal(result.data.updated[0].source_platform, 'instagram')
+    const page = await storefront('reviews')
+    assert.equal(page.total, Number(status === 'approved'))
+    if (page.total) {
+      assert.equal(page.reviews[0].review_date, '2026-01-02T00:00:00.000Z')
+      assert.equal(page.reviews[0].helpful_count, 3)
+      assert.equal(page.reviews[0].media[0].url, mediaUrl)
+      assert.equal(page.reviews[0].source_id, undefined)
+      const home = await storefront('reviews', 'home')
+      assert.equal(home.reviews[0].source_platform, 'instagram')
+      assert.equal(page.reviews[0].source_platform, 'instagram')
+      assert.ok(!JSON.stringify([page, home]).includes(input.reviewer_email))
+    }
+  }
+  const identity = { customer_id: 'cust', email: 'old@example.org', submission_mode: 'guest' }
+  await pg.query('UPDATE d4u_content_record SET payload=$1 WHERE key=$2', [JSON.stringify(identity), key])
+  const next = (await push({ ...input, source_platform: undefined, content: 'Revised review' })).data
+  assert.equal(next.id, first.id)
+  assert.equal(next.source_platform, 'instagram')
+  assert.equal(next.status, 'pending')
+  assert.equal((await storefront('reviews')).total, 0)
+  assert.deepEqual(await contentRecord(key), identity)
+  assert.equal((await contentRecord('reviews')).total, 1)
+  assert.equal(next.revision, 7)
+  const audit = await pg.query("SELECT payload FROM d4u_content_record WHERE key LIKE 'admin-event:%' AND payload->>'subject'='reviews'")
+  assert.equal(audit.rows.length, 7)
+  assert.ok(!JSON.stringify(audit.rows).includes('@'))
+})
+
+test('daily isolates drafts, projects only confirmed fields, resolves duplicate anchors and rolls back oversized payloads', async t => {
+  setup(t)
+  await grant(['store-settings'])
+  t.after(() => grant(['products']))
+  const key = 'feishu_daily_shipments', drafts = 'daily_shipments_drafts'
+  const history = { record_id: 'recABC', fields: { '产品编号': 'Order #OLD', '邮箱': 'legacy@example.org', '时间': 1700000000000 } }
+  const original = { data: { data: { items: [history], cursor: 1 } }, code: 0 }
+  await pg.query("INSERT INTO d4u_content_record(id,key,payload) VALUES('live',$1,$2)", [key, JSON.stringify(original)])
+  const input = { source_id: 'job-1', product_code: 'Order #A / B+7', completed_at: '2026-12-21T10:00:00+08:00', media: [mediaUrl] }
+  const upsert = (body: unknown) => call('daily/upsert', body)
+  for (const fields of [{ email: 'x@example.com' }, { product_code: 'a@example.com' }, { media: [] },
+    { media: [mediaUrl.replace('test_', '')] }, { media: ['https://bad.example.com/a.png'] }])
+    assert.equal((await upsert({ ...input, ...fields })).code, 400)
+  assert.equal((await upsert(input)).data.status, 'draft')
+  await upsert({ ...input, source_id: 'job-2' })
+  assert.equal((await contentRecord(drafts)).items.length, 2)
+  assert.deepEqual(await storefront(key), original)
+  const ids = ['job-1','job-2']
+  for (const path of ['daily/publish','daily/unpublish'] as const)
+    for (const confirm of [undefined,false]) assert.equal((await call(path, { ids, confirm })).code, 400)
+  const published = (await call('daily/publish', { ids, confirm: true })).data.published
+  assert.deepEqual(published.map((r: any) => r.anchor_id), ['A-B-7','A-B-7-2'])
+  assert.equal(published[1].public_url, 'https://www.365d4u.com/timeline#A-B-7-2')
+  const live = await storefront(key)
+  assert.deepEqual(live.data.data.items[0], { record_id: 'cli:job-1', fields: {
+    '产品编号': input.product_code, '时间': Date.parse(input.completed_at), '每日出货素材': [{ media_url: mediaUrl, type: 'video' }],
+  } })
+  assert.deepEqual(live.data.data.items[2], history)
+  assert.equal((await upsert({ ...input, product_code: 'site-header' })).data.status, 'draft_changes')
+  assert.deepEqual(await storefront(key), live)
+  const status = (await call('daily/status', { ids: 'cli:job-1,recABC,absent' })).data
+  assert.equal(status.items[0].anchor_id, 'A-B-7')
+  assert.equal(status.items[1].status, 'published')
+  assert.deepEqual(status.missing, ['absent'])
+  assert.equal((await call('daily/list', { status: 'draft' })).data.count, 1)
+  assert.equal((await call('daily/status', { ids: Array(31).fill('a').join(',') })).code, 400)
+  const change = { ids: ['job-1'], confirm: true }
+  assert.equal((await call('daily/publish', change)).data.published[0].anchor_id, 'shipment-site-header')
+  assert.equal((await storefront(key)).data.data.items.length, 3)
+  assert.equal((await call('daily/unpublish', { ids, confirm: true })).data.unpublished[0].status, 'draft')
+  assert.deepEqual(await storefront(key), original)
+  assert.equal((await call('daily/unpublish', { ids: ['recABC'], confirm: true })).data.failed.length, 1)
+  const large = { ...original, extra: '大'.repeat(682000) }
+  await pg.query('UPDATE d4u_content_record SET payload=$1 WHERE key=$2', [JSON.stringify(large), key])
+  assert.equal((await call('daily/publish', change)).code, 400)
+  assert.equal((await contentRecord(key)).data.data.items.length, 1)
+  assert.ok((await contentRecord(drafts)).items.every((r: any) => r.status === 'draft'))
+  assert.equal((await pg.query("SELECT key FROM d4u_content_record WHERE key LIKE 'admin-event:%' AND payload->>'subject'=$1", [drafts])).rows.length, 6)
 })

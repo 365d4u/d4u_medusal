@@ -7,23 +7,27 @@ import { tmpdir } from 'node:os'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import {
-  CATALOG_CLI_VIDEO_MAX_BYTES, validateCatalogCliUpsertPayload, type CatalogCliProductManifest,
-} from '../../../../contracts/src/catalog-cli'
+  CATALOG_CLI_VIDEO_MAX_BYTES, validateCatalogCliUpsertPayload, type CatalogCliProductManifest, type CliDomain,
+} from '../../../contracts/src/catalog-cli'
 import {
-  ADMIN_IMAGE_MAX_EDGE_PX, IMAGE_MAX_BYTES, IMAGE_WEBP_QUALITY, type DirectImageUploadPrepareResponse,
-} from '../../../../contracts/src/media-upload'
-import { storefrontHttpsUrl, storefrontProductVideoUrl } from '../../../../contracts/src/storefront'
-import { readJson, saveJson, type Api } from '../../runtime'
+  ADMIN_IMAGE_MAX_EDGE_PX, STOREFRONT_IMAGE_MAX_EDGE_PX, IMAGE_MAX_BYTES, IMAGE_WEBP_QUALITY, type DirectImageUploadPrepareResponse,
+} from '../../../contracts/src/media-upload'
+import { storefrontHttpsUrl, storefrontProductVideoUrl } from '../../../contracts/src/storefront'
+import { readJson, saveJson, type Api } from '../runtime'
+import { contentMediaUrl, isContentVideo, type ContentDomain } from '../../../contracts/src/content-cli'
 
 const MiB = 1024 ** 2
 const quality = Math.round(IMAGE_WEBP_QUALITY * 100)
+const imageEdge = (domain: CliDomain) => domain === 'reviews' ? STOREFRONT_IMAGE_MAX_EDGE_PX : ADMIN_IMAGE_MAX_EDGE_PX
 const profiles = {
+  reviews: { edge: 720, crf: 26, audio: '96k', pass: 0 },
+  daily: { edge: 1080, crf: 24, audio: '128k', pass: 20 * MiB },
   cover: { edge: 720, crf: 26, audio: '96k', pass: 8 * MiB },
   detail: { edge: 1080, crf: 24, audio: '128k', pass: 20 * MiB },
 }
 type Slot = keyof typeof profiles
 interface Asset {
-  name: string; path: string; kind: 'image' | 'video'; slot?: Slot
+  domain: CliDomain; name: string; path: string; kind: 'image' | 'video'; slot?: Slot
   type: string; size: number; hash: string; key: string
 }
 interface Prepared {
@@ -53,6 +57,7 @@ export function checkMediaTools(tools: ReturnType<typeof mediaTools>, files: Ass
   if (tools.ffmpeg) return
   for (const file of files) {
     if (!file.slot) continue
+    if (file.slot === 'reviews') throw new Error(file.name + ': ffmpeg required for review video. Install ffmpeg and retry.')
     const limit = profiles[file.slot].pass
     if (file.type !== 'video/mp4' || file.size > limit)
       throw new Error(file.name + ': ffmpeg required. Install it (macOS: brew install ffmpeg / Windows: winget install Gyan.FFmpeg)' +
@@ -89,9 +94,9 @@ function fingerprint(path: string) {
   }
 }
 
-function inspect(dir: string, name: string, hasFfmpeg: boolean, slot?: Slot): Asset {
+function inspect(dir: string, name: string, hasFfmpeg: boolean, slot?: Slot, domain: CliDomain = 'catalog'): Asset {
   const path = realpathSync(resolve(dir, name))
-  if (relative(dir, path).split(sep)[0] === '..') throw new Error('File outside product directory: ' + name)
+  if (relative(dir, path).split(sep)[0] === '..') throw new Error('File outside manifest directory: ' + name)
   const stat = statSync(path)
   const ext = extname(name).toLowerCase()
   const max = slot ? 300 * MiB : ext === '.gif' ? IMAGE_MAX_BYTES : 50 * MiB
@@ -103,8 +108,8 @@ function inspect(dir: string, name: string, hasFfmpeg: boolean, slot?: Slot): As
     throw new Error('Invalid ' + kind + ' format or extension: ' + name)
   let spec = 'raw'
   if (slot) spec = hasFfmpeg ? 'video:v3:' + slot + ':' + profiles[slot].edge + 'p:' + ext.slice(1) : 'raw:' + slot
-  if (!slot && type !== 'image/gif') spec = 'image:v3:' + ADMIN_IMAGE_MAX_EDGE_PX + ':q' + quality
-  return { name, path, kind, slot, size: stat.size, hash, type: ext === '.mov' ? 'video/quicktime' : type, key: spec + ':' + hash }
+  if (!slot && type !== 'image/gif') spec = 'image:v3:' + imageEdge(domain) + ':q' + quality
+  return { domain, name, path, kind, slot, size: stat.size, hash, type: ext === '.mov' ? 'video/quicktime' : type, key: domain + ':' + spec + ':' + hash }
 }
 
 const identical = 'Cover and detail videos have identical contents'
@@ -121,6 +126,11 @@ export function assets(dir: string, input: CatalogCliProductManifest, hasFfmpeg:
   return files
 }
 
+export function contentAssets(domain: ContentDomain, dir: string, media: string[], hasFfmpeg: boolean) {
+  return media.filter(name => !contentMediaUrl(name))
+    .map(name => inspect(dir, name, hasFfmpeg, isContentVideo(name) ? domain : undefined, domain))
+}
+
 function original(file: Asset, action: string): Prepared {
   const data = readFileSync(file.path)
   if (digest(data) !== file.hash) throw new Error('File changed after validation: ' + file.name)
@@ -131,12 +141,13 @@ async function prepareImage(file: Asset): Promise<Prepared> {
   const input = original(file, 'kept original')
   if (file.type === 'image/gif') return { ...input, action: 'GIF passthrough' }
   try {
+    const edge = imageEdge(file.domain)
     const image = loadSharp()(input.data)
     const { width, height } = await image.metadata()
     const webp = await image.rotate().resize({
-      width: ADMIN_IMAGE_MAX_EDGE_PX, height: ADMIN_IMAGE_MAX_EDGE_PX, fit: 'inside', withoutEnlargement: true,
+      width: edge, height: edge, fit: 'inside', withoutEnlargement: true,
     }).webp({ quality }).toBuffer()
-    if (Math.max(width, height) <= ADMIN_IMAGE_MAX_EDGE_PX && input.data.length <= IMAGE_MAX_BYTES &&
+    if (file.domain === 'catalog' && Math.max(width, height) <= edge && input.data.length <= IMAGE_MAX_BYTES &&
         input.data.length <= webp.length) return input
     return { data: webp, type: 'image/webp', filename: basename(file.name, extname(file.name)) + '.webp', action: 'compressed' }
   } catch (error) {
@@ -146,25 +157,35 @@ async function prepareImage(file: Asset): Promise<Prepared> {
 
 async function prepareVideo(file: Asset, slot: Slot, hasFfmpeg: boolean): Promise<Prepared> {
   if (!hasFfmpeg) return { ...original(file, 'MP4 passthrough, no ffmpeg'), videoHash: file.hash }
-  const { edge, crf, audio, pass } = profiles[slot]
+  const { audio, pass } = profiles[slot]
   const temp = mkdtempSync(join(tmpdir(), 'd4u-video-'))
   try {
     const source = join(temp, 'input' + extname(file.name))
     const output = join(temp, 'output.mp4')
     copyFileSync(file.path, source)
     if (fingerprint(source).hash !== file.hash) throw new Error('File changed after validation: ' + file.name)
-    const even = (side: string) => 'trunc(min(' + edge + ',' + side + ')/2)*2'
-    const scale = "scale='if(lte(iw,ih)," + even('iw') + ",-2)':'if(lte(iw,ih),-2," + even('ih') + ")'"
-    // Hash the selected input stream independently of MOV/MP4 metadata and the output profile.
-    const { stdout } = await exec(ffmpeg, [
-      '-nostdin', '-v', 'error', '-i', source,
-      '-map', '0:V:0', '-c', 'copy', '-f', 'hash', '-hash', 'sha256', 'pipe:1',
-      '-map', '0:V:0', '-map', '0:a:0?', '-vf', scale, '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
-      '-crf', String(crf), '-preset', 'medium', '-movflags', '+faststart', '-c:a', 'aac', '-b:a', audio, output,
-    ], { windowsHide: true })
-    const streamHash = /^SHA256=([a-f0-9]{64})/im.exec(stdout)?.[1]
-    const size = statSync(output).size
-    if (file.type === 'video/mp4' && file.size <= pass && size > file.size) {
+    async function encode(edge: number, crf: number) {
+      const even = (side: string) => 'trunc(min(' + edge + ',' + side + ')/2)*2'
+      const scale = "scale='if(lte(iw,ih)," + even('iw') + ",-2)':'if(lte(iw,ih),-2," + even('ih') + ")'"
+      // Hash the selected input stream independently of MOV/MP4 metadata and the output profile.
+      const { stdout } = await exec(ffmpeg, [
+        '-nostdin', '-y', '-v', 'error', '-i', source,
+        '-map', '0:V:0', '-c', 'copy', '-f', 'hash', '-hash', 'sha256', 'pipe:1',
+        '-map', '0:V:0', '-map', '0:a:0?', '-vf', scale, '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+        '-crf', String(crf), '-preset', 'medium', '-movflags', '+faststart', '-c:a', 'aac', '-b:a', audio, output,
+      ], { windowsHide: true })
+      const streamHash = /^SHA256=([a-f0-9]{64})/im.exec(stdout)?.[1]
+      return { size: statSync(output).size, streamHash }
+    }
+    let { edge } = profiles[slot]
+    const { streamHash, size: firstSize } = await encode(edge, profiles[slot].crf)
+    let size = firstSize
+    if (slot === 'reviews' && size > 10 * MiB) {
+      edge = 540
+      size = (await encode(edge, 30)).size
+      if (size > 10 * MiB) throw new Error('Review video still exceeds 10 MiB at 540p. Trim the clip and retry.')
+    }
+    if (file.type === 'video/mp4' && file.domain === 'catalog' && file.size <= pass && size > file.size) {
       const encoded = fingerprint(output)
       if (encoded.type !== 'video/mp4') throw new Error('Invalid MP4 output')
       return { ...original(file, 'kept smaller MP4'), videoHash: file.hash, streamHash, transcodedHash: encoded.hash }
@@ -184,9 +205,10 @@ async function prepareVideo(file: Asset, slot: Slot, hasFfmpeg: boolean): Promis
 async function upload(api: Api, file: Asset, prepared: Prepared): Promise<Cached> {
   const { data, ...info } = prepared
   const { type, filename } = info
-  const max = file.slot ? CATALOG_CLI_VIDEO_MAX_BYTES : IMAGE_MAX_BYTES
+  const max = file.slot && file.domain !== 'reviews' ? CATALOG_CLI_VIDEO_MAX_BYTES : IMAGE_MAX_BYTES
+  const prefix = file.domain === 'catalog' ? '' : file.domain + '/'
   if (!data.length || data.length > max) throw new Error(file.name + ': output must be within ' + max / MiB + ' MiB')
-  const { upload_url, upload_ticket, headers } = await api.request<DirectImageUploadPrepareResponse>('media/prepare', {
+  const { upload_url, upload_ticket, headers } = await api.request<DirectImageUploadPrepareResponse>(prefix + 'media/prepare', {
     kind: file.kind, filename, content_type: type, content_length: data.length,
   })
   const destination = new URL(upload_url)
@@ -196,12 +218,14 @@ async function upload(api: Api, file: Asset, prepared: Prepared): Promise<Cached
   const result = await fetch(destination, { method: 'PUT', headers, body: new Uint8Array(data),
     redirect: 'error', signal: AbortSignal.any([api.signal, AbortSignal.timeout(280_000)]) })
   if (!result.ok) throw new Error('Direct PUT failed for ' + file.name + ' (HTTP ' + result.status + ')')
-  const { url } = await api.request<{ url: string }>('media/complete', { kind: file.kind, upload_ticket })
-  if (!(file.kind === 'video' ? storefrontProductVideoUrl(url) : storefrontHttpsUrl(url))) throw new Error('Invalid media URL from API')
+  const { url } = await api.request<{ url: string }>(prefix + 'media/complete', { kind: file.kind, upload_ticket })
+  if (!(file.kind === 'video' ? storefrontProductVideoUrl(url) : storefrontHttpsUrl(url)) ||
+    (file.domain !== 'catalog' && (!contentMediaUrl(url) || isContentVideo(url) !== (file.kind === 'video'))))
+    throw new Error('Invalid media URL from API')
   return { ...info, url, after_bytes: data.length }
 }
 
-export async function resolveMedia(api: Api, dir: string, input: CatalogCliProductManifest, files: Asset[],
+export async function uploadAssets(api: Api, dir: string, handle: string, files: Asset[],
   concurrency: number, hasFfmpeg: boolean, reports: MediaReport[]) {
   const cacheFile = join(dir, '.d4u-upload-cache.json')
   const cache: Record<string, Record<string, Cached>> = existsSync(cacheFile) ? readJson(cacheFile) : {}
@@ -210,7 +234,7 @@ export async function resolveMedia(api: Api, dir: string, input: CatalogCliProdu
   const queue = unique.filter(f => !entries[f.key])
   const prepared = new Map<string, Prepared>()
   // Compare both videos before the first PUT, including a previous successful upload on a retry.
-  const videos = files.filter(f => f.slot)
+  const videos = files.filter(f => f.domain === 'catalog' && f.slot)
   for (const file of videos) {
     if (!entries[file.key]) prepared.set(file.key, await prepareVideo(file, file.slot!, hasFfmpeg))
   }
@@ -221,14 +245,14 @@ export async function resolveMedia(api: Api, dir: string, input: CatalogCliProdu
   }
   const record = (file: Asset, cached: boolean) => {
     const { after_bytes, type, action } = entries[file.key]
-    reports.push({ handle: input.handle, name: file.name, before_bytes: file.size, after_bytes,
+    reports.push({ handle, name: file.name, before_bytes: file.size, after_bytes,
       content_type: type, action, cached })
   }
   for (const file of unique) if (entries[file.key]) record(file, true)
   const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
     let file
     while (!api.signal.aborted && (file = queue.shift())) {
-      const data = prepared.get(file.key) ?? await prepareImage(file)
+      const data = prepared.get(file.key) ?? await (file.slot ? prepareVideo(file, file.slot, hasFfmpeg) : prepareImage(file))
       entries[file.key] = await upload(api, file, data)
       record(file, false)
       saveJson(cacheFile, cache)
@@ -238,7 +262,12 @@ export async function resolveMedia(api: Api, dir: string, input: CatalogCliProdu
   api.signal.throwIfAborted()
   for (const result of results) if (result.status === 'rejected') throw result.reason
   const byName = new Map(files.map(file => [file.name, entries[file.key].url]))
-  const replace = (name: string) => byName.get(name) ?? name
+  return (name: string) => byName.get(name) ?? name
+}
+
+export async function resolveMedia(api: Api, dir: string, input: CatalogCliProductManifest, files: Asset[],
+  concurrency: number, hasFfmpeg: boolean, reports: MediaReport[]) {
+  const replace = await uploadAssets(api, dir, input.handle, files, concurrency, hasFfmpeg, reports)
   return validateCatalogCliUpsertPayload({
     ...input, images: input.images?.map(replace),
     thumbnail: input.thumbnail && replace(input.thumbnail),

@@ -107,8 +107,8 @@ async function mock(t) {
       return send({})
     }
     const body = raw.length ? JSON.parse(raw) : undefined
-    assert.equal(req.headers['x-d4u-cli-version'], '0.3.0')
-    assert.equal(req.headers['user-agent'], 'd4u-cli/0.3.0')
+    assert.equal(req.headers['x-d4u-cli-version'], '0.4.0')
+    assert.equal(req.headers['user-agent'], 'd4u-cli/0.4.0')
     const action = path.pathname.replace('/admin/catalog-cli/', '').replace('/auth/staff/iam/cli/', '')
     calls.push({ action, body })
     if (action === 'start' || action === 'poll') {
@@ -124,8 +124,29 @@ async function mock(t) {
     assert.equal(req.headers.authorization, 'Bearer ' + token)
     if (state.minVersion) res.setHeader('X-D4U-CLI-Min-Version', state.minVersion)
     if (state.upgrade?.action === action) return send(state.upgrade.body, state.upgrade.status)
+    if (state.denied) return send({ message: 'Forbidden' }, 403)
     if (state.error) return send({ message: 'Access denied', permission: 'products' }, state.error)
-    switch (action) {
+    const [domain, operation] = action.split('/')
+    if (['reviews', 'daily'].includes(domain) && operation !== 'media') {
+      const field = domain === 'reviews' ? 'reviews' : 'items'
+      if (operation === 'list') return send({ [field]: [], filters: Object.fromEntries(path.searchParams) })
+      if (operation === 'upsert') {
+        assert.ok(!body.status)
+        const item = { source_id: body.source_id, source_platform: body.source_platform,
+          ...(domain === 'reviews' ? { id: 'rev-' + body.source_id, status: 'pending' } : { status: 'draft' }) }
+        products.set(item.id || item.source_id, item)
+        return send(item)
+      }
+      if (operation === 'status') {
+        const ids = path.searchParams.get('ids').split(',')
+        assert.ok(ids.length <= 30)
+        return send({ [field]: ids.map(id => products.get(id)).filter(Boolean), missing: ids.filter(id => !products.has(id)) })
+      }
+      assert.equal(body.confirm, true)
+      const result = operation === 'moderate' ? 'updated' : operation === 'publish' ? 'published' : 'unpublished'
+      return send({ [result]: body.ids.map(id => products.get(id)), failed: [] })
+    }
+    switch (action.replace(/^(reviews|daily)\//, '')) {
       case 'logout': return send({ logged_out: true })
       case 'whoami': return send({ ...user, environment: 'test', storefront_origin: 'https://www.365d4u.com' })
       case 'taxonomy': return send({ categories: [{ handle: 'high-custom' }, { handle: 'rings' }] })
@@ -319,8 +340,8 @@ test('large PNGs compress before the 10 MiB check, GIF and smaller originals kee
   assert.deepEqual(contents('motion.gif'), gif)
   assert.equal(result.media.length, 3)
   const keys = Object.keys(read('.d4u-upload-cache.json')[base])
-  assert.equal(keys.filter(key => key.startsWith('image:v3:2048:q82:')).length, 2)
-  assert.ok(keys.some(key => key.startsWith('raw:')))
+  assert.equal(keys.filter(key => key.startsWith('catalog:image:v3:2048:q82:')).length, 2)
+  assert.ok(keys.some(key => key.startsWith('catalog:raw:')))
   put('large.png', large.subarray(0, 10))
   assert.match((await run(push, { env, code: 1 })).failed[0].message, /sharp.*large.png/)
   assert.equal(uploads.length, 3)
@@ -366,11 +387,11 @@ test('426, error codes and server minimum headers override the cache, including 
     ['whoami', 426, { min_version: '0.4.0', latest_version: '0.5.0' }],
     ['products/upsert', 400, { code: 'CLI_UPGRADE_REQUIRED', min_version: '0.4.0', latest_version: '0.5.0' }],
   ]) {
-    put(path, { checked_at: Date.now(), min_version: '0.3.0' })
+    put(path, { checked_at: Date.now(), min_version: '0.4.0' })
     state.upgrade = { action, status, body }
     const result = await run(action === 'whoami' ? ['whoami'] : push, { env, code: 42 })
     assert.equal(result.code, 'CLI_UPGRADE_REQUIRED')
-    assert.equal(result.current_version, '0.3.0')
+    assert.equal(result.current_version, '0.4.0')
     assert.equal(result.min_version, '0.4.0')
     assert.equal(result.latest_version, '0.5.0')
     assert.equal(result.upgrade_command, 'd4u upgrade')
@@ -421,7 +442,7 @@ test('video profiles, raw/slot cache isolation, duplicate outputs, encoding fail
   assert.equal(uploads.length, 3)
   const keys = Object.keys(read('.d4u-upload-cache.json')[base])
   for (const spec of ['raw:', 'video:v3:cover:720p', 'video:v3:detail:1080p'])
-    assert.ok(keys.some(k => k.startsWith(spec)))
+    assert.ok(keys.some(k => k.startsWith('catalog:' + spec)))
   const args = fs.readFileSync(join(dir, 'args.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   for (const [index, edge, crf, audio] of [[0, '720', '26', '96k'], [1, '1080', '24', '128k']]) {
     const flags = args[index]
@@ -487,4 +508,139 @@ test('real ffmpeg produces faststart H.264 in both orientations, with optional A
   put('product.json', { ...sample, catalog_cover_video: 'cover.mov', video: 'same.mp4' })
   assert.match((await run(push, { env, code: 1 })).failed[0].message, /identical/)
   assert.equal(uploads.length, 2)
+})
+
+const review = { source_id: 'rec-1', reviewer_name: 'Example', rating: 5, content: 'Fixture', source_platform: ' Instagram ' }
+const daily = { source_id: 'job-1', product_code: 'Order #A', completed_at: '2026-12-21T10:00:00+08:00', media: ['photo.gif'] }
+
+for (const domain of ['daily','reviews']) test(domain + ' validation, dry-run, batch status, list, preview and confirmation', async t => {
+  const { dir, run, put, read } = workspace(t)
+  const { base, calls, uploads, env, state } = await mock(t)
+  const isReview = domain === 'reviews'
+  const name = isReview ? 'review.json' : 'daily.json'
+  const data = isReview ? { ...review, media: daily.media, reviewer_email: 'test@example.org' } : daily
+  const field = isReview ? 'reviews' : 'items'
+  const batch = '.d4u-last-' + domain + '-push.json'
+  put(name, data)
+  put('photo.gif', gif)
+  const validate = [domain,'validate',name,'--offline']
+  assert.equal((await run(validate)).valid, true)
+  assert.equal((await run([domain,'push','.','--dry-run']))[field][0].local_files, 1)
+  assert.equal(calls.length, 0)
+  assert.ok(!fs.existsSync(join(dir, batch)))
+  put(name, { ...data, status: 'approved' })
+  assert.equal((await run(validate, { code: 1 })).valid, false)
+  put(name, data)
+  const pushed = await run([domain,'push','.','--concurrency','2'], { env })
+  assert.equal(pushed[field][0].status, isReview ? 'pending' : 'draft')
+  assert.equal(pushed.before_bytes, gif.length)
+  assert.equal(pushed.after_bytes, gif.length)
+  assert.deepEqual(uploads[0].content, gif)
+  assert.ok(calls.some(c => c.action === domain + '/media/complete'))
+  assert.ok(!JSON.stringify(pushed).includes('test@example.org'))
+  const id = isReview ? 'rev-rec-1' : 'job-1'
+  assert.deepEqual(read(batch), { domain, api_url: base, ids: [id] })
+  const status = await run([domain,'status','--from',batch], { env })
+  assert.equal(status[field][0].source_id, data.source_id)
+  const filters = { status: isReview ? 'pending' : 'draft', q: 'A B', limit: '7' }
+  assert.deepEqual((await run([domain,'list','--status',filters.status,'--q','A B','--limit','7'], { env })).filters, filters)
+  const actions = isReview ? ['approve','hide','trash'] : ['publish','unpublish']
+  for (const action of actions) {
+    const command = [domain,action,'--from',batch]
+    const count = calls.length
+    const preview = await run(command, { env, code: 2 })
+    assert.equal(preview.confirmation_required, true)
+    assert.equal(preview[field][0].source_id, data.source_id)
+    assert.equal(calls.length, count + 1)
+    assert.deepEqual((await run([...command,'--yes'], { env })).failed, [])
+    assert.equal(calls.at(-1).action, domain + '/' + (isReview ? 'moderate' : action))
+    assert.deepEqual(calls.at(-1).body, { ids: [id], confirm: true,
+      ...(isReview && { status: { approve:'approved', hide:'spam', trash:'trash' }[action] }) })
+  }
+  const missing = Array.from({ length: 31 }, (_, i) => 'absent' + i)
+  assert.deepEqual((await run([domain,actions[0],id,...missing,'--yes'], { env, code: 1 })).missing, missing)
+  assert.equal(calls.at(-1).action, domain + '/status')
+  put(batch, { api_url: 'https://other.example', ids: [id] })
+  assert.match((await run([domain,'status','--from',batch], { env, code: 1 })).error, /environment/)
+  state.denied = true
+  assert.match((await run([domain,'list'], { env, code: 1 })).error, isReview ? /reviews\)/ : /products or store-settings/)
+})
+
+test('review source flag fills a batch default, respecting explicit sources and rejecting invalid platforms', async t => {
+  const { dir, run, put } = workspace(t)
+  const { calls, env } = await mock(t)
+  for (const name of ['a','b']) fs.mkdirSync(join(dir, name))
+  put('a/review.json', review)
+  put('b/review.json', { ...review, source_id: 'rec-2', source_platform: undefined })
+  const command = ['reviews','push','.','--source-platform']
+  assert.equal((await run([...command, 'bogus'], { env, code: 1 })).valid, false)
+  assert.equal(calls.length, 0)
+  const response = await run([...command, ' WhatsApp '], { env })
+  assert.deepEqual(response.reviews.map(item => item.source_platform), ['instagram','whatsapp'])
+})
+
+test('real sharp and ffmpeg apply distinct content profiles to the same files and cache only within a domain', async t => {
+  const { dir, run, put, read } = workspace(t)
+  const { uploads, env, base } = await mock(t)
+  env.D4U_FFMPEG_PATH = 'ffmpeg'
+  await sharp({ create: { width: 2600, height: 1300, channels: 3, background: 'blue' } }).png().toFile(join(dir,'photo.png'))
+  execFileSync('ffmpeg', ['-nostdin','-v','error','-f','lavfi','-i','color=blue:s=1920x1200:r=5',
+    '-f','lavfi','-i','sine=frequency=440','-t','0.5','-c:v','libx264','-c:a','aac','show.mov'], { cwd: dir })
+  for (const [domain, data, name, edge, height] of [['reviews',review,'review.json',1600,720],['daily',daily,'daily.json',2048,1080]]) {
+    put(name, { ...data, media: ['photo.png','show.mov'] })
+    const result = await run([domain,'push','.','--concurrency','1'], { env })
+    assert.equal(result.media.length, 2)
+    const meta = await sharp(uploads.at(-2).content).metadata()
+    assert.equal(meta.format, 'webp')
+    assert.equal(meta.width, edge)
+    const mp4 = uploads.at(-1).content
+    assert.ok(mp4.indexOf('moov') < mp4.indexOf('mdat'))
+    put('encoded.mp4', mp4)
+    const { streams } = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_streams','-of','json','encoded.mp4'], { cwd: dir }))
+    assert.equal(streams[0].codec_name, 'h264')
+    assert.equal(streams[0].pix_fmt, 'yuv420p')
+    assert.equal(streams[0].height, height)
+    assert.equal(streams[1].codec_name, 'aac')
+    assert.match(await run([domain,'push','.'], { env, human: true }), /Media: \d+ -> \d+ bytes/)
+    assert.equal(Object.keys(read('.d4u-upload-cache.json')[base]).filter(k => k.startsWith(domain + ':')).length, 2)
+  }
+  assert.equal(uploads.length, 4)
+})
+
+test('daily passthrough is capped at 20 MiB and reviews require ffmpeg even for small video', async t => {
+  const { dir, run, put } = workspace(t)
+  const { env, uploads } = await mock(t)
+  put('video.mp4', Buffer.from('....ftypisom'))
+  put('video.mov', Buffer.from('....ftypqt  '))
+  put('daily.json', { ...daily, media: ['video.mov'] })
+  const validate = ['daily','validate','.','--offline']
+  assert.match((await run(validate, { code: 1 })).error, /ffmpeg required/)
+  put('daily.json', { ...daily, media: ['video.mp4'] })
+  await run(['daily','push','.'], { env })
+  assert.deepEqual(uploads[0].content, Buffer.from('....ftypisom'))
+  put('review.json', { ...review, media: ['video.mp4'] })
+  assert.match((await run(['reviews','validate','.','--offline'], { code: 1 })).error, /ffmpeg required/)
+  fs.truncateSync(join(dir,'video.mp4'), 20 * 1024 ** 2 + 1)
+  assert.match((await run(validate, { code: 1 })).error, /20 MiB/)
+})
+
+test('review video retries once at 540p CRF 30 and blocks oversized results before PUT', async t => {
+  const { dir, run, put } = workspace(t)
+  const { env, uploads } = await mock(t)
+  env.D4U_FFMPEG_PATH = join(dir,'ffmpeg')
+  fs.writeFileSync(env.D4U_FFMPEG_PATH, [
+    '#!/usr/bin/env node', 'if (process.argv.includes("-version")) process.exit(0)',
+    'const fs = require("node:fs"), args = process.argv, file = args.at(-1)',
+    'fs.appendFileSync("passes.log", args[args.indexOf("-crf")+1]+"\\n")',
+    'fs.writeFileSync(file,"....ftypisom")',
+    'if(process.env.TOO_BIG || !args[args.indexOf("-vf")+1].includes("540")) fs.truncateSync(file, 10485761)',
+  ].join('\n'), { mode: 0o755 })
+  put('video.mov', Buffer.from('....ftypqt  '))
+  put('review.json', { ...review, media: ['video.mov'] })
+  const command = ['reviews','push','.']
+  const failed = await run(command, { env: { ...env, TOO_BIG: '1' }, code: 1 })
+  assert.match(failed.failed[0].message, /10 MiB.*Trim/)
+  assert.equal(uploads.length, 0)
+  assert.match((await run(command, { env })).media[0].action, /540p/)
+  assert.equal(fs.readFileSync(join(dir,'passes.log'),'utf8'), '26\n30\n26\n30\n')
 })
