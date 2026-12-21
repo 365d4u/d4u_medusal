@@ -68,7 +68,7 @@ export async function reserveSales(db: Connection, cart: any, attemptId: string,
         WHERE cart_id=$1 AND product_id=$2 AND status='held' AND attempt_id<>$3 AND starts_with(attempt_id,'native:')
         AND NOT EXISTS (SELECT 1 FROM payment_session s WHERE 'native:'||s.id=h.attempt_id AND s.deleted_at IS NULL)
         AND NOT EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.key='ocean-receipt:'||substr(h.attempt_id,8)
-          AND ${oceanCapturedSql('r.payload')} AND r.deleted_at IS NULL)`,[cart.id,item.product_id,attemptId])
+          AND ${oceanCapturedSql('r.payload','substr(h.attempt_id,8)')} AND r.deleted_at IS NULL)`,[cart.id,item.product_id,attemptId])
     }
     const usage = await saleHoldUsage(db,[item.product_id],attemptId,item.variant_id)
     const campaign = usage.filter(h=>h.sale_version===offer.version)

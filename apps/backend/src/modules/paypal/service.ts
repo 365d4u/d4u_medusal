@@ -1,5 +1,5 @@
-import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { guardedPayPalRefund } from '../payment-shared/refund-guard'
+import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { managedInvoice } from '../payment-shared/invoice-reference'
 import { paymentCurrency } from '../payment-shared/money-amount'
 import { recordNativeCapture } from '../payment-shared/native-receipts'

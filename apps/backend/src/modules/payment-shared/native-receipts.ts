@@ -14,11 +14,11 @@ type Binding = Record<string,string>
 async function saveOcean(db: Connection, fields: Row, session: string) {
   const {rows:[saved]} = await db.query(`INSERT INTO d4u_content_record (id,key,payload,created_at,updated_at)
     VALUES ($1,$2,$3,NOW(),NOW()) ON CONFLICT (key) WHERE deleted_at IS NULL DO UPDATE SET
-    payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload',"split_part(d4u_content_record.key,':',2)")}
-      OR (${oceanDeclinedSql('d4u_content_record.payload',"split_part(d4u_content_record.key,':',2)")} AND EXCLUDED.payload->>'payment_status'='-1')
+    payload=CASE WHEN ${oceanCapturedSql('d4u_content_record.payload','$4')}
+      OR (${oceanDeclinedSql('d4u_content_record.payload','$4')} AND EXCLUDED.payload->>'payment_status'='-1')
       THEN d4u_content_record.payload
       ELSE EXCLUDED.payload END,updated_at=NOW() RETURNING payload`,
-    ['ocean_'+session,'ocean-receipt:'+session,JSON.stringify(fields)])
+    ['ocean_'+session,'ocean-receipt:'+session,JSON.stringify(fields),session])
   return saved.payload
 }
 

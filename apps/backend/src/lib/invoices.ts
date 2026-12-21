@@ -293,9 +293,15 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     return {session:{id:result.id,provider_id:result.provider_id,data:result.data}}
   },{timeout:30})
 }
-export async function completeInvoicePayment(scope:any,record:any){
+// A recovery may only finish the specific installment that supplied the
+// stored success. Never fall back to another session (especially PayPal).
+export type InstallmentRecovery = {sessionId:string; transactionId:string}
+export async function completeInvoicePayment(scope:any,record:any,recovery?:InstallmentRecovery){
   return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
+    const original=record
     record=await invoiceRecord(String(record.display_id))
+    if(recovery && (record.order_id!==original.order_id || record.payment_collection_id!==original.payment_collection_id))
+      throw invalid('Invoice changed before reconciliation.')
     let order=await invoiceOrder(scope,record)
     if(['canceled','cancelled'].includes(order.status))throw invalid('This invoice is canceled.')
     const view=invoiceView(record,order)
@@ -312,6 +318,19 @@ export async function completeInvoicePayment(scope:any,record:any){
       [businessEnvironment(),record.order_id])
     const candidates=winner?sessions.filter((s:any)=>s.id===winner.session_id)
       :confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s)&&!invoiceAttemptFailed(s,order.invoice_receipts))
+    if(recovery){
+      const [session]=confirmed
+      const receipt=session && order.invoice_receipts[invoiceAttemptKey(session)]
+      if(view.status!=='on_hold' || confirmed.length!==1 || candidates.length!==1 || candidates[0].id!==session.id ||
+        session.id!==recovery.sessionId || !installmentProvider(session.provider_id) ||
+        session.data?.mode!=='installment' || session.data.binding?.session_id!==session.id ||
+        session.data.binding?.trade_id!==recovery.transactionId || receipt.payment_id!==recovery.transactionId ||
+        session.status!=='pending' || !currentInvoiceSession(record,session) ||
+        decimal(order.total)!==decimal(record.amount) || decimal(session.amount)!==decimal(record.amount) ||
+        order.currency_code!==record.currency_code || session.currency_code!==record.currency_code ||
+        order.payment_collections.some((c:any)=>c.payments?.length || Number(c.captured_amount)>0 || Number(c.refunded_amount)>0))
+        throw invalid('Installment receipt requires manual review.')
+    }
     for(const session of candidates){
       // The browser can come back from a closed wallet or 3DS before any
       // notification. Keep the form accessible, without retrying authorization.

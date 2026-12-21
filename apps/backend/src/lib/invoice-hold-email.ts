@@ -3,8 +3,7 @@ import { installmentProvider, plans } from '../modules/oceanpayment/installments
 import { ordinaryOrderSql } from './custom-native-order'
 import { chinaTime, internalPaymentEmail, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
 
-// Mirror the invoice hold for a verified pending receipt or a confirmation
-// still awaiting allocation. A session by itself is not a payment attempt.
+// A successful receipt awaiting local posting must not generate a stale hold.
 const heldInvoices = `SELECT o.id, o.display_id::text AS order_no, o.currency_code, o.created_at,
     f.session_id, f.provider_id, f.contact_json, pc.amount, r.created_at AS held_at,
     r.payload->>'payment_id' AS transaction_id, r.payload->>'reason' AS reason
@@ -27,9 +26,9 @@ const heldInvoices = `SELECT o.id, o.display_id::text AS order_no, o.currency_co
       WHERE other.order_id=o.id AND other.deleted_at IS NULL)
     AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.business_env=$1
       AND e.target_type='invoice' AND e.target_ref=o.id AND e.allocation_status<>'resolved')
-    AND ((s.provider_id='pp_paypal_paypal' AND r.payload->>'status' IN ('pending','completed'))
+    AND ((s.provider_id='pp_paypal_paypal' AND r.payload->>'status'='pending')
       OR (s.provider_id=ANY($3::text[]) AND s.data->>'mode'='installment'
-        AND r.payload->>'payment_status' IN ('-1','1') AND r.payload->>'notice_type'='transaction'
+        AND r.payload->>'payment_status'='-1' AND r.payload->>'notice_type'='transaction'
         AND r.payload->>'response_type'='1' AND r.payload->>'order_number'=coalesce(s.data->'binding'->>'order_number',s.id)
         AND r.payload->>'payment_id'=s.data->'binding'->>'trade_id'))`
 

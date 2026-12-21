@@ -9,7 +9,7 @@ const captured = (session: string) => `EXISTS (SELECT 1 FROM payment p WHERE p.p
   OR EXISTS (SELECT 1 FROM payment_session s WHERE s.id=${session} AND s.status='captured')
   OR EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.session_id=${session})
   OR EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.key='ocean-receipt:'||${session}
-    AND r.deleted_at IS NULL AND ${oceanCapturedSql('r.payload')})`
+    AND r.deleted_at IS NULL AND ${oceanCapturedSql('r.payload',session)})`
 
 export default async function expireStorefrontCheckouts(_container: MedusaContainer) {
   const db = database(process.env.DATABASE_URL!)

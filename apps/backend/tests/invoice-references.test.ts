@@ -7,6 +7,7 @@ import { oceanInvoiceReference, oceanSessionId } from '../src/modules/payment-sh
 import { RESPONSE_FIELDS, signRequest, signOceanHostedRequest } from '../src/modules/oceanpayment/protocol'
 import { cancelOceanCheckout } from '../src/modules/oceanpayment/cancel-checkout'
 import Ocean, { OceanApplePayProvider, OceanAfterpayProvider, OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
+import { oceanFinality } from '../src/modules/payment-shared/ocean-finality'
 import PayPal from '../src/modules/paypal/service'
 
 const secret='invoice-test', number='200033', card='pp_oceanpayment_oceanpayment'
@@ -124,7 +125,7 @@ test('PayPal sends invoice_id independently of custom_id and capture callbacks s
 })
 
 test('hosted Apple Pay separates migrated Woo numbers and both installment gateways sign invoice numbers',async t=>{
-  const {options,create,save}=await setup(t)
+  const {pg,options,create,save}=await setup(t)
   const apple=new OceanApplePayProvider({},options), id='payses_apple'
   await create(id,'pp_oceanpayment-applepay_oceanpayment','195224')
   const result=await apple.initiatePayment(input(id,'195224')), fields=result.data?.fields as Record<string,string>
@@ -158,5 +159,25 @@ test('hosted Apple Pay separates migrated Woo numbers and both installment gatew
     await assert.rejects(provider.getWebhookActionAndData(notice(ref,{...extra,payment_id:'wrong'})),/transaction mismatch/)
     await provider.getWebhookActionAndData(notice(ref,extra))
     assert.equal((await provider.getPaymentStatus({data:attempt.data})).status,'error')
+    const final={...extra,payment_status:'1',payment_authType:i?'3':'1'}
+    const fields=notice(ref,final)
+    const binding=attempt.data!.binding as Record<string,string>
+    assert.equal(oceanFinality('notification',fields.data,binding),'captured')
+    assert.equal(oceanFinality('notification',{...fields.data,order_number:session},binding),'pending')
+    assert.equal(oceanFinality('notification',{...fields.data,payment_status:'-1'},binding),'pending')
+    assert.equal(oceanFinality('notification',{...fields.data,payment_status:'0'},binding),'declined')
+    const action=await provider.getWebhookActionAndData(fields)
+    if(i){
+      // The second installment method targets the already allocated invoice.
+      assert.equal(action.action,'not_supported')
+      assert.equal((await pg.query<{allocation_status:string}>(
+        'SELECT allocation_status FROM d4u_payment_gateway_evidence WHERE session_id=$1',[session]
+      )).rows[0].allocation_status,'unallocated_extra_capture')
+      continue
+    }
+    assert.equal(action.action,'captured')
+    assert.equal(action.data?.session_id,session)
+    await provider.getWebhookActionAndData(notice(ref,{...final,payment_status:'-1'}))
+    assert.equal((await provider.getPaymentStatus({data:attempt.data})).status,'captured')
   }
 })

@@ -1,4 +1,3 @@
-import PayPal from '../src/modules/paypal/service'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -7,11 +6,13 @@ import { fixture } from './customization-fixture'
 import { nativeReadFixture } from './order-center-fixture'
 import { database, seal, sha256 } from '../src/modules/payment-shared/security'
 import { oceanInvoiceReference } from '../src/modules/payment-shared/invoice-reference'
-import { freezeCartContact, freezePaymentContact, receiptContact } from '../src/modules/payment-shared/payment-contact'
+import PayPal from '../src/modules/paypal/service'
 import { OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
 import { enqueueInvoiceHolds } from '../src/lib/invoice-hold-email'
+import { recoverInstallmentInvoices } from '../src/lib/invoice-installment-recovery'
 import { listEmailLog } from '../src/lib/email-management'
+import { freezeCartContact, freezePaymentContact, receiptContact } from '../src/modules/payment-shared/payment-contact'
 import { beginInvoicePayment, changeInvoicePaymentMethod, invoiceOrder, invoiceRecord, invoiceView, updateInvoiceContact } from '../src/lib/invoices'
 import { drainPaidNotifications, enqueuePaidOrder, reconcilePaidNotifications } from '../src/lib/paid-notifications'
 import { drainInvoiceEmails, enqueueInvoiceEmail } from '../src/lib/invoice-email'
@@ -72,7 +73,7 @@ async function heldInvoice(t:TestContext, provider:string, numbered=false) {
     amount:150,currency_code:'usd',email:'buyer@example.test',shipping_address:address,billing_address:address})
   const collection:Row={id:'invoice',captured_amount:0,payments:[]}
   const order={id:'bill',display_id:17,email:'payer@example.test',customer_id:'cus_b',status:'pending',currency_code:'usd',
-    metadata:{is_invoice:true,is_crm_order:1},created_at:'2026-12-19T09:00:00Z',total:150,payment_collections:[collection]}
+    metadata:{is_invoice:true,is_crm_order:1},created_at:'2026-12-19T09:00:00Z',total:150,items:[],payment_collections:[collection]}
   const scope={resolve:(name:string)=>name==='query'?{graph:async()=>({data:[structuredClone(order)]})}:logger}
   const tasks=async()=>(await pg.query<Row>(`SELECT payload FROM d4u_content_record WHERE key LIKE 'paid-notification:%' ORDER BY key`)).rows.map(r=>r.payload)
   return {pg,scope,sent,requests,tasks,data,id,trade,collection,reference}
@@ -141,6 +142,69 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
   assert.deepEqual((await tasks()).map(p=>p.state),['sent','sent','sent'])
 })
 
+for (const numbered of [false,true]) test('a missed installment success is posted once from the signed receipt without a gateway request ('+
+  (numbered?'invoice number':'legacy session')+')',async t=>{
+  const provider='pp_oceanpayment-klarna_oceanpayment'
+  const {pg,scope,sent,requests,tasks,data,id,trade,collection,reference}=await heldInvoice(t,provider,numbered)
+  const ocean=new OceanKlarnaProvider({},{database_url:process.env.DATABASE_URL!,session_secret:'test-secret',
+    account:'unused',terminal:'unused',secure_code:'unused',environment:'production',storefront_url:'',backend_url:''})
+  const receipt:Row={account:'acc',terminal:'term',methods:'Klarna',response_type:'1',notice_type:'transaction',
+    order_number:reference,order_amount:'150.0',order_currency:'USD',payment_authType:'1',payment_status:'1',
+    payment_details:'80000:Transaction Approved',payment_id:trade}
+  const session={id,provider_id:provider,amount:150,currency_code:'usd',status:'pending',data}
+  collection.payment_sessions=[session]
+  await pg.exec(`CREATE TEMP TABLE d4u_invoice_audit(invoice_number text,source text,operation text,
+    provenance text,occurred_at timestamptz,before_value jsonb,after_value jsonb)`)
+  await pg.query(`UPDATE d4u_content_record SET payload=payload||$1::jsonb WHERE key='invoice:17'`,
+    [{payment_version:1,payment_provider:provider,token:'a'.repeat(64)}])
+  await pg.query(`INSERT INTO d4u_content_record(id,key,payload) VALUES ('saved',$1,$2)`,['ocean-receipt:'+id,receipt])
+  await pg.query(`INSERT INTO d4u_invoice_audit VALUES('17','ocean_receipt','UPDATE','recorded',now()-interval '10 minutes',$1,$2)`,
+    [{...receipt,payment_status:'-1'},receipt])
+  let posted=0
+  const payments={
+    listPaymentSessions:async()=>[session],
+    async authorizePaymentSession(sessionId:string){
+      assert.equal(sessionId,id)
+      const result=await ocean.authorizePayment({data})
+      assert.equal(result.status,'captured')
+      posted++
+      const captured_at=new Date().toISOString()
+      await pg.query(`INSERT INTO payment(id,payment_collection_id,payment_session_id,provider_id,captured_at,data)
+        VALUES ('posted','invoice',$1,$2,$3,$4)`,[id,provider,captured_at,result.data])
+      await pg.exec(`INSERT INTO capture VALUES ('full','posted',150);
+        UPDATE payment_collection SET captured_amount=150,authorized_amount=150,status='completed' WHERE id='invoice'`)
+      collection.captured_amount=150
+      collection.payments=[{provider_id:provider,payment_session_id:id,captured_at,amount:150,data:result.data}]
+      return null
+    },
+  }
+  const worker={resolve(name:string) {
+    if(name===Modules.LOCKING) return {execute:async(_key:string,run:()=>Promise<any>)=>run()}
+    if(name===Modules.PAYMENT) return payments
+    return scope.resolve(name)
+  }}
+  // The audit entry alone is insufficient, and another provider cannot be used.
+  await recoverInstallmentInvoices(worker)
+  assert.equal(posted,0)
+  assert.deepEqual(await tasks(),[])
+  receipt.signValue=sha256(RESPONSE_FIELDS.map(k=>receipt[k]??'').join('')+'test-key')
+  await pg.query("UPDATE d4u_content_record SET payload=$1 WHERE id='saved'",[receipt])
+  collection.payment_sessions=[{...session,provider_id:'pp_paypal_paypal'}]
+  await recoverInstallmentInvoices(worker)
+  assert.equal(posted,0)
+  collection.payment_sessions=[session]
+  for(let i=0;i<2;i++){
+    await recoverInstallmentInvoices(worker)
+    await reconcilePaidNotifications(scope)
+  }
+  assert.equal(posted,1)
+  assert.equal((await pg.query('SELECT * FROM d4u_payment_gateway_evidence')).rows.length,1)
+  assert.deepEqual(sent.map(m=>m.subject),['Order Pay Success#17'])
+  assert.equal(requests.length,1)
+  assert.equal(JSON.parse(requests[0].payload).transaction_id,trade)
+  assert.deepEqual((await tasks()).map(p=>[p.channel,p.state]),[['email','sent'],['queue','sent']])
+})
+
 test('PayPal pending receipt is recovered once and a resolved hold is suppressed before delivery',async t=>{
   const {pg,scope,sent,requests,tasks,id}=await heldInvoice(t,'pp_paypal_paypal')
   await pg.query(`INSERT INTO d4u_content_record(id,key,payload) VALUES ('pp',$1,'{"status":"pending","reason":"ECHECK"}')`,['paypal-receipt:'+id])
@@ -154,7 +218,7 @@ test('PayPal pending receipt is recovered once and a resolved hold is suppressed
   assert.equal(sent.length+requests.length,0)
 })
 
-test('unposted installment confirmation stays on hold until the native payment is allocated',async t=>{
+test('unposted success suppresses stale hold alerts while waiting for local posting',async t=>{
   const {pg,scope,sent,requests,tasks,id,trade}=await heldInvoice(t,'pp_oceanpayment-klarna_oceanpayment')
   await pg.query(`INSERT INTO d4u_content_record(id,key,payload) VALUES ('prior',$1,$2)`,['ocean-receipt:'+id,
     {order_number:id,payment_id:trade,methods:'Klarna',response_type:'1',notice_type:'transaction',
@@ -164,7 +228,7 @@ test('unposted installment confirmation stays on hold until the native payment i
   assert.equal((await tasks()).length,0)
   process.env.PAID_NOTIFICATIONS_START_AT='2020-01-01T00:00:00Z'
   for (let i=0;i<2;i++) await reconcilePaidNotifications(scope)
-  assert.deepEqual(sent.map(m=>m.subject),['Order On Hold#17'])
+  assert.deepEqual(sent,[])
   assert.equal(requests.length,0)
   assert.equal((await pg.query('SELECT * FROM d4u_payment_gateway_evidence')).rows.length,0)
 })
