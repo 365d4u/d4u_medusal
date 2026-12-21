@@ -285,7 +285,7 @@ test('old capture after a method and invitation change uses only the winning rec
     if (name==='logger') return logger
     throw new Error('Unexpected native write '+name)
   }}
-  const address={first_name:'First',last_name:'Buyer',address_1:'Old shipping',city:'Boston',country_code:'us',phone:'555'}
+  const address={first_name:'First',last_name:'Buyer',address_1:'Old shipping',city:'Boston',country_code:'us',province:'MA',postal_code:'02108',phone:'555'}
   const old={email:'first@example.test',shipping_address:address,same_address:false,
     billing_address:{...address,address_1:'Old billing'},payment_version:0,provider_id:paypal}
   const next={...old,email:'later@example.test',shipping_address:{...address,address_1:'New shipping'},

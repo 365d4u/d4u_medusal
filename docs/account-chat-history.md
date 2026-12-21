@@ -4,6 +4,8 @@
 
 登录后进入 /account/chat-history。页面只在打开、刷新、切换会话或读取更早记录时访问历史消息。切换渠道时可以选择该渠道下的不同对话。没有发送、修改、删除和已读回执操作。个人中心概览不会预取聊天。
 
+Instagram 会话显示我方 `@用户名 · 最后一条可见消息的日期`。后端按工作区 1 的渠道账号 ID 匹配公开用户名，只向页面返回 `instagram_handle`，不返回账号 ID。新增或更名时需同步更新 `apps/backend/src/adapters/chat-history.ts` 中的 `instagramHandles`。未匹配时显示 `Instagram · 日期`。
+
 ## 归属和数据范围
 
 - 后端从有效的官网账号会话获取已验证邮箱。首次查看不要求客户再验证 Instagram 或 WhatsApp。前端无法指定邮箱、CRM 编号、客户编号和会话原始编号。

@@ -100,6 +100,7 @@ export interface InvoicePaymentPayload {
   provider_id: InvoiceProviderId
   payment_version: number
   email: string
+  terms_accepted: boolean
   shipping_address: InvoiceAddressFormState
   same_address: boolean
   billing_address?: InvoiceAddressFormState
@@ -268,14 +269,10 @@ export function validateInvoiceAddressFields(
     errors.country_code = 'Select a valid country or region.'
   }
   if (!clean.phone) errors.phone = 'Enter your phone number.'
-  if (
-    (clean.country_code === 'us' || clean.country_code === 'ca') &&
-    !clean.province
-  ) {
-    errors.province =
-      clean.country_code === 'us'
-        ? 'Enter your state.'
-        : 'Enter your province.'
+  if (clean.country_code === 'us' || clean.country_code === 'ca') {
+    const us = clean.country_code === 'us'
+    if (!clean.province) errors.province = us ? 'Enter your state.' : 'Enter your province.'
+    if (!clean.postal_code) errors.postal_code = us ? 'Enter your ZIP code.' : 'Enter your postal code.'
   }
   return errors
 }
@@ -283,7 +280,8 @@ export function validateInvoiceAddressFields(
 export function validateInvoiceEmail(email: string): string | null {
   const clean = email.trim().toLowerCase()
   if (!clean) return 'Enter your email address.'
-  if (clean.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+  // Match validInvoiceEmail used by invoice creation and receipt delivery.
+  if (clean.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(clean)) {
     return 'Enter a valid email address.'
   }
   return null
@@ -547,6 +545,7 @@ export async function beginInvoicePaymentSession(
         provider_id: payload.provider_id,
         payment_version: payload.payment_version,
         email: payload.email.trim().toLowerCase(),
+        terms_accepted: payload.terms_accepted,
         shipping_address: shipping,
         same_address: payload.same_address,
         ...(payload.same_address === false && billing

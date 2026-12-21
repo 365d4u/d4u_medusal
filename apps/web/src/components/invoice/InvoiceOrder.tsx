@@ -1,7 +1,5 @@
 'use client'
 
-import { states } from '@/lib/us-states'
-import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
   formatInvoiceLineTotal,
   formatInvoiceMajorMoney,
@@ -10,9 +8,8 @@ import {
   type PublicInvoiceView,
 } from '@/lib/invoice-api'
 import { toSafeHttpUrl } from '@/lib/format'
-import { CheckoutField, fieldStyle } from '../checkout/CheckoutForm'
 import { checkoutUI } from '../checkout/CheckoutLayout'
-import styles from './OrderPay.module.css'
+import { PaymentAddressFields } from '../checkout/PaymentContactAddressForm'
 
 export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
   return (
@@ -60,13 +57,6 @@ export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
   )
 }
 
-const provinces: Record<string, string> = {
-  AB:'Alberta', BC:'British Columbia', MB:'Manitoba', NB:'New Brunswick', NL:'Newfoundland and Labrador',
-  NS:'Nova Scotia', NT:'Northwest Territories', NU:'Nunavut', ON:'Ontario', PE:'Prince Edward Island',
-  QC:'Quebec', SK:'Saskatchewan', YT:'Yukon',
-}
-const countries = [...PRIMARY_COUNTRIES, ...OTHER_COUNTRIES]
-
 export function InvoiceAddressFields({ kind, address, errors, email, emailError, onEmail, onChange }: {
   kind: 'shipping' | 'billing'
   address: InvoiceAddressFormState
@@ -76,80 +66,18 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
   onEmail?: (value: string) => void
   onChange: (key: keyof InvoiceAddressFormState, value: string) => void
 }) {
-  const us = address.country_code === 'US'
-  const ca = address.country_code === 'CA'
-  const regions = us ? states : ca ? provinces : null
-  const field = (
-    key: keyof InvoiceAddressFormState, label: string, completion: string,
-    required = true
-  ) => {
-    const id = 'invoice-' + kind + '-' + (key === 'country_code' ? 'country' : key.replaceAll('_', '-'))
-    const value = address[key]
-    const props = {
-      id, 'data-testid': id, autoComplete: kind + ' ' + completion, value, required,
-      'aria-invalid': errors[key] ? true : undefined,
-      'aria-describedby': errors[key] ? id + '-error' : undefined,
-    }
-    return (
-      <div className={styles.field}>
-        {key === 'country_code' ? (
-          <label className="relative block">
-            <span className={styles.selectLabel}>{label}</span>
-            <select {...props} className={fieldStyle} onChange={e => onChange(key, e.target.value)}>
-              <option value="">Select a country / region…</option>
-              {countries.map(c => <option key={c.code} value={c.code}>{c.name}{c.code === 'US' ? ' (US)' : ''}</option>)}
-            </select>
-          </label>
-        ) : key === 'province' && regions ? (
-          <label className="relative block">
-            <span className={styles.selectLabel}>{label}</span>
-            <select {...props} className={fieldStyle} onChange={e => onChange(key, e.target.value)}>
-              <option value="">Select an option…</option>
-              {value && !Object.hasOwn(regions, value) && <option value={value}>{value}</option>}
-              {Object.entries(regions).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-            </select>
-          </label>
-        ) : (
-          <CheckoutField {...props} label={label} type={key === 'phone' ? 'tel' : 'text'} maxLength={200}
-            onChange={e => onChange(key, e.target.value)} />
-        )}
-        {errors[key] && <p id={id + '-error'}>{errors[key]}</p>}
-      </div>
-    )
-  }
   return (
-    <div className="space-y-7">
-      {onEmail && (
-        <section className="space-y-3">
-          <h2 className={checkoutUI.heading}>Contact</h2>
-          <p className="text-[13px] lg:text-base">We'll use this email to send you details and updates about your order.</p>
-          <div className={styles.field}>
-            <CheckoutField id="invoice-email" label="Email address" type="email" autoComplete="email" required
-              maxLength={254} value={email} onChange={e => onEmail(e.target.value)}
-              aria-invalid={emailError ? true : undefined} aria-describedby={emailError ? 'invoice-email-error' : undefined} />
-            {emailError && <p id="invoice-email-error">{emailError}</p>}
-          </div>
-        </section>
-      )}
-      <section className="space-y-3 lg:space-y-4">
-        <h2 className={checkoutUI.heading}>{kind === 'shipping' ? 'Delivery' : 'Billing address'}</h2>
-        <p className="text-[13px] lg:text-base">{kind === 'shipping'
-          ? 'Enter the address where you want your order delivered.'
-          : 'Enter the billing address that matches your payment method.'}</p>
-        {field('country_code', 'Country/Region', 'country')}
-        <div className={styles.pair}>
-          {field('first_name', 'First name', 'given-name')}
-          {field('last_name', 'Last name', 'family-name')}
-        </div>
-        {field('address_1', 'Address', 'address-line1')}
-        {field('address_2', 'Apartment, suite, etc. (optional)', 'address-line2', false)}
-        <div className={styles.pair}>
-          {field('city', 'City', 'address-level2')}
-          {field('province', ca ? 'Province' : us ? 'State' : 'State / Region (optional)', 'address-level1', !!regions)}
-          {field('postal_code', us ? 'ZIP Code' : 'Postal code', 'postal-code', false)}
-          {field('phone', 'Phone', 'tel')}
-        </div>
-      </section>
-    </div>
+    <PaymentAddressFields
+      idPrefix="invoice"
+      kind={kind}
+      address={address}
+      errors={errors}
+      email={email}
+      emailError={emailError}
+      onEmail={onEmail}
+      onChange={onChange}
+      postalRequiredMode="us_ca"
+      emailMaxLength={254}
+    />
   )
 }

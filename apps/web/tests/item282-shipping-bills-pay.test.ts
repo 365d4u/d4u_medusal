@@ -694,6 +694,47 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     assert.deepEqual(pageErrors, [])
   })
 
+  async function fillValidCardContact(
+    targetPage: Page,
+    overrides?: Partial<{
+      email: string
+      country: string
+      firstName: string
+      lastName: string
+      address1: string
+      city: string
+      province: string
+      postalCode: string
+      phone: string
+    }>
+  ) {
+    const opts = {
+      email: 'evelyn@example.com',
+      country: 'US',
+      firstName: 'Evelyn',
+      lastName: 'Sterling',
+      address1: '725 Fifth Avenue',
+      city: 'New York',
+      province: 'NY',
+      postalCode: '10022',
+      phone: '+12125550194',
+      ...overrides,
+    }
+    await targetPage.fill('#card-email', opts.email)
+    await targetPage.selectOption('#card-shipping-country', opts.country)
+    await targetPage.fill('#card-shipping-first-name', opts.firstName)
+    await targetPage.fill('#card-shipping-last-name', opts.lastName)
+    await targetPage.fill('#card-shipping-address-1', opts.address1)
+    await targetPage.fill('#card-shipping-city', opts.city)
+    if (opts.country === 'US' || opts.country === 'CA') {
+      await targetPage.selectOption('#card-shipping-province', opts.province)
+    } else if (opts.province) {
+      await targetPage.fill('#card-shipping-province', opts.province)
+    }
+    await targetPage.fill('#card-shipping-postal-code', opts.postalCode)
+    await targetPage.fill('#card-shipping-phone', opts.phone)
+  }
+
   it('completes a standalone shipping-fee payment card checkout and renders paid return & card receipts', async () => {
     const receipt: PaymentCardReceipt = {
       amount_cents: 4500,
@@ -779,11 +820,19 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     )
     assert.doesNotMatch(standaloneCheckoutText, /Required in card/i)
 
+    // Blank form keeps Pay natively disabled until Contact & Delivery are filled
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    await fillValidCardContact(page)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+
     // Submit payment -> navigates to /pay/return and shows shipping receipt
     await page.getByTestId('card-pay-button').click()
     await page.getByTestId('return-settled-receipt').waitFor()
 
     assert.equal(state.intentCalls.length, 1)
+    assert.equal(state.intentCalls[0].body.contact_version, 1)
+    assert.equal(state.intentCalls[0].body.same_address, true)
+    assert.equal('billing_address' in state.intentCalls[0].body, false)
     assert.deepEqual(state.intentCalls[0].body.selected_order_ids, [
       'shp_item282_legacy_02',
     ])
@@ -926,7 +975,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     const checkoutText = await page.locator('main').innerText()
     assert.match(
       checkoutText,
-      /100% credited toward your custom piece · Insured worldwide delivery\./
+      /Custom piece amount is 100% credited toward your custom piece · Shipping fee covers delivery arrangements only\./
     )
     assert.doesNotMatch(checkoutText, /Private Concierge Checkout/i)
     assert.doesNotMatch(checkoutText, /Design Sketches & 3D Previews/i)
@@ -962,7 +1011,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       })
     }
 
-    // Deselect custom order -> total drops cleanly to $65.00
+    // Deselect custom order -> total drops cleanly to $65.00 and subcopy updates dynamically
     await page
       .getByTestId(`card-item-${SAMPLE_CUSTOM_ITEM.custom_order_id}`)
       .locator('input[type="checkbox"]')
@@ -972,11 +1021,16 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       await page.getByTestId('card-summary-total').innerText(),
       /\$65\.00/
     )
+    assert.match(
+      await page.getByTestId('card-summary-subcopy').innerText(),
+      /Covers shipping & delivery arrangements only\./
+    )
 
     // Card transitions to paid before same-tab return confirmation fetches paid card
     state.cards.set(MIXED_CARD_TOKEN, paidMixedCard)
 
-    // Submit -> verifies selected_order_ids contains ONLY the shipping_fee_bill_id
+    // Fill upfront Contact & Delivery, then submit -> verifies selected_order_ids contains ONLY the shipping_fee_bill_id
+    await fillValidCardContact(page)
     await page.getByTestId('card-pay-button').click()
     await page.getByTestId('return-settled-receipt').waitFor()
 
@@ -1061,6 +1115,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     })
 
     await page.goto(`/pay/${UNALLOCATED_201_TOKEN}`)
+    await fillValidCardContact(page)
     await page.getByTestId('card-pay-button').click()
     await page.getByTestId('card-unallocated-capture').waitFor()
     assert.ok(page.url().includes(`/pay/${UNALLOCATED_201_TOKEN}`))
@@ -1101,6 +1156,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       },
     })
     await page.goto(`/pay/${UNALLOCATED_409_TOKEN}`)
+    await fillValidCardContact(page)
     await page.getByTestId('card-pay-button').click()
     await page.getByTestId('card-unallocated-capture').waitFor()
     const unalloc409Text = await page
@@ -1141,6 +1197,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     })
 
     await page.goto(`/pay/${UNALLOCATED_RETURN_TOKEN}`)
+    await fillValidCardContact(page)
     await page.getByTestId('card-pay-button').click()
     const returnUnallocated = page.getByTestId('return-unallocated-capture')
     await returnUnallocated.waitFor()
@@ -1185,6 +1242,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       body: { status: 'failed' },
     })
     await page.goto(`/pay/${failedSameTabToken}`)
+    await fillValidCardContact(page)
     await page.getByTestId('card-pay-button').click()
     const failedSameTabCard = page.getByTestId('return-failed-notice')
     await failedSameTabCard.waitFor()
@@ -1227,6 +1285,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       },
     })
     await page.goto(`/pay/${REFUND_UNLOCK_TOKEN}`)
+    await fillValidCardContact(page)
     await page.getByTestId('card-pay-button').click()
     await page.getByTestId('card-unallocated-capture').waitFor()
     assert.equal(await page.getByTestId('card-pay-button').count(), 0)
@@ -1235,9 +1294,11 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.goto('/pay/return?intent_id=pi_refund_unlock_1&target=card')
     await page.getByRole('heading', { name: 'Payment Already Refunded' }).waitFor()
 
-    // Click Return to Payment Card -> lock was cleared, open card re-enables Pay!
+    // Click Return to Payment Card -> lock was cleared; open card stays gated until Contact/Delivery filled, then enables Pay!
     await page.getByRole('link', { name: 'Return to Payment Card' }).click()
     await page.getByTestId('card-pay-button').waitFor()
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    await fillValidCardContact(page)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
   })
 
@@ -1269,6 +1330,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     })
 
     await page.goto(`/pay/${NOT_PAYABLE_MANDATORY_TOKEN}`)
+    await fillValidCardContact(page)
     await page.getByTestId('card-pay-button').click()
 
     await page.getByTestId('refresh-shipping-bill-card').waitFor()
@@ -1297,9 +1359,10 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.getByTestId('shipping-bill-conflict-message').waitFor()
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
 
-    // Full browser reload STILL keeps Pay disabled (sessionStorage persistence!)
+    // Full browser reload STILL keeps Pay disabled even after re-filling valid Contact & Delivery (sessionStorage persistence!)
     await page.reload()
     await page.getByTestId('shipping-bill-conflict-message').waitFor()
+    await fillValidCardContact(page)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
     assert.equal(state.intentCalls.length, 1)
 
@@ -1329,6 +1392,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     })
 
     await page.goto(`/pay/${NOT_PAYABLE_OPTIONAL_TOKEN}`)
+    await fillValidCardContact(page)
     await page.getByTestId('card-pay-button').click()
     await page.getByTestId('shipping-bill-conflict-message').waitFor()
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
@@ -1336,6 +1400,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     // Full reload keeps conflict lock intact while card is open
     await page.reload()
     await page.getByTestId('shipping-bill-conflict-message').waitFor()
+    await fillValidCardContact(page)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
 
     // Uncheck optional shipping bill B -> Pay is cleanly re-enabled for custom order A alone
@@ -1645,7 +1710,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
 
     await page.goto(`/pay/${token}`)
     await page.getByRole('heading', { name: 'Custom Deposit', level: 1 }).waitFor()
-    await page.getByRole('heading', { name: 'Your Piece', level: 2 }).waitFor()
+    await page.getByRole('heading', { name: 'Order summary', level: 2 }).waitFor()
 
     const itemCard = page.getByTestId(`card-item-${depositItem.custom_order_id}`)
     const thumbnail = itemCard.locator('img')
@@ -1686,6 +1751,9 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       await page.getByTestId('card-summary-total').innerText(),
       /\$100\.00/
     )
+    // Upfront Contact/Delivery required on all 5 channels including $100 deposits
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    await fillValidCardContact(page)
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
   })
 
@@ -1776,17 +1844,11 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     assert.equal(await applePayBtn.isDisabled(), false)
     assert.doesNotMatch(await applePayBtn.innerText(), /Safari \/ Apple Device Only/i)
     await applePayBtn.click()
-    await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
 
-    // Fill required billing details (including city & postal code)
-    await page.fill('#billing-first-name', 'Evelyn')
-    await page.fill('#billing-last-name', 'Sterling')
-    await page.fill('#billing-email', 'evelyn@example.com')
-    await page.fill('#billing-phone', '+12125550194')
-    await page.fill('#billing-address-1', '725 Fifth Avenue')
-    await page.fill('#billing-city', 'New York')
-    await page.fill('#billing-province', 'NY')
-    await page.fill('#billing-postal-code', '10022')
+    // Fill upfront Contact & Delivery details (including city & ZIP)
+    await fillValidCardContact(page)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
 
     // Intercept hosted Apple Pay form POST to https://secure.oceanpayment.com/gateway/service/pay
     let hostedFormBody = ''
@@ -1826,6 +1888,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.waitForURL('https://secure.oceanpayment.com/gateway/service/pay')
     assert.match(hostedFormBody, /methods=ApplePay/)
     assert.equal(state.intentCalls[0].body.payment_provider, 'ocean_applepay')
+    assert.equal(state.intentCalls[0].body.contact_version, 1)
 
     // 3. Reload cleanly for Klarna & Afterpay ocean_redirect + country fallback checks
     const klarnaToken = 'tok_item347_wave2_klarna_02'
@@ -1836,30 +1899,27 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.goto(`/pay/${klarnaToken}`)
     await page.getByTestId('card-payment-method-klarna').click()
 
-    // Missing required billing details (city/postal/email) blocks submit cleanly
-    await page.getByTestId('card-pay-button').click()
+    // Missing required Contact & Delivery details keeps Pay natively disabled (0 requests)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), true)
+    await page.getByTestId('card-review-required-fields').click()
     assert.equal(state.intentCalls.length, 1)
 
-    await page.fill('#billing-first-name', 'Evelyn')
-    await page.fill('#billing-last-name', 'Sterling')
-    await page.fill('#billing-email', 'evelyn@example.com')
-    await page.fill('#billing-phone', '+12125550194')
-    await page.fill('#billing-address-1', '725 Fifth Avenue')
-    await page.fill('#billing-city', 'New York')
-    await page.fill('#billing-province', 'NY')
-    await page.fill('#billing-postal-code', '10022')
+    await fillValidCardContact(page)
+    assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
 
-    // Switching country to CA hides Klarna & Afterpay, falls back to PayPal, and preserves entered billing fields
-    await page.selectOption('#billing-country', 'CA')
+    // Switching country to CA hides Klarna & Afterpay, shows fallback notice, falls back to PayPal, and preserves entered fields
+    await page.selectOption('#card-shipping-country', 'CA')
     assert.equal(await page.getByTestId('card-payment-method-klarna').count(), 0)
     assert.equal(await page.getByTestId('card-payment-method-afterpay').count(), 0)
+    await page.getByTestId('card-method-fallback-notice').waitFor()
     await page.getByTestId('card-payment-method-ocean_card').click()
-    assert.equal(await page.inputValue('#billing-first-name'), 'Evelyn')
-    assert.equal(await page.inputValue('#billing-city'), 'New York')
-    assert.equal(await page.inputValue('#billing-country'), 'CA')
+    assert.equal(await page.inputValue('#card-shipping-first-name'), 'Evelyn')
+    assert.equal(await page.inputValue('#card-shipping-city'), 'New York')
+    assert.equal(await page.inputValue('#card-shipping-country'), 'CA')
 
-    // Switch back to US -> Klarna & Afterpay reappear
-    await page.selectOption('#billing-country', 'US')
+    // Switch back to US (and re-select state cleared on country change) -> Klarna & Afterpay reappear
+    await page.selectOption('#card-shipping-country', 'US')
+    await page.selectOption('#card-shipping-province', 'NY')
     await page.getByTestId('card-payment-method-klarna').waitFor()
     await page.getByTestId('card-payment-method-afterpay').waitFor()
     await page.getByTestId('card-payment-method-klarna').click()
@@ -1920,6 +1980,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     const afterpayCall = state.intentCalls.at(-1)!
     assert.equal(afterpayCall.body.payment_provider, 'afterpay')
     assert.equal(afterpayCall.body.payment_mode, 'installment')
+    assert.equal(afterpayCall.body.contact_version, 1)
 
     // 4. Policy with paypal_ppcp & klarna disabled and applepay_hosted=false hides them and auto-selects ocean_card
     const disabledToken = 'tok_item347_wave2_disabled_03'
@@ -1939,7 +2000,13 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       },
     })
     await page.goto(`/pay/${disabledToken}`)
-    await page.getByRole('heading', { name: 'Cardholder Billing Details' }).waitFor()
+    await page.getByTestId('card-payment-method-ocean_card').waitFor()
+    assert.equal(
+      await page
+        .getByTestId('card-payment-method-ocean_card')
+        .getAttribute('aria-pressed'),
+      'true'
+    )
     const filteredIds = await page
       .locator('[data-testid^="card-payment-method-"]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))

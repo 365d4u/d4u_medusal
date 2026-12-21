@@ -1,7 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import Link from 'next/link'
 import { Truck } from 'lucide-react'
+import type {
+  CardPaymentAddress,
+  CardPaymentChannel,
+  CardPaymentContactV1,
+  CardPaymentIntentRequest,
+} from '@d4u/contracts'
 import {
   formatCountdown,
   formatDateTime,
@@ -10,6 +17,7 @@ import {
 } from '@/lib/format'
 import { toSafeImageUrl } from '@/lib/media-url'
 import {
+  buildCardPaymentAttemptFingerprint,
   buildSafeReturnPath,
   clearCapturedReviewLock,
   clearCardPaymentAttempt,
@@ -19,13 +27,13 @@ import {
   createCardPaymentIntent,
   describeConflictReason,
   describeStoreError,
+  EMPTY_CARD_PAYMENT_ADDRESS,
   fetchPaymentCard,
   formatPaymentCardItemKind,
   formatPaymentMethodLabel,
   formatShippingFeeBillBadge,
   formatShippingMethodTransition,
   getOrCreateCardPaymentAttempt,
-  hashBillingAddress,
   isAllowedOceanRedirectUrl,
   isAllowedPaypalEndpoint,
   isCapturedNeedsReviewIntent,
@@ -53,12 +61,13 @@ import {
   StoreApiError,
   submitOceanCheckoutForm,
   subscribeSessionChanges,
-  validateBillingAddressFields,
-  type BillingAddressInput,
-  type BillingValidationErrors,
+  validateCardPaymentContact,
+  type CardPaymentAddressErrors,
+  type CardPaymentAddressFormState,
   type CardPaymentHandoff,
   type CapturedReviewLock,
   type CombinedPaymentConflictItem,
+  type CreateCardPaymentIntentPayload,
   type CustomProvider,
   type MemoryPaymentAttempt,
   type PaymentCardReceiptItem,
@@ -66,6 +75,12 @@ import {
   type PublicPaymentCardItem,
 } from '@/lib/store-api'
 import { CheckoutTitle, checkoutUI } from './checkout/CheckoutLayout'
+import {
+  PaymentContactAddressForm,
+  revealCheckoutControl,
+  type PaymentAddressFieldMaxLengths,
+} from './checkout/PaymentContactAddressForm'
+import styles from './invoice/OrderPay.module.css'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
@@ -76,6 +91,7 @@ import { ComplianceAssurance } from './ComplianceAssurance'
 import {
   detectApplePaySupport,
   PaymentMethodSelector,
+  type PaymentMethodFallbackInfo,
 } from './PaymentMethodSelector'
 import { trackAddPaymentInfo, trackConfirmedPurchases, trackPaymentCardViewed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
@@ -84,17 +100,33 @@ interface CardCheckoutClientProps {
   token: string
 }
 
-const DEFAULT_BILLING: BillingAddressInput = {
-  first_name: '',
-  last_name: '',
-  email: '',
-  address_1: '',
-  address_2: '',
-  phone: '',
-  country_code: 'US',
-  city: '',
-  province: '',
-  postal_code: '',
+const CARD_ADDRESS_MAX_LENGTHS: PaymentAddressFieldMaxLengths = {
+  first_name: 200,
+  last_name: 200,
+  address_1: 500,
+  address_2: 250,
+  city: 500,
+  province: 200,
+  postal_code: 200,
+  phone: 200,
+}
+
+function formatCardProviderName(id: CustomProvider | null): string {
+  switch (id) {
+    case 'paypal_ppcp':
+    case 'paypal_pay_in_4':
+      return 'PayPal'
+    case 'ocean_card':
+      return 'Credit or Debit Card'
+    case 'ocean_applepay':
+      return 'Apple Pay'
+    case 'klarna':
+      return 'Klarna'
+    case 'afterpay':
+      return 'Afterpay'
+    default:
+      return 'another payment method'
+  }
 }
 
 function isTerminalCardState(data: PublicPaymentCard): boolean {
@@ -117,8 +149,26 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [provider, setProvider] = useState<CustomProvider>('paypal_ppcp')
-  const [billing, setBilling] = useState<BillingAddressInput>(DEFAULT_BILLING)
-  const [billingErrors, setBillingErrors] = useState<BillingValidationErrors>({})
+  const [email, setEmail] = useState('')
+  const [emailError, setEmailError] = useState<string | null>(null)
+  const [shipping, setShipping] = useState<CardPaymentAddressFormState>({
+    ...EMPTY_CARD_PAYMENT_ADDRESS,
+  })
+  const [shippingErrors, setShippingErrors] = useState<CardPaymentAddressErrors>(
+    {}
+  )
+  const [sameAddress, setSameAddress] = useState(true)
+  const [billing, setBilling] = useState<CardPaymentAddressFormState>({
+    ...EMPTY_CARD_PAYMENT_ADDRESS,
+  })
+  const [billingErrors, setBillingErrors] = useState<CardPaymentAddressErrors>(
+    {}
+  )
+  const [termsAccepted, setTermsAccepted] = useState(true)
+  const [termsError, setTermsError] = useState<string | null>(null)
+  const [methodFallbackNotice, setMethodFallbackNotice] = useState<
+    string | null
+  >(null)
   const [serverOceanBlocked, setServerOceanBlocked] = useState(false)
   const [applePaySupported, setApplePaySupported] = useState(false)
 
@@ -141,10 +191,18 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const conflictedShippingIdsRef = useRef<string[]>([])
   const unallocatedCaptureRef = useRef<CapturedReviewLock | null>(null)
   const selectedIdsRef = useRef<string[]>([])
+  const effectiveBillingCountryRef = useRef('US')
   const handoffRef = useRef<{ token: string; payment: CardPaymentHandoff } | null>(null)
   const inMemoryAttemptsRef = useRef<Map<string, MemoryPaymentAttempt>>(
     new Map()
   )
+
+  const effectiveBillingCountry =
+    (sameAddress ? shipping.country_code : billing.country_code).trim() || 'US'
+
+  useEffect(() => {
+    effectiveBillingCountryRef.current = effectiveBillingCountry
+  }, [effectiveBillingCountry])
 
   useEffect(() => {
     conflictedShippingIdsRef.current = conflictedShippingIds
@@ -204,7 +262,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         setSelectedIds(validIds)
       }
       setServerOceanBlocked(false)
+      setEmailError(null)
+      setShippingErrors({})
       setBillingErrors({})
+      setTermsError(null)
       const policyOceanBlocked = !isPaymentCardOceanAllowed({
         amountCents: loaded.total_amount_cents,
         currencyCode: loaded.currency_code,
@@ -214,7 +275,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       const initialChannels = resolvePaymentCardChannels({
         policy: loaded.payment_policy,
         currencyCode: loaded.currency_code,
-        billingCountry: 'US',
+        billingCountry: effectiveBillingCountryRef.current,
         oceanBlocked: policyOceanBlocked,
         applePaySupported: detectApplePaySupport(),
       })
@@ -248,7 +309,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     setLoadError(null)
     setSubmitError(null)
     setConflicts([])
+    setEmailError(null)
+    setShippingErrors({})
     setBillingErrors({})
+    setTermsError(null)
     if (existingLock) {
       setUnallocatedCapture(existingLock)
     }
@@ -370,8 +434,16 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     const persistedLock = readCapturedReviewLock(token)
     setUnallocatedCapture(persistedLock)
     unallocatedCaptureRef.current = persistedLock
-    setBilling({ ...DEFAULT_BILLING })
+    setEmail('')
+    setEmailError(null)
+    setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
+    setShippingErrors({})
+    setSameAddress(true)
+    setBilling({ ...EMPTY_CARD_PAYMENT_ADDRESS })
     setBillingErrors({})
+    setTermsAccepted(true)
+    setTermsError(null)
+    setMethodFallbackNotice(null)
     setServerOceanBlocked(false)
     void loadCard()
   }, [loadCard, token])
@@ -388,11 +460,29 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   useEffect(() => {
     return subscribeSessionChanges(() => {
-      // Clear entered billing PII immediately on global sign-out or account switch (same-tab or cross-tab).
-      setBilling({ ...DEFAULT_BILLING })
+      // Clear entered contact/address PII immediately on global sign-out or account switch (same-tab or cross-tab).
+      setEmail('')
+      setEmailError(null)
+      setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
+      setShippingErrors({})
+      setSameAddress(true)
+      setBilling({ ...EMPTY_CARD_PAYMENT_ADDRESS })
       setBillingErrors({})
+      setTermsError(null)
+      setMethodFallbackNotice(null)
     })
   }, [])
+
+  useEffect(() => {
+    if (!submitError) return
+    if (
+      !document.querySelector(
+        '[data-testid="card-open-checkout"] [aria-invalid="true"]:not(:disabled)'
+      )
+    ) {
+      revealCheckoutControl(document.getElementById('card-error-message'))
+    }
+  }, [submitError])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000)
@@ -488,14 +578,14 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       resolvePaymentCardChannels({
         policy: card?.payment_policy,
         currencyCode: card?.currency_code ?? 'usd',
-        billingCountry: billing.country_code,
+        billingCountry: effectiveBillingCountry,
         oceanBlocked: effectiveOceanBlocked,
         applePaySupported,
       }),
     [
       card?.payment_policy,
       card?.currency_code,
-      billing.country_code,
+      effectiveBillingCountry,
       effectiveOceanBlocked,
       applePaySupported,
     ]
@@ -506,17 +596,98 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     [availableChannels]
   )
 
+  const selectedProviderIsAvailable = useMemo(
+    () =>
+      availableChannels.some(
+        (channel) => channel.id === provider && !channel.blocked
+      ),
+    [availableChannels, provider]
+  )
+
+  const contactValidation = useMemo(
+    () =>
+      validateCardPaymentContact(
+        {
+          email,
+          same_address: sameAddress,
+          shipping_address: shipping,
+          billing_address: billing,
+        },
+        provider
+      ),
+    [email, sameAddress, shipping, billing, provider]
+  )
+
+  const nextEmailError = contactValidation.emailError
+  const nextShippingErrors = contactValidation.shippingErrors
+  const nextBillingErrors = contactValidation.billingErrors
+  const shippingFirstError = Object.values(nextShippingErrors)[0] ?? null
+  const billingFirstError = Object.values(nextBillingErrors)[0] ?? null
+  const fieldError = contactValidation.firstError
+  const formReady =
+    !fieldError && Boolean(contactValidation.normalized) && termsAccepted
+
   const oceanAdvisory = useMemo(() => {
     if (!card || effectiveOceanBlocked) return null
     if (!card.ocean_over_limit || card.ocean_exempt) return null
     return 'This payment card was prepared above the typical single-transaction limit for Credit Card and Apple Pay. PayPal is recommended; if you deselect an optional item, card eligibility is verified live at checkout.'
   }, [card, effectiveOceanBlocked])
 
-  const handleSelectProvider = useCallback((next: CustomProvider) => {
-    setProvider(next)
-    setSubmitError(null)
-    setBillingErrors({})
+  const handleSelectProvider = useCallback(
+    (next: CustomProvider, meta?: { isFallback?: boolean }) => {
+      setProvider(next)
+      setSubmitError(null)
+      setEmailError(null)
+      setShippingErrors({})
+      setBillingErrors({})
+      setTermsError(null)
+      if (!meta?.isFallback) {
+        setMethodFallbackNotice(null)
+      }
+    },
+    []
+  )
+
+  const handleMethodFallback = useCallback((info: PaymentMethodFallbackInfo) => {
+    if (info.reason !== 'billing_country') return
+    const fromLabel = formatCardProviderName(info.from)
+    setMethodFallbackNotice(
+      info.to
+        ? `${fromLabel} is only available for US billing addresses in USD. We switched your payment method to ${formatCardProviderName(info.to)}.`
+        : `${fromLabel} is only available for US billing addresses in USD.`
+    )
   }, [])
+
+  const editAddress = (
+    kind: 'shipping' | 'billing',
+    key: keyof CardPaymentAddressFormState,
+    value: string
+  ) => {
+    const update = kind === 'shipping' ? setShipping : setBilling
+    const clear = kind === 'shipping' ? setShippingErrors : setBillingErrors
+    update((prev) => ({
+      ...prev,
+      [key]: value,
+      ...(key === 'country_code' ? { province: '' } : {}),
+    }))
+    clear((prev) => ({
+      ...prev,
+      [key]: undefined,
+      ...(key === 'country_code' ? { province: undefined } : {}),
+      ...(key === 'address_2' ? { address_1: undefined } : {}),
+    }))
+    if (key === 'country_code') {
+      const nextBillingCountry =
+        (sameAddress && kind === 'shipping') ||
+        (!sameAddress && kind === 'billing')
+          ? value.trim().toUpperCase()
+          : effectiveBillingCountry.toUpperCase()
+      if (nextBillingCountry === 'US') {
+        setMethodFallbackNotice(null)
+      }
+    }
+    setSubmitError(null)
+  }
 
   const itemById = useMemo(() => {
     const map = new Map<string, PublicPaymentCardItem>()
@@ -593,18 +764,46 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const handleSubmitPayment = async () => {
     if (!card || submitting || unallocatedCapture || pendingReturnMessage) return
     if (isShippingConflictBlockingCurrentSelection) return
+    const currentCard = card
+    const currentToken = token
+    const currentProvider = provider
+    const currentSelectedIds = [...selectedIds]
+
+    setSubmitError(null)
+    setTermsError(null)
+    setEmailError(nextEmailError)
+    setShippingErrors(nextShippingErrors)
+    setBillingErrors(nextBillingErrors)
+
+    if (fieldError || !contactValidation.normalized) {
+      setSubmitError(
+        fieldError ?? 'Please review your contact email and address details.'
+      )
+      requestAnimationFrame(() =>
+        revealCheckoutControl(
+          document.querySelector<HTMLElement>(
+            '[data-testid="card-open-checkout"] [aria-invalid="true"]:not(:disabled)'
+          )
+        )
+      )
+      return
+    }
+
+    if (!termsAccepted) {
+      setTermsError('Please confirm your agreement to continue.')
+      setSubmitError(
+        'Please confirm the terms and refund policy before paying.'
+      )
+      requestAnimationFrame(() =>
+        revealCheckoutControl(document.getElementById('card-terms'))
+      )
+      return
+    }
+
     if (readCardPaymentHandoff(token) || handoffRef.current?.token === token) {
       await loadCard()
       return
     }
-    const currentCard = card
-    const currentToken = token
-    const currentProvider = provider
-    const currentBilling = { ...billing }
-    const currentSelectedIds = [...selectedIds]
-
-    setSubmitError(null)
-    setBillingErrors({})
 
     if (currentSelectedIds.length === 0) {
       setSubmitError(
@@ -622,47 +821,33 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       )
       return
     }
-    if (
-      !availableChannels.some(
-        (channel) => channel.id === currentProvider && !channel.blocked
-      )
-    ) {
+    if (!selectedProviderIsAvailable) {
       setSubmitError(
         'This payment method is currently unavailable. Please choose another payment option.'
       )
       return
     }
-    if (isOceanProvider(currentProvider)) {
-      if (effectiveOceanBlocked) {
-        setSubmitError(
-          'Card, Apple Pay, and installment options are unavailable for this total. Please select PayPal or adjust your selection.'
-        )
-        return
-      }
-      const fieldErrors = validateBillingAddressFields(currentBilling, {
-        requireEmail: true,
-        requireCityAndPostal: true,
-      })
-      if (Object.keys(fieldErrors).length > 0) {
-        setBillingErrors(fieldErrors)
-        setSubmitError(
-          Object.values(fieldErrors)[0] ?? 'Please review your billing details.'
-        )
-        return
-      }
+    if (isOceanProvider(currentProvider) && effectiveOceanBlocked) {
+      setSubmitError(
+        'Card, Apple Pay, and installment options are unavailable for this total. Please select PayPal or adjust your selection.'
+      )
+      return
     }
+
+    const normalizedContact: CardPaymentContactV1 = contactValidation.normalized
+    const shippingAddressPayload: CardPaymentAddress =
+      normalizedContact.shipping_address
 
     trackAddPaymentInfo?.({
       kind: 'custom', amountCents: computedSelection.totalCents, currency: currentCard.currency_code,
     })
     const sortedSelected = [...currentSelectedIds].sort()
-    const fingerprint = JSON.stringify({
-      card_no: currentCard.card_no,
+    const fingerprint = buildCardPaymentAttemptFingerprint({
+      cardNo: currentCard.card_no,
+      cardToken: currentToken,
       provider: currentProvider,
-      selected: sortedSelected,
-      ...(isOceanProvider(currentProvider)
-        ? { billing_hash: hashBillingAddress(currentBilling) }
-        : {}),
+      selectedOrderIds: sortedSelected,
+      contact: normalizedContact,
     })
 
     const attemptScope = `card:${currentCard.card_no}`
@@ -690,8 +875,19 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     setConflicts([])
 
     try {
-      const intent = await createCardPaymentIntent(currentToken, {
-        payment_provider: currentProvider,
+      const intentPayload: CreateCardPaymentIntentPayload &
+        Pick<
+          CardPaymentIntentRequest,
+          'contact_version' | 'email' | 'same_address' | 'shipping_address'
+        > = {
+        contact_version: 1,
+        email: normalizedContact.email,
+        same_address: normalizedContact.same_address,
+        shipping_address: shippingAddressPayload,
+        ...(normalizedContact.same_address
+          ? {}
+          : { billing_address: normalizedContact.billing_address }),
+        payment_provider: currentProvider as CardPaymentChannel,
         payment_mode: isOceanInstallmentProvider(currentProvider)
           ? 'installment'
           : 'partial',
@@ -699,10 +895,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         selected_order_ids: sortedSelected,
         idempotency_key: idempotencyKey,
         return_path: returnPath,
-        ...(isOceanProvider(currentProvider)
-          ? { billing_address: currentBilling }
-          : {}),
-      })
+      }
+      const intent = await createCardPaymentIntent(currentToken, intentPayload)
 
       if (
         !mountedRef.current ||
@@ -1096,7 +1290,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         isShippingFeeBillItem(item) ? (
                           <div
                             key={`${item.bill_no}-${idx}`}
-                            className="p-4 flex items-start justify-between gap-4 bg-[#F6F6F6]/60"
+                            className="p-4 flex items-start justify-between gap-4 bg-[#F7F6F3]"
                             data-testid={`receipt-shipping-item-${item.bill_no}`}
                           >
                             <div className="min-w-0 flex-1 space-y-1.5">
@@ -1266,472 +1460,647 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           </div>
         </Card>
       ) : (
-        <div className="space-y-8">
-          <CheckoutTitle
-            detail={card.masked_customer_email && <>Order for {card.masked_customer_email}</>}
-            accessory={countdown && (
-              <Badge variant="neutral" className="shrink-0 py-1 px-3">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#0B0B0B]" />
-                <span className="tabular-nums">{countdown}</span>
-              </Badge>
-            )}
-          >
-            {cardComposition.isShippingOnly
-              ? cardComposition.allShippingUpgrades
-                ? 'Review Your Logistics Upgrade'
-                : 'Review Your Shipping Fee'
-              : cardComposition.isMixed
-                ? 'Review Your Order & Shipping'
-                : cardComposition.isSingleCustomDeposit
-                  ? 'Custom Deposit'
-                  : 'Review Your Order'}
-          </CheckoutTitle>
+        (() => {
+          const oceanSelected = isOceanProvider(provider)
+          const canSubmitPayment =
+            formReady &&
+            !submitting &&
+            !pendingReturnMessage &&
+            selectedIds.length > 0 &&
+            computedSelection.totalCents > 0 &&
+            !isShippingConflictBlockingCurrentSelection &&
+            hasSelectableProvider &&
+            selectedProviderIsAvailable
+          const summarySubcopy =
+            selectedIds.length === 0
+              ? 'Select at least one item above to continue.'
+              : computedSelection.selectedCustomCount === 0 &&
+                  computedSelection.selectedShippingCount > 0
+                ? 'Covers shipping & delivery arrangements only.'
+                : computedSelection.selectedCustomCount > 0 &&
+                    computedSelection.selectedShippingCount > 0
+                  ? 'Custom piece amount is 100% credited toward your custom piece · Shipping fee covers delivery arrangements only.'
+                  : '100% credited toward your custom piece · Insured worldwide delivery.'
+          const shippingOnlySelection =
+            computedSelection.selectedCustomCount === 0 &&
+            computedSelection.selectedShippingCount > 0
+          const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
+            event.preventDefault()
+            void handleSubmitPayment()
+          }
 
-          {isShippingConflictBlockingCurrentSelection ? (
-            <Alert
-              variant="warning"
-              title="Shipping Fee Bill No Longer Payable"
-              action={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleCheckCardStatus}
-                  disabled={submitting}
-                  data-testid="refresh-shipping-bill-card"
-                >
-                  Refresh Card
-                </Button>
-              }
-            >
-              <p data-testid="shipping-bill-conflict-message">
-                {allConflictedShippingMandatory
-                  ? `This shipping fee bill is no longer payable — it may have already been settled or updated. Because this shipping fee bill is required on this payment card, please contact your concierge at ${SITE_CONTACT_CONFIG.email.displayValue} for a replacement payment card.`
-                  : `This shipping fee bill is no longer payable — it may have already been settled or updated. You may uncheck the optional shipping fee item below to pay the remaining items, or contact ${SITE_CONTACT_CONFIG.email.displayValue} for a replacement payment card.`}
-              </p>
-            </Alert>
-          ) : null}
-
-          {conflicts.length > 0 ? (
-            <Alert
-              variant="warning"
-              title="Some Order Details Changed Since This Card Was Issued"
-              action={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleCheckCardStatus}
-                  disabled={submitting}
-                >
-                  Check Card Status
-                </Button>
-              }
-            >
-              <p className="mb-2">
-                {conflictSummary.hasRecoverable && !conflictSummary.hasNonRecoverable
-                  ? 'You can uncheck the highlighted optional item(s) below and continue paying the remaining items.'
-                  : conflictSummary.hasRecoverable
-                    ? `You may uncheck optional affected items below, or contact your jewelry advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for an updated payment card.`
-                    : `Because amounts on an issued payment card cannot be changed after issue, please contact your jewelry advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for an updated payment link.`}
-              </p>
-              <ul className="space-y-1 text-xs sm:text-sm text-[#111111] list-disc pl-5">
-                {conflicts.map((conflict, idx) => {
-                  const item = conflict.custom_order_id
-                    ? itemById.get(conflict.custom_order_id)
-                    : undefined
-                  return (
-                    <li key={`${conflict.custom_order_id ?? 'card'}-${idx}`}>
-                      {conflict.custom_order_id ? (
-                        <span className="font-semibold">
-                          {item
-                            ? resolvePaymentCardItemReference(item)
-                            : conflict.custom_order_id}
-                          :{' '}
-                        </span>
-                      ) : null}
-                      {describeConflictReason(conflict.reason)}
-                    </li>
+          return (
+            <div className="space-y-8" data-testid="card-open-checkout">
+              <CheckoutTitle
+                detail={
+                  card.masked_customer_email && (
+                    <>Order for {card.masked_customer_email}</>
                   )
-                })}
-              </ul>
-            </Alert>
-          ) : null}
+                }
+                accessory={
+                  countdown && (
+                    <Badge variant="neutral" className="shrink-0 py-1 px-3">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#0B0B0B]" />
+                      <span className="tabular-nums">{countdown}</span>
+                    </Badge>
+                  )
+                }
+              >
+                {cardComposition.isShippingOnly
+                  ? cardComposition.allShippingUpgrades
+                    ? 'Review Your Logistics Upgrade'
+                    : 'Review Your Shipping Fee'
+                  : cardComposition.isMixed
+                    ? 'Review Your Order & Shipping'
+                    : cardComposition.isSingleCustomDeposit
+                      ? 'Custom Deposit'
+                      : 'Review Your Order'}
+              </CheckoutTitle>
 
-          <div className={checkoutUI.columns}>
-            {/* Left Column: Items & Payment Method */}
-            <div className="min-w-0 space-y-8">
-              <section className="space-y-4 min-w-0">
-                <div className="flex items-center justify-between">
-                  <h2 className={checkoutUI.heading}>
-                    {card.items.length <= 1
-                      ? cardComposition.isShippingOnly
-                        ? 'Shipping Fee'
-                        : 'Your Piece'
-                      : `Selected Items (${selectedIds.length} of ${card.items.length})`}
-                  </h2>
-                </div>
+              {isShippingConflictBlockingCurrentSelection ? (
+                <Alert
+                  variant="warning"
+                  title="Shipping Fee Bill No Longer Payable"
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleCheckCardStatus}
+                      disabled={submitting}
+                      data-testid="refresh-shipping-bill-card"
+                    >
+                      Refresh Card
+                    </Button>
+                  }
+                >
+                  <p data-testid="shipping-bill-conflict-message">
+                    {allConflictedShippingMandatory
+                      ? `This shipping fee bill is no longer payable — it may have already been settled or updated. Because this shipping fee bill is required on this payment card, please contact your concierge at ${SITE_CONTACT_CONFIG.email.displayValue} for a replacement payment card.`
+                      : `This shipping fee bill is no longer payable — it may have already been settled or updated. You may uncheck the optional shipping fee item below to pay the remaining items, or contact ${SITE_CONTACT_CONFIG.email.displayValue} for a replacement payment card.`}
+                  </p>
+                </Alert>
+              ) : null}
 
-                <div className="space-y-3.5">
-                  {card.items.map((item) => {
-                    const targetId = paymentTargetId(item)
-                    const isSelected = selectedIds.includes(targetId)
-                    const itemConflict = conflictByOrderId.get(targetId)
-                    const isShipping = isShippingFeeBillItem(item)
-                    const showCheckbox =
-                      card.items.length > 1 || item.allow_customer_deselect
-                    const lockedAmountCents =
-                      item.amount_cents ?? item.suggested_amount_cents
-
-                    if (isShipping) {
-                      const shippingBadge = formatShippingFeeBillBadge(item)
-                      const upgrade = isShippingUpgrade(item)
-                      const methodDisplay = formatShippingMethodTransition(item)
-
-                      const isShippingRowConflicted =
-                        isShippingConflictBlockingCurrentSelection &&
-                        conflictedShippingIds.includes(targetId)
-
+              {conflicts.length > 0 ? (
+                <Alert
+                  variant="warning"
+                  title="Some Order Details Changed Since This Card Was Issued"
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleCheckCardStatus}
+                      disabled={submitting}
+                    >
+                      Check Card Status
+                    </Button>
+                  }
+                >
+                  <p className="mb-2">
+                    {conflictSummary.hasRecoverable &&
+                    !conflictSummary.hasNonRecoverable
+                      ? 'You can uncheck the highlighted optional item(s) below and continue paying the remaining items.'
+                      : conflictSummary.hasRecoverable
+                        ? `You may uncheck optional affected items below, or contact your jewelry advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for an updated payment card.`
+                        : `Because amounts on an issued payment card cannot be changed after issue, please contact your jewelry advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for an updated payment link.`}
+                  </p>
+                  <ul className="space-y-1 text-xs sm:text-sm text-[#111111] list-disc pl-5">
+                    {conflicts.map((conflict, idx) => {
+                      const item = conflict.custom_order_id
+                        ? itemById.get(conflict.custom_order_id)
+                        : undefined
                       return (
-                        <div
-                          key={targetId}
-                          data-testid={`card-item-${targetId}`}
-                          data-item-type="shipping_fee_bill"
-                          className={`rounded-lg border p-4 sm:p-5 transition-colors ${
-                            itemConflict || isShippingRowConflicted
-                              ? 'border-[#B45309] bg-[#FFFBEB]/50'
-                              : isSelected
-                                ? 'border-[#0B0B0B]/30 bg-white'
-                                : 'border-[#E5E5E5] bg-[#F6F6F6] opacity-75'
-                          }`}
-                        >
-                          <div className="flex items-start gap-3.5">
-                            {showCheckbox ? (
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                disabled={!item.allow_customer_deselect || submitting}
-                                onChange={() => toggleItem(item)}
-                                aria-label={`Select ${shippingBadge} ${item.bill_no} for Order #${item.source_order_no}`}
-                                className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
-                              />
-                            ) : null}
+                        <li key={`${conflict.custom_order_id ?? 'card'}-${idx}`}>
+                          {conflict.custom_order_id ? (
+                            <span className="font-semibold">
+                              {item
+                                ? resolvePaymentCardItemReference(item)
+                                : conflict.custom_order_id}
+                              :{' '}
+                            </span>
+                          ) : null}
+                          {describeConflictReason(conflict.reason)}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </Alert>
+              ) : null}
 
-                            <div className="flex-1 min-w-0 space-y-3">
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0 flex-1 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <Badge variant={upgrade ? 'dark' : 'neutral'}>
-                                      <Truck className="h-3 w-3" aria-hidden="true" />
-                                      {shippingBadge}
-                                    </Badge>
-                                    <span className="text-[11px] text-[#737373]">
-                                      Separate delivery charge · not a jewelry charge
+              {pendingReturnMessage ? (
+                <Alert
+                  variant="warning"
+                  title="Previous Payment"
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleCheckCardStatus}
+                      disabled={submitting}
+                    >
+                      Refresh Status
+                    </Button>
+                  }
+                >
+                  {pendingReturnMessage}
+                </Alert>
+              ) : null}
+
+              <div className={checkoutUI.columns}>
+                {/* Right Column on desktop (sticky), top on mobile — 1:1 DOM order with /payit */}
+                <aside
+                  data-testid="card-order-summary"
+                  className="min-w-0 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5"
+                >
+                  <div className={checkoutUI.summary}>
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className={checkoutUI.summaryTitle}>Order summary</h2>
+                      <span className="text-xs text-[#737373] tabular-nums">
+                        {card.items.length > 1
+                          ? `${selectedIds.length} of ${card.items.length} selected`
+                          : cardComposition.isShippingOnly
+                            ? `${selectedIds.length} shipping bill${selectedIds.length === 1 ? '' : 's'}`
+                            : `${selectedIds.length} piece${selectedIds.length === 1 ? '' : 's'}`}
+                      </span>
+                    </div>
+
+                    <div className="space-y-3 min-w-0">
+                      {card.items.map((item) => {
+                        const targetId = paymentTargetId(item)
+                        const isSelected = selectedIds.includes(targetId)
+                        const itemConflict = conflictByOrderId.get(targetId)
+                        const isShipping = isShippingFeeBillItem(item)
+                        const showCheckbox =
+                          card.items.length > 1 || item.allow_customer_deselect
+                        const lockedAmountCents =
+                          item.amount_cents ?? item.suggested_amount_cents
+
+                        if (isShipping) {
+                          const shippingBadge = formatShippingFeeBillBadge(item)
+                          const upgrade = isShippingUpgrade(item)
+                          const methodDisplay =
+                            formatShippingMethodTransition(item)
+                          const isShippingRowConflicted =
+                            isShippingConflictBlockingCurrentSelection &&
+                            conflictedShippingIds.includes(targetId)
+
+                          return (
+                            <div
+                              key={targetId}
+                              data-testid={`card-item-${targetId}`}
+                              data-item-type="shipping_fee_bill"
+                              className={`rounded-lg border p-3.5 sm:p-4 transition-colors min-w-0 ${
+                                itemConflict || isShippingRowConflicted
+                                  ? 'border-[#B45309] bg-[#FFFBEB]'
+                                  : isSelected
+                                    ? 'border-[#E5E2DC] bg-white'
+                                    : 'border-[#E5E2DC] bg-[#F7F6F3] opacity-75'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3">
+                                {showCheckbox ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    disabled={
+                                      !item.allow_customer_deselect || submitting
+                                    }
+                                    onChange={() => toggleItem(item)}
+                                    aria-label={`Select ${shippingBadge} ${item.bill_no} for Order #${item.source_order_no}`}
+                                    className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
+                                  />
+                                ) : null}
+
+                                <div className="flex-1 min-w-0 space-y-2.5">
+                                  <div className="flex items-start justify-between gap-2.5">
+                                    <div className="min-w-0 flex-1 space-y-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <Badge
+                                          variant={upgrade ? 'dark' : 'neutral'}
+                                        >
+                                          <Truck
+                                            className="h-3 w-3"
+                                            aria-hidden="true"
+                                          />
+                                          {shippingBadge}
+                                        </Badge>
+                                        <span className="text-[11px] text-[#737373]">
+                                          Separate delivery charge · not a jewelry
+                                          charge
+                                        </span>
+                                      </div>
+                                      <p className="text-sm font-semibold text-[#0B0B0B] break-words [overflow-wrap:anywhere]">
+                                        {resolvePaymentCardItemTitle(item)}
+                                      </p>
+                                    </div>
+                                    <p className="text-sm sm:text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
+                                      <MoneyText
+                                        cents={lockedAmountCents}
+                                        currencyCode={card.currency_code}
+                                      />
+                                    </p>
+                                  </div>
+
+                                  <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 space-y-0.5 min-w-0">
+                                    <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
+                                      {upgrade
+                                        ? 'Requested Delivery Upgrade'
+                                        : 'Shipping Method'}
+                                    </p>
+                                    <p className="text-xs font-semibold text-[#111111] break-words [overflow-wrap:anywhere]">
+                                      {methodDisplay}
+                                    </p>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#595959] tabular-nums min-w-0 max-w-full">
+                                    <span className="min-w-0 max-w-full font-medium text-[#111111] break-words [overflow-wrap:anywhere]">
+                                      Order #{item.source_order_no}
+                                    </span>
+                                    <span
+                                      aria-hidden="true"
+                                      className="text-[#D4D4D4]"
+                                    >
+                                      ·
+                                    </span>
+                                    <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
+                                      Bill {item.bill_no}
                                     </span>
                                   </div>
-                                  <p className="text-sm sm:text-base font-semibold text-[#0B0B0B] break-words [overflow-wrap:anywhere]">
-                                    {resolvePaymentCardItemTitle(item)}
+
+                                  {itemConflict ? (
+                                    <p className="text-xs font-medium text-[#B45309]">
+                                      {describeConflictReason(itemConflict.reason)}
+                                      {item.allow_customer_deselect
+                                        ? ' You may uncheck this item to proceed with the remaining items.'
+                                        : ' Contact your advisor for an updated payment card.'}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        }
+
+                        const thumbnail =
+                          item.item_kind === 'new_draft_deposit'
+                            ? toSafeImageUrl(item.thumbnail, {
+                                allowQuery: true,
+                              })
+                            : null
+                        return (
+                          <div
+                            key={targetId}
+                            data-testid={`card-item-${targetId}`}
+                            data-item-type="custom_order"
+                            className={`rounded-lg border p-3.5 sm:p-4 transition-colors min-w-0 ${
+                              itemConflict
+                                ? 'border-[#B45309] bg-[#FFFBEB]'
+                                : isSelected
+                                  ? 'border-[#E5E2DC] bg-white'
+                                  : 'border-[#E5E2DC] bg-[#F7F6F3] opacity-75'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              {showCheckbox ? (
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  disabled={
+                                    !item.allow_customer_deselect || submitting
+                                  }
+                                  onChange={() => toggleItem(item)}
+                                  aria-label={`Select ${item.custom_order_no}`}
+                                  className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
+                                />
+                              ) : null}
+
+                              {thumbnail && (
+                                <img
+                                  key={thumbnail}
+                                  src={thumbnail}
+                                  alt=""
+                                  width={64}
+                                  height={64}
+                                  referrerPolicy="no-referrer"
+                                  onError={(event) => {
+                                    event.currentTarget.hidden = true
+                                  }}
+                                  className="size-12 sm:size-14 shrink-0 rounded-lg border border-[#E5E2DC] object-cover"
+                                />
+                              )}
+                              <div className="flex-1 min-w-0 space-y-1.5">
+                                <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-x-2.5 gap-y-1">
+                                  <div className="min-w-[min(100%,7rem)] sm:min-w-0 flex-1 space-y-0.5">
+                                    <p className="text-sm font-semibold text-[#0B0B0B] [overflow-wrap:anywhere]">
+                                      {resolvePaymentCardItemTitle(item)}
+                                    </p>
+                                    <p className="text-xs text-[#595959]">
+                                      {formatPaymentCardItemKind(item.item_kind)}
+                                    </p>
+                                    {!isInternalCustomOrderNo(
+                                      item.custom_order_no
+                                    ) ? (
+                                      <p className="text-xs text-[#737373] tabular-nums">
+                                        Order {item.custom_order_no}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                  <p className="text-sm sm:text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
+                                    <MoneyText
+                                      cents={lockedAmountCents}
+                                      currencyCode={card.currency_code}
+                                    />
                                   </p>
                                 </div>
-                                <p className="text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
-                                  <MoneyText
-                                    cents={lockedAmountCents}
-                                    currencyCode={card.currency_code}
-                                  />
-                                </p>
-                              </div>
 
-                              <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-2.5 space-y-1 min-w-0">
-                                <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#737373]">
-                                  {upgrade ? 'Requested Delivery Upgrade' : 'Shipping Method'}
-                                </p>
-                                <p className="text-xs sm:text-sm font-semibold text-[#111111] break-words [overflow-wrap:anywhere]">
-                                  {methodDisplay}
-                                </p>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#595959] tabular-nums min-w-0 max-w-full">
-                                <span className="min-w-0 max-w-full font-medium text-[#111111] break-words [overflow-wrap:anywhere]">
-                                  Order #{item.source_order_no}
-                                </span>
-                                <span aria-hidden="true" className="text-[#D4D4D4]">
-                                  ·
-                                </span>
-                                <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
-                                  Bill {item.bill_no}
-                                </span>
-                              </div>
-
-                              {itemConflict ? (
-                                <p className="text-xs font-medium text-[#B45309]">
-                                  {describeConflictReason(itemConflict.reason)}
-                                  {item.allow_customer_deselect
-                                    ? ' You may uncheck this item to proceed with the remaining items.'
-                                    : ' Contact your advisor for an updated payment card.'}
-                                </p>
-                              ) : null}
-                            </div>
-                          </div>
-                        </div>
-                      )
-                    }
-
-                    const thumbnail = item.item_kind === 'new_draft_deposit' ? toSafeImageUrl(item.thumbnail, { allowQuery: true }) : null
-                    return (
-                      <div
-                        key={targetId}
-                        data-testid={`card-item-${targetId}`}
-                        data-item-type="custom_order"
-                        className={`rounded-lg border p-4 sm:p-5 transition-colors ${
-                          itemConflict
-                            ? 'border-[#B45309] bg-[#FFFBEB]/50'
-                            : isSelected
-                              ? 'border-[#0B0B0B]/30 bg-white'
-                              : 'border-[#E5E5E5] bg-[#F6F6F6] opacity-75'
-                        }`}
-                      >
-                        <div className="flex items-start gap-3.5">
-                          {showCheckbox ? (
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              disabled={!item.allow_customer_deselect || submitting}
-                              onChange={() => toggleItem(item)}
-                              aria-label={`Select ${item.custom_order_no}`}
-                              className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
-                            />
-                          ) : null}
-
-                          {thumbnail && (
-                            <img
-                              key={thumbnail}
-                              src={thumbnail}
-                              alt=""
-                              width={64}
-                              height={64}
-                              referrerPolicy="no-referrer"
-                              onError={(event) => { event.currentTarget.hidden = true }}
-                              className="size-12 sm:size-16 shrink-0 rounded-lg border border-[#E5E5E5] object-cover"
-                            />
-                          )}
-                          <div className="flex-1 min-w-0 space-y-2">
-                            <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-x-3 gap-y-1">
-                              <div className="min-w-[min(100%,7rem)] sm:min-w-0 flex-1 space-y-1">
-                                <p className="text-sm sm:text-base font-semibold text-[#0B0B0B] [overflow-wrap:anywhere]">
-                                  {resolvePaymentCardItemTitle(item)}
-                                </p>
-                                <p className="text-xs text-[#595959]">
-                                  {formatPaymentCardItemKind(item.item_kind)}
-                                </p>
-                                {!isInternalCustomOrderNo(item.custom_order_no) ? (
-                                  <p className="text-xs text-[#737373] tabular-nums">
-                                    Order {item.custom_order_no}
+                                {itemConflict ? (
+                                  <p className="text-xs font-medium text-[#B45309]">
+                                    {describeConflictReason(itemConflict.reason)}
+                                    {item.allow_customer_deselect
+                                      ? ' You may uncheck this item to proceed with the remaining pieces.'
+                                      : ' Contact your advisor for an updated payment card.'}
                                   </p>
                                 ) : null}
                               </div>
-                              <p className="text-base font-bold text-[#0B0B0B] tabular-nums shrink-0">
-                                <MoneyText
-                                  cents={lockedAmountCents}
-                                  currencyCode={card.currency_code}
-                                />
-                              </p>
                             </div>
-
-                            {itemConflict ? (
-                              <p className="text-xs font-medium text-[#B45309]">
-                                {describeConflictReason(itemConflict.reason)}
-                                {item.allow_customer_deselect
-                                  ? ' You may uncheck this item to proceed with the remaining pieces.'
-                                  : ' Contact your advisor for an updated payment card.'}
-                              </p>
-                            ) : null}
                           </div>
+                        )
+                      })}
+                    </div>
+
+                    <div className="space-y-2.5 text-sm border-t border-[#E5E5E5] pt-4">
+                      {cardComposition.isMixed ? (
+                        <>
+                          <div className="flex items-center justify-between text-[#595959]">
+                            <span>
+                              Custom Jewelry ({computedSelection.selectedCustomCount})
+                            </span>
+                            <MoneyText
+                              cents={computedSelection.customTotalCents}
+                              currencyCode={card.currency_code}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[#595959]">
+                            <span>
+                              {cardComposition.allShippingUpgrades
+                                ? 'Logistics Upgrade'
+                                : 'Shipping Fee'}{' '}
+                              ({computedSelection.selectedShippingCount})
+                            </span>
+                            <MoneyText
+                              cents={computedSelection.shippingTotalCents}
+                              currencyCode={card.currency_code}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex items-center justify-between text-[#595959]">
+                          <span>
+                            {cardComposition.isShippingOnly
+                              ? cardComposition.allShippingUpgrades
+                                ? 'Logistics Upgrade Subtotal'
+                                : 'Shipping Fee Subtotal'
+                              : 'Subtotal'}
+                          </span>
+                          <MoneyText
+                            cents={computedSelection.totalCents}
+                            currencyCode={card.currency_code}
+                          />
                         </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </section>
-
-              <section>
-                {pendingReturnMessage ? (
-                  <div className="mb-4">
-                    <Alert
-                      variant="warning"
-                      title="Previous Payment"
-                      action={
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={handleCheckCardStatus}
-                          disabled={submitting}
-                        >
-                          Refresh Status
-                        </Button>
-                      }
-                    >
-                      {pendingReturnMessage}
-                    </Alert>
-                  </div>
-                ) : null}
-                <PaymentMethodSelector
-                  checkout
-                  selectedProvider={provider}
-                  onSelectProvider={handleSelectProvider}
-                  paymentPolicy={card.payment_policy}
-                  currencyCode={card.currency_code}
-                  oceanBlocked={effectiveOceanBlocked}
-                  oceanAdvisory={oceanAdvisory}
-                  billingAddress={billing}
-                  onChangeBillingAddress={(next) => {
-                    setBilling(next)
-                    if (Object.keys(billingErrors).length > 0) {
-                      setBillingErrors({})
-                    }
-                  }}
-                  billingErrors={billingErrors}
-                  requireBillingEmail
-                  requireCityAndPostal
-                  disabled={submitting || Boolean(pendingReturnMessage)}
-                />
-              </section>
-            </div>
-
-            {/* Right Column: Sticky Payment Summary */}
-            <aside className="min-w-0 lg:sticky lg:top-[calc(var(--d4u-header-height,158px)+20px)] space-y-5">
-              <div className={checkoutUI.summary}>
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className={checkoutUI.summaryTitle}>
-                    Payment summary
-                  </h2>
-                  <span className="text-xs text-[#737373] tabular-nums">
-                    {cardComposition.isMixed
-                      ? `${selectedIds.length} item${selectedIds.length === 1 ? '' : 's'}`
-                      : cardComposition.isShippingOnly
-                        ? `${selectedIds.length} shipping bill${selectedIds.length === 1 ? '' : 's'}`
-                        : `${selectedIds.length} piece${selectedIds.length === 1 ? '' : 's'}`}
-                  </span>
-                </div>
-
-                <div className="space-y-2.5 text-sm">
-                  {cardComposition.isMixed ? (
-                    <>
-                      <div className="flex items-center justify-between text-[#595959]">
-                        <span>
-                          Custom Jewelry ({computedSelection.selectedCustomCount})
+                      )}
+                      {shippingOnlySelection ? (
+                        <div className="flex items-center justify-between text-[#595959]">
+                          <span>Applies To</span>
+                          <span className="font-medium text-[#111111]">
+                            Shipping &amp; Delivery Only
+                          </span>
+                        </div>
+                      ) : null}
+                      <div className="border-t border-[#E5E5E5] pt-3 flex items-baseline justify-between gap-2">
+                        <span className="font-semibold text-[#0B0B0B]">
+                          Total Due Today
                         </span>
-                        <MoneyText
-                          cents={computedSelection.customTotalCents}
-                          currencyCode={card.currency_code}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between text-[#595959]">
-                        <span>
-                          {cardComposition.allShippingUpgrades
-                            ? 'Logistics Upgrade'
-                            : 'Shipping Fee'}{' '}
-                          ({computedSelection.selectedShippingCount})
-                        </span>
-                        <MoneyText
-                          cents={computedSelection.shippingTotalCents}
-                          currencyCode={card.currency_code}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <div className="flex items-center justify-between text-[#595959]">
-                      <span>
-                        {cardComposition.isShippingOnly
-                          ? cardComposition.allShippingUpgrades
-                            ? 'Logistics Upgrade Subtotal'
-                            : 'Shipping Fee Subtotal'
-                          : 'Subtotal'}
-                      </span>
-                      <MoneyText
-                        cents={computedSelection.totalCents}
-                        currencyCode={card.currency_code}
-                      />
-                    </div>
-                  )}
-                  {cardComposition.isShippingOnly ? (
-                    <div className="flex items-center justify-between text-[#595959]">
-                      <span>Applies To</span>
-                      <span className="font-medium text-[#111111]">
-                        Shipping &amp; Delivery Only
-                      </span>
-                    </div>
-                  ) : null}
-                  <div className="border-t border-[#E5E5E5] pt-3 flex items-baseline justify-between">
-                    <span className="font-semibold text-[#0B0B0B]">
-                      Total Due Today
-                    </span>
-                    <span
-                      className={checkoutUI.total}
-                      data-testid="card-summary-total"
-                    >
-                      <MoneyText
-                        cents={computedSelection.totalCents}
-                        currencyCode={card.currency_code}
-                      />
-                    </span>
-                  </div>
-                </div>
-
-                {submitError ? (
-                  <Alert
-                    variant="danger"
-                    action={
-                      isShippingConflictBlockingCurrentSelection ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={handleCheckCardStatus}
-                          disabled={submitting}
+                        <span
+                          className={checkoutUI.total}
+                          data-testid="card-summary-total"
                         >
-                          Refresh Card
-                        </Button>
-                      ) : undefined
-                    }
-                  >
-                    {submitError}
-                  </Alert>
-                ) : null}
+                          <MoneyText
+                            cents={computedSelection.totalCents}
+                            currencyCode={card.currency_code}
+                          />
+                        </span>
+                      </div>
+                    </div>
 
-                <Button
-                  variant="primary"
-                  size="lg"
-                  fullWidth
-                  loading={submitting}
-                  disabled={
-                    Boolean(pendingReturnMessage) ||
-                    selectedIds.length === 0 ||
-                    computedSelection.totalCents <= 0 ||
-                    isShippingConflictBlockingCurrentSelection ||
-                    !hasSelectableProvider
-                  }
-                  onClick={handleSubmitPayment}
-                  className={checkoutUI.action}
-                  data-testid="card-pay-button"
+                    <p
+                      className="text-center text-[11px] text-[#737373] leading-relaxed"
+                      data-testid="card-summary-subcopy"
+                    >
+                      {summarySubcopy}
+                    </p>
+                  </div>
+                </aside>
+
+                {/* Left Column on desktop, below summary on mobile — 1:1 sequence with /payit */}
+                <form
+                  data-testid="card-checkout-form"
+                  className="min-w-0 space-y-8 lg:col-start-1 lg:row-start-1"
+                  noValidate
+                  onSubmit={handleFormSubmit}
                 >
-                  {submitting
-                    ? 'Connecting to Secure Gateway…'
-                    : isShippingConflictBlockingCurrentSelection
-                      ? allConflictedShippingMandatory
-                        ? 'Replacement Card Required'
-                        : 'Update Selection to Continue'
-                      : `Pay ${formatMoney(
-                          computedSelection.totalCents,
-                          card.currency_code
-                        )} Securely`}
-                </Button>
+                  <PaymentContactAddressForm
+                    idPrefix="card"
+                    email={email}
+                    emailError={emailError}
+                    onEmailChange={(value) => {
+                      setEmail(value)
+                      setEmailError(null)
+                      setSubmitError(null)
+                    }}
+                    shipping={shipping}
+                    shippingErrors={shippingErrors}
+                    onShippingChange={(key, value) =>
+                      editAddress('shipping', key, value)
+                    }
+                    sameAddress={sameAddress}
+                    onSameAddressChange={(checked) => {
+                      setSameAddress(checked)
+                      setBillingErrors({})
+                      setSubmitError(null)
+                      const nextBillingCountry = (
+                        checked ? shipping.country_code : billing.country_code
+                      )
+                        .trim()
+                        .toUpperCase()
+                      if (nextBillingCountry === 'US') {
+                        setMethodFallbackNotice(null)
+                      }
+                    }}
+                    billing={billing}
+                    billingErrors={billingErrors}
+                    onBillingChange={(key, value) =>
+                      editAddress('billing', key, value)
+                    }
+                    disabled={submitting || Boolean(pendingReturnMessage)}
+                    contactDescription="Enter the payer's email. Proxy payment will not change order ownership."
+                    shippingDescription={
+                      cardComposition.isShippingOnly
+                        ? "Enter the delivery address for this payment record. This payment does not change your original order's shipping address."
+                        : 'Enter the delivery address for this payment record. Our studio will confirm your shipping address before dispatch.'
+                    }
+                    billingDescription="Enter the billing address that matches your payment method."
+                    postalRequiredMode={oceanSelected ? 'always' : 'us_ca'}
+                    emailMaxLength={254}
+                    fieldMaxLengths={CARD_ADDRESS_MAX_LENGTHS}
+                  />
 
-                <p className="text-center text-[11px] text-[#737373] leading-relaxed">
-                  {cardComposition.isShippingOnly
-                    ? 'Covers shipping & delivery arrangements only.'
-                    : '100% credited toward your custom piece · Insured worldwide delivery.'}
-                </p>
+                  <section id="card-payment-methods" className="space-y-4">
+                    <PaymentMethodSelector
+                      checkout
+                      hideBillingForm
+                      selectedProvider={provider}
+                      onSelectProvider={handleSelectProvider}
+                      onMethodFallback={handleMethodFallback}
+                      fallbackNotice={methodFallbackNotice}
+                      paymentPolicy={card.payment_policy}
+                      currencyCode={card.currency_code}
+                      billingCountry={effectiveBillingCountry}
+                      oceanBlocked={effectiveOceanBlocked}
+                      oceanAdvisory={oceanAdvisory}
+                      disabled={submitting || Boolean(pendingReturnMessage)}
+                    />
+                  </section>
+
+                  <div className="space-y-5">
+                    <div className="space-y-1">
+                      <label className={styles.terms}>
+                        <input
+                          id="card-terms"
+                          data-testid="card-terms"
+                          type="checkbox"
+                          required
+                          checked={termsAccepted}
+                          disabled={submitting || Boolean(pendingReturnMessage)}
+                          aria-invalid={termsError ? true : undefined}
+                          aria-describedby={
+                            termsError ? 'card-terms-error' : undefined
+                          }
+                          onChange={(event) => {
+                            setTermsAccepted(event.target.checked)
+                            setTermsError(null)
+                            setSubmitError(null)
+                          }}
+                        />
+                        <span>
+                          By proceeding with your purchase, you agree to our{' '}
+                          <Link href="/terms-conditions" target="_blank">
+                            Terms and Conditions
+                          </Link>
+                          ,{' '}
+                          <Link href="/privacy-policy" target="_blank">
+                            Privacy Policy
+                          </Link>{' '}
+                          and{' '}
+                          <Link href="/refund_returns" target="_blank">
+                            Refund &amp; Warranty
+                          </Link>
+                        </span>
+                      </label>
+                      {termsError ? (
+                        <p
+                          id="card-terms-error"
+                          className="text-sm text-[#b91c1c] pl-7"
+                        >
+                          {termsError}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    {submitError ? (
+                      <div
+                        id="card-error-message"
+                        tabIndex={-1}
+                        className="outline-none"
+                      >
+                        <Alert
+                          variant="danger"
+                          action={
+                            isShippingConflictBlockingCurrentSelection ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={handleCheckCardStatus}
+                                disabled={submitting}
+                              >
+                                Refresh Card
+                              </Button>
+                            ) : undefined
+                          }
+                        >
+                          {submitError}
+                        </Alert>
+                      </div>
+                    ) : null}
+
+                    {!formReady &&
+                    hasSelectableProvider &&
+                    selectedProviderIsAvailable &&
+                    selectedIds.length > 0 &&
+                    computedSelection.totalCents > 0 &&
+                    !isShippingConflictBlockingCurrentSelection &&
+                    !pendingReturnMessage ? (
+                      <p
+                        className="text-sm text-[#595959]"
+                        data-testid="card-review-required-helper"
+                      >
+                        {!submitError ? (
+                          <span>
+                            {nextEmailError ||
+                              (shippingFirstError
+                                ? 'Delivery — ' + shippingFirstError
+                                : billingFirstError
+                                  ? 'Billing — ' + billingFirstError
+                                  : 'Please accept the terms before paying.')}{' '}
+                          </span>
+                        ) : null}
+                        <button
+                          type="submit"
+                          className="underline cursor-pointer text-[#111111]"
+                          disabled={submitting}
+                          data-testid="card-review-required-fields"
+                        >
+                          Review required fields
+                        </button>
+                      </p>
+                    ) : null}
+
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="lg"
+                      fullWidth
+                      loading={submitting}
+                      disabled={!canSubmitPayment}
+                      className={checkoutUI.action}
+                      data-testid="card-pay-button"
+                    >
+                      {submitting
+                        ? 'Connecting to Secure Gateway…'
+                        : isShippingConflictBlockingCurrentSelection
+                          ? allConflictedShippingMandatory
+                            ? 'Replacement Card Required'
+                            : 'Update Selection to Continue'
+                          : `Pay ${formatMoney(
+                              computedSelection.totalCents,
+                              card.currency_code
+                            )} Securely`}
+                    </Button>
+                  </div>
+                </form>
               </div>
-            </aside>
-          </div>
-        </div>
+            </div>
+          )
+        })()
       )}
     </PageContainer>
   )

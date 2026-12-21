@@ -18,10 +18,20 @@ import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Input, Select } from '@/components/ui/Input'
 
+export interface PaymentMethodFallbackInfo {
+  from: CustomProvider
+  to: PaymentCardChannel | null
+  reason: 'billing_country' | 'unavailable'
+  countryCode: string
+}
+
 interface PaymentMethodSelectorProps {
   checkout?: boolean
   selectedProvider: CustomProvider
-  onSelectProvider: (provider: CustomProvider) => void
+  onSelectProvider: (
+    provider: CustomProvider,
+    meta?: { isFallback?: boolean }
+  ) => void
   /** Optional server policy controlling enabled channels, hosted Apple Pay, and installment eligibility. */
   paymentPolicy?: PaymentCardPolicy | null
   /** Card / order currency code (e.g. 'usd'). Used with paymentPolicy for installment eligibility. */
@@ -31,8 +41,16 @@ interface PaymentMethodSelectorProps {
   /** Advisory notice (e.g. card issued over typical card limit) without disabling Card/Apple Pay. */
   oceanAdvisory?: string | null
   oceanLimitNotice?: string
-  billingAddress: BillingAddressInput
-  onChangeBillingAddress: (next: BillingAddressInput) => void
+  /** Effective billing country used for Klarna/Afterpay market eligibility when billing is collected upfront. */
+  billingCountry?: string
+  /** Hide inline Oceanpayment billing panel when Contact/Delivery/Billing is collected upfront above Payment. */
+  hideBillingForm?: boolean
+  /** Inline notice shown when changing billing country disqualifies the selected installment channel. */
+  fallbackNotice?: string | null
+  /** Called when eligibility rules automatically fall back from the selected method. */
+  onMethodFallback?: (info: PaymentMethodFallbackInfo) => void
+  billingAddress?: BillingAddressInput
+  onChangeBillingAddress?: (next: BillingAddressInput) => void
   billingErrors?: BillingValidationErrors
   /** True on combined payment cards so Oceanpayment collects the actual payer's email. */
   requireBillingEmail?: boolean
@@ -71,6 +89,10 @@ export function PaymentMethodSelector({
   oceanBlocked,
   oceanAdvisory,
   oceanLimitNotice,
+  billingCountry,
+  hideBillingForm = false,
+  fallbackNotice = null,
+  onMethodFallback,
   billingAddress,
   onChangeBillingAddress,
   billingErrors = {},
@@ -92,7 +114,9 @@ export function PaymentMethodSelector({
     setApplePayChecked(true)
   }, [])
 
-  const countryCode = (billingAddress.country_code || 'US').toUpperCase()
+  const countryCode = (
+    (billingCountry ?? billingAddress?.country_code ?? '').trim() || 'US'
+  ).toUpperCase()
   const stateRequired = countryCode === 'US' || countryCode === 'CA'
   const applePayHosted = paymentPolicy ? paymentPolicy.applepay_hosted : true
   const hideApplePayForIosIab =
@@ -117,10 +141,42 @@ export function PaymentMethodSelector({
     )
     if (currentStillSelectable) return
     const fallback = resolveFallbackCardProvider(resolvedChannels)
-    if (fallback && fallback !== selectedProvider) {
-      onSelectProvider(fallback)
+    const normalizedCurrency = currencyCode.trim().toUpperCase()
+    const installmentCountryDisqualified =
+      (selectedProvider === 'klarna' || selectedProvider === 'afterpay') &&
+      Boolean(paymentPolicy) &&
+      paymentPolicy?.methods?.[selectedProvider]?.enabled === true &&
+      !paymentPolicy.ocean_sandbox &&
+      !oceanBlocked &&
+      (paymentPolicy.installment_currencies ?? [])
+        .map((c) => c.trim().toUpperCase())
+        .includes(normalizedCurrency) &&
+      !(paymentPolicy.installment_countries ?? [])
+        .map((c) => c.trim().toUpperCase())
+        .includes(countryCode)
+
+    if (installmentCountryDisqualified) {
+      onMethodFallback?.({
+        from: selectedProvider,
+        to: fallback,
+        reason: 'billing_country',
+        countryCode,
+      })
     }
-  }, [applePayChecked, resolvedChannels, selectedProvider, onSelectProvider])
+    if (fallback && fallback !== selectedProvider) {
+      onSelectProvider(fallback, { isFallback: true })
+    }
+  }, [
+    applePayChecked,
+    resolvedChannels,
+    selectedProvider,
+    onSelectProvider,
+    onMethodFallback,
+    paymentPolicy,
+    oceanBlocked,
+    currencyCode,
+    countryCode,
+  ])
 
   const channelMeta: Record<
     PaymentCardChannel,
@@ -128,6 +184,7 @@ export function PaymentMethodSelector({
       logoProvider: string
       title: string
       subtitle: string
+      detailNote: string
       badge?: string
       unavailableLabel?: string
     }
@@ -136,29 +193,36 @@ export function PaymentMethodSelector({
       logoProvider: 'pp_paypal_paypal',
       title: 'PayPal',
       subtitle: 'Pay in full or Pay in 4 with PayPal',
+      detailNote: 'Continue to PayPal to complete your payment securely.',
       badge: oceanBlocked || oceanAdvisory ? 'Recommended' : undefined,
     },
     ocean_card: {
       logoProvider: 'pp_oceanpayment_oceanpayment',
       title: 'Credit or Debit Card',
       subtitle: 'Visa, Mastercard, and American Express',
+      detailNote:
+        'Continue to our secure card payment page to enter your card details.',
       unavailableLabel: oceanBlocked ? 'Over Card Limit' : undefined,
     },
     ocean_applepay: {
       logoProvider: 'pp_oceanpayment-applepay_oceanpayment',
       title: 'Apple Pay',
       subtitle: 'Pay securely with Apple Pay',
+      detailNote:
+        'Continue to complete payment with Apple Pay on a compatible Apple device.',
       unavailableLabel: oceanBlocked ? 'Over Card Limit' : undefined,
     },
     klarna: {
       logoProvider: 'pp_oceanpayment-klarna_oceanpayment',
       title: 'Klarna',
       subtitle: '4 interest-free payments or flexible monthly plans',
+      detailNote: 'Continue with Klarna to view your payment options.',
     },
     afterpay: {
       logoProvider: 'pp_oceanpayment-afterpay_oceanpayment',
       title: 'Afterpay',
       subtitle: '4 interest-free payments over 6 weeks',
+      detailNote: 'Continue with Afterpay to view your payment options.',
     },
   }
 
@@ -173,9 +237,14 @@ export function PaymentMethodSelector({
     (m) => m.id === selectedProvider && !m.blocked
   )
   const showBillingForm =
-    selectedMethodIsAvailable && isOceanProvider(selectedProvider) && !oceanBlocked
+    !hideBillingForm &&
+    Boolean(billingAddress && onChangeBillingAddress) &&
+    selectedMethodIsAvailable &&
+    isOceanProvider(selectedProvider) &&
+    !oceanBlocked
 
   const updateField = (key: keyof BillingAddressInput, value: string) => {
+    if (!billingAddress || !onChangeBillingAddress) return
     onChangeBillingAddress({ ...billingAddress, [key]: value })
   }
 
@@ -188,12 +257,18 @@ export function PaymentMethodSelector({
       {oceanBlocked ? (
         <Alert variant="warning" title="Single-Transaction Card Limit Reached">
           {oceanLimitNotice ||
-            'Your current payment total exceeds the single-transaction limit for Credit Card and Apple Pay. Please complete checkout with PayPal (including Pay Later inside PayPal) or adjust your selection.'}
+            'Your current payment total exceeds the single-transaction limit for Credit Card, Apple Pay, and installment options. Please complete checkout with PayPal (including Pay Later inside PayPal) or adjust your selection.'}
         </Alert>
       ) : oceanAdvisory ? (
         <Alert variant="info" title="PayPal Recommended for Higher-Value Totals">
           {oceanAdvisory}
         </Alert>
+      ) : null}
+
+      {fallbackNotice ? (
+        <div data-testid="card-method-fallback-notice">
+          <Alert variant="info">{fallbackNotice}</Alert>
+        </div>
       ) : null}
 
       {!hasSelectableMethod ? (
@@ -208,6 +283,69 @@ export function PaymentMethodSelector({
           const isSelected = selectedProvider === method.id
           const isDisabled = disabled || Boolean(method.blocked)
 
+          if (checkout) {
+            return (
+              <div
+                key={method.id}
+                data-selected={isSelected}
+                className={
+                  isSelected
+                    ? 'relative rounded-lg outline-1 outline-[#111] -outline-offset-1 bg-white'
+                    : 'bg-white'
+                }
+              >
+                <button
+                  type="button"
+                  data-testid={`card-payment-method-${method.id}`}
+                  disabled={isDisabled}
+                  onClick={() => onSelectProvider(method.id)}
+                  aria-pressed={isSelected}
+                  className="block w-full text-left p-3 sm:p-4 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer hover:bg-[#F7F6F3]"
+                >
+                  <div className="flex items-start gap-3">
+                    <span
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                        isSelected
+                          ? 'border-[#0B0B0B] bg-[#0B0B0B]'
+                          : 'border-[#A3A3A3] bg-white'
+                      }`}
+                    >
+                      {isSelected ? (
+                        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                      ) : null}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm sm:text-base font-medium text-[#111111]">
+                          {method.title}
+                        </span>
+                        {method.badge ? (
+                          <Badge variant={oceanBlocked || oceanAdvisory ? 'dark' : 'neutral'}>
+                            {method.badge}
+                          </Badge>
+                        ) : null}
+                        {method.unavailableLabel ? (
+                          <Badge variant="neutral">{method.unavailableLabel}</Badge>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-xs text-[#595959] leading-relaxed">
+                        {method.subtitle}
+                      </p>
+                    </div>
+                    <span className="shrink-0" aria-hidden="true">
+                      <InstallmentBadge provider={method.logoProvider} compact />
+                    </span>
+                  </div>
+                </button>
+                {hideBillingForm && isSelected && !method.blocked ? (
+                  <p className="px-3 sm:px-4 pb-3.5 pl-10 sm:pl-11 text-xs sm:text-sm text-[#595959] leading-relaxed">
+                    {method.detailNote}
+                  </p>
+                ) : null}
+              </div>
+            )
+          }
+
           return (
             <button
               key={method.id}
@@ -216,15 +354,12 @@ export function PaymentMethodSelector({
               disabled={isDisabled}
               onClick={() => onSelectProvider(method.id)}
               aria-pressed={isSelected}
-              className={checkout ? (
-                'block w-full text-left p-3 sm:p-4 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' +
-                (isSelected ? 'relative rounded-lg outline-1 outline-[#111] -outline-offset-1' : 'hover:bg-[#fafafa]')
-              ) : `w-full text-left rounded-xl border p-4 transition-all ${
+              className={`w-full text-left rounded-xl border p-4 transition-all ${
                 isSelected
-                  ? 'border-[#0B0B0B] bg-[#F6F6F6] ring-1 ring-[#0B0B0B]'
+                  ? 'border-[#0B0B0B] bg-[#F7F6F3] ring-1 ring-[#0B0B0B]'
                   : isDisabled
-                    ? 'border-[#E5E5E5] bg-[#F6F6F6]/70 opacity-60 cursor-not-allowed'
-                    : 'border-[#E5E5E5] bg-white hover:border-[#0B0B0B] cursor-pointer'
+                    ? 'border-[#E5E2DC] bg-[#F7F6F3] opacity-60 cursor-not-allowed'
+                    : 'border-[#E5E2DC] bg-white hover:border-[#0B0B0B] cursor-pointer'
               }`}
             >
               <div className="flex items-start gap-3">
@@ -241,7 +376,7 @@ export function PaymentMethodSelector({
                 </span>
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className={checkout ? 'text-sm sm:text-base font-medium' : 'text-sm font-semibold text-[#0B0B0B]'}>
+                    <span className="text-sm font-semibold text-[#0B0B0B]">
                       {method.title}
                     </span>
                     {method.badge ? (
@@ -272,8 +407,8 @@ export function PaymentMethodSelector({
         </p>
       ) : null}
 
-      {showBillingForm ? (
-        <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6]/75 p-4 sm:p-5 space-y-4">
+      {showBillingForm && billingAddress ? (
+        <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-4 sm:p-5 space-y-4">
           <div>
             <h4 className="text-sm font-semibold text-[#0B0B0B]">
               Cardholder Billing Details

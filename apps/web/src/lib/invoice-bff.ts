@@ -521,6 +521,7 @@ export async function proxyInvoicePayment(
         ? parsed.body.provider_id.trim()
         : '',
     payment_version: parsed.body.payment_version,
+    terms_accepted: parsed.body.terms_accepted === true,
     email:
       typeof parsed.body.email === 'string'
         ? parsed.body.email.trim().toLowerCase()

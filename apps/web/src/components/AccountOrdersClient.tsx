@@ -5,12 +5,10 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { UnifiedOrdersContent } from './account/AccountStandardOrdersClient'
 import { PaymentRequests } from './account/PaymentRequests'
-import { ArrowRight, Gem, History, Link2, ShoppingBag } from 'lucide-react'
+import { Gem, Link2, ShoppingBag } from 'lucide-react'
 import {
   describeAccountError,
   fetchBffCustomOrders,
-  fetchStudioOrders,
-  type StudioOrder,
 } from '@/lib/account-api'
 import { StoreApiError, type PublicCustomOrder } from '@/lib/store-api'
 import {
@@ -57,53 +55,6 @@ function statusBadge(order: PublicCustomOrder): {
     label: labels[order.current_stage - 1] ?? 'In Studio',
     variant: 'success',
   }
-}
-
-function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
-  const [visible, setVisible] = useState(PAGE_SIZE)
-  return (
-    <section aria-label="Past custom orders" className="space-y-4">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {orders.slice(0, visible).map(order => (
-          <Link key={order.order_no} href={'/account/custom-orders/studio/' + encodeURIComponent(order.order_no)}
-            prefetch={false}
-            className="group flex min-w-0 flex-col gap-4 rounded-xl border border-[#E5E5E5] bg-white p-5 transition-colors hover:border-[#999] focus-visible:outline-2 focus-visible:outline-offset-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold tracking-wider text-[#595959] break-all">
-                Order #{order.order_no}
-              </span>
-              {order.status && <Badge variant="neutral">{order.status}</Badge>}
-            </div>
-            <div className="flex items-center gap-4">
-              {order.preview_url && (
-                <img src={order.preview_url} alt="" loading="lazy" referrerPolicy="no-referrer"
-                  className="h-20 w-20 shrink-0 rounded-lg object-cover" />
-              )}
-              <div className="min-w-0 space-y-1.5">
-                <h3 className="text-base font-semibold break-words">{order.title || 'Custom jewelry'}</h3>
-                {order.total_cents !== null && order.total_cents > 0 && (
-                  <p className="text-sm text-[#595959]">
-                    {order.paid_cents !== null ? (
-                      <>Paid <strong className="text-[#0D0D0D]"><MoneyText cents={order.paid_cents} /></strong> of{' '}</>
-                    ) : 'Total '}
-                    <MoneyText cents={order.total_cents} />
-                  </p>
-                )}
-              </div>
-            </div>
-            <span className="mt-auto flex items-center justify-end gap-2 text-sm font-medium group-hover:underline">
-              View details <ArrowRight aria-hidden size={15} />
-            </span>
-          </Link>
-        ))}
-      </div>
-      {visible < orders.length && (
-        <Button variant="secondary" size="sm" onClick={() => setVisible(n => n + PAGE_SIZE)}>
-          Show more orders
-        </Button>
-      )}
-    </section>
-  )
 }
 
 function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
@@ -441,56 +392,6 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           ) : null}
         </div>
       ) : null}
-
-
-    </div>
-  )
-}
-
-function PastOrders({ ctx }: { ctx: AccountShellContext }) {
-  const { customer, redirectToLogin } = ctx
-  const [studioOrders, setStudioOrders] = useState<StudioOrder[]>([])
-  const [studioLoading, setStudioLoading] = useState(true)
-  const [studioError, setStudioError] = useState<string | null>(null)
-  const [studioRefresh, setStudioRefresh] = useState(0)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    setStudioLoading(true)
-    setStudioError(null)
-    setStudioOrders([])
-    fetchStudioOrders(signal).then(rows => {
-      if (!signal.aborted) setStudioOrders(rows)
-    }).catch(err => {
-      if (signal.aborted) return
-      if (err instanceof StoreApiError && err.status === 401) {
-        redirectToLogin('expired')
-        return
-      }
-      if (err instanceof StoreApiError && err.code === 'STUDIO_EMAIL_VERIFICATION_REQUIRED') {
-        setStudioError('Sign out and sign in with an email code to view past custom orders.')
-      } else if (err instanceof StoreApiError && err.status === 409) {
-        setStudioError('Please contact us to confirm which orders belong to your account.')
-      } else {
-        setStudioError('We couldn’t load past custom orders. Select Refresh to try again.')
-      }
-    }).finally(() => {
-      if (!signal.aborted) setStudioLoading(false)
-    })
-    return () => controller.abort()
-  }, [customer.id, redirectToLogin, studioRefresh])
-
-  return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-base font-semibold">Past Custom Orders</h2>
-        <Button variant="secondary" size="sm" loading={studioLoading} onClick={() => setStudioRefresh(n => n + 1)}>Refresh</Button>
-      </div>
-      {studioError ? <Alert variant="warning">{studioError}</Alert> :
-        studioLoading ? <p role="status">Loading past custom orders…</p> :
-        studioOrders.length ? <StudioOrderList orders={studioOrders} /> :
-        <Card padding="lg" className="text-center text-sm">No past custom orders found.</Card>}
     </div>
   )
 }
@@ -499,7 +400,6 @@ const categories = [
   { key: 'custom', label: 'Custom Orders', icon: Gem },
   { key: 'cart', label: 'Cart Orders', icon: ShoppingBag },
   { key: 'payments', label: 'Payment Links', icon: Link2 },
-  { key: 'history', label: 'Past Custom Orders', icon: History },
 ] as const
 
 function MyOrders({ ctx }: { ctx: AccountShellContext }) {
@@ -508,11 +408,11 @@ function MyOrders({ ctx }: { ctx: AccountShellContext }) {
   return (
     <div className="space-y-6">
       <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">My Orders</h1>
-      <nav aria-label="Order categories" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+      <nav aria-label="Order categories" className="grid grid-cols-3 gap-2">
         {categories.map(({ key, label, icon: Icon }) => (
           <Link key={key} href={key === 'custom' ? '/account/custom-orders' : '/account/custom-orders?tab=' + key}
             scroll={false} prefetch={false} aria-current={key === selected.key ? 'page' : undefined}
-            className={`flex items-center justify-center gap-2 rounded-xl border px-2 py-3.5 text-center text-xs sm:text-sm font-medium transition-colors ${
+            className={`flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl border px-1 py-3 text-center text-xs sm:flex-row sm:gap-2 sm:px-2 sm:py-3.5 sm:text-sm font-medium transition-colors ${
               key === selected.key ? 'border-[#0D0D0D] bg-[#0D0D0D] text-white' :
                 'border-[#E5E5E5] text-[#595959] hover:border-[#0D0D0D] hover:text-[#0D0D0D]'
             }`}>
@@ -522,7 +422,6 @@ function MyOrders({ ctx }: { ctx: AccountShellContext }) {
       </nav>
       <section key={selected.key} aria-label={selected.label} className="space-y-6">
         {selected.key === 'custom' && <CustomOrdersContent ctx={ctx} />}
-        {selected.key === 'history' && <PastOrders ctx={ctx} />}
         {selected.key === 'cart' && <UnifiedOrdersContent ctx={ctx} fixedKind="standard" />}
         {selected.key === 'payments' && (
           <>

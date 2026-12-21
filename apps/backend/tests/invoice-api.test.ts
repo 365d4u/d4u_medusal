@@ -121,9 +121,21 @@ test('Medusa invoice routes resolve both link formats without consulting custome
 
   await t.test('Both routes use server amounts, version fencing, provider paths, payer IP and payment-link audits', async () => {
     const paypal = 'pp_paypal_paypal', ocean = 'pp_oceanpayment_oceanpayment'
-    const payment = { provider_id:paypal, payment_version:0, email:'buyer@example.test', ip_address:'192.0.2.33',
-      shipping_address:{first_name:'Ada',last_name:'Test',address_1:'Main',city:'LA',country_code:'US',phone:'123456'},
+    const payment = { provider_id:paypal, payment_version:0, email:'buyer@example.test', ip_address:'192.0.2.33',terms_accepted:true,
+      shipping_address:{first_name:'Ada',last_name:'Test',address_1:'Main',city:'LA',country_code:'US',province:'CA',postal_code:'90001',phone:'123456'},
       customer_id:'unrelated',amount:1 }
+    for (const missing of [
+      {email:''}, {email:'a@b@c.test'}, {email:['buyer@example.test']}, {shipping_address:{}},
+      {terms_accepted:false}, {terms_accepted:undefined}, {terms_accepted:'true'},
+      {same_address:false}, {same_address:false,billing_address:{...payment.shipping_address,province:''}},
+      {same_address:false,billing_address:{...payment.shipping_address,postal_code:'  '}},
+      ...Object.keys(payment.shipping_address).map(key => ({shipping_address:{...payment.shipping_address,[key]:'  '}})),
+    ]) {
+      const error = await request(path + '/payment',400,{...payment,...missing})
+      assert.equal(error.type,'invalid_data')
+    }
+    assert.equal(sessions.length,0)
+    assert.deepEqual((await db.query('SELECT session_id FROM d4u_payment_contact')).rows,[])
     const selected = await request(path + '/method',200,{provider_id:ocean,payment_version:0})
     assert.deepEqual(selected.invoice.payment_choice,{provider_id:ocean,version:1})
     await request(path + '/payment',400,payment)

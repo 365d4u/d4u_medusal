@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { decode } from 'jsonwebtoken'
 import { PGlite } from '@electric-sql/pglite'
@@ -22,7 +22,7 @@ test('chat input excludes arbitrary identity and source fields', () => {
   }
 })
 
-test('chat history scopes every page to a verified email, its CRM customer and the storefront workspace', async t => {
+async function chatFixture(t: TestContext) {
   const db = new PGlite()
   t.after(()=>db.close())
   await db.exec(`
@@ -64,6 +64,39 @@ test('chat history scopes every page to a verified email, its CRM customer and t
     UPDATE messages SET system_event='event' WHERE id=44;
     UPDATE messages SET kind='note' WHERE id=45;
   `)
+  return db
+}
+
+test('Instagram threads keep their public business handles when the latest message changes the order', async t => {
+  const db = await chatFixture(t)
+  const source: ChatSources = {crmId:async()=> '84001',crm:db,workspace:'1'}
+  await db.exec(`
+    INSERT INTO channel_accounts VALUES (1,1,'instagram'),(5,1,'instagram'),(6,1,'instagram'),(9,1,'instagram');
+    INSERT INTO channel_conversations SELECT 69000+id,84001,id,1,'instagram',NULL
+      FROM channel_accounts WHERE id IN (1,5,6,9);
+    INSERT INTO messages(id,channel_conversation_id,text_body,timeline_at)
+      SELECT id,id,'chat-'||id,'2026-09-01 12:00Z'::timestamptz + channel_account_id * interval '1 day'
+      FROM channel_conversations WHERE id>=69000;
+  `)
+  const first = await chatHistory(user,{},source)
+  assert.deepEqual(first.threads.map(row=>row.instagram_handle),
+    ['365d4u_ada','365d4u_women','custom365d','365d4u',null,null])
+  const main = first.threads[2]
+  assert.deepEqual(Object.keys(main).sort(),['channel','instagram_handle','key','last_at'])
+  assert.equal(main.last_at,'2026-09-06T12:00:00.000Z')
+  await db.exec(`INSERT INTO messages(id,channel_conversation_id,text_body,timeline_at)
+    VALUES (70000,69005,'latest','2026-09-14 12:00Z')`)
+  const updated = await chatHistory(user,{thread:main.key},source)
+  assert.deepEqual(updated.threads[0],{...main,last_at:'2026-09-14T12:00:00.000Z'})
+  assert.equal(updated.messages.at(-1)?.text,'latest')
+  await db.exec(`UPDATE channel_accounts SET workspace_id=2 WHERE id=5;
+    UPDATE channel_conversations SET workspace_id=2 WHERE channel_account_id=5;`)
+  const other = await chatHistory(user,{}, {...source,workspace:'2'})
+  assert.equal(other.threads[0].instagram_handle,null)
+})
+
+test('chat history scopes every page to a verified email, its CRM customer and the storefront workspace', async t => {
+  const db = await chatFixture(t)
   const source: ChatSources = {
     crmId: async email => email === user.email ? '84001' : email === 'notuser@example.test' ? '84002' : null,
     crm: db, workspace:'1',

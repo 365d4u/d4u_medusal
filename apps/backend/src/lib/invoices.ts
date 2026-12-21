@@ -184,10 +184,15 @@ export async function updateInvoiceContact(scope:any,record:any,input:any,actor:
 }
 export function cleanInvoiceAddress(input:any){
   const address:any={}
-  for(const field of ["first_name","last_name","address_1","address_2","city","province","postal_code","country_code","phone"]){address[field]=String(input?.[field]||"").trim();if(address[field].length>200)throw invalid("Address fields must be 200 characters or fewer.")}
+  for(const field of ["first_name","last_name","address_1","address_2","city","province","postal_code","country_code","phone"]){
+    address[field]=typeof input?.[field]==='string'?input[field].trim():''
+    if(address[field].length>200)throw invalid("Address fields must be 200 characters or fewer.")
+  }
   if(["first_name","last_name","address_1","city","country_code","phone"].some(k=>!address[k]))throw invalid("Please complete your name, street, city, country and phone.")
   address.country_code=address.country_code.toLowerCase()
   if(!/^[a-z]{2}$/.test(address.country_code))throw invalid("Select a valid country.")
+  if(['us','ca'].includes(address.country_code)&&(!address.province||!address.postal_code))
+    throw invalid('Please complete the state or province and postal code.')
   return address
 }
 export function invoicePaymentChoice(record:any,order:any){
@@ -266,8 +271,9 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     await assertMethodEnabled(provider)
     checkInvoiceLimit(provider,record,order)
     assertInvoiceChoice(invoicePaymentChoice(record,order),input)
-    const shipping=cleanInvoiceAddress(input.shipping_address),billing=input.same_address!==false?shipping:cleanInvoiceAddress(input.billing_address),email=String(input.email||"").trim().toLowerCase()
-    if(email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email))throw invalid("Enter a valid email address.")
+    const shipping=cleanInvoiceAddress(input.shipping_address),billing=input.same_address!==false?shipping:cleanInvoiceAddress(input.billing_address)
+    const email=typeof input.email==='string'?input.email.trim().toLowerCase():''
+    if(!validInvoiceEmail(email))throw invalid("Enter a valid email address.")
     const freeze=(sessionId:string)=>freezePaymentContact(db(),{session_id:sessionId,collection_id:record.payment_collection_id,
       provider_id:provider,target_type:'invoice',target_id:order.id,payment_version:String(record.payment_version||0),
       customer_id:order.customer_id,owner_email:order.email,email,shipping_address:shipping,billing_address:billing,
