@@ -1316,7 +1316,7 @@ export async function fetchStudioOrder(orderNo: string, signal?: AbortSignal): P
 }
 
 export type ChatChannel = 'instagram' | 'whatsapp' | 'imessage' | 'facebook' | 'email' | 'apple_messages'
-export type ChatThread = { key: string; channel: ChatChannel; last_at: string }
+export type ChatThread = { key: string; channel: ChatChannel; instagram_handle: string | null; last_at: string }
 export type ChatEntry = {
   side: 'customer' | 'support'
   media?: { key: string; type: 'image' | 'video' }[]
