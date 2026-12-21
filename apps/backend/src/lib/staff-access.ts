@@ -10,6 +10,8 @@ export const STAFF_PAGES = [
   {id:'reviews',label:'Store reviews',paths:['/reviews'],api:['store-management/reviews']},
   {id:'product-reviews',label:'Product comments',paths:['/product-reviews'],api:['store-management/product-reviews']},
   {id:'store-settings',label:'Store settings',paths:['/settings/store-settings','/store-settings'],api:['store-management/payments','store-management/payment-connections','store-management/website']},
+  // No prefix grants. The two methods on this resource are matched exactly below.
+  {id:'contact-channels-edit',label:'Edit contact channels',paths:['/settings/contact-channels'],api:[]},
   {id:'invoices',label:'Invoices',paths:['/order-center','/invoices'],api:['invoices']},
   {id:'custom-orders',label:'Custom orders',paths:['/custom-orders'],api:['custom-orders','payment-cards']},
   {id:'orders',label:'Orders',paths:['/order-center','/orders','/draft-orders','/order-management','/legacy-orders'],api:['orders','draft-orders','order-management','legacy-orders']},
@@ -92,7 +94,12 @@ export async function hasFinanceAccess(req: any) {
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   if(grant.super_admin)return true
-  const clean=path.split('?')[0].replace(/\/+$/,'')
+  const resource=path.split('?')[0]
+  if (resource==='/admin/store-management/contact-channels') {
+    const edit=grant.pages.includes('contact-channels-edit')
+    return (method==='GET' && (edit || grant.pages.includes('store-settings'))) || (method==='POST' && edit)
+  }
+  const clean=resource.replace(/\/+$/,'')
   if (/^\/admin\/custom-orders\/product-specs(?:\/[^/]+)?$/.test(clean)) {
     const products = grant.pages.includes('products')
     const custom = grant.pages.includes('custom-orders')
@@ -122,7 +129,9 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (method==='POST' && /^\/admin\/store-management\/(?:payment-connections|payment-policy|payments)$/.test(clean))
     return financeGrant(grant)
   // No broad /admin GET grant: unknown endpoints and new plugins fail closed.
-  if(method==='GET'&&['/admin/users/me','/admin/staff-access/me','/admin/feature-flags','/admin/stores','/admin/regions','/admin/currencies','/admin/countries','/admin/sales-channels'].includes(clean))return true
+  if(method==='GET'&&['/admin/users/me','/admin/staff-access/me'].includes(clean))return true
+  if(method==='GET'&&grant.pages.length===1&&grant.pages[0]==='contact-channels-edit')return false
+  if(method==='GET'&&['/admin/feature-flags','/admin/stores','/admin/regions','/admin/currencies','/admin/countries','/admin/sales-channels'].includes(clean))return true
   if(method==='GET')return STAFF_PAGES.some(p=>grant.pages.includes(p.id)&&p.api.some(prefix=>clean==='/admin/'+prefix||clean.startsWith('/admin/'+prefix+'/')))
   if(grant.pages.includes('custom-orders')){
     if(method==='PATCH' && /^\/admin\/custom-orders\/[^/]+$/.test(clean))return true

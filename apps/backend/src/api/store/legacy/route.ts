@@ -3,7 +3,7 @@ import { Modules } from "@medusajs/framework/utils"
 import { LEGACY_CONTENT } from "../../../modules/legacy-content"
 
 import {legacyCategories} from '../../../lib/legacy-categories'
-import {readPublicHomepageSettings} from '../../../lib/homepage-settings'
+import {readLegacyHomepage} from '../../../lib/contact-channels'
 import {popularity} from '../../../modules/legacy-content/product-favorites'
 import {projectStoreProduct,storeProductDataById} from '../../../lib/store-product-pricing'
 import {comparePrice,priceAmount} from '../../../lib/storefront-pricing'
@@ -20,12 +20,12 @@ function legacyPrice(value: unknown) {
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const action = String(req.query.action || "")
-  const content: any = req.scope.resolve(LEGACY_CONTENT)
-  const getContent = async (key: string) => (await content.listContentRecords({ key }))[0]?.payload
   if (action === "homepage_settings") {
     res.setHeader('Cache-Control', 'no-store')
-    return res.json(readPublicHomepageSettings(await getContent(action)))
+    return res.json(await readLegacyHomepage())
   }
+  const content: any = req.scope.resolve(LEGACY_CONTENT)
+  const getContent = async (key: string) => (await content.listContentRecords({ key }))[0]?.payload
   if (["all_tags", "store", "feishu_daily_shipments", "waterfall_ads", "global_policies"].includes(action)) {
     return res.json(await getContent(action) || {})
   }

@@ -126,11 +126,15 @@ export function assigned(role: StaffRole, openId: string) {
   return role.subjects.some(s => s.type === 'person' && s.id === openId)
 }
 
+// Direct and role grants use the same exact allowlist. In particular,
+// contact-channels-edit never expands into store-settings or a finance role.
+const knownPermissions = new Set<StaffPermission>(STAFF_PERMISSION_CODES)
+
 export function effective(directory: Directory, person: Person): StaffEffectiveAccess {
   const sources: StaffEffectiveAccess['sources'] = {}
   const isSuperAdmin = person.status !== 'departed' && person.directGrant.isSuperAdmin
   function add(codes: readonly StaffPermission[], source: StaffPermissionSource) {
-    for (const code of codes) if (STAFF_PERMISSION_CODES.includes(code)) (sources[code] ??= []).push(source)
+    for (const code of codes) if (knownPermissions.has(code)) (sources[code] ??= []).push(source)
   }
   if (isSuperAdmin) add(STAFF_PERMISSION_CODES,{ type:'super_admin' })
   if (person.status === 'active' || isSuperAdmin) {

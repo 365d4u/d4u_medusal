@@ -1,3 +1,8 @@
+import { isDeepStrictEqual } from 'node:util'
+import {
+  DEFAULT_CONTACT_CHANNELS_SETTINGS, formatContactPhoneDisplay, normalizeContactPhone,
+  validateContactChannelsSettings, validateContactPool,
+} from '../shared/contracts/contact-channels'
 import { bad, validateWebsiteContent } from './store-management'
 
 type Document = Record<string, unknown>
@@ -49,24 +54,8 @@ function isDocument(value: unknown): value is Document {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-export function normalizeSmsPhone(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  if (!trimmed.startsWith('+')) return null
-  const rest = trimmed.slice(1)
-  if (!/^[\d\s().-]+$/.test(rest)) return null
-  const digits = rest.replace(/[\s().-]+/g, '')
-  if (!/^[1-9]\d{6,14}$/.test(digits)) return null
-  return `+${digits}`
-}
-
-export function formatSmsPhoneDisplay(e164: string): string {
-  const usMatch = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164)
-  if (usMatch) {
-    return `+1 (${usMatch[1]}) ${usMatch[2]}-${usMatch[3]}`
-  }
-  return e164
-}
+export const normalizeSmsPhone = normalizeContactPhone
+export const formatSmsPhoneDisplay = formatContactPhoneDisplay
 
 export function validateSmsRotationConfig(raw: unknown): SmsRotationConfig {
   if (!isDocument(raw)) {
@@ -228,7 +217,7 @@ function normalizeStoredSmsRotation(raw: unknown): SmsRotationConfig {
 
 export function projectPublicSmsRotation(config: SmsRotationConfig): PublicSmsRotationConfig {
   const activeNumbers: PublicSmsRotationEntry[] = config.numbers
-    .filter(entry => entry.enabled === true)
+    .filter(entry => config.enabled === true && entry.enabled === true)
     .map(entry => ({
       id: entry.id,
       phone: entry.phone,
@@ -259,14 +248,99 @@ export function readHomepageSettings(value: unknown) {
   return envelope ? { ...envelope, data: settings } : settings
 }
 
-export function readPublicHomepageSettings(value: unknown) {
+const contactKeys = ['crisp_enabled', 'sms_rotation'] as const
+
+// Validate the raw private source before any tolerant legacy normalization can
+// discard a duplicate, disabled row or staff remark. Reads never seed the hub.
+export function inheritedContactChannels(raw: unknown) {
+  const value = structuredClone(DEFAULT_CONTACT_CHANNELS_SETTINGS)
+  const warnings: string[] = []
+  const page = isDocument(raw) ? raw : {}
+  if ((raw !== undefined && !isDocument(raw)) || (Object.hasOwn(page, 'data') && !isDocument(page.data)))
+    warnings.push('Malformed homepage settings or data wrapper.')
+  const { envelope, fields } = parts(page)
+  for (const key of contactKeys) {
+    if (envelope && Object.hasOwn(page, key) && !isDeepStrictEqual(page[key], fields[key]))
+      warnings.push('Conflicting root and nested ' + key + '.')
+  }
+  if (Object.hasOwn(fields, 'crisp_enabled') && typeof fields.crisp_enabled !== 'boolean')
+    warnings.push('Invalid crisp_enabled.')
+  value.crisp.enabled = fields.crisp_enabled === true
+  if (Object.hasOwn(fields, 'sms_rotation')) {
+    const sms = fields.sms_rotation
+    try {
+      const pool = isDocument(sms) ? { cookie_days: SMS_ROTATION_DEFAULT_COOKIE_DAYS, ...sms } : sms
+      value.sms.pool = validateContactPool(pool, 'sms_rotation', true)
+    } catch {
+      warnings.push('Invalid sms_rotation. Review all rows before adoption.')
+      // Show recoverable entries privately, but never publish a partial pool.
+      const recovered = normalizeStoredSmsRotation(sms)
+      value.sms.pool = { ...recovered, numbers: recovered.numbers.map(row => ({
+        ...row, display: row.display || formatSmsPhoneDisplay(row.phone),
+      })) }
+    }
+  }
+  return { value, adoption_warning: warnings.length ? warnings.join(' ') : null }
+}
+
+// Keep the frozen legacy fields byte-for-byte even when a client sends back
+// the normalized website GET document. Discard identical carry-along values.
+export function mergeAdoptedHomepage(stored: unknown, incoming: unknown) {
+  if (!isDocument(incoming) || (Object.hasOwn(incoming, 'data') && !isDocument(incoming.data)))
+    throw bad('Invalid homepage settings.')
+  const current = isDocument(stored) && Object.keys(stored).length ? stored : { data: {} }
+  const original = parts(current).fields
+  const normalized = parts(readHomepageSettings(stored)).fields
+  const patch = parts(incoming)
+  const updates = { ...patch.fields }
+  if (Object.hasOwn(updates, 'data')) throw bad('Invalid nested homepage settings.')
+  for (const key of contactKeys) {
+    for (const source of patch.envelope ? [incoming, patch.fields] : [incoming]) {
+      if (Object.hasOwn(source, key) && !isDeepStrictEqual(source[key], original[key]) &&
+          !isDeepStrictEqual(source[key], normalized[key])) return null
+    }
+    delete updates[key]
+  }
+  return validateWebsiteContent(isDocument(current.data)
+    ? { ...current, ...patch.envelope, data: { ...current.data, ...updates } }
+    : { ...current, ...patch.envelope, ...updates })
+}
+
+// Project only the homepage sections used by the storefront. Never spread
+// private envelope siblings, malformed data or a second contact document.
+const publicSections = [
+  'top_ads', 'statement_video', 'slides', 'livestream', 'categories', 'videos',
+  'live_ad', 'collections', 'hot_tags', 'hero_title', 'hero_subtitle',
+]
+
+export function readPublicHomepageSettings(value: unknown, hub?: unknown) {
   const current = isDocument(value) && Object.keys(value).length ? value : { data: {} }
   const { envelope, fields } = parts(current)
-  const settings: Document = { ...fields, crisp_enabled: fields.crisp_enabled === true }
-  if (Object.hasOwn(fields, 'sms_rotation') && fields.sms_rotation !== undefined) {
+  const settings: Document = { crisp_enabled: fields.crisp_enabled === true }
+  for (const key of publicSections) if (Object.hasOwn(fields, key)) settings[key] = fields[key]
+  if (hub !== undefined) {
+    try {
+      const { crisp, sms } = validateContactChannelsSettings(hub)
+      settings.crisp_enabled = crisp.enabled
+      settings.sms_rotation = projectPublicSmsRotation({ ...sms.pool, enabled: sms.visible && sms.pool.enabled })
+    } catch {
+      // A corrupt hub must never reactivate an old destination or chat flag.
+      settings.crisp_enabled = false
+      settings.sms_rotation = { enabled: false, cookie_days: SMS_ROTATION_DEFAULT_COOKIE_DAYS, numbers: [] }
+    }
+  } else if (!envelope && Object.hasOwn(current, 'data')) {
+    // Dropping a malformed wrapper must not make stale flat fields authoritative.
+    settings.crisp_enabled = false
+    settings.sms_rotation = { enabled: false, cookie_days: SMS_ROTATION_DEFAULT_COOKIE_DAYS, numbers: [] }
+  } else if (Object.hasOwn(fields, 'sms_rotation') && fields.sms_rotation !== undefined) {
     settings.sms_rotation = projectPublicSmsRotation(normalizeStoredSmsRotation(fields.sms_rotation))
   }
-  return envelope ? { ...envelope, data: settings } : settings
+  if (!envelope) return settings
+  return {
+    ...(typeof envelope.status === 'number' ? { status: envelope.status } : {}),
+    ...(typeof envelope.msg === 'string' ? { msg: envelope.msg } : {}),
+    data: settings,
+  }
 }
 
 export function validateHomepageUpdate(value: unknown): HomepageUpdate {
@@ -293,6 +367,17 @@ export function validateHomepageUpdate(value: unknown): HomepageUpdate {
 
 export function mergeHomepageSettings(stored: unknown, update: HomepageUpdate) {
   const current = parts(readHomepageSettings(stored))
+  // A save of unrelated homepage content must not "repair" a damaged source
+  // by writing the tolerant GET projection back over unadopted contacts.
+  if (isDocument(stored) && inheritedContactChannels(stored).adoption_warning) {
+    const patch = { ...update.fields }
+    for (const key of contactKeys) if (isDeepStrictEqual(patch[key], current.fields[key])) delete patch[key]
+    if (!contactKeys.some(key => Object.hasOwn(patch, key))) {
+      return validateWebsiteContent(isDocument(stored.data)
+        ? { ...stored, ...update.envelope, data: { ...stored.data, ...patch } }
+        : { ...stored, ...update.envelope, ...patch })
+    }
+  }
   const value = current.envelope
     ? { ...current.envelope, ...update.envelope, data: { ...current.fields, ...update.fields } }
     : { ...current.fields, ...update.envelope, ...update.fields }

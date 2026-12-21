@@ -5,6 +5,37 @@ import {database} from '../src/modules/payment-shared/security'
 import {CustomerEmailPass,resolveEmailPassAuthService} from '../src/modules/customer-emailpass'
 
 const viewer:StaffGrant={enabled:true,super_admin:false,pages:['invoices'],create_invoices:false,manage_payment_limit:false}
+test('contact editor grants only the contact resource, and store settings is read-only', () => {
+ const path='/admin/store-management/contact-channels'
+ const editor={...viewer,pages:['contact-channels-edit']}
+ const reader={...viewer,pages:['store-settings']}
+ const admin={...viewer,super_admin:true}
+ for(const method of ['GET','POST']){
+  for(const grant of [admin,editor,{...editor,pages:[...editor.pages,...reader.pages]}])
+   assert.equal(allowsStaffRequest(grant,method,path+'?v=1'),true)
+  assert.equal(allowsStaffRequest(reader,method,path),method==='GET')
+  for(const grant of [null,viewer,{...viewer,pages:['email-log']},{...viewer,pages:['orders']},
+   {...viewer,pages:[],custom_order_role:'finance' as const},{...admin,enabled:false},{...editor,enabled:false}])
+   assert.equal(allowsStaffRequest(grant,method,path),false)
+  for(const other of [path+'/',path+'/other',path+'-extra','/admin/stores','/admin/regions','/admin/store-management/website','/admin/store-management/payments',
+   '/admin/store-management/payment-policy','/admin/store-management/payment-connections','/admin/staff-access',
+   '/admin/staff-access/roles','/admin/orders','/admin/custom-orders','/admin/invoices','/admin/users'])
+   assert.equal(allowsStaffRequest(editor,method,other),false,method+' '+other)
+ }
+ for(const method of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])
+  assert.equal(allowsStaffRequest(editor,method,path),false)
+})
+test('disabled staff cannot use contact endpoints even with an editor or administrator grant',async t=>{
+ const original=process.env
+ process.env={...original,STAFF_ACCESS_ENABLED:'true',DATABASE_URL:'postgres://disabled-contact-fixture'}
+ t.after(()=>{process.env=original})
+ const grant={...viewer,enabled:false,super_admin:true,pages:['contact-channels-edit']}
+ t.mock.method(database(process.env.DATABASE_URL!),'query',async()=>({rows:[{payload:grant}]}))
+ for(const method of ['GET','POST']){
+  const req={auth_context:{actor_type:'user',actor_id:'disabled'},method,originalUrl:'/admin/store-management/contact-channels'}
+  await assert.rejects(requireStaffAccess(req,{},()=>assert.fail('unauthorized')), {type:'forbidden'})
+ }
+})
 test('Page access fails closed and view permissions never imply write or account management',()=>{
  assert.equal(allowsStaffRequest(null,'GET','/admin/invoices'),false)
  assert.equal(allowsStaffRequest(viewer,'GET','/admin/invoices?limit=20'),true)

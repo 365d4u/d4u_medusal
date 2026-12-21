@@ -1,18 +1,28 @@
 import {hasFinanceAccess} from '../../../../lib/staff-access'
 import type {MedusaRequest,MedusaResponse} from '@medusajs/framework/http'
 import {MedusaError,Modules} from '@medusajs/framework/utils'
-import {randomUUID,createHash} from 'node:crypto'
+import {randomUUID} from 'node:crypto'
 import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
 import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
-import {mergeHomepageSettings,readHomepageSettings,validateHomepageUpdate} from '../../../../lib/homepage-settings'
+import {readHomepageSettings} from '../../../../lib/homepage-settings'
+import {ContactChannelsError,readAdminContactChannels,saveContactChannels,saveHomepageSettings,websiteVersion} from '../../../../lib/contact-channels'
 import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
 import {adminProductVideo,assertDistinctProductVideos} from '../../../../lib/admin-product-video'
 const actor=(req:any)=>req.auth_context.actor_id
-// Compare the stored document before applying any read-time defaults.
-const websiteVersion=(stored:unknown)=>createHash('sha256').update(JSON.stringify(stored||{})).digest('hex')
+async function settingsResponse(res:MedusaResponse,work:()=>Promise<unknown>){
+ res.setHeader('Cache-Control','no-store')
+ try{
+  return res.json(await work())
+ }catch(error){
+  if(error instanceof ContactChannelsError)
+   return res.status(error.status).json({code:error.code,message:error.message,revision:error.revision})
+  throw error
+ }
+}
 const baselineVideo=(value:unknown)=>typeof value==='string'?value.trim():''
 export async function GET(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section
+ if(section==='contact-channels')return settingsResponse(res,readAdminContactChannels)
  res.setHeader('Cache-Control','private, no-store')
  if(section==='payments')return res.json({settings:await paymentSettings(),environment:process.env.BUSINESS_ENVIRONMENT})
  if(section==='payment-connections')return res.json({connections:redactConnections(await paymentConnections()),can_edit:await hasFinanceAccess(req),webhooks:{paypal:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/hooks/payment/paypal_paypal',ocean:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/webhooks/oceanpayment'},storefront_url:process.env.STOREFRONT_URL||''})
@@ -47,6 +57,7 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
 }
 export async function POST(req:MedusaRequest,res:MedusaResponse){
  const section=req.params.section,body=req.body as any
+ if(section==='contact-channels')return settingsResponse(res,()=>saveContactChannels(body,actor(req)))
  if(['payments','payment-policy','payment-connections'].includes(section) && !await hasFinanceAccess(req))
    return res.status(403).json({code:'FORBIDDEN'})
  if(section==='payment-connections'){
@@ -59,11 +70,13 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
  }
  if(section==='website'){
   if(!WEBSITE_CONTENT.includes(body.key))throw bad('Unsupported website section.')
+  if(body.key==='homepage_settings')return settingsResponse(res,async()=>({
+   value:await saveHomepageSettings(body.value,body.revision,actor(req))
+  }))
   const value=validateWebsiteContent(body.value)
-  const homepage=body.key==='homepage_settings'?validateHomepageUpdate(value):null
   const result=await editContent(body.key,actor(req),old=>{
    if(body.revision!==websiteVersion(old))throw bad('This section changed. Reload it first.')
-   return homepage?mergeHomepageSettings(old,homepage):value
+   return value
   })
   return res.json({value:result})
  }

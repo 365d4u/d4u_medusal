@@ -1,5 +1,6 @@
 import { REVIEW_SOURCE_PLATFORMS, reviewSourcePlatform } from '../shared/contracts/content-cli'
 import {randomUUID} from 'node:crypto'
+import type { PoolClient } from 'pg'
 import { availablePlans, installmentProvider } from '../modules/oceanpayment/installments'
 import {MedusaError} from '@medusajs/framework/utils'
 import {database} from '../modules/payment-shared/security'
@@ -14,14 +15,30 @@ export async function managementAudit(client:any,actor:string,subject:string,bef
  const name=(await client.query('SELECT d4u_invoice_actor_name($1) AS name',[actor])).rows[0]?.name||actor
  await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())`,['audit_'+randomUUID(),'admin-event:'+randomUUID(),JSON.stringify({actor,actor_name:name,subject,before,after,at:new Date().toISOString()})])
 }
-export async function editContent(key:string,actor:string,edit:(value:any,client:any)=>any){
+export async function withContentLocks<T>(keys:readonly string[],work:(client:PoolClient)=>Promise<T>){
  const client=await managementDb().connect()
  try{
-  await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[key])
+  await client.query('BEGIN')
+  for(const key of keys)await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[key])
+  const result=await work(client)
+  await client.query('COMMIT')
+  return result
+ }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
+}
+export async function upsertContent(client:PoolClient,key:string,payload:unknown){
+ const {rows}=await client.query<{key:string,payload:unknown,updated_at:Date}>(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
+   VALUES($1,$2,$3,now(),clock_timestamp()) ON CONFLICT(key) WHERE deleted_at IS NULL
+   DO UPDATE SET payload=EXCLUDED.payload,updated_at=EXCLUDED.updated_at RETURNING key,payload,updated_at`,
+   ['content_'+randomUUID(),key,JSON.stringify(payload)])
+ return rows[0]
+}
+export async function editContent(key:string,actor:string,edit:(value:any,client:any)=>any){
+ return withContentLocks([key],async client=>{
   const before=await contentRecord(key,client),after=await edit(before,client)
   await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=EXCLUDED.payload,updated_at=now()`,['content_'+randomUUID(),key,JSON.stringify(after)])
-  await managementAudit(client,actor,key,before,after);await client.query('COMMIT');return after
- }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
+  await managementAudit(client,actor,key,before,after)
+  return after
+ })
 }
 export const PAYMENT_METHODS=[{id:'pp_oceanpayment-applepay_oceanpayment',label:'ApplePay Payment'},{id:'pp_oceanpayment_oceanpayment',label:'Debit or Credit Card Payment'},{id:'pp_paypal_paypal',label:'PayPal'}]
 export async function paymentSettings(url?:string){

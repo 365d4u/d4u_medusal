@@ -458,6 +458,19 @@ test('sms_rotation rejects invalid payloads, duplicates, over-limit entries, and
   assert.equal((await store()).data.sms_rotation.numbers.length, 10)
 })
 
+test('legacy JSON suppresses dormant active rows and private duplicate fields', async t => {
+  const sms_rotation = { enabled: false, cookie_days: 91, numbers: [
+    { id: 'dormant', phone: '+44123456789', label: 'private canary', enabled: true },
+  ] }
+  const { read, store } = await fixture(t, {
+    crisp_enabled: true, sms_rotation: { ...sms_rotation, enabled: true }, crisp_website_id: 'secret',
+    data: { ...content, sms_rotation, contact_channels_settings: { sms_rotation }, actor: 'private' },
+  })
+  assert.deepEqual((await read()).value.data.sms_rotation.numbers[0].label, 'private canary')
+  assert.deepEqual(await store(), { data: { ...content, crisp_enabled: false,
+    sms_rotation: { enabled: false, cookie_days: 91, numbers: [] } } })
+})
+
 test('sms_rotation handles flat legacy records and fails closed on corrupted stored records', () => {
   const flatRaw = {
     ...content,

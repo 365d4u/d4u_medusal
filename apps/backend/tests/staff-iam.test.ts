@@ -191,7 +191,8 @@ test('IAM return paths allow queries and fragments at the app root and stay insi
 const staffTables = `CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,metadata jsonb,
   created_at timestamptz DEFAULT now(),deleted_at timestamptz);
   CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
-  CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL`
+  CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;
+  CREATE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE sql AS 'SELECT $1';`
 
 test('365D IAM with the real Medusa file router, isolated user module and PGlite',async t => {
   const original = { ...process.env }
@@ -549,7 +550,31 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     const employee = admin+'/employees', openId='open-second'
     const current = (await request(employee+'/detail',200,root,{openId},same)).data
     assert.equal(current.employee.effective.sources.orders[0].type,'person')
-    const updated = await request(employee,200,root,{openId,revision:current.revision,employee:{
+    const contacts = '/admin/store-management/contact-channels'
+    await request(contacts,403,second)
+    await request(contacts,403,second,{},same)
+    const originalSettings = (await request(contacts,200,root)).data
+    const editorRole = { ...role,permissions:['contact-channels-edit'] }
+    let revision = (await request(admin+'/roles/'+saved.role.id,200,root,
+      {revision:current.revision,role:editorRole},same,'PUT')).data.revision
+    assert.deepEqual((await request(me,200,second)).data.grant.pages,['contact-channels-edit'])
+    const inherited = (await request(contacts,200,second)).data
+    assert.deepEqual(inherited,originalSettings)
+    const published = (await request(contacts,200,second,{revision:inherited.version,value:inherited.value},same)).data
+    assert.equal(published.source,'contact_channels')
+    await request(contacts,200,root,{revision:published.version,value:published.value},same)
+    for (const path of ['website','payments','payment-connections','payment-policy'])
+      await request('/admin/store-management/'+path,403,second,{},same)
+    await request('/admin/orders',403,second,{},same)
+    await request(admin+'/roles',403,second,{},same)
+    for (const permission of ['email-log','custom_order.finance','store-settings','contact-channels-edit']) {
+      revision = (await request(employee,200,root,{openId,revision,employee:{
+        roleIds:[],directGrant:{isSuperAdmin:false,permissions:[permission]}}},same,'PUT')).data.revision
+      const edit = permission==='contact-channels-edit'
+      await request(contacts,edit || permission==='store-settings' ? 200 : 403,second)
+      await request(contacts,edit ? 200 : 403,second,{revision:published.version,value:published.value},same)
+    }
+    const updated = await request(employee,200,root,{openId,revision,employee:{
       roleIds:[],directGrant:{isSuperAdmin:false,permissions:['products']}}},same,'PUT')
     assert.deepEqual((await request(me,200,second)).data.grant.pages,['products'])
     await request(employee+'/revoke',409,root,{openId,revision:current.revision},same)
