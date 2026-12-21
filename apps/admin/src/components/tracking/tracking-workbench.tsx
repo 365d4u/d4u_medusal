@@ -5,8 +5,10 @@ import { toast } from 'sonner'
 import {
   Activity,
   AlertTriangle,
+  ArrowRightLeft,
   CheckCircle2,
   Eye,
+  Info,
   Lock,
   Radio,
   RefreshCw,
@@ -21,7 +23,6 @@ import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { formatDateTime, formatMoney } from '@/lib/format'
 import {
-  TRACKING_ADAPTERS,
   TRACKING_ENTITIES,
   TRACKING_EVENTS,
   TRACKING_ORDER_TYPES,
@@ -37,6 +38,9 @@ import {
   isTrackingEventReplayable,
   phase3Api,
   translateTrackingAdapter,
+  translateTrackingAdapterCardStatus,
+  translateTrackingAdapterNote,
+  translateTrackingBrowserNote,
   translateTrackingEntity,
   translateTrackingEventName,
   translateTrackingMode,
@@ -48,6 +52,7 @@ import {
   validateTrackingFilterInput,
   type AdminTrackingOverviewResponse,
   type StandardTrackingEventName,
+  type TrackingAdapterCard,
   type TrackingAttributionRecord,
   type TrackingEntityType,
   type TrackingOrderType,
@@ -56,7 +61,7 @@ import {
   type TrackingTimeWindow,
 } from '@/lib/phase3-api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
+import { Badge, type BadgeProps } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -107,6 +112,38 @@ const trackingForbiddenRefreshedUsers = new Set<string>()
 type PendingWriteConfirm =
   | { seq: number; kind: 'dispatch'; latestOverview: AdminTrackingOverviewResponse }
   | { seq: number; kind: 'replay'; target: ReplayTarget; latestOverview: AdminTrackingOverviewResponse }
+
+function trackingAdapterCardStatusVariant(card: TrackingAdapterCard): BadgeProps['variant'] {
+  switch (card.status) {
+    case 'active':
+      return 'success'
+    case 'test':
+      return 'info'
+    case 'dry_run':
+      return 'warning'
+    case 'unconfigured':
+      return 'warning'
+    case 'delegated':
+      return 'info'
+    case 'disabled':
+      return card.enabled ? 'destructive' : 'muted'
+  }
+}
+
+function trackingAdapterCardIconTone(card: TrackingAdapterCard): string {
+  switch (card.status) {
+    case 'active':
+      return 'text-emerald-600'
+    case 'test':
+    case 'delegated':
+      return 'text-blue-600'
+    case 'dry_run':
+    case 'unconfigured':
+      return 'text-amber-600'
+    case 'disabled':
+      return card.enabled ? 'text-red-600' : 'text-zinc-400'
+  }
+}
 
 export function TrackingWorkbench() {
   const { locale, t } = useAdminI18n()
@@ -881,8 +918,8 @@ export function TrackingWorkbench() {
                       </Badge>
                       <Badge variant={overview.test_code_configured ? 'info' : 'muted'}>
                         {overview.test_code_configured
-                          ? t('测试码已配置', 'Test Code Set')
-                          : t('未设测试码', 'No Test Code')}
+                          ? t('Zernio 测试码已配置', 'Zernio Test Code Set')
+                          : t('未设 Zernio 测试码', 'No Zernio Test Code')}
                       </Badge>
                     </div>
                   </div>
@@ -904,36 +941,331 @@ export function TrackingWorkbench() {
                     </Alert>
                   )}
 
-                  <div>
-                    <div className="mb-2.5 text-xs font-medium text-muted-foreground">
-                      {t('已对接广告与分析通道', 'Configured Ad & Analytics Channels')}
+                  <div className="space-y-3">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      {t('服务端回传通道状态', 'Server-Side Delivery Channels')}
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                      {TRACKING_ADAPTERS.map(adapter => {
-                        const enabled = overview.enabled_adapters.includes(adapter)
-                        return (
-                          <div
-                            key={adapter}
-                            className="flex items-center justify-between rounded-lg border border-border bg-muted/50 px-3.5 py-3"
-                            data-testid={`tracking-adapter-card-${adapter}`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Radio
-                                className={
-                                  enabled ? 'h-4 w-4 shrink-0 text-emerald-600' : 'h-4 w-4 shrink-0 text-zinc-400'
-                                }
-                              />
-                              <span className="truncate text-sm font-medium text-foreground">
-                                {translateTrackingAdapter(adapter, locale)}
-                              </span>
+
+                    {overview.adapter_cards && overview.adapter_cards.length > 0 ? (
+                      <div
+                        className="grid grid-cols-1 gap-3.5 lg:grid-cols-3"
+                        data-testid="tracking-adapter-cards-grid"
+                      >
+                        {overview.adapter_cards.map(card => {
+                          const statusBadgeVariant = trackingAdapterCardStatusVariant(card)
+                          const iconTone = trackingAdapterCardIconTone(card)
+
+                          if (card.key === 'zernio') {
+                            return (
+                              <div
+                                key={card.key}
+                                className="flex flex-col justify-between gap-3 rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] p-4 dark:border-border dark:bg-card"
+                                data-testid={`tracking-adapter-card-${card.key}`}
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-start gap-2 min-w-0">
+                                      <Radio className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
+                                      <div className="min-w-0">
+                                        <div className="text-sm font-semibold text-foreground leading-snug">
+                                          {t('Zernio 服务端回传', 'Zernio Server Relay')}
+                                        </div>
+                                        <div className="font-mono text-[11px] text-muted-foreground">
+                                          {card.key}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <Badge
+                                      variant={statusBadgeVariant}
+                                      data-testid={`tracking-adapter-status-${card.key}`}
+                                    >
+                                      {translateTrackingAdapterCardStatus(card.status, locale)}
+                                    </Badge>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge variant={trackingModeVariant(card.mode)} className="text-[11px]">
+                                      {t('模式：', 'Mode: ')}
+                                      {translateTrackingMode(card.mode, locale)}
+                                    </Badge>
+                                    <Badge variant={card.enabled ? 'outline' : 'muted'} className="text-[11px]">
+                                      {t('开关：', 'Flag: ')}
+                                      {card.enabled ? t('已开启', 'Enabled') : t('未开启', 'Off')}
+                                    </Badge>
+                                  </div>
+
+                                  <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted">
+                                    <div className="text-[11px] font-medium text-muted-foreground">
+                                      {t('覆盖转发范围', 'Relay Coverage')}
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                      <span className="font-medium">
+                                        {t('Meta CAPI 服务端转发', 'Meta CAPI Server Relay')}
+                                      </span>
+                                      {card.covers.map(coverKey => (
+                                        <code
+                                          key={coverKey}
+                                          className="rounded border border-[#E5E2DC] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[10px] text-foreground dark:border-border dark:bg-card"
+                                        >
+                                          {coverKey}
+                                        </code>
+                                      ))}
+                                    </div>
+                                  </div>
+
+                                  {card.missing_env.length > 0 && (
+                                    <div
+                                      className="space-y-1.5"
+                                      data-testid={`tracking-adapter-missing-env-${card.key}`}
+                                    >
+                                      <div className="text-[11px] font-medium text-muted-foreground">
+                                        {t('待配置环境变量', 'Missing Env Vars')}
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {card.missing_env.map(envVar => (
+                                          <code
+                                            key={envVar}
+                                            className="inline-flex items-center rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 font-mono text-[11px] text-foreground break-all dark:border-border dark:bg-muted"
+                                          >
+                                            {envVar}
+                                          </code>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+
+                                {card.note && (
+                                  <p className="m-0 border-t border-[#E5E2DC] pt-2.5 text-xs leading-relaxed text-muted-foreground dark:border-border">
+                                    {translateTrackingAdapterNote(card.note, locale)}
+                                  </p>
+                                )}
+                              </div>
+                            )
+                          }
+
+                          if (card.key === 'ga4_mp') {
+                            const ga4Hint =
+                              card.status === 'active'
+                                ? t(
+                                    '生产模式向 Google Analytics Measurement Protocol 发送权威支付转化。',
+                                    'Production mode sends authoritative purchase conversions to Google Analytics Measurement Protocol.'
+                                  )
+                                : card.status === 'test'
+                                  ? t(
+                                      '测试模式发送至 Google Debug 校验接口，仅校验载荷、不计入正式转化。',
+                                      'Test mode posts to Google debug collector to validate payloads without recording purchases.'
+                                    )
+                                  : card.status === 'dry_run'
+                                    ? t(
+                                        '演练模式仅记录脱敏预览，不向 Google 发起外网请求。',
+                                        'Dry run writes masked previews locally with zero outbound HTTP requests.'
+                                      )
+                                    : card.status === 'disabled'
+                                      ? t(
+                                          '凭证已就绪，开启 ANALYTICS_GA4_MP_ENABLED=true 后即可启用回传。',
+                                          'Credentials are present; set ANALYTICS_GA4_MP_ENABLED=true to enable delivery.'
+                                        )
+                                      : t(
+                                          '尚未完成环境变量配置，请配置下方服务端参数后启用支付回传。',
+                                          'Required server environment variables are not yet configured for purchase delivery.'
+                                        )
+
+                            return (
+                              <div
+                                key={card.key}
+                                className="flex flex-col justify-between gap-3 rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] p-4 dark:border-border dark:bg-card"
+                                data-testid={`tracking-adapter-card-${card.key}`}
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-start gap-2 min-w-0">
+                                      <Radio className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
+                                      <div className="min-w-0">
+                                        <div className="text-sm font-semibold text-foreground leading-snug">
+                                          {t(
+                                            'GA4 服务端 · Measurement Protocol (Purchase)',
+                                            'GA4 Server · Measurement Protocol (Purchase)'
+                                          )}
+                                        </div>
+                                        <div className="font-mono text-[11px] text-muted-foreground">
+                                          {card.key}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <Badge
+                                      variant={statusBadgeVariant}
+                                      data-testid={`tracking-adapter-status-${card.key}`}
+                                    >
+                                      {translateTrackingAdapterCardStatus(card.status, locale)}
+                                    </Badge>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge variant={trackingModeVariant(card.mode)} className="text-[11px]">
+                                      {t('模式：', 'Mode: ')}
+                                      {translateTrackingMode(card.mode, locale)}
+                                    </Badge>
+                                    <Badge variant={card.enabled ? 'outline' : 'muted'} className="text-[11px]">
+                                      {t('开关：', 'Flag: ')}
+                                      {card.enabled ? t('已开启', 'Enabled') : t('未开启', 'Off')}
+                                    </Badge>
+                                  </div>
+
+                                  <div className="space-y-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted">
+                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                      <span className="text-[11px] font-medium text-muted-foreground">
+                                        {t('支持事件', 'Supported Event')}
+                                      </span>
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {card.supported_events.map(ev => (
+                                          <code
+                                            key={ev}
+                                            className="rounded border border-[#E5E2DC] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[11px] text-foreground dark:border-border dark:bg-card"
+                                          >
+                                            {ev}
+                                          </code>
+                                        ))}
+                                      </div>
+                                    </div>
+                                    {card.measurement_id && (
+                                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[#E5E2DC] pt-1.5 dark:border-border">
+                                        <span className="text-[11px] font-medium text-muted-foreground">
+                                          {t('公开 Measurement ID', 'Measurement ID')}
+                                        </span>
+                                        <code
+                                          className="rounded border border-[#E5E2DC] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground dark:border-border dark:bg-card"
+                                          data-testid="tracking-adapter-ga4-measurement-id"
+                                        >
+                                          {card.measurement_id}
+                                        </code>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {card.missing_env.length > 0 && (
+                                    <div
+                                      className="space-y-1.5"
+                                      data-testid={`tracking-adapter-missing-env-${card.key}`}
+                                    >
+                                      <div className="text-[11px] font-medium text-muted-foreground">
+                                        {t('待配置环境变量', 'Missing Env Vars')}
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {card.missing_env.map(envVar => (
+                                          <code
+                                            key={envVar}
+                                            className="inline-flex items-center rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 font-mono text-[11px] text-foreground break-all dark:border-border dark:bg-muted"
+                                          >
+                                            {envVar}
+                                          </code>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+
+                                <p className="m-0 border-t border-[#E5E2DC] pt-2.5 text-xs leading-relaxed text-muted-foreground dark:border-border">
+                                  {ga4Hint}
+                                </p>
+                              </div>
+                            )
+                          }
+
+                          return (
+                            <div
+                              key={card.key}
+                              className="flex flex-col justify-between gap-3 rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] p-4 dark:border-border dark:bg-card"
+                              data-testid={`tracking-adapter-card-${card.key}`}
+                            >
+                              <div className="space-y-3">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    <ArrowRightLeft className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
+                                    <div className="min-w-0">
+                                      <div className="text-sm font-semibold text-foreground leading-snug">
+                                        {t('Meta CAPI（直连通道）', 'Meta CAPI (Direct)')}
+                                      </div>
+                                      <div className="font-mono text-[11px] text-muted-foreground">
+                                        {card.key}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <Badge
+                                    variant={statusBadgeVariant}
+                                    data-testid={`tracking-adapter-status-${card.key}`}
+                                  >
+                                    {translateTrackingAdapterCardStatus(card.status, locale)}
+                                  </Badge>
+                                </div>
+
+                                <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="text-[11px] font-medium text-muted-foreground">
+                                      {t('承接转发通道', 'Delegated To')}
+                                    </span>
+                                    <code className="rounded border border-[#E5E2DC] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[11px] text-foreground dark:border-border dark:bg-card">
+                                      {card.delegated_to}
+                                    </code>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <p className="m-0 border-t border-[#E5E2DC] pt-2.5 text-xs leading-relaxed text-muted-foreground dark:border-border">
+                                {translateTrackingAdapterNote(card.note, locale)}
+                              </p>
                             </div>
-                            <Badge variant={enabled ? 'success' : 'muted'}>
-                              {enabled ? t('已启用', 'Enabled') : t('未启用', 'Off')}
-                            </Badge>
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <div
+                        className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-4 text-xs text-foreground space-y-2 dark:border-border dark:bg-muted"
+                        data-testid="tracking-adapter-cards-unavailable"
+                      >
+                        <div className="flex items-center gap-2 font-medium">
+                          <Info className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <span>
+                            {t('通道配置详情暂不可用', 'Channel details unavailable')}
+                          </span>
+                        </div>
+                        <p className="m-0 leading-relaxed text-muted-foreground">
+                          {t(
+                            '当前后端响应未包含分通道状态卡片（可能正处于前后端滚动升级期间）。请勿据此推定各通道已关闭；顶层运行模式与安全派发保护仍正常生效。',
+                            'The backend response did not include per-channel adapter details (for example during a staggered rollout). Do not assume channels are off; top-level mode safety checks remain active.'
+                          )}
+                        </p>
+                        {overview.enabled_adapters.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[11px] text-muted-foreground">
+                              {t('已上报开启标识：', 'Reported enabled flags:')}
+                            </span>
+                            {overview.enabled_adapters.map(adapter => (
+                              <Badge key={adapter} variant="outline" className="text-[11px]">
+                                {translateTrackingAdapter(adapter, locale)}
+                              </Badge>
+                            ))}
                           </div>
-                        )
-                      })}
-                    </div>
+                        )}
+                      </div>
+                    )}
+
+                    {overview.browser_tracking_note && (
+                      <div
+                        className="flex items-start gap-2.5 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2.5 text-xs leading-relaxed text-foreground dark:border-border dark:bg-muted"
+                        data-testid="tracking-browser-note"
+                      >
+                        <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <div className="space-y-0.5">
+                          <div className="font-medium text-foreground">
+                            {t('浏览器端追踪与服务端范围说明', 'Storefront Browser Tags & Server Scope')}
+                          </div>
+                          <div className="text-muted-foreground">
+                            {translateTrackingBrowserNote(overview.browser_tracking_note, locale)}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -1594,11 +1926,18 @@ export function TrackingWorkbench() {
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {overviewStatus === 'loaded' &&
-                    overview?.enabled_adapters.map(ad => (
-                      <Badge key={ad} variant="success" className="text-[11px]">
-                        {translateTrackingAdapter(ad, locale)}
-                      </Badge>
-                    ))}
+                    overview?.enabled_adapters.map(ad => {
+                      const matchedCard = overview.adapter_cards?.find(c => c.key === ad)
+                      const badgeVariant = matchedCard
+                        ? trackingAdapterCardStatusVariant(matchedCard)
+                        : 'success'
+                      return (
+                        <Badge key={ad} variant={badgeVariant} className="text-[11px]">
+                          {translateTrackingAdapter(ad, locale)}
+                          {matchedCard ? ` · ${translateTrackingAdapterCardStatus(matchedCard.status, locale)}` : ''}
+                        </Badge>
+                      )
+                    })}
                 </div>
               </div>
             </CardHeader>

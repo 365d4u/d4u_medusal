@@ -28,9 +28,12 @@ import {
   AID_COOKIE_NAME,
   ATTR_COOKIE_MAX_AGE_SECONDS,
   ATTR_COOKIE_NAME,
+  ATTR_ISO_COOKIE_NAME,
   BIND_COOKIE_NAME,
+  GA_COOKIE_NAME,
   MAX_ATTR_COOKIE_ENCODED_BYTES,
   bindCustomerAttributionOnAuth,
+  buildSyncRequestPayload,
   captureAttribution,
   clearCustomerAttributionSyncCache,
   cookieEntryEncodedByteLength,
@@ -38,6 +41,7 @@ import {
   getAttributionSnapshot,
   getBindableAnonymousIdForAuth,
   markCustomerAttributionLoggedOut,
+  parseGaClientIdFromCookie,
   resetAttributionSyncCacheForTests,
   syncAttributionToBackend,
   utf8ByteLength,
@@ -2788,4 +2792,346 @@ it('keeps the original click time across updated campaign tags and stale cookies
   assert.equal(capture('?fbclid='+id+'&utm_source=paid',3)?.fbc,first?.fbc)
   assert.equal(capture('?utm_source=search',4)?.fbc,first?.fbc)
   assert.equal(capture('?fbclid=New',5)?.fbc,'fb.1.'+Date.parse('2026-01-05T00:00:01.123Z')+'.New')
+})
+
+describe('Item 402 Wave 2: surgical _ga client_id attribution forwarding (zero migrations)', () => {
+  beforeEach(() => {
+    resetAttributionSyncCacheForTests()
+    resetTrackingDispatcherForTests()
+    resetDocumentNavigationStateForTests()
+  })
+
+  it('parses valid _ga cookies strictly with isGaClientId and rejects malformed values', () => {
+    assert.equal(parseGaClientIdFromCookie('GA1.1.123456789.1767225600'), '123456789.1767225600')
+    assert.equal(
+      parseGaClientIdFromCookie('  GA1.2.12345678901234567890.1767225600  '),
+      '12345678901234567890.1767225600'
+    )
+    assert.equal(parseGaClientIdFromCookie('GA1.1.abc.1767225600'), undefined)
+    assert.equal(parseGaClientIdFromCookie('GA1.1.123456789'), undefined)
+    assert.equal(parseGaClientIdFromCookie('123456789.1767225600'), undefined)
+    assert.equal(parseGaClientIdFromCookie('GA1.1.123456789012345678901.1767225600'), undefined)
+    assert.equal(parseGaClientIdFromCookie('GA1.1.123.456.789'), undefined)
+    assert.equal(parseGaClientIdFromCookie(''), undefined)
+    assert.equal(parseGaClientIdFromCookie(null), undefined)
+  })
+
+  it('enriches outgoing last_touch with ga_client_id while preserving first_touch, campaign params, and never guessing ga_session_id', async () => {
+    const cookies = createMemoryCookieStore({
+      secure: true,
+      initial: { [GA_COOKIE_NAME]: 'GA1.1.123456789.1767225600' },
+    })
+
+    const firstVisit = captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=google&utm_medium=cpc&utm_campaign=rings_q4',
+      nowIso: '2026-12-20T10:00:00.000Z',
+      cookies,
+    })
+    const secondVisit = captureAttribution({
+      pathname: '/product/diamond-ring',
+      search: '?utm_source=meta&utm_campaign=retargeting_q4&fbclid=IwAR_test_ga4',
+      nowIso: '2026-12-21T10:00:00.000Z',
+      cookies,
+    })
+    assert.equal(firstVisit.changed, true)
+    assert.equal(secondVisit.changed, true)
+
+    // Snapshot / cookie jar itself never stores ga_client_id
+    assert.equal(secondVisit.snapshot.first_touch?.ga_client_id, undefined)
+    assert.equal(secondVisit.snapshot.last_touch?.ga_client_id, undefined)
+
+    const postedBodies: Array<Record<string, unknown>> = []
+    const fetchImpl: typeof fetch = async (_u, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      postedBodies.push(body)
+      return Response.json({
+        entity_type: body.cart_id ? 'cart' : 'session',
+        entity_id: body.cart_id ?? body.anonymous_id,
+        source_locked: false,
+      })
+    }
+
+    const gaEnv = { NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-5XQ68B4WML' }
+    await syncAttributionToBackend({
+      cartId: 'cart_ga_01',
+      pathname: '/product/diamond-ring',
+      cookies,
+      env: gaEnv,
+      fetchImpl,
+    })
+
+    assert.equal(postedBodies.length, 1)
+    const sent = postedBodies[0]
+    // Must pass shared contract validator cleanly
+    const validated = parseStoreTrackingAttribution(sent)
+    assert.equal(validated.cart_id, 'cart_ga_01')
+    assert.equal(validated.first_touch?.utm_source, 'google')
+    assert.equal(validated.first_touch?.utm_campaign, 'rings_q4')
+    assert.equal(validated.first_touch?.ga_client_id, undefined)
+    assert.equal(validated.last_touch?.utm_source, 'meta')
+    assert.equal(validated.last_touch?.utm_campaign, 'retargeting_q4')
+    assert.equal(validated.last_touch?.fbclid, 'IwAR_test_ga4')
+    assert.equal(validated.last_touch?.captured_at, '2026-12-21T10:00:00.000Z')
+    assert.equal(validated.last_touch?.ga_client_id, '123456789.1767225600')
+    // NEVER guess ga_session_id from the second segment of _ga!
+    assert.equal(validated.last_touch?.ga_session_id, undefined)
+
+    // Deduplicates identical repeat sync (fingerprint includes ga_client_id)
+    await syncAttributionToBackend({
+      cartId: 'cart_ga_01',
+      pathname: '/checkout',
+      cookies,
+      env: gaEnv,
+      fetchImpl,
+    })
+    assert.equal(postedBodies.length, 1)
+
+    // Explicit authoritative gaSessionId passes isGaSessionId; malformed one is omitted
+    const withSession = buildSyncRequestPayload(secondVisit.snapshot, 'cart_ga_02', null, {
+      cookies,
+      pathname: '/checkout',
+      env: gaEnv,
+      gaSessionId: '1767225650',
+    })
+    assert.equal(withSession?.payload.last_touch?.ga_client_id, '123456789.1767225600')
+    assert.equal(withSession?.payload.last_touch?.ga_session_id, '1767225650')
+
+    const withBadSession = buildSyncRequestPayload(secondVisit.snapshot, 'cart_ga_03', null, {
+      cookies,
+      pathname: '/checkout',
+      env: gaEnv,
+      gaSessionId: '0',
+    })
+    assert.equal(withBadSession?.payload.last_touch?.ga_client_id, '123456789.1767225600')
+    assert.equal(withBadSession?.payload.last_touch?.ga_session_id, undefined)
+
+    // BFF round-trip validation accepts the enriched cart payload cleanly
+    const bffRes = await handleTrackingAttributionPost(
+      new Request('https://www.365d4u.com/api/tracking/attribution', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://www.365d4u.com',
+        },
+        body: JSON.stringify(sent),
+      }),
+      {
+        env: {
+          APP_ORIGIN: 'https://www.365d4u.com',
+          MEDUSA_BACKEND_URL: 'https://api.365d4u.com',
+          NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: 'pk_test_ga4_mp',
+        },
+        fetchImpl: async (_url, init) => {
+          const forwarded = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          assert.equal(
+            (forwarded.last_touch as Record<string, unknown>)?.ga_client_id,
+            '123456789.1767225600'
+          )
+          return Response.json({
+            entity_type: 'cart',
+            entity_id: 'cart_ga_01',
+            source_locked: false,
+          })
+        },
+      }
+    )
+    assert.equal(bffRes.status, 200)
+  })
+
+  it('re-syncs cart when _ga arrives late at /checkout and omits malformed _ga cookies cleanly', async () => {
+    const cookies = createMemoryCookieStore({ secure: true })
+    captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=google&utm_campaign=pendants',
+      nowIso: '2026-12-21T08:00:00.000Z',
+      cookies,
+    })
+
+    const sentPayloads: Array<Record<string, unknown>> = []
+    const fetchImpl: typeof fetch = async (_u, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      sentPayloads.push(body)
+      return Response.json({ entity_type: 'cart', entity_id: body.cart_id, source_locked: false })
+    }
+    const gaEnv = { NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-5XQ68B4WML' }
+
+    // 1. Sync with malformed _ga -> omitted cleanly, valid payload still syncs
+    cookies.jar.set(GA_COOKIE_NAME, 'GA1.1.not_numeric.bad')
+    await syncAttributionToBackend({
+      cartId: 'cart_late_ga',
+      pathname: '/product/pendant',
+      cookies,
+      env: gaEnv,
+      fetchImpl,
+    })
+    assert.equal(sentPayloads.length, 1)
+    assert.equal((sentPayloads[0].last_touch as Record<string, unknown>)?.ga_client_id, undefined)
+
+    // 2. Real _ga arrives before /checkout -> fingerprint changes -> sends enriched same-touch update
+    cookies.jar.set(GA_COOKIE_NAME, 'GA1.1.987654321.1767229999')
+    await syncAttributionToBackend({
+      cartId: 'cart_late_ga',
+      pathname: '/checkout',
+      cookies,
+      env: gaEnv,
+      fetchImpl,
+    })
+    assert.equal(sentPayloads.length, 2)
+    assert.equal(
+      (sentPayloads[1].last_touch as Record<string, unknown>)?.ga_client_id,
+      '987654321.1767229999'
+    )
+    assert.equal((sentPayloads[1].last_touch as Record<string, unknown>)?.utm_campaign, 'pendants')
+    assert.equal((sentPayloads[1].first_touch as Record<string, unknown>)?.ga_client_id, undefined)
+  })
+
+  it('never joins _ga to a revoked anonymous ID after logout, marker expiry or cross-tab rotation', async () => {
+    const cookies = createMemoryCookieStore({ initial: { [GA_COOKIE_NAME]: 'GA1.1.1234.5678' } })
+    const { snapshot } = captureAttribution({ pathname: '/shop', search: '?utm_source=first', cookies })
+    const sent: Array<ReturnType<typeof parseStoreTrackingAttribution>> = []
+    const sync = {
+      cookies, cartId: 'cart_next', pathname: '/checkout', gaEnabled: true,
+      fetchImpl: (async (_url, init) => {
+        const body = parseStoreTrackingAttribution(JSON.parse(String(init?.body)))
+        sent.push(body)
+        return Response.json({ entity_type: 'cart', entity_id: body.cart_id, source_locked: false })
+      }) satisfies typeof fetch,
+    }
+    markCustomerAttributionLoggedOut(cookies)
+    await syncAttributionToBackend({ ...sync, snapshot })
+    assert.equal(sent.length, 0)
+
+    // A later tab has neither the 90-day isolation marker nor a live bind.
+    // The 400-day device ID and the Google cookie can both still exist.
+    resetAttributionSyncCacheForTests()
+    cookies.jar.delete(ATTR_ISO_COOKIE_NAME)
+    cookies.jar.delete(ATTR_COOKIE_NAME)
+    assert.equal(cookies.jar.get(AID_COOKIE_NAME), snapshot.anonymous_id)
+    assert.equal(cookies.jar.has(BIND_COOKIE_NAME), false)
+    assert.deepEqual(captureAttribution({ pathname: '/shop', search: '', cookies }).snapshot, {})
+    await syncAttributionToBackend(sync)
+    await syncAttributionToBackend({ ...sync, snapshot })
+    assert.equal(sent.length, 0)
+    assert.equal(buildSyncRequestPayload(snapshot, sync.cartId, null, sync)?.payload.last_touch?.ga_client_id, undefined)
+
+    const fresh = captureAttribution({ pathname: '/shop', search: '?utm_source=second', cookies })
+    assert.notEqual(fresh.snapshot.anonymous_id, snapshot.anonymous_id)
+    await syncAttributionToBackend({ ...sync, snapshot })
+    assert.equal(sent.length, 0)
+    await syncAttributionToBackend(sync)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].anonymous_id, fresh.snapshot.anonymous_id)
+    assert.equal(sent[0].first_touch?.utm_source, 'second')
+    assert.equal(sent[0].last_touch?.ga_client_id, '1234.5678')
+  })
+
+  it('enforces zero ga_client_id leakage when GA is disabled, opt-out/consent revoked, on /pay* or /payit* routes, on customer auth, during logout isolation, or in vendor events', () => {
+    const cookies = createMemoryCookieStore({
+      secure: true,
+      initial: { [GA_COOKIE_NAME]: 'GA1.1.123456789.1767225600' },
+    })
+    const { snapshot } = captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=google&utm_campaign=rings',
+      cookies,
+    })
+    const gaEnv = { NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-5XQ68B4WML' }
+
+    // 1. GA disabled (unset env, invalid measurement ID, gaEnabled: false, or consent denied)
+    for (const opts of [
+      { env: {}, pathname: '/shop' },
+      { env: { NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'bad-id' }, pathname: '/shop' },
+      { env: gaEnv, gaEnabled: false, pathname: '/shop' },
+      { env: gaEnv, analyticsConsent: false, pathname: '/shop' },
+    ]) {
+      const built = buildSyncRequestPayload(snapshot, 'cart_off', null, { cookies, ...opts })
+      assert.equal(built?.payload.last_touch?.ga_client_id, undefined)
+      assert.equal(built?.payload.first_touch?.ga_client_id, undefined)
+    }
+
+    // 1b. Standard Google ga-disable-<ID> opt-out blocks _ga enrichment
+    const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        location: { pathname: '/shop' },
+        'ga-disable-G-5XQ68B4WML': true,
+      },
+    })
+    try {
+      const optOutBuilt = buildSyncRequestPayload(snapshot, 'cart_opt_out', null, {
+        cookies,
+        env: gaEnv,
+      })
+      assert.equal(optOutBuilt?.payload.last_touch?.ga_client_id, undefined)
+    } finally {
+      if (prevWin) Object.defineProperty(globalThis, 'window', prevWin)
+      else delete (globalThis as Record<string, unknown>).window
+    }
+
+    // 2. Payment-link & private routes (/pay*, /payit*, /checkout/order-pay*, /invoices*, /payment-cards*, /account*)
+    for (const blockedPath of [
+      '/pay',
+      '/pay/tok_secret_123',
+      '/payit',
+      '/payit/tok_secret_456',
+      '/checkout/order-pay/ord_1',
+      '/invoices/inv_1',
+      '/payment-cards/pc_1',
+      '/account/custom-orders/co_1',
+      '/share-collection/sc_1',
+    ]) {
+      const built = buildSyncRequestPayload(snapshot, 'cart_priv', null, {
+        cookies,
+        env: gaEnv,
+        pathname: blockedPath,
+      })
+      assert.equal(
+        built?.payload.last_touch?.ga_client_id,
+        undefined,
+        `ga_client_id must never leak on ${blockedPath}`
+      )
+      assert.equal(built?.payload.first_touch?.ga_client_id, undefined)
+    }
+
+    // 3. Customer entity bind is excluded from browser _ga enrichment
+    const custBuilt = buildSyncRequestPayload(snapshot, null, 'cus_123', {
+      cookies,
+      env: gaEnv,
+      pathname: '/shop',
+    })
+    assert.equal(custBuilt?.payload.last_touch?.ga_client_id, undefined)
+
+    // 4. Logout isolation (_d4u_attr_iso=1 or markCustomerAttributionLoggedOut) blocks _ga enrichment
+    markCustomerAttributionLoggedOut(cookies)
+    const isoBuilt = buildSyncRequestPayload(snapshot, 'cart_iso', null, {
+      cookies,
+      env: gaEnv,
+      pathname: '/shop',
+    })
+    assert.equal(isoBuilt?.payload.last_touch?.ga_client_id, undefined)
+
+    // 5. Unrelated vendor events carry zero ga_client_id, and browser GA4 never emits purchase
+    resetAttributionSyncCacheForTests()
+    const freshCookies = createMemoryCookieStore({
+      secure: true,
+      initial: { [GA_COOKIE_NAME]: 'GA1.1.123456789.1767225600' },
+    })
+    const freshSnap = captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=google',
+      cookies: freshCookies,
+    }).snapshot
+    const addEv = trackAddToCart(
+      { cartId: 'cart_ev_1', productId: 'prod_1', variantId: 'var_1', quantity: 1, unitPriceCents: 12000 },
+      { attributionSnapshot: freshSnap }
+    )
+    assert.ok(addEv)
+    assert.equal(addEv.attribution.last_touch?.ga_client_id, undefined)
+    const storeWire = buildStoreTrackingEventPayload(addEv)
+    assert.equal(storeWire?.attribution?.last_touch?.ga_client_id, undefined)
+    assert.equal(JSON.stringify(storeWire).includes('123456789.1767225600'), false)
+    assert.equal(track({ event_name: 'purchase' as never }), null)
+  })
 })

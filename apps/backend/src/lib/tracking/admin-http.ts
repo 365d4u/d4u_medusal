@@ -26,8 +26,12 @@ function admin(run: (req: Request,res: MedusaResponse,db: TrackingDatabase)=>Pro
 }
 
 export const overview = admin(async (_req,res,db)=>{
-  const adapters = Object.values(destinations()).filter(a=>a!==undefined)
-  const mode = adapters.find(a=>a.enabled)?.mode ?? adapters[0]?.mode ?? 'dry_run'
+  const {zernio,ga4_mp} = destinations()
+  const adapters = [zernio,ga4_mp]
+  // Legacy clients use this field to confirm real sends. Never hide a live
+  // destination behind another adapter's test or preview mode.
+  const modes = adapters.filter(a=>a.enabled).map(a=>a.mode)
+  const mode = modes.includes('production') ? 'production' : modes.includes('test') ? 'test' : modes[0] ?? zernio.mode
   const stats = await db.query('SELECT status,count(*)::int AS count FROM d4u_tracking_outbox_event GROUP BY status')
   const {rows:[rate]} = await db.query(`SELECT
     count(*) FILTER (WHERE status='sent')::float / nullif(count(*),0) AS success_rate
@@ -36,7 +40,10 @@ export const overview = admin(async (_req,res,db)=>{
   const counts = Object.fromEntries(TRACKING_STATUSES.map(k=>[k,stats.rows.find(r=>r.status===k)?.count ?? 0]))
   const response: AdminTrackingOverviewResponse = {
     mode,enabled_adapters:adapters.flatMap(a=>a.enabled ? [a.name] : []),
-    test_code_configured:adapters.some(a=>a.testCodeConfigured),success_rate_24h:rate.success_rate,
+    test_code_configured:zernio.testCodeConfigured,success_rate_24h:rate.success_rate,
+    adapter_cards:[zernio.card,ga4_mp.card,{key:'meta_capi',status:'delegated',delegated_to:'zernio',
+      implemented:false,enabled:false,note:'Meta CAPI uses the Zernio relay. Direct Graph delivery is disabled to avoid duplicates.'}],
+    browser_tracking_note:'Browser tags are configured separately on the storefront. GA4 server delivery covers purchases only.',
     counts:counts as AdminTrackingOverviewResponse['counts'],warnings:[...adapters.flatMap(a=>a.warnings ?? []),
       ...(mode==='dry_run' ? ['Dry run only. No network delivery.'] : []),
       ...(mode==='production' ? ['Production mode can send real conversions.'] : [])],
@@ -72,7 +79,7 @@ function list(events: boolean) {
     const page = {count,limit,offset}
     return events ? res.json({...page,events:(await db.query<TrackingOutboxEvent>(sql,params)).rows.map(publicEvent)})
       : res.json({...page,attributions:(await db.query<TrackingAttributionRecord>(sql,params)).rows.map(row=>({
-          ...row,last_touch_json:publicTouch(row.last_touch_json),
+          ...row,first_touch_json:publicTouch(row.first_touch_json),last_touch_json:publicTouch(row.last_touch_json),
         }))})
   })
 }

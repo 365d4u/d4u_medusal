@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,7 @@ import {
   KNOWN_PAYMENT_METHOD_IDS,
   STAFF_PAGE_IDS,
   TRACKING_ADAPTERS,
+  TRACKING_ADAPTER_CARD_STATUSES,
   TRACKING_DELIVERY_STATUSES,
   TRACKING_ENTITIES,
   TRACKING_EVENTS,
@@ -44,6 +45,9 @@ import {
   translateEmailType,
   translateStaffPage,
   translateTrackingAdapter,
+  translateTrackingAdapterCardStatus,
+  translateTrackingAdapterNote,
+  translateTrackingBrowserNote,
   translateTrackingDeliveryStatus,
   translateTrackingEntity,
   translateTrackingEventName,
@@ -570,4 +574,297 @@ test('Item 372 Store Settings cleanup: website saves omit frozen contact fields,
       `${rel} must not contain backdrop-blur or backdrop-filter`
     )
   }
+})
+
+test('Item 402: live GA4 stays visible when Zernio is disabled and cannot bypass production confirmation', () => {
+  const overview = {
+    mode: 'production',
+    enabled_adapters: ['ga4_mp'],
+    counts: { pending: 1, sent: 0, partial_failed: 0, failed: 0, skipped_dry_run: 0 },
+    test_code_configured: false,
+    success_rate_24h: null,
+    warnings: [
+      'ANALYTICS_ZERNIO_ENABLED must be true',
+      'Missing ANALYTICS_ZERNIO_API_KEY',
+      'Missing ANALYTICS_ZERNIO_PROFILE_ID',
+      'Missing ANALYTICS_ZERNIO_TEST_CODE',
+      'Production mode can send real conversions.',
+    ],
+    adapter_cards: [
+      {
+        key: 'zernio', status: 'disabled', enabled: false, mode: 'test', implemented: true,
+        covers: ['meta_capi_relay'], missing_env: ['ANALYTICS_ZERNIO_ENABLED'], note: 'Zernio relay',
+      },
+      {
+        key: 'ga4_mp', status: 'active', enabled: true, mode: 'production', implemented: true,
+        supported_events: ['purchase'], missing_env: [], measurement_id: 'G-TEST402',
+      },
+    ],
+  }
+  const parsed = parseTrackingOverviewStrict(overview)
+  assert.deepEqual(evaluateTrackingReadiness(parsed), { ready: true, reason: 'production_ready' })
+  assert.deepEqual(parsed.warnings, overview.warnings)
+  for (const warning of ['Missing ANALYTICS_GA4_API_SECRET', 'Unknown configuration warning']) {
+    assert.equal(evaluateTrackingReadiness({ ...parsed, warnings: [...parsed.warnings, warning] }).ready, false)
+  }
+  assert.equal(evaluateTrackingReadiness({ ...parsed, adapter_cards: undefined }).ready, false)
+  for (const mode of ['dry_run', 'test']) {
+    assert.throws(() => parseTrackingOverviewStrict({ ...overview, mode }), AdminApiError)
+    const zernio = { ...overview.adapter_cards[0], status: 'active', enabled: true, mode: 'production' }
+    assert.throws(() => parseTrackingOverviewStrict({
+      ...overview, mode, enabled_adapters: ['zernio'], adapter_cards: [zernio],
+    }), AdminApiError)
+  }
+})
+
+test('Item 402 Wave 2: parseTrackingOverviewStrict multi-adapter cards, legacy staggered rollout, GA4 readiness, bilingual labels, and zero backdrop-blur across apps/admin/src', () => {
+  const baseCounts = { pending: 2, sent: 14, partial_failed: 0, failed: 1, skipped_dry_run: 3 }
+
+  // 1. Full Wave 1 overview with adapter_cards + browser_tracking_note
+  const fullOverview = parseTrackingOverviewStrict({
+    mode: 'production',
+    enabled_adapters: ['zernio', 'ga4_mp'],
+    counts: baseCounts,
+    test_code_configured: true,
+    success_rate_24h: 0.933,
+    warnings: [
+      'Production mode can send real conversions.',
+      'Missing ANALYTICS_GA4_API_SECRET',
+    ],
+    adapter_cards: [
+      {
+        key: 'zernio',
+        status: 'active',
+        mode: 'production',
+        enabled: true,
+        implemented: true,
+        covers: ['meta_capi_relay'],
+        missing_env: [],
+        note: 'Zernio relays Meta conversions according to its profile forwarding rules or configured destinations.',
+        // Extra secret fields must NEVER survive strict parsing
+        api_key: 'sk_live_must_strip',
+      },
+      {
+        key: 'ga4_mp',
+        status: 'active',
+        mode: 'production',
+        enabled: true,
+        implemented: true,
+        measurement_id: 'G-5XQ68B4WML',
+        supported_events: ['purchase'],
+        missing_env: [],
+        api_secret: 'super_secret_must_strip',
+      },
+      {
+        key: 'meta_capi',
+        status: 'delegated',
+        delegated_to: 'zernio',
+        implemented: false,
+        enabled: false,
+        note: 'Meta CAPI uses the Zernio relay. Direct Graph delivery is disabled to avoid duplicates.',
+      },
+    ],
+    browser_tracking_note:
+      'Browser tags are configured separately on the storefront. GA4 server delivery covers purchases only.',
+  })
+
+  assert.equal(fullOverview.adapter_cards?.length, 3)
+  assert.equal(fullOverview.adapter_cards?.[0].key, 'zernio')
+  assert.equal(fullOverview.adapter_cards?.[1].key, 'ga4_mp')
+  assert.equal(
+    fullOverview.adapter_cards?.[1].key === 'ga4_mp' ? fullOverview.adapter_cards[1].measurement_id : undefined,
+    'G-5XQ68B4WML'
+  )
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(fullOverview.adapter_cards?.[0] ?? {}, 'api_key'),
+    false
+  )
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(fullOverview.adapter_cards?.[1] ?? {}, 'api_secret'),
+    false
+  )
+  assert.equal(fullOverview.adapter_cards?.[2].key, 'meta_capi')
+  assert.equal(fullOverview.adapter_cards?.[2].status, 'delegated')
+  assert.match(fullOverview.browser_tracking_note ?? '', /Browser tags are configured separately/)
+
+  // 2. Unvalidated / secret-like measurement_id is omitted cleanly
+  const unvalidatedMeasurement = parseTrackingOverviewStrict({
+    mode: 'dry_run',
+    enabled_adapters: [],
+    counts: baseCounts,
+    test_code_configured: false,
+    success_rate_24h: null,
+    warnings: [],
+    adapter_cards: [
+      {
+        key: 'ga4_mp',
+        status: 'unconfigured',
+        mode: 'dry_run',
+        enabled: false,
+        implemented: true,
+        measurement_id: 'not-a-valid-stream-secret',
+        supported_events: ['purchase'],
+        missing_env: [
+          'ANALYTICS_GA4_MEASUREMENT_ID',
+          'ANALYTICS_GA4_API_SECRET',
+          'ANALYTICS_GA4_MP_ENABLED',
+        ],
+      },
+    ],
+  })
+  assert.equal(
+    unvalidatedMeasurement.adapter_cards?.[0].key === 'ga4_mp'
+      ? unvalidatedMeasurement.adapter_cards[0].measurement_id
+      : 'unexpected',
+    undefined
+  )
+
+  // 3. Staggered rollout: legacy backend omitting adapter_cards & browser_tracking_note succeeds without fabricating cards
+  const legacyOverview = parseTrackingOverviewStrict({
+    mode: 'dry_run',
+    enabled_adapters: ['zernio'],
+    counts: baseCounts,
+    test_code_configured: false,
+    success_rate_24h: null,
+    warnings: ['Dry run only. No network delivery.'],
+  })
+  assert.equal(legacyOverview.adapter_cards, undefined)
+  assert.equal(legacyOverview.browser_tracking_note, undefined)
+
+  // 4. Malformed adapter_cards / browser_tracking_note fail closed
+  assert.throws(() =>
+    parseTrackingOverviewStrict({
+      mode: 'dry_run',
+      enabled_adapters: [],
+      counts: baseCounts,
+      test_code_configured: false,
+      success_rate_24h: null,
+      warnings: [],
+      adapter_cards: 'not-an-array',
+    })
+  )
+  assert.throws(() =>
+    parseTrackingOverviewStrict({
+      mode: 'dry_run',
+      enabled_adapters: [],
+      counts: baseCounts,
+      test_code_configured: false,
+      success_rate_24h: null,
+      warnings: [],
+      adapter_cards: [
+        {
+          key: 'ga4_mp',
+          status: 'bogus_status',
+          mode: 'dry_run',
+          enabled: false,
+          implemented: true,
+          supported_events: ['purchase'],
+          missing_env: [],
+        },
+      ],
+    })
+  )
+  assert.throws(() =>
+    parseTrackingOverviewStrict({
+      mode: 'dry_run',
+      enabled_adapters: [],
+      counts: baseCounts,
+      test_code_configured: false,
+      success_rate_24h: null,
+      warnings: [],
+      browser_tracking_note: 42,
+    })
+  )
+
+  // 5. GA4-only test mode does NOT require Zernio's test_code_configured to be ready
+  const ga4TestOnly = parseTrackingOverviewStrict({
+    mode: 'test',
+    enabled_adapters: ['ga4_mp'],
+    counts: baseCounts,
+    test_code_configured: false,
+    success_rate_24h: 1,
+    warnings: [],
+    adapter_cards: [
+      {
+        key: 'zernio',
+        status: 'dry_run',
+        mode: 'dry_run',
+        enabled: false,
+        implemented: true,
+        covers: ['meta_capi_relay'],
+        missing_env: ['ANALYTICS_ZERNIO_ENABLED'],
+        note: 'Zernio relays Meta conversions according to its profile forwarding rules or configured destinations.',
+      },
+      {
+        key: 'ga4_mp',
+        status: 'test',
+        mode: 'test',
+        enabled: true,
+        implemented: true,
+        measurement_id: 'G-5XQ68B4WML',
+        supported_events: ['purchase'],
+        missing_env: [],
+      },
+      {
+        key: 'meta_capi',
+        status: 'delegated',
+        delegated_to: 'zernio',
+        implemented: false,
+        enabled: false,
+        note: 'Meta CAPI uses the Zernio relay. Direct Graph delivery is disabled to avoid duplicates.',
+      },
+    ],
+  })
+  assert.deepEqual(evaluateTrackingReadiness(ga4TestOnly), { ready: true, reason: 'test_ready' })
+
+  // 6. All card statuses, notes, browser note, and GA4 warnings translate cleanly in ZH & EN
+  for (const status of TRACKING_ADAPTER_CARD_STATUSES) {
+    assert.notEqual(translateTrackingAdapterCardStatus(status, 'zh-CN'), status)
+    assert.notEqual(translateTrackingAdapterCardStatus(status, 'en'), status)
+  }
+  assert.equal(translateTrackingAdapterCardStatus('delegated', 'zh-CN'), '由 Zernio 统一转发')
+  assert.equal(translateTrackingAdapterCardStatus('delegated', 'en'), 'Relayed via Zernio')
+  assert.match(
+    translateTrackingAdapterNote(
+      'Meta CAPI uses the Zernio relay. Direct Graph delivery is disabled to avoid duplicates.',
+      'zh-CN'
+    ),
+    /Zernio/
+  )
+  assert.match(
+    translateTrackingBrowserNote(
+      'Browser tags are configured separately on the storefront. GA4 server delivery covers purchases only.',
+      'zh-CN'
+    ),
+    /apps\/web/
+  )
+  assert.match(translateTrackingWarning('Missing ANALYTICS_GA4_API_SECRET', 'zh-CN'), /ANALYTICS_GA4_API_SECRET/)
+  assert.match(
+    translateTrackingWarning(
+      'GA4 production requires a production environment and an allowed HTTPS storefront origin',
+      'zh-CN'
+    ),
+    /ANALYTICS_STOREFRONT_ORIGIN/
+  )
+
+  // 7. Zero backdrop-blur / backdrop-filter across entire apps/admin/src tree
+  const adminSrcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src')
+  const walk = (dir: string): string[] => {
+    const out: string[] = []
+    for (const entry of readdirSync(dir)) {
+      const full = path.join(dir, entry)
+      const st = statSync(full)
+      if (st.isDirectory()) out.push(...walk(full))
+      else if (/\.(?:ts|tsx|css|mjs|js)$/.test(entry)) out.push(full)
+    }
+    return out
+  }
+  const hits: string[] = []
+  for (const file of walk(adminSrcRoot)) {
+    const src = readFileSync(file, 'utf8')
+    if (/backdrop-(?:blur|filter)/i.test(src)) {
+      hits.push(path.relative(adminSrcRoot, file))
+    }
+  }
+  assert.deepEqual(hits, [], `Forbidden backdrop-blur/backdrop-filter found in apps/admin/src: ${hits.join(', ')}`)
 })

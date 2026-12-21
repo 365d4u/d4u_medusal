@@ -1,0 +1,184 @@
+import type { StandardTrackingEvent } from '../../../shared/contracts'
+import { Ga4MpTrackingAdapter, ga4MpConfig } from '../ga4-mp'
+
+const env = {ANALYTICS_GA4_MP_ENABLED:'true',ANALYTICS_GA4_MP_MODE:'test',
+  ANALYTICS_GA4_MEASUREMENT_ID:'G-ABC1234567',ANALYTICS_GA4_API_SECRET:'private+secret=&'}
+const live = {...env,ANALYTICS_GA4_MP_MODE:'production',NODE_ENV:'production',
+  ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com'}
+const hints = {ga_client_id:'123456789.1767225600',ga_session_id:'1767225700',
+  client_ip_address:'192.0.2.1',client_user_agent:'Private Browser',utm_campaign:'Pat Payer'}
+const event: StandardTrackingEvent = {
+  event_id:'std_pay_pay_123',event_name:'purchase',event_time:new Date(Date.now()-5000).toISOString(),
+  currency:'usd',value_cents:12345,source:'server',order_type:'standard',payment_stage:'standard_full',
+  items:[{item_id:'variant_123',sku:'12 Private Street',quantity:2,price_cents:6000},
+    {item_id:'ordli_456',quantity:1,price_cents:345}],
+  attribution:{anonymous_id:'private-visitor',first_touch:{ga_client_id:'100.100'},last_touch:hints},
+  metadata:{order_id:'order_1',email:'pat@example.test',phone:'12025550123'},
+}
+const identity = {externalId:'cus_private',email:'pat@example.test',phone:'12025550123',
+  firstName:'Pat',lastName:'Payer',city:'Seattle',zip:'98101'}
+const sensitive = /@example|12025550123|192\.0\.2\.1|private|\bPat\b|Payer|Seattle|\b98101\b|api_secret/i
+
+function setup(config: NodeJS.ProcessEnv = env, response = Response.json({validationMessages:[]})) {
+  const calls: {url:URL; init:RequestInit; body:any}[] = []
+  const adapter = new Ga4MpTrackingAdapter(ga4MpConfig(config),async (url,init)=>{
+    calls.push({url:new URL(String(url)),init:init!,body:JSON.parse(String(init?.body))})
+    return response.clone()
+  })
+  return {adapter,calls}
+}
+
+test('GA4 is opt-in even for dry runs, which need no credentials and redact browser identifiers',async ()=>{
+  for (const config of [{},{...env,ANALYTICS_GA4_MP_ENABLED:'false'},{...live,ANALYTICS_GA4_MP_ENABLED:'1'}]) {
+    const {adapter,calls} = setup(config)
+    expect(adapter.enabled).toBe(false)
+    expect((await adapter.deliver(event)).status).toBe('not_supported_by_platform')
+    expect(calls).toHaveLength(0)
+  }
+  const {adapter,calls} = setup({ANALYTICS_GA4_MP_ENABLED:'true'})
+  expect(adapter.mode).toBe('dry_run')
+  const preview = await adapter.deliver(event,identity)
+  expect(preview).toMatchObject({status:'skipped_dry_run',request:{path:'/mp/collect',body:{
+    client_id:'[redacted]',events:[{name:'purchase',params:{value:123.45,session_id:'[redacted]'}}]}}})
+  expect(JSON.stringify(preview)).not.toMatch(sensitive)
+  expect(JSON.stringify(preview)).not.toContain(hints.ga_client_id)
+  expect(calls).toHaveLength(0)
+})
+
+test('invalid modes, stream IDs, credentials and unsafe collection URLs fail closed',async ()=>{
+  for (const patch of [{ANALYTICS_GA4_MP_MODE:'prod'},{ANALYTICS_GA4_API_SECRET:' '},
+    ...['','abc','G-ABC','G-abcd','G-'+'A'.repeat(21),'G-ABCD?secret'].map(ANALYTICS_GA4_MEASUREMENT_ID=>({ANALYTICS_GA4_MEASUREMENT_ID})),
+    ...['http://www.google-analytics.com/mp/collect','https://private.example/mp/collect',
+      'https://www.google-analytics.com/mp/collect?api_secret=private','https://www.google-analytics.com/debug/mp/collect']
+      .map(ANALYTICS_GA4_MP_ENDPOINT=>({ANALYTICS_GA4_MP_ENDPOINT}))]) {
+    const {adapter,calls} = setup({...env,...patch})
+    expect(await adapter.deliver(event)).toMatchObject({status:'failed',retry:false})
+    expect(adapter.card.status).toBe('unconfigured')
+    expect(JSON.stringify([adapter.card,adapter.warnings])).not.toContain('private')
+    expect(calls).toHaveLength(0)
+  }
+})
+
+test('debug sends one exact web purchase and keeps the encoded secret only in the URL',async ()=>{
+  const {adapter,calls} = setup()
+  const result = await adapter.deliver(event,identity)
+  expect(result).toMatchObject({status:'sent',httpStatus:200,response:{validationMessages:0}})
+  expect(calls).toHaveLength(1)
+  const [{url,init,body}] = calls
+  expect(url.origin+url.pathname).toBe('https://www.google-analytics.com/debug/mp/collect')
+  expect(Object.fromEntries(url.searchParams)).toEqual({api_secret:env.ANALYTICS_GA4_API_SECRET,measurement_id:'G-ABC1234567'})
+  expect(init).toMatchObject({method:'POST',redirect:'error',headers:{'Content-Type':'application/json'}})
+  expect(body).toEqual({client_id:hints.ga_client_id,timestamp_micros:Date.parse(event.event_time)*1000,
+    events:[{name:'purchase',params:{transaction_id:event.event_id,currency:'USD',value:123.45,
+      engagement_time_msec:1,session_id:1767225700,items:[
+        {item_id:'variant_123',item_name:'Product',price:60,quantity:2},
+        {item_id:'ordli_456',item_name:'Product',price:3.45,quantity:1}]}}]})
+  expect(JSON.stringify([body,result])).not.toMatch(sensitive)
+  expect(JSON.stringify([result,adapter])).not.toContain(hints.ga_session_id)
+  expect(JSON.stringify(ga4MpConfig(env))).not.toContain('private')
+})
+
+test('debug rejects malformed responses and reports only the number of validation messages',async ()=>{
+  for (const response of [new Response(null,{status:204}),Response.json({}),Response.json({validationMessages:'private'})]) {
+    const {adapter} = setup(env,response)
+    expect(await adapter.deliver(event)).toMatchObject({status:'failed',retry:true})
+  }
+  const {adapter} = setup(env,Response.json({validationMessages:[{description:'api_secret=private pat@example.test'}]}))
+  const result = await adapter.deliver(event)
+  expect(result).toMatchObject({status:'failed',retry:false,response:{validationMessages:1}})
+  expect(JSON.stringify(result)).not.toMatch(sensitive)
+})
+
+test('production requires the exact allowed HTTPS storefront and production runtime, and accepts empty 204',async ()=>{
+  for (const patch of [{NODE_ENV:'test'},{BUSINESS_ENVIRONMENT:'staging'},
+    {ANALYTICS_STOREFRONT_ORIGIN:''},{ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com.example.test'},
+    {ANALYTICS_STOREFRONT_ORIGIN:'http://www.365d4u.com'},{ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS:'other.test'}]) {
+    const {adapter,calls} = setup({...live,...patch})
+    expect((await adapter.deliver(event)).status).toBe('failed')
+    expect(calls).toHaveLength(0)
+  }
+  for (const host of ['www','region1']) {
+    const endpoint = 'https://'+host+'.google-analytics.com/mp/collect'
+    const config = host==='www' ? live : {...live,ANALYTICS_GA4_MP_ENDPOINT:endpoint}
+    const {adapter,calls} = setup(config,new Response(null,{status:204}))
+    expect(await adapter.deliver(event)).toMatchObject({status:'sent',httpStatus:204})
+    expect(calls[0].url.origin+calls[0].url.pathname).toBe(endpoint)
+  }
+})
+
+test('transient HTTP and transport failures are retryable with no server text or URL in diagnostics',async ()=>{
+  for (const status of [400,408,429,503]) {
+    const {adapter} = setup(live,new Response('api_secret=private',{status,headers:{'Retry-After':'120'}}))
+    const result = await adapter.deliver(event)
+    expect(result).toMatchObject({status:'failed',httpStatus:status,retry:status!==400})
+    expect(result.retryAfterMs).toBe(status===400 ? undefined : 120000)
+    expect(JSON.stringify(result)).not.toMatch(sensitive)
+  }
+  const adapter = new Ga4MpTrackingAdapter(ga4MpConfig(env),async url=>{throw new Error('Timeout '+url)})
+  const result = await adapter.deliver(event)
+  expect(result).toMatchObject({status:'failed',retry:true})
+  expect(JSON.stringify(result)).not.toMatch(sensitive)
+})
+
+test('invalid or absent IDs use a stable numeric fallback, stale and future timestamps are omitted',async ()=>{
+  const {adapter,calls} = setup()
+  const attribution = {anonymous_id:'private-visitor',last_touch:{ga_client_id:'pat@example.test',ga_session_id:'NaN'}}
+  const past = new Date(Date.now()-73*3600_000).toISOString()
+  const future = new Date(Date.now()+3600_000).toISOString()
+  for (const event_time of [past,future]) {
+    await adapter.deliver({...event,event_time,attribution},identity)
+  }
+  expect(calls[0].body).toEqual(calls[1].body)
+  expect(calls[0].body.client_id).toMatch(/^\d+\.\d+$/)
+  expect(calls[0].body.events[0].params).not.toHaveProperty('session_id')
+  expect(calls[0].body).not.toHaveProperty('timestamp_micros')
+  await adapter.deliver({...event,attribution:{}},identity)
+  expect(calls[2].body.client_id).not.toBe(calls[0].body.client_id)
+  await adapter.deliver({...event,attribution:{first_touch:hints}})
+  expect(calls[3].body.client_id).toBe(hints.ga_client_id)
+  await adapter.deliver({...event,attribution:{last_touch:{ga_session_id:hints.ga_session_id}}})
+  expect(calls[4].body.events[0].params.session_id).toBe(1767225700)
+  await adapter.deliver({...event,attribution:{first_touch:hints,last_touch:{ga_client_id:'222.333'}}})
+  expect(calls[5].body.events[0].params).not.toHaveProperty('session_id')
+  expect(JSON.stringify(calls.map(c=>c.body))).not.toMatch(sensitive)
+})
+
+test('unexpected receipt and item identifiers stay opaque even when they look like a phone number',async ()=>{
+  const {adapter,calls} = setup()
+  const input = {...event,event_id:'std_pay_12025550123',items:[{item_id:'variant_12025550123',quantity:1,price_cents:12345}]}
+  const result = await adapter.deliver(input,identity)
+  await adapter.deliver(input,identity)
+  expect(calls[0].body.events[0].params.transaction_id).toMatch(/^[a-f0-9]{64}$/)
+  expect(calls[0].body).toEqual(calls[1].body)
+  expect(JSON.stringify([calls[0].body,result])).not.toMatch(sensitive)
+})
+
+test('invoice and custom card receipts never inherit owner identifiers or free text',async ()=>{
+  const {adapter,calls} = setup()
+  for (const receipt of [
+    {...event,event_id:'inv_pay_pay_1',order_type:'invoice',payment_stage:'invoice_full'},
+    {...event,event_id:'cst_pay_tr_1',event_name:'custom_payment_received',order_type:'custom',
+      payment_stage:'custom_deposit',metadata:{payment_card_id:'private-card'}},
+  ] as const) {
+    const input = {...receipt,items:[{item_id:'Pat Payer',sku:'12025550123',price_cents:12345,quantity:1}]}
+    const result = await adapter.deliver(input,identity)
+    await adapter.deliver({...input,attribution:{}})
+    const body = calls.at(-1)!.body
+    expect(body).toEqual(calls.at(-2)!.body)
+    expect(body.client_id).not.toBe(hints.ga_client_id)
+    expect(body.events[0]).toMatchObject({name:'purchase',params:{transaction_id:receipt.event_id,value:123.45}})
+    expect(body.events[0].params).not.toHaveProperty('session_id')
+    expect(JSON.stringify([body,result])).not.toMatch(sensitive)
+  }
+  expect(calls[0].body.client_id).not.toBe(calls[2].body.client_id)
+})
+
+test('only authoritative purchases and custom card allocations qualify, with valid money and quantity',async ()=>{
+  const {adapter,calls} = setup()
+  for (const patch of [{source:'web'},{event_name:'page_view'},{event_name:'contact'},{event_name:'add_to_cart'},
+    {event_name:'complete_registration'},{event_name:'order_refunded'},{event_name:'custom_payment_received'}] as const)
+    expect((await adapter.deliver({...event,...patch})).status).toBe('not_supported_by_platform')
+  for (const patch of [{value_cents:0},{value_cents:1.2},{currency:'XX'},{event_id:''},{items:[{item_id:'item',quantity:-1}]}])
+    expect((await adapter.deliver({...event,...patch})).status).toBe('failed')
+  expect(calls).toHaveLength(0)
+})
