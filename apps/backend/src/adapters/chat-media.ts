@@ -3,6 +3,7 @@ import type { ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { AccountError } from '../modules/customer-account/errors'
+import { chatFailure, chatStep } from './chat-diagnostics'
 
 export type ChatFile = { type:'image' | 'video'; url:string }
 const missing = () => new AccountError(404,'MEDIA_UNAVAILABLE')
@@ -31,6 +32,7 @@ export function chatFiles(attachments: unknown): ChatFile[] {
 }
 
 export async function streamChatMedia(file:ChatFile, range:string | undefined, res:ServerResponse, request:typeof fetch=fetch) {
+  chatStep('media_origin')
   if (range && !/^bytes=(?:\d{1,12}-\d{0,12}|-\d{1,12})$/.test(range)) throw new AccountError(416,'INVALID_RANGE')
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -48,9 +50,12 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
           headers:{'Accept-Encoding':'identity',...(range ? {Range:range}:{})},
         })
         if (![502,503,504].includes(upstream.status)) break
+        if (attempt === 2) chatFailure(null,'origin_status',upstream.status)
         await upstream.body?.cancel()
         upstream = undefined
-      } catch {
+      } catch (error) {
+        upstream = undefined
+        if (attempt === 2 || controller.signal.aborted) chatFailure(error)
         if (controller.signal.aborted) break
       }
     }
@@ -63,7 +68,12 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
     if (upstream.status===416) throw new AccountError(416,'INVALID_RANGE')
     if (![200,206].includes(upstream.status) || !upstream.body || !validType.test(type) ||
         !Number.isSafeInteger(length) || length<=0 || length>(file.type==='image'?32:512)*1024*1024 ||
-        (upstream.status===206 && (!range || !partial || !/^bytes \d+-\d+\/\d+$/.test(partial)))) throw missing()
+        (upstream.status===206 && (!range || !partial || !/^bytes \d+-\d+\/\d+$/.test(partial)))) {
+      chatFailure(null,'invalid_media',upstream.status)
+      await upstream.body?.cancel()
+      throw missing()
+    }
+    chatStep('media_stream')
     res.statusCode = upstream.status
     res.setHeader('Content-Type',type)
     res.setHeader('Content-Length',length)
@@ -75,6 +85,7 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
     res.setTimeout(30000,cancel)
     await pipeline(Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream),res)
   } catch (error) {
+    chatFailure(error)
     if (error instanceof AccountError) throw error
     throw missing()
   } finally {

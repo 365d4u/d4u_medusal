@@ -1055,6 +1055,73 @@ describe('Item 181 · Account pages in Chromium with controlled local responses'
     }
   }
 
+  it('reconnects chat reads, preserves message history and hides the order menu at both widths', async () => {
+    const threads = ['primary', 'second'].map((name, i) => ({
+      key: String(i + 1).repeat(43), channel: 'instagram', instagram_handle: name, last_at: '2026-09-14T12:00:00Z',
+    }))
+    const cursor = 'c'.repeat(45)
+    const calls: {id: string; attempt: string; url: string}[] = []
+    let mode = 'recover'
+    await page.route('**/account/api/chat-history*', route => {
+      const req = route.request()
+      const params = new URL(req.url()).searchParams
+      const id = req.headers()['x-chat-request-id']
+      const attempt = req.headers()['x-chat-attempt']
+      calls.push({ id, attempt, url: req.url() })
+      if (mode === 'forbidden') return route.fulfill({ status: 403, json: { code: 'CHAT_VERIFICATION_REQUIRED' } })
+      if (mode === 'unavailable' || attempt === '1') {
+        return route.fulfill({ status: 503, json: { code: 'CHAT_UNAVAILABLE' } })
+      }
+      const selected = params.get('thread') || threads[0].key
+      const old = params.get('earlier') === cursor
+      return route.fulfill({ json: {
+        threads, selected, earlier: old ? null : cursor,
+        messages: [{ side: 'customer', at: old ? '2026-09-13T12:00:00Z' : threads[0].last_at,
+          text: old ? 'Earlier example' : selected === threads[0].key ? 'First example' : 'Second example' }],
+      } })
+    })
+    await page.goto('/account/chat-history')
+    await page.getByText('First example').waitFor()
+    const selector = page.getByRole('combobox', { name: 'Conversation' })
+    assert.match(await selector.locator('option').first().innerText(), /@primary · Sep 14, 2026/)
+    await checkLayout()
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 850 })
+      const nav = page.getByRole('navigation', { name: width === 1440 ? 'Account navigation' : 'Account sections' })
+      await nav.getByRole('link', { name: 'Products' }).waitFor()
+      assert.equal(await page.getByRole('link', { name: /^My (Custom )?Orders$/ }).count(), 0)
+    }
+    await selector.selectOption(threads[1].key)
+    await page.getByText('Second example').waitFor()
+    await button('Earlier messages').click()
+    await page.getByText('Earlier example').waitFor()
+    assert.equal(await page.getByText('Second example').count(), 1)
+    assert.equal(calls.length, 6)
+    for (const i of [0, 2, 4]) {
+      assert.match(calls[i].id, /^[a-f0-9]{16}$/)
+      assert.equal(calls[i].attempt, '1')
+      assert.deepEqual(calls[i + 1], { ...calls[i], attempt: '2' })
+    }
+    mode = 'unavailable'
+    await refresh()
+    await page.getByText(/Reconnecting to your chats/).waitFor()
+    await page.getByText(/Reference [a-f0-9]{16}/).waitFor()
+    assert.equal(calls.length, 9)
+    assert.equal(calls[8].attempt, '3')
+    assert.ok((await text()).includes(calls[8].id))
+    assert.equal(await page.getByText('Earlier example').count(), 1)
+    mode = 'forbidden'
+    await refresh()
+    await page.getByText(/Sign in with a verified email/).waitFor()
+    assert.equal(calls.length, 10)
+    assert.equal(await page.getByRole('region', { name: 'Messages' }).count(), 0)
+    mode = 'recover'
+    await refresh()
+    await page.getByText('First example').waitFor()
+    assert.equal(calls.length, 12)
+    assert.deepEqual(writes, [])
+  })
+
   it('never requests payment for refunded or held orders, even with positive totals across pages', async () => {
     const refunded = makeOrderSummary({
       payment_status: 'review', risk_status: 'review', refund_status: 'full', allowed_actions: [],

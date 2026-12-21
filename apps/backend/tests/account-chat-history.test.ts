@@ -4,6 +4,7 @@ import { decode } from 'jsonwebtoken'
 import { PGlite } from '@electric-sql/pglite'
 import { createServer } from 'node:http'
 import { chatFiles, streamChatMedia } from '../src/adapters/chat-media'
+import { chatDbPhase, chatStep, traceChat } from '../src/adapters/chat-diagnostics'
 import { chatMedia, chatHistory, parseChatQuery } from '../src/adapters/chat-history'
 import { flowCrmId, type ChatSources } from '../src/adapters/chat-sources'
 import { accountService } from '../src/modules/customer-account/account'
@@ -12,6 +13,54 @@ import { fixture } from './customization-fixture'
 
 const user = {id:'local-user',email:'user@example.test',family:'local-session',secret:'local-only'}
 const empty = {threads:[],selected:null,earlier:null,messages:[]}
+
+test('concurrent chat failures preserve stage, attempt and duration without leaking source data', async t => {
+  const lines: string[] = []
+  t.mock.method(console,'warn',(line: string) => lines.push(line))
+  const id = 'abcdef0123456789'
+  const source: ChatSources = {
+    workspace:'1', crmId:async () => '84001',
+    crm:{ query:async () => {
+      chatDbPhase('query')
+      throw Object.assign(new Error('SELECT private FROM '+user.email),{code:'57014'})
+    }},
+  }
+  await Promise.all([
+    assert.rejects(traceChat({'x-chat-request-id':id,'x-chat-attempt':'2'},'thread',
+      () => chatHistory(user,{},source)),{status:503, code:'CHAT_UNAVAILABLE'}),
+    assert.rejects(traceChat({'x-chat-request-id':user.email,'x-chat-attempt':'99'},'list',
+      () => chatHistory(user,{}, {...source,crmId:async () => {
+        throw Object.assign(new Error('private '+user.secret),{name:'TimeoutError'})
+      }})),{status:503, code:'CHAT_UNAVAILABLE'}),
+  ])
+  assert.equal(lines.length,2)
+  assert.doesNotMatch(lines.join(''),/private|example|SELECT|local-only|84001/)
+  const events = lines.map(line => JSON.parse(line))
+  for (const row of events) {
+    assert.equal(row.event,'chat_read_failed')
+    assert.match(row.request_id,/^[a-f0-9]{16}$/)
+    assert.ok(row.elapsed_ms >= row.step_ms && row.step_ms >= 0)
+  }
+  const thread = events.find(row => row.request_id === id)
+  assert.deepEqual([thread.operation,thread.step,thread.phase,thread.attempt,thread.cause],
+    ['thread','threads','query',2,'57014'])
+  const list = events.find(row => row.request_id !== id)
+  assert.deepEqual([list.operation,list.step,list.attempt,list.cause],['list','flow_lookup',1,'timeout'])
+})
+
+test('a message query failure is distinguishable from listing threads and is logged only once', async t => {
+  const db = await chatFixture(t)
+  const lines: string[] = []
+  t.mock.method(console,'warn',(line: string) => lines.push(line))
+  await db.exec('ALTER TABLE messages DROP COLUMN attachments')
+  const source: ChatSources = { workspace:'1', crmId:async () => '84001', crm:db }
+  await assert.rejects(traceChat({},'list',() => chatHistory(user,{},source)),
+    {status:503, code:'CHAT_RETRY_LATER'})
+  assert.equal(lines.length,1)
+  const event = JSON.parse(lines[0])
+  assert.deepEqual([event.step,event.cause],['messages','42703'])
+  assert.doesNotMatch(lines[0],/attachments|SELECT|example/)
+})
 
 test('chat input excludes arbitrary identity and source fields', () => {
   const thread = 'x'.repeat(43)
@@ -241,4 +290,18 @@ test('Flow lookup sends the verified email only, rejects ambiguity and fails clo
   await assert.rejects(lookup(null,409),{code:'CHAT_ACCOUNT_CONFLICT'})
   await assert.rejects(lookup(null,401),{code:'CHAT_UNAVAILABLE'})
   for (const id of ['0', 42, undefined, '9223372036854775808']) await assert.rejects(lookup(id),{status:503})
+  const lines: string[] = []
+  t.mock.method(console,'warn',(line: string) => lines.push(line))
+  const traced = (status: number) => traceChat({},'list',async () => {
+    chatStep('flow_lookup')
+    return lookup(null,status)
+  })
+  await assert.rejects(traced(403),{status:503,code:'CHAT_RETRY_LATER'})
+  await assert.rejects(traced(503),{status:503,code:'CHAT_UNAVAILABLE'})
+  await assert.rejects(traced(409),{status:409,code:'CHAT_ACCOUNT_CONFLICT'})
+  await assert.rejects(traced(429),{status:429,code:'RATE_LIMITED',retryAfter:60})
+  await assert.rejects(flowCrmId(user.email,async () => new Response(null,{status:429,headers:{'Retry-After':'8'}})),
+    {status:429,retryAfter:8})
+  assert.deepEqual(lines.map(line => JSON.parse(line).upstream_status),[403,503,409,429])
+  assert.doesNotMatch(lines.join(''),/example|Bearer|aaaaaaa|flow\.365/)
 })

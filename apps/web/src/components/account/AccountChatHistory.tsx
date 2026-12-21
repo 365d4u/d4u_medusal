@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { fetchChatHistory, type ChatChannel, type ChatEntry, type ChatHistory, type ChatThread } from '@/lib/account-api'
 import { StoreApiError } from '@/lib/store-api'
+import { ChatReadError } from '@/lib/chat-retry'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 import { Button } from '@/components/ui/Button'
 import { Alert } from '@/components/ui/Alert'
@@ -98,6 +99,7 @@ function Message({ message }: { message: ChatEntry }) {
 function ChatContent({ ctx: { redirectToLogin } }: { ctx: AccountShellContext }) {
   const [data, setData] = useState<ChatHistory | null>(null)
   const [busy, setBusy] = useState(true)
+  const [retry, setRetry] = useState(0)
   const [error, setError] = useState('')
   const current = useRef<AbortController | null>(null)
   const transcript = useRef<HTMLDivElement>(null)
@@ -107,9 +109,10 @@ function ChatContent({ ctx: { redirectToLogin } }: { ctx: AccountShellContext })
     const request = new AbortController()
     current.current = request
     setBusy(true)
+    setRetry(0)
     setError('')
     try {
-      const page = await fetchChatHistory(thread, earlier, request.signal)
+      const page = await fetchChatHistory(thread, earlier, request.signal, setRetry)
       if (request.signal.aborted) return
       const box = transcript.current
       previousPosition.current = earlier && box ? box.scrollHeight - box.scrollTop : null
@@ -117,13 +120,16 @@ function ChatContent({ ctx: { redirectToLogin } }: { ctx: AccountShellContext })
         ? { ...page, messages: [...page.messages, ...old.messages] } : page)
     } catch (err) {
       if (request.signal.aborted) return
-      setData(null)
+      if (!(err instanceof ChatReadError && err.transient)) setData(null)
       if (err instanceof StoreApiError && err.status === 401) return redirectToLogin('expired')
+      const reference = err instanceof ChatReadError ? ` Reference ${err.reference}.` : ''
       setError(err instanceof StoreApiError && err.status === 403
         ? 'Sign in with a verified email to view your chats.'
         : err instanceof StoreApiError && err.status === 409
           ? 'We couldn’t match your chat history. Please contact support.'
-          : 'Chat history is unavailable. Please refresh to try again.')
+          : err instanceof StoreApiError && err.status === 429
+            ? 'Please wait a moment before refreshing your chats.'
+            : 'We couldn’t load your chats. Please try again shortly.' + reference)
     } finally {
       if (!request.signal.aborted) setBusy(false)
     }
@@ -149,8 +155,10 @@ function ChatContent({ ctx: { redirectToLogin } }: { ctx: AccountShellContext })
           <RefreshCw size={14} className={busy ? 'animate-spin' : ''} aria-hidden />Refresh
         </Button>
       </div>
-      {error ? <Alert variant="warning">{error}</Alert> : !data ? (
-        <p role="status" className="text-sm text-[#595959]">Loading chats…</p>
+      {error && <Alert variant="warning">{error}</Alert>}
+      {busy && retry > 0 && <p role="status" className="text-sm text-[#595959]">Reconnecting to your chats…</p>}
+      {!data ? (
+        busy && !retry && <p role="status" className="text-sm text-[#595959]">Loading chats…</p>
       ) : !selected ? (
         <div className="rounded-xl border border-[#E5E5E5] px-4 py-12 text-center text-sm">
           <MessagesSquare size={26} className="mx-auto mb-3" aria-hidden />

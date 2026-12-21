@@ -76,18 +76,6 @@ const NAV_ITEMS: ReadonlyArray<{
     ),
   },
   {
-    key: 'custom-orders',
-    label: 'My Orders',
-    href: '/account/custom-orders',
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M6 3h12l4 6-10 13L2 9Z" />
-        <path d="M11 3 8 9l4 13 4-13-3-6" />
-        <path d="M2 9h20" />
-      </svg>
-    ),
-  },
-  {
     key: 'products',
     label: 'Products',
     href: '/account/products',
@@ -452,7 +440,6 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
 
   const displayName = getCustomerDisplayName(customer)
   const initials = getCustomerInitials(customer)
-  const pendingReviews = customer.custom_orders_summary?.pending_review_count ?? 0
 
   return (
     <PageContainer maskSensitiveContent>
@@ -498,17 +485,6 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
                 }`}
               >
                 <span>{item.label}</span>
-                {item.key === 'custom-orders' && pendingReviews > 0 ? (
-                  <span
-                    className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums ${
-                      isActive
-                        ? 'bg-[#C9A96E] text-[#0D0D0D]'
-                        : 'bg-[#FAF7F0] text-[#9A783A] border border-[#C9A96E]/40'
-                    }`}
-                  >
-                    {pendingReviews}
-                  </span>
-                ) : null}
               </Link>
             )
           })}
@@ -558,17 +534,6 @@ export function AccountShell({ activeTab, children }: AccountShellProps) {
                     </span>
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {item.key === 'custom-orders' && pendingReviews > 0 ? (
-                    <span
-                      className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[10px] font-semibold tabular-nums ${
-                        isActive
-                          ? 'bg-[#C9A96E] text-[#0D0D0D]'
-                          : 'bg-[#FAF7F0] text-[#9A783A] border border-[#C9A96E]/45'
-                      }`}
-                    >
-                      {pendingReviews}
-                    </span>
-                  ) : null}
                 </Link>
               )
             })}

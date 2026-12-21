@@ -30,7 +30,7 @@ import { Card } from '@/components/ui/Card'
 const RECENT_ORDERS_LIMIT = 5
 
 const QUICK_LINKS = [
-  { title: 'My Orders', href: '/account/custom-orders' },
+  { title: 'Products', href: '/account/products' },
   { title: 'Payment Links', href: '/account/custom-orders?tab=payments' },
   { title: 'Address Book', href: '/account/addresses' },
   { title: 'Profile & Security', href: '/account/profile' },
@@ -298,19 +298,9 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
 
       {/* Unified Recent Orders Section */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#595959]">
-              Recent Orders
-            </h2>
-          </div>
-          <Link
-            href="/account/custom-orders"
-            className="text-xs font-semibold text-[#0B0B0B] hover:underline underline-offset-4 shrink-0"
-          >
-            My Orders →
-          </Link>
-        </div>
+        <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#595959]">
+          Recent Orders
+        </h2>
 
         {navigationError ? (
           <Alert variant="danger">{navigationError}</Alert>

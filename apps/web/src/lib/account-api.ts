@@ -1,4 +1,5 @@
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
+import { readChatWithRetry } from './chat-retry.ts'
 import type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
 export type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
 import {
@@ -685,7 +686,7 @@ async function bffRequest<T>(
         ? Math.ceil(parsed.retry_after_seconds)
         : undefined
     const retryAfterSeconds =
-      response.status === 429
+      response.status === 429 || response.status === 503
         ? (bodyRetryAfter ?? parseRetryAfterSeconds(response.headers?.get?.('Retry-After')))
         : undefined
     throw new StoreApiError(
@@ -1332,11 +1333,23 @@ export type ChatHistory = {
   earlier: string | null
 }
 
-export function fetchChatHistory(thread: string | null, earlier: string | null, signal: AbortSignal) {
+export function fetchChatHistory(thread: string | null, earlier: string | null, signal: AbortSignal, onRetry?: (retry: number) => void) {
   const params = new URLSearchParams()
   if (thread) params.set('thread', thread)
   if (earlier) params.set('earlier', earlier)
-  return bffRequest<ChatHistory>('/account/api/chat-history' + (params.size ? '?' + params : ''), { signal })
+  const path = '/account/api/chat-history' + (params.size ? '?' + params : '')
+  return readChatWithRetry(signal, async (attemptSignal, headers) => {
+    const page = await bffRequest<ChatHistory>(path, { signal: attemptSignal, headers })
+    if (!Array.isArray(page.threads) || !Array.isArray(page.messages) ||
+        page.threads.some(row => !row?.key || !Number.isFinite(Date.parse(row.last_at))) ||
+        page.messages.some(row => !Number.isFinite(Date.parse(row?.at)) ||
+          (row.media != null && !Array.isArray(row.media))) ||
+        (page.selected === null ? page.threads.length > 0 || page.messages.length > 0
+          : !page.threads.some(row => row.key === page.selected) || (thread && page.selected !== thread))) {
+      throw new StoreApiError(502, 'INVALID_CHAT_RESPONSE', 'Invalid chat response')
+    }
+    return page
+  }, onRetry)
 }
 
 export type AccountPaymentRequest = {

@@ -6,6 +6,16 @@
 
 Instagram 会话显示我方 `@用户名 · 最后一条可见消息的日期`。后端按工作区 1 的渠道账号 ID 匹配公开用户名，只向页面返回 `instagram_handle`，不返回账号 ID。新增或更名时需同步更新 `apps/backend/src/adapters/chat-history.ts` 中的 `instagramHandles`。未匹配时显示 `Instagram · 日期`。
 
+## 重试和排查
+
+首次打开、刷新、切换会话和翻阅更早消息共用一套只读重试逻辑。网络中断、超时和临时服务错误最多自动重试两次。两次等待分别从 400 毫秒、1.2 秒开始，并加入最多 200 毫秒随机延迟。限流时有明确等待时间才会重试，遵守服务端的 `Retry-After`。浏览器单次上限 14 秒，整轮预算 26 秒。网站转发层单次聊天查询超时为 12 秒。离开页面会取消请求和等待。不会对登录失败、归属冲突、无效参数或已识别的配置问题重复发起聊天读取。
+
+临时失败时保留当前页面已加载的记录，重试耗尽后可手动刷新。账号校验失败或归属变更时清空已显示记录。页面提示中的 `Reference` 是本轮请求的随机编号，可按以下步骤查找对应服务日志。
+
+1. 在网站服务的 `chat_proxy` 中按 `request_id` 查找同一轮尝试。按 `attempt` 查看鉴权、连接、超时、响应异常和重试恢复情况。浏览器的 `chat_read` 还可区分本地网络错误和浏览器超时。未到达网站的请求只能在浏览器中看到。
+2. 在后端服务的 `chat_read_failed` 和 `chat_read_slow` 中查找同一编号。查看 `step` 区分账号校验、客户匹配、会话列表、分页、消息查询、附件读取和返回前复核。数据库操作还记录连接、事务或查询所处的 `phase`。日志中的 `cause`、`upstream_status`、`step_ms` 和 `elapsed_ms` 可帮助判断失败原因及耗时。连接池异常另记为 `chat_pool_error`。
+3. 诊断日志不包含邮箱、消息、完整网址、SQL、凭据、附件标识或原始异常文本。每次手动操作生成新编号。附件单独请求，使用各自的编号。
+
 ## 归属和数据范围
 
 - 后端从有效的官网账号会话获取已验证邮箱。首次查看不要求客户再验证 Instagram 或 WhatsApp。前端无法指定邮箱、CRM 编号、客户编号和会话原始编号。
@@ -51,3 +61,5 @@ Instagram 会话显示我方 `@用户名 · 最后一条可见消息的日期`�
 ## 本地检查
 
 在 apps/backend 下运行 `node --require ts-node/register --test tests/account-chat-history.test.ts tests/studio-orders.test.ts`。测试使用本地模拟数据，无需连接真实客户库。
+
+在 apps/web 下运行 `node --import ./tests/ts-resolve-hook.mjs --experimental-strip-types --test tests/chat-retry.test.ts tests/item181-stage04a-web.test.ts`。浏览器测试会在隔离目录构建，模拟临时失败、断线恢复、翻页、鉴权失败和移动端导航。
