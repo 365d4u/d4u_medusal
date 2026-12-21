@@ -217,12 +217,10 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     }
   })
 
-  it('allows the former support address only as historical text on the brand notice', () => {
+  it('forbids the former support@custom365d.com address across all apps/web/src files', () => {
     for (const file of collectSourceFiles(SRC_ROOT)) {
       const source = readFileSync(file, 'utf8')
-      const text = file === path.join(SRC_ROOT, 'app/custom365d/page.tsx')
-        ? source.replace('support address, support@custom365d.com. We now use', '') : source
-      assert.doesNotMatch(text, /support@custom365d\.com/i, path.relative(WEB_ROOT, file))
+      assert.doesNotMatch(source, /support@custom365d\.com/i, path.relative(WEB_ROOT, file))
     }
   })
 
@@ -2063,8 +2061,10 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       assert.equal(conversions[count].metadata.placement, placement)
     }
     await page.goto('/custom365d', { waitUntil: 'networkidle' })
-    await contact('main a[href*="instagram.com"]', 'instagram', 'custom365d_notice')
+    assert.equal(await page.locator('main details').count(), 0)
+    await contact('main a[href^="sms:"]', 'sms', 'custom365d_notice')
     await contact('main a[href*="wa.me"]', 'whatsapp', 'custom365d_notice')
+    await contact('main a[href^="tel:"]', 'phone', 'custom365d_notice')
     await contact('footer a[href*="instagram.com"]', 'instagram', 'footer_social')
     await contact('footer a[href^="mailto:"]', 'email', 'footer_contact')
     await contact('aside a[href*="tiktok.com"]', 'tiktok', 'livestream_widget')

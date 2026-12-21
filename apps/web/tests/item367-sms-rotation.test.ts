@@ -714,12 +714,11 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     await page.evaluate((key) => window.sessionStorage.removeItem(key), SMS_ROTATION_SESSION_STORAGE_KEY)
     await page.goto('/custom365d', { waitUntil: 'networkidle' })
     await page.waitForFunction(() =>
-      document.querySelectorAll('main a[href="sms:+16173097363"]').length === 2
+      document.querySelectorAll('main a[href="sms:+16173097363"]').length === 1
     )
-    for (const section of ['#contact', '#customer-care']) {
-      const pinned = page.locator(`main ${section} a[href="sms:+16173097363"]`)
-      assert.match((await pinned.textContent()) || '', /\+1 \(617\) 309-7363/)
-    }
+    assert.equal(await page.locator('main details').count(), 0)
+    const pinned = page.locator('main #contact a[href="sms:+16173097363"]')
+    assert.match((await pinned.textContent()) || '', /\+1 \(617\) 309-7363/)
 
     // 5. Disable/remove sms_2 from config -> clear sessionStorage cache & reload -> seamlessly re-pins to active number!
     overrideSmsApiResponse = {
@@ -730,7 +729,7 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     await page.evaluate((key) => window.sessionStorage.removeItem(key), SMS_ROTATION_SESSION_STORAGE_KEY)
     await page.reload({ waitUntil: 'networkidle' })
     await page.waitForFunction(() =>
-      document.querySelectorAll('main a[href="sms:+12125550199"]').length === 2
+      document.querySelectorAll('main a[href="sms:+12125550199"]').length === 1
     )
     const cookiesAfterFailover = await context.cookies(origin)
     assert.equal(
