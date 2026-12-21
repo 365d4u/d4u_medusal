@@ -1,5 +1,3 @@
-import { SITE_CONTACT_CONFIG } from './contact-config.ts'
-
 export interface FaqItem {
   id: string
   question: string
@@ -26,7 +24,7 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
     category: 'Custom Orders & Design',
     question: 'How can I start the custom jewelry process?',
     answerParagraphs: [
-      `If you have your own design, you can DM our Instagram (${SITE_CONTACT_CONFIG.instagram.displayValue}), text us via iMessage / SMS (${SITE_CONTACT_CONFIG.imessageSms.displayValue}), or message us on WhatsApp (${SITE_CONTACT_CONFIG.whatsapp.displayValue}) to confirm the total price.`,
+      'If you have your own design, reach out to our concierge team via our active direct contact channels to confirm the total price.',
       'Once your quote is confirmed, we walk you through our milestone payment plan:',
     ],
     steps: [

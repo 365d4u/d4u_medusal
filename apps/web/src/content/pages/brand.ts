@@ -1,5 +1,7 @@
 import {
+  CONTACT_CHANNEL_DEFAULT_HELPERS,
   FLOATING_CONTACT_CHANNELS,
+  PROTECTED_CONTACT_CONFIG,
   SITE_CONTACT_CONFIG,
   getFloatingContactLayoutMode,
   isFloatingContactListingPath,
@@ -13,7 +15,9 @@ import {
 import { VERIFIED_EDITORIAL_MEDIA } from './editorial-routes.ts'
 
 export {
+  CONTACT_CHANNEL_DEFAULT_HELPERS,
   FLOATING_CONTACT_CHANNELS,
+  PROTECTED_CONTACT_CONFIG,
   SITE_CONTACT_CONFIG,
   getFloatingContactLayoutMode,
   isFloatingContactListingPath,

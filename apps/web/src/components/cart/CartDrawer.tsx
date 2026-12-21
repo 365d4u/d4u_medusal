@@ -8,7 +8,7 @@ import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { formatMajorDecimalCurrency } from '@/lib/format'
 import { FreeShippingProgress } from './FreeShippingProgress'
 import { useCart } from './CartProvider'
-import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
+import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 
 export function CartDrawer() {
   const {
@@ -22,6 +22,10 @@ export function CartDrawer() {
     removeItem,
     clearError,
   } = useCart()
+  const contactChannels = useContactChannels()
+  const supportHeadline = /24\s*hours/i.test(contactChannels.support.hours_detail)
+    ? '24/7 Support'
+    : contactChannels.support.concierge_title
 
   const hasItems = Boolean(cart && cart.items.length > 0)
 
@@ -248,10 +252,24 @@ export function CartDrawer() {
 
             <div className="border-t border-[#e8e8e8] pt-4 text-[12px] text-[#666]">
               <p className="font-medium text-[#111]">
-                24/7 Support · 1.5 Years Free Warranty
+                {supportHeadline} · 1.5 Years Free Warranty
               </p>
               <p className="mt-0.5">
-                Questions? Email {SITE_CONTACT_CONFIG.email.displayValue}
+                {contactChannels.email ? (
+                  <>Questions? Email {contactChannels.email.address}</>
+                ) : (
+                  <>
+                    Questions? Visit our{' '}
+                    <Link
+                      href="/contact"
+                      prefetch={false}
+                      onClick={() => setDrawerOpen(false)}
+                      className="underline text-[#111]"
+                    >
+                      Contact page
+                    </Link>
+                  </>
+                )}
               </p>
             </div>
           </div>

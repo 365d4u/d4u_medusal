@@ -11,12 +11,17 @@ import {
 } from 'react'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { useCrispUiState } from '@/components/chat/CrispChatProvider'
+import {
+  useCrispUiState,
+  useIsCrispEnabled,
+} from '@/components/chat/CrispChatProvider'
+import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import {
   ChatBubbleDotsGlyph,
   ContactChannelMenuPanel,
 } from '@/components/storefront/ContactChannelMenuPanel'
+import { isCrispExcludedRoute } from '@/lib/crisp'
 import {
   FLOATING_CONTACT_OPEN_EVENT,
   isFloatingContactExternalTriggerTarget,
@@ -155,7 +160,10 @@ function isElementFocusableAndVisible(
  */
 export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const pathname = usePathname()
-  const { unreadCount } = useCrispUiState()
+  const contactChannels = useContactChannels()
+  const isCrispEnabled = useIsCrispEnabled()
+  const { unreadCount: rawUnreadCount } = useCrispUiState()
+  const unreadCount = isCrispEnabled ? rawUnreadCount : 0
   const [mounted, setMounted] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
@@ -184,11 +192,19 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     normalizedRouterPathname.length > 0 &&
     normalizedRouterPathname !== '/_not-found'
 
-  const layoutMode: FloatingContactLayoutMode = !mounted
+  const isHardIsolatedPath =
+    isCrispExcludedRoute(pathname) || isCrispExcludedRoute(browserPathname)
+
+  const routeLayoutMode: FloatingContactLayoutMode = !mounted
     ? 'hidden'
     : hasConcreteRouterPathname
       ? getFloatingContactLayoutMode(normalizedRouterPathname)
       : resolveFloatingContactLayoutMode(pathname, browserPathname)
+
+  const floatingEnabledByConfig =
+    contactChannels.loaded && contactChannels.surfaces.floating_enabled
+  const layoutMode: FloatingContactLayoutMode =
+    isHardIsolatedPath || !floatingEnabledByConfig ? 'hidden' : routeLayoutMode
 
   const updatesRef = useRef<HTMLDivElement>(null)
   const [updatesOverlap, setUpdatesOverlap] = useState(false)
@@ -216,12 +232,12 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     }
   }, [])
 
-  // Collapse cleanly on route changes (e.g., after clicking More contact options or SMS Opt-in & Consent)
+  // Collapse cleanly on route changes or if the floating widget is disabled live
   useEffect(() => {
     setOpen(false)
     externalOpenGuardRef.current = null
     returnFocusElRef.current = null
-  }, [pathname])
+  }, [pathname, floatingEnabledByConfig])
 
   // Mutual exclusion: close floating widget immediately if an in-place PDP contact menu opens
   useEffect(() => {
@@ -272,7 +288,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         bodyRef.current.scrollTop = 0
       }
       const firstChannel = panelRef.current?.querySelector<HTMLElement>(
-        '[data-testid="floating-contact-channel-live-chat"], [data-testid="floating-contact-channel-sms"]'
+        '[data-contact-channel-action="true"], [data-contact-channel-more-options="true"]'
       )
       firstChannel?.focus({ preventScroll: true })
     })
@@ -640,15 +656,17 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
 
   return (
     <>
-      <div
-        ref={updatesRef}
-        style={dynamicBottomStyle}
-        className={`pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${positionClasses} ${
-          showContact ? '[--order-offset:60px]' : '[--order-offset:0px]'
-        } ${open || hideForMobileProtectedZone || updatesOverlap ? 'invisible' : ''}`}
-      >
-        {children}
-      </div>
+      {!isHardIsolatedPath ? (
+        <div
+          ref={updatesRef}
+          style={dynamicBottomStyle}
+          className={`pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${positionClasses} ${
+            showContact ? '[--order-offset:60px]' : '[--order-offset:0px]'
+          } ${open || hideForMobileProtectedZone || updatesOverlap ? 'invisible' : ''}`}
+        >
+          {children}
+        </div>
+      ) : null}
       {contact}
     </>
   )

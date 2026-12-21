@@ -7,6 +7,7 @@ import {
 import {
   CLARITY_CSP_ALLOWLIST,
   createClarityAdapter,
+  hasSensitiveQueryParams,
   isValidClarityProjectId,
 } from './clarity.ts'
 import {
@@ -368,6 +369,7 @@ export function createFirstPartyStoreAdapter(
       const body = JSON.stringify(payload)
       const beacon = () => {
         if (event.event_name !== 'contact' && event.event_name !== 'add_payment_info') return
+        if (typeof window !== 'undefined' && hasSensitiveQueryParams(window.location?.search)) return
         try {
           navigator.sendBeacon?.(endpoint, new Blob([body], { type: 'application/json' }))
         } catch { /* Transport is best effort during navigation. */ }

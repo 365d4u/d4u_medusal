@@ -1,4 +1,4 @@
-import { SITE_CONTACT_CONFIG } from './contact-config.ts'
+import { PROTECTED_CONTACT_CONFIG } from './contact-config.ts'
 
 export interface LegalSectionItem {
   id: string
@@ -157,7 +157,7 @@ export const TERMS_SECTIONS: readonly LegalSectionItem[] = [
       },
       {
         label: 'Help',
-        text: `Reply HELP for help, email ${SITE_CONTACT_CONFIG.email.displayValue}, text us via iMessage / SMS at ${SITE_CONTACT_CONFIG.imessageSms.displayValue}, or message us on WhatsApp at ${SITE_CONTACT_CONFIG.whatsapp.displayValue}.`,
+        text: `Reply HELP for help, email ${PROTECTED_CONTACT_CONFIG.email.displayValue}, text us via iMessage / SMS at ${PROTECTED_CONTACT_CONFIG.imessageSms.displayValue}, or message us on WhatsApp at ${PROTECTED_CONTACT_CONFIG.whatsapp.displayValue}.`,
       },
       {
         label: 'Fees',
@@ -308,7 +308,7 @@ export const SMS_CONSENT_DISCLOSURES = [
   },
   {
     label: 'Opt-Out & Help Commands',
-    detail: `Reply STOP to opt out of SMS messages at any time. Reply HELP for help, email ${SITE_CONTACT_CONFIG.email.displayValue}, text us via iMessage / SMS at ${SITE_CONTACT_CONFIG.imessageSms.displayValue}, or message us on WhatsApp at ${SITE_CONTACT_CONFIG.whatsapp.displayValue}.`,
+    detail: `Reply STOP to opt out of SMS messages at any time. Reply HELP for help, email ${PROTECTED_CONTACT_CONFIG.email.displayValue}, text us via iMessage / SMS at ${PROTECTED_CONTACT_CONFIG.imessageSms.displayValue}, or message us on WhatsApp at ${PROTECTED_CONTACT_CONFIG.whatsapp.displayValue}.`,
   },
   {
     label: 'Strict No Third-Party Sharing Guarantee',

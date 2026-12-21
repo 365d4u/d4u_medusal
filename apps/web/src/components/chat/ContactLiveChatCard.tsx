@@ -5,21 +5,39 @@ import {
   useCrispUiState,
   useIsCrispEnabled,
 } from '@/components/chat/CrispChatProvider'
+import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { openCrispChat } from '@/lib/crisp'
 import { trackContact } from '@/lib/tracking'
 
+function formatAvailableFallbackChannels(names: string[]): string {
+  if (names.length === 0) return ''
+  if (names.length === 1) return names[0]!
+  if (names.length === 2) return `${names[0]} or ${names[1]}`
+  return `${names.slice(0, -1).join(', ')}, or ${names[names.length - 1]}`
+}
+
 /**
  * Renders a monochrome "Start Live Chat" channel card inside `/contact` when
- * Crisp Live Chat is enabled. Returns `null` when unconfigured so the static
- * `/contact` channel grid remains untouched.
+ * Crisp Live Chat is enabled. Returns `null` when unconfigured or disabled so
+ * the static `/contact` channel grid remains untouched.
  */
 export function ContactLiveChatCard() {
   const isEnabled = useIsCrispEnabled()
   const { unreadCount, loadFailed, canRetryLoad } = useCrispUiState()
+  const channels = useContactChannels()
 
   if (!isEnabled) {
     return null
   }
+
+  const alternativeNames: string[] = []
+  for (const id of channels.surfaces.contact) {
+    if (id === 'sms' && channels.sms) alternativeNames.push('SMS')
+    else if (id === 'whatsapp' && channels.whatsapp) alternativeNames.push('WhatsApp')
+    else if (id === 'phone' && channels.phone) alternativeNames.push('phone')
+    else if (id === 'email' && channels.email) alternativeNames.push('email')
+  }
+  const fallbackList = formatAvailableFallbackChannels(alternativeNames)
 
   return (
     <button
@@ -71,9 +89,13 @@ export function ContactLiveChatCard() {
           data-testid="contact-live-chat-fallback"
           className="mt-3 mb-0 w-full rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-[12.5px] leading-[1.45] text-[#555555]"
         >
-          {canRetryLoad
-            ? 'Unable to connect right now. Tap to retry, or reach us via SMS, WhatsApp, phone, or email.'
-            : 'Live chat is unavailable right now. Please reach us via SMS, WhatsApp, phone, or email.'}
+          {fallbackList
+            ? canRetryLoad
+              ? `Unable to connect right now. Tap to retry, or reach us via ${fallbackList}.`
+              : `Live chat is unavailable right now. Please reach us via ${fallbackList}.`
+            : canRetryLoad
+              ? 'Unable to connect right now. Tap to retry.'
+              : 'Live chat is unavailable right now.'}
         </p>
       ) : null}
     </button>

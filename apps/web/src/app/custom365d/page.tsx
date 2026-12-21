@@ -1,8 +1,3 @@
-import {
-  SmsContactDisplayValue,
-  SmsTrackedContactLink,
-} from '@/components/contact/SmsContactProvider'
-import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import {
@@ -11,10 +6,14 @@ import {
   Check,
   Gift,
   Link2,
-  Mail,
   ShieldCheck,
 } from 'lucide-react'
-import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
+import {
+  Custom365dBottomEmailCta,
+  Custom365dCareChannelsList,
+  Custom365dCurrentInstagramCard,
+  Custom365dOrderCheckAnswer,
+} from '@/components/contact/DynamicContactSurfaces'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
 // Temporary offer — set to false when ended; brand & support info remain.
@@ -24,7 +23,7 @@ export const metadata: Metadata = buildEditorialMetadata({
   path: '/custom365d',
   title: 'A Note to Our Custom365D Customers',
   description:
-    'Official notice for Custom365D customers: 365D4U and Custom365D refer to the same jewelry brand operated by Masterpiece Innovation Design Co., Limited. Existing orders are processing as usual—contact support@365d4u.com for order updates.',
+    'Official notice for Custom365D customers: 365D4U and Custom365D refer to the same jewelry brand operated by Masterpiece Innovation Design Co., Limited. Existing orders are processing as usual—visit our contact page for order updates.',
 })
 
 const SECTION_SCROLL_MARGIN = 'scroll-mt-[calc(var(--d4u-header-height,105px)+24px)]'
@@ -43,41 +42,6 @@ const EYEBROW_CLASS =
 
 const SECTION_HEADING_CLASS =
   'm-0 text-[20px] md:text-[22px] font-bold leading-[1.26] tracking-[-0.023em] text-[#0b0b0b] [text-wrap:balance]'
-
-const CARE_CHANNELS = [
-  {
-    id: 'email',
-    label: 'Order support',
-    displayValue: SITE_CONTACT_CONFIG.email.displayValue,
-    href: SITE_CONTACT_CONFIG.email.href,
-    external: false,
-    icon: 'mail',
-  },
-  {
-    id: 'sms',
-    label: SITE_CONTACT_CONFIG.imessageSms.label,
-    displayValue: SITE_CONTACT_CONFIG.imessageSms.displayValue,
-    href: SITE_CONTACT_CONFIG.imessageSms.href,
-    external: false,
-    icon: 'out',
-  },
-  {
-    id: 'whatsapp',
-    label: SITE_CONTACT_CONFIG.whatsapp.label,
-    displayValue: SITE_CONTACT_CONFIG.whatsapp.displayValue,
-    href: SITE_CONTACT_CONFIG.whatsapp.href,
-    external: true,
-    icon: 'out',
-  },
-  {
-    id: 'phone',
-    label: 'Phone',
-    displayValue: SITE_CONTACT_CONFIG.call.displayValue,
-    href: SITE_CONTACT_CONFIG.call.href,
-    external: false,
-    icon: 'out',
-  },
-] as const
 
 export default function Custom365dNoticePage() {
   return (
@@ -174,30 +138,11 @@ export default function Custom365dNoticePage() {
             </h2>
 
             <div className="mt-[14px] mb-[12px] md:mt-[17px] grid grid-cols-1 gap-[9px] md:grid-cols-[1fr_auto_1fr] md:items-stretch md:gap-[13px]">
-              {/* Current Instagram Account */}
-              <div className="min-w-0 rounded-xl border border-[#0b0b0b] bg-white px-[18px] py-[16px] md:px-[21px] md:py-[19px]">
-                <span className="inline-block rounded-full bg-[#0b0b0b] px-[10px] py-[4px] text-[10px] font-bold uppercase tracking-[0.085em] leading-[1.45] text-white">
-                  Current account
-                </span>
-                <div className="mt-[7px] md:mt-[10px] text-[19px] md:text-[21px] font-bold leading-[1.4] tracking-[-0.018em] text-[#0b0b0b]">
-                  <TrackedContactLink placement="custom365d_notice"
-                    href={SITE_CONTACT_CONFIG.instagram.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`inline-flex items-center gap-1 text-[#0b0b0b] no-underline hover:underline underline-offset-[3px] ${FOCUS_RING}`}
-                  >
-                    <span>{SITE_CONTACT_CONFIG.instagram.displayValue}</span>
-                    <ArrowUpRight
-                      aria-hidden="true"
-                      strokeWidth={1.7}
-                      className="h-[17px] w-[17px] shrink-0"
-                    />
-                  </TrackedContactLink>
-                </div>
-                <p className="mt-[4px] mb-0 text-[13.5px] leading-[1.6] text-[#5e5c58]">
-                  Message us about custom jewelry or share a design reference.
-                </p>
-              </div>
+              {/* Current Instagram Account (dynamic) */}
+              <Custom365dCurrentInstagramCard
+                focusRingClass={FOCUS_RING}
+                inlineLinkClass={INLINE_LINK_CLASS}
+              />
 
               {/* Desktop Link Bridge */}
               <div
@@ -207,7 +152,7 @@ export default function Custom365dNoticePage() {
                 <Link2 strokeWidth={1.65} className="h-[18px] w-[18px]" />
               </div>
 
-              {/* Previous Instagram Account */}
+              {/* Previous Instagram Account (locked historical reference) */}
               <div className="min-w-0 rounded-xl border border-[#e5e2dc] bg-[#f7f6f3] px-[18px] py-[16px] md:px-[21px] md:py-[19px]">
                 <span className="inline-block rounded-full bg-[#e9e6e0] px-[10px] py-[4px] text-[10px] font-bold uppercase tracking-[0.085em] leading-[1.45] text-[#44413b]">
                   Previous account
@@ -252,57 +197,7 @@ export default function Custom365dNoticePage() {
               Include your order number or design reference when you contact us privately.
             </p>
 
-            <dl className="mt-[16px] mb-0 rounded-xl border border-[#e5e2dc] bg-white overflow-hidden divide-y divide-[#e5e2dc]">
-              {CARE_CHANNELS.map((channel) => (
-                <div
-                  key={channel.label}
-                  className="first:bg-[#f7f6f3] px-[16px] py-[13px] md:px-[20px] md:py-[14px] grid grid-cols-[1fr_auto] md:grid-cols-[1fr_1.35fr] max-[365px]:grid-cols-1 gap-[10px] md:gap-[14px] max-[365px]:gap-[2px] items-baseline"
-                >
-                  <dt className="font-medium text-[13px] md:text-[14px] text-[#343438] max-[365px]:text-[#5e5c58]">
-                    {channel.label}
-                  </dt>
-                  <dd className="m-0 text-[13px] md:text-[14px] font-semibold text-[#0b0b0b]">
-                    {channel.id === 'sms' ? (
-                      <SmsTrackedContactLink
-                        placement="custom365d_notice"
-                        className={`inline-flex items-center gap-[6px] min-h-[44px] -my-[11px] text-[#0b0b0b] no-underline hover:underline underline-offset-[3px] tabular-nums ${FOCUS_RING}`}
-                      >
-                        <span>
-                          <SmsContactDisplayValue />
-                        </span>
-                        <ArrowUpRight
-                          aria-hidden="true"
-                          strokeWidth={1.7}
-                          className="h-[14px] w-[14px] shrink-0"
-                        />
-                      </SmsTrackedContactLink>
-                    ) : (
-                      <TrackedContactLink placement="custom365d_notice"
-                        href={channel.href}
-                        target={channel.external ? '_blank' : undefined}
-                        rel={channel.external ? 'noopener noreferrer' : undefined}
-                        className={`inline-flex items-center gap-[6px] min-h-[44px] -my-[11px] text-[#0b0b0b] no-underline hover:underline underline-offset-[3px] tabular-nums ${FOCUS_RING}`}
-                      >
-                        <span>{channel.displayValue}</span>
-                        {channel.icon === 'mail' ? (
-                          <Mail
-                            aria-hidden="true"
-                            strokeWidth={1.7}
-                            className="h-[14px] w-[14px] shrink-0"
-                          />
-                        ) : (
-                          <ArrowUpRight
-                            aria-hidden="true"
-                            strokeWidth={1.7}
-                            className="h-[14px] w-[14px] shrink-0"
-                          />
-                        )}
-                      </TrackedContactLink>
-                    )}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+            <Custom365dCareChannelsList focusRingClass={FOCUS_RING} />
           </section>
 
           {/* Before You Pay */}
@@ -395,14 +290,7 @@ export default function Custom365dNoticePage() {
                     −
                   </span>
                 </summary>
-                <p className="m-0 px-[15px] md:px-[19px] pb-[17px] text-[14px] leading-[1.6] text-[#343438] [text-wrap:pretty] [overflow-wrap:anywhere]">
-                  Email{' '}
-                  <TrackedContactLink placement="custom365d_notice" href={SITE_CONTACT_CONFIG.email.href} className={INLINE_LINK_CLASS}>
-                    {SITE_CONTACT_CONFIG.email.displayValue}
-                  </TrackedContactLink>{' '}
-                  with your order number or design reference. We’ll check how far along your
-                  piece is and let you know what comes next.
-                </p>
+                <Custom365dOrderCheckAnswer inlineLinkClass={INLINE_LINK_CLASS} />
               </details>
 
               <details className="group rounded-xl border border-[#e5e2dc] bg-white open:bg-[#fcfbf9]">
@@ -491,17 +379,7 @@ export default function Custom365dNoticePage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-[8px] md:gap-[10px] max-[365px]:w-full">
-              <TrackedContactLink placement="custom365d_notice"
-                href={SITE_CONTACT_CONFIG.email.href}
-                className={PRIMARY_BUTTON_CLASS}
-              >
-                <Mail
-                  aria-hidden="true"
-                  strokeWidth={1.7}
-                  className="h-4 w-4 shrink-0"
-                />
-                <span>Email support</span>
-              </TrackedContactLink>
+              <Custom365dBottomEmailCta primaryButtonClass={PRIMARY_BUTTON_CLASS} />
               <Link
                 href="/contact"
                 prefetch={false}

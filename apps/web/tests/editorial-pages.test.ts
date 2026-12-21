@@ -151,14 +151,14 @@ describe('Step 2B-2a canonical footer routes, redirects, and static rendering', 
       'SiteFooter.tsx bottom bar must state 365d4u.com & custom365d.com (linked to /custom365d) are operated by Masterpiece Innovation Design Co., Limited.'
     )
     assert.equal(
-      bottomBarSource.includes('{SITE_CONTACT_CONFIG.email.displayValue}'),
+      bottomBarSource.includes('{footerEmail.address}'),
       true,
-      'SiteFooter.tsx bottom bar must display the configured support email'
+      'SiteFooter.tsx bottom bar must display the operational support email from ContactChannelsProvider'
     )
     assert.equal(
-      bottomBarSource.includes('href={SITE_CONTACT_CONFIG.email.href}'),
+      bottomBarSource.includes('href={footerEmail.href}'),
       true,
-      'SiteFooter.tsx bottom bar must use the configured support mailto link'
+      'SiteFooter.tsx bottom bar must use the operational support mailto link from ContactChannelsProvider'
     )
     assert.equal(
       bottomBarSource.includes('href="/privacy-policy"'),

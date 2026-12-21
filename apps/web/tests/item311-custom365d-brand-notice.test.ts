@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import robots from '../src/app/robots.ts'
 import * as contactConfig from '../src/content/pages/contact-config.ts'
+import * as contactChannelsLib from '../src/lib/contact-channels.ts'
 import { EDITORIAL_CANONICAL_ROUTES } from '../src/content/pages/editorial-routes.ts'
 import * as editorialMetadata from '../src/lib/editorial-metadata.ts'
 import * as paymentMethodsRegistry from '../src/lib/payment-methods-registry.ts'
@@ -32,6 +33,25 @@ function loadTsxModule<T>(relPath: string, mocks: Record<string, unknown> = {}):
     if (spec === 'react') return React
     if (spec === '@/components/tracking/TrackedContactLink') return loadTsxModule(
       'src/components/tracking/TrackedContactLink.tsx', { '@/lib/tracking': {} }
+    )
+    if (spec === '@/components/contact/ContactChannelsProvider') return {
+      useContactChannels: () => contactChannelsLib.DEFAULT_CONTACT_CHANNELS_VIEW,
+    }
+    if (spec === '@/components/chat/CrispChatProvider') return {
+      useIsCrispEnabled: () => false,
+      useCrispUiState: () => ({ unreadCount: 0, chatOpen: false, loadFailed: false, canRetryLoad: true }),
+    }
+    if (spec === '@/components/chat/ContactLiveChatCard') return {
+      ContactLiveChatCard: () => null,
+    }
+    if (spec === '@/components/contact/DynamicContactSurfaces') return loadTsxModule(
+      'src/components/contact/DynamicContactSurfaces.tsx',
+      {
+        'next/link': nextLinkStub,
+        'lucide-react': lucideStub,
+        '@/content/pages/contact-config': contactConfig,
+        '@/lib/contact-channels': contactChannelsLib,
+      }
     )
     if (spec === '@/components/contact/SmsContactProvider') return loadTsxModule(
       'src/components/contact/SmsContactProvider.tsx',

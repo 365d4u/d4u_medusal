@@ -1,14 +1,9 @@
-import {
-  SmsContactDisplayValue,
-  SmsTrackedContactLink,
-} from '@/components/contact/SmsContactProvider'
-import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import type { Metadata } from 'next'
-import Link from 'next/link'
-import { ArrowRight, Mail, MessageCircle, Package } from 'lucide-react'
+import { Package } from 'lucide-react'
+import { TradeInContactButtons } from '@/components/contact/DynamicContactSurfaces'
 import { EditorialCallout } from '@/components/editorial/EditorialBlocks'
 import { EditorialPageShell } from '@/components/editorial/EditorialPageShell'
-import { SITE_CONTACT_CONFIG, TRADE_IN_STEPS } from '@/content/pages/brand'
+import { TRADE_IN_STEPS } from '@/content/pages/brand'
 import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
 export const metadata: Metadata = buildEditorialMetadata({
@@ -105,45 +100,7 @@ export default function TradeInProgramPage() {
             along with your original order reference so our team can confirm your trade-in
             credit.
           </p>
-          <div className="flex flex-wrap gap-3">
-            <Link
-              href="/contact"
-              prefetch={false}
-              className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-[14px] font-semibold text-[#0B0B0B] no-underline hover:bg-[#F2F2F2] transition-colors"
-            >
-              <span>Check Eligibility</span>
-              <ArrowRight aria-hidden="true" className="h-4 w-4" />
-            </Link>
-            <SmsTrackedContactLink
-              placement="trade_in"
-              className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
-            >
-              <MessageCircle aria-hidden="true" className="h-4 w-4" />
-              <span>
-                {SITE_CONTACT_CONFIG.imessageSms.label}{' '}
-                <SmsContactDisplayValue />
-              </span>
-            </SmsTrackedContactLink>
-            <TrackedContactLink placement="trade_in"
-              href={SITE_CONTACT_CONFIG.whatsapp.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
-            >
-              <MessageCircle aria-hidden="true" className="h-4 w-4" />
-              <span>
-                {SITE_CONTACT_CONFIG.whatsapp.label}{' '}
-                {SITE_CONTACT_CONFIG.whatsapp.displayValue}
-              </span>
-            </TrackedContactLink>
-            <TrackedContactLink placement="trade_in"
-              href={SITE_CONTACT_CONFIG.email.href}
-              className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-[14px] font-medium text-white no-underline hover:bg-white/10 transition-colors"
-            >
-              <Mail aria-hidden="true" className="h-4 w-4" />
-              <span>{SITE_CONTACT_CONFIG.email.displayValue}</span>
-            </TrackedContactLink>
-          </div>
+          <TradeInContactButtons />
         </div>
       </section>
     </EditorialPageShell>

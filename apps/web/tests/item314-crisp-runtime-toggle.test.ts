@@ -10,6 +10,10 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { chromium, type Browser, type Page } from 'playwright'
 import {
+  buildFallbackContactChannelsResponse,
+  filterSurfacesByAvailability,
+} from '../src/lib/contact-channels.ts'
+import {
   CRISP_SCRIPT_URL,
   getActiveCrispRuntimeConfig,
   openCrispChat,
@@ -232,10 +236,28 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
     )
   })
 
-  it('returns exact payloads and security/no-store headers across true, false, flat, non-boolean, 500, timeout, and kill-switch cases', async () => {
+  it('returns exact payloads and security/no-store headers across true, false, non-boolean, 500, timeout, and kill-switch cases', async () => {
     const req = new Request('https://www.365d4u.com/shop/api/runtime-config')
+    const makeUpstreamContactChannels = (crispEnabled: unknown) => {
+      const base = buildFallbackContactChannelsResponse()
+      return {
+        schema_version: 1,
+        crisp_enabled: crispEnabled,
+        channels: base.channels,
+        surfaces: filterSurfacesByAvailability(
+          {
+            ...base.surfaces,
+            quick: ['live_chat', 'sms', 'whatsapp', 'phone'],
+            contact: ['live_chat', 'sms', 'whatsapp', 'phone', 'email', 'instagram'],
+          },
+          base.channels,
+          crispEnabled === true
+        ),
+        support: base.support,
+      }
+    }
 
-    // 1. Backend returns enveloped data.crisp_enabled === true
+    // 1. Backend /store/contact-channels returns crisp_enabled === true
     let capturedUrl = ''
     let capturedInit: RequestInit | undefined
     const resTrue = await handleRuntimeConfigQuery(req, {
@@ -244,11 +266,7 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
         capturedUrl = String(input)
         capturedInit = init
         return new Response(
-          JSON.stringify({
-            status: 200,
-            msg: 'success',
-            data: { top_ads: [], crisp_enabled: true },
-          }),
+          JSON.stringify(makeUpstreamContactChannels(true)),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
       },
@@ -256,7 +274,7 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
     assert.equal(resTrue.status, 200)
     assert.equal(resTrue.headers.get('cache-control'), 'no-store')
     assert.equal(resTrue.headers.get('referrer-policy'), 'no-referrer')
-    assert.equal(capturedUrl, 'http://127.0.0.1:9000/store/legacy?action=homepage_settings')
+    assert.equal(capturedUrl, 'http://127.0.0.1:9000/store/contact-channels')
     assert.equal(capturedInit?.cache, 'no-store')
     assert.equal(
       new Headers(capturedInit?.headers).get('x-publishable-api-key'),
@@ -267,18 +285,18 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
       crisp_website_id: SYNTHETIC_CRISP_WEBSITE_ID,
     })
 
-    // 2. Backend returns legacy flat crisp_enabled === true
-    const resFlatTrue = await handleRuntimeConfigQuery(req, {
+    // 2. Fallback NEXT_PUBLIC_CRISP_WEBSITE_ID works when CRISP_WEBSITE_ID is empty
+    const resFallbackId = await handleRuntimeConfigQuery(req, {
       env: { ...baseEnv, CRISP_WEBSITE_ID: '', NEXT_PUBLIC_CRISP_WEBSITE_ID: ALT_CRISP_WEBSITE_ID },
       fetchImpl: async () =>
-        new Response(JSON.stringify({ crisp_enabled: true }), {
+        new Response(JSON.stringify(makeUpstreamContactChannels(true)), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         }),
     })
-    assert.equal(resFlatTrue.status, 200)
-    assert.equal(resFlatTrue.headers.get('cache-control'), 'no-store')
-    assert.deepEqual(await resFlatTrue.json(), {
+    assert.equal(resFallbackId.status, 200)
+    assert.equal(resFallbackId.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await resFallbackId.json(), {
       crisp_enabled: true,
       crisp_website_id: ALT_CRISP_WEBSITE_ID,
     })
@@ -288,7 +306,7 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
       env: baseEnv,
       fetchImpl: async () =>
         new Response(
-          JSON.stringify({ status: 200, data: { crisp_enabled: false } }),
+          JSON.stringify(makeUpstreamContactChannels(false)),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         ),
     })
@@ -305,7 +323,7 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
       const resBad = await handleRuntimeConfigQuery(req, {
         env: baseEnv,
         fetchImpl: async () =>
-          new Response(JSON.stringify({ data: { crisp_enabled: badVal } }), {
+          new Response(JSON.stringify(makeUpstreamContactChannels(badVal)), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           }),
@@ -354,7 +372,7 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
       env: { ...baseEnv, CRISP_ENABLED: 'false' },
       fetchImpl: async () => {
         backendCallsOnKillSwitch += 1
-        return new Response(JSON.stringify({ data: { crisp_enabled: true } }), { status: 200 })
+        return new Response(JSON.stringify(makeUpstreamContactChannels(true)), { status: 200 })
       },
     })
     assert.equal(backendCallsOnKillSwitch, 0)
@@ -376,7 +394,7 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
       },
       fetchImpl: async () => {
         backendCallsOnMissingId += 1
-        return new Response(JSON.stringify({ data: { crisp_enabled: true } }), { status: 200 })
+        return new Response(JSON.stringify(makeUpstreamContactChannels(true)), { status: 200 })
       },
     })
     assert.equal(backendCallsOnMissingId, 0)
@@ -386,16 +404,9 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
       crisp_website_id: null,
     })
 
-    // 9. P2-3: Large >265 KiB homepage_settings payload (aligned with backend 300k-char cap) succeeds!
+    // 9. P2-3: Large >265 KiB valid whitespace-padded payload within 1 MiB cap succeeds!
     assert.equal(MAX_RUNTIME_CONFIG_UPSTREAM_BYTES, 1024 * 1024)
-    const largePayload = JSON.stringify({
-      status: 200,
-      msg: 'success',
-      data: {
-        top_ads: [{ text: 'A'.repeat(275_000), link_url: '/shop' }],
-        crisp_enabled: true,
-      },
-    })
+    const largePayload = `${' '.repeat(275_000)}${JSON.stringify(makeUpstreamContactChannels(true))}`
     assert.ok(Buffer.byteLength(largePayload, 'utf8') > 265 * 1024)
     const resLarge = await handleRuntimeConfigQuery(req, {
       env: baseEnv,
@@ -413,12 +424,7 @@ describe('Item 314: GET /shop/api/runtime-config BFF & runtime Crisp config unit
     })
 
     // 10. >1 MiB oversized upstream response still fails closed cleanly
-    const hugePayload = JSON.stringify({
-      data: {
-        padding: 'B'.repeat(1024 * 1024 + 1024),
-        crisp_enabled: true,
-      },
-    })
+    const hugePayload = `${' '.repeat(1024 * 1024 + 1024)}${JSON.stringify(makeUpstreamContactChannels(true))}`
     const resHuge = await handleRuntimeConfigQuery(req, {
       env: baseEnv,
       fetchImpl: async () =>
@@ -662,6 +668,43 @@ describe('Item 314: Production Next.js & Playwright E2E — Zero-Rebuild Runtime
   const medusa = createServer((req, res) => {
     const url = req.url ?? '/'
     const [pathname = '/', rawQuery = ''] = url.split('?', 2)
+    if (pathname === '/store/contact-channels') {
+      if (backendHomepageMode === 'error_500') {
+        res.writeHead(500, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({ message: 'Upstream failure' })
+        )
+        return
+      }
+      const base = buildFallbackContactChannelsResponse()
+      const crispVal =
+        backendHomepageMode === 'true' || backendHomepageMode === 'flat_true'
+          ? true
+          : backendHomepageMode === 'string_true'
+            ? 'true'
+            : false
+      const payload = {
+        schema_version: 1,
+        crisp_enabled: crispVal,
+        channels: base.channels,
+        surfaces: filterSurfacesByAvailability(
+          {
+            ...base.surfaces,
+            quick: ['live_chat', 'sms', 'whatsapp', 'phone'],
+            contact: ['live_chat', 'sms', 'whatsapp', 'phone', 'email', 'instagram'],
+          },
+          base.channels,
+          crispVal === true
+        ),
+        support: base.support,
+      }
+      res
+        .writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        })
+        .end(JSON.stringify(payload))
+      return
+    }
     if (pathname === '/store/legacy') {
       const params = new URLSearchParams(rawQuery)
       if (params.get('action') === 'homepage_settings') {
@@ -796,7 +839,10 @@ describe('Item 314: Production Next.js & Playwright E2E — Zero-Rebuild Runtime
       }
       if (url.startsWith(webApp.origin)) {
         const parsed = new URL(url)
-        if (parsed.pathname === '/shop/api/runtime-config') {
+        if (
+          parsed.pathname === '/shop/api/contact-channels' ||
+          parsed.pathname === '/shop/api/runtime-config'
+        ) {
           handlers.onRuntimeConfigRequest?.(parsed.pathname)
           const cfgGate = handlers.delayRuntimeConfigGate?.()
           if (cfgGate) await cfgGate

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { CartProvider } from '@/components/cart/CartProvider'
 import { CrispChatProvider } from '@/components/chat/CrispChatProvider'
+import { ContactChannelsProvider } from '@/components/contact/ContactChannelsProvider'
 import { SmsContactProvider } from '@/components/contact/SmsContactProvider'
 import { StorefrontChrome } from '@/components/layout/StorefrontChrome'
 import { TrackingProvider } from '@/components/tracking/TrackingProvider'
@@ -41,20 +42,22 @@ export default async function RootLayout({
   return (
     <html lang="en">
       <body className="min-h-screen flex flex-col bg-white text-[#111111] antialiased">
-        <CartProvider>
-          <TrackingProvider />
-          <CrispChatProvider>
-            <SmsContactProvider>
-              <StorefrontChrome
-                announcement={announcements[0]}
-                announcements={announcements}
-                navItems={navItems}
-              >
-                {children}
-              </StorefrontChrome>
-            </SmsContactProvider>
-          </CrispChatProvider>
-        </CartProvider>
+        <ContactChannelsProvider>
+          <CartProvider>
+            <TrackingProvider />
+            <CrispChatProvider>
+              <SmsContactProvider>
+                <StorefrontChrome
+                  announcement={announcements[0]}
+                  announcements={announcements}
+                  navItems={navItems}
+                >
+                  {children}
+                </StorefrontChrome>
+              </SmsContactProvider>
+            </CrispChatProvider>
+          </CartProvider>
+        </ContactChannelsProvider>
       </body>
     </html>
   )

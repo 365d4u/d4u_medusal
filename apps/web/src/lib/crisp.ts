@@ -30,24 +30,33 @@ export const CRISP_CSP_ALLOWLIST = {
 } as const
 
 /**
- * Bearer-token payment pages and gateway callback/return redirect routes where
- * Crisp MUST NEVER load `client.crisp.chat/l.js` (protecting `/pay/[token]`
- * URLs from third-party page-visit capture and avoiding redirect interference).
- * All other storefront routes (public pages, `/shop`, `/product/*`, `/cart`,
- * `/checkout`, `/account/*`, `/contact`, and policy pages) remain enabled.
+ * Hard-isolated payment, checkout, checkout-resume, and tracking routes where
+ * Crisp and the contact-channels hub MUST NEVER fetch, load `client.crisp.chat/l.js`,
+ * probe `/account/api/auth/session`, issue `_d4u_sms_seed`, or render chat controls.
+ * All other public storefront routes remain eligible subject to runtime config.
  */
 export const CRISP_EXCLUDED_PATH_PREFIXES = [
   '/pay',
   '/payit',
-  '/checkout/callback',
-  '/checkout/return',
+  '/checkout',
+  '/account/checkout-resume',
+  '/tracking',
 ] as const
 
+export const CRISP_REVOCATION_RELOAD_GUARD_KEY = 'd4u.crisp.revoked_reload.v1'
+export const CRISP_REVOCATION_RELOAD_COOLDOWN_MS = 5_000
+
 /**
- * Routes where anonymous payment isolation forbids automatic `/account/api/auth/session`
- * probes even when Crisp is enabled.
+ * Routes where anonymous payment/checkout isolation forbids automatic
+ * `/account/api/auth/session` probes even when Crisp is enabled.
  */
-const CRISP_NO_SESSION_PROBE_PREFIXES = ['/pay', '/payit'] as const
+const CRISP_NO_SESSION_PROBE_PREFIXES = [
+  '/pay',
+  '/payit',
+  '/checkout',
+  '/account/checkout-resume',
+  '/tracking',
+] as const
 
 const CRISP_RUNTIME_SYMBOL = Symbol.for('d4u.web.crisp.runtime.v1')
 const CRISP_HISTORY_GUARD_SYMBOL = Symbol.for('d4u.web.crisp.historyGuard.v1')
@@ -85,6 +94,7 @@ export interface CrispBrowserWindow {
   addEventListener?: (type: string, listener: (ev: Event) => void) => void
   removeEventListener?: (type: string, listener: (ev: Event) => void) => void
   localStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  sessionStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
   [CRISP_RUNTIME_SYMBOL]?: CrispRuntimeState
   [CRISP_HISTORY_GUARD_SYMBOL]?: boolean
   [CRISP_BOUNDARY_NAV_SYMBOL]?: boolean
@@ -672,9 +682,9 @@ export function normalizeCrispPathname(
   if (!trimmed) return ''
   const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? ''
   if (!withoutQuery) return ''
-  const withLeadingSlash = withoutQuery.startsWith('/')
-    ? withoutQuery
-    : `/${withoutQuery}`
+  const withLeadingSlash = (
+    withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`
+  ).replace(/\/{2,}/g, '/')
   if (withLeadingSlash === '/') return '/'
   return withLeadingSlash.replace(/\/+$/, '') || '/'
 }
@@ -684,9 +694,9 @@ function matchesRoutePrefix(normalizedPath: string, prefix: string): boolean {
 }
 
 /**
- * Returns `true` on bearer-token payment routes (`/pay`, `/pay/*`, `/payit/*`)
- * and checkout gateway callback/return routes (`/checkout/callback`, `/checkout/return`)
- * where Crisp MUST NEVER load or run.
+ * Returns `true` on hard-isolated payment, checkout, checkout-resume, and
+ * tracking routes (`/pay*`, `/payit*`, `/checkout*`, `/account/checkout-resume*`,
+ * `/tracking*`) where Crisp and the contact-channels hub MUST NEVER load or run.
  */
 export function isCrispExcludedRoute(
   pathname: string | null | undefined
@@ -701,8 +711,9 @@ export function isCrispExcludedRoute(
 /**
  * Returns `true` when Crisp Live Chat is configured with a valid UUID website ID
  * AND the current route is permitted (public storefront, `/shop`, `/product/*`,
- * `/cart`, `/checkout`, `/account/*`, `/contact`, and policy pages; never `/pay*`,
- * `/payit*`, `/checkout/callback`, or `/checkout/return`).
+ * `/cart`, `/account/*` except `/account/checkout-resume`, `/contact`, and policy
+ * pages; never `/pay*`, `/payit*`, `/checkout*`, `/account/checkout-resume*`, or
+ * `/tracking*`).
  */
 export function isCrispEnabledForPath(
   pathname: string | null | undefined,
@@ -1014,15 +1025,18 @@ export function teardownCrispForPaymentIsolation(
   if (state) {
     state.runtimeEnabled = false
     state.runtimeWebsiteId = null
-  }
-  if (state?.bootstrapped) {
+    state.unreadCount = 0
     state.chatOpen = false
     state.pendingOpen = false
     state.deferredOpenRequested = false
+    state.preLoadOpenQueued = false
+    state.loadFailed = false
     state.scriptRequested = false
     state.scriptLoaded = false
-    pushCrispCommand(win, ['do', 'chat:close'])
-    pushCrispCommand(win, ['do', 'chat:hide'])
+    if (state.bootstrapped) {
+      pushCrispCommand(win, ['do', 'chat:close'])
+      pushCrispCommand(win, ['do', 'chat:hide'])
+    }
     emitUiStateChange(state)
   }
 
@@ -1033,6 +1047,82 @@ export function teardownCrispForPaymentIsolation(
     win.CRISP_WEBSITE_ID = undefined
   }
   return wasActive
+}
+
+function canTriggerRevocationReload(
+  win: CrispBrowserWindow,
+  nowMs: number
+): boolean {
+  if (win[CRISP_BOUNDARY_NAV_SYMBOL]) return false
+  try {
+    const raw = win.sessionStorage?.getItem(CRISP_REVOCATION_RELOAD_GUARD_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { at?: unknown }
+      if (
+        typeof parsed?.at === 'number' &&
+        Number.isFinite(parsed.at) &&
+        nowMs - parsed.at >= 0 &&
+        nowMs - parsed.at < CRISP_REVOCATION_RELOAD_COOLDOWN_MS
+      ) {
+        return false
+      }
+    }
+  } catch {
+    // Restricted sessionStorage still allows a single reload guarded by CRISP_BOUNDARY_NAV_SYMBOL.
+  }
+  return true
+}
+
+function recordRevocationReloadGuard(
+  win: CrispBrowserWindow,
+  nowMs: number
+): void {
+  try {
+    win.sessionStorage?.setItem(
+      CRISP_REVOCATION_RELOAD_GUARD_KEY,
+      JSON.stringify({ at: nowMs })
+    )
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+/**
+ * Same-tab ON -> OFF (or website ID change / local ON expiry) revocation:
+ * 1. Synchronously denies further chat actions, clears UI/unread/deferred opens,
+ *    closes & hides chat, removes `<script>` tags, and clears `CRISP_WEBSITE_ID`.
+ * 2. When the current document ALREADY requested/bootstrapped the Crisp SDK,
+ *    performs a single clean full-document reload (protected by a session-scoped
+ *    cooldown loop guard) so already-executed third-party JS & WebSockets cannot linger.
+ */
+export function revokeCrispRuntime(
+  options: { reloadIfSdkLoaded?: boolean; nowMs?: number } = {},
+  overrides?: CrispRuntimeOverrides
+): { wasSdkActive: boolean; triggeredReload: boolean } {
+  const win = resolveWindow(overrides)
+  if (!win) return { wasSdkActive: false, triggeredReload: false }
+
+  const wasSdkActive = teardownCrispForPaymentIsolation(overrides)
+  const shouldReload = options.reloadIfSdkLoaded !== false
+  if (!shouldReload || !wasSdkActive) {
+    return { wasSdkActive, triggeredReload: false }
+  }
+
+  const nowMs =
+    typeof options.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now()
+  if (
+    canTriggerRevocationReload(win, nowMs) &&
+    typeof win.location?.reload === 'function'
+  ) {
+    recordRevocationReloadGuard(win, nowMs)
+    win[CRISP_BOUNDARY_NAV_SYMBOL] = true
+    win.location.reload()
+    return { wasSdkActive, triggeredReload: true }
+  }
+
+  return { wasSdkActive, triggeredReload: false }
 }
 
 /**
@@ -1586,6 +1676,11 @@ export function resetCrispRuntimeForTests(
     delete win.$crisp
     delete win.CRISP_WEBSITE_ID
     writePersistedSessionState(win, { fp: null, pr: false })
+    try {
+      win.sessionStorage?.removeItem(CRISP_REVOCATION_RELOAD_GUARD_KEY)
+    } catch {
+      // Ignore restricted sessionStorage errors.
+    }
   }
   uiListeners.clear()
 }

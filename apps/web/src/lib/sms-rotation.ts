@@ -1,3 +1,5 @@
+import { isCrispExcludedRoute } from './crisp.ts'
+
 export const SMS_SEED_COOKIE_NAME = '_d4u_sms_seed'
 export const SMS_PIN_COOKIE_NAME = '_d4u_sms_pin'
 export const SMS_SEED_MAX_AGE_SECONDS = 2_592_000 // 30 days
@@ -279,7 +281,7 @@ export function buildSmsPinSetCookieHeader(
 /**
  * Route guard for middleware zero-network `_d4u_sms_seed` issuance.
  * Only allows GET/HEAD storefront page requests; skips Next internals, APIs,
- * static assets, payment/callback/return paths, and tracking endpoints.
+ * static assets, payment, checkout, checkout-resume, and tracking paths.
  */
 export function shouldSetSmsSeedForRequest(
   pathname: string,
@@ -288,6 +290,7 @@ export function shouldSetSmsSeedForRequest(
   const upperMethod = method.toUpperCase()
   if (upperMethod !== 'GET' && upperMethod !== 'HEAD') return false
   if (!pathname || !pathname.startsWith('/')) return false
+  if (isCrispExcludedRoute(pathname)) return false
 
   const lower = pathname.toLowerCase()
   if (
@@ -298,16 +301,6 @@ export function shouldSetSmsSeedForRequest(
     lower.startsWith('/shop/api/') ||
     lower.startsWith('/account/api/') ||
     lower.startsWith('/pay/api/') ||
-    lower === '/pay' ||
-    lower.startsWith('/pay/') ||
-    lower === '/payit' ||
-    lower.startsWith('/payit/') ||
-    lower === '/checkout/callback' ||
-    lower.startsWith('/checkout/callback/') ||
-    lower === '/checkout/return' ||
-    lower.startsWith('/checkout/return/') ||
-    lower === '/tracking' ||
-    lower.startsWith('/tracking/') ||
     lower === '/favicon.ico' ||
     lower === '/robots.txt' ||
     lower === '/sitemap.xml'
@@ -323,22 +316,11 @@ export function shouldSetSmsSeedForRequest(
 }
 
 /**
- * Client-side route exclusion check so bearer-token payment & gateway callback
- * pages never perform a `/shop/api/sms-rotation` background fetch.
+ * Client-side route exclusion check so hard-isolated payment, checkout,
+ * checkout-resume, and tracking routes never perform background contact fetches.
  */
 export function isSmsRotationClientExcludedRoute(
   pathname: string | null | undefined
 ): boolean {
-  if (typeof pathname !== 'string' || !pathname) return false
-  const lower = pathname.trim().toLowerCase()
-  return (
-    lower === '/pay' ||
-    lower.startsWith('/pay/') ||
-    lower === '/payit' ||
-    lower.startsWith('/payit/') ||
-    lower === '/checkout/callback' ||
-    lower.startsWith('/checkout/callback/') ||
-    lower === '/checkout/return' ||
-    lower.startsWith('/checkout/return/')
-  )
+  return isCrispExcludedRoute(pathname)
 }

@@ -3,13 +3,13 @@
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { useState } from 'react'
 import Link from 'next/link'
+import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { NewsletterForm } from '@/components/layout/NewsletterForm'
 import { getActiveFooterPaymentBadges } from '@/lib/payment-methods-registry'
 import {
   isHighIntentPublicPrefetchHref,
   resolveDirectPrimaryNavHref,
 } from '@/lib/site-header-layout'
-import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 interface FooterColumnConfig {
   id: 'service' | 'information' | 'category'
@@ -60,23 +60,18 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
   },
 ]
 
-const SOCIAL_CHANNELS = [
-  { name: 'Instagram', href: SITE_CONTACT_CONFIG.instagram.href },
-  { name: 'TikTok', href: 'https://www.tiktok.com/@custom365d' },
-  {
-    name: 'Facebook',
-    href: 'https://www.facebook.com/p/Custom365d-100085503407078/',
-  },
-  { name: 'YouTube', href: 'https://www.youtube.com/@custom365d' },
-] as const
-
 export function SiteFooter() {
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     service: true,
     information: false,
     category: true,
   })
+  const contactChannels = useContactChannels()
   const paymentBadges = getActiveFooterPaymentBadges()
+  const footerSocialChannels = contactChannels.surfaces.footer_social
+    .map((network) => contactChannels.social[network])
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+  const footerEmail = contactChannels.email
 
   const toggleSection = (id: string) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -160,20 +155,24 @@ export function SiteFooter() {
             <NewsletterForm variant="dark" />
           </div>
 
-          <div className="mt-[14px] flex flex-wrap lg:flex-nowrap gap-[8px] lg:gap-[10px]">
-            {SOCIAL_CHANNELS.map((channel) => (
-              <TrackedContactLink placement="footer_social"
-                key={channel.name}
-                href={channel.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={channel.name}
-                className="inline-block rounded-full border border-white/15 px-[11px] py-[7px] text-[13px] text-[#cbd5e1] no-underline hover:text-white hover:border-white/35 transition-colors whitespace-nowrap"
-              >
-                {channel.name}
-              </TrackedContactLink>
-            ))}
-          </div>
+          {footerSocialChannels.length > 0 ? (
+            <div className="mt-[14px] flex flex-wrap lg:flex-nowrap gap-[8px] lg:gap-[10px]">
+              {footerSocialChannels.map((channel) => (
+                <TrackedContactLink
+                  placement="footer_social"
+                  channel={channel.network}
+                  key={channel.network}
+                  href={channel.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={channel.name}
+                  className="inline-block rounded-full border border-white/15 px-[11px] py-[7px] text-[13px] text-[#cbd5e1] no-underline hover:text-white hover:border-white/35 transition-colors whitespace-nowrap"
+                >
+                  {channel.name}
+                </TrackedContactLink>
+              ))}
+            </div>
+          ) : null}
         </section>
       </div>
 
@@ -219,15 +218,21 @@ export function SiteFooter() {
         </div>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-white/65">
-          <TrackedContactLink placement="footer_contact"
-            href={SITE_CONTACT_CONFIG.email.href}
-            className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
-          >
-            {SITE_CONTACT_CONFIG.email.displayValue}
-          </TrackedContactLink>
-          <span aria-hidden="true" className="text-white/35 select-none">
-            ·
-          </span>
+          {footerEmail ? (
+            <>
+              <TrackedContactLink
+                placement="footer_contact"
+                channel="email"
+                href={footerEmail.href}
+                className="text-white/65 no-underline hover:text-white transition-colors whitespace-nowrap"
+              >
+                {footerEmail.address}
+              </TrackedContactLink>
+              <span aria-hidden="true" className="text-white/35 select-none">
+                ·
+              </span>
+            </>
+          ) : null}
           <Link
             href="/privacy-policy"
             prefetch={false}
