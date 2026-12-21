@@ -23,7 +23,14 @@ test('Invoice amount is calculated from validated line items, ignoring supplied 
 })
 test('Invoice address validates required fields and normalizes country',()=>{
   assert.throws(()=>cleanInvoiceAddress({country_code:'US'}))
-  assert.equal(cleanInvoiceAddress({first_name:'Test',last_name:'Buyer',address_1:'1 Main St',city:'San Jose',country_code:'US',phone:'2025550100'}).country_code,'us')
+  const address={first_name:'Test',last_name:'Buyer',address_1:'1 Main St',city:'San Jose',country_code:'US',phone:'2025550100'}
+  assert.equal(cleanInvoiceAddress({...address,province:'CA',postal_code:'95110'}).country_code,'us')
+  for (const country_code of ['US','ca']) {
+    assert.throws(()=>cleanInvoiceAddress({...address,country_code,province:'  ',postal_code:'12345'}))
+    assert.throws(()=>cleanInvoiceAddress({...address,country_code,province:'CA',postal_code:'  '}))
+  }
+  assert.equal(cleanInvoiceAddress({...address,country_code:'HK'}).country_code,'hk')
+  assert.throws(()=>cleanInvoiceAddress({...address,country_code:'HK',phone:{}}))
 })
 test('Payment return paths remain on this store and cannot redirect to another origin',()=>{
   const base='https://store.example.invalid',path='/checkout/order-pay/200000/?pay_for_order=true&key='+'a'.repeat(64)+'&payment_return=1'

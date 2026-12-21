@@ -1,4 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { MedusaError } from '@medusajs/framework/utils'
 import { trackInvoiceAction } from './invoice-activity'
 import { capturedPurchases } from './tracking/native'
 import { invoiceReceiptPayment } from './invoice-receipt'
@@ -42,7 +43,12 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
     const body = (action === 'complete' ? {} : req.body ?? {}) as Record<string, unknown>
     const result = await trackInvoiceAction(scope, record, action, body, () => {
       if (action === 'method') return changeInvoicePaymentMethod(scope, record, body)
-      if (action === 'payment') return beginInvoicePayment(scope, record, body, String(body.ip_address || ''))
+      if (action === 'payment') {
+        // The legacy number-based storefront predates the explicit consent field.
+        if (link === 'token' && body.terms_accepted !== true)
+          throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Please accept the terms before paying.')
+        return beginInvoicePayment(scope, record, body, String(body.ip_address || ''))
+      }
       return completeInvoicePayment(scope, record)
     })
     res.json(result)
