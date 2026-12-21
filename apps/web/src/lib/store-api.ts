@@ -594,12 +594,15 @@ export function isCapturedNeedsReviewIntent(
   return false
 }
 
+export type TrackingPurchaseSignal = import('./tracking/types.ts').PurchaseSignal
+
 export interface SingleOrderCaptureReceipt {
   tranche_id: string
   order: PublicCustomOrder
   remaining_balance_cents: number
   is_fully_paid: boolean
   highest_threshold_met_stage_no: number
+  tracking_purchases?: TrackingPurchaseSignal[]
 }
 
 export interface CombinedCardCaptureReceipt {
@@ -641,6 +644,17 @@ export function isCombinedCardCaptureReceipt(
   receipt: CaptureIntentResponse
 ): receipt is CombinedCardCaptureReceipt {
   return 'card' in receipt && Array.isArray(receipt.receipts)
+}
+
+export function isSingleOrderCaptureReceipt(
+  receipt: CaptureIntentResponse
+): receipt is SingleOrderCaptureReceipt {
+  return (
+    !isCombinedCardCaptureReceipt(receipt) &&
+    !isPaymentCardReceiptResponse(receipt) &&
+    'tranche_id' in receipt &&
+    typeof receipt.tranche_id === 'string'
+  )
 }
 
 export function isPaymentCardReceiptResponse(

@@ -1,4 +1,7 @@
-import { isSensitiveTrackingValue } from './attribution.ts'
+import {
+  isSensitiveTrackingValue,
+  isValidatedStandardAdQueryParam,
+} from './attribution.ts'
 import type {
   ClarityAdapterConfig,
   DispatchedWebEvent,
@@ -169,6 +172,7 @@ export function hasSensitiveQueryParams(searchOrUrl: string | null | undefined):
 
   for (const [key, value] of params.entries()) {
     if (SENSITIVE_QUERY_KEY_PATTERN.test(key)) return true
+    if (isValidatedStandardAdQueryParam(key, value)) continue
     if (isSensitiveQueryValue(value)) return true
   }
   return false

@@ -328,12 +328,12 @@ describe('Step 2C Attribution Preservation & Reserved Cart Metadata Blocking', (
     const first = mergeArrivalAttribution(
       null,
       '/product/cuban-chain',
-      new URLSearchParams('utm_source=instagram&utm_campaign=drop1&fbclid=fb_123&evil=ignored'),
+      new URLSearchParams('utm_source=instagram&utm_campaign=drop1&fbclid=fb_test_123&evil=ignored'),
       '2026-12-10T10:00:00.000Z'
     )
     assert.ok(first?.first_touch)
     assert.equal(first?.first_touch?.utm_source, 'instagram')
-    assert.equal(first?.first_touch?.fbclid, 'fb_123')
+    assert.equal(first?.first_touch?.fbclid, 'fb_test_123')
     assert.equal(first?.first_touch?.landing_path, '/product/cuban-chain')
     assert.equal((first?.first_touch as Record<string, unknown>).evil, undefined)
 
@@ -1218,7 +1218,20 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
               id: 'order_01DONE',
               display_id: '1042',
               tracking_purchases: [
-                { event_id: 'std_pay_pay_1', currency: 'USD', value_cents: 39000, content_ids: ['ring'] },
+                {
+                  event_id: 'std_pay_pay_1',
+                  currency: 'USD',
+                  value_cents: 39000,
+                  content_ids: ['ring'],
+                  captured_at: '2026-12-11T00:10:00.000Z',
+                },
+                {
+                  event_id: 'std_pay_pay_2',
+                  currency: 'USD',
+                  value_cents: 12000,
+                  content_ids: [],
+                  captured_at: '2026-12-11T00:10:05.000Z',
+                },
                 { event_id: 'web_untrusted', currency: 'USD', value_cents: 39000, content_ids: ['ring'] },
               ],
               total: '390.00',
@@ -1260,7 +1273,20 @@ describe('Step 2C Checkout Callback 303, Payment Pre-Binding, 409s & Completion 
     assert.equal(rcptJson.order.display_id, '1042')
     assert.equal(rcptJson.order.total, '390.00')
     assert.deepEqual(rcptJson.order.tracking_purchases, [
-      { event_id: 'std_pay_pay_1', currency: 'USD', value_cents: 39000, content_ids: ['ring'] },
+      {
+        event_id: 'std_pay_pay_1',
+        currency: 'USD',
+        value_cents: 39000,
+        content_ids: ['ring'],
+        captured_at: '2026-12-11T00:10:00.000Z',
+      },
+      {
+        event_id: 'std_pay_pay_2',
+        currency: 'USD',
+        value_cents: 12000,
+        content_ids: [],
+        captured_at: '2026-12-11T00:10:05.000Z',
+      },
     ])
   })
 

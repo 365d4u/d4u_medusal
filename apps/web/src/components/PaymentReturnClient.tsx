@@ -28,6 +28,7 @@ import {
   formatShippingMethodTransition,
   isCombinedCardCaptureReceipt,
   isPaymentCardReceiptResponse,
+  isSingleOrderCaptureReceipt,
   isShippingFeeBillItem,
   isShippingUpgrade,
   paymentTargetId,
@@ -133,9 +134,16 @@ export function PaymentReturnClient() {
   }, [])
 
   useEffect(() => {
-    // Settled card receipts have server-issued tranche IDs. Never use return URL data.
-    if (phase === 'settled') trackConfirmedPurchases?.(statelessReceipt?.tracking_purchases, true)
-  }, [phase, statelessReceipt])
+    // Settled card and direct single-order receipts carry server-issued tranche IDs.
+    // Never derive Purchase event IDs or amounts from return URL parameters.
+    if (phase !== 'settled') return
+    const directPurchases =
+      receipt && isSingleOrderCaptureReceipt(receipt)
+        ? receipt.tracking_purchases
+        : undefined
+    const purchases = statelessReceipt?.tracking_purchases ?? directPurchases
+    if (purchases?.length) trackConfirmedPurchases?.(purchases, true)
+  }, [phase, statelessReceipt, receipt])
 
   const verifyCapture = useCallback(async () => {
     // Never overwrite an already settled confirmation for the exact same lookupKey.

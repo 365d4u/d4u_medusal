@@ -1,10 +1,15 @@
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import ts from 'typescript'
 import { chromium } from 'playwright'
 import {
-  createFirstPartyStoreAdapter, createMetaPixelAdapter, buildStoreTrackingEventPayload,
-  createDebugConsoleAdapter, trackPaymentCardViewed,
+  AID_COOKIE_NAME, ATTR_ISO_COOKIE_NAME, BIND_COOKIE_NAME,
+  createClarityAdapter, createFirstPartyStoreAdapter, createMetaPixelAdapter, buildStoreTrackingEventPayload,
+  createDebugConsoleAdapter, hasSensitiveQueryParams, hasSensitiveReferrer,
+  markCustomerAttributionLoggedOut, resetAttributionSyncCacheForTests, resetClarityRuntimeForTests,
+  resetMetaPixelStateForTests, trackPaymentCardViewed,
   track, trackPageView, trackViewItem, trackSearch, trackAddToCart, trackAddToWishlist,
   trackBeginCheckout, trackAddPaymentInfo, trackConfirmedPurchases, trackNewsletterSignup,
   trackContact, trackLead, mapWebEventToGa4, parseStoreTrackingEvent, setTrackingAdaptersForTests,
@@ -12,6 +17,7 @@ import {
 } from '../src/lib/tracking/index.ts'
 import { handleTrackingEventsPost } from '../src/lib/tracking/bff.ts'
 import { paymentPixelDocument } from '../src/lib/tracking/meta-payment.ts'
+import { isCombinedCardCaptureReceipt, isPaymentCardReceiptResponse, isSingleOrderCaptureReceipt } from '../src/lib/store-api.ts'
 
 const configured = '1'.repeat(16)
 const location = { pathname: '/shop', search: '', hash: '' }
@@ -25,8 +31,15 @@ const doc = { referrer: '', cookie: '', createElement: () => ({}), head: { appen
 
 beforeEach(() => {
   process.env.NEXT_PUBLIC_META_PIXEL_ID = configured
+  resetMetaPixelStateForTests()
+  resetAttributionSyncCacheForTests()
   win.fbq = undefined
   Reflect.deleteProperty(win, 'd4uPixel')
+  location.pathname = '/shop'
+  location.search = ''
+  location.hash = ''
+  doc.referrer = ''
+  doc.cookie = ''
   scripts.length = 0
   stored.clear()
   Object.assign(globalThis, { window: win, document: doc })
@@ -254,4 +267,829 @@ test('sandboxed payment Pixel can queue value + eventID without reading the pare
     assert.deepEqual(result.queue.at(-1),['track','AddPaymentInfo',{value:12,currency:'USD'},{eventID:'web_1'}])
     assert.doesNotMatch(JSON.stringify(result),/private-token|never-send/)
   } finally { await browser.close() }
+})
+
+test('Item 415 Wave 2: isolated Purchase dedup waits for verified child ACK, releases in-flight on timeout/error for retry, and rejects spoofed ACKs', async (t) => {
+  const listeners = new Set<(event: MessageEvent) => void>()
+  const sessionStored = new Map<string, string>()
+  const posted: Array<{ frameIndex: number; data: Record<string, unknown> }> = []
+  const createdFrames: Array<{
+    sandbox: { add: (v: string) => void }
+    isConnected: boolean
+    hidden: boolean
+    src: string
+    referrerPolicy: string
+    onload?: () => void
+    onerror?: () => void
+    removed: boolean
+    remove: () => void
+    contentWindow: { postMessage: (data: unknown) => void }
+  }> = []
+
+  const payWin = {
+    location: { pathname: '/pay/inv_ack_test', search: '', hash: '', origin: 'https://www.365d4u.com' },
+    localStorage: {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => { stored.set(k, v) },
+    },
+    sessionStorage: {
+      getItem: (k: string) => sessionStored.get(k) ?? null,
+      setItem: (k: string, v: string) => { sessionStored.set(k, v) },
+    },
+    addEventListener: (type: string, fn: (event: MessageEvent) => void) => {
+      if (type === 'message') listeners.add(fn)
+    },
+    removeEventListener: (type: string, fn: (event: MessageEvent) => void) => {
+      if (type === 'message') listeners.delete(fn)
+    },
+  }
+  const dispatchMsg = (event: Partial<MessageEvent>) => {
+    for (const fn of [...listeners]) fn(event as MessageEvent)
+  }
+  const payDoc = {
+    referrer: '',
+    cookie: '',
+    createElement: (tag: string) => {
+      assert.equal(tag, 'iframe')
+      const idx = createdFrames.length
+      const frame = {
+        sandbox: { add(v: string) { assert.equal(v, 'allow-scripts') } },
+        isConnected: false,
+        hidden: false,
+        src: '',
+        referrerPolicy: '',
+        removed: false,
+        remove() { frame.removed = true; frame.isConnected = false },
+        contentWindow: {
+          postMessage(data: unknown) {
+            posted.push({ frameIndex: idx, data: data as Record<string, unknown> })
+          },
+        },
+      }
+      createdFrames.push(frame)
+      return frame
+    },
+    body: {
+      appendChild(node: typeof createdFrames[number]) {
+        node.isConnected = true
+      },
+    },
+  }
+
+  Object.assign(globalThis, { window: payWin, document: payDoc })
+  t.after(() => {
+    resetMetaPixelStateForTests()
+    Object.assign(globalThis, { window: win, document: doc })
+  })
+
+  const signal = {
+    event_id: 'inv_pay_ack_001',
+    value_cents: 8500,
+    currency: 'USD',
+    content_ids: ['SKU-ACK-1'],
+    captured_at: '2026-12-21T12:00:00.000Z',
+  }
+
+  // 1. Before iframe loads or ACKs: NO premature localStorage/sessionStorage marker, and concurrent duplicate does not mount a second iframe
+  trackConfirmedPurchases([signal], true, { ackTimeoutMs: 40 })
+  trackConfirmedPurchases([signal], true, { ackTimeoutMs: 40 })
+  assert.equal(createdFrames.length, 1)
+  assert.equal(stored.get('d4u.purchase.inv_pay_ack_001'), undefined)
+  assert.equal(sessionStored.get('d4u.purchase.inv_pay_ack_001'), undefined)
+  assert.equal(posted.length, 0)
+
+  // 2. Simulate navigation/blocked iframe timeout -> in-flight released, broken frame torn down, marker NEVER written
+  await new Promise((r) => setTimeout(r, 70))
+  assert.equal(stored.get('d4u.purchase.inv_pay_ack_001'), undefined)
+  assert.equal(createdFrames[0].removed, true)
+
+  // 3. Subsequent retry (e.g. /thank-you or reload) mounts a fresh iframe; frame.onerror releases lock cleanly
+  trackConfirmedPurchases([signal], true, { ackTimeoutMs: 200 })
+  assert.equal(createdFrames.length, 2)
+  createdFrames[1].onerror?.()
+  assert.equal(stored.get('d4u.purchase.inv_pay_ack_001'), undefined)
+  assert.equal(createdFrames[1].removed, true)
+
+  // 4. Third attempt: child signals ready -> parent sends Purchase with ackId -> spoofed ACKs ignored -> valid ACK persists marker
+  trackConfirmedPurchases([signal], true, { ackTimeoutMs: 500 })
+  assert.equal(createdFrames.length, 3)
+  const activeFrame = createdFrames[2]
+  dispatchMsg({
+    source: activeFrame.contentWindow as unknown as MessageEventSource,
+    origin: 'null',
+    data: { type: 'd4u.meta-payment.ready' },
+  })
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].frameIndex, 2)
+  assert.equal(posted[0].data.name, 'Purchase')
+  assert.equal(posted[0].data.id, 'inv_pay_ack_001')
+  const ackId = String(posted[0].data.ackId)
+  assert.match(ackId, /^ack_/)
+
+  // Spoofed ACKs (wrong source, wrong ackId, wrong event id) must NEVER persist the marker
+  dispatchMsg({
+    source: {} as MessageEventSource,
+    origin: 'null',
+    data: { type: 'd4u.meta-payment.ack', ackId, id: 'inv_pay_ack_001', name: 'Purchase' },
+  })
+  dispatchMsg({
+    source: activeFrame.contentWindow as unknown as MessageEventSource,
+    origin: 'null',
+    data: { type: 'd4u.meta-payment.ack', ackId: 'ack_wrong', id: 'inv_pay_ack_001', name: 'Purchase' },
+  })
+  dispatchMsg({
+    source: activeFrame.contentWindow as unknown as MessageEventSource,
+    origin: 'null',
+    data: { type: 'd4u.meta-payment.ack', ackId, id: 'inv_pay_other', name: 'Purchase' },
+  })
+  assert.equal(stored.get('d4u.purchase.inv_pay_ack_001'), undefined)
+
+  // Verified correlated ACK from frame.contentWindow persists dedup marker and blocks further repeats
+  dispatchMsg({
+    source: activeFrame.contentWindow as unknown as MessageEventSource,
+    origin: 'null',
+    data: { type: 'd4u.meta-payment.ack', ackId, id: 'inv_pay_ack_001', name: 'Purchase' },
+  })
+  assert.equal(stored.get('d4u.purchase.inv_pay_ack_001'), '1')
+  trackConfirmedPurchases([signal], true)
+  assert.equal(posted.length, 1)
+
+  // 5. Public page (/checkout/success): throwing fbq does NOT persist dedup marker; retry after recovery succeeds with empty content_ids & captured_at
+  resetMetaPixelStateForTests()
+  Object.assign(globalThis, { window: win, document: doc })
+  location.pathname = '/checkout/success'
+  win.fbq = Object.assign(() => { throw new Error('blocked') }, { queue: [] as unknown[][] })
+  const oversizedSignal = {
+    event_id: 'std_pay_empty_ids_1',
+    value_cents: 19900,
+    currency: 'USD',
+    content_ids: [] as string[],
+    captured_at: '2026-12-21T14:30:00.000Z',
+  }
+  trackConfirmedPurchases([oversizedSignal], false)
+  assert.equal(stored.get('d4u.purchase.std_pay_empty_ids_1'), undefined)
+
+  win.fbq = undefined
+  Reflect.deleteProperty(win, 'd4uPixel')
+  trackConfirmedPurchases([oversizedSignal], false)
+  assert.equal(stored.get('d4u.purchase.std_pay_empty_ids_1'), '1')
+  assert.deepEqual(win.fbq!.queue.filter((x) => x[1] === 'Purchase'), [
+    ['track', 'Purchase', { currency: 'USD', value: 199, content_ids: [], content_type: 'product' }, { eventID: 'std_pay_empty_ids_1' }],
+  ])
+})
+
+test('Item 415 Wave 2: real Chromium sandboxed /tracking/meta-payment enforces CSP, signals ready, ACKs Purchase (incl. empty content_ids), and refuses invalid Purchase', async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    const docRes = paymentPixelDocument()
+    const frameHtml = await docRes.text()
+    const frameHeaders = Object.fromEntries(docRes.headers.entries())
+    assert.equal(frameHeaders['content-security-policy'], "sandbox allow-scripts; frame-ancestors 'self'")
+    assert.equal(frameHeaders['referrer-policy'], 'no-referrer')
+
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      if (url.hostname === 'connect.facebook.net') {
+        return route.fulfill({ body: '', contentType: 'text/javascript' })
+      }
+      if (url.pathname === '/tracking/meta-payment') {
+        return route.fulfill({ status: 200, headers: frameHeaders, body: frameHtml })
+      }
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><script>
+          window.__events = [];
+          window.addEventListener('message', function(e) {
+            var iframe = document.querySelector('iframe');
+            window.__events.push({
+              matchedSource: e.source === iframe.contentWindow,
+              origin: e.origin,
+              data: e.data
+            });
+          });
+        </script><iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="/tracking/meta-payment"></iframe>`,
+      })
+    })
+
+    await page.goto('https://store.test/pay/private-token')
+    await page.waitForFunction(() =>
+      ((window as unknown as { __events: Array<{ data?: { type?: string } }> }).__events).some(
+        (e) => e.data?.type === 'd4u.meta-payment.ready'
+      )
+    )
+
+    // Send valid Purchase with empty content_ids (oversized checkout) + invalid Purchase (value: 0)
+    await page.evaluate(() => {
+      const target = document.querySelector('iframe')!.contentWindow!
+      target.postMessage({
+        name: 'Purchase',
+        id: 'cst_pay_tr_valid_1',
+        ackId: 'ack_good_1',
+        params: { value: 125.5, currency: 'USD', content_ids: [] },
+      }, '*')
+      target.postMessage({
+        name: 'Purchase',
+        id: 'cst_pay_tr_zero_0',
+        ackId: 'ack_bad_0',
+        params: { value: 0, currency: 'USD', content_ids: [] },
+      }, '*')
+    })
+
+    await page.waitForFunction(() =>
+      ((window as unknown as { __events: Array<{ data?: { type?: string } }> }).__events).some(
+        (e) => e.data?.type === 'd4u.meta-payment.ack'
+      )
+    )
+    const events = await page.evaluate(
+      () => (window as unknown as { __events: Array<{ matchedSource: boolean; origin: string; data: Record<string, unknown> }> }).__events
+    )
+    const readyEvt = events.find((e) => e.data?.type === 'd4u.meta-payment.ready')
+    const ackEvts = events.filter((e) => e.data?.type === 'd4u.meta-payment.ack')
+    assert.equal(readyEvt?.matchedSource, true)
+    assert.equal(readyEvt?.origin, 'null')
+    assert.equal(ackEvts.length, 1)
+    assert.equal(ackEvts[0].matchedSource, true)
+    assert.equal(ackEvts[0].origin, 'null')
+    assert.deepEqual(ackEvts[0].data, {
+      type: 'd4u.meta-payment.ack',
+      ackId: 'ack_good_1',
+      id: 'cst_pay_tr_valid_1',
+      name: 'Purchase',
+    })
+
+    const frame = page.frames()[1]
+    const frameState = await frame.evaluate(() => {
+      let parentReadable = false
+      try { parentReadable = Boolean(parent.location.href) } catch { /* expected */ }
+      return {
+        parentReadable,
+        referrer: document.referrer,
+        queue: (window as unknown as { fbq: { queue: unknown[][] } }).fbq.queue.map((x) => Array.from(x)),
+      }
+    })
+    assert.equal(frameState.parentReadable, false)
+    assert.equal(frameState.referrer, '')
+    assert.deepEqual(frameState.queue.at(-1), [
+      'track',
+      'Purchase',
+      { currency: 'USD', value: 125.5, content_ids: [], content_type: 'product' },
+      { eventID: 'cst_pay_tr_valid_1' },
+    ])
+  } finally {
+    await browser.close()
+  }
+})
+
+test('Item 415 Wave 2: sensitive-query false-positive fix allows ?fbclid=Ab_12345678901_x while blocking real phone, email, token, and /pay/*', () => {
+  // Validated ad/attribution params with 10+ digit substrings must NOT trigger phone PII false positives
+  for (const allowedSearch of [
+    '?fbclid=Ab_12345678901_x',
+    '?gclid=Cj0KCQiA_12345678901_x',
+    '?gbraid=0AAAAAD_12345678901',
+    '?wbraid=CjkKCQiA_12345678901',
+    '?ttclid=E_C_P_12345678901',
+    '?msclkid=0123456789abcdef0123456789abcdef',
+    '?utm_source=meta&utm_medium=cpc&utm_campaign=bf_12345678901_v2&utm_content=reel_12345678901&utm_term=ring_12345678901&utm_id=120214567890123456',
+    '?_gl=1*1a2b3c*_ga*123456789.1767225600&gad_source=1&gad_campaignid=21474836471',
+  ]) {
+    assert.equal(hasSensitiveQueryParams(allowedSearch), false, `expected allowed query: ${allowedSearch}`)
+  }
+  assert.equal(hasSensitiveReferrer('https://www.365d4u.com/shop?fbclid=Ab_12345678901_x'), false)
+
+  // Public Pixel AddToCart and Clarity succeed on ?fbclid=Ab_12345678901_x
+  const clarityCalls: unknown[][] = []
+  const clarityWin = {
+    location: { pathname: '/product/ring', search: '?fbclid=Ab_12345678901_x', origin: 'https://www.365d4u.com' },
+    clarity: undefined as undefined | ((...args: unknown[]) => void),
+  }
+  const clarityScripts: unknown[] = []
+  const clarityDoc = {
+    referrer: 'https://www.365d4u.com/shop?fbclid=Ab_12345678901_x',
+    querySelector: () => null,
+    createElement: () => ({ setAttribute() {} }),
+    head: { appendChild: (s: unknown) => clarityScripts.push(s) },
+  } as unknown as Document
+  resetClarityRuntimeForTests(clarityWin)
+
+  location.pathname = '/product/ring'
+  location.search = '?fbclid=Ab_12345678901_x'
+  doc.referrer = 'https://www.365d4u.com/shop?fbclid=Ab_12345678901_x'
+  setTrackingAdaptersForTests([
+    createMetaPixelAdapter(),
+    createClarityAdapter(
+      { projectId: 'm9k8p7q6r5' },
+      { getWindow: () => clarityWin, getDocument: () => clarityDoc }
+    ),
+  ])
+  trackAddToCart({ variantId: 'var_fbclid_1', productId: 'prod_fbclid_1', quantity: 1, unitPriceCents: 25000 })
+  assert.equal(scripts.length, 1)
+  assert.deepEqual(win.fbq!.queue.filter((x) => x[1] === 'AddToCart').length, 1)
+  assert.equal(clarityScripts.length, 1)
+  assert.ok(typeof clarityWin.clarity === 'function')
+  assert.equal(clarityCalls.length, 0)
+
+  // Genuine sensitive params, PII inside ad params, and private routes MUST stay 100% blocked for BOTH Pixel & Clarity
+  for (const blockedCase of [
+    { pathname: '/shop', search: '?phone=13105550192' },
+    { pathname: '/shop', search: '?q=13105550192' },
+    { pathname: '/shop', search: '?email=a@b.com' },
+    { pathname: '/shop', search: '?token=secret' },
+    { pathname: '/shop', search: '?fbclid=Ab_12345678901_x&phone=13105550192' },
+    { pathname: '/shop', search: '?fbclid=a@b.com' },
+    { pathname: '/shop', search: '?fbclid=sk_live_1234567890123' },
+    { pathname: '/shop', search: '?utm_term=202-555-0142' },
+    { pathname: '/shop', search: '?utm_content=%2Fpay%2Fsecret' },
+    { pathname: '/pay/secret_tok', search: '' },
+    { pathname: '/payit/1/secret_key', search: '' },
+    { pathname: '/account/login', search: '' },
+    { pathname: '/share-collection', search: '' },
+    { pathname: '/checkout/return', search: '' },
+  ]) {
+    win.fbq = undefined
+    Reflect.deleteProperty(win, 'd4uPixel')
+    scripts.length = 0
+    doc.referrer = ''
+    location.pathname = blockedCase.pathname
+    location.search = blockedCase.search
+
+    const blockedClarityWin = {
+      location: { pathname: blockedCase.pathname, search: blockedCase.search, origin: 'https://www.365d4u.com' },
+      clarity: undefined as undefined | ((...args: unknown[]) => void),
+    }
+    const blockedClarityScripts: unknown[] = []
+    const blockedClarityDoc = {
+      referrer: '',
+      querySelector: () => null,
+      createElement: () => ({ setAttribute() {} }),
+      head: { appendChild: (s: unknown) => blockedClarityScripts.push(s) },
+    } as unknown as Document
+    resetClarityRuntimeForTests(blockedClarityWin)
+
+    setTrackingAdaptersForTests([
+      createMetaPixelAdapter(),
+      createClarityAdapter(
+        { projectId: 'm9k8p7q6r5' },
+        { getWindow: () => blockedClarityWin, getDocument: () => blockedClarityDoc }
+      ),
+    ])
+    trackAddToCart({ variantId: 'var_blocked', productId: 'prod_blocked', quantity: 1, unitPriceCents: 1000 })
+    assert.equal(scripts.length, 0, `Meta Pixel MUST stay blocked on ${blockedCase.pathname}${blockedCase.search}`)
+    assert.equal(win.fbq, undefined, `fbq MUST stay undefined on ${blockedCase.pathname}${blockedCase.search}`)
+    assert.equal(blockedClarityScripts.length, 0, `Clarity MUST stay blocked on ${blockedCase.pathname}${blockedCase.search}`)
+    assert.equal(blockedClarityWin.clarity, undefined, `window.clarity MUST stay undefined on ${blockedCase.pathname}${blockedCase.search}`)
+  }
+})
+
+test('Item 415 Wave 2: anonymous Contact and allowed Store events supply document-local UUIDv4 fallback without writing cookies or reviving revoked IDs', async (t) => {
+  const uuidV4Re = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  let cookieWrites = 0
+  const makeDoc = (cookieHeader: string | (() => string)) => ({
+    referrer: '',
+    get cookie() {
+      return typeof cookieHeader === 'function' ? cookieHeader() : cookieHeader
+    },
+    set cookie(_v: string) {
+      cookieWrites += 1
+    },
+    createElement: () => ({}),
+    head: { appendChild() {} },
+  })
+
+  t.after(() => {
+    resetAttributionSyncCacheForTests()
+    Object.assign(globalThis, { window: win, document: doc })
+  })
+
+  // 1. Private-page first entry (/account/login, 0 cookies, not revoked) -> stable document-local UUIDv4, 0 cookie writes
+  location.pathname = '/account/login'
+  const loginDoc1 = makeDoc('')
+  Object.assign(globalThis, { window: win, document: loginDoc1 })
+  const c1 = trackContact({ channel: 'email', placement: 'login_help' }, { attributionSnapshot: {} })!
+  const c2 = trackContact({ channel: 'whatsapp', placement: 'login_help' }, { attributionSnapshot: {} })!
+  const wire1 = buildStoreTrackingEventPayload(c1)!
+  const wire2 = buildStoreTrackingEventPayload(c2)!
+  assert.match(wire1.attribution?.anonymous_id ?? '', uuidV4Re)
+  assert.equal(wire2.attribution?.anonymous_id, wire1.attribution?.anonymous_id)
+  assert.equal(cookieWrites, 0)
+  assert.equal(parseStoreTrackingEvent(wire1).attribution.anonymous_id, wire1.attribution?.anonymous_id)
+
+  // New document (e.g. /checkout/success first entry) gets a distinct document-local UUIDv4
+  location.pathname = '/checkout/success'
+  const successDoc = makeDoc('')
+  Object.assign(globalThis, { window: win, document: successDoc })
+  const c3 = trackContact({ channel: 'email', placement: 'checkout_help' }, { attributionSnapshot: {} })!
+  const wire3 = buildStoreTrackingEventPayload(c3)!
+  assert.match(wire3.attribution?.anonymous_id ?? '', uuidV4Re)
+  assert.notEqual(wire3.attribution?.anonymous_id, wire1.attribution?.anonymous_id)
+  assert.equal(cookieWrites, 0)
+
+  // 2. Cookie-restricted browser (document.cookie throws): contact, add_to_cart, begin_checkout, add_payment_info, lead all get UUIDv4
+  location.pathname = '/shop'
+  const throwingDoc = makeDoc(() => { throw new Error('SecurityError') })
+  Object.assign(globalThis, { window: win, document: throwingDoc })
+  const fallbackEvents = [
+    trackContact({ channel: 'email', placement: 'footer_contact' }, { attributionSnapshot: {} })!,
+    trackAddToCart({ variantId: 'var_fb_1', quantity: 1, unitPriceCents: 1000 }, { attributionSnapshot: {} })!,
+    trackBeginCheckout({ cartId: 'cart_fb_1', items: [{ item_id: 'var_fb_1', quantity: 1 }], totalCents: 1000 }, { attributionSnapshot: {} })!,
+    trackAddPaymentInfo({ amountCents: 1000, currency: 'USD' }, { attributionSnapshot: {} })!,
+    trackLead({ leadType: 'product_question', placement: 'qa_modal' }, { attributionSnapshot: {} })!,
+  ]
+  const fallbackId = buildStoreTrackingEventPayload(fallbackEvents[0])?.attribution?.anonymous_id
+  assert.match(fallbackId ?? '', uuidV4Re)
+  for (const ev of fallbackEvents) {
+    assert.equal(buildStoreTrackingEventPayload(ev)?.attribution?.anonymous_id, fallbackId)
+  }
+
+  // 3. Revoked/post-logout state MUST NEVER revive an old ID or emit a fallback ID
+  location.pathname = '/shop'
+  const revokedDoc = makeDoc(`${AID_COOKIE_NAME}=old_customer_aid_123; ${ATTR_ISO_COOKIE_NAME}=1`)
+  Object.assign(globalThis, { window: win, document: revokedDoc })
+  const revokedContact = trackContact({ channel: 'email', placement: 'footer_contact' }, { attributionSnapshot: {} })!
+  assert.equal(buildStoreTrackingEventPayload(revokedContact)?.attribution?.anonymous_id, undefined)
+
+  // Unbound lingering _d4u_aid without _d4u_bind is also revoked
+  const unboundDoc = makeDoc(`${AID_COOKIE_NAME}=lingering_400d_aid_999`)
+  Object.assign(globalThis, { window: win, document: unboundDoc })
+  const unboundContact = trackContact({ channel: 'email', placement: 'footer_contact' }, { attributionSnapshot: {} })!
+  assert.equal(buildStoreTrackingEventPayload(unboundContact)?.attribution?.anonymous_id, undefined)
+
+  // Same-tab markCustomerAttributionLoggedOut also blocks fallback
+  const cleanDoc = makeDoc(`${BIND_COOKIE_NAME}=`)
+  Object.assign(globalThis, { window: win, document: cleanDoc })
+  markCustomerAttributionLoggedOut()
+  const loggedOutContact = trackContact({ channel: 'email', placement: 'footer_contact' }, { attributionSnapshot: {} })!
+  assert.equal(buildStoreTrackingEventPayload(loggedOutContact)?.attribution?.anonymous_id, undefined)
+})
+
+test('Item 415 Wave 2: InvoiceCheckoutClient suppresses Purchase on unloading redirect to /thank-you while preserving receipt & direct paid loads', async (t) => {
+  const webRoot = join(import.meta.dirname, '..')
+  const source = readFileSync(join(webRoot, 'src/components/InvoiceCheckoutClient.tsx'), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: 'element',
+      jsxFragmentFactory: 'fragment',
+    },
+  })
+
+  function mountInvoice(props: { token: string; initialPaymentReturn?: boolean; receiptMode?: boolean }, opts: {
+    invoiceResponse: Record<string, unknown>
+    onTrackPurchase: (raw: unknown, isolated?: boolean) => void
+    onReplace: (url: string) => void
+  }) {
+    let index = 0
+    const slots: Array<{ deps?: unknown[]; value?: unknown; cleanup?: (() => void) | void }> = []
+    const effects: Array<() => void> = []
+    const memo = <T,>(create: () => T, deps: unknown[]): T => {
+      const i = index++
+      if (!slots[i] || deps.some((v, j) => slots[i].deps?.[j] !== v)) {
+        slots[i] = { deps, value: create() }
+      }
+      return slots[i].value as T
+    }
+    const hooks = {
+      useState<T>(initial: T | (() => T)) {
+        const i = index++
+        if (!slots[i]) slots[i] = { value: typeof initial === 'function' ? (initial as () => T)() : initial }
+        return [slots[i].value as T, (next: T | ((prev: T) => T)) => {
+          slots[i].value = typeof next === 'function' ? (next as (prev: T) => T)(slots[i].value as T) : next
+        }]
+      },
+      useRef: <T,>(current: T) => memo(() => ({ current }), []),
+      useMemo: memo,
+      useCallback: <T,>(fn: T, deps: unknown[]) => memo(() => fn, deps),
+      useEffect(run: () => void | (() => void), deps: unknown[]) {
+        const i = index
+        const old = slots[i]
+        memo(() => {
+          effects.push(() => {
+            if (typeof old?.cleanup === 'function') old.cleanup()
+            slots[i].cleanup = run()
+          })
+          return true
+        }, deps)
+      },
+    }
+    const noop = () => null
+    const imports: Record<string, unknown> = {
+      react: hooks,
+      'next/link': { default: noop },
+      '@/components/checkout/OceanEmbeddedPanel': { CardResources: noop, OceanEmbeddedPanel: noop },
+      './checkout/CheckoutLayout': { CheckoutTitle: noop, SameBillingAddress: noop, checkoutUI: {} },
+      '@/components/invoice/InvoiceOrder': { InvoiceAddressFields: noop, InvoiceOrder: noop },
+      '@/components/invoice/InvoiceReceipt': { InvoiceAlreadyPaid: noop, InvoiceReceipt: noop },
+      '@/components/invoice/OrderPay.module.css': { default: {} },
+      '@/lib/store-api': {
+        submitHostedApplePay: noop,
+        isAllowedPaypalEndpoint: () => true,
+        StoreApiError: Error,
+        subscribeSessionChanges: () => () => {},
+      },
+      '@/lib/installments': { installmentMethod: () => null, installmentUrl: () => true },
+      '@/components/checkout/InstallmentBadge': { InstallmentBadge: noop },
+      '@/components/layout/PageContainer': { PageContainer: noop },
+      '@/components/ui/Alert': { Alert: noop },
+      '@/components/ui/Badge': { Badge: noop },
+      '@/components/ui/Button': { Button: noop, ButtonLink: noop },
+      '@/components/ui/Card': { Card: noop },
+      '@/lib/invoice-api': {
+        beginInvoicePaymentSession: async () => ({}),
+        canPayInvoice: (s: string) => s === 'unpaid' || s === 'failed',
+        completeInvoicePaymentByToken: async () => ({ invoice: opts.invoiceResponse }),
+        describeInvoiceError: () => 'err',
+        EMPTY_INVOICE_ADDRESS: { first_name: '', last_name: '', address_1: '', address_2: '', city: '', province: '', postal_code: '', country_code: 'US', phone: '' },
+        fetchInvoiceByToken: async () => ({ invoice: opts.invoiceResponse }),
+        formatInvoiceMajorMoney: () => '$100.00',
+        invoiceAddressesDiffer: () => false,
+        isInvoiceOceanProvider: () => false,
+        isInvoiceOpenPaymentError: () => false,
+        isInvoiceTerminalError: () => false,
+        isInvoiceVersionConflictError: () => false,
+        INVOICE_VERSION_NOTICE: '',
+        SAVED_INVOICE_DETAILS_NOTICE: '',
+        pickDefaultInvoiceProvider: () => null,
+        resolveInvoicePaymentMethods: () => [],
+        switchInvoicePaymentMethod: async () => ({ invoice: opts.invoiceResponse }),
+        toInvoiceAddressForm: () => ({ first_name: '', last_name: '', address_1: '', address_2: '', city: '', province: '', postal_code: '', country_code: 'US', phone: '' }),
+        validateInvoiceAddressFields: () => ({}),
+        validateInvoiceEmail: () => null,
+      },
+      '@/lib/tracking': {
+        trackAddPaymentInfo: noop,
+        trackConfirmedPurchases: opts.onTrackPurchase,
+        trackPaymentCardViewed: noop,
+      },
+      '@/content/pages/contact-config': { SITE_CONTACT_CONFIG: { email: { href: 'mailto:a@b.com', displayValue: 'a@b.com' } } },
+    }
+    const exports: Record<string, (p: unknown) => unknown> = {}
+    new Function('require', 'exports', 'element', 'fragment', outputText)(
+      (key: string) => imports[key] ?? {},
+      exports,
+      (type: unknown, p: unknown, ...children: unknown[]) => ({ type, props: p ?? {}, children }),
+      'fragment'
+    )
+    const render = () => {
+      index = 0
+      exports.InvoiceCheckoutClient(props)
+      for (const run of effects.splice(0)) run()
+    }
+    const unmount = () => {
+      for (const slot of slots) {
+        if (typeof slot?.cleanup === 'function') {
+          const fn = slot.cleanup
+          slot.cleanup = undefined
+          fn()
+        }
+      }
+    }
+    t.after(unmount)
+    return { render, unmount }
+  }
+
+  const paidInvoice = {
+    id: 'order_inv_415',
+    display_id: 415,
+    created_at: '2026-12-21T12:00:00.000Z',
+    amount: 100,
+    currency_code: 'usd',
+    status: 'paid',
+    email: 'buyer@example.test',
+    items: [],
+    payment_choice: { provider_id: 'pp_paypal_paypal', version: 1 },
+    ocean_allowed: true,
+    payment_path: '/pay/tok_inv_415',
+    tracking_purchases: [
+      { event_id: 'inv_pay_pay_415', currency: 'USD', value_cents: 10000, content_ids: ['SKU-415'] },
+    ],
+  }
+
+  const setupWindow = (pathname: string, search: string, onReplace: (u: string) => void) => {
+    Object.assign(globalThis, {
+      window: {
+        location: { pathname, search, href: `https://www.365d4u.com${pathname}${search}`, replace: onReplace },
+        history: { state: null, replaceState() {} },
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      document: {
+        referrer: '',
+        cookie: '',
+        visibilityState: 'visible',
+        querySelector: () => null,
+        getElementById: () => null,
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    })
+  }
+  t.after(() => Object.assign(globalThis, { window: win, document: doc }))
+
+  // Case 1: Newly paid invoice return (verify -> redirect to /thank-you) MUST NOT fire trackConfirmedPurchases on unloading page
+  const redirectReplaced: string[] = []
+  const redirectTracked: unknown[] = []
+  setupWindow('/pay/tok_inv_415', '?payment_return=1', (u) => redirectReplaced.push(u))
+  const m1 = mountInvoice({ token: 'tok_inv_415', initialPaymentReturn: true, receiptMode: false }, {
+    invoiceResponse: paidInvoice,
+    onTrackPurchase: (raw, iso) => redirectTracked.push([raw, iso]),
+    onReplace: (u) => redirectReplaced.push(u),
+  })
+  m1.render()
+  await new Promise((r) => setTimeout(r, 10))
+  m1.render()
+  m1.unmount()
+  assert.deepEqual(redirectReplaced, ['/pay/tok_inv_415/thank-you'])
+  assert.deepEqual(redirectTracked, [])
+
+  // Case 2: Destination /pay/tok_inv_415/thank-you (receiptMode=true) fires trackConfirmedPurchases cleanly once
+  const receiptReplaced: string[] = []
+  const receiptTracked: unknown[] = []
+  setupWindow('/pay/tok_inv_415/thank-you', '', (u) => receiptReplaced.push(u))
+  const m2 = mountInvoice({ token: 'tok_inv_415', receiptMode: true }, {
+    invoiceResponse: paidInvoice,
+    onTrackPurchase: (raw, iso) => receiptTracked.push([raw, iso]),
+    onReplace: (u) => receiptReplaced.push(u),
+  })
+  m2.render()
+  await new Promise((r) => setTimeout(r, 10))
+  m2.render()
+  m2.unmount()
+  assert.deepEqual(receiptReplaced, [])
+  assert.deepEqual(receiptTracked, [[paidInvoice.tracking_purchases, true]])
+
+  // Case 3: Direct load of already-paid /pay/tok_inv_415 (load, no redirect) preserves trackConfirmedPurchases
+  const directReplaced: string[] = []
+  const directTracked: unknown[] = []
+  setupWindow('/pay/tok_inv_415', '', (u) => directReplaced.push(u))
+  const m3 = mountInvoice({ token: 'tok_inv_415', receiptMode: false }, {
+    invoiceResponse: paidInvoice,
+    onTrackPurchase: (raw, iso) => directTracked.push([raw, iso]),
+    onReplace: (u) => directReplaced.push(u),
+  })
+  m3.render()
+  await new Promise((r) => setTimeout(r, 10))
+  m3.render()
+  m3.unmount()
+  assert.deepEqual(directReplaced, [])
+  assert.deepEqual(directTracked, [[paidInvoice.tracking_purchases, true]])
+})
+
+test('Item 415 Wave 2: PaymentReturnClient wires settled direct single-order tracking_purchases via isolated trackConfirmedPurchases without client derivation', async (t) => {
+  const webRoot = join(import.meta.dirname, '..')
+  const source = readFileSync(join(webRoot, 'src/components/PaymentReturnClient.tsx'), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: 'element',
+      jsxFragmentFactory: 'fragment',
+    },
+  })
+
+  async function runReturnWithCapture(captureResponse: unknown) {
+    let index = 0
+    const slots: Array<{ deps?: unknown[]; value?: unknown; cleanup?: (() => void) | void }> = []
+    const effects: Array<() => void> = []
+    const tracked: Array<[unknown, boolean | undefined]> = []
+    const memo = <T,>(create: () => T, deps: unknown[]): T => {
+      const i = index++
+      if (!slots[i] || deps.some((v, j) => slots[i].deps?.[j] !== v)) {
+        slots[i] = { deps, value: create() }
+      }
+      return slots[i].value as T
+    }
+    const hooks = {
+      useState<T>(initial: T | (() => T)) {
+        const i = index++
+        if (!slots[i]) slots[i] = { value: typeof initial === 'function' ? (initial as () => T)() : initial }
+        return [slots[i].value as T, (next: T | ((prev: T) => T)) => {
+          slots[i].value = typeof next === 'function' ? (next as (prev: T) => T)(slots[i].value as T) : next
+        }]
+      },
+      useRef: <T,>(current: T) => memo(() => ({ current }), []),
+      useMemo: memo,
+      useCallback: <T,>(fn: T, deps: unknown[]) => memo(() => fn, deps),
+      useEffect(run: () => void | (() => void), deps: unknown[]) {
+        const i = index
+        const old = slots[i]
+        memo(() => {
+          effects.push(() => {
+            if (typeof old?.cleanup === 'function') old.cleanup()
+            slots[i].cleanup = run()
+          })
+          return true
+        }, deps)
+      },
+    }
+    const noop = () => null
+    const imports: Record<string, unknown> = {
+      react: hooks,
+      'next/navigation': {
+        useSearchParams: () => new URLSearchParams('target=order&intent_id=pi_direct_1&order_id=co_direct_1'),
+      },
+      '@/lib/tracking': {
+        trackConfirmedPurchases: (raw: unknown, isolated?: boolean) => tracked.push([raw, isolated]),
+      },
+      'lucide-react': { Truck: noop },
+      '@/lib/format': { formatDateTime: () => '', formatMilestoneFundingLabel: () => '' },
+      '@/lib/account-api': { captureBffOrderPaymentIntent: async () => captureResponse },
+      '@/lib/storage': {
+        clearOrderReturnResume: noop,
+        ORDER_RETURN_LOGIN_PATH: '/account/login',
+        prepareOrderReturnAuthAction: () => ({ loginHref: '/account/login', buttonLabel: 'Sign In', message: '' }),
+        readOrderReturnResume: () => null,
+      },
+      '@/lib/store-api': {
+        CANCELLED_NO_REF_RETURN_MESSAGE: '',
+        CANCELLED_ORDER_RETURN_MESSAGE: '',
+        captureCardPaymentIntent: async () => captureResponse,
+        clearCapturedReviewLock: noop,
+        clearCardPaymentHandoff: noop,
+        clearPaymentAttempt: noop,
+        clearPaymentContext: noop,
+        describeStoreError: () => 'err',
+        fetchPaymentCard: async () => null,
+        formatPaymentMethodLabel: () => 'PayPal',
+        formatShippingFeeBillBadge: () => '',
+        formatShippingMethodTransition: () => '',
+        isCombinedCardCaptureReceipt,
+        isPaymentCardReceiptResponse,
+        isSingleOrderCaptureReceipt,
+        isShippingFeeBillItem: () => false,
+        isShippingUpgrade: () => false,
+        paymentTargetId: () => '',
+        readCapturedReviewLock: () => null,
+        resolvePaymentContext: () => ({
+          target: 'order',
+          intent_id: 'pi_direct_1',
+          order_id: 'co_direct_1',
+          amount_cents: 25000,
+          currency_code: 'usd',
+        }),
+        runStatelessReturnCheck: async () => ({ kind: 'auth_required' }),
+        saveCapturedReviewLock: noop,
+        StoreApiError: Error,
+      },
+      '@/components/layout/PageContainer': { PageContainer: noop },
+      '@/components/ui/Badge': { Badge: noop },
+      '@/components/ui/Button': { Button: noop, ButtonLink: noop },
+      '@/components/ui/Card': { Card: noop },
+      '@/components/ui/MoneyText': { MoneyText: noop },
+      './ComplianceAssurance': { ComplianceAssurance: noop },
+      '@/content/pages/contact-config': { SITE_CONTACT_CONFIG: { email: { href: 'mailto:a@b.com', displayValue: 'a@b.com' } } },
+    }
+    const exports: Record<string, () => unknown> = {}
+    new Function('require', 'exports', 'element', 'fragment', outputText)(
+      (key: string) => imports[key] ?? {},
+      exports,
+      (type: unknown, p: unknown, ...children: unknown[]) => ({ type, props: p ?? {}, children }),
+      'fragment'
+    )
+    const render = () => {
+      index = 0
+      exports.PaymentReturnClient()
+      for (const run of effects.splice(0)) run()
+    }
+    t.after(() => {
+      for (const slot of slots) {
+        if (typeof slot?.cleanup === 'function') slot.cleanup()
+      }
+    })
+    render()
+    await new Promise((r) => setTimeout(r, 15))
+    render()
+    return tracked
+  }
+
+  const directSignals = [
+    {
+      event_id: 'cst_pay_tr_direct_415',
+      value_cents: 25000,
+      currency: 'USD',
+      content_ids: ['CUSTOM-RING-415'],
+      captured_at: '2026-12-21T15:00:00.000Z',
+    },
+  ]
+  const directTracked = await runReturnWithCapture({
+    tranche_id: 'tr_direct_415',
+    order: { id: 'co_direct_1', order_no: 'CO-415', title: 'Custom Ring', currency_code: 'usd' },
+    remaining_balance_cents: 0,
+    is_fully_paid: true,
+    highest_threshold_met_stage_no: 4,
+    tracking_purchases: directSignals,
+  })
+  assert.deepEqual(directTracked, [[directSignals, true]])
+
+  // When backend omits tracking_purchases on direct receipt, client MUST NOT derive event_id or value
+  const noSignalTracked = await runReturnWithCapture({
+    tranche_id: 'tr_direct_none',
+    order: { id: 'co_direct_1', order_no: 'CO-415', title: 'Custom Ring', currency_code: 'usd' },
+    remaining_balance_cents: 0,
+    is_fully_paid: true,
+    highest_threshold_met_stage_no: 4,
+  })
+  assert.deepEqual(noSignalTracked, [])
 })

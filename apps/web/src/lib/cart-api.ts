@@ -7,6 +7,7 @@ import {
   StoreApiError,
 } from './store-api.ts'
 import type { AttributionV1 } from './attribution.ts'
+import type { PurchaseSignal } from './tracking/types.ts'
 import type { CartBindResponse } from '../../../../packages/contracts/src/storefront.ts'
 import type {
   CheckoutAction,
@@ -32,6 +33,7 @@ export type {
   CheckoutState,
   OrderReceiptCookiePayload,
   PublicCheckoutAttemptView,
+  PurchaseSignal,
   RegionCountryOption,
   StorefrontCartAddress,
   StorefrontCartLineItem,

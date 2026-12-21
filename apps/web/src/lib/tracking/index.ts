@@ -54,4 +54,8 @@ export {
   type ClarityFunction,
   type ClarityRuntimeOverrides,
 } from './clarity.ts'
-export { trackConfirmedPurchases } from './meta-pixel.ts'
+export {
+  ISOLATED_PURCHASE_ACK_TIMEOUT_MS,
+  resetMetaPixelStateForTests,
+  trackConfirmedPurchases,
+} from './meta-pixel.ts'

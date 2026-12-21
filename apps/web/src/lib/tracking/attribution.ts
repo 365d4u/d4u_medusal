@@ -1,5 +1,7 @@
 import {
   AD_IDENTIFIER_TOUCH_KEYS,
+  boundMetaFbc,
+  freshMetaFbc,
   isGaClientId,
   isGaSessionId,
   isMetaClickId,
@@ -47,6 +49,33 @@ const SENSITIVE_SECRET_PATTERN =
   /(?:sk|rk)_(?:live|test)_|\bbearer\s+[A-Za-z0-9._-]{12,}/i
 const PRIVATE_PAY_LINK_PATTERN =
   /(?:https?:\/\/[^\s]*|\/)(?:pay|payit|checkout\/order-pay|payment-cards|invoices|share-collection)(?:\/[^\s]*)?/gi
+const PRIVATE_PAY_LINK_TEST_PATTERN =
+  /(?:https?:\/\/[^\s]*|\/)(?:pay|payit|checkout\/order-pay|payment-cards|invoices|share-collection)(?:\/[^\s]*)?/i
+
+export const STANDARD_AD_QUERY_PARAM_KEYS: ReadonlySet<string> = new Set([
+  'fbclid',
+  'gclid',
+  'gbraid',
+  'wbraid',
+  'ttclid',
+  'msclkid',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'utm_id',
+  '_gl',
+  'gad_source',
+  'gad_campaignid',
+])
+
+const AD_CLICK_TOKEN_PATTERN = /^[A-Za-z0-9_.-]{1,512}$/
+const AD_SHORT_TOKEN_PATTERN = /^[A-Za-z0-9_.-]{1,32}$/
+const AD_ID_TOKEN_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
+const AD_UTM_TOKEN_PATTERN = /^[A-Za-z0-9_.-]{1,256}$/
+const AD_GL_TOKEN_PATTERN = /^[A-Za-z0-9_.*~-]{1,1024}$/
+const FORMATTED_PHONE_TOKEN_PATTERN = /^(?:1[-.])?[2-9]\d{2}[-.]\d{3}[-.]\d{4}$/
 
 // Phone number patterns for free-text PII scrubbing (NEVER applied to structured ad identifiers).
 // Evaluated AFTER normalizing Unicode dashes/spaces AND collapsing consecutive whitespace,
@@ -145,6 +174,7 @@ export interface SyncAttributionOptions {
   gaEnabled?: boolean
   analyticsConsent?: boolean
   gaSessionId?: string | null
+  nowMs?: number
 }
 
 export interface BuildSyncRequestPayloadOptions {
@@ -154,6 +184,7 @@ export interface BuildSyncRequestPayloadOptions {
   gaEnabled?: boolean
   analyticsConsent?: boolean
   gaSessionId?: string | null
+  nowMs?: number
 }
 
 export interface PersistedAttrPayload {
@@ -352,17 +383,12 @@ function decodeTrackingValueSafely(raw: string): string | null {
 }
 
 /**
- * Shared sensitive-value detector reused by BOTH GA4 (whitelisted query params &
- * `search_term`) and Microsoft Clarity (URL query values, referrers, navigation targets).
- *
- * Detects (after iterative URL decoding, failing closed on malformed encoding):
- * - Private/sensitive paths with OR without a leading slash (e.g. `account/custom-orders/...`,
- *   `/account/login?code=synthetic`, `/pay/review-placeholder`, `share-collection`),
- * - Sensitive key/value fragments (`nonce=`, `challenge=`, `code=`, `token=`, `key=`,
- *   `email=`, `phone=`, `secret=`, `password=`, `auth=`, `session=`, `next=`, `redirect=`),
- * - Emails, API secrets/bearer tokens, and North American/international phone numbers.
+ * Non-phone sensitive value screening (malformed percent-encoding, emails, secrets,
+ * embedded sensitive key=value pairs, and private routes/payment links).
  */
-export function isSensitiveTrackingValue(rawValue: string | null | undefined): boolean {
+export function isNonPhoneSensitiveTrackingValue(
+  rawValue: string | null | undefined
+): boolean {
   if (typeof rawValue !== 'string') return false
   if (!rawValue.trim()) return false
 
@@ -377,15 +403,83 @@ export function isSensitiveTrackingValue(rawValue: string | null | undefined): b
     .trim()
   if (!normalized) return false
 
-  if (
+  return (
     normalized.includes('@') ||
     SENSITIVE_EMAIL_PATTERN.test(normalized) ||
     SENSITIVE_SECRET_PATTERN.test(normalized) ||
     SENSITIVE_EMBEDDED_KV_PATTERN.test(normalized) ||
-    SENSITIVE_RELATIVE_OR_ABSOLUTE_PATH_PATTERN.test(normalized)
-  ) {
-    return true
+    SENSITIVE_RELATIVE_OR_ABSOLUTE_PATH_PATTERN.test(normalized) ||
+    PRIVATE_PAY_LINK_TEST_PATTERN.test(normalized)
+  )
+}
+
+/**
+ * Returns true when `rawKey` is a standard ad/attribution query parameter AND `rawValue`
+ * passes strict non-PII ad-param validation (no `@`, no whitespace, no secrets/private paths,
+ * strict safe token alphabet, and `isMetaClickId` for `fbclid`).
+ * Validated values bypass ONLY the free-text phone-number heuristic in `hasSensitiveQueryParams`.
+ */
+export function isValidatedStandardAdQueryParam(
+  rawKey: string,
+  rawValue: string
+): boolean {
+  const key = rawKey.trim().toLowerCase()
+  if (!STANDARD_AD_QUERY_PARAM_KEYS.has(key)) return false
+  if (typeof rawValue !== 'string' || !rawValue) return false
+  const decoded = decodeTrackingValueSafely(rawValue)
+  if (decoded === null || decoded !== rawValue) return false
+  if (isNonPhoneSensitiveTrackingValue(rawValue)) return false
+
+  switch (key) {
+    case 'fbclid':
+      return isMetaClickId(rawValue)
+    case 'gclid':
+    case 'gbraid':
+    case 'wbraid':
+    case 'ttclid':
+    case 'msclkid':
+      return AD_CLICK_TOKEN_PATTERN.test(rawValue)
+    case '_gl':
+      return AD_GL_TOKEN_PATTERN.test(rawValue)
+    case 'gad_source':
+      return AD_SHORT_TOKEN_PATTERN.test(rawValue)
+    case 'gad_campaignid':
+    case 'utm_id':
+      return AD_ID_TOKEN_PATTERN.test(rawValue)
+    default:
+      return (
+        AD_UTM_TOKEN_PATTERN.test(rawValue) &&
+        !FORMATTED_PHONE_TOKEN_PATTERN.test(rawValue)
+      )
   }
+}
+
+/**
+ * Shared sensitive-value detector reused by BOTH GA4 (whitelisted query params &
+ * `search_term`) and Microsoft Clarity (URL query values, referrers, navigation targets).
+ *
+ * Detects (after iterative URL decoding, failing closed on malformed encoding):
+ * - Private/sensitive paths with OR without a leading slash (e.g. `account/custom-orders/...`,
+ *   `/account/login?code=synthetic`, `/pay/review-placeholder`, `share-collection`),
+ * - Sensitive key/value fragments (`nonce=`, `challenge=`, `code=`, `token=`, `key=`,
+ *   `email=`, `phone=`, `secret=`, `password=`, `auth=`, `session=`, `next=`, `redirect=`),
+ * - Emails, API secrets/bearer tokens, and North American/international phone numbers.
+ */
+export function isSensitiveTrackingValue(rawValue: string | null | undefined): boolean {
+  if (typeof rawValue !== 'string') return false
+  if (!rawValue.trim()) return false
+  if (isNonPhoneSensitiveTrackingValue(rawValue)) return true
+
+  const decoded = decodeTrackingValueSafely(rawValue)
+  if (decoded === null) return true
+
+  const normalized = decoded
+    .replace(CONTROL_CHAR_PATTERN, '')
+    .replace(UNICODE_DASH_PATTERN, '-')
+    .replace(UNICODE_SPACE_PATTERN, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!normalized) return false
 
   const scrubbed = scrubFreeTextPrivacy(normalized)
   if (!scrubbed || scrubbed !== normalized) {
@@ -693,17 +787,55 @@ function safeIsSecureContext(adapter: CookieStoreAdapter): boolean {
   }
 }
 
+function fbcTimestampMs(fbc: string): number | null {
+  if (!isMetaFbc(fbc)) return null
+  const ms = Number(fbc.split('.')[2])
+  return Number.isSafeInteger(ms) ? ms : null
+}
+
+function fbcClickId(fbc: string): string | null {
+  if (!isMetaFbc(fbc)) return null
+  return fbc.split('.').slice(3).join('.')
+}
+
+function stripMetaClick(touch: AttributionTouch): AttributionTouch {
+  if (touch.fbclid === undefined && touch.fbc === undefined) return touch
+  const { fbclid: _fbclid, fbc: _fbc, ...rest } = touch
+  return rest
+}
+
+function touchHasMetaClick(touch: AttributionTouch | null | undefined): boolean {
+  return touch?.fbclid != null || touch?.fbc != null
+}
+
+export function sanitizeTouchMetaFreshness(
+  touch: AttributionTouch | null | undefined,
+  nowMs: number = Date.now(),
+  eventTimeMs: number = nowMs
+): AttributionTouch | undefined {
+  if (!touch) return undefined
+  if (!touchHasMetaClick(touch)) return touch
+  const validFbc = freshMetaFbc({ last_touch: touch }, nowMs, eventTimeMs)
+  if (!validFbc) return stripMetaClick(touch)
+  return touch.fbc === validFbc ? touch : { ...touch, fbc: validFbc }
+}
+
 function readBrowserClickCookies(
-  cookiesMap: Record<string, string>
+  cookiesMap: Record<string, string>,
+  nowMs: number = Date.now()
 ): Partial<Pick<AttributionTouch, 'fbp' | 'fbc' | 'ttp'>> {
   const result: Partial<Pick<AttributionTouch, 'fbp' | 'fbc' | 'ttp'>> = {}
   for (const { cookie, field } of BROWSER_CLICK_COOKIES) {
     const raw = cookiesMap[cookie]
-    if (!raw || (field === 'fbc' && !isMetaFbc(raw))) continue
+    if (!raw) continue
     const clean = sanitizeAdIdentifierValue(raw, TOUCH_LIMITS[field])
-    if (clean) {
-      result[field] = clean
+    if (!clean) continue
+    if (field === 'fbc') {
+      const fresh = freshMetaFbc({ last_touch: { fbc: clean } }, nowMs)
+      if (fresh) result.fbc = fresh
+      continue
     }
+    result[field] = clean
   }
   return result
 }
@@ -974,10 +1106,23 @@ export function extractIncomingTouch(input: {
     }
   }
 
-  const clickCookies = readBrowserClickCookies(input.cookiesMap ?? {})
+  const nowIso = sanitizeIsoTimestamp(input.nowIso) ?? new Date().toISOString()
+  const nowMs = Date.parse(nowIso)
+
+  const clickCookies = readBrowserClickCookies(input.cookiesMap ?? {}, nowMs)
   if (clickCookies.fbp) touch.fbp = clickCookies.fbp
-  if (clickCookies.fbc) touch.fbc = clickCookies.fbc
   if (clickCookies.ttp) touch.ttp = clickCookies.ttp
+  if (touch.fbclid) {
+    // Isolate a genuine new URL fbclid from unrelated stored cookies; reuse an
+    // existing fresh _fbc only when its suffix matches the exact same click ID.
+    const matchingCookieFbc =
+      clickCookies.fbc && metaFbc({ fbclid: touch.fbclid, fbc: clickCookies.fbc })
+    if (matchingCookieFbc) {
+      touch.fbc = matchingCookieFbc
+    }
+  } else if (clickCookies.fbc) {
+    touch.fbc = clickCookies.fbc
+  }
 
   const landingPage = sanitizePublicPageUrl(input.pathname, { allowOrigin: false })
   if (landingPage) {
@@ -993,26 +1138,71 @@ export function extractIncomingTouch(input: {
     hasCampaignSignal = true
   }
 
-  const nowIso = sanitizeIsoTimestamp(input.nowIso) ?? new Date().toISOString()
   if (Object.keys(touch).length > 0) {
     touch.captured_at = nowIso
-    const fbc = metaFbc(touch)
-    if (fbc) touch.fbc = fbc
+    if (touch.fbclid && !touch.fbc) {
+      const fbc = metaFbc({ fbclid: touch.fbclid, captured_at: nowIso })
+      if (fbc) touch.fbc = fbc
+    }
   }
 
   return { touch, hasCampaignSignal, isPrivateRoute: false }
 }
 
-// Keep the first timestamp for one click. A late SDK cookie must not replace
-// the newer first-party click when the visitor next arrives without fbclid.
-function carryMetaClick(next: AttributionTouch, prior?: AttributionTouch) {
-  const saved = prior && metaFbc(prior)
-  if (!saved) return next
-  const oldId = saved.split('.').slice(3).join('.')
-  if (next.fbclid && next.fbclid !== oldId) return next
-  if (!next.fbclid && isMetaFbc(next.fbc) && next.fbc.split('.').slice(3).join('.') !== oldId &&
-      next.fbc.split('.')[2] > saved.split('.')[2]) return next
-  return { ...next, fbc: saved }
+// Keep the first timestamp for one click. Never copy raw fbclid onto a later
+// non-Meta campaign, never inject an older fbclid over a newer valid _fbc cookie,
+// and drop expired (>= 90d) or inconsistent Meta click data cleanly without
+// removing fbp, unrelated attribution, or the event.
+function carryMetaClick(
+  next: AttributionTouch,
+  prior: AttributionTouch | undefined,
+  first: AttributionTouch | undefined,
+  nowMs: number
+): AttributionTouch {
+  const nextHasMeta = touchHasMetaClick(next)
+  const nextFbc = nextHasMeta ? freshMetaFbc({ last_touch: next }, nowMs) : undefined
+  const cleanNext = stripMetaClick(next)
+
+  if (nextHasMeta && !nextFbc) {
+    return cleanNext
+  }
+
+  const saved = freshMetaFbc({ first_touch: first, last_touch: prior }, nowMs)
+
+  if (next.fbclid && nextFbc) {
+    if (saved && fbcClickId(saved) === next.fbclid) {
+      const savedMs = fbcTimestampMs(saved)
+      const nextMs = fbcTimestampMs(nextFbc)
+      const preserved =
+        savedMs !== null && nextMs !== null && savedMs <= nextMs ? saved : nextFbc
+      return { ...cleanNext, fbclid: next.fbclid, fbc: preserved }
+    }
+    return { ...cleanNext, fbclid: next.fbclid, fbc: nextFbc }
+  }
+
+  if (nextFbc) {
+    if (!saved) {
+      return { ...cleanNext, fbc: nextFbc }
+    }
+    const nextId = fbcClickId(nextFbc)
+    const savedId = fbcClickId(saved)
+    const nextMs = fbcTimestampMs(nextFbc)
+    const savedMs = fbcTimestampMs(saved)
+    if (nextId === savedId) {
+      const preserved =
+        savedMs !== null && nextMs !== null && savedMs <= nextMs ? saved : nextFbc
+      return { ...cleanNext, fbc: preserved }
+    }
+    if (nextMs !== null && savedMs !== null && nextMs > savedMs) {
+      return { ...cleanNext, fbc: nextFbc }
+    }
+    return { ...cleanNext, fbc: saved }
+  }
+
+  if (saved) {
+    return { ...cleanNext, fbc: saved }
+  }
+  return cleanNext
 }
 
 /**
@@ -1031,6 +1221,7 @@ export function mergeFirstPartyAttribution(
     hasCampaignSignal: boolean
     isPrivateRoute: boolean
     isHistoryTraversal?: boolean
+    nowMs?: number
     /**
      * Pre-trim canonical query campaign signal recorded earlier in the same document
      * (P2-3: prevents Cookie 2,400/3,200-byte trimming of long utm_content from making
@@ -1057,11 +1248,22 @@ export function mergeFirstPartyAttribution(
     return { next: base, changed: false }
   }
 
+  const parsedTouchMs = incoming.touch.captured_at
+    ? Date.parse(incoming.touch.captured_at)
+    : NaN
+  const nowMs =
+    typeof incoming.nowMs === 'number' && Number.isSafeInteger(incoming.nowMs)
+      ? incoming.nowMs
+      : Number.isSafeInteger(parsedTouchMs)
+        ? parsedTouchMs
+        : Date.now()
+
   if (!hasExistingFirst) {
+    const cleanIncoming = sanitizeTouchMetaFreshness(incoming.touch, nowMs) ?? incoming.touch
     return {
       next: {
-        first_touch: incoming.touch,
-        last_touch: incoming.touch,
+        first_touch: cleanIncoming,
+        last_touch: cleanIncoming,
       },
       changed: true,
     }
@@ -1089,7 +1291,7 @@ export function mergeFirstPartyAttribution(
     return {
       next: {
         first_touch: safeFirst,
-        last_touch: carryMetaClick(incoming.touch, safeLast),
+        last_touch: carryMetaClick(incoming.touch, safeLast, safeFirst, nowMs),
       },
       changed: true,
     }
@@ -1211,18 +1413,22 @@ export function captureAttribution(
     existingAttr.first_touch && Object.keys(existingAttr.first_touch).length > 0
   )
 
+  const captureNowIso = sanitizeIsoTimestamp(input?.nowIso) ?? new Date().toISOString()
+  const captureNowMs = Date.parse(captureNowIso)
+
   const incoming = extractIncomingTouch({
     pathname,
     search,
     referrer,
     origin,
     cookiesMap: parsedCookies,
-    nowIso: input?.nowIso,
+    nowIso: captureNowIso,
   })
 
   const { next, changed: mergeChanged } = mergeFirstPartyAttribution(existingAttr, {
     ...incoming,
     isHistoryTraversal: input?.isHistoryTraversal,
+    nowMs: captureNowMs,
     previousQuerySignalKey: memState.lastCanonicalQuerySignalKey,
   })
 
@@ -1294,7 +1500,12 @@ export function captureAttribution(
     ) {
       customerSessionState.postLogoutSnapshot = {
         ...customerSessionState.postLogoutSnapshot,
-        last_touch: incoming.touch,
+        last_touch: carryMetaClick(
+          incoming.touch,
+          customerSessionState.postLogoutSnapshot.last_touch ?? undefined,
+          customerSessionState.postLogoutSnapshot.first_touch ?? undefined,
+          captureNowMs
+        ),
       }
       persistCustomerIsolationToSession()
     }
@@ -1359,7 +1570,8 @@ export function captureAttribution(
     anonymousId,
     effectiveAttr,
     parsedCookies,
-    cookieRead.ok
+    cookieRead.ok,
+    captureNowMs
   )
 
   return {
@@ -1372,19 +1584,103 @@ export function captureAttribution(
 
 function enrichLastTouchWithClickCookies(
   lastTouch: AttributionTouch | null | undefined,
-  parsedCookies: Record<string, string>
-): AttributionTouch | undefined {
-  if (!lastTouch) return undefined
-  const clickCookies = readBrowserClickCookies(parsedCookies)
-  const fbc = lastTouch.fbclid
-    ? metaFbc(lastTouch, clickCookies.fbc)
-    : carryMetaClick(clickCookies, lastTouch).fbc
-  return {
-    ...lastTouch,
+  parsedCookies: Record<string, string>,
+  nowMs: number = Date.now(),
+  firstTouch?: AttributionTouch | null
+): { touch: AttributionTouch | undefined; metaRejected: boolean } {
+  if (!lastTouch) return { touch: undefined, metaRejected: false }
+  const clickCookies = readBrowserClickCookies(parsedCookies, nowMs)
+  const lastHasMeta = touchHasMetaClick(lastTouch)
+  const lastOwnFbc = lastHasMeta ? freshMetaFbc({ last_touch: lastTouch }, nowMs) : undefined
+  const lastWasInconsistent = lastHasMeta && !boundMetaFbc({ last_touch: lastTouch })
+  const base = stripMetaClick(lastTouch)
+  const common: AttributionTouch = {
+    ...base,
     ...(clickCookies.fbp && { fbp: clickCookies.fbp }),
     ...(clickCookies.ttp && { ttp: clickCookies.ttp }),
-    ...(fbc && { fbc }),
   }
+
+  if (lastOwnFbc && clickCookies.fbc) {
+    const lastId = fbcClickId(lastOwnFbc)
+    const cookieId = fbcClickId(clickCookies.fbc)
+    const lastMs = fbcTimestampMs(lastOwnFbc)
+    const cookieMs = fbcTimestampMs(clickCookies.fbc)
+    if (cookieId === lastId) {
+      const chosenFbc =
+        lastTouch.fbc && isMetaFbc(lastTouch.fbc) ? lastTouch.fbc : clickCookies.fbc
+      return {
+        touch: {
+          ...common,
+          ...(lastTouch.fbclid ? { fbclid: lastTouch.fbclid } : {}),
+          fbc: chosenFbc,
+        },
+        metaRejected: false,
+      }
+    }
+    if (cookieMs !== null && lastMs !== null && cookieMs > lastMs) {
+      // Newer valid _fbc cookie wins over older retained raw fbclid.
+      return {
+        touch: { ...common, fbc: clickCookies.fbc },
+        metaRejected: false,
+      }
+    }
+    return {
+      touch: {
+        ...common,
+        ...(lastTouch.fbclid ? { fbclid: lastTouch.fbclid } : {}),
+        fbc: lastOwnFbc,
+      },
+      metaRejected: false,
+    }
+  }
+
+  if (lastOwnFbc) {
+    return {
+      touch: {
+        ...common,
+        ...(lastTouch.fbclid ? { fbclid: lastTouch.fbclid } : {}),
+        fbc: lastOwnFbc,
+      },
+      metaRejected: false,
+    }
+  }
+
+  if (clickCookies.fbc) {
+    if (lastWasInconsistent) {
+      const lastCapMs = lastTouch.captured_at ? Date.parse(lastTouch.captured_at) : NaN
+      const cookieMs = fbcTimestampMs(clickCookies.fbc)
+      if (Number.isSafeInteger(lastCapMs) && cookieMs !== null && cookieMs > lastCapMs) {
+        return { touch: { ...common, fbc: clickCookies.fbc }, metaRejected: false }
+      }
+      return { touch: common, metaRejected: true }
+    }
+    const firstFresh = firstTouch ? freshMetaFbc({ last_touch: firstTouch }, nowMs) : undefined
+    if (firstFresh) {
+      const firstId = fbcClickId(firstFresh)
+      const cookieId = fbcClickId(clickCookies.fbc)
+      const firstMs = fbcTimestampMs(firstFresh)
+      const cookieMs = fbcTimestampMs(clickCookies.fbc)
+      if (cookieId !== firstId && firstMs !== null && cookieMs !== null && cookieMs <= firstMs) {
+        return { touch: { ...common, fbc: firstFresh }, metaRejected: false }
+      }
+    }
+    return { touch: { ...common, fbc: clickCookies.fbc }, metaRejected: false }
+  }
+
+  return { touch: common, metaRejected: lastWasInconsistent }
+}
+
+function cleanFirstTouchMetaForSnapshot(
+  firstTouch: AttributionTouch | null | undefined,
+  nowMs: number,
+  metaRejected: boolean
+): AttributionTouch | undefined {
+  if (!firstTouch) return undefined
+  if (metaRejected) return stripMetaClick(firstTouch)
+  if (!touchHasMetaClick(firstTouch)) return firstTouch
+  return freshMetaFbc({ last_touch: firstTouch }, nowMs)
+    ? firstTouch
+    : stripMetaClick(firstTouch)
 }
 
 /**
@@ -1420,11 +1716,34 @@ function isSyncIsolated(cookies?: CookieStoreAdapter, snapshotId?: string): bool
   return hasRevokedAttributionBinding(parseDocumentCookies(read.header), snapshotId)
 }
 
+/**
+ * Returns true when the current browser/tab is in a revoked or post-logout
+ * attribution isolation state (same-tab logout, cross-tab `_d4u_attr_iso=1`,
+ * or an unbound lingering `_d4u_aid` whose 90-day `_d4u_bind` was revoked).
+ */
+export function isAttributionRevokedOrIsolated(
+  cookies?: CookieStoreAdapter
+): boolean {
+  hydrateCustomerIsolationFromSession()
+  if (
+    customerSessionState.isolatedFromPreviousCustomer &&
+    !customerSessionState.postLogoutSnapshot
+  ) {
+    return true
+  }
+  const adapter = cookies ?? createBrowserCookieAdapter()
+  if (!adapter) return false
+  const read = safeReadCookieHeader(adapter)
+  if (!read.ok) return false
+  return hasRevokedAttributionBinding(parseDocumentCookies(read.header))
+}
+
 function resolveActiveSessionSnapshot(
   anonymousId: string | undefined,
   persisted: PersistedAttrPayload,
   parsedCookies: Record<string, string>,
-  cookieReadOk = true
+  cookieReadOk = true,
+  nowMs: number = Date.now()
 ): StoreAttributionSnapshot {
   hydrateCustomerIsolationFromSession()
   // P1-A5: Cross-tab shared isolation cookie takes immediate precedence over any
@@ -1472,24 +1791,45 @@ function resolveActiveSessionSnapshot(
 
   if (customerSessionState.postLogoutSnapshot) {
     const postSnap = customerSessionState.postLogoutSnapshot
-    const lastTouch = enrichLastTouchWithClickCookies(postSnap.last_touch, parsedCookies)
+    const { touch: lastTouch, metaRejected } = enrichLastTouchWithClickCookies(
+      postSnap.last_touch,
+      parsedCookies,
+      nowMs,
+      postSnap.first_touch
+    )
+    const firstTouch = cleanFirstTouchMetaForSnapshot(
+      postSnap.first_touch,
+      nowMs,
+      metaRejected
+    )
     return {
       ...(postSnap.anonymous_id ? { anonymous_id: postSnap.anonymous_id } : {}),
-      ...(postSnap.first_touch ? { first_touch: postSnap.first_touch } : {}),
+      ...(firstTouch ? { first_touch: firstTouch } : {}),
       ...(lastTouch ? { last_touch: lastTouch } : {}),
     }
   }
 
-  const lastTouch = enrichLastTouchWithClickCookies(persisted.last_touch, parsedCookies)
+  const { touch: lastTouch, metaRejected } = enrichLastTouchWithClickCookies(
+    persisted.last_touch,
+    parsedCookies,
+    nowMs,
+    persisted.first_touch
+  )
+  const firstTouch = cleanFirstTouchMetaForSnapshot(
+    persisted.first_touch,
+    nowMs,
+    metaRejected
+  )
   return {
     ...(anonymousId ? { anonymous_id: anonymousId } : {}),
-    ...(persisted.first_touch ? { first_touch: persisted.first_touch } : {}),
+    ...(firstTouch ? { first_touch: firstTouch } : {}),
     ...(lastTouch ? { last_touch: lastTouch } : {}),
   }
 }
 
 export function getAttributionSnapshot(
-  cookies?: CookieStoreAdapter
+  cookies?: CookieStoreAdapter,
+  nowMs: number = Date.now()
 ): StoreAttributionSnapshot {
   const adapter = cookies ?? createBrowserCookieAdapter()
   if (!adapter) return {}
@@ -1505,7 +1845,7 @@ export function getAttributionSnapshot(
       : undefined
 
   const { payload: persisted } = readActiveAttrPayload(read, parsedCookies, memState)
-  return resolveActiveSessionSnapshot(anonymousId, persisted, parsedCookies, read.ok)
+  return resolveActiveSessionSnapshot(anonymousId, persisted, parsedCookies, read.ok, nowMs)
 }
 
 /**
@@ -2015,8 +2355,18 @@ export function buildSyncRequestPayload(
   const expectedEntityId = (cleanCartId ?? cleanCustomerId ?? cleanAnonId)!
   const targetKey = `${expectedEntityType}:${expectedEntityId}`
 
-  const firstTouch = sanitizeAttributionTouch(snapshot.first_touch)
-  const lastTouch = sanitizeAttributionTouch(snapshot.last_touch)
+  const syncNowMs =
+    typeof options?.nowMs === 'number' && Number.isSafeInteger(options.nowMs)
+      ? options.nowMs
+      : Date.now()
+  const rawFirst = sanitizeAttributionTouch(snapshot.first_touch)
+  const rawLast = sanitizeAttributionTouch(snapshot.last_touch)
+  const lastInconsistent = touchHasMetaClick(rawLast) && !boundMetaFbc({ last_touch: rawLast })
+  const firstTouch =
+    (lastInconsistent
+      ? stripMetaClick(rawFirst)
+      : sanitizeTouchMetaFreshness(rawFirst, syncNowMs)) ?? {}
+  const lastTouch = sanitizeTouchMetaFreshness(rawLast, syncNowMs) ?? {}
 
   const gaResolution = readEligibleGaClientIdForSync(expectedEntityType, cleanAnonId, options)
   if (!gaResolution.eligible) {
@@ -2117,6 +2467,7 @@ export async function syncAttributionToBackend(
       gaEnabled: options.gaEnabled,
       analyticsConsent: options.analyticsConsent,
       gaSessionId: options.gaSessionId,
+      nowMs: options.nowMs,
     })
     if (!built) return null
 

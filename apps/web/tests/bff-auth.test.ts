@@ -2144,10 +2144,28 @@ describe('Phase 4B Client Helpers: Payment Return Resume, Multi-Currency Overvie
     const mockFetch: typeof fetch = async (input, init) => {
       capturedUrl = String(input)
       capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-      return new Response(JSON.stringify({ status: 'settled' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+      return new Response(
+        JSON.stringify({
+          tranche_id: 'tr_bff_1',
+          order: { id: 'co_order_1', order_no: 'CO-1' },
+          remaining_balance_cents: 0,
+          is_fully_paid: true,
+          highest_threshold_met_stage_no: 4,
+          tracking_purchases: [
+            {
+              event_id: 'cst_pay_tr_bff_1',
+              value_cents: 25000,
+              currency: 'USD',
+              content_ids: ['CUSTOM-1'],
+              captured_at: '2026-12-21T12:00:00.000Z',
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
     }
 
     const req = new Request(
@@ -2174,6 +2192,16 @@ describe('Phase 4B Client Helpers: Payment Return Resume, Multi-Currency Overvie
       'http://medusa.internal:9000/store/custom-orders/payment-intents/pi_intent_9/capture'
     )
     assert.deepEqual(capturedBody, { order_id: 'co_order_1' })
+    const captureJson = (await res.json()) as { tracking_purchases?: unknown[] }
+    assert.deepEqual(captureJson.tracking_purchases, [
+      {
+        event_id: 'cst_pay_tr_bff_1',
+        value_cents: 25000,
+        currency: 'USD',
+        content_ids: ['CUSTOM-1'],
+        captured_at: '2026-12-21T12:00:00.000Z',
+      },
+    ])
   })
 
   it('enforces password policy, normalizes OTP codes, maps errors, and preserves /pay/[token] isolation', () => {

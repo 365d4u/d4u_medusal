@@ -133,6 +133,7 @@ export function InvoiceCheckoutClient({
   const terminalRef = useRef(false)
   const formHydratedRef = useRef(false)
   const trackedInvoiceIdRef = useRef<string | null>(null)
+  const redirectingToReceiptRef = useRef(false)
   const [pendingReturnNotice, setPendingReturnNotice] = useState<string | null>(null)
   const [applePaySupported, setApplePaySupported] = useState(false)
   const [email, setEmail] = useState('')
@@ -202,7 +203,9 @@ export function InvoiceCheckoutClient({
   }, [submitError])
 
   useEffect(() => {
-    if (invoice?.status === 'paid') trackConfirmedPurchases?.(invoice.tracking_purchases, true)
+    if (invoice?.status === 'paid' && !redirectingToReceiptRef.current) {
+      trackConfirmedPurchases?.(invoice.tracking_purchases, true)
+    }
     if (receiptMode || !invoice || !invoice.id) return
     if (trackedInvoiceIdRef.current === invoice.id) return
     trackedInvoiceIdRef.current = invoice.id
@@ -250,8 +253,12 @@ export function InvoiceCheckoutClient({
       setPendingReturnNotice(null)
       setActiveOceanSession(null)
       if (loaded.status === 'paid' && owner.kind !== 'load' && !receiptMode) {
+        redirectingToReceiptRef.current = true
         window.location.replace(receiptPath)
-      } else if (!receiptMode) clearPaymentReturnQueryParam(loaded.payment_path)
+      } else {
+        if (loaded.status !== 'paid') redirectingToReceiptRef.current = false
+        if (!receiptMode) clearPaymentReturnQueryParam(loaded.payment_path)
+      }
     }
     const nextChoice = paymentChoiceKey(loaded)
     // Keep the preparing frame across our own method change. Invalidate it on external changes.

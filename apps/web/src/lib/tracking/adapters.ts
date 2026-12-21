@@ -1,9 +1,11 @@
 import { isPaymentLinkSubmission, isPaymentPageId } from '../../../../../packages/contracts/src/tracking.ts'
 import {
   generateAnonymousId,
+  isAttributionRevokedOrIsolated,
   isValidAnonymousId,
   sanitizeAttributionTouch,
   sanitizeFreeTextValue,
+  sanitizeTouchMetaFreshness,
   utf8ByteLength,
 } from './attribution.ts'
 import {
@@ -22,6 +24,7 @@ import {
   RESERVED_SERVER_EVENT_ID_PREFIXES,
   SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS,
+  boundMetaFbc,
   trackingId,
   trackingText,
   type DispatchedWebEvent,
@@ -239,6 +242,38 @@ function paymentPageId() {
   }
 }
 
+const FALLBACK_EXTERNAL_ID_EVENTS: ReadonlySet<StoreTrackingEventName> = new Set([
+  'contact',
+  'add_to_cart',
+  'begin_checkout',
+  'add_payment_info',
+  'lead',
+])
+const BLOCKED_FALLBACK_ROUTE_PATTERN =
+  /^\/(?:pay|payit|checkout\/(?:callback|return)|reset-password)(?:\/|$)/i
+
+// Document-local UUIDv4 fallback for allowed non-revoked routes where no
+// persistent `_d4u_aid` exists yet (e.g. private-page first entry or cookie-restricted
+// browsers). Never persisted to cookies and never revives a revoked ID.
+const fallbackDocumentIds = new WeakMap<Document, string>()
+function fallbackDocumentAnonymousId(): string | undefined {
+  if (typeof document === 'undefined') return undefined
+  if (typeof window !== 'undefined') {
+    const pathname = window.location?.pathname ?? ''
+    if (BLOCKED_FALLBACK_ROUTE_PATTERN.test(pathname)) return undefined
+  }
+  if (isAttributionRevokedOrIsolated()) return undefined
+  const existing = fallbackDocumentIds.get(document)
+  if (existing) return existing
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const id = generateAnonymousId()
+    if (!isPaymentPageId(id)) continue
+    fallbackDocumentIds.set(document, id)
+    return id
+  }
+  return undefined
+}
+
 export function buildStoreTrackingEventPayload(
   event: DispatchedWebEvent
 ): StoreTrackingEventRequest | null {
@@ -303,12 +338,27 @@ export function buildStoreTrackingEventPayload(
   } else if (!isolatedPaymentCard) {
     if (isValidAnonymousId(event.attribution.anonymous_id)) {
       cleanAttribution.anonymous_id = event.attribution.anonymous_id
+    } else if (FALLBACK_EXTERNAL_ID_EVENTS.has(event.event_name)) {
+      const fallbackId = fallbackDocumentAnonymousId()
+      if (fallbackId) {
+        cleanAttribution.anonymous_id = fallbackId
+      }
     }
-    const firstTouch = sanitizeAttributionTouch(event.attribution.first_touch)
+    const nowMs = Date.now()
+    const parsedEventMs = Date.parse(event.event_time)
+    const eventTimeMs = Number.isSafeInteger(parsedEventMs) ? parsedEventMs : nowMs
+    const rawFirst = sanitizeAttributionTouch(event.attribution.first_touch)
+    const rawLast = sanitizeAttributionTouch(event.attribution.last_touch)
+    const lastHasMeta = rawLast.fbclid != null || rawLast.fbc != null
+    const lastInconsistent = lastHasMeta && !boundMetaFbc({ last_touch: rawLast })
+    const firstTouch =
+      (lastInconsistent
+        ? (({ fbclid: _f, fbc: _c, ...rest }) => rest)(rawFirst)
+        : sanitizeTouchMetaFreshness(rawFirst, nowMs, eventTimeMs)) ?? {}
     if (Object.keys(firstTouch).length > 0) {
       cleanAttribution.first_touch = firstTouch
     }
-    const lastTouch = sanitizeAttributionTouch(event.attribution.last_touch)
+    const lastTouch = sanitizeTouchMetaFreshness(rawLast, nowMs, eventTimeMs) ?? {}
     if (Object.keys(lastTouch).length > 0) {
       cleanAttribution.last_touch = lastTouch
     }

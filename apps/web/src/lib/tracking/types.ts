@@ -1,8 +1,11 @@
 import {
   CONTACT_CHANNELS,
   type ContactChannel,
+  META_FBC_MAX_AGE_MS,
   STORE_COMMERCE_EVENTS,
   STORE_METADATA_KEYS,
+  boundMetaFbc,
+  freshMetaFbc,
   isGaClientId,
   isGaSessionId,
   isMetaClickId,
@@ -37,8 +40,11 @@ import {
 export {
   CONTACT_CHANNELS,
   type ContactChannel,
+  META_FBC_MAX_AGE_MS,
   STORE_COMMERCE_EVENTS,
   STORE_METADATA_KEYS,
+  boundMetaFbc,
+  freshMetaFbc,
   isGaClientId,
   isGaSessionId,
   isMetaClickId,

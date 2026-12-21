@@ -13,6 +13,32 @@ type PixelWindow = Window & { fbq?: Pixel; _fbq?: Pixel; d4uPixel?: string }
 type Params = Record<string, string | number | string[]>
 type Message = { name: string; params: Params; id: string }
 
+const PAYMENT_READY_TYPE = 'd4u.meta-payment.ready'
+const PAYMENT_ACK_TYPE = 'd4u.meta-payment.ack'
+export const ISOLATED_PURCHASE_ACK_TIMEOUT_MS = 5_000
+
+interface DeliveryCallbacks {
+  onAck: () => void
+  onFail: () => void
+  timeoutMs?: number
+}
+
+interface PendingAck {
+  frame: HTMLIFrameElement
+  id: string
+  name: string
+  timer: ReturnType<typeof setTimeout>
+  onAck: () => void
+  onFail: () => void
+}
+
+interface QueuedPayment {
+  frame: HTMLIFrameElement
+  message: Message
+  ackId?: string
+  callbacks?: DeliveryCallbacks
+}
+
 export function metaPixelId() {
   const id = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_META_PIXEL_ID?.trim() : undefined
   return id && /^\d{10,20}$/.test(id) ? id : undefined
@@ -48,22 +74,186 @@ function publicPixel(win: PixelWindow, id: string): Pixel {
 // document receives only the bounded event payload, with no URL or cookies.
 let paymentFrame: HTMLIFrameElement | undefined
 let frameReady = false
-function isolatedPayment(message: Message) {
-  if (!paymentFrame?.isConnected) {
+let frameConfirmedReady = false
+let ackSeq = 0
+let listenerWindow: Window | undefined
+const queuedPayments: QueuedPayment[] = []
+const pendingAcks = new Map<string, PendingAck>()
+
+function unrefTimer(timer: ReturnType<typeof setTimeout>) {
+  if (typeof timer === 'object' && timer && 'unref' in timer && typeof (timer as { unref?: () => void }).unref === 'function') {
+    ;(timer as { unref: () => void }).unref()
+  }
+}
+
+function nextAckId() {
+  ackSeq += 1
+  return 'ack_' + ackSeq + '_' + Math.random().toString(36).slice(2, 10)
+}
+
+function dispatchToFrame(entry: QueuedPayment) {
+  const { frame, message, ackId, callbacks } = entry
+  const target = frame.contentWindow
+  if (!target || typeof target.postMessage !== 'function') {
+    if (ackId) {
+      const pending = pendingAcks.get(ackId)
+      if (pending) {
+        clearTimeout(pending.timer)
+        pendingAcks.delete(ackId)
+      }
+    }
+    callbacks?.onFail()
+    return
+  }
+  try {
+    target.postMessage(ackId ? { ...message, ackId } : message, '*')
+  } catch {
+    if (ackId) {
+      const pending = pendingAcks.get(ackId)
+      if (pending) {
+        clearTimeout(pending.timer)
+        pendingAcks.delete(ackId)
+      }
+    }
+    callbacks?.onFail()
+  }
+}
+
+function flushQueuedPayments(frame: HTMLIFrameElement) {
+  for (let i = 0; i < queuedPayments.length; ) {
+    if (queuedPayments[i].frame !== frame) {
+      i += 1
+      continue
+    }
+    const [entry] = queuedPayments.splice(i, 1)
+    dispatchToFrame(entry)
+  }
+}
+
+function teardownPaymentFrame(frame: HTMLIFrameElement) {
+  for (let i = queuedPayments.length - 1; i >= 0; i -= 1) {
+    if (queuedPayments[i].frame === frame) {
+      const [removed] = queuedPayments.splice(i, 1)
+      if (!removed.ackId) removed.callbacks?.onFail()
+    }
+  }
+  for (const [ackId, pending] of [...pendingAcks.entries()]) {
+    if (pending.frame !== frame) continue
+    clearTimeout(pending.timer)
+    pendingAcks.delete(ackId)
+    pending.onFail()
+  }
+  if (paymentFrame === frame) {
+    paymentFrame = undefined
+    frameReady = false
+    frameConfirmedReady = false
+    try { frame.remove?.() } catch { /* Ignore detached/mocked nodes. */ }
+  }
+}
+
+function onPaymentFrameMessage(event: MessageEvent) {
+  const data = event?.data as Record<string, unknown> | null
+  if (!data || typeof data !== 'object') return
+  const origin = event.origin
+  if (typeof origin === 'string' && origin !== 'null' && window.location?.origin && origin !== window.location.origin) {
+    return
+  }
+  if (data.type === PAYMENT_READY_TYPE) {
+    if (!paymentFrame || !paymentFrame.contentWindow || event.source !== paymentFrame.contentWindow) return
+    frameReady = true
+    frameConfirmedReady = true
+    flushQueuedPayments(paymentFrame)
+    return
+  }
+  if (data.type === PAYMENT_ACK_TYPE) {
+    const ackId = typeof data.ackId === 'string' ? data.ackId : ''
+    if (!ackId) return
+    const pending = pendingAcks.get(ackId)
+    if (!pending) return
+    if (!pending.frame.contentWindow || event.source !== pending.frame.contentWindow) return
+    if (data.id !== pending.id || data.name !== pending.name) return
+    clearTimeout(pending.timer)
+    pendingAcks.delete(ackId)
+    if (paymentFrame === pending.frame) frameConfirmedReady = true
+    pending.onAck()
+  }
+}
+
+function ensurePaymentMessageListener() {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+  if (listenerWindow === window) return
+  if (listenerWindow && typeof listenerWindow.removeEventListener === 'function') {
+    try { listenerWindow.removeEventListener('message', onPaymentFrameMessage) } catch { /* Ignore */ }
+  }
+  window.addEventListener('message', onPaymentFrameMessage)
+  listenerWindow = window
+}
+
+function isolatedPayment(message: Message, callbacks?: DeliveryCallbacks) {
+  ensurePaymentMessageListener()
+  if (paymentFrame && !paymentFrame.isConnected) {
+    teardownPaymentFrame(paymentFrame)
+  }
+  if (!paymentFrame) {
     const frame = document.createElement('iframe')
     frame.hidden = true
     frame.sandbox.add('allow-scripts')
     frame.referrerPolicy = 'no-referrer'
     frame.src = '/tracking/meta-payment'
     frameReady = false
-    frame.onload = () => { frameReady = true }
-    document.body.appendChild(frame)
+    frameConfirmedReady = false
     paymentFrame = frame
+    frame.onload = () => {
+      if (paymentFrame !== frame) return
+      frameReady = true
+      flushQueuedPayments(frame)
+    }
+    frame.onerror = () => {
+      teardownPaymentFrame(frame)
+    }
+    const mount = document.body ?? document.documentElement
+    if (!mount || typeof mount.appendChild !== 'function') {
+      teardownPaymentFrame(frame)
+      callbacks?.onFail()
+      return
+    }
+    try {
+      mount.appendChild(frame)
+    } catch {
+      teardownPaymentFrame(frame)
+      callbacks?.onFail()
+      return
+    }
   }
   const frame = paymentFrame
-  const send = () => frame.contentWindow?.postMessage(message, '*')
-  if (frameReady) send()
-  else frame.addEventListener('load', send, { once: true })
+  const ackId = callbacks ? nextAckId() : undefined
+  const entry: QueuedPayment = { frame, message, ackId, callbacks }
+  if (ackId && callbacks) {
+    const timeoutMs = Math.max(1, callbacks.timeoutMs ?? ISOLATED_PURCHASE_ACK_TIMEOUT_MS)
+    const timer = setTimeout(() => {
+      const pending = pendingAcks.get(ackId)
+      if (!pending) return
+      pendingAcks.delete(ackId)
+      for (let i = queuedPayments.length - 1; i >= 0; i -= 1) {
+        if (queuedPayments[i].ackId === ackId) queuedPayments.splice(i, 1)
+      }
+      pending.onFail()
+      if (paymentFrame === frame && !frameConfirmedReady) {
+        teardownPaymentFrame(frame)
+      }
+    }, timeoutMs)
+    unrefTimer(timer)
+    pendingAcks.set(ackId, {
+      frame,
+      id: message.id,
+      name: message.name,
+      timer,
+      onAck: callbacks.onAck,
+      onFail: callbacks.onFail,
+    })
+  }
+  if (frameReady) dispatchToFrame(entry)
+  else queuedPayments.push(entry)
 }
 
 function safeField(key: string, raw: unknown) {
@@ -119,23 +309,30 @@ function mapEvent(event: DispatchedWebEvent): Message | undefined {
   }
 }
 
-function deliver(id: string, message: Message, isolated = false) {
+function deliver(id: string, message: Message, isolated = false, callbacks?: DeliveryCallbacks) {
   const { pathname, search, hash } = window.location
   // A settled receipt may render on /pay/return. Only the opaque, token-free
   // child receives it. No SDK or browser interaction event on the return page.
   if (isolated && message.name === 'Purchase' && /^\/pay\/return\/?$/.test(pathname)) {
-    isolatedPayment(message)
+    isolatedPayment(message, callbacks)
     return true
   }
   if (/^\/(?:pay|checkout)\/(?:callback|return)(?:\/|$)|^\/reset-password(?:\/|$)/i.test(pathname)) return false
   if (isolated || /^\/(?:pay|payit)(?:\/|$)/i.test(pathname)) {
     if (!['AddPaymentInfo', 'Purchase'].includes(message.name)) return false
-    isolatedPayment(message)
+    isolatedPayment(message, callbacks)
   } else {
     if ((isSensitivePrivacyRoute(pathname) && !/^\/checkout(?:\/success)?\/?$/.test(pathname)) ||
         hasSensitiveQueryParams(search) || hasSensitiveReferrer(document.referrer) ||
         isSensitiveTrackingValue(hash) || (isSensitiveTrackingValue(pathname) && !pathname.startsWith('/checkout'))) return false
-    publicPixel(window, id)('track', message.name, message.params, { eventID: message.id })
+    try {
+      const pixel = publicPixel(window, id)
+      pixel('track', message.name, message.params, { eventID: message.id })
+    } catch {
+      callbacks?.onFail()
+      return false
+    }
+    callbacks?.onAck()
   }
   return true
 }
@@ -162,23 +359,97 @@ export function createMetaPixelAdapter(): WebTrackingAdapter {
 // Separate from the Store dispatcher: only confirmed, backend-issued receipt IDs.
 // A shared link can be opened on another device. Never replay historical receipts.
 const submitted = new Set<string>()
-export function trackConfirmedPurchases(raw: unknown, isolated = false) {
+const inFlight = new Map<string, number>()
+
+function hasPersistedPurchase(key: string): boolean {
+  try { if (window.localStorage?.getItem(key)) return true } catch { /* ignore */ }
+  try { if (window.sessionStorage?.getItem(key)) return true } catch { /* ignore */ }
+  return false
+}
+
+function persistPurchaseMarker(key: string): void {
+  try {
+    if (window.localStorage) {
+      window.localStorage.setItem(key, '1')
+      return
+    }
+  } catch { /* Fall back to sessionStorage. */ }
+  try {
+    window.sessionStorage?.setItem(key, '1')
+  } catch { /* In-memory dedup remains available. */ }
+}
+
+export function resetMetaPixelStateForTests(): void {
+  for (const pending of pendingAcks.values()) {
+    clearTimeout(pending.timer)
+  }
+  pendingAcks.clear()
+  queuedPayments.length = 0
+  submitted.clear()
+  inFlight.clear()
+  if (paymentFrame) {
+    try { paymentFrame.remove?.() } catch { /* Ignore */ }
+  }
+  paymentFrame = undefined
+  frameReady = false
+  frameConfirmedReady = false
+  if (listenerWindow && typeof listenerWindow.removeEventListener === 'function') {
+    try { listenerWindow.removeEventListener('message', onPaymentFrameMessage) } catch { /* Ignore */ }
+  }
+  listenerWindow = undefined
+}
+
+export function trackConfirmedPurchases(
+  raw: unknown,
+  isolated = false,
+  options?: { ackTimeoutMs?: number }
+) {
   try {
     const id = metaPixelId()
     if (!id || typeof window === 'undefined') return
     for (const signal of purchaseSignals(raw)) {
       const key = 'd4u.purchase.' + signal.event_id
-      if (submitted.has(key)) continue
-      let storage: Storage | undefined
-      try { storage = window.localStorage; if (storage.getItem(key)) continue } catch {
-        try { storage = window.sessionStorage; if (storage.getItem(key)) continue } catch { storage = undefined }
+      if (submitted.has(key) || inFlight.has(key)) continue
+      if (hasPersistedPurchase(key)) {
+        submitted.add(key)
+        continue
       }
-      if (!deliver(id, { name: 'Purchase', id: signal.event_id, params: {
-        currency: signal.currency, value: signal.value_cents / 100,
-        content_ids: signal.content_ids, content_type: 'product',
-      } }, isolated)) continue
-      submitted.add(key)
-      try { storage?.setItem(key, '1') } catch { /* In-memory dedup remains available. */ }
+      const attemptToken = ++ackSeq
+      inFlight.set(key, attemptToken)
+      let settled = false
+      const onAck = () => {
+        if (settled) return
+        settled = true
+        if (inFlight.get(key) === attemptToken) inFlight.delete(key)
+        submitted.add(key)
+        persistPurchaseMarker(key)
+      }
+      const onFail = () => {
+        if (settled) return
+        settled = true
+        if (inFlight.get(key) === attemptToken) inFlight.delete(key)
+      }
+      let started = false
+      try {
+        started = deliver(
+          id,
+          {
+            name: 'Purchase',
+            id: signal.event_id,
+            params: {
+              currency: signal.currency,
+              value: signal.value_cents / 100,
+              content_ids: signal.content_ids,
+              content_type: 'product',
+            },
+          },
+          isolated,
+          { onAck, onFail, timeoutMs: options?.ackTimeoutMs }
+        )
+      } catch {
+        started = false
+      }
+      if (!started) onFail()
     }
   } catch { /* Receipt rendering never depends on tracking. */ }
 }

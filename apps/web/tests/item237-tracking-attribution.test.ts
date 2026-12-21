@@ -41,6 +41,7 @@ import {
   getAttributionSnapshot,
   getBindableAnonymousIdForAuth,
   markCustomerAttributionLoggedOut,
+  mergeFirstPartyAttribution,
   parseGaClientIdFromCookie,
   resetAttributionSyncCacheForTests,
   syncAttributionToBackend,
@@ -97,7 +98,16 @@ import {
   verifyAccountOtp,
 } from '../src/lib/account-api.ts'
 import { ACCESS_COOKIE_NAME } from '../src/lib/bff-auth.ts'
-import type { DispatchedWebEvent, WebTrackingAdapter } from '../src/lib/tracking/types.ts'
+import {
+  META_FBC_MAX_AGE_MS,
+  boundMetaFbc,
+  freshMetaFbc,
+  isMetaClickId,
+  isMetaFbc,
+  metaFbc,
+  type DispatchedWebEvent,
+  type WebTrackingAdapter,
+} from '../src/lib/tracking/types.ts'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const WEB_ROOT = resolve(__dirname, '..')
@@ -244,7 +254,7 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
     processDocumentNavigation(
       {
         pathname: '/shop',
-        search: '?utm_source=ig&fbclid=fb_A&ad_id=ad_A',
+        search: '?utm_source=ig&fbclid=fb_test_A1&ad_id=ad_A',
         referrer: externalDocReferrer,
         origin: 'https://www.365d4u.com',
         nowIso: new Date(t0).toISOString(),
@@ -258,7 +268,7 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
     const snapAfterA = getAttributionSnapshot(cookies)
     assert.equal(snapAfterA.first_touch?.ad_id, 'ad_A')
     assert.equal(snapAfterA.last_touch?.ad_id, 'ad_A')
-    assert.equal(snapAfterA.last_touch?.fbclid, 'fb_A')
+    assert.equal(snapAfterA.last_touch?.fbclid, 'fb_test_A1')
     assert.equal(snapAfterA.last_touch?.referrer, 'https://l.instagram.com/reel/123')
     assert.equal(syncedPayloads.length, 1)
 
@@ -266,7 +276,7 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
     processDocumentNavigation(
       {
         pathname: '/shop',
-        search: '?utm_source=ig&fbclid=fb_A&ad_id=ad_A',
+        search: '?utm_source=ig&fbclid=fb_test_A1&ad_id=ad_A',
         referrer: externalDocReferrer,
         origin: 'https://www.365d4u.com',
         nowIso: new Date(t0 + 500).toISOString(),
@@ -294,7 +304,7 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
     const snapAfterProduct = getAttributionSnapshot(cookies)
     assert.equal(snapAfterProduct.first_touch?.ad_id, 'ad_A')
     assert.equal(snapAfterProduct.last_touch?.ad_id, 'ad_A')
-    assert.equal(snapAfterProduct.last_touch?.fbclid, 'fb_A')
+    assert.equal(snapAfterProduct.last_touch?.fbclid, 'fb_test_A1')
     assert.equal(snapAfterProduct.last_touch?.captured_at, new Date(t0).toISOString())
     assert.equal(syncedPayloads.length, 1)
 
@@ -339,7 +349,7 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
     processDocumentNavigation(
       {
         pathname: '/shop',
-        search: '?utm_source=ig&fbclid=fb_A&ad_id=ad_A',
+        search: '?utm_source=ig&fbclid=fb_test_A1&ad_id=ad_A',
         referrer: externalDocReferrer,
         origin: 'https://www.365d4u.com',
         nowIso: new Date(t0 + 25_000).toISOString(),
@@ -398,11 +408,13 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
       }, 0)
     assert.equal(luhnSum % 10, 0)
 
+    const freshFbcTs = Date.now() - 60_000
+    const freshFbcCookie = `fb.1.${freshFbcTs}.IwAR0_abc-123`
     const cookies = createMemoryCookieStore({
       secure: true,
       initial: {
         _fbp: 'fb.1.1700000000123.1234567890',
-        _fbc: 'fb.1.1700000000123.IwAR0_abc-123',
+        _fbc: freshFbcCookie,
       },
     })
 
@@ -422,7 +434,7 @@ describe('Item 237 Wave 2B: First-Party Attribution Cookie Engine & P1-01/04/05/
     const reread = getAttributionSnapshot(cookies)
     assert.equal(reread.first_touch?.ad_id, luhnMetaAdId)
     assert.equal(reread.first_touch?.fbp, 'fb.1.1700000000123.1234567890')
-    assert.equal(reread.first_touch?.fbc, 'fb.1.1700000000123.IwAR0_abc-123')
+    assert.equal(reread.first_touch?.fbc, freshFbcCookie)
     assert.equal(reread.first_touch?.landing_page, '/product/cuban-chain-120214567890123454')
     assert.equal(reread.first_touch?.referrer, 'https://www.tiktok.com/@custom365d')
 
@@ -2761,10 +2773,11 @@ describe('Item 237 Wave 2B R3: Final 2 P1 & 6 P2 Regressions', () => {
 })
 
 it('retains entire mixed-case Meta clicks through the cookie budget and reads late SDK cookies', () => {
-  const cookies = createMemoryCookieStore({initial:{_fbc:'fb.1.1767225600123.stale'}})
+  const cookies = createMemoryCookieStore({initial:{_fbc:'fb.1.1767225600123.stale_old_click'}})
   const nowIso = '2026-01-03T00:00:01.123Z'
+  const nowMs = Date.parse(nowIso)
   const id = 'IwY2xjawAbCdEf123-_XYZ'.padEnd(512,'x')
-  const expected = 'fb.1.' + Date.parse(nowIso) + '.' + id
+  const expected = 'fb.1.' + nowMs + '.' + id
   const search = new URLSearchParams({fbclid:id,gclid:'a'.repeat(512),ttclid:'b'.repeat(512),
     wbraid:'w'.repeat(512),gbraid:'g'.repeat(512),utm_content:'c'.repeat(256)})
   const {snapshot} = captureAttribution({pathname:'/shop',search:'?'+search,cookies,nowIso})
@@ -2773,7 +2786,7 @@ it('retains entire mixed-case Meta clicks through the cookie budget and reads la
   assert.ok(encodeURIComponent(cookies.jar.get(ATTR_COOKIE_NAME)!).length <= MAX_ATTR_COOKIE_ENCODED_BYTES)
   cookies.jar.set('_fbp','fb.1.1767225600123.123456789')
   cookies.jar.set('_fbc','fb.1.1767225600123.'+id)
-  const later = getAttributionSnapshot(cookies)
+  const later = getAttributionSnapshot(cookies, nowMs)
   assert.equal(later.last_touch?.fbp,cookies.jar.get('_fbp'))
   assert.equal(later.last_touch?.fbc,expected)
   assert.equal(parseStoreTrackingAttribution(later).last_touch?.fbclid,id)
@@ -2783,15 +2796,221 @@ it('retains entire mixed-case Meta clicks through the cookie budget and reads la
 })
 
 it('keeps the original click time across updated campaign tags and stale cookies on later visits', () => {
-  const cookies = createMemoryCookieStore({initial:{_fbc:'fb.1.1767225600123.stale'}})
+  const cookies = createMemoryCookieStore({initial:{_fbc:'fb.1.1767225600123.stale_old_click'}})
   const id = 'IwY2xjawAbCdEf123-_XYZ'
   const capture = (search: string, day: number) => captureAttribution({
     pathname:'/shop',search,cookies,nowIso:'2026-01-0'+day+'T00:00:01.123Z',
   }).snapshot.last_touch
   const first = capture('?fbclid='+id,2)
   assert.equal(capture('?fbclid='+id+'&utm_source=paid',3)?.fbc,first?.fbc)
-  assert.equal(capture('?utm_source=search',4)?.fbc,first?.fbc)
-  assert.equal(capture('?fbclid=New',5)?.fbc,'fb.1.'+Date.parse('2026-01-05T00:00:01.123Z')+'.New')
+  const nonMeta = capture('?utm_source=search',4)
+  assert.equal(nonMeta?.fbc,first?.fbc)
+  assert.equal(nonMeta?.fbclid,undefined, 'Must never copy raw fbclid onto a later non-Meta campaign')
+  assert.equal(capture('?fbclid=NewClickId_123',5)?.fbc,'fb.1.'+Date.parse('2026-01-05T00:00:01.123Z')+'.NewClickId_123')
+})
+
+describe('Item 415 Wave 2: Meta fbc freshness, pairing isolation, and non-revival alignment with Wave 1 contracts', () => {
+  beforeEach(() => {
+    resetAttributionSyncCacheForTests()
+    resetTrackingDispatcherForTests()
+  })
+
+  it('re-exports Wave 1 Meta click helpers from tracking/types.ts', () => {
+    assert.equal(META_FBC_MAX_AGE_MS, 90 * 24 * 60 * 60 * 1000)
+    assert.equal(isMetaClickId('Ab_12345678901_x'), true)
+    assert.equal(isMetaClickId('short'), false)
+    assert.equal(isMetaClickId('undefined'), false)
+    assert.equal(isMetaFbc('fb.1.1797839000000.Ab_12345678901_x'), true)
+    assert.equal(typeof metaFbc, 'function')
+    assert.equal(typeof boundMetaFbc, 'function')
+    assert.equal(typeof freshMetaFbc, 'function')
+  })
+
+  it('isolates a genuine new URL fbclid from an unrelated stored _fbc cookie and preserves original time on repeat visits', () => {
+    const t1 = Date.parse('2026-12-10T10:00:00.000Z')
+    const t2 = Date.parse('2026-12-12T10:00:00.000Z')
+    const t3 = Date.parse('2026-12-14T10:00:00.000Z')
+    const cookies = createMemoryCookieStore({
+      secure: true,
+      initial: {
+        _fbp: 'fb.1.1796000000000.987654321',
+        _fbc: `fb.1.${t1}.UnrelatedOldClick_1`,
+      },
+    })
+
+    // Genuine new URL fbclid is isolated from UnrelatedOldClick_1
+    const first = captureAttribution({
+      pathname: '/shop',
+      search: '?fbclid=GenuineNewClick_2&utm_source=meta',
+      nowIso: new Date(t2).toISOString(),
+      cookies,
+    })
+    assert.equal(first.snapshot.last_touch?.fbclid, 'GenuineNewClick_2')
+    assert.equal(first.snapshot.last_touch?.fbc, `fb.1.${t2}.GenuineNewClick_2`)
+    assert.equal(first.snapshot.last_touch?.fbp, 'fb.1.1796000000000.987654321')
+
+    // Repeat visit of the exact same fbclid preserves original observation time t2
+    const repeat = captureAttribution({
+      pathname: '/shop',
+      search: '?fbclid=GenuineNewClick_2&utm_source=meta&utm_campaign=retarget',
+      nowIso: new Date(t3).toISOString(),
+      cookies,
+    })
+    assert.equal(repeat.snapshot.last_touch?.fbclid, 'GenuineNewClick_2')
+    assert.equal(repeat.snapshot.last_touch?.fbc, `fb.1.${t2}.GenuineNewClick_2`)
+  })
+
+  it('never injects an older retained raw fbclid over a newer valid _fbc cookie in snapshot() or carry-forward', () => {
+    const t1 = Date.parse('2026-12-10T10:00:00.000Z')
+    const t2 = Date.parse('2026-12-15T10:00:00.000Z')
+    const t3 = Date.parse('2026-12-16T10:00:00.000Z')
+    const cookies = createMemoryCookieStore({
+      secure: true,
+      initial: { _fbp: 'fb.1.1796000000000.111222333' },
+    })
+
+    captureAttribution({
+      pathname: '/shop',
+      search: '?fbclid=OlderClick_1111&utm_source=meta',
+      nowIso: new Date(t1).toISOString(),
+      cookies,
+    })
+
+    // Later SDK sets a newer valid _fbc cookie with a different suffix
+    const newerCookie = `fb.1.${t2}.NewerClick_2222`
+    cookies.jar.set('_fbc', newerCookie)
+
+    // getAttributionSnapshot() must prefer newerCookie and MUST NOT keep OlderClick_1111
+    const snap = getAttributionSnapshot(cookies, t3)
+    assert.equal(snap.last_touch?.fbc, newerCookie)
+    assert.equal(snap.last_touch?.fbclid, undefined)
+    assert.equal(snap.last_touch?.fbp, 'fb.1.1796000000000.111222333')
+
+    // Subsequent non-Meta campaign carry-forward also picks newerCookie and never injects OlderClick_1111
+    const nextCampaign = captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=google&utm_campaign=brand',
+      nowIso: new Date(t3).toISOString(),
+      cookies,
+    })
+    assert.equal(nextCampaign.snapshot.last_touch?.fbc, newerCookie)
+    assert.equal(nextCampaign.snapshot.last_touch?.fbclid, undefined)
+    assert.equal(nextCampaign.snapshot.last_touch?.utm_source, 'google')
+    assert.equal(nextCampaign.snapshot.last_touch?.fbp, 'fb.1.1796000000000.111222333')
+  })
+
+  it('enforces 90-day freshness and drops expired/inconsistent fbc & fbclid without removing fbp, unrelated attribution, or the event', () => {
+    const clickMs = Date.parse('2026-09-01T00:00:00.000Z')
+    const justUnder90d = clickMs + META_FBC_MAX_AGE_MS - 1_000
+    const exact90d = clickMs + META_FBC_MAX_AGE_MS
+    const over90d = clickMs + META_FBC_MAX_AGE_MS + 24 * 60 * 60 * 1000
+    const cookies = createMemoryCookieStore({
+      secure: true,
+      initial: { _fbp: 'fb.1.1788000000000.555666777' },
+    })
+
+    captureAttribution({
+      pathname: '/shop',
+      search: '?fbclid=AgedClick_90dTest&utm_source=meta&ad_id=ad_90d',
+      nowIso: new Date(clickMs).toISOString(),
+      cookies,
+    })
+
+    // Just under 90d -> kept
+    const freshSnap = getAttributionSnapshot(cookies, justUnder90d)
+    assert.equal(freshSnap.last_touch?.fbc, `fb.1.${clickMs}.AgedClick_90dTest`)
+    assert.equal(freshSnap.last_touch?.fbp, 'fb.1.1788000000000.555666777')
+
+    // Exactly 90d -> dropped cleanly, fbp & unrelated attribution preserved, NEVER re-dated
+    const atBoundary = getAttributionSnapshot(cookies, exact90d)
+    assert.equal(atBoundary.first_touch?.fbc, undefined)
+    assert.equal(atBoundary.first_touch?.fbclid, undefined)
+    assert.equal(atBoundary.last_touch?.fbc, undefined)
+    assert.equal(atBoundary.last_touch?.fbclid, undefined)
+    assert.equal(atBoundary.last_touch?.fbp, 'fb.1.1788000000000.555666777')
+    assert.equal(atBoundary.last_touch?.utm_source, 'meta')
+    assert.equal(atBoundary.last_touch?.ad_id, 'ad_90d')
+
+    // Expired _fbc cookie (> 90d) on carry-forward is dropped without dropping fbp or new campaign
+    cookies.jar.set('_fbc', `fb.1.${clickMs}.AgedClick_90dTest`)
+    const afterExpiry = captureAttribution({
+      pathname: '/shop',
+      search: '?utm_source=email&utm_campaign=vip',
+      nowIso: new Date(over90d).toISOString(),
+      cookies,
+    })
+    assert.equal(afterExpiry.snapshot.last_touch?.fbc, undefined)
+    assert.equal(afterExpiry.snapshot.last_touch?.fbclid, undefined)
+    assert.equal(afterExpiry.snapshot.last_touch?.fbp, 'fb.1.1788000000000.555666777')
+    assert.equal(afterExpiry.snapshot.last_touch?.utm_source, 'email')
+
+    // Inconsistent { fbclid, fbc } pair on last_touch drops Meta click and NEVER revives older first_touch click
+    const nowMs = Date.now()
+    const validFirstFbc = `fb.1.${nowMs - 60_000}.FirstValid_1234`
+    const mixedSync = buildSyncRequestPayload(
+      {
+        anonymous_id: 'anon_mixed_test_1',
+        first_touch: {
+          utm_source: 'meta',
+          fbclid: 'FirstValid_1234',
+          fbc: validFirstFbc,
+          fbp: 'fb.1.1790000000000.123',
+        },
+        last_touch: {
+          utm_source: 'meta',
+          fbclid: 'ConflictA_1234',
+          fbc: `fb.1.${nowMs - 10_000}.ConflictB_1234`,
+          fbp: 'fb.1.1790000000000.123',
+        },
+      },
+      null,
+      null,
+      { nowMs }
+    )
+    assert.ok(mixedSync)
+    assert.equal(mixedSync.payload.last_touch?.fbc, undefined)
+    assert.equal(mixedSync.payload.last_touch?.fbclid, undefined)
+    assert.equal(mixedSync.payload.first_touch?.fbc, undefined)
+    assert.equal(mixedSync.payload.first_touch?.fbclid, undefined)
+    assert.equal(mixedSync.payload.last_touch?.fbp, 'fb.1.1790000000000.123')
+    assert.equal(mixedSync.payload.last_touch?.utm_source, 'meta')
+
+    // mergeFirstPartyAttribution with expired incoming cookie also drops fbc cleanly
+    const merged = mergeFirstPartyAttribution(
+      { first_touch: { utm_source: 'ig', captured_at: new Date(clickMs).toISOString() }, last_touch: { utm_source: 'ig', captured_at: new Date(clickMs).toISOString() } },
+      {
+        touch: { utm_source: 'newsletter', fbc: `fb.1.${clickMs}.AgedClick_90dTest`, fbp: 'fb.1.1788000000000.555666777', captured_at: new Date(over90d).toISOString() },
+        hasCampaignSignal: true,
+        isPrivateRoute: false,
+        nowMs: over90d,
+      }
+    )
+    assert.equal(merged.next.last_touch?.fbc, undefined)
+    assert.equal(merged.next.last_touch?.fbp, 'fb.1.1788000000000.555666777')
+    assert.equal(merged.next.last_touch?.utm_source, 'newsletter')
+
+    // buildStoreTrackingEventPayload drops expired 91d fbc while keeping fbp and the event itself
+    const expiredEv = trackAddToCart(
+      { variantId: 'var_exp_1', quantity: 1, unitPriceCents: 15000 },
+      {
+        attributionSnapshot: {
+          anonymous_id: 'anon_exp_event_1',
+          last_touch: {
+            utm_source: 'meta',
+            fbp: 'fb.1.1790000000000.777',
+            fbc: `fb.1.${Date.now() - META_FBC_MAX_AGE_MS - 60_000}.ExpiredClick_91d`,
+            fbclid: 'ExpiredClick_91d',
+          },
+        },
+      }
+    )!
+    const wire = buildStoreTrackingEventPayload(expiredEv)!
+    assert.equal(wire.event_name, 'add_to_cart')
+    assert.equal(wire.attribution?.anonymous_id, 'anon_exp_event_1')
+    assert.equal(wire.attribution?.last_touch?.fbp, 'fb.1.1790000000000.777')
+    assert.equal(wire.attribution?.last_touch?.fbc, undefined)
+    assert.equal(wire.attribution?.last_touch?.fbclid, undefined)
+  })
 })
 
 describe('Item 402 Wave 2: surgical _ga client_id attribution forwarding (zero migrations)', () => {

@@ -8,13 +8,17 @@ export function paymentPixelDocument() {
   return new Response(`<!doctype html><meta name="referrer" content="no-referrer">
 <script>
 if (parent !== window) {
+  const parentOrigin = location.origin && location.origin !== 'null' ? location.origin : ''
   window.addEventListener('message', function (e) {
-    if (e.source !== parent || e.origin !== location.origin) return
-    const { name, id, params } = e.data || {}
+    if (e.source !== parent || !parentOrigin || e.origin !== parentOrigin) return
+    const { name, id, params, ackId } = e.data || {}
     if (name === 'Purchase') {
-      if (!/^(?:std|inv|cst)_pay_[\\w-]{1,160}$/.test(id) || !Array.isArray(params?.content_ids)) return
+      if (!/^(?:std|inv|cst)_pay_[\\w-]{1,160}$/.test(id) || !Array.isArray(params?.content_ids) ||
+          !params.content_ids.every(function (v) { return typeof v === 'string' && v.length > 0 && v.length <= 128 })) return
     } else if (name !== 'AddPaymentInfo' || !/^web_[\\w-]{1,196}$/.test(id)) return
-    if (!params || !/^[A-Z]{3}$/.test(params.currency) || !Number.isFinite(params.value) || params.value < 0) return
+    if (!params || !/^[A-Z]{3}$/.test(params.currency) || !Number.isFinite(params.value) ||
+        (name === 'Purchase' ? params.value <= 0 : params.value < 0)) return
+    if (ackId !== undefined && (typeof ackId !== 'string' || !/^[\\w-]{1,128}$/.test(ackId))) return
     if (!window.fbq) {
       const q = window.fbq = window._fbq = function () {
         q.callMethod ? q.callMethod.apply(q, arguments) : q.queue.push(arguments)
@@ -24,6 +28,7 @@ if (parent !== window) {
       q('init', 'PIXEL_ID')
       const script = document.createElement('script')
       script.async = true
+      script.referrerPolicy = 'no-referrer'
       script.src = 'SDK_URL'
       document.head.appendChild(script)
     }
@@ -33,7 +38,18 @@ if (parent !== window) {
       data.content_type = 'product'
     }
     fbq('track', name, data, {eventID:id})
+    if (ackId) {
+      const ack = { type: 'd4u.meta-payment.ack', ackId: ackId, id: id, name: name }
+      if (e.ports && e.ports[0]) {
+        e.ports[0].postMessage(ack)
+      } else {
+        parent.postMessage(ack, e.origin)
+      }
+    }
   })
+  if (parentOrigin) {
+    try { parent.postMessage({ type: 'd4u.meta-payment.ready' }, parentOrigin) } catch {}
+  }
 }
 </script>`.replaceAll('PIXEL_ID', id).replace('SDK_URL', metaPixelScriptUrl()), { headers: {
     'Content-Type': 'text/html; charset=utf-8',
