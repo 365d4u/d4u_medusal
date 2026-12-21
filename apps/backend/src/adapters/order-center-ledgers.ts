@@ -1,3 +1,5 @@
+import { oceanPaidTimeSql } from '../modules/payment-shared/ocean-payment-time'
+
 // Read-only projections over Medusa links. The report and order center bind
 // business_env as $1 per request and supply the same scoped order keys.
 export const nativeLedger = `
@@ -17,7 +19,7 @@ collections AS (
 ),
 native_payments AS (
   SELECT c.id,c.collection_id,c.scale,c.currency_code,p.id AS allocation_id,p.payment_session_id,
-    p.updated_at,p.captured_at,p.data->>'capture_id' AS paypal_id,
+    p.updated_at,p.captured_at,${oceanPaidTimeSql} AS callback_at,p.data->>'capture_id' AS paypal_id,
     coalesce(p.data->>'ocean_payment_id',r.payload->>'payment_id') AS ocean_id,
     lower(p.currency_code) IS DISTINCT FROM c.currency_code AS bad_currency
   FROM collections c JOIN payment p ON p.payment_collection_id=c.collection_id AND p.deleted_at IS NULL
@@ -80,7 +82,8 @@ native_allocations AS (
 -- updated after confirmation proves its amount. Check each link separately,
 -- including partial captures where payment.captured_at is still null.
 collection_checks AS (
-  SELECT id,collection_id,sum(captured) AS captured,sum(refunded) AS refunded,max(captured_at) AS paid_at,
+  SELECT id,collection_id,sum(captured) AS captured,sum(refunded) AS refunded,
+    max(coalesce(CASE WHEN captures=1 THEN callback_at END,captured_at)) AS paid_at,
     bool_or(captures=1 AND captured_at IS NOT NULL AND captured>refunded) AS single_capture,
     bool_or(bad_currency OR guard_currency OR bad_payment OR refunded+reserved>captured) AS invalid,
     bool_or(uncertain OR reserved>0) AS refund_review

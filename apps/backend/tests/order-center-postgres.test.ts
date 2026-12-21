@@ -69,7 +69,8 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
   // Invoice audit normally comes from a separate operations script. Provision
   // only the log sink for this disposable test, without installing triggers.
   await db.query(`CREATE TABLE IF NOT EXISTS d4u_invoice_audit (
-    invoice_number text,source text,operation text,actor text,actor_name_snapshot text,before_value jsonb,after_value jsonb)`)
+    invoice_number text,source text,operation text,actor text,actor_name_snapshot text,before_value jsonb,after_value jsonb,
+    provenance text,occurred_at timestamptz)`)
   const directory = await mkdtemp(join(tmpdir(),'order-pg-'))
   t.after(() => rm(directory,{recursive:true,force:true}))
   await symlink(resolve('node_modules'),join(directory,'node_modules'),'dir')

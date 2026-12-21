@@ -386,7 +386,8 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 } }
     const held = { body: { invoice: { ...order, status: 'on_hold' } } }
     const confirmed = { body: { invoice: {
-      ...order, status: 'paid', receipt_payment: { provider_id: klarna, paid_at: '2026-12-20T06:00:17Z' },
+      ...order, status: 'paid', receipt_payment: { provider_id: klarna, time_basis: 'receipt_received_at',
+        held_at: '2026-12-20T05:00:59.951Z', paid_at: '2026-12-20T06:00:17.200Z' },
     } } }
     replies.push(held, held, confirmed, confirmed)
     const connection = page.waitForResponse(r => r.url().endsWith('/events') && r.ok())
@@ -407,6 +408,9 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     notifyStatus('paid')
     await receipt.waitFor()
     assert.equal(page.url(), origin + thankYou)
+    const timeline = await receipt.locator('dl').innerText()
+    assert.match(timeline, /On Hold:\s*Dec 20, 2026 13:00:59 \(UTC\+8\)/)
+    assert.match(timeline, /Payment successful:\s*Dec 20, 2026 14:00:17 \(UTC\+8\)/)
     assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET'])
   })
 

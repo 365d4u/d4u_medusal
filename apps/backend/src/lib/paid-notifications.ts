@@ -6,6 +6,7 @@ import { drainMailOutbox, sendMail } from './mail-outbox'
 import { enqueueInvoiceHolds, holdStillActive } from './invoice-hold-email'
 import { chinaTime, notificationKey, notificationTargets, paidEmail, saveInternalNotification } from './payment-notification-outbox'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
+import { oceanPaidTimes } from '../modules/payment-shared/ocean-payment-time'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import {customizedMail} from './email-management'
 import { createHash, randomUUID } from "node:crypto"
@@ -21,7 +22,7 @@ import { validInvoiceEmail } from './invoice-note'
 export { chinaTime, notificationKey, notificationTargets, paidEmail } from './payment-notification-outbox'
 
 const db = () => database(process.env.DATABASE_URL!)
-export function paidPayload(order: any, payment: any): OrderPaidQueueEventV10 | null {
+export function paidPayload(order: any, payment: any, paidAt = payment.captured_at): OrderPaidQueueEventV10 | null {
   const paypal = payment.provider_id === 'pp_paypal_paypal'
   const method = paypal ? 'ppcp-gateway' : payment.provider_id === 'pp_oceanpayment-applepay_oceanpayment' ? 'oceanapplepay' : payment.provider_id === 'pp_oceanpayment_oceanpayment' ? 'oceancreditcardonepage' : installmentProvider(payment.provider_id)?.woo
   if (!method) return null // The old manual "Paypal Direct" method never sent these notifications.
@@ -34,7 +35,7 @@ export function paidPayload(order: any, payment: any): OrderPaidQueueEventV10 | 
     paypal_transaction_id: paypal ? transaction : '',
     ocean_transaction_id: paypal ? '' : transaction,
     order_no: String(order.display_id),
-    pay_time: chinaTime(payment.captured_at),
+    pay_time: chinaTime(paidAt),
     shipping: address(order.shipping_address ?? {}),
     billing: address(order.billing_address ?? {}),
     amount: Number(order.total),
@@ -120,9 +121,12 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     if(oceanFinality('notification',receipt,payment.data?.binding)!=='captured'||receipt.order_number!==(payment.data.binding.order_number??sessionId)||decimal(receipt.order_amount)!==decimal(payment.amount)||receipt.order_currency.toLowerCase()!==order.currency_code)throw new Error('Paid notification receipt mismatch')
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }
-  const payload=paidPayload(order,payment)
+  // Keep the scan cutoff and idempotency keys tied to the actual posting.
+  const callback = payments.length===1 ? (await oceanPaidTimes(db(),[payment])).get(payment.id)?.paidAt : undefined
+  const paidAt = callback ?? finalPayment.captured_at
+  const payload=paidPayload(order,payment,callback)
   if(!payload)throw new Quarantine('UNSUPPORTED_PAYMENT')
-  const evidence = crmPaymentEvidence(order, payload, finalPayment.captured_at)
+  const evidence = crmPaymentEvidence(order, payload, paidAt)
   const orderStatus = order.status === 'completed' ? 'completed' : 'processing'
   const emailDetails = { ...payload, shipping: { ...payload.shipping, phone: order.shipping_address?.phone ?? '' } }
   const email = await customizedMail('paid_notification', {

@@ -1470,7 +1470,7 @@ function PaymentBillsContent() {
                         </TableCell>
                         <TableCell className="px-2.5 whitespace-nowrap">
                           <div className="text-xs font-medium text-foreground tabular-nums">
-                            {formatShanghaiDateTime(row.paid_at, locale)}
+                            {formatShanghaiDateTime(row.paid_at, locale, { withSeconds: true })}
                           </div>
                           <div className="text-[10px] text-muted-foreground mt-0.5">
                             {translateBillTimeBasis(row.time_basis, locale)}
@@ -1668,7 +1668,7 @@ function PaymentBillsContent() {
                         )}
                       </div>
                       <span className="text-[11px] text-muted-foreground tabular-nums">
-                        {formatShanghaiDateTime(row.paid_at, locale)}
+                        {formatShanghaiDateTime(row.paid_at, locale, { withSeconds: true })}
                       </span>
                     </div>
 

@@ -62,7 +62,7 @@ export interface PublicInvoiceView {
   currency_code: string
   status: 'unpaid' | 'failed' | 'on_hold' | 'paid' | 'refunded' | 'canceled'
   payment_reason?: 'echeck'
-  receipt_payment?: { paid_at: string; provider_id: string } | null
+  receipt_payment?: { paid_at: string; provider_id: string; time_basis?: 'receipt_received_at'; held_at?: string } | null
   email: string
   items: InvoiceLineItem[]
   shipping_address?: InvoiceAddress | null

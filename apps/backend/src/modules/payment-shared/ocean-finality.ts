@@ -23,20 +23,25 @@ export function oceanFinality(source: keyof typeof saleCodes, data?: Record<stri
 }
 
 // Only for previously verified receipts in database projections.
-const installmentSql = (payload: string, session: string) => `(
+export const boundInstallmentSql = (payload: string, row: string, session: string) => `(
   ${payload}->>'payment_authType' IN ('${preauthTypes.join("','")}')
   AND ${payload}->>'response_type'='1' AND ${payload}->>'notice_type'='transaction'
-  AND EXISTS (SELECT 1 FROM payment_session bound_plan
-    WHERE bound_plan.id=${session}
-      AND coalesce(bound_plan.data->'binding'->>'order_number',bound_plan.id)=${payload}->>'order_number'
-      AND bound_plan.data->'binding'->>'session_id'=bound_plan.id
-      AND nullif(bound_plan.data->'binding'->>'trade_id','')=${payload}->>'payment_id'
-      AND lower(bound_plan.data->'binding'->>'method')=lower(${payload}->>'methods')
-      AND (bound_plan.provider_id,bound_plan.data->'binding'->>'method') IN
-        (${plans.map(p=>`('${p.id}','${p.method}')`).join(',')})))`
+  AND coalesce(${row}.data->'binding'->>'order_number',${session})=${payload}->>'order_number'
+  AND ${row}.data->'binding'->>'session_id'=${session}
+  AND nullif(${row}.data->'binding'->>'trade_id','')=${payload}->>'payment_id'
+  AND lower(${row}.data->'binding'->>'method')=lower(${payload}->>'methods')
+  AND (${row}.provider_id,${row}.data->'binding'->>'method') IN
+    (${plans.map(p=>`('${p.id}','${p.method}')`).join(',')}))`
+
+const installmentSql = (payload: string, session: string) => `EXISTS (
+  SELECT 1 FROM payment_session bound_plan WHERE bound_plan.id=${session}
+  AND ${boundInstallmentSql(payload,'bound_plan','bound_plan.id')})`
+
+export const oceanSaleSql = (payload: string) =>
+  `${payload}->>'payment_authType' IN ('${saleCodes.notification.join("','")}')`
 
 export const oceanCapturedSql = (payload: string, session: string) =>
-  `(${payload}->>'payment_status'='1' AND (${payload}->>'payment_authType' IN ('${saleCodes.notification.join("','")}') OR ${installmentSql(payload,session)}))`
+  `(${payload}->>'payment_status'='1' AND (${oceanSaleSql(payload)} OR ${installmentSql(payload,session)}))`
 
 export const oceanDeclinedSql = (payload: string, session: string) =>
   `(${payload}->>'payment_status'='0' AND (${payload}->>'payment_authType' IS DISTINCT FROM '1' OR ${installmentSql(payload,session)}))`

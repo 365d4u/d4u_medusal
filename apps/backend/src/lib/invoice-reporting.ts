@@ -1,5 +1,6 @@
 import { MedusaError } from '@medusajs/framework/utils'
 import { database } from '../modules/payment-shared/security'
+import { oceanPaidTimeSql } from '../modules/payment-shared/ocean-payment-time'
 import { invoiceOrder,invoiceRecord,invoiceView } from './invoices'
 
 const db=()=>database(process.env.DATABASE_URL!)
@@ -14,12 +15,19 @@ export function invoiceReportDate(value:unknown,now=new Date()){
 // shown separately in detail; this is a gross paid-invoice total.
 export const invoiceCaptureCTE=`WITH records AS (
  SELECT payload,created_at FROM d4u_content_record WHERE key LIKE 'invoice:%' AND deleted_at IS NULL
+), invoice_payments AS (
+ SELECT p.id,p.payment_collection_id,p.amount,p.captured_at,${oceanPaidTimeSql} AS callback_at
+ FROM payment p LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||p.payment_session_id AND r.deleted_at IS NULL
+ WHERE p.deleted_at IS NULL AND p.payment_collection_id IN (SELECT payload->>'payment_collection_id' FROM records)
 ), capture_events AS (
- SELECT p.payment_collection_id,c.id,c.created_at AS paid_at,c.amount,p.id AS payment_id,'capture_settled_at' AS time_basis FROM capture c JOIN payment p ON p.id=c.payment_id
- WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL AND p.payment_collection_id IN (SELECT payload->>'payment_collection_id' FROM records)
+ SELECT p.payment_collection_id,c.id,coalesce(CASE WHEN c.amount=p.amount THEN p.callback_at END,c.created_at) AS paid_at,
+   c.amount,p.id AS payment_id,CASE WHEN c.amount=p.amount AND p.callback_at IS NOT NULL
+     THEN 'receipt_received_at' ELSE 'capture_settled_at' END AS time_basis
+ FROM capture c JOIN invoice_payments p ON p.id=c.payment_id WHERE c.deleted_at IS NULL
  UNION ALL
- SELECT p.payment_collection_id,p.id,p.captured_at,p.amount,p.id,'payment_captured_at' FROM payment p
- WHERE p.deleted_at IS NULL AND p.captured_at IS NOT NULL AND p.payment_collection_id IN (SELECT payload->>'payment_collection_id' FROM records)
+ SELECT p.payment_collection_id,p.id,coalesce(p.callback_at,p.captured_at),p.amount,p.id,
+   CASE WHEN p.callback_at IS NOT NULL THEN 'receipt_received_at' ELSE 'payment_captured_at' END
+ FROM invoice_payments p WHERE p.captured_at IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM capture c WHERE c.payment_id=p.id AND c.deleted_at IS NULL)
 ), cumulative AS (
  SELECT *,sum(amount) OVER(PARTITION BY payment_collection_id ORDER BY paid_at,id ROWS UNBOUNDED PRECEDING) AS running_amount FROM capture_events

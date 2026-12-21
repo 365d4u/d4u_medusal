@@ -1573,7 +1573,9 @@ export function PaymentBillDetailSheet({
                           {formatShanghaiDateTime(matchedDetail.paid_at, locale, { withSeconds: true })}
                         </span>
                         <span className="ml-1.5 text-[10px] text-muted-foreground">
-                          ({translateBillTimeBasis(matchedDetail.time_basis, locale)})
+                          ({isPathA && matchedDetail.time_basis === 'receipt_received_at'
+                            ? t('收到支付成功回调', 'Success callback received')
+                            : translateBillTimeBasis(matchedDetail.time_basis, locale)})
                         </span>
                       </div>
                       <div className="tabular-nums">
@@ -1952,6 +1954,26 @@ export function PaymentBillDetailSheet({
                   {/* Path A: Payments, Captures, Refunds, Attempts, Notifications & Audit History */}
                   {isPathA && (
                     <>
+                      {matchedDetail.receipt_events.length > 0 && (
+                        <section className="space-y-2.5" data-testid="detail-payment-callbacks">
+                          <h3 className="text-xs font-semibold text-foreground">
+                            {t('支付时间线（北京时间）', 'Payment timeline (UTC+8)')}
+                          </h3>
+                          <ol className="divide-y rounded-lg border border-border px-3.5">
+                            {matchedDetail.receipt_events.map((event, index) => (
+                              <li className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                                key={`${event.transaction_id}-${event.state}-${index}`}>
+                                <span className="tabular-nums">
+                                  {formatShanghaiDateTime(event.created_at, locale, { withSeconds: true })}
+                                </span>
+                                <StatusDotPill tone={receiptEventTone(event.state)}
+                                  label={event.state === 'pending' ? t('预授权（On Hold）', 'On Hold')
+                                    : t('支付成功', 'Payment successful')} />
+                              </li>
+                            ))}
+                          </ol>
+                        </section>
+                      )}
                       <div className="space-y-2.5">
                         <div className="text-xs font-semibold text-foreground">
                           {t(

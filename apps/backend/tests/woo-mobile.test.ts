@@ -68,7 +68,6 @@ async function setup(db:PGlite) {
     ALTER TABLE "order" ADD billing_address_id text;
     UPDATE "order" SET metadata='{"custom_order_id":"custom","invoice_created_by":"staff"}' WHERE id='bill';
     UPDATE "order" SET metadata='{"invoice_created_by":"staff"}' WHERE id='guest';
-    ALTER TABLE payment ADD amount numeric, ADD canceled_at timestamptz;
     ALTER TABLE refund ADD note text, ADD created_at timestamptz;
     ALTER TABLE order_item ADD unit_price numeric;
     ALTER TABLE order_line_item ADD product_id text, ADD title text, ADD product_title text, ADD variant_title text,

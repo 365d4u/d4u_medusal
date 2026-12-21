@@ -2,6 +2,9 @@ import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { trackInvoiceAction } from './invoice-activity'
 import { capturedPurchases } from './tracking/native'
 import { invoiceReceiptPayment } from './invoice-receipt'
+import { oceanPaidTimes } from '../modules/payment-shared/ocean-payment-time'
+import { capturedSessions } from '../modules/payment-shared/payment-contact'
+import { database } from '../modules/payment-shared/security'
 import { resolveWooInvoice } from './woo-invoice-links'
 import {
   beginInvoicePayment, changeInvoicePaymentMethod, completeInvoicePayment,
@@ -27,7 +30,9 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
       const order = await invoiceOrder(scope, record)
       const invoice = invoiceView(record, order)
       if (invoice.status === 'paid') {
-        invoice.receipt_payment = invoiceReceiptPayment(order.payment_collections ?? [], invoice.amount)
+        const collections = order.payment_collections ?? []
+        const times = await oceanPaidTimes(database(process.env.DATABASE_URL!), capturedSessions(order))
+        invoice.receipt_payment = invoiceReceiptPayment(collections, invoice.amount, times)
         const purchases = capturedPurchases(order,'invoice')
         if (purchases.length) invoice.tracking_purchases = purchases
       }

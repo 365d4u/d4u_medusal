@@ -27,7 +27,7 @@ export async function nativeReadFixture(pg: PGlite) {
       data jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),deleted_at timestamptz,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE payment(id text PRIMARY KEY,payment_collection_id text,payment_session_id text,provider_id text,
       currency_code text DEFAULT 'usd',data jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),
-      updated_at timestamptz DEFAULT now(),deleted_at timestamptz,captured_at timestamptz);
+      updated_at timestamptz DEFAULT now(),deleted_at timestamptz,captured_at timestamptz,canceled_at timestamptz,amount numeric);
     CREATE TEMP TABLE capture(id text PRIMARY KEY,payment_id text,amount numeric,updated_at timestamptz DEFAULT now(),deleted_at timestamptz,created_at timestamptz DEFAULT now());
     CREATE TEMP TABLE refund_reason(id text PRIMARY KEY,label text,code text,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE refund(id text PRIMARY KEY,payment_id text,amount numeric,status text,idempotency_key text,refund_reason_id text,
@@ -39,6 +39,8 @@ export async function nativeReadFixture(pg: PGlite) {
     CREATE TEMP TABLE fulfillment(id text,shipped_at timestamptz,delivered_at timestamptz,canceled_at timestamptz,
       updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
     CREATE TABLE IF NOT EXISTS d4u_content_record(id text,key text,payload jsonb,deleted_at timestamptz);
+    CREATE TABLE IF NOT EXISTS d4u_invoice_audit(invoice_number text, source text, operation text, provenance text,
+      occurred_at timestamptz, before_value jsonb, after_value jsonb);
     CREATE TEMP TABLE order_line_item(id text,variant_id text,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE reservation_item(line_item_id text,inventory_item_id text,location_id text,updated_at timestamptz DEFAULT now());
     CREATE TEMP TABLE inventory_level(inventory_item_id text,location_id text,updated_at timestamptz DEFAULT now());
