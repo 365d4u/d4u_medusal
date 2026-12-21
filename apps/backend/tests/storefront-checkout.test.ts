@@ -6,6 +6,8 @@ import { readAttempt,createAttempt,completeAttempt,cancelInstallmentAttempt } fr
 import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { checkStandardItem } from '../src/modules/storefront-checkout/holds'
 import { database,sha256,bindStorefrontProfile,paymentReturnUrl,storefrontReturnUrls,saveStorefrontAction,seal } from '../src/modules/payment-shared/security'
+import OceanPaymentProvider, { OceanApplePayProvider } from '../src/modules/oceanpayment/service'
+import { PAYMENT_METHODS } from '../src/lib/store-management'
 import { GET } from '../src/api/store/checkout/attempts/[ref]/route'
 import { POST as complete } from '../src/api/store/checkout/attempts/[ref]/complete/route'
 import { POST as create } from '../src/api/store/checkout/attempts/route'
@@ -32,6 +34,51 @@ test('standard checkout rejects Deposit, quote, missing price, expired activity 
   assert.throws(()=>checkStandardItem(item,'usd'),{code:'SALE_EXPIRED'})
   Object.assign(item.product.metadata.legacy.seckill,{end_ts:0,total:0})
   assert.throws(()=>checkStandardItem(item,'usd'),{code:'SALE_QUOTA_EXHAUSTED'})
+})
+
+test('standard checkout prepares and initiates card and Apple Pay at and above the old limit', async t => {
+  const url = 'postgres://storefront-limit-fixture'
+  const storefront = 'https://store.example.test'
+  const previous = process.env
+  process.env = { ...previous, DATABASE_URL: url, CUSTOM_STOREFRONT_URL: storefront,
+    OCEAN_ENABLED: 'true', APPLEPAY_ENABLED: 'true', OCEAN_APPLEPAY_MODE: 'hosted' }
+  t.after(() => { process.env = previous })
+
+  const methods = PAYMENT_METHODS.map(method => ({ ...method, enabled: true }))
+  const paymentSettings = { methods, ocean: { enabled: true, threshold: 1000, currency: 'usd' } }
+  t.mock.method(database(url), 'query', async (sql: string, values: unknown[]) => {
+    if (values[0] === 'settings:payments') return { rows: [{ payload: paymentSettings }] }
+    if (sql.startsWith('UPDATE d4u_storefront_checkout_attempt')) return { rows: [{ id: 'attempt' }] }
+    if (values[0] === 'settings:payment-connections' || sql.startsWith('WITH RECURSIVE') || sql.startsWith('SELECT o.metadata'))
+      return { rows: [] }
+    assert.fail(`Unexpected payment query: ${sql}`)
+  })
+  const scope = { resolve: () => ({ graph: async () => ({
+    data: methods.map(method => ({ payment_provider: { id: method.id, is_enabled: true } })),
+  }) }) }
+  const native = checkoutNative(scope as any)
+  const cart = saleCart()
+  const billing = { ...cart.shipping_address, phone: '123', province: 'CA', postal_code: '10000' }
+  const secret = 'checkout-fixture'
+  for (const [id, Provider] of [
+    ['pp_oceanpayment_oceanpayment', OceanPaymentProvider],
+    ['pp_oceanpayment-applepay_oceanpayment', OceanApplePayProvider],
+  ] as const) {
+    const provider = new Provider({}, { account: 'fixture', terminal: 'fixture', secure_code: 'fixture',
+      session_secret: secret, database_url: url, storefront_url: storefront, backend_url: storefront, environment: 'sandbox' })
+    const binding = { attempt_ref: 'chk_' + randomBytes(32).toString('base64url'), payment_collection_id: 'pc', provider_id: id }
+    const data = { session_id: 'payses_fixture', billing_address: billing, email: cart.email, ip_address: '127.0.0.1' }
+    for (const total of [1000, 2500]) {
+      await native.policy({ ...cart, total, billing_address: billing }, id, data.ip_address)
+      const input = { amount: total, currency_code: cart.currency_code, data }
+      const result = await provider.initiatePayment({ ...input, data: {
+        ...data, ...binding, return_profile: 'next_storefront', profile_proof: seal(binding, secret),
+      } })
+      assert.equal(result.status, 'pending')
+      assert.equal((result.data?.fields as Record<string, string>).order_amount, total.toFixed(2))
+      await assert.rejects(provider.initiatePayment(input), /unavailable for this order/)
+    }
+  }
 })
 
 test('standard checkout resolves active leaf ancestry and rejects deposits while admitting full-payment or ready-to-ship SKUs',async t=>{

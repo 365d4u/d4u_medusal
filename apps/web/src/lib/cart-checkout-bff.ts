@@ -3434,7 +3434,6 @@ export async function handleCheckoutPaymentMethodsGet(
     typeof rawOcean.threshold === 'number' && Number.isFinite(rawOcean.threshold)
       ? rawOcean.threshold
       : 1000
-  const oceanEnabled = rawOcean.enabled !== false
   const oceanCurrency =
     typeof rawOcean.currency === 'string' && rawOcean.currency.trim()
       ? rawOcean.currency.trim().toLowerCase()
@@ -3452,7 +3451,8 @@ export async function handleCheckoutPaymentMethodsGet(
       typeof policyRes.body.revision === 'number' ? policyRes.body.revision : 0,
     methods,
     ocean: {
-      enabled: oceanEnabled,
+      // Older checkout bundles still read this flag to decide whether to show the limit.
+      enabled: false,
       threshold: oceanThreshold,
       currency: oceanCurrency,
     },

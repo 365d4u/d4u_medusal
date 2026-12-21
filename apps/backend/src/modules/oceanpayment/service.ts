@@ -34,7 +34,9 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     if (!id.startsWith("payses_")) throw new Error("A Medusa payment session is required")
     const profile = await bindStorefrontProfile(this.options.database_url,this.options.session_secret,id,input.data)
     await assertCatalogSession(this.options.database_url,id,!!profile,true)
-    await assertOceanSessionAllowed(this.options.database_url, id, input.amount, input.currency_code)
+    if (!profile) {
+      await assertOceanSessionAllowed(this.options.database_url, id, input.amount, input.currency_code)
+    }
     const invoice = profile ? null : await managedInvoice(this.options.database_url,id,this.providerId,input.data)
     if (this.plan && !profile && !invoice) throw new Error('Managed invoice required')
     if (this.plan && options.environment!=='production') throw new Error('Live installment terminal not available')
