@@ -2,12 +2,21 @@
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
+import {
+  FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR,
+  isOpenFloatingContactHref,
+  openFloatingContactWidget,
+  resolveFloatingContactTriggerFallbackHref,
+} from '@/lib/floating-contact-bus'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
 import type { HeroSlide } from '@/lib/storefront-api'
 import {
   LazyAmbientVideo,
   useViewportMediaPreferences,
 } from './LazyAmbientVideo'
+
+const SWIPE_CLICK_SUPPRESS_MS = 400
+const DRAG_SUPPRESS_DISTANCE_PX = 12
 
 export interface HeroBannerProps {
   slides: HeroSlide[]
@@ -24,6 +33,8 @@ export function HeroBanner({ slides }: HeroBannerProps) {
   const [paused, setPaused] = useState(false)
   const [failedVideos, setFailedVideos] = useState<Record<string, boolean>>({})
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
+  const pointerStartRef = useRef<{ x: number; y: number } | null>(null)
+  const suppressClickUntilRef = useRef(0)
   const mediaPrefs = useViewportMediaPreferences()
 
   const slideCount = slides.length
@@ -59,20 +70,46 @@ export function HeroBanner({ slides }: HeroBannerProps) {
       aria-label="Featured Banner"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
+      onPointerDown={(e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return
+        suppressClickUntilRef.current = 0
+        pointerStartRef.current = { x: e.clientX, y: e.clientY }
+      }}
+      onPointerUp={(e) => {
+        const start = pointerStartRef.current
+        pointerStartRef.current = null
+        if (!start) return
+        const dx = e.clientX - start.x
+        const dy = e.clientY - start.y
+        if (Math.hypot(dx, dy) > DRAG_SUPPRESS_DISTANCE_PX) {
+          suppressClickUntilRef.current = Date.now() + SWIPE_CLICK_SUPPRESS_MS
+        }
+      }}
+      onPointerCancel={() => {
+        pointerStartRef.current = null
+      }}
       onTouchStart={(e) => {
+        suppressClickUntilRef.current = 0
         const touch = e.touches[0]
         if (touch) {
           touchStartRef.current = { x: touch.clientX, y: touch.clientY }
         }
       }}
+      onTouchCancel={() => {
+        touchStartRef.current = null
+      }}
       onTouchEnd={(e) => {
-        if (slideCount <= 1 || !touchStartRef.current) return
+        const start = touchStartRef.current
+        touchStartRef.current = null
+        if (!start) return
         const touch = e.changedTouches[0]
         if (!touch) return
-        const dx = touch.clientX - touchStartRef.current.x
-        const dy = touch.clientY - touchStartRef.current.y
-        touchStartRef.current = null
-        if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 50) {
+        const dx = touch.clientX - start.x
+        const dy = touch.clientY - start.y
+        if (Math.hypot(dx, dy) > DRAG_SUPPRESS_DISTANCE_PX) {
+          suppressClickUntilRef.current = Date.now() + SWIPE_CLICK_SUPPRESS_MS
+        }
+        if (slideCount > 1 && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 50) {
           if (dx > 0) goPrev()
           else goNext()
         }
@@ -140,6 +177,11 @@ export function HeroBanner({ slides }: HeroBannerProps) {
             </div>
           )
 
+          const isContactTrigger = isOpenFloatingContactHref(slide.href)
+          const linkHref = slide.href
+            ? resolveFloatingContactTriggerFallbackHref(slide.href)
+            : ''
+
           return (
             <div
               key={slide.id}
@@ -150,8 +192,46 @@ export function HeroBanner({ slides }: HeroBannerProps) {
             >
               {slide.href ? (
                 <Link
-                  href={slide.href}
+                  href={linkHref}
                   prefetch={false}
+                  aria-haspopup={isContactTrigger ? 'dialog' : undefined}
+                  {...(isContactTrigger
+                    ? { [FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR]: 'true' }
+                    : {})}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      suppressClickUntilRef.current = 0
+                    }
+                  }}
+                  onClick={(e) => {
+                    if (suppressClickUntilRef.current > Date.now()) {
+                      e.preventDefault()
+                      suppressClickUntilRef.current = 0
+                      return
+                    }
+                    if (!isContactTrigger) return
+                    if (
+                      e.defaultPrevented ||
+                      e.button !== 0 ||
+                      e.metaKey ||
+                      e.ctrlKey ||
+                      e.shiftKey ||
+                      e.altKey
+                    ) {
+                      return
+                    }
+                    if (
+                      openFloatingContactWidget({
+                        source: 'hero_banner',
+                        returnFocusEl: e.currentTarget,
+                        ...(e.detail > 0
+                          ? { clientX: e.clientX, clientY: e.clientY }
+                          : {}),
+                      })
+                    ) {
+                      e.preventDefault()
+                    }
+                  }}
                   className="block w-full h-full"
                 >
                   {mediaContent}

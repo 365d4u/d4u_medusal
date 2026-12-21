@@ -4,6 +4,8 @@ export const FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR =
   'data-floating-contact-external-trigger' as const
 export const FLOATING_CONTACT_EXTERNAL_TRIGGER_SELECTOR =
   `[${FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR}="true"]` as const
+export const FLOATING_CONTACT_TRIGGER_HASH = '#open-contact' as const
+export const FLOATING_CONTACT_TRIGGER_HREF = '/contact#open-contact' as const
 
 export const FLOATING_CONTACT_DOUBLE_TAP_GUARD_MS = 350
 export const FLOATING_CONTACT_DOUBLE_TAP_RADIUS_PX = 24
@@ -86,6 +88,53 @@ export function openFloatingContactWidget(
   )
   window.dispatchEvent(event)
   return event.defaultPrevented
+}
+
+const FLOATING_CONTACT_URL_BASE = 'https://365d4u.invalid'
+
+/**
+ * Returns `true` when an internal banner/slide `href` targets opening the
+ * Contact Us floating widget in place instead of navigating away.
+ * Supports the canonical `/contact#open-contact` (which degrades cleanly to
+ * `/contact` on right-click, new tab, no-JS, or disabled floating widget)
+ * as well as the `#open-contact` convenience alias.
+ */
+export function isOpenFloatingContactHref(
+  href: string | null | undefined
+): boolean {
+  if (typeof href !== 'string') return false
+  const trimmed = href.trim()
+  if (!trimmed || trimmed.startsWith('//')) return false
+  if (trimmed.toLowerCase() === FLOATING_CONTACT_TRIGGER_HASH) {
+    return true
+  }
+  if (!trimmed.startsWith('/')) {
+    return false
+  }
+  try {
+    const parsed = new URL(trimmed, FLOATING_CONTACT_URL_BASE)
+    if (parsed.origin !== FLOATING_CONTACT_URL_BASE) return false
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '') || '/'
+    return (
+      normalizedPath.toLowerCase() === '/contact' &&
+      parsed.hash.toLowerCase() === FLOATING_CONTACT_TRIGGER_HASH
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolves the safe navigation fallback `href` rendered on `<Link>` for a
+ * floating-contact trigger slide. Canonical `/contact#open-contact` is kept
+ * verbatim, while the `#open-contact` convenience alias resolves to `/contact`
+ * so disabled-widget, no-JS, and new-tab fallbacks always land on `/contact`.
+ */
+export function resolveFloatingContactTriggerFallbackHref(href: string): string {
+  if (isOpenFloatingContactHref(href) && href.trim().startsWith('#')) {
+    return '/contact'
+  }
+  return href
 }
 
 interface ClosestCapableLike {
