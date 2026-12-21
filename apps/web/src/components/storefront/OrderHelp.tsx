@@ -1,0 +1,144 @@
+'use client'
+
+import Link from 'next/link'
+import { Package, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type MouseEvent } from 'react'
+import {
+  notifyContactMenuOpened,
+  openFloatingContactWidget,
+  subscribeContactMenuOpened,
+} from '@/lib/floating-contact-bus'
+import styles from './OrderHelp.module.css'
+
+const SEEN_KEY = '365d4u.order-help.seen.v1'
+const DESKTOP = '(min-width: 1280px) and (min-height: 580px)'
+let seenInDocument = false
+
+// No account lookup or customer information is needed for this reminder.
+function rememberVisit() {
+  seenInDocument = true
+  try {
+    window.localStorage.setItem(SEEN_KEY, '1')
+  } catch {
+    // In private browsing we can still remember client-side navigation.
+  }
+}
+
+function firstDesktopVisit() {
+  if (seenInDocument || !window.matchMedia(DESKTOP).matches) return false
+  try {
+    return window.localStorage.getItem(SEEN_KEY) !== '1'
+  } catch {
+    return true
+  }
+}
+
+export function OrderHelp() {
+  const [expanded, setExpanded] = useState(false)
+  const root = useRef<HTMLElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const close = useRef<HTMLButtonElement>(null)
+  const panelId = useId()
+  const titleId = useId()
+
+  useEffect(() => {
+    if (!firstDesktopVisit()) return
+    rememberVisit()
+    // Don't take keyboard focus when the reminder appears automatically.
+    setExpanded(true)
+  }, [])
+
+  function minimize() {
+    setExpanded(false)
+    requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
+  }
+
+  useEffect(() => {
+    if (!expanded) return
+    function onOutside(event: Event) {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) {
+        setExpanded(false)
+      }
+    }
+    function onKey(event: KeyboardEvent) {
+      if (!event.defaultPrevented && event.key === 'Escape') minimize()
+    }
+
+    const unsubscribe = subscribeContactMenuOpened('order_help', () => setExpanded(false))
+    document.addEventListener('pointerdown', onOutside)
+    document.addEventListener('focusin', onOutside)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      unsubscribe()
+      document.removeEventListener('pointerdown', onOutside)
+      document.removeEventListener('focusin', onOutside)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [expanded])
+
+  function showContacts(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    // Keep the native contact page link if the concierge is disabled.
+    if (openFloatingContactWidget({
+      source: 'order_help',
+      clientX: event.clientX,
+      clientY: event.clientY,
+      returnFocusEl: trigger.current,
+    })) {
+      event.preventDefault()
+      setExpanded(false)
+    }
+  }
+
+  return (
+    <aside
+      ref={root}
+      aria-label="Order help"
+      data-testid="order-help"
+      className={expanded ? styles.expanded : styles.compact}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        hidden={expanded}
+        aria-expanded={expanded}
+        aria-controls={expanded ? panelId : undefined}
+        className={styles.trigger}
+        onClick={() => {
+          rememberVisit()
+          notifyContactMenuOpened('order_help')
+          setExpanded(true)
+          requestAnimationFrame(() => close.current?.focus({ preventScroll: true }))
+        }}
+      >
+        <Package aria-hidden="true" size={19} strokeWidth={1.8} />
+        Find my order
+      </button>
+      {expanded && (
+        <section id={panelId} aria-labelledby={titleId} className={styles.panel}>
+          <button
+            type="button"
+            ref={close}
+            aria-label="Minimize order help"
+            className={styles.close}
+            onClick={minimize}
+          >
+            <X aria-hidden="true" size={19} />
+          </button>
+          <h2 id={titleId}>Looking for your order?</h2>
+          <p>
+            Sign in with <strong>the email on your order</strong> to see order details and any linked chats.
+          </p>
+          <div className={styles.actions}>
+            <Link href="/account/orders" prefetch={false}>View orders</Link>
+            <Link href="/account/chat-history" prefetch={false}>Chat history</Link>
+          </div>
+          <div className={styles.support}>
+            Can’t find your order?{' '}
+            <Link href="/contact" prefetch={false} onClick={showContacts}>Contact us</Link>
+          </div>
+        </section>
+      )}
+    </aside>
+  )
+}

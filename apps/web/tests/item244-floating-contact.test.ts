@@ -1262,6 +1262,58 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
   }
 
+  it('opens order help once on desktop, remembers dismissal and hands focus back after contact', async (t) => {
+    const page = await openPage(t, { width: 1440, height: 900 })
+    await page.goto('/custom365d')
+    const help = page.getByTestId('order-help')
+    const trigger = help.getByRole('button', { name: 'Find my order' })
+    const close = help.getByRole('button', { name: 'Minimize order help' })
+    await close.waitFor()
+    assert.match(await help.innerText(), /the email on your order/)
+    assert.match(await help.innerText(), /any linked chats/)
+    assert.equal(await help.evaluate(el => el.contains(document.activeElement)), false)
+
+    await close.click()
+    await page.reload()
+    await trigger.waitFor()
+    await page.goto('/shop')
+    await trigger.waitFor()
+    await trigger.click()
+    await help.getByRole('link', { name: 'Contact us' }).click()
+    await page.getByTestId('floating-contact-panel').waitFor()
+    assert.equal(await close.count(), 0)
+    await page.keyboard.press('Escape')
+    await trigger.waitFor()
+    await page.waitForFunction(() =>
+      document.activeElement?.closest('[data-testid="order-help"]') != null
+    )
+    await trigger.click()
+    await page.keyboard.press('Escape')
+    await trigger.waitFor()
+    await trigger.click()
+    await page.mouse.click(4, 180)
+    await trigger.waitFor()
+  })
+
+  it('starts compact on mobile and returns signed-out visitors to the requested orders or chat page', async (t) => {
+    const page = await openPage(t, { width: 390, height: 844 })
+    for (const [label, destination] of [
+      ['View orders', '/account/orders'],
+      ['Chat history', '/account/chat-history'],
+    ]) {
+      await page.goto('/custom365d')
+      const help = page.getByTestId('order-help')
+      await help.getByRole('button', { name: 'Find my order' }).click()
+      const link = help.getByRole('link', { name: label })
+      assert.equal(await link.getAttribute('href'), destination)
+      assert.equal(await page.getByTestId('floating-contact-trigger').isVisible(), false)
+      await link.click()
+      await page.waitForURL(url => url.pathname === '/account/login')
+      assert.equal(new URL(page.url()).searchParams.get('next'), destination)
+      assert.equal(await help.count(), 0)
+    }
+  })
+
   it('renders collapsed on desktop home, expands with all 3 channels + Opt-in link, never overlaps DailyShipmentsToast, and supports Esc & outside-click focus return', async (t) => {
     const page = await openPage(
       t,
@@ -1295,6 +1347,10 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
     const toastBox = await toastCard.boundingBox()
     const collapsedTriggerBox = await trigger.boundingBox()
+    const reminder = await page.getByTestId('order-help').boundingBox()
+    assert.ok(reminder && toastBox && collapsedTriggerBox)
+    assert.equal(boxesIntersect(reminder, toastBox), false)
+    assert.equal(boxesIntersect(reminder, collapsedTriggerBox), false)
     assert.ok(toastBox && collapsedTriggerBox)
     assert.equal(
       boxesIntersect(toastBox, collapsedTriggerBox),
@@ -1565,6 +1621,12 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       const toastBox = await toastCard.boundingBox()
       const triggerBox = await trigger.boundingBox()
       assert.ok(toastBox && triggerBox)
+      const orderHelp = await page.getByTestId('order-help').boundingBox()
+      const video = await page.getByRole('button', { name: 'Watch official update with sound' }).boundingBox()
+      assert.ok(orderHelp && video)
+      assert.equal(boxesIntersect(orderHelp, video), false)
+      assert.equal(boxesIntersect(orderHelp, toastBox), false)
+      assert.equal(boxesIntersect(orderHelp, triggerBox), false)
       // Mobile trigger (<640px) is a compact 48x48 white circle
       assert.equal(Math.round(triggerBox.width), 48)
       assert.equal(Math.round(triggerBox.height), 48)
@@ -1957,6 +2019,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       for (const route of silentRoutes) {
         await page.goto(route, { waitUntil: 'load' })
         await page.waitForTimeout(250)
+        assert.equal(await page.getByTestId('order-help').count(), 0, route)
         assert.equal(
           await page.getByTestId('floating-contact-widget').count(),
           0,

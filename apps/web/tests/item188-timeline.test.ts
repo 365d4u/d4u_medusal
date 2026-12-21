@@ -1132,12 +1132,30 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
       const card = page.getByTestId('daily-shipments-toast-card')
       const watch = page.getByRole('button', { name: 'Watch official update with sound' })
       for (const route of ['/', '/product/test-chain', '/cart', '/checkout', '/account/login', '/shop']) {
+        // Checkout intentionally omits the entire floating dock, including API requests.
+        if (route === '/checkout') {
+          let fetchedShipments = false
+          const recordRequest = (req: { url(): string }) => {
+            if (req.url() === origin65 + DAILY_SHIPMENTS_API_PATH) fetchedShipments = true
+          }
+          page.on('request', recordRequest)
+          await page.goto(route, { waitUntil: 'networkidle' })
+          await page.clock.fastForward(2600)
+          page.off('request', recordRequest)
+          assert.equal(fetchedShipments, false)
+          assert.equal(await card.count(), 0)
+          assert.equal(await watch.count(), 0)
+          assert.equal(await page.getByTestId('order-help').count(), 0)
+          continue
+        }
         const fetched = page.waitForResponse(origin65 + DAILY_SHIPMENTS_API_PATH)
         await page.goto(route)
         await fetched
         await page.clock.fastForward(2600)
         await card.waitFor()
         await watch.waitFor()
+        const orderHelp = page.getByTestId('order-help')
+        assert.equal(await orderHelp.count(), route === '/cart' || route === '/account/login' ? 0 : 1, route)
         const video = await watch.boundingBox()
         const order = await card.boundingBox()
         const width = page.viewportSize()!.width
