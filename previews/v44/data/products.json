@@ -1,0 +1,1009 @@
+[
+  {
+    "id": "h23",
+    "name": "Wrapped Initial",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 1,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "R Custom Wrapped Initial Pendant with Side Text",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 249,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 349,
+        "demo": true
+      }
+    ],
+    "basis": "1.5″ · One initial · Pendant only",
+    "createdAt32": 1790131068182
+  },
+  {
+    "id": "h22",
+    "name": "Cursive Name",
+    "cat": "Pendants",
+    "family": "Names",
+    "aspect": 1.58,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "Cursive Name Pendant with Full Emerald-Cut",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 299,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 399,
+        "demo": true
+      }
+    ],
+    "basis": "2″ wide · 5 letters · Pendant only",
+    "createdAt32": 1790131067665
+  },
+  {
+    "id": "h19",
+    "name": "Baguette Cuban",
+    "cat": "Chains",
+    "family": "Cuban",
+    "aspect": 1.18,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "Baguette block cuban chain",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 699,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 899,
+        "demo": true
+      }
+    ],
+    "basis": "18″ · 10 mm",
+    "createdAt32": 1790131063122
+  },
+  {
+    "id": "r9",
+    "name": "Majestic Pear",
+    "cat": "Rings",
+    "family": "Solitaire",
+    "aspect": 1.14,
+    "price": 299,
+    "dep": 0,
+    "estimate": [],
+    "from": false,
+    "desc": "Majestic Pear Ring - US ring size 9",
+    "kind": "ready",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 349,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 449,
+        "demo": true
+      }
+    ],
+    "basis": "US 9 · Two-tone",
+    "createdAt32": 1790131061700
+  },
+  {
+    "id": "h6",
+    "name": "Rose-Tone Cross",
+    "cat": "Pendants",
+    "family": "Crosses",
+    "aspect": 1.2,
+    "price": 290,
+    "dep": 0,
+    "estimate": [],
+    "from": false,
+    "desc": "1.5-Inch Rose Gold Color Multi-Cut Cross Pendant – 360° Fully Iced",
+    "kind": "ready",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 290,
+        "demo": false
+      },
+      {
+        "metal": "925 Silver",
+        "price": 390,
+        "demo": true
+      }
+    ],
+    "basis": "1.5″ · Rose tone",
+    "createdAt32": 1790131251759
+  },
+  {
+    "id": "h24",
+    "name": "Snake Monogram",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 1.03,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "28 Custom Iced Out Snake-Wrapped Two-Letter Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 329,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 449,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Two initials · Pendant only",
+    "createdAt32": 1790130844231
+  },
+  {
+    "id": "h46",
+    "name": "Old English RK",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 1.49,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "RK Custom Emerald Letter Pendant — 360° Iced Wrap with Bird & Gold Old English Style",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 289,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 399,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Two initials · Pendant only",
+    "createdAt32": 1790130845521
+  },
+  {
+    "id": "h17",
+    "name": "Brush Script",
+    "cat": "Pendants",
+    "family": "Names",
+    "aspect": 1,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "JIGG Custom Brush Name Pendant Emerald Iced",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 279,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 379,
+        "demo": true
+      }
+    ],
+    "basis": "2″ wide · 5 letters · Pendant only",
+    "createdAt32": 1790131082135
+  },
+  {
+    "id": "s8",
+    "name": "Silver Tennis",
+    "cat": "Chains",
+    "family": "Tennis",
+    "aspect": 0.87,
+    "price": 499,
+    "dep": 0,
+    "estimate": [],
+    "from": false,
+    "desc": "3mm 20″ silver iced out tennis chain",
+    "kind": "ready",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 399,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 549,
+        "demo": true
+      }
+    ],
+    "basis": "20″ · 3 mm",
+    "createdAt32": 1797676847952
+  },
+  {
+    "id": "h18",
+    "name": "Double Band",
+    "cat": "Rings",
+    "family": "Stacking",
+    "aspect": 1.1,
+    "price": 0,
+    "dep": 100,
+    "estimate": [
+      390,
+      690
+    ],
+    "from": false,
+    "desc": "Custom Openable Double Band Ring Set",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 219,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 309,
+        "demo": true
+      }
+    ],
+    "basis": "US 7 · Double band",
+    "createdAt32": 1790131087559
+  },
+  {
+    "id": "h25",
+    "name": "Intertwined NG",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 1.45,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "NG Custom Iced Out Intertwined Two-Letter Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 289,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 389,
+        "demo": true
+      }
+    ],
+    "basis": "1.5″ · Two initials · Pendant only",
+    "createdAt32": 1790130844106
+  },
+  {
+    "id": "h42",
+    "name": "Floral Portrait",
+    "cat": "Pendants",
+    "family": "Photos",
+    "aspect": 1.12,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "floral and Bird Photo Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 369,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 489,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · One portrait · Pendant only",
+    "createdAt32": 1790131102524
+  },
+  {
+    "id": "h14",
+    "name": "Iced Heart",
+    "cat": "Pendants",
+    "family": "Names",
+    "aspect": 1.03,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "1” iced heart custom name pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 329,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 439,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · 5 letters · Pendant only",
+    "createdAt32": 1790131250838
+  },
+  {
+    "id": "h39",
+    "name": "Wrapped Cross",
+    "cat": "Pendants",
+    "family": "Crosses",
+    "aspect": 1.1,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "Custom Wrapped Cross Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 299,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 399,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Cross · Pendant only",
+    "createdAt32": 1790131101073
+  },
+  {
+    "id": "h20",
+    "name": "Crystal Name",
+    "cat": "Pendants",
+    "family": "Names",
+    "aspect": 1.52,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "Crystal Mini Custom Name Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 319,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 419,
+        "demo": true
+      }
+    ],
+    "basis": "2″ wide · 5 letters · Pendant only",
+    "createdAt32": 1790131250593
+  },
+  {
+    "id": "h44",
+    "name": "Vine Initial",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 1.12,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "B Custom Letter Pendant with Zig-Zag Emerald Base & 3D Metal Vine Wrap",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 269,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 369,
+        "demo": true
+      }
+    ],
+    "basis": "1.5″ · One initial · Pendant only",
+    "createdAt32": 1790130835753
+  },
+  {
+    "id": "h16",
+    "name": "Two-Tone 13",
+    "cat": "Pendants",
+    "family": "Numbers",
+    "aspect": 1.14,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "13 Custom Number Pendant with Red and Blue CZ",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 299,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 399,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Two digits · Pendant only",
+    "createdAt32": 1790131250450
+  },
+  {
+    "id": "s7",
+    "name": "Pink CZ Tennis",
+    "cat": "Bracelets",
+    "family": "Tennis",
+    "aspect": 1.15,
+    "price": 399,
+    "dep": 0,
+    "estimate": [],
+    "from": false,
+    "desc": "5mm 7-inch Silver tennis chain with pink cz",
+    "kind": "ready",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 389,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 489,
+        "demo": true
+      }
+    ],
+    "basis": "7″ · 5 mm",
+    "createdAt32": 1797676844403
+  },
+  {
+    "id": "h5",
+    "name": "Name Tennis",
+    "cat": "Chains",
+    "family": "Names",
+    "aspect": 1.58,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "2mm Custom Name Tennis Chain",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 549,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 749,
+        "demo": true
+      }
+    ],
+    "basis": "18″ · 5 letters",
+    "createdAt32": 1790131251630
+  },
+  {
+    "id": "h43",
+    "name": "Brick Wall Logo",
+    "cat": "Pendants",
+    "family": "Symbols",
+    "aspect": 1.02,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "Brick Wall Logo Pendant · 3D Pop-Out Effect",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 379,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 499,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · One logo · Pendant only",
+    "createdAt32": 1790131055854
+  },
+  {
+    "id": "h48",
+    "name": "Coiled Snake",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 0.98,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "KD Initial Pendant with Coiled Snake Design",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 349,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 469,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Two initials · Pendant only",
+    "createdAt32": 1790131125519
+  },
+  {
+    "id": "h10",
+    "name": "Photo & Name",
+    "cat": "Pendants",
+    "family": "Photos",
+    "aspect": 1.04,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "1.5″ Custom Photo & Name Memory Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 389,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 519,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · One photo & name · Pendant only",
+    "createdAt32": 1790131251509
+  },
+  {
+    "id": "h15",
+    "name": "Mini Heart",
+    "cat": "Pendants",
+    "family": "Names",
+    "aspect": 1.33,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "Mini Custom Heart Name Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 199,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 279,
+        "demo": true
+      }
+    ],
+    "basis": "1″ · Heart · Pendant only",
+    "createdAt32": 1790131250720
+  },
+  {
+    "id": "r1",
+    "name": "Iced 360° Cross",
+    "cat": "Pendants",
+    "family": "Crosses",
+    "aspect": 1.16,
+    "price": 290,
+    "dep": 0,
+    "estimate": [],
+    "from": true,
+    "desc": "2-inch Fully Iced 360° Cross Pendant",
+    "kind": "ready",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 329,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 429,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Cross pendant",
+    "createdAt32": 1790131134660
+  },
+  {
+    "id": "h21",
+    "name": "Old English JV",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 1.17,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "JV Custom Emerald Letter Pendant — 360° Old English Iced Design with Bird & Full Diamond Wrap",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 289,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 389,
+        "demo": true
+      }
+    ],
+    "basis": "1.5″ · Two initials · Pendant only",
+    "createdAt32": 1790130849841
+  },
+  {
+    "id": "h45",
+    "name": "Floral Number 5",
+    "cat": "Pendants",
+    "family": "Numbers",
+    "aspect": 1.6,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "Letter 5 Custom Letter Pendant with Emerald Base, Diamond Flower Vines & 3D Eagle",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 279,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 379,
+        "demo": true
+      }
+    ],
+    "basis": "1.5″ · One digit · Pendant only",
+    "createdAt32": 1790130844984
+  },
+  {
+    "id": "h41",
+    "name": "Skull Medallion",
+    "cat": "Pendants",
+    "family": "Symbols",
+    "aspect": 1.04,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "3D Double-Sided Evil Trio Skull Disc Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 379,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 499,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Medallion · Pendant only",
+    "createdAt32": 1790131069710
+  },
+  {
+    "id": "h12",
+    "name": "Iced Name",
+    "cat": "Chains",
+    "family": "Names",
+    "aspect": 1.02,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "2mm Custom Iced Name Tennis Necklace",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 499,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 679,
+        "demo": true
+      }
+    ],
+    "basis": "18″ · 5 letters",
+    "createdAt32": 1790131251096
+  },
+  {
+    "id": "h47",
+    "name": "Double R",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 1.13,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "RR Custom Two-Letter Pendant — 3D Old English Design with Birds, Vines & Full Iced Emerald Layout",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 299,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 419,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Two initials · Pendant only",
+    "createdAt32": 1790130849729
+  },
+  {
+    "id": "h11",
+    "name": "Memory Photo",
+    "cat": "Pendants",
+    "family": "Photos",
+    "aspect": 1.02,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "1.5″ Iced Photo Memory Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 339,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 459,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · One photo · Pendant only",
+    "createdAt32": 1790131251227
+  },
+  {
+    "id": "h4",
+    "name": "Two-Tone Medallion",
+    "cat": "Pendants",
+    "family": "Symbols",
+    "aspect": 1.25,
+    "price": 0,
+    "dep": 0,
+    "estimate": [],
+    "from": false,
+    "desc": "Two-Tone Medallion",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 349,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 469,
+        "demo": true
+      }
+    ],
+    "basis": "2″ · Round medallion · Pendant only",
+    "createdAt32": 1796624572465
+  },
+  {
+    "id": "h9",
+    "name": "Mini Script",
+    "cat": "Pendants",
+    "family": "Names",
+    "aspect": 1.09,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "BRE 0.6″ Mini Iced Script Name Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 189,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 269,
+        "demo": true
+      }
+    ],
+    "basis": "1.25″ wide · 4 letters · Pendant only",
+    "createdAt32": 1790131251361
+  },
+  {
+    "id": "h40",
+    "name": "Stacked RT",
+    "cat": "Pendants",
+    "family": "Initials",
+    "aspect": 1.1,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "RT Stacked Double-Letter Pendant with mosaic setting",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 289,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 389,
+        "demo": true
+      }
+    ],
+    "basis": "1.5″ · Two initials · Pendant only",
+    "createdAt32": 1790131096348
+  },
+  {
+    "id": "s13",
+    "name": "Rosary Cross",
+    "cat": "Chains",
+    "family": "Rosary",
+    "aspect": 1.38,
+    "price": 0,
+    "dep": 100,
+    "estimate": [],
+    "from": false,
+    "desc": "Custom 5mm Tennis Rosary Necklace with Iced Cross Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 599,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 799,
+        "demo": true
+      }
+    ],
+    "basis": "20″ · Rosary chain",
+    "createdAt32": 1790131246709
+  },
+  {
+    "id": "h13",
+    "name": "Mini Name",
+    "cat": "Pendants",
+    "family": "Names",
+    "aspect": 1.02,
+    "price": 0,
+    "dep": 50,
+    "estimate": [],
+    "from": false,
+    "desc": "RAZIAH Mini Iced Custom Name Pendant",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 199,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 279,
+        "demo": true
+      }
+    ],
+    "basis": "1.25″ wide · 4 letters · Pendant only",
+    "createdAt32": 1790131250960
+  },
+  {
+    "id": "s14",
+    "name": "Tennis Chain Set",
+    "cat": "Chains",
+    "family": "Tennis",
+    "aspect": 1.08,
+    "price": 0,
+    "dep": 100,
+    "estimate": [
+      590,
+      850
+    ],
+    "from": false,
+    "desc": "3mm/4mm/5mm tennis chain with free bracelet",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 659,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 879,
+        "demo": true
+      }
+    ],
+    "basis": "18″ chain & 7″ bracelet",
+    "createdAt32": 1790131240793
+  },
+  {
+    "id": "r8",
+    "name": "Silver Solitaire",
+    "cat": "Earrings",
+    "family": "Studs",
+    "aspect": 1.04,
+    "price": 0,
+    "dep": 0,
+    "estimate": [
+      200
+    ],
+    "from": false,
+    "desc": "6.5mm Silver Solitaire Diamond Earring/stud",
+    "kind": "custom",
+    "tiers": [
+      {
+        "metal": "Brass",
+        "price": 149,
+        "demo": true
+      },
+      {
+        "metal": "925 Silver",
+        "price": 219,
+        "demo": true
+      }
+    ],
+    "basis": "5 mm · One pair",
+    "createdAt32": 1790130848411
+  }
+]

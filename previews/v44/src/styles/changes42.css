@@ -1,0 +1,100 @@
+/* The two product actions stay in the same positions as the viewer changes. */
+.viewer .deck36 .eta42{
+ display:flex;align-items:center;gap:6px;position:relative;pointer-events:auto;
+ color:#f6e2cb;min-height:27px;font:500 12.5px/1.3 DM,Arial,sans-serif;padding:1px 0;
+ letter-spacing:-.01em;text-shadow:0 1px 3px #0008;white-space:nowrap;margin-bottom:-4px
+}
+.viewer .deck36 .eta42 svg{width:15px;height:15px;flex:none}
+.viewer .deck36 .eta42 svg:last-child{height:13px;width:13px;margin-left:-4px}
+.viewer .deck36 .eta42:focus-visible{outline:2px solid #ffdfbd;outline-offset:2px}
+.pending42{font-size:12px;white-space:nowrap;color:#ffe3b9;flex:none}
+.viewer .deck36 .eta42:active{opacity:.7}
+.verifyNotice42{font:450 14px/1.4 DM,Arial,sans-serif;padding:11px 13px;color:#634730;border-radius:12px;background:#faf3e9;margin:10px 0 18px}
+.verifyCaption42{display:flex;align-items:baseline;justify-content:space-between;margin:0 0 12px;gap:5px;font:600 15px/1.25 DM,Arial,sans-serif}
+.verifyCaption42 small{color:#736b63;font:450 12px/1.25 DM,Arial,sans-serif}
+.pinFoot7 .meta7.ready .inquiryKind42{color:#93542d}
+@media(max-width:360px){
+ .viewer .deck36 .eta42{font-size:11.5px;min-height:25px;margin-bottom:-3px;gap:5px}
+ .pending42{font-size:11px}
+}
+/* The contact picker replaces the visible page of the existing bottom sheet.
+   Save the space of the product editor and leave its fields intact. */
+dialog[open].inPlace42>:not(.contactPage42){display:none!important}
+dialog[open].inPlace42{display:block;animation:none}
+dialog[open].contactPicker41{--g42:clamp(14px,4.6vw,22px);width:min(100%,465px);max-height:93dvh}
+.contactPicker41 .sheetHead{padding:8px 9px 6px var(--g42)}
+.contactPicker41 .sheetHead h2{font-size:27px;line-height:1.2}
+.contactPicker41 .contactPage42 .sheetHead{padding-left:6px;justify-content:flex-start;display:flex;align-items:center;gap:0}
+.contactPicker41 .contactPage42 h2{flex:1}
+.contactPicker41 .body{padding:1px var(--g42) max(14px,env(safe-area-inset-bottom))}
+.piece42{display:flex;align-items:center;gap:11px;min-height:46px;font-size:15px;margin:0 0 10px}
+.piece42 img{height:46px;width:46px;border-radius:11px;object-fit:cover;background:#f3f2ef;flex:none}
+.piece42 div{flex:1;min-width:0}
+.piece42 b{font-weight:635;letter-spacing:-.018em;line-height:1.2;display:block}
+.piece42 strong{font-size:14px;letter-spacing:-.015em;line-height:1.2;align-self:center;text-align:right}
+.piece42 small{display:block;color:#69615a;font:450 12px/1.3 DM,Arial,sans-serif;margin-top:3px}
+.channelBody41 .messagePreview41,.thread34 .prompt34{
+ font:440 14px/1.38 DM,Arial,sans-serif;letter-spacing:-.005em;padding:10px 13px;
+ border-radius:13px 13px 4px 13px;background:#f6f5f2;color:#302d2a;margin:0 0 12px;
+ max-height:26dvh;white-space:pre-line;overflow:auto
+}
+dialog .free42,dialog .quickCustom32 p.free42{
+ color:#246347;display:flex;align-items:center;gap:5px;
+ font:560 13px/1.3 DM,Arial,sans-serif;margin:0 0 10px;letter-spacing:-.005em
+}
+.free42 span{opacity:.72}
+dialog .channels41{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+dialog .channels41 a[data-channel]{
+ min-height:44px;padding:8px 5px;gap:8px;flex-direction:row;line-height:1.1;
+ font-size:14px;letter-spacing:-.012em;border-radius:32px;border-color:#dedad5;background:#fff
+}
+dialog .channels41 a[data-channel=text]{
+ grid-column:1/-1;background:#201d1a;border-color:#201d1a;color:white;min-height:48px;font-size:16px
+}
+dialog .channels41 a[data-channel=text] span{color:white}
+dialog .channels41 a[data-channel] svg{width:19px;height:19px;stroke-width:1.95}
+dialog .channels41 a[data-channel=text] svg{width:20px;height:20px}
+dialog .channels41 a[data-channel=text]:hover{background:#37312c;color:white;border-color:#37312c}
+dialog .channels41 a[data-channel]:active{transform:scale(.984)}
+dialog .channelNote41,dialog .thread34 .note34{font-size:11.75px;line-height:1.3;margin:0;color:#706962;text-align:center}
+dialog .rescue42{display:block;border:0;background:transparent;padding:0;margin:1px 0 0;border-radius:0;min-width:0}
+dialog .rescue42>summary{
+ display:flex;justify-content:center;align-items:center;gap:5px;list-style:none;
+ font:520 12.5px/1.35 DM,Arial,sans-serif;color:#645344;cursor:pointer;
+ min-height:35px;border:0;padding:4px 0;margin:0;background:transparent
+}
+.rescue42>summary::-webkit-details-marker{display:none}
+dialog .rescue42>summary:after{display:none}
+dialog .rescue42>summary svg{width:14px;height:14px}
+dialog .rescue42[open]>summary svg{transform:rotate(180deg)}
+.copyRows42{padding:0 11px;border-radius:14px;margin-bottom:7px;background:#f7f6f3}
+dialog .copyRows42 button{
+ display:flex;align-items:center;justify-content:space-between;text-align:left;width:100%;
+ color:#211e1b;gap:6px;padding:7px 0;min-height:42px;font:530 12px/1.25 DM,Arial,sans-serif;
+ border-radius:0;background:transparent;border:0;border-bottom:1px solid #e6e2dd;letter-spacing:-.01em
+}
+dialog .copyRows42 button b{font-size:13px;font-weight:480;overflow-wrap:anywhere;text-align:right;flex:1}
+dialog .copyRows42 button svg{height:16px;width:16px;flex:none;stroke-width:1.85;color:#624831}
+dialog .copyRows42 button[data-copy42=body]{justify-content:center;border:0;font-size:13px}
+.copyRows42 small:not(:empty){display:block;text-align:center;font-size:12px;color:#276148;padding:0 0 8px}
+.copyRows42 textarea{width:100%;font-size:16px;border-radius:6px;padding:5px;border:1px solid #b9b4ae;resize:none;user-select:text}
+dialog .consultDock8:has(.rescue42[open]){max-height:62dvh;overflow:auto;overscroll-behavior:contain}
+dialog .thread34 .reconnect34{margin-top:11px}
+dialog .draftHead39 b{color:#246347;font-size:13px}
+dialog .contactPage42 .sheetHead .icon{margin:0}
+@media(max-width:360px),(max-height:635px){
+ dialog .channels41{gap:6px}
+ dialog .channels41 a[data-channel]{font-size:13.5px;min-height:42px;gap:6px}
+ dialog .channels41 a[data-channel=text]{min-height:45px;font-size:15px}
+ dialog .draftHead39 b{font-size:12px;max-width:63%}
+ .contactPicker41 .sheetHead{padding-block:5px 3px}
+ .contactPicker41 .sheetHead h2{font-size:24px}
+ .piece42{gap:8px;margin-bottom:8px}
+ .piece42 img{height:40px;width:40px}
+ .piece42 small{font-size:11.5px}
+ .piece42 strong,.piece42 b{font-size:13.5px}
+ dialog .copyRows42 button b{font-size:12px}
+ dialog .channelNote41,dialog .thread34 .note34{font-size:11px}
+ .channelBody41 .messagePreview41{padding:8px 10px;font-size:13.5px;margin-bottom:9px}
+ .contactPicker41 .body{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+}

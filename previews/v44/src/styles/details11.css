@@ -1,0 +1,59 @@
+/* A small summary and three paths, with the main action pinned below. */
+.reel .specLine11,.stockInfo11{display:flex;align-items:center;justify-content:space-between;gap:0 5px;flex-wrap:wrap;font-size:12.5px;line-height:1.3}
+.reel .specLine11{color:#e7dfd8;margin-top:3px}
+.reel .specLine11:has(button){margin-top:0}
+.viewer .specLine11 .checkSpec11,.stockInfo11 .checkSpec11{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;letter-spacing:-.016em;color:#f6cc9e;min-height:34px;margin:0;padding:0}
+.reel .checkSpec11 svg,.stockInfo11 .checkSpec11 svg{width:15px;height:15px}
+.reel .checkSpec11:hover,.stockInfo11 .checkSpec11:hover,.text11:hover{text-decoration:underline}
+.viewer .summary6 span{white-space:nowrap}
+.viewer .specLine11:has(button)+.under9{margin-top:-2px}
+dialog[open].v6Panel.panel-details{height:fit-content;max-height:min(82dvh,725px);border-radius:24px 24px 0 0}
+.panel-details .sheetHead{border-bottom:none;align-items:center;padding-bottom:1px}
+.panel-details .sheetHead h2{max-width:calc(100% - 52px);font-size:clamp(26px,7.3vw,32px);text-wrap:balance}
+.panel-details .body .scroll6.details11{padding:0 var(--g6) 4px;overscroll-behavior:contain}
+.price11,.row11 summary,.next11,.text11,.links11{display:flex;align-items:center}
+.price11{gap:10px;min-height:25px;flex-wrap:wrap;font-size:15px;letter-spacing:-.02em}
+.price11 strong{font-weight:650}
+.price11>span{color:#6a5d51;font-size:13px;letter-spacing:0}
+.price11>span:before{display:inline-block;content:'';width:3px;height:3px;border-radius:20px;margin:0 9px 3px 0;background:#958576}
+.details11 .description6{font-size:14px;line-height:1.45;margin:8px 0 12px;text-wrap:pretty}
+.details11 .album6{margin:0 0 15px;gap:7px}
+.details11 .album6 button{width:clamp(43px,13.3vw,66px);border-radius:10px}
+.details11 .album6 i{color:white}
+.stockInfo11{font-weight:550;color:#614326;margin:-4px 0 12px;min-height:22px;letter-spacing:-.015em;font-size:12px}
+.stockInfo11:has(button){margin:-9px 0 6px}
+.stockInfo11 .checkSpec11{color:#814822;min-height:37px}
+.details11 .row11{border:0;border-top:1px solid #e8e4de;width:100%;display:block;margin:0;padding:0}
+.details11 .row11 summary,.details11 .next11{display:flex;justify-content:flex-start;gap:11px;width:100%;list-style:none;cursor:pointer;color:#211e1b;letter-spacing:-.015em;font-weight:600;min-height:54px;text-align:left;font-size:14.5px}
+.row11 summary::-webkit-details-marker{display:none}
+.row11 summary>svg,.next11>svg{width:18px;height:18px;stroke-width:1.65;color:#86603e}
+.details11 .row11 summary>svg:last-child,.next11>svg:last-child{margin-left:auto;width:16px;color:#635a54}
+.row11[open] summary svg:last-child{transform:rotate(180deg)}
+.sectionBody11{padding:0 0 13px 29px;color:#4e4843;font-size:13.5px;line-height:1.48}
+.sectionBody11 p{margin:0 0 7px}
+.sectionBody11 p:last-child{margin:0}
+.sectionBody11 b{font-weight:650;color:#201c18}
+.links11{gap:6px 22px;flex-wrap:wrap}
+.sectionBody11 .text11,.sectionBody11 .evidence8{font-size:13px;font-weight:650;min-height:34px;color:#7b4326;gap:3px}
+.text11 svg{width:15px;height:15px}
+.specTable11{display:grid;gap:6px;margin:0 0 9px}
+.specTable11>div{display:grid;grid-template-columns:minmax(70px,1fr) minmax(100px,1.7fr);gap:4px;align-items:start}
+.specTable11 dd{text-align:right;color:#191511;font-weight:600;margin:0}
+@media(max-width:385px),(max-height:690px){
+ .details11 .row11 summary,.details11 .next11{min-height:48px;font-size:14px;gap:9px}
+ .details11 .description6{font-size:13.5px;line-height:1.38;margin:6px 0 11px}
+ .details11 .album6{margin-bottom:12px;gap:6px}
+ .details11 .album6 button{width:clamp(41px,13vw,53px)}
+ .reel .specLine11,.stockInfo11{font-size:12px}
+ .viewer .specLine11 .checkSpec11{font-size:11.5px}
+ .sectionBody11{font-size:13px;padding-left:0}
+}
+@media(max-width:360px){
+ .reel .specLine11:has(button),.viewer .specLine11 .checkSpec11,.stockInfo11 .checkSpec11,.stockInfo11{font-size:11.5px;letter-spacing:-.025em}
+ .specLine11 .checkSpec11 svg{display:none}
+ .price11{gap:7px;font-size:14px}
+ .price11>span{font-size:12px}
+ .viewer .viewFoot .summary6{letter-spacing:-.022em}
+}
+@media(max-height:590px){dialog[open].v6Panel.panel-details{max-height:91dvh}.details11 .row11 summary,.details11 .next11{min-height:44px}}
+@media(max-height:460px){dialog[open].v6Panel.panel-details{max-height:97dvh}}

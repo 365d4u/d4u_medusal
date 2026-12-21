@@ -1,0 +1,11 @@
+/* Keep material separate from the finish swatches without adding a second row. */
+.opts8 .metal8>span{position:absolute;left:11px;top:5px;font-size:10.5px;font-weight:500;line-height:1.2;pointer-events:none;opacity:.82}
+.opts8 .metal8 select{height:44px;padding:15px 26px 1px 10px;letter-spacing:-.015em}
+.opts8 .optsNote8 b{line-height:1.3}
+.viewer .opts8{margin-bottom:5px}
+@media(max-width:365px){
+ .opts8 .metal8 select{font-size:11.5px;padding-inline:7px 21px}
+ .opts8 .metal8 svg{right:5px;width:13px}
+ .opts8 .metal8>span{left:8px}
+ .opts8 .optsNote8 b{font-size:11.5px}
+}

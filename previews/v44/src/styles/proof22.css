@@ -1,0 +1,62 @@
+/* Preserve the product image area. Hearts overlay the card or the bottom fade. */
+.pin button.icon.proofPin22,.viewer .voiceCaption21 button.icon.proofFloat22{
+ display:grid;place-items:center;position:absolute;z-index:2;right:2px;top:0;
+ width:44px;height:44px;min-height:44px;aspect-ratio:1;margin:0;
+ border:0;border-radius:50%;padding:0;background:none;color:#fff;
+ cursor:pointer;touch-action:manipulation
+}
+.pin button.proofPin22:before,.viewer .proofFloat22:before{
+ content:"";position:absolute;inset:8px;border-radius:50%;background:#14131194;
+ border:1px solid #ffffff2b;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)
+}
+.pin .proofPin22 svg,.viewer .voiceCaption21 .proofFloat22 svg{z-index:1;width:17px;height:17px;stroke-width:1.9}
+.viewer .voiceCaption21 button.icon.proofFloat22{right:var(--voiceGap);top:35px}
+.viewer .voiceCaption21 button.proofFloat22:before{inset:0}
+.viewer .voiceCaption21 .proofFloat22 svg{width:22px;height:22px}
+.pin button.proofPin22.liked svg,.viewer button.proofFloat22.liked svg{color:#ff8590;fill:currentColor}
+.pin button.proofPin22:active svg,.viewer .proofFloat22:active svg{transform:scale(.92)}
+.viewer .v21Commission .voiceSource21 a{min-height:32px}
+.viewer .v21Story .voiceCta21{padding:0 14px;font-size:clamp(13px,3.5vw,14px);gap:6px;flex:none}
+.viewer .v21Story .voiceTitle21 h1{min-width:0}
+.viewer .v21Story .voiceTitle21 h1 button{display:inline;text-wrap:balance}
+.viewer .v21Story .voiceTitle21 h1 svg{display:inline-block;vertical-align:middle;margin-left:2px}
+.viewer .v21Feedback .voiceActions21{gap:7px}
+.viewer .v21Feedback .voiceSource21{min-height:44px}
+.savedPage .proofTile22 .selectRef small{
+ position:absolute;bottom:8px;left:8px;padding:4px 8px;
+ font-size:11px;line-height:1.2;font-weight:550;background:#211c19ba;color:#fff;
+ border-radius:7px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)
+}
+.savedTile.proofTile22>div{gap:3px;align-items:flex-start}
+.savedTile.proofTile22>div a{display:block;padding-block:7px;line-height:1.25}
+.proofTile22 a small{display:block;font-size:11px;color:#775a44;margin-top:3px;font-weight:500}
+.proofTile22 a svg{display:inline-block;width:12px;height:12px;vertical-align:middle}
+.proofTile22 .tinyHeart{width:34px;height:44px;flex:none;align-items:center}
+.proofTile22 .tinyHeart.liked svg{fill:currentColor}
+.proofDock22>div{gap:10px}
+.proofDock22 .refine22,.proofDock22 .cta{
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;
+ border-radius:30px;min-height:47px;margin:0;padding:8px 14px;font-size:14px;
+ font-weight:600;letter-spacing:-.018em;white-space:nowrap
+}
+.proofDock22 .refine22{border:1px solid #d9d3ce;color:#241e19;flex:none}
+.proofDock22 svg{width:17px;height:17px}
+#cmTotal:empty,.viewer [data-replies]:empty{display:none}
+@media(max-width:365px){
+ .viewer .v21Story .voiceCta21{padding-inline:11px;font-size:13px}
+ .viewer .v21Feedback .voiceActions21 .voiceCta21 svg{display:none}
+ .proofDock22 .refine22,.proofDock22 .cta{font-size:13px;padding-inline:10px}
+ .viewer .v21Commission .voiceSource21{gap:4px}
+ .viewer .v21Story .voiceTitle21 h1{font-size:19px}
+}
+@media(max-width:325px){
+ .viewer .v21Story .voiceCta21 svg,.proofDock22 .refine22 svg{display:none}
+ .viewer .v21Story .voiceActions21 nav button{min-width:50px}
+ .viewer .v21Story .voiceSource21 time{font-size:10.5px}
+}
+@media(max-height:485px) and (min-width:535px){
+ .viewer .voiceCaption21 button.icon.proofFloat22{
+  top:calc(var(--bar6) + 3px);left:-51px;right:auto
+ }
+ .viewer .v21Story .voiceCta21{min-height:41px;font-size:13px;padding-inline:12px}
+}

@@ -1,0 +1,121 @@
+/* Buy and contact controls are outside the media flow to preserve the full stage. */
+.viewer .reel:has(.floatMedia){display:flex;flex-direction:column;align-items:stretch;--bottom:calc(env(safe-area-inset-bottom) + 25px);--rail:calc(var(--bottom) + 87px);background:#080707}
+.viewer .floatMedia{min-height:0;flex:1;width:100%;height:100%;background:#080707}
+.viewer .floatMedia .stage5 .focused{inset:0}
+.viewer .floatMedia .stage5:before{background:linear-gradient(#11100ee0,#060606aa 40%,#181412aa);backdrop-filter:blur(30px)}
+.viewer .floatMedia .focused img,.viewer .floatMedia .focused video{object-fit:contain}
+.viewer .floatMedia .stage5:after{height:clamp(150px,27%,255px);background:linear-gradient(0deg,rgba(6,5,4,.92) 0%,rgba(6,5,4,.55) 42%,transparent 100%)}
+.viewer .floatMedia .ringFirst .focused img{transform:scale(1.055)}
+.viewer .floatMedia .stage5 .expand6,.viewer .floatMedia .toggle5.on{left:12px;bottom:var(--rail);width:42px;height:42px;background:#11111145;border:0;box-shadow:none;backdrop-filter:none;filter:drop-shadow(0 1px 4px #0006)}
+.viewer .floatMedia .expand6 svg{width:19px;height:19px}
+.viewer .floatMedia .social6.floatRail{flex-direction:column;bottom:var(--rail);gap:7px;right:10px}
+.viewer .floatMedia .social6 button{height:45px;width:45px;background:transparent;border:none;box-shadow:none;backdrop-filter:none;color:white;filter:drop-shadow(0 1px 4px #0009)}
+.viewer .floatMedia .social6 button svg{width:25px;height:25px;stroke-width:1.9}
+.viewer .floatMedia .social6 button.liked{color:#ff7284}
+.viewer .floatMedia .social6 button:active,.viewer .floatMedia .expand6:active{background:#ffffff29}
+.viewer .floatMedia .pager10{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--rail) - 5px);margin:0;height:40px;min-height:0;z-index:2;filter:drop-shadow(0 1px 4px #0009)}
+.viewer .floatMedia .pager10 .views{height:40px;gap:1px;margin:0}
+.viewer .floatMedia .pager10 .views>.icon{width:29px;opacity:.78}
+.viewer .floatMedia .pager10 .dots5 button{width:20px}
+.viewer .floatingSummary{position:absolute;left:18px;right:16px;bottom:var(--bottom);z-index:3;display:flex;gap:12px;align-items:center;justify-content:space-between;pointer-events:none;text-shadow:0 1px 4px #0007}
+.viewer .floatingSummary button{pointer-events:auto;color:inherit}
+.floatInfo{min-width:0}
+.floatInfo h1{font-size:clamp(23px,6.9vw,29px);line-height:1.15;letter-spacing:-.035em;font-weight:400;color:#fff;margin:0}
+.floatInfo h1 button{display:flex;align-items:center;gap:5px;text-align:left;font:inherit;letter-spacing:inherit;min-height:36px;padding:0;text-shadow:inherit}
+.floatInfo h1 svg{width:15px;height:15px;color:#eee;flex:none}
+.floatMeta{display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 5px;color:#efedeb;font-size:13px;line-height:1.5;letter-spacing:-.01em}
+.floatMeta i{font-style:normal;color:#e5ddd7}
+.floatMeta strong{font-weight:650;font-size:14.5px;white-space:nowrap;color:white}
+.floatMeta small{margin-left:2px;color:#efd4b3;font-size:11.5px;font-weight:500;white-space:nowrap}
+.viewer .floatingSummary .floatAction{flex-shrink:0;border-radius:30px;background:#fff;color:#1b1814;box-shadow:0 1px 9px #0002;display:flex;align-items:center;justify-content:center;font-size:14px;min-height:46px;gap:6px;letter-spacing:-.01em;font-weight:650;padding:0 17px}
+.floatAction svg{height:16px;width:16px;stroke-width:2}
+.viewer .floatingSummary .floatAction:active{background:#ebdbd1}
+body:has(dialog[open]) .floatMedia :is(.floatingSummary,.pager10){visibility:hidden}
+body:has(dialog[open]) .floatMedia .ringFirst .focused img{transform:none}
+body:has(dialog[open]) .floatMedia .stage5:after{display:none}
+.v6Panel .relatedFocus,.v6Panel .floatAlt{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px}
+.v6Panel .relatedFocus span{flex:1}
+.v6Panel .floatAlt{color:#78461e;font-weight:600}
+.floatAlt svg{width:16px;height:16px}
+.v6Panel .floatChoices{margin:0 0 10px}
+.v6Panel .floatChoices .caption13{margin-bottom:6px}
+.v6Panel .floatChoices .basis13{margin-top:7px;letter-spacing:0}
+.v6Panel .quickSheet12:has(.floatChoices){padding-top:7px}
+.preflightFloat{border-top:1px solid #ebe5de}
+.preflightFloat summary{cursor:pointer;min-height:42px;display:flex;align-items:center;font-size:14px;letter-spacing:-.012em;font-weight:550;list-style:none}
+.preflightFloat summary::-webkit-details-marker{display:none}
+.preflightFloat summary svg{width:16px;height:16px;margin-left:auto}
+.preflightFloat[open] summary svg{transform:rotate(180deg)}
+.v6Panel .floatChoices+.quickOptions9 .options10 summary{min-height:42px}
+.v6Panel.panel-message:has(.floatChoices) .contactDock12{padding-top:12px}
+@media(max-width:369px),(max-height:700px){
+ .viewer .reel:has(.floatMedia){--bottom:calc(env(safe-area-inset-bottom) + 16px);--rail:calc(var(--bottom) + 71px)}
+ .viewer .floatingSummary{left:14px;right:13px;gap:6px}
+ .viewer .floatMedia .social6.floatRail{right:7px;gap:2px}
+ .viewer .floatMedia .social6 button svg{width:23px;height:23px}
+ .floatInfo h1{font-size:23px}
+ .floatInfo h1 button{min-height:31px}
+ .floatMeta{font-size:12px;column-gap:4px}
+ .floatMeta strong{font-size:13.5px}
+ .viewer .floatingSummary .floatAction{font-size:13px;min-height:44px;padding-inline:13px;gap:5px}
+ .viewer .floatMedia .pager10 .dots5 button{width:16px}
+ .viewer .floatMedia .pager10 .views>.icon{width:25px}
+ .viewer .floatMedia .expand6{left:9px}
+ .v6Panel.panel-message:has(.floatChoices) .contactDock12 .channels6{grid-template-columns:1fr 1.2fr 1fr;gap:5px}
+ .v6Panel.panel-message:has(.floatChoices) .contactDock12 .via6{flex-direction:row;align-items:center;justify-content:center;min-height:48px;gap:4px;font-size:12px;padding:6px 1px}
+ .v6Panel.panel-message:has(.floatChoices) .contactDock12 .via6 span{width:23px;height:23px}
+ .v6Panel.panel-message:has(.floatChoices) .contactDock12 .via6 svg{width:16px;height:16px}
+}
+@media(max-width:349px){
+ .floatInfo h1{font-size:20px}
+ .floatInfo h1 button{gap:3px}
+ .floatInfo h1 svg{width:13px}
+ .viewer .floatingSummary .floatAction{padding-inline:11px;font-size:12.5px;gap:3px}
+ .floatMeta{column-gap:3px;font-size:11.75px}
+ .floatMeta small{font-size:10.75px;margin-left:0}
+ .viewer .floatMedia .social6.floatRail{gap:0}
+}
+/* Blend the edges of square shots into their own blurred background without stretching. */
+body:not(:has(dialog[open])) .viewer .floatMedia .focused img{height:auto;max-height:100%;width:100%;mask-image:linear-gradient(to bottom,transparent,#000 5%,#000 95%,transparent)}
+.viewer .floatMedia .social6 button{filter:drop-shadow(0 1px 1px #100a06a6) drop-shadow(0 1px 6px #12080078)}
+.viewer .floatRail:before{content:"";pointer-events:none;position:absolute;inset:-32px -10px -32px -34px;background:radial-gradient(ellipse at 100% 50%,#0805083d 0%,transparent 74%)}
+.viewer .floatMedia .pager10,.viewer .floatRail,.viewer .floatRail:before,.viewer .floatingSummary .floatInfo{pointer-events:none}
+.viewer .floatMedia :is(.floatRail,.pager10) button{pointer-events:auto}
+@media(max-width:358px){
+ .viewer .floatInfo h1{font-size:19.5px}
+ .viewer .floatInfo h1 button{line-height:1.1}
+ .viewer .floatMeta{font-size:11.5px}
+ .viewer .reel:has(.floatMedia){--rail:calc(var(--bottom) + 79px)}
+}
+/* Large text or a zoomed browser can wrap the product name and price. */
+@media(max-width:315px){
+ .viewer .reel:has(.floatMedia){--rail:calc(var(--bottom) + 98px)}
+ .viewer .floatMedia .social6.floatRail{right:4px}
+ .viewer .floatMedia .social6 button{height:40px;width:40px}
+ .viewer .floatMedia .pager10 .views>.icon{width:22px}
+ .viewer .floatMedia .pager10 .dots5 button{width:14px}
+ .viewer .floatMedia .pager10 .dots5 button i{max-width:12px}
+ .viewer .floatingSummary{left:11px;right:10px}
+ .viewer .floatingSummary .floatAction{min-height:43px;padding-inline:10px}
+ .viewer .floatInfo h1{font-size:18px}
+ .viewer .floatInfo h1 button{min-height:26px}
+ .viewer .viewBar .counter5 button{width:24px}
+}
+@media(max-height:430px){
+ .viewer .floatMedia .social6.floatRail{gap:0}
+ .viewer .floatMedia .social6 button{height:38px;width:40px}
+}
+@media(max-height:336px) and (min-width:450px){
+ .viewer .floatMedia .social6.floatRail{display:grid;grid-template-columns:44px 44px;gap:1px}
+ .viewer .floatRail:before{display:none}
+}
+@media(min-width:500px) and (max-height:520px){
+ .viewer .reel:has(.floatMedia){width:100%;--ls:max(18px,env(safe-area-inset-left));--rs:max(18px,env(safe-area-inset-right))}
+ .reel:has(.floatMedia) .viewBar{padding-left:var(--ls);padding-right:var(--rs)}
+ .viewer .floatMedia .social6.floatRail{right:var(--rs)}
+ .viewer .floatMedia .floatingSummary{left:var(--ls);right:var(--rs)}
+ .viewer .floatMedia .stage5 .expand6,.viewer .floatMedia .toggle5.on{left:var(--ls)}
+}
+@media(min-width:680px) and (max-height:520px){
+ .viewer .floatMedia .pager10{bottom:calc(var(--bottom) + 6px)}
+}

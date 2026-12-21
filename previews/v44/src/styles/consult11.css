@@ -1,0 +1,34 @@
+/* The visible message always uses the same text as the three app links. */
+.quickSheet11 .prompt11{
+ display:flex;align-items:flex-start;gap:9px;
+ padding:12px 14px;margin:0 0 3px 0;
+ border-radius:5px 16px 16px;background:#f7f4ef;color:#362c25;
+}
+.quickSheet11 .prompt11 p{
+ margin:0;padding:0;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;
+ font-size:14px;line-height:1.45;letter-spacing:-.005em
+}
+.quickSheet11 .prompt11 svg{width:17px;height:17px;flex:none;margin-top:2px;color:#895439}
+.quickSheet11 .options10>summary{font-size:14px;min-height:48px;padding:10px 2px;gap:9px}
+.quickSheet11 .options10>summary small{font-size:13px}
+.quickSheet11 .options10[open]>summary{padding-bottom:9px}
+.body .quickSheet11 label.idea10{display:block;font-size:13px;line-height:1.35;margin:0}
+.body .quickSheet11 label.idea10 small{font-size:12px;font-weight:400;color:var(--text6)}
+.body .quickSheet11 .idea10 .field{display:block;font-size:16px;width:100%;margin-top:6px}
+.body .quickSheet11 .quickOptions9>label.idea10{margin:0 0 12px}
+.quickSheet11 .options10[open] .quickMeta9{margin-block:2px 5px}
+.quickSheet11 .resume8{margin-block:0 8px}
+.quickSheet11 .prompt11 + .line6{margin-top:8px}
+@media(max-height:710px),(max-width:350px){
+ .quickSheet11 .prompt11{padding:10px 11px;gap:8px;margin-bottom:1px}
+ .quickSheet11 .prompt11 p{font-size:13.5px;line-height:1.4}
+ .quickSheet11 .prompt11 svg{width:16px;height:16px;margin-top:1px}
+ .quickSheet11 .options10>summary{font-size:13px;min-height:44px;gap:8px}
+ .quickSheet11 .options10>summary small{font-size:12px}
+ .body .quickSheet11 .quickOptions9>label.idea10{margin-bottom:9px}
+}
+@media(max-width:340px){
+ .quickSheet11 .prompt11 svg{display:none}
+ .quickSheet11 .options10>summary{gap:6px}
+ .quickSheet11 .options10>summary small{font-size:11.5px}
+}

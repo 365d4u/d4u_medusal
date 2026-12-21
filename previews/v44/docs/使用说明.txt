@@ -1,0 +1,253 @@
+365D4U   /   MEDUSA V44
+手机购物交互预览
+
+手机　365D4U.html
+电脑　Review.html
+
+运行方式请查看上一级 README.md。以下页面地址相对于构建后的 dist/ 目录。手机扫码时，请用手机可访问的局域网地址打开电脑预览。
+
+V44　从顾客实拍到询价
+
+电脑默认进入 Reviews 首页。每条店评占一张卡片，附图收在同一条评价里。点图片手动浏览，或点 Play all 在相同的全屏页面连续播放。用右上角筛选按品类查找，也可只看有多张照片的评价。
+365D4U.html#home?channel=reviews
+
+在电脑右侧点「看项链与包装」。向左滑看包装，向右滑回项链，上下滑换评价。可暂停或继续播放。点引文展开评价，点 Original 查看来源。点放大按钮看照片细节。右侧「返回评价首页」回到瀑布流。
+365D4U.html#reviews/notes?view=note3
+
+点「看款」里的「合照 · 戒指询价」。点 Ring 切换戒指、吊坠或链条。点 Message Us 也能在弹窗直接选择首饰，再核对照片编号。选择首饰会保留原列表筛选。点 Similar Styles 看相似设计，选一款后可点 Back to review 返回。当前快照没有经核实的同款商品链接。手链佩戴照没有合适的推荐，只显示 Message Us。
+365D4U.html#reviews/notes?view=note6&category=rings
+
+定制与现货对照
+
+从「快捷」打开 Baguette Cuban 的第 3 张商品图。先点款名，再试点价格行，两个入口都能选材。点左侧耳机图标 Message Us 免费询价。右侧 Deposit 可预览定金明细。
+365D4U.html#watch/h19?view=photo3
+
+点电脑右侧「查看现货 Silver Tennis」。分别点款名和价格行，都能选颜色。右侧「返回 Baguette Cuban」可对照两款的操作。
+365D4U.html#watch/s8
+
+Ready to Ship 购买与咨询
+
+配送对比　打开 Pink CZ Tennis，点运费行看明细。点白色 Buy Now 只买当前一件。在配送选项对比 FedEx 和 DHL 的预计送达时间。单件演示运费从 $25 到 $28。小额加急差价会突出显示为 Faster · +$3。金额和时效仅供演示。点 × 退出全屏后回到现货列表。
+365D4U.html#watch/s7?availability=ready
+
+现货列表　卡片保留收藏、款名、价格和一行规格。点图片、款名或价格进入沉浸看款。发货时效统一显示在列表上方。
+365D4U.html#home?availability=ready
+
+单规格　打开 Majestic Pear，点 Buy Now 直接进入快捷结账。暂不下单时，点较小的 Add to Bag 即可加购。也可点款名或价格进入规格面板加购。
+365D4U.html#watch/r9?availability=ready
+
+多规格　Silver Tennis 选金色看主图，改成白色后切换到第 2 张实拍。两张都是已有的商品照片。规格面板和快捷结账均可点 Add to Bag 加购。
+365D4U.html#watch/s8?availability=ready
+
+待核实　Iced 360° Cross 暂不能加购或下单。实拍只有白色与玫瑰金拼色，选其他颜色会提示图片仅供参考。选底材和颜色后，分别从规格面板与全屏点 Message Us。核对两处都询问宝石与是否含链，并且没有丢失已选规格。
+365D4U.html#watch/r1?availability=ready
+
+继续浏览　点筛选标签上的 × 可回到完整推荐。点「快捷」里的「现货 · Ready to Ship」可查看 Styles 现货列表。顶部的 @custom365d 仍可直达老客联系页。
+
+定制询价与模拟定金
+
+从「快捷」中的「定制 · 咨询与定金」打开 Cursive Name，已选黄铜。左侧 Message Us 免费询价，右侧 $100 Deposit 查看定金明细。点款名、价格行或上拉比较两档参考价。「统一上拉面板」可直达选材和需求。
+365D4U.html#watch/h22/message?tier=brass&view=video
+
+免费询价　分别从全屏和选材面板点耳机图标 Message Us，对比相同的单品咨询弹窗，核对简短草稿。无需先付定金。主按钮 Text Us 打开短信，也可以选下方较小的 WhatsApp 或 Email。三个渠道都保留当前款式、已选材质和同意带入的需求。页面不会自动发送消息。
+
+应用没有打开　展开 Can’t open your app?，可复制相应的号码或邮箱地址和预填消息。测试时无需发送。
+
+试试草稿　点 Add your name，输入示例名字 SAVANNAH 并选择预算。取消勾选带入需求，再点 Message Us。草稿应只包含商品信息和询价问题。重新勾选即可带入名字和预算。换一款不会沿用本款的草稿或勾选。
+
+试试预算　从下方链接打开本款的预算选项。预算仍在原面板内，可重新核对勾选状态。需求与勾选只在当前标签页按款保存，不会通过二维码分享。
+365D4U.html#watch/h22/budget?tier=brass&view=video
+
+分享给朋友　分享菜单使用当前预览链接或商品链接。分享与向客服咨询分开，不附带私人需求。
+
+定金明细　从「快捷」进入「定金明细」查看 925 银的单档示例。原款预计总价 $399，今日定金 $100，预计余款 $299。点 Change 可改选黄铜。修改名字、尺寸等要求后，原款价格只供参考。请先核对支付后续步骤和取消条件，只有手动确认才会模拟支付。不会扣款或创建订单。
+365D4U.html#watch/h22/deposit?tier=silver&view=video
+
+看款　在商品画面上下滑动换款，左右滑动切换同款素材，点圆点查看缩略图。电脑端从「看款」回到首页。「快捷」还可体验单规格和多规格现货，「选购」可试 $50 定金和仅询价的款式，「看款」可从合照中选戒指询价。
+
+Cursive Name　已选黄铜，演示参考价 $299，定金 $100，预计余款 $199。
+365D4U.html#watch/h22?tier=brass&view=video
+
+Iced Heart　点 $50 Deposit，先选材质，再核对本档明细。
+365D4U.html#watch/h14?view=photo
+
+未选材质的定金入口　从新标签页打开下方链接，先选择黄铜或 925 银，查看对应明细。
+365D4U.html#watch/h22/deposit?view=video
+
+Two-Tone Medallion　只接受询价。
+365D4U.html#watch/h4?view=photo
+
+现货　Buy Now 只结算当前商品一件。单规格可直接操作，Silver Tennis 需先选颜色。点款名或价格查看完整规格，点运费行查看配送详情。填写地址前可查看预估总价，输入五位美国邮编可切换目的地，运费和税费沿用演示费率。
+
+建议连着试两款。先在 Majestic Pear 的快捷结账点 Add to Bag，再在 Silver Tennis 点 Buy Now，选好颜色，核对当前项链的模拟订单。返回购物袋，戒指仍在。
+365D4U.html#watch/r9
+365D4U.html#watch/s8
+
+短编号　#H22 等商品编号及 #REV1、#REV1B 等好评图编号仅用于本次预览。后缀 B 指同一评价的附图。完工实拍使用原订单编号。对照《询价编号对照表.csv》查看来源，点击预览链接可复现。未接入客服系统或实际订单系统。
+
+随时联系与收藏询价
+
+底部依次为 Home、Explore、Message Us、Saved、Me。点中央耳机图标 Message Us 核对草稿，再选 Text Us、WhatsApp 或 Email 打开相应应用。原 @custom365d 客户可在首页咨询面板接续订单或对话，也可从顶部 Get help 或全屏 Instagram 图标进入。普通单品咨询专注当前款式。
+365D4U.html#message-us
+365D4U.html#instagram
+
+看款后直接问　打开一款，再退出全屏，点 Message Us。相同频道和筛选下会带上最近打开的那一款，显示缩略图、款名和已有规格。点击缩略图可去掉引用，改为普通咨询。只是滑过的图片不会自动带入。尚未打开具体款式时，询问内容会根据品类、现货、定制、新品、完工实拍或客户评价调整。通过款名和短编号定位商品或图片，不携带私人草稿。全屏看现货可点左侧 Message Us 咨询，点款名或价格查看规格。
+365D4U.html#message-us?channel=styles&filter=ready&category=pendants
+365D4U.html#watch/r9
+
+收藏询价　先点心形收藏，进入 Saved 勾选款式。勾选两款后点 Get a Quote，核对草稿会逐件询问价格和交期。Combine into one 用于把多个灵感合成一件设计。只选一件时可用 Add details 补充想法。底部 Message Us 可核对草稿，点缩略图调整本次要问的款式，不改变原来的勾选。若没有勾选，只预选最近一款。Buy later 取列表首项，保留规格与数量，可添加更多。其他页面的 Use saved 同样优先使用已勾选收藏。链接和二维码不传递个人收藏、已选款式或浏览历史，在手机上需先用该手机收藏。
+365D4U.html#saved
+365D4U.html#message-us?from=saved
+
+首页看款、定制询价和现货购买
+
+默认首页前四款穿插定制名字吊坠、现货戒指、定制字母吊坠和现货项链。前八款还能看到耳饰。商品卡和横栏不重复展示同款。
+
+For You 和 Styles 在搜索框下方提供三个入口。手机向下浏览时入口与搜索框一起收起，往回滑可再次看到。Daily 按日期展示完工实拍，Reviews 展示顾客带图评价。顶部的 @custom365d 用于原 Instagram 订单和聊天。
+
+Ready to Ship　直接进入 Styles 现货列表。若当前是 Pendants，只显示两款吊坠。全屏左侧 Message Us 咨询，可购买的款式右侧显示 Buy Now。库存和发货时效需另行确认。
+365D4U.html#home?channel=styles&filter=ready
+
+New In　直接进入 Styles，按开发站商品创建时间从新到旧排列。在右上角筛选的 Sort by 下也可以选 New In。预览收录的 37 款均匹配开发站商品快照。部分商品为批量录入，创建时间不能确认实际首次开售日。
+365D4U.html#home?channel=styles&order=new
+
+Get a Quote　点 Message Us，预填消息会直接询问价格和工期，带上所选首饰品类。选择短信、WhatsApp 或邮件后，可在应用中添加参考图并自行确认发送。点 Browse custom pieces 可以先看定制款。当前没有定制手链样品，选择手链仍可直接询价或浏览全部定制款。
+365D4U.html#custom
+365D4U.html#custom?category=pendants
+
+组合筛选　先选 Ready to Ship 再选 New In，或依次反向点选，进入按创建时间排序的现货列表。保留当前品类，清除价格、素材格式等其他条件。点条件标签旁的 × 可清除筛选。
+365D4U.html#home?channel=styles&filter=ready&order=new
+
+新品横栏　横滑后点 See all。当前标签页内看过的款式会排在后面，两组内均按商品创建时间倒序。看过包括在屏幕上停留约 0.4 秒、至少露出 55% 的商品卡和已打开的商品。未横滑露出的商品仍可排在前面。点 Unseen first 旁的 × 或顶部 New In 恢复时间顺序。扫码和分享只携带筛选，不携带浏览记录。
+365D4U.html#home?section=new
+
+也可体验这四条原有路径
+
+1　现货吊坠。首页点右上角滑杆，By category 选 Pendants，Shop by 选 Ready to Ship，确认 Show 2 pieces。切到 Styles 仍有 2 款。Rose-Tone Cross 可直接购买。Iced 360° Cross 仅支持咨询，可先选底材和颜色，再向客服确认宝石与是否含链。
+365D4U.html#home?category=pendants&availability=ready
+
+2　全屏返回。点现货吊坠的图片进入全屏。从 Daily 点筛选标签上的文字，改成 Chains，切回 Styles，当前显示 Silver Tennis。关闭全屏后仍在 Styles 的现货项链列表。如果全程没改筛选，关闭全屏会回到进入前的列表和位置。标签中的 × 可清除本组条件。
+365D4U.html#home?channel=styles&filter=ready&category=pendants
+
+3　戒指评价。看 Majestic Pear 时点 Daily，当前没有戒指完工照，可返回这枚戒指或看全部完工照。切到 Reviews，现有一条店评的合照中可见戒指。Message Us 弹窗预填询问戒指的消息并附好评图编号，选择联系方式后才会打开应用。联系按钮可能打开真实应用，试用时无需发送。
+365D4U.html#watch/r9?channel=styles&category=rings
+365D4U.html#reviews/notes?view=note6&category=rings
+
+4　定制浏览。在 For You 里选 Pendants 和 Custom。25 款可定制吊坠之间穿插相关实拍和店评，点横栏还可直接查看或连续播放。Styles 专注于商品。默认推荐排序下，仅按品类或定制筛选时，每 4 款最多穿插 1 条实拍或评价。选择现货、具体吊坠设计或切换商品排序时，只展示商品。
+365D4U.html#home?category=pendants&availability=custom
+
+如何联动
+
+四个频道共享品类。For You 和 Styles 共享购买方式和当前吊坠设计，换到其他品类时重置吊坠设计。价格、图文或视频、完工日期和排序按频道独立保留。当其他条件导致没有结果时，可直接查看同品类的替代选项。
+数量按频道和其他已选条件计算。For You 和 Styles 统计款数，Daily 统计完工作品，Reviews 统计原帖。一条店评可能展示多种首饰，默认优先显示以所选首饰为主体的照片。照片中出现的首饰不代表买家评价了该款商品。一张无法判断品类的链扣照片只出现在全部实拍里。详见《完工与评价品类.csv》。
+
+另可测试两条购买路径
+
+定制询价　打开 Brick Wall Logo，点款名或价格，选 925 Silver，关闭弹层。切到 Daily，再切到 Reviews，点 Back to Brick Wall Logo 回到视频，核对所选银档参考价 $499。在全屏点 Message Us 询问价格，也可不选材质直接咨询。
+365D4U.html#watch/h43?view=video
+
+现货加购　在首页前四款里点 Silver Tennis，点价格行选择 White tone，关闭弹层。切去看评价再返回，点款名再点 Add to Bag。在 Ready to Ship 横栏也可以点 Rose-Tone Cross，进入全屏后点款名演示加购。点横栏的 See all 可进入 Styles 的全部现货。加购、结账和定金均为本地演示。
+365D4U.html#home?section=ready
+
+首页与沉浸看款的四个频道
+
+从 For You、Styles、Daily、Reviews 的卡片进入全屏，点 × 回到原列表。若在全屏里重新应用筛选，退出时会显示最后正在看的频道及其筛选列表。浏览商品时切到 Daily、Reviews 或上滑遇到穿插的实拍和好评，可点左上方的 Back to 加款名，回到刚才的商品和所选规格。直接打开的实拍或评价没有上一款可返回时不显示此按钮。
+同一次浏览中，首页按频道和筛选记住上下滚动位置，For You 还会记住四栏横滑的位置。全屏单独记住每个频道和 Styles 每项筛选看到的款式、图片或视频。明确点开新卡片时优先从该卡片开始。播放进度恢复依赖网络与浏览器的媒体播放策略。重新加载、另开窗口或扫码时只定位链接对应内容。
+
+Styles 用商品静态图为主，默认前八款与 For You 普通瀑布流的前八款有两款相同。Styles 有 37 款，分为 Custom 的 32 款定制和 Ready to Ship 的 5 款现货。Videos 筛选会展示其中 32 段商品视频，保留款式关联。当前没有额外的独立短片。点滑杆图标，在 Content 展开这些选项。
+365D4U.html#home?channel=styles
+365D4U.html#home?channel=styles&filter=custom
+365D4U.html#home?channel=styles&filter=ready
+365D4U.html#home?channel=styles&filter=videos
+365D4U.html#watch/h23?view=video&channel=styles&filter=videos
+
+For You 共 37 款商品，沉浸浏览时穿插 4 件完工实拍和 3 条带图评价。首次从头连续浏览，第 5 条是 AGS 字母吊坠，第 10 条是客户对沟通体验的评价。上滑继续看商品。已浏览的实拍和好评会在后续推荐时跳过。
+
+Daily 将实拍按完工日期拼成相册。每个日期右边的 Play 可单独连播这一天的作品。Reviews 的 Customer Photos 汇集顾客实拍，点图片放大实拍、查看评价摘录和附图。
+
+在 Daily 或 Reviews 有多条内容时，点 Play all 依次播放筛选结果。Daily 可按日期归档查看，Reviews 可按日期排序。
+365D4U.html#home?channel=daily
+365D4U.html#home?channel=reviews
+
+从第一款开始　365D4U.html#watch/h22?view=video
+从第 4 款开始，上滑看完工实拍　365D4U.html#watch/h43?view=video
+直接看穿插的实拍　365D4U.html#orders/CD26JUL1393?channel=for-you
+直接看穿插的好评　365D4U.html#reviews/notes?view=note3&channel=for-you
+
+首页　瀑布流内的横向推荐
+
+For You 默认瀑布流的第 4、10、16、23 款普通商品后依次出现 Latest Custom Orders、Customer Reviews、Ready to Ship 和 New In。横滑、用鼠标拖动或聚焦后按左右键可以换卡。点 See all 分别切到 Daily、Reviews、Styles 现货和 Styles 新品列表。选定品类后，商品较少时减少横栏，避免连续打断浏览。
+
+点卡片查看当前实拍、好评或商品，上滑继续看款。点实拍或好评横栏标题旁的 Play all 开始自动连播。退出回到之前的横滑位置。Explore 中有 Daily、Reviews 和 Making。
+365D4U.html#home?section=orders
+365D4U.html#home?section=reviews
+365D4U.html#home?channel=reviews&format=extra
+
+Daily 采用开发站公开完工实拍，共 5 天 18 件，最新一批为 2026 年 9 月 22 日。目前只有单件实拍，按完工日期归档，未核实实际发货日。当前为静态预览，没有同步当日物流。Reviews 按原帖展示 7 条带图店评。Making 共 5 步，前两张为设计示意，第三张为 AI 镶嵌示意，最后两张为商品实拍和商品视频。
+365D4U.html#daily
+365D4U.html#stories/2026-09-22/1
+365D4U.html#reviews/notes?view=note5
+365D4U.html#stories/making/1
+
+Daily 和 Making 连播时轻点左右两侧切换，按住暂停，松开继续。左右滑切换批次，下滑或点 × 返回。点左上角展开缩略图，点右上角 Help 接续与原 Instagram 账号 @custom365d 的对话。完工作品默认按时间从新到旧连播。Daily 中 Pick a date 可以跳到指定批次。
+
+点 Message Us，选 Text Us、WhatsApp 或 Email。草稿附上当前作品、客户图片或商品的短编号。制作视频会带上所处秒数。浏览器及手机系统可能影响预填效果，发送由用户确认。分享与扫码依赖同一局域网，可以暂停后扫码定位。
+
+一　首页与沉浸看款
+
+默认未筛选时，For You 共 54 张不同封面。普通瀑布流展示 29 款商品、4 件独立作品和 2 条评价。四个横栏分别展示 6 件完工实拍、5 条好评、3 款现货和 5 款新品。新品跳过现货栏里的商品，两栏商品也都从普通瀑布流去重。常规沉浸浏览流共 44 条。主动点开序列外的横栏好评或完工作品时，当前序列临时加入这一条。每款定制商品只展示一个参考起价。Ready to Ship 展示现货价格，可购买的款式在全屏显示 Buy Now，待核实款仅供咨询。
+
+在商品画面上下滑换款，左右滑看同款。点底部款名或价格行，可展开选材或规格面板。点击底部进度圆点展开全部素材。点任意一张跳到指定位置，上下回翻保留刚才看到的那张。轻触画面隐藏控件，双击收藏。
+365D4U.html#watch/h23
+365D4U.html#watch/h23?view=sketch
+
+二　好评与独立内容
+
+打开姓名项链的评价，向左滑看同一条评价的包装照。点心形收藏，或点 Message Us 询问相似设计。从包装图询价时，草稿同时带主图 #REV3 和附图 #REV3B。收藏后可从 Saved 再试一次。
+365D4U.html#reviews/notes?view=note4
+365D4U.html#reviews/notes?view=note3
+365D4U.html#reviews/notes?view=note3b
+
+Client order 展示完工作品，Design idea 展示来自其他订单的链扣和字母搭配。它们有独立的订单来源及咨询入口。收藏后可以与商品或其他素材一起勾选，组合询价或补充细节。带图店评的星级沿用原帖快照。商品评论处的示例标为 Demo，用户新增留言仅保存在本地。
+365D4U.html#orders/CD26JUL1393
+365D4U.html#orders/CD26JUL1246
+365D4U.html#orders/CD26AUG0426
+365D4U.html#saved
+
+三　定制询价和定金
+
+在 Wrapped Initial 中选择 925 银，填写字母、预算或期望日期。点 Message Us，检查草稿中是否保留款名、选定材质和预览编号。三个渠道共用这款商品的勾选状态，仅带入同意附上的需求。真金和实验室培育钻石另行报价。
+365D4U.html#watch/h23/message?tier=silver&view=photo2
+365D4U.html#watch/h23/comments?tier=silver
+
+Wrapped Initial 选 925 银对应 $349 演示参考价，定金 $100、预计剩余 $249。修改定制需求后需重新核价。其他客户的完工案例仅供参考。模拟完成后可在同一标签页的 Me 找回 DEMO 记录。
+365D4U.html#watch/h23/deposit?tier=silver
+365D4U.html#me
+
+四　现货
+
+在 For You 或 Styles 筛选弹层的 Shop by 里选 Ready to Ship 并确认，即可连续浏览现货。点筛选标签上的 × 恢复全部。US 9 戒指可直接加购，改尺寸可点款名再点 Other sizes? 询价。Silver Tennis 可询问其他长度。美国标准运费和预计到货时间仅供演示。Iced 360° Cross 待核实，仅供咨询。购物袋可编辑规格、修改数量、选择配送和模拟访客结账。
+365D4U.html#shop/ready
+365D4U.html#watch/r9
+365D4U.html#watch/r1/variants
+365D4U.html#watch/s8/options
+365D4U.html#watch/s8/bag
+
+五　分享与老客直达
+
+现用 Instagram 是 @365d4u，点弹窗顶部账号可前往 Instagram。旧账号 @custom365d 已无法接收私信，保留原头像供识别。接续订单或聊天时，Text Us、WhatsApp、Email 会预填原账号。
+
+分享菜单的 Preview link 按当前预览地址带上素材和定制材质。扫码查看评价时可带上照片和所选首饰，不含私人的询价草稿。Product link 打开开发站商品。首页顶部的 Get help 和全屏右上角的 Instagram 图标可接续与原 Instagram 账号 @custom365d 的订单或对话。只有老客直达中的三个联系方式会预填 @custom365d，老客邮件主题也包含该账号。
+365D4U.html#watch/h23/share?view=photo2
+365D4U.html#instagram
+365D4U.html#explore
+365D4U.html#names
+365D4U.html#story
+365D4U.html#orders
+365D4U.html#studio
+
+六　范围
+
+本地开发站快照包含 94 张商品照片、32 段商品视频链接、7 条店铺评价的 9 张原帖附图、18 笔订单的完工照（其中 6 件在首页完工实拍栏，另 4 件在普通瀑布流）。另有 8 张标示 AI preview 的模拟图和 2 张设计演示图。未将任何模拟图作为真实订单、买家秀或制作凭据。原始链接、横滑顺序和实拍品类标签见随附的六份 CSV，模拟素材说明见《模拟素材说明.md》。
+编号 CD24JUL147 的源目录写作手链，四张图片却显示为圆牌吊坠，尺寸图标注 2 英寸。V44 仅在预览中按图片显示 Two-Tone Medallion，计入吊坠，仍可按原编号搜索。商品后台未修改，正式发布前需核实。
+32 款定制使用演示参考价。21 款适用 $100 模拟定金，9 款适用 $50，2 款只接受询价。现货列表保留原 5 款的 13 个规格与价格，4 款可演示购买。Iced 360° Cross 的宝石与是否含链待核，只可咨询，Rose-Tone Cross 仅吊坠说明沿用旧版。配送、税费、库存、工期、定金及退款等信息用于演示。无真实收款、创建订单或开工。收藏、购物袋和草稿按浏览器保存，不会跨设备同步。

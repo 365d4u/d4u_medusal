@@ -1,0 +1,28 @@
+/* Keep the purchase action full-width. The same small secondary action appears
+   under the selected variant and alongside the express item summary. */
+#modal .sheetBuy36:has(>.expressBag42){grid-template-columns:1fr;row-gap:1px}
+#modal .sheetBuy36 .expressBag42{grid-column:1/-1;justify-self:center;padding-inline:16px;font-size:14px}
+#modal .expressBag42{
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;
+ padding:0 3px;min-height:44px;flex:none;white-space:nowrap;
+ font:600 13px/1.2 DM,Arial,sans-serif;color:#352d27;
+ text-decoration:underline;text-underline-offset:3px;text-decoration-color:#998c80;
+ background:transparent;border:0;border-radius:6px;cursor:pointer
+}
+#modal .expressBag42 svg{width:16px;height:16px;flex:none}
+#modal .expressBag42:active{background:#f4f0eb}
+#modal .expressBag42:focus-visible{outline:2px solid #96552a;outline-offset:1px}
+.panel-cart8 .quick36{align-items:flex-start;padding-bottom:3px}
+.quickTools42,.quickRates42{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.quickTools42{margin-top:-2px}
+.quickRates42{border-top:1px solid var(--ck8-border);padding-top:9px;font-size:13px}
+.quickRates42 small{font-size:12px;color:var(--ck8-muted)}
+.quickRates42+.ck9-quotes{margin-top:6px}
+.quickRates42+.ck9-quotes label{padding-block:8px}
+.quickRates42+.ck9-quotes strong{top:8px}
+.quickRates42+.ck9-quotes small{margin-top:2px}
+.panel-cart8 .quick36~.expressEstimate37{border-top:0;padding-block:7px 10px}
+@media(max-width:355px){
+ .quickTools42 small{max-width:84px}
+ .panel-cart8 .quick36~.expressEstimate37{column-gap:4px}
+}

@@ -1,0 +1,132 @@
+/* Deposit review and session receipt. Only the reading area scrolls. */
+.v6Panel.panel-deposit .sheetHead{padding-block:1px 6px}
+.v6Panel.panel-deposit .sheetHead h2{font-size:27px}
+.v6Panel .scroll6.d20Panel{padding-block:14px 6px;font-size:14px;line-height:1.38;color:#201d1a;--tea20:#80502d}
+.d20Piece{gap:11px}
+.d20Piece img{width:60px;height:60px;flex:none;object-fit:cover}
+.d20Piece div{min-width:0}
+.d20Piece strong{font-size:17px;line-height:1.25}
+.d20Piece small{margin-top:2px;font-size:12.5px;line-height:1.33}
+.d20Panel dl{margin:0;font-variant-numeric:tabular-nums}
+.d20Panel dl div{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.d20Panel dd{margin:0;text-align:right;font-weight:600;overflow-wrap:anywhere}
+.d20Panel dl.d20Request{margin-top:9px;font-size:13px}
+.d20Request div{padding-bottom:3px}
+.d20Request dt{color:#696159;flex:none}
+.d20Request dd{font-weight:500}
+.d20Panel dl.d20Figures{margin:13px 0 7px;padding:10px 13px;border-radius:14px;background:#f8f5f0}
+.d20Figures div+div{margin-top:4px}
+.d20Figures dt{display:flex;align-items:center;gap:7px}
+.d20Figures small{font-size:11px;font-weight:550;color:#743d1a;border:1px solid #ebdbc8;background:#fff8ee;border-radius:5px;padding:1px 5px}
+.d20Figures div:nth-child(2){color:#266143}
+.d20Figures div:last-child{padding-top:7px;border-top:1px solid #e4dbd2;margin-top:7px;font-weight:600;font-size:15px}
+.d20Figures div:last-child dd{font-size:17px}
+.d20Panel .d20Note{font-size:12.5px;line-height:1.4;color:#665c53}
+.d20Next{display:flex;align-items:flex-start;gap:8px;margin:12px 0;font-size:13px}
+.d20Next svg{width:17px;height:17px;color:var(--tea20);margin-top:1px}
+.d20Panel b{font-weight:600}
+.d20Policy{border-block:1px solid var(--hair6);font-size:13px;color:#704123}
+.d20Policy summary{min-height:46px;display:flex;align-items:center;justify-content:space-between;gap:10px;list-style:none;padding-block:9px;font-weight:550}
+.d20Policy summary::-webkit-details-marker{display:none}
+.d20Policy summary svg,.d20Policy a svg,.d20Source svg{height:16px;width:16px}
+.d20Policy[open] summary svg{transform:rotate(180deg)}
+.d20Policy p{color:#584f48}
+.d20Policy a,.d20Source{display:inline-flex;align-items:center;justify-content:center;color:var(--tea20);min-height:44px;font-weight:550;gap:5px}
+.d20Gallery{display:flex;align-items:center;gap:7px;padding:11px 0 6px}
+.d20Gallery div{flex:1;min-width:0}
+.d20Gallery small{display:block;margin-top:2px;color:#695f56;font-size:12px}
+.d20Gallery button{border-radius:10px;overflow:hidden;background:#eeeae4}
+.d20Gallery img{height:clamp(44px,13.5vw,56px);width:clamp(44px,13.5vw,56px);object-fit:cover}
+.d20Gallery button:hover img,.d20Gallery button:active img{transform:scale(1.04)}
+.d20Client img{width:100%;height:min(45dvh,390px);object-fit:contain;object-position:center;background:#f7f5f3;border-radius:15px}
+.d20Client figcaption{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:12px}
+.d20Client b{font-size:16px}
+.d20Client small{color:#696159}
+.d20Source{font-size:13px}
+.v6Panel .fixed6.d20Dock{padding-block:9px calc(3px + env(safe-area-inset-bottom));gap:2px;flex-direction:column;align-items:stretch}
+.d20Dock>small{font-size:12.5px;color:#655849;text-align:center;padding-block:0 6px}
+.v6Panel .d20Dock .cta{display:flex;align-items:center;justify-content:center;gap:9px;flex:none;width:100%;margin:0;min-height:47px}
+.d20Actions{display:flex;align-items:stretch;justify-content:center;gap:7px}
+.d20Actions a,.d20Actions button{min-height:43px;min-width:0;display:flex;align-items:center;justify-content:center;gap:5px;font-weight:550;font-size:13px;letter-spacing:-.01em}
+.d20Actions a{color:#216342}
+.d20Actions a:hover,.d20Actions button:hover,.d20Source:hover,.d20Policy a:hover{text-decoration:underline}
+.d20Actions svg{height:16px;width:16px}
+.d20Dock .cta.d20Text{background:#186045;color:white}
+.d20Dock .cta.d20Text:is(:hover,:active){background:#134e38}
+.d20Dock:has([data-back20]){padding-bottom:calc(11px + env(safe-area-inset-bottom))}
+.d20Ref{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;border-radius:12px;background:#eaf5ed;color:#1d603e;font-size:13px;margin-bottom:14px;padding:10px}
+.d20Ref span{display:flex;align-items:center;gap:5px;font-weight:600}
+.d20Ref svg{width:17px;height:17px}
+.d20Ref b{font-size:12px;font-family:ui-monospace,monospace}
+.d20Steps{list-style:none;padding:0;margin:16px 0 12px;border-top:1px solid var(--hair6)}
+.d20Steps li{display:flex;gap:11px;position:relative;padding-top:16px}
+.d20Steps li:not(:last-child):before{content:"";position:absolute;left:10px;top:40px;bottom:-8px;width:1px;background:#dfd8cf;z-index:0}
+.d20Steps svg{position:relative;z-index:1;color:#756f68;background:#fff;box-shadow:0 0 0 4px white;width:20px;height:20px}
+.d20Steps li:first-child svg{color:#22754b}
+.d20Steps [aria-current] b,.d20Steps [aria-current] svg{color:var(--tea20)}
+.d20Steps p{font-size:13px;color:#595048;line-height:1.42;margin-top:3px}
+.d20Local{display:block;padding:11px 0 6px;border-top:1px solid var(--hair6);color:#665d55;font-size:12px}
+@media(max-width:353px){
+ .d20Ref{padding:8px;font-size:12px}.d20Ref b{font-size:11px}
+ .d20Actions a,.d20Actions button{font-size:12px}
+ .d20Gallery{gap:5px}
+ .d20Gallery b{font-size:13px}
+ .d20Figures div:last-child{font-size:14px}
+ .d20Piece small{font-size:12px}
+}
+@media(max-height:730px){
+ .v6Panel.panel-deposit .sheetHead{padding-block:0 2px}
+ .v6Panel.panel-deposit .sheetHead h2{font-size:24px}
+ .v6Panel .scroll6.d20Panel{padding-block:9px 3px}
+ .d20Piece img{width:52px;height:52px}
+ .d20Panel dl.d20Figures{margin:8px 0 5px;padding:7px 10px;font-size:13px}
+ .d20Figures div+div{margin-top:2px}
+ .d20Figures div:last-child{margin-top:4px;padding-top:4px;font-size:14px}
+ .d20Figures div:last-child dd{font-size:16px}
+ .d20Panel .d20Note{font-size:12px}
+ .d20Next{margin:8px 0}
+ .d20Policy summary{min-height:44px;padding-block:6px}
+ .d20Gallery{padding:7px 0 4px}
+ .d20Gallery img{width:45px;height:45px}
+ .v6Panel .fixed6.d20Dock{padding-top:6px}
+ .v6Panel .d20Dock .cta{min-height:44px}
+ .d20Dock>small{padding-bottom:3px;font-size:12px}
+ .d20Ref{margin-bottom:10px}
+ .d20Steps{margin:10px 0}
+ .d20Steps li{padding-top:12px}
+ .d20Actions a,.d20Actions button{min-height:40px}
+}
+@media(max-height:495px){
+ .v6Panel.panel-deposit .body .scroll6.d20Panel{overflow:visible;flex:none}
+}
+
+/* Match each metal with both figures, including on small supported phones. */
+.chooseDeposit36 .depositMetals36 .totals37{margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
+.chooseDeposit36 .totals37 strong{display:block}
+.chooseDeposit36 .depositMetals36 .totals37 small{color:#246143;font-weight:550}
+.chooseDeposit36 .depositMetals36 .metal36,.chooseDeposit36 .depositMetals36 button svg{flex:none}
+.chooseDeposit36 .afterPick36{line-height:1.5;margin-top:11px}
+.d20Panel .d20Next b{display:block;margin-bottom:1px}
+.d20Panel .d20Next svg,.d20Panel .d20Policy svg,.d20Dock .d20Actions svg{flex:none}
+.d20Panel .d20Request{padding-block:3px 6px}
+.d20Panel .d20Request dd{min-width:0}
+.d20Progress .d20Request{border-top:1px solid var(--hair6);padding-block:9px 6px}
+.d20Panel .d20Note b{color:#75451f}
+.d20Actions button,.d20Actions a{line-height:1.25}
+@media(max-width:360px){
+ .chooseDeposit36 .depositMetals36 button{gap:8px;padding-inline:10px}
+ .chooseDeposit36 .depositMetals36 .totals37 strong{font-size:15px}
+ .chooseDeposit36 .depositMetals36 .metal36{height:23px;width:23px}
+ .d20Dock .d20Actions{gap:4px}
+ .d20Dock .d20Actions a,.d20Dock .d20Actions button{gap:4px;font-size:12px}
+}
+@media(max-height:670px){
+ .d20Panel .d20Next{margin-block:7px}
+ .d20Panel .d20Next p{font-size:12.5px;line-height:1.35}
+ .chooseDeposit36 .afterPick36{margin-top:9px}
+}
+
+/* On short devices keep the refund summary above the fixed payment actions. */
+@media (min-height:481px) and (max-height:640px){
+ dialog[open].v6Panel.panel-deposit{max-height:min(94dvh,calc(100dvh - env(safe-area-inset-top) - 10px))}
+}

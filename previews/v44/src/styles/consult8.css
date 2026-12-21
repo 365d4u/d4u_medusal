@@ -1,0 +1,162 @@
+/* Customer contact and reviewed design brief */
+.v6Panel .consult8{padding-bottom:calc(9px + env(safe-area-inset-bottom))}
+.consult8 .identity6 img{width:54px;height:56px}
+.consult8 .identity6 strong{font-size:17px}
+.consult8 .identity6 small{line-height:1.36;margin-top:2px}
+.consult8 .draft6{font-size:14px;line-height:1.4;margin:14px 0 16px;padding:12px 14px;border-radius:5px 16px 16px;background:#f7f4ef}
+.consult8 .draft6 small{margin-top:7px;line-height:1.2;color:#725335}
+.consult8 .resume8{width:100%;font-size:13px;font-weight:600;padding:8px 10px;margin:-6px 0 12px;border-radius:12px;min-height:44px;justify-content:flex-start;background:#fff9f1;color:#664227;box-shadow:inset 0 0 0 1px #ebdecc}
+.resume8 svg{width:17px;flex:none}
+.resume8 svg:last-child{margin-left:auto}
+.team8{font-size:13.5px;font-weight:650;display:flex;align-items:center;gap:12px;letter-spacing:-.012em;margin-bottom:9px;white-space:nowrap}
+.team8:before,.team8:after{content:"";height:1px;background:var(--hair6);flex:1}
+:is(.consult8,.consultDock8) .via6{padding:10px 4px;gap:6px;line-height:1.27;border-radius:16px}
+:is(.consult8,.consultDock8) .via6 span{width:36px;height:36px;border-radius:12px}
+:is(.consult8,.consultDock8) .local6{margin-top:8px;line-height:1.34}
+.quoteSteps8{display:flex;align-items:flex-start;gap:8px;margin-top:15px;color:#5c452e;font-size:13px;line-height:1.44;padding:12px 13px;background:#fcf5ed;border-radius:14px}
+.quoteSteps8 p{margin-top:3px}
+.quoteSteps8 strong{font-weight:650;color:#442e1d}
+.quoteSteps8 svg{flex:none;width:17px;height:17px;margin-top:1px}
+.consult8 .contactLinks6{margin-top:13px}
+.v6Panel .consult8 .line6,.v6Panel .briefReview8 .line6{font-size:14px;min-height:46px}
+.contactFallback8,.previewText8{border-top:1px solid var(--hair6)}
+.contactFallback8 summary,.previewText8 summary{font-size:13px;font-weight:500;color:#655c55;min-height:44px;line-height:1.25;padding:10px 0;gap:10px}
+.previewText8 summary{font-size:14px;font-weight:600;color:var(--ink6)}
+.contactFallback8 summary svg,.previewText8 summary svg{width:18px;height:18px;flex:none}
+.contactFallback8 summary svg,.previewText8 summary svg:last-child{margin-left:auto}
+.contactFallback8[open] summary svg,.previewText8[open] summary svg:last-child{transform:rotate(180deg)}
+.contactFallback8 dl,.briefReview8 .contactFallback8 dl{margin:0 0 10px;font-size:13px;line-height:1.4}
+.contactFallback8 dl>div{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:5px 0}
+.v6Panel .contactFallback8 :is(dt,dd){margin:0;font-size:inherit}
+.contactFallback8 dt{color:var(--text6)}
+.contactFallback8 dd{font-weight:600;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.previewText8 p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.44;padding:11px 13px;margin:0 0 12px;background:var(--soft6);color:#50483e;border-radius:13px}
+.briefActions8,.photo8{display:flex;align-items:center;justify-content:space-between;gap:9px}
+.briefActions8{margin-top:-8px}
+.briefActions8 b{font-size:15px;line-height:1.23;font-weight:600}
+.briefActions8 button{min-height:42px;color:#704627;font-weight:600;font-size:13px;gap:6px;flex:none}
+.briefActions8 button svg{width:16px}
+.briefReview8 .briefItem{padding:9px 0}
+.briefReview8 .briefItem img{height:51px;width:51px}
+.brief .fields8{display:grid;grid-template-columns:minmax(0,32%) minmax(0,1fr);gap:9px 13px;margin:14px 0 15px;line-height:1.4}
+.fields8 dd,.fields8 dt{margin:0;font-size:13px}
+.fields8 dd{font-weight:550}
+.briefReview8 .downloadStatus:empty{display:none}
+.briefReview8 .downloadStatus:not(:empty){margin:0 0 12px}
+.photo8{font-size:13px;background:var(--soft6);padding:9px;border-radius:13px;margin-bottom:12px}
+.photo8 img,.photo8 svg{width:45px;height:45px;object-fit:cover;border-radius:9px;flex:none}
+.consultDock8{flex:none;padding:10px var(--g6) calc(13px + env(safe-area-inset-bottom));border-top:1px solid var(--hair6);background:#fff}
+.v6Panel .scroll6.briefReview8{padding-bottom:2px}
+#fileArea{gap:9px}
+#fileArea:empty{display:none}
+#fileArea button{flex:none;min-height:44px}
+#fileArea small{color:var(--text6)}
+@media(max-height:700px),(max-width:350px){
+ .consult8 .draft6{font-size:13px;padding:10px 11px;margin:11px 0 13px}
+ .consult8 .identity6 img{width:46px;height:47px}
+ .consult8 .identity6 strong{font-size:16px}
+ .team8{margin-bottom:6px;font-size:13px}
+ :is(.consult8,.consultDock8) .channels6{gap:7px}
+ :is(.consult8,.consultDock8) .via6{font-size:12px;padding:8px 1px;gap:5px}
+ :is(.consult8,.consultDock8) .via6 span{width:33px;height:33px}
+ :is(.consult8,.consultDock8) .local6{font-size:11.5px;margin-top:6px}
+ .quoteSteps8{font-size:12.5px;padding:10px 11px;margin-top:11px;gap:7px}
+ .v6Panel .consult8 .line6{font-size:13px}
+ .consultDock8{padding-block:6px calc(9px + env(safe-area-inset-bottom))}
+ .v6Panel.panel-ask .sheetHead h2{font-size:24px}
+ .fields8 dd,.fields8 dt,.v6Panel .contactFallback8 dl{font-size:12.5px}
+ #fileArea img{width:48px;height:48px}
+}
+@media(max-height:480px){
+ :is(.consult8,.consultDock8) .via6{flex-direction:row;justify-content:center;min-height:44px}
+ :is(.consult8,.consultDock8) .via6 span{height:23px;width:23px;border-radius:8px}
+ :is(.consult8,.consultDock8) .via6 svg{height:17px;width:17px}
+ .team8{margin-bottom:4px;font-size:12.5px}
+ .consult8 .draft6{margin-block:6px;padding-block:7px}
+ .consult8 .draft6 small{display:inline-flex}
+ .v6Panel .scroll6.consult8{padding-top:7px}
+}
+.briefSubmit8{position:sticky;bottom:0;z-index:1;background:var(--paper,#fff);padding:10px 0 calc(9px + env(safe-area-inset-bottom));box-shadow:0 -8px 10px var(--paper,#fff)}
+.body .briefSubmit8 .cta{margin-top:0;border-radius:30px}
+.briefSubmit8 #briefMsg:not(:empty){margin-bottom:8px;font-size:13px}
+#brief :is(input,select,textarea){scroll-margin-block:95px}
+.longBrief8{color:#63482e;font-size:13px;margin:12px 0}
+@media(max-height:400px){.briefSubmit8{position:static}}
+/* Quick product questions. Keep contact methods anchored even on short screens. */
+.v6Panel .scroll6.quickSheet9{padding-bottom:6px;scroll-padding-block:14px}
+.quickSheet9 .identity6>div{min-width:0}
+.quickSheet9 .identity6 strong{overflow-wrap:anywhere}
+.timing9{display:flex;align-items:flex-start;gap:7px;margin:11px 0 14px;line-height:1.4;font-size:12.5px;color:#69523c}
+.timing9 svg{flex:none;width:16px;height:16px;margin-top:1px}
+.quickOptions9{padding-top:1px}
+.intents9,.quickRow9{display:grid;gap:7px;grid-template-columns:1fr 1.22fr .87fr}
+.intents9 button{background:#f5f3f0;min-height:42px;font-weight:600;font-size:13px;border-radius:24px;padding:4px;line-height:1.2;color:#554f48;text-align:center}
+.intents9 button[aria-pressed=true]{background:#1c1916;color:#fff}
+.quickRow9{margin-top:10px;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.body .quickRow9 label{margin:0;display:flex;align-items:center;justify-content:space-between;position:relative;min-width:0;min-height:44px;gap:4px;border:1px solid #dfd9d2;border-radius:13px;padding:0 11px;font-size:13px;font-weight:550;line-height:1.2}
+.quickRow9 label:focus-within{outline:2px solid #a46f44;outline-offset:1px}
+.quickRow9 label>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.quickRow9 label>svg{width:16px;height:16px;flex:none;color:#755238}
+.quickRow9 :is(select,input){position:absolute;inset:0;opacity:0;display:block;width:100%;min-width:0;max-width:100%;height:100%;margin:0;padding:0;font-size:16px;cursor:pointer}
+.quickRow9 input::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;cursor:pointer}
+.quickMeta9,.briefStatus9{display:flex;align-items:center;justify-content:space-between;gap:5px;min-height:32px;font-size:12px;color:var(--text6);line-height:1.35}
+.quickMeta9 button,.briefStatus9 button{font-size:12.5px;font-weight:650;color:#77482a;min-height:34px;min-width:48px;justify-content:flex-end;flex-shrink:0}
+.quickSheet9 .draft6{margin:3px 0 10px}
+.quickSheet9 .draft6:has(+.resume8){margin-bottom:16px}
+.quickSheet9 .resume8{margin-bottom:4px}
+.quickSheet9 .contactLinks6{margin-top:3px}
+.quickSheet9 .quoteSteps8{margin:2px 0 11px;padding:11px 12px}
+.reply9{text-align:center;font-size:12px;line-height:1.3;color:#665544}
+.consultDock8{display:flex;flex-direction:column;box-shadow:0 -7px 14px #24180906}
+.consultDock8 .team8{order:-1;margin-bottom:3px}
+.consultDock8 .reply9{margin-bottom:10px}
+.consultDock8 .via6{flex-direction:row;min-height:52px;gap:6px;padding:6px 4px;font-size:13px;border-radius:15px}
+.consultDock8 .via6 span{width:28px;height:28px;border-radius:10px;flex:none}
+.consultDock8 .via6 span svg{width:19px;height:19px}
+.consultDock8 .channels6{grid-template-columns:1fr 1.25fr 1fr;gap:7px}
+.briefStatus9{border-bottom:1px solid var(--line);padding:0 0 6px;min-height:45px}
+.briefStatus9 button{min-height:42px}
+.briefStatus9+ h3{margin-top:13px}
+#brief .attach9{display:block;font-size:13px;line-height:1.45;font-weight:400;margin-top:4px;color:#716052}
+#brief .timing9{font-size:13px;margin-top:9px}
+#brief input[type="date"]{appearance:none;-webkit-appearance:none;min-height:50px;max-width:100%;line-height:1.3}
+#brief input[type="date"]::-webkit-date-and-time-value{text-align:left}
+.designPath.resumeDesign9 b{color:#805033}
+.designPath.resumeDesign9 small{max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.designPath.resumeDesign9 span{min-width:0}
+@media(max-width:388px){
+ .consultDock8 .via6{gap:4px;font-size:12px;min-height:49px}
+ .consultDock8 .via6 span{width:25px;height:25px;border-radius:9px}
+ .consultDock8 .via6 span svg{width:18px;height:18px}
+ .consultDock8 .channels6{gap:6px}
+ .body .quickRow9 label{font-size:12px;padding:0 8px}
+ .intents9{gap:5px}
+ .intents9 button{font-size:12px}
+}
+@media(max-height:710px),(max-width:350px){
+ .v6Panel .scroll6.quickSheet9{padding-top:11px}
+ .quickSheet9 .timing9{margin-block:8px 10px;font-size:12px;gap:5px}
+ .quickSheet9 .draft6{margin-block:2px 8px}
+ .quickSheet9 .draft6 small{margin-top:4px}
+ .quickRow9{margin-top:8px}
+ .intents9 button{min-height:38px}
+ .consultDock8 .reply9{font-size:11.5px;margin-bottom:7px}
+ .consultDock8 .team8{margin-bottom:1px}
+}
+@media(max-width:350px){
+ .consultDock8 .via6{font-size:11.5px;gap:3px;padding-inline:1px;min-height:44px}
+ .consultDock8 .via6 span{height:22px;width:22px;border-radius:8px}
+ .consultDock8 .via6 span svg{width:15px;height:15px}
+ .consultDock8 .channels6{grid-template-columns:1fr 1.35fr 1fr;gap:4px}
+ .intents9 button{font-size:11.5px}
+}
+@media(max-height:480px){
+ .consultDock8 .team8{display:none}
+ .consultDock8 .via6{min-height:42px}
+ .consultDock8 .reply9,.consultDock8 .local6{font-size:11.5px;margin-block:0 4px}
+ .consultDock8 .local6{margin-block:4px 0}
+}
+.body .quickSheet9 label.askFit9{margin:16px 0 12px}
+.askFit9 small{font-size:12px;font-weight:400;color:var(--text6)}
+.body .quickSheet9 label.askFit9 input.field{border-radius:13px;border:1px solid #dcd4c9;background:#fff;min-height:46px}
+.quickSheet9 .draft6 p{overflow-wrap:anywhere}

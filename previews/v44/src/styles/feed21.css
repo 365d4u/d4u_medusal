@@ -1,0 +1,86 @@
+/* The image itself is the entrance. Only illustrations, distinct angles and
+   client material need a cue, leaving most jewelry completely unobstructed. */
+.pin .mediaBadge21{
+ position:absolute;z-index:1;left:9px;top:9px;pointer-events:none;
+ padding:5px 9px;border-radius:8px;color:#fff;background:rgb(20 17 17 / 76%);
+ font:550 11px/1.1 DM,Arial,sans-serif;letter-spacing:-.008em;
+ -webkit-backdrop-filter:blur(9px);backdrop-filter:blur(9px)
+}
+.pin[data-view=sketch] .pinPhoto{background:#faf3e6}
+.pin[data-view=sketch] .mediaBadge21{color:#fff8ee;background:#543c2df0}
+.pin[data-view=study] .pinPhoto{background:#191a1e}
+.pin:is([data-view=study],[data-view=sketch]) .pinPhoto img{
+ top:11%;height:89%;object-fit:cover;mask-image:linear-gradient(transparent,#000 10%)
+}
+.pin.clientPin21{container-type:inline-size}
+.pin.clientPin21 .pinPhoto{background:#171413}
+.pin.clientPin21 .pinText{padding:6px 3px 0}
+.pin.clientPin21 .pinText h3{
+ display:flex;align-items:center;min-height:20px;
+ font-size:clamp(13px,7.85cqi,16px);font-weight:600;line-height:1.2;letter-spacing:-.026em
+}
+.pin.clientPin21 .pinText span{
+ display:flex;align-items:center;gap:3px;min-height:27px;
+ color:#784922;font-size:clamp(11.5px,6.95cqi,14px);font-weight:550;letter-spacing:-.015em
+}
+.pin.clientPin21 .pinText span svg{width:1.08em;height:1.08em;stroke-width:2}
+.pin[data-view=video] .playPin{z-index:1}
+@media(max-width:359px){
+ .pin .mediaBadge21{top:7px;left:7px;padding:4px 7px;font-size:10.5px;border-radius:7px}
+}
+@media(min-width:921px){
+ .pin .mediaBadge21{top:11px;left:11px;font-size:12px;padding:6px 10px}
+}
+@media(prefers-reduced-motion:reduce){
+ .pin .pinPhoto img,.pin .pinPhoto video{transition:none}
+ .pin a:hover .pinPhoto img{transform:none}
+}
+
+/* The main bar stays within reach. Design actions live in Explore and Me. */
+:root{--dock:calc(60px + env(safe-area-inset-bottom))}
+.bottomNav.dock21{grid-template-columns:repeat(4,minmax(0,1fr));padding-top:4px}
+.bottomNav.dock21 a{gap:2px}
+.bottomNav.dock21 a i{height:28px}
+.head10 .start21{
+ border-radius:30px;min-height:42px;padding:0 15px;background:var(--dark);
+ color:#fff;gap:5px;letter-spacing:-.01em;flex:none
+}
+.head10 .start21 svg{stroke-width:2}
+.profile .head10,.explore10 .head10{gap:8px;flex-wrap:wrap}
+.profile .head10 h1{font-size:clamp(33px,8.5vw,48px)}
+.collections21{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:24px}
+.collections21 a{
+ display:flex;align-items:center;gap:12px;border-radius:14px;
+ padding:8px 12px 8px 8px;background:#f7f4ef
+}
+.collections21 img{width:54px;border-radius:9px;aspect-ratio:1;object-fit:cover}
+.collections21 a>span{font-weight:600;line-height:1.25;letter-spacing:-.02em}
+.collections21 a>svg{margin-left:auto;width:16px;color:#725745}
+.studioLinks21{
+ display:flex;align-items:center;justify-content:center;gap:8px 22px;
+ flex-wrap:wrap;margin-top:20px;padding-top:12px;border-top:1px solid var(--line)
+}
+.studioLinks21 a{
+ display:inline-flex;gap:7px;align-items:center;justify-content:center;
+ font-size:13px;font-weight:550;line-height:1.22;min-height:44px;color:#51493f
+}
+.studioLinks21 a svg{height:18px;width:18px;stroke-width:1.65}
+@media(max-width:620px){
+ .collections21 a{font-size:13px;gap:7px;padding:6px 7px 6px 6px}
+ .collections21 a>svg{width:14px}
+ .collections21 img{width:42px}
+ .studioLinks21{gap:6px;align-items:stretch}
+ .studioLinks21 a{flex:1;flex-direction:column;gap:7px;font-size:12px;min-height:55px;text-align:center}
+}
+@media(max-width:360px){
+ .collections21{gap:7px}
+ .collections21 img{width:36px}
+ .collections21 a{gap:6px;font-size:12px}
+ .collections21 a>svg{width:12px}
+ .studioLinks21 a{font-size:11px}
+ .head10 .start21{font-size:12px;padding-inline:11px}
+}
+@media(hover:hover){
+ .collections21 a:hover{background:#efe9e2}
+ .studioLinks21 a:hover,.pin.clientPin21 a:hover .pinText span{text-decoration:underline;text-underline-offset:3px}
+}

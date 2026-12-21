@@ -1,0 +1,75 @@
+/* The title and price both lead to the same panel. Restrict the title's
+   hit area to its row, especially above the separate delivery control. */
+.viewer .deck36 .floatInfo h1 button{position:relative}
+.viewer .deck36 .floatInfo h1 button:after{inset:-3px 0 0}
+.viewer .deck36 .priceLink43{
+ position:relative;pointer-events:auto;width:100%;text-align:left;min-height:23px;
+ padding:2px 0 1px;align-items:center;cursor:pointer
+}
+.viewer .deck36 .priceLink43:focus-visible{outline:2px solid #ffdfbd;outline-offset:1px;border-radius:4px}
+.viewer .deck36 .priceLink43:active{opacity:.7}
+.viewer .deck36 .floatInfo:has([data-act^="message:"]) .priceLink43{touch-action:none;user-select:none;-webkit-user-select:none}
+.viewer .deck36 .metalCue43,.viewer .deck36 .floatInfo h1 .detailsTag18:has(small){
+ display:inline-flex;align-items:center;gap:2px;white-space:nowrap;
+ color:#ffe1bb;font:600 12.5px/1.28 DM,Arial,sans-serif;letter-spacing:-.01em
+}
+.viewer .deck36 .metalCue43 svg,.viewer .deck36 .floatInfo h1 .detailsTag18:has(small) svg{
+ width:14px;height:14px;color:inherit;stroke-width:2.35
+}
+.viewer .deck36 .floatInfo h1 .detailsTag18 small{font:inherit}
+.viewer .deck36 .floatInfo h1 .detailsTag18:has(small){margin-top:4px;gap:3px}
+.viewer .deck36 .eta42{min-height:29px;align-items:center;padding-bottom:1px}
+@media(max-width:359px){
+ .viewer .deck36 .metalCue43,.viewer .deck36 .floatInfo h1 .detailsTag18:has(small){font-size:11.5px}
+ .viewer .deck36 .priceLink43{gap:0 4px}
+ .viewer .deck36 .floatInfo h1 .detailsTag18:has(small){margin-top:1px}
+ .viewer .deck36 .metalCue43 svg{width:12px}
+ .viewer .deck36 .eta42{min-height:26px}
+}
+/* Enlarge the actual photo inside the options sheet, keeping the finish
+   control and the purchase intent in place. */
+.stock19 .stockThumb43{
+ display:block;position:relative;flex:none;background:#101010;width:80px;
+ height:72px;border-radius:13px;overflow:hidden;cursor:zoom-in;padding:0
+}
+.stock19 .stockThumb43 i{
+ display:grid;place-items:center;width:22px;height:22px;position:absolute;bottom:4px;
+ right:4px;color:white;background:#121212b0;border-radius:12px
+}
+.stock19 .stockThumb43 i svg{width:14px;height:14px}
+.stock19 .identity6 .stockThumb43 img{border-radius:inherit;width:100%;height:100%;display:block;object-fit:cover}
+.stock19 .stockThumb43[aria-expanded=true]{width:100%;height:clamp(155px,30dvh,330px);cursor:zoom-out}
+.stock19 .stockThumb43[aria-expanded=true] img{object-fit:contain}
+.stock19 .stockThumb43[aria-expanded=true] i{width:30px;height:30px;top:6px;right:6px;border-radius:20px}
+.stock19 .summarySku36:has([aria-expanded=true]){position:relative}
+.stock19 .identity6:has([aria-expanded=true]){flex-wrap:wrap;gap:10px}
+.stock19 .identity6:has([aria-expanded=true])>div{padding-right:82px}
+.stock19 .summarySku36:has([aria-expanded=true])>strong{position:absolute;bottom:5px;right:0}
+.stock19 .optsNote8 [data-shown43]{text-align:right;line-height:1.2;text-wrap:balance}
+.stock19 .optsNote8 b{flex-shrink:0}
+.verify42 .opts8:has([data-tone8]:not([data-tone8="3"])[aria-pressed="true"]) [data-shown43]{color:#90521d;font-weight:560}
+@media(max-width:359px),(max-height:635px){
+ .stock19 .stockThumb43{width:60px;height:57px}
+ .stock19 .identity6{gap:9px}
+ .stock19 .optsNote8 [data-shown43]{font-size:11px;max-width:48%}
+}
+
+.viewer .deck36 .priceLink43{justify-content:flex-start}
+.viewer .deck36 .floatInfo h1 .detailsTag18 small{color:inherit}
+@media(max-height:680px){
+ dialog .scroll6.verify42{padding-top:7px}
+ dialog .verify42 .summarySku36{margin-bottom:6px}
+ dialog .verify42 .verifyNotice42{font-size:12.5px;padding:7px 9px;line-height:1.25;margin:5px 0 11px}
+ dialog .verify42 .verifyCaption42{font-size:13px;margin-bottom:8px}
+ dialog .verify42 .opts8{gap:7px}
+ dialog .verify42 .metalChoice18{gap:5px}
+ dialog .verify42 .shades8 button{height:56px;gap:5px;font-size:10.8px}
+ dialog .verify42 .shades8 button i{width:21px;height:21px}
+ dialog .verify42 .optsNote8{margin-top:2px}
+ dialog .verify42 .optsNote8 [data-shown43]{max-width:46%}
+}
+
+.viewer .deck36 .made43{font:550 11.5px/1.2 DM,Arial,sans-serif;letter-spacing:.005em;display:inline-flex;align-items:center;gap:5px;color:#fff6eb}
+.viewer .deck36 .made43:before{content:"";width:6px;height:6px;border-radius:50%;background:#ffd1a2}
+.viewer .deck36 .floatInfo h1 .detailsTag18 small{opacity:1}
+.channelBody41 .messagePreview41{text-wrap:pretty}

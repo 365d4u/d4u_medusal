@@ -1,0 +1,27 @@
+/* One price difference next to the earlier delivery date. Keep the radio,
+   carrier name and full shipping fee aligned as the selection changes. */
+.faster43{
+ display:block;width:fit-content;max-width:100%;margin-top:4px;padding:2px 6px;
+ font:600 11.5px/1.25 DM,Arial,sans-serif;border-radius:6px;
+ color:#594e45;background:#f4f1ed;font-variant-numeric:tabular-nums
+}
+.faster43 i{font-style:normal;white-space:nowrap}
+.faster43 i[hidden]{display:none}
+.faster43.smallDelta43{background:#ffead1;color:#7a3e0c}
+.ck9-quotes label:has(input:checked) .faster43{color:#145941;background:transparent;padding-inline:0}
+.ck9-quotes .faster43{margin-left:-22px}
+.ck8-choices.ck9-quotes label{align-items:flex-start}
+.ck8-choices.ck9-quotes label:has(input:focus-visible){outline:2px solid #76573e;outline-offset:2px}
+#ck43-merged{
+ display:grid;gap:2px;padding:9px 12px;margin-bottom:10px;border-radius:12px;
+ background:#faf2e8;color:#624328;font:500 12.5px/1.35 DM,Arial,sans-serif
+}
+#ck43-merged strong{font-size:13px;font-weight:650}
+@media(max-width:355px),(max-height:660px){
+ .faster43{font-size:11px;margin-top:3px;padding:2px 5px}
+ .ck8-choices.ck9-quotes{gap:6px}
+ .ck8-choices.ck9-quotes label{padding:7px 8px;font-size:13px}
+ .ck8-choices.ck9-quotes strong{top:7px;right:8px}
+ #ck43-merged{margin-bottom:7px;padding:7px 10px}
+}
+.ck9-quotes .faster43{max-width:none;white-space:nowrap}

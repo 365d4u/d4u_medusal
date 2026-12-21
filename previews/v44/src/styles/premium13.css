@@ -1,0 +1,28 @@
+/* Reuse the contact sheet for a custom version of either catalog type. */
+.premium13 .premiumChoices13{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-bottom:13px
+}
+.premiumChoices13 button{
+ min-height:45px;border-radius:13px;padding:5px 3px;background:white;
+ border:1px solid #ded6ce;color:#3a302a;justify-content:center;text-align:center;
+ font-size:13.5px;font-weight:600;line-height:1.2;letter-spacing:-.018em;text-wrap:balance
+}
+.premiumChoices13 button[aria-pressed=true]{background:#211d19;border-color:#211d19;color:white}
+.premiumChoices13 button:focus-visible,.premium13 .idea10 input:focus-visible{outline:2px solid #995f37;outline-offset:1px}
+.premium13 .prompt11{margin-top:13px;margin-bottom:10px}
+.premium13 .identity6 small{color:#7c512e}
+@media(max-height:710px),(max-width:370px){
+ .premium13 .premiumChoices13{gap:6px;margin-bottom:10px}
+ .premiumChoices13 button{font-size:13px;min-height:44px}
+ .premium13 .prompt11{margin-block:10px 7px}
+ .panel-premium .contactDock12 .channels6{grid-template-columns:1fr 1.27fr 1fr;gap:5px}
+ .panel-premium .contactDock12 .via6{flex-direction:row;gap:4px;min-height:48px;padding:6px 1px;font-size:12px}
+ .panel-premium .contactDock12 .via6 span{width:22px;height:22px;border-radius:8px}
+ .panel-premium .contactDock12 .via6 svg{width:15px;height:15px}
+}
+@media(max-width:335px){
+ .panel-premium .contactDock12 .via6{font-size:11.5px}
+}
+@media(min-height:481px) and (max-height:710px){
+ dialog[open].v6Panel.panel-premium{max-height:93dvh}
+}

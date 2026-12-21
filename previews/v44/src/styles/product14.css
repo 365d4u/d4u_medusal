@@ -1,0 +1,120 @@
+/* Close to the price, the basis describes what the estimate covers. */
+.compare13.custom14{margin-top:8px}
+.custom14 .caption13{gap:7px;margin:0 0 3px;justify-content:flex-start;flex-wrap:wrap}
+.custom14 .caption13 small{letter-spacing:-.012em}
+.custom14 .caption13 b{font-size:13.5px}
+.custom14 .caption13 .helpMetal14,.premium14,.optionRow14 button,.backStock14,.learn14 summary{display:inline-flex;align-items:center;gap:3px;min-height:36px;letter-spacing:-.01em;font-size:12.5px;font-weight:550}
+.custom14 .caption13 .helpMetal14{margin-left:auto;min-height:32px;color:var(--highlight)}
+.custom14 .helpMetal14 svg,.premium14 svg,.optionRow14 button svg,.backStock14 svg,.learn14 summary svg{width:15px;height:15px;flex:none}
+.compare13 .basis13{font-size:13px;margin:8px 0 0;letter-spacing:-.01em}
+.compare13.custom14 .premium14,.v6Panel .premium14{font-size:12.5px;font-weight:500;color:var(--highlight,#864e25)}
+.viewFoot .custom14 .premium14{color:#e6c5a0}
+.viewer .viewFoot .custom14+.watchActions{margin-top:2px}
+.custom14 .tier13{gap:7px}
+.custom14 .tier13 .swatch13{box-shadow:none;background:none;border:1px solid var(--edge);border-radius:50%}
+.custom14 .tier13 .swatch13{border-color:#8e8881}
+.custom14 .tier13[aria-pressed=true] .swatch13{background:var(--highlight);border-color:var(--highlight)}
+.v6Panel .custom14 .tier13[aria-pressed=true] .swatch13 svg{color:white}
+.optionSheet14 .tier13 .swatch13{background:none;border:1px solid #b0aaa5}
+.optionSheet14 .tier13[aria-pressed=true] .swatch13{background:#925726;border-color:#925726}
+.optionSheet14 .tier13[aria-pressed=true] .swatch13 svg{color:white}
+.v6Panel .quickSheet12 .terms14{font-size:12.5px;color:#7e4a26;margin:0 0 12px;line-height:1.35}
+.v6Panel .quickSheet12:has(.terms14) .identity6{margin-bottom:9px}
+.v6Panel .guide14{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.guide14>div{padding:12px;background:#f7f5f2;border-radius:13px;line-height:1.35}
+.guide14 b{font-size:14px;font-weight:600}
+.guide14 b:before{content:'';display:block;margin:0 0 7px;width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,#996331,#f1c888 33%,#fff4c6 48%,#c68b46 71%,#e9c191);box-shadow:inset 0 0 0 1px #4f2f1710}
+.guide14>div+div b:before{background:linear-gradient(135deg,#78818f,#e5ecf1 31%,#fff 45%,#a2abb0 73%,#ced6de)}
+.v6Panel .guide14 p,.v6Panel .finish14{font-size:13px;line-height:1.45;color:#554e48;margin:5px 0 0}
+.v6Panel .finish14{margin:13px 0}
+.finish14 b{color:#221e1a;display:block;font-size:14px;font-weight:600;margin-bottom:3px}
+.metals14 .identity6{margin-bottom:16px}
+.metals14 .compare13{padding-top:8px;border-top:1px solid #ece6dd}
+.metals14 .compare13 .caption13{margin:6px 0 9px;justify-content:space-between}
+.readyChoices14 .variant14{font-size:13px;color:#ddd5cd;margin:5px 0 1px;line-height:1.35;letter-spacing:-.008em}
+.readyChoices14 .optionRow14{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap}
+.readyChoices14 .optionRow14 button{color:#f5c698}
+.readyChoices14 .optionRow14 .checkSpec11{color:#ded7d1}
+.viewer .readyChoices14+.stock8{border-top:1px solid #fff2}
+.viewer .viewFoot .readyChoices14~.opts8{margin-bottom:5px}
+.details11 .readyChoices14 .variant14{color:#54473d}
+.details11 .readyChoices14 .optionRow14 button{color:#80431c}
+.details11 [data-amount]{font-size:17px;font-weight:650;color:#171513}
+.details11 .price11 i{font-style:normal}
+.details11 .readyChoices14 .premium14{margin-top:-3px}
+.optionSheet14 .compare13{margin-top:14px}
+.optionSheet14 .compare13 .caption13{margin-bottom:8px}
+.learn14{display:flex;flex-wrap:wrap;gap:0 12px;justify-content:space-between;align-items:center}
+.learn14 details[open]{width:100%}
+.learn14 summary{color:#834315;cursor:pointer;list-style:none}
+.learn14 summary::-webkit-details-marker{display:none}
+.learn14 details[open] summary svg{transform:rotate(180deg)}
+.learn14 details[open] summary{min-height:43px}
+.learn14 .premium14,.learn14 summary{font-size:12px;min-height:39px;gap:2px}
+.optionSheet14 .quoted14{font-weight:600;font-size:13px;margin:9px 0}
+.optionSheet14 .prompt11{margin:0 0 7px}
+.panel-options .backStock14{justify-content:center;font-size:13px;color:#302820;align-self:center;font-weight:600;width:100%}
+.panel-options .contactDock12{padding-bottom:calc(5px + env(safe-area-inset-bottom))}
+.v6Panel.panel-options[open],.v6Panel.panel-metals[open]{max-height:min(92dvh,850px)}
+#hits .search14 .openPhoto{flex:none;border-radius:10px;overflow:hidden}
+#hits .search14 .searchTitle14{display:block;text-align:left;padding:0;min-height:0;width:100%}
+#hits .search14 .searchRates13{margin-top:1px;gap:2px 10px}
+#hits .search14 .searchRates13 a{display:flex;gap:3px;align-items:center;min-height:32px}
+#hits .search14 .searchRates13 svg{width:12px;height:12px;color:#9a7559}
+#hits .search14 .stockSearch13{color:#514a43}
+:is(.optionRow14 button,.premium14,.helpMetal14,.backStock14):hover{text-decoration:underline;text-underline-offset:3px}
+@media(max-width:380px){
+ .custom14 .caption13{gap:5px}
+ .custom14 .caption13 .helpMetal14,.custom14 .caption13 b,.readyChoices14 .optionRow14 button{font-size:12px}
+ .custom14 .caption13 small{font-size:10.5px;padding-inline:4px}
+ .learn14{gap:0 5px}
+ .learn14 .premium14,.learn14 summary{font-size:11.5px;letter-spacing:-.025em}
+ .custom14 .tier13{gap:4px}
+}
+@media(max-height:739px),(max-width:350px){
+ .compare13.custom14{margin-top:4px}
+ .compare13 .basis13{margin-top:6px;font-size:12.5px}
+ .custom14 .caption13 .helpMetal14,.premium14,.optionRow14 button{min-height:32px}
+ .viewer .readyChoices14+.stock8 .under9 button{min-height:32px}
+ .viewer .compare13 .caption13 .helpMetal14{min-height:29px}
+ .panel-options .contactDock12 .channels6{grid-template-columns:1fr 1.26fr 1fr;gap:5px}
+ .panel-options .contactDock12 .via6{flex-direction:row;gap:4px;padding:5px 0;min-height:48px;font-size:12px}
+ .panel-options .contactDock12 .via6 span{width:22px;height:22px;border-radius:8px}
+ .panel-options .contactDock12 .via6 svg{width:15px;height:15px}
+ .optionSheet14 .prompt11{font-size:13px}
+}
+@media(max-width:350px){
+ .custom14 .caption13 .helpMetal14{font-size:11.5px;letter-spacing:-.03em}
+ .custom14 .caption13 small{letter-spacing:-.03em}
+ .custom14 .caption13{gap:4px}
+ .custom14 .caption13 .helpMetal14 svg{display:none}
+ .learn14{display:block}
+ .learn14 .premium14,.learn14 summary{min-height:30px}
+}
+@media(max-height:610px) and (max-width:589px){
+ .reel:has(.readyChoices14) .stage6{min-height:170px}
+ .viewer .viewFoot:has(.readyChoices14){max-height:calc(100dvh - 170px);overflow-y:auto;touch-action:pan-y}
+}
+
+/* The name pendant has generous black margins. Trim only the mobile feed thumbnail. */
+@media(max-width:589px){
+ .feed .pin[data-id="h22"] .pinPhoto{aspect-ratio:1 / 1.38!important}
+ .pin .compact14 .savePiece{right:0}
+}
+.tinyPrompt14{display:none}
+@media(max-height:650px) and (max-width:589px){
+ .panel-options .tinyPrompt14{display:block}
+ .tinyPrompt14 summary{display:flex;align-items:center;gap:5px;color:#744221;min-height:36px;font-weight:550;font-size:12px;list-style:none;cursor:pointer}
+ .tinyPrompt14 summary::-webkit-details-marker{display:none}
+ .tinyPrompt14 summary svg{width:14px;height:14px}
+ .tinyPrompt14[open] svg{transform:rotate(180deg)}
+ .tinyPrompt14 p{padding:10px 12px;line-height:1.4;font-size:13px;background:#f7f3ef;border-radius:10px;margin:0 0 10px}
+ .panel-options .optionSheet14 .prompt11{display:none}
+ .panel-options .optionSheet14 .identity6{margin-bottom:4px}
+ .panel-options .optionSheet14 .compare13{margin-top:8px}
+ .panel-options .optionSheet14 .quoted14{margin:3px 0}
+ .panel-options .optionSheet14{padding-block:7px 4px}
+ .panel-options .learn14{padding-block:3px}
+ .panel-options .contactDock12{padding-top:8px}
+ .panel-options .backStock14{min-height:30px}
+}

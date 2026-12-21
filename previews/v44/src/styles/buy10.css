@@ -1,0 +1,46 @@
+/* Finish validation stays next to the existing swatches. */
+.opts8.needFinish10{--warning10:#ffbe8d}
+.v6Panel .opts8.needFinish10{--warning10:#99401c}
+.opts8.needFinish10 .optsNote8 b{color:var(--warning10);font-weight:650}
+.opts8.needFinish10 .shades8{border-radius:28px;box-shadow:0 0 0 1.5px var(--warning10)}
+.shades8 button:focus-visible{outline:2px solid currentColor;outline-offset:-1px}
+.viewFoot .under9 .fast9 span{font-variant-numeric:tabular-nums}
+@media(max-width:389px){
+ .viewFoot .stock8 .under9 .fast9 svg:last-child{display:none}
+ .viewFoot .stock8 .under9 button{letter-spacing:-.02em;font-size:11.5px;gap:3px}
+}
+@media(max-width:350px){
+ .viewFoot .stock8 .under9 button{letter-spacing:-.03em;font-size:11px}
+ .viewFoot .stock8 .under9 button svg{display:none}
+}
+/* Two steps: the review includes editable delivery and a single running total. */
+.panel-cart8[data-ck8-page="review"] .ck8-content{padding-bottom:12px}
+.panel-cart8[data-ck8-page="review"] .ck8-destination{margin-top:6px}
+.panel-cart8[data-ck8-page="review"] .ck8-steps{margin-bottom:7px}
+.panel-cart8[data-ck8-page="review"] .ck8-amounts{margin-bottom:0}
+.panel-cart8 .ck10-carriers h3{font-size:16px}
+.panel-cart8 .ck10-heading+.ck8-mini{padding-top:4px}
+.panel-cart8 .ck8-mini .ck8-item,.panel-cart8 .ck8-mini .ck8-line{overflow-wrap:anywhere}
+.panel-cart8 .ck8-mini .ck8-item b{flex:1;min-width:0}
+.panel-cart8 .ck8-fields input,.panel-cart8 .ck8-fields select{font-size:16px}
+@media(max-height:749px){
+ .panel-cart8[data-ck8-page="review"] .ck8-content{padding-block:8px 10px}
+ .panel-cart8[data-ck8-page="review"] .ck8-steps{margin-bottom:3px}
+ .panel-cart8[data-ck8-page="review"] .ck8-amounts{gap:4px;padding-top:8px;margin-top:8px}
+ .panel-cart8[data-ck8-page="review"] .ck8-mini{padding-bottom:7px}
+ .panel-cart8[data-ck8-page="review"] .ck8-mini img{width:50px;height:56px}
+ .panel-cart8[data-ck8-page="review"] .ck8-destination{margin:0 0 9px;padding-bottom:9px}
+ .panel-cart8[data-ck8-page="review"] .ck8-foot{padding-block:9px calc(9px + env(safe-area-inset-bottom))}
+ .panel-cart8[data-ck8-page="review"] .ck8-foot .cta{margin-top:8px;min-height:46px}
+}
+@media(max-width:345px){
+ .panel-cart8 .ck8-row:not(.ck8-mini) img{width:58px;height:70px}
+ .panel-cart8 .ck8-qty button{width:30px}
+ .panel-cart8 .ck8-link{padding-inline:3px}
+}
+@media(max-height:520px){
+ .panel-cart8[data-ck8-page="review"] .ck8-foot{display:grid;grid-template-columns:1fr 1.25fr;gap:4px 8px;align-items:center}
+ .panel-cart8[data-ck8-page="review"] .ck8-foot .cta{margin:0;grid-column:2;grid-row:1}
+ .panel-cart8[data-ck8-page="review"] .ck8-foot .ck8-note{grid-column:1/-1;font-size:11px;margin:0}
+ .panel-cart8[data-ck8-page="review"] .ck8-total{display:grid;gap:0;font-size:13px}
+}

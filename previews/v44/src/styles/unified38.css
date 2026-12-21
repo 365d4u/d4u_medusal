@@ -1,0 +1,87 @@
+/* One expanding custom sheet. The material grid, text link and action order never move between routes. */
+.viewer .deck36 .floatInfo h1 button[data-act^="message:"]{touch-action:none;-webkit-user-select:none;user-select:none}
+dialog[open].panel-custom38{max-height:min(92dvh,820px);--tea20:#784d35}
+.panel-custom38 [hidden]{display:none!important}
+.panel-custom38 .sheetHead{border:0;padding:3px 10px 9px var(--g6)}
+.panel-custom38 .sheetHead h2{display:flex;align-items:center;gap:12px;font-size:25px;min-width:0}
+.panel-custom38 .sheetHead h2 img{display:block;flex:none;object-fit:cover;background:#f7f5f2;height:49px;width:49px;border-radius:12px}
+.panel-custom38 .sheetHead h2 span{min-width:0;overflow-wrap:anywhere}
+.panel-custom38 .sheetHead h2 small{display:block;font:440 12px/1.25 DM,Arial,sans-serif;letter-spacing:0;color:#706963;margin-top:4px}
+.panel-custom38 .sheetHead button{flex:none}
+.v6Panel .body .scroll6.unified38{padding-block:2px 0}
+.metals38{margin:5px 0 6px}
+.materialTitle38{display:flex;align-items:center;justify-content:space-between;gap:7px;margin:0 0 9px}
+.materialTitle38 b{font-size:14px;font-weight:580}
+.materialTitle38 small{font-size:11.5px;color:#7a5232;background:#f9f1e7;line-height:1.25;padding:3px 6px;border-radius:5px}
+.cards38{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.panel-custom38 .cards38 .tier13{
+ display:grid;grid-template-columns:18px 1fr max-content;align-items:center;gap:5px;
+ min-width:0;width:100%;min-height:54px;height:auto;background:white;border:1px solid #dfdbd7;
+ border-radius:14px;padding:12px 11px;color:#24211f;line-height:1.2;font-size:13px;font-weight:500;
+ letter-spacing:-.02em;text-align:left;white-space:nowrap
+}
+.panel-custom38 .cards38 .tier13[aria-pressed=true]{background:#f9f6f1;box-shadow:inset 0 0 0 .6px #27231f;border-color:#27231f}
+.panel-custom38 .cards38 .tier13 strong{font-size:16px;font-weight:660;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.panel-custom38 .cards38 .tier13 .balance38{grid-column:1/-1;text-align:right;font:520 12px/1.25 DM,Arial,sans-serif;color:#295f47;letter-spacing:0;display:block}
+.unified38[data-mode=quote] .cards38 .tier13 .balance38,.unified38[data-mode=quote]>.d20Gallery{display:none}
+.swatch38{display:block;width:17px;height:17px;border-radius:50%;box-shadow:inset 0 0 0 1px #0001}
+.brass38{background:linear-gradient(127deg,#895224,#eabe77 33%,#fff4c9 49%,#c68d46 76%,#764817)}
+.silver38{background:linear-gradient(127deg,#73787c,#c5cacf 33%,#fff 49%,#a9afb3 76%,#595d61)}
+.panel-custom38 .unified38 .optional19{border-top:none;margin:0}
+.panel-custom38 .unified38 .optional19>summary{min-height:45px}
+.panel-custom38 .unified38 .options10>summary{padding-block:5px;min-height:46px;gap:7px;font-weight:550;font-size:14px}
+.panel-custom38 .options10>summary #note20{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:49%;color:#716b65;margin-left:auto}
+.panel-custom38 .options10>summary #addTitle10{flex:none}
+.panel-custom38 .options10:not([open])>summary svg{margin-left:0;flex:none}
+.panel-custom38 .unified38 .quickOptions9:has(#options10:not([open])){margin:0;padding:0}
+.panel-custom38 #sendNote38:not([hidden]){border-top:1px solid var(--hair6)}
+.panel-custom38 :is(.options10,.optional19)>summary{cursor:pointer}
+.panel-custom38 .quickOptions9,.panel-custom38 .options10{margin:0;border:none;padding:0}
+#sendNote38{margin:0;padding:0;display:flex;align-items:center;min-height:42px;gap:8px;cursor:pointer;font-size:13px;color:#463c33;letter-spacing:-.01em}
+#sendNote38 input{margin:0;width:18px;height:18px;accent-color:#231f1b}
+.terms38{margin:3px 0 10px;line-height:1.38;background:#f7f5f1;border-radius:14px;padding:0 13px;color:#493f36}
+.terms38 .collapse38{display:flex;justify-content:space-between;align-items:center;text-align:left;width:100%;font-size:13.5px;font-weight:620;gap:5px;color:#241f1a;min-height:42px}
+.collapse38 svg,.terms38 .d20Policy svg{width:16px;height:16px;flex:none}
+.panel-custom38 .terms38 p{font-size:12.5px;line-height:1.4;margin:0 0 8px;color:#514c46}
+.terms38 .d20Policy{border-bottom:none;border-color:#e4ded5;font-size:12.5px}
+.terms38 .d20Policy summary{padding-block:8px;min-height:43px;font-weight:540}
+.unified38>.d20Gallery{padding:0 1px 10px;font-size:14px}
+.unified38>.d20Gallery b{font-weight:560}
+.panel-custom38 .dock38{flex:none;padding:12px var(--g6) max(3px,env(safe-area-inset-bottom));background:white;border-top:1px solid var(--hair6)}
+.panel-custom38 .dock38 #startDeposit19 button,.panel-custom38 .dock38 .sms35{min-height:54px;border-radius:32px;gap:3px;line-height:1.1;letter-spacing:-.015em}
+.panel-custom38 .dock38 #startDeposit19 button{border-color:#cbc4bc;background:#fff;color:#302923}
+.panel-custom38 .dock38 #startDeposit19 button small{color:#71675d}
+.panel-custom38 .dock38 #startDeposit19 button[data-act^=simulate19]{background:#f9efe3;border-color:#c89666;color:#4f311c}
+.panel-custom38 .dock38 .alternates35{margin:0;gap:12px}
+.panel-custom38 .dock38 .alternates35 a{min-height:42px}
+.panel-custom38 .dock38 .attach35{margin:0 0 6px}
+.panel-custom38 :focus-visible{outline:2px solid #a8754b;outline-offset:2px}
+.panel-custom38 .sheetHead h2:focus{outline:none}
+@media (max-width:370px){
+ .panel-custom38 .cards38 .tier13{font-size:12px;gap:4px;grid-template-columns:14px 1fr max-content;padding:10px 7px}
+ .panel-custom38 .cards38 .tier13 strong{font-size:14px}
+ .cards38{gap:7px}.swatch38{width:14px;height:14px}
+ .panel-custom38 .dock38 .sms35,.panel-custom38 .dock38 #startDeposit19 button{font-size:13.5px}
+ .panel-custom38 .unified38 .options10>summary{font-size:13px}
+ .terms38{padding-inline:10px}.terms38 .collapse38{font-size:12.5px}
+ .panel-custom38 .sheetHead h2{font-size:22px;gap:9px}
+}
+@media(max-height:670px){
+ dialog[open].panel-custom38{max-height:min(96dvh,calc(100dvh - env(safe-area-inset-top) - 9px))}
+ .panel-custom38 .sheetHead{padding-block:0 5px}.panel-custom38 .sheetHead h2 img{height:41px;width:41px}
+ .panel-custom38 .sheetHead h2{font-size:22px}
+ .panel-custom38 .cards38 .tier13{padding-block:9px;min-height:46px;row-gap:3px}
+ .metals38{margin:4px 0}.materialTitle38{margin-bottom:6px}
+ .panel-custom38 .unified38 :is(.optional19,.options10)>summary{min-height:40px}
+ .panel-custom38 .dock38{padding-top:8px}
+ .panel-custom38 .dock38 #startDeposit19 button,.panel-custom38 .dock38 .sms35{min-height:49px;padding-block:6px}
+ .panel-custom38 .dock38 .alternates35 a{min-height:39px}
+ .terms38 .collapse38,.terms38 .d20Policy summary,#sendNote38{min-height:38px}
+ .terms38{margin-block:2px 7px}
+ .panel-custom38 .terms38 p{margin-bottom:5px}
+}
+@media(max-height:440px){
+ .panel-custom38 .body{overflow-y:auto;display:block}
+ .panel-custom38 .body .scroll6.unified38{overflow:visible}
+}
+.unified38[data-mode=deposit] .examples38{display:none}

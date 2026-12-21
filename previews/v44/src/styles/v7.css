@@ -1,0 +1,32 @@
+/* Two-line captions. Reserve the title's right edge for the heart.
+   The type and the complete price can use the entire width below it. */
+.pinFoot7{position:relative;container-type:inline-size}
+.pin .pinFoot7 .pinText{padding:9px 0 0 3px;min-height:48px;border-radius:6px}
+.pinFoot7 .pinText h3{display:flex;align-items:center;min-height:20px;padding-right:35px;font-size:clamp(13.5px,7.85cqi,16px);line-height:1.28;letter-spacing:-.026em;color:#201d1b}
+.pinFoot7 .savePiece{top:0;bottom:auto;right:-3px;width:38px;min-width:0;height:32px;padding-top:4px}
+.pinFoot7 .savePiece svg{width:19px;height:19px;stroke-width:1.75}
+.pinFoot7 .pinText .meta7{display:flex;align-items:center;flex-wrap:wrap;column-gap:.82em;row-gap:1px;margin:3px 0 0;font-size:clamp(11.5px,6.83cqi,13.5px);font-weight:500;line-height:1.34;letter-spacing:-.012em;overflow:hidden}
+.pinFoot7 .meta7 span{display:inline-flex;align-items:center;flex:none;white-space:nowrap;font-size:inherit;letter-spacing:inherit}
+.pinFoot7 .meta7 .kind7{color:#87582c;font-weight:600;gap:.29em}
+.pinFoot7 .kind7 svg{width:1em;height:1em;align-self:center;color:#a66f35}
+.pinFoot7 .ready .kind7{color:#186749}
+.pinFoot7 .kind7 i{height:.54em;width:.54em;display:block;background:#21805a;border-radius:100%;margin-right:.11em}
+.pinFoot7 .meta7 .money7{color:#453f39;font-weight:500;position:relative}
+.pinFoot7 .ready .money7{color:#191816;font-weight:700}
+.pinFoot7 .quote .money7{color:#625c55;font-weight:450}
+/* Separator sits inside the column gap. It is clipped at the start of a new line. */
+.pinFoot7 .money7:before{content:"";width:.21em;height:.21em;position:absolute;left:-.51em;top:50%;transform:translateY(-50%);border-radius:50%;background:#aca59c}
+@container (max-width:159px){
+ .pinFoot7 .pinText h3{font-size:13px;padding-right:29px}
+ .pinFoot7 .savePiece{right:-5px;width:35px;height:32px}
+ .pinFoot7 .pinText .meta7{column-gap:.72em;letter-spacing:-.018em}
+ .pinFoot7 .money7:before{left:-.46em}
+}
+@container (min-width:216px){
+ .pinFoot7 .savePiece{width:42px;height:35px}
+ .pinFoot7 .savePiece svg{width:21px;height:21px}
+ .pin .pinFoot7 .pinText{padding:11px 0 0 4px}
+ .pinFoot7 .pinText h3{padding-right:39px}
+ .pinFoot7 .pinText .meta7{margin-top:4px}
+}
+@media(forced-colors:active){.pinFoot7 .kind7 i{background:CanvasText}}

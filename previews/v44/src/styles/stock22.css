@@ -1,0 +1,21 @@
+/* Keep the shipping sample visually separate from actual product prices. */
+.viewer .floatMeta .scope22{color:#f3e0cb;white-space:nowrap;font-size:12px}
+.viewer .floatMeta .scope22:before{content:"· ";color:#e5ddd7}
+.viewer .floatMeta .stockFit22{font-size:12px;line-height:1.35}
+.viewer .floatMeta .dispatch22{flex-basis:100%;font-size:11.5px;line-height:1.4;color:#e3ded8}
+@container(max-width:208px){
+ .viewer .floatMeta .scope22,.viewer .floatMeta .stockFit22{font-size:11.5px}
+ .viewer .floatMeta .dispatch22{font-size:11px;letter-spacing:-.018em}
+}
+.stock19 .ship22{display:flex;align-items:center;gap:7px;margin:-4px 0 13px;color:#315948;font-size:12.5px;line-height:1.35;font-weight:500}
+.stock19 .ship22 svg{width:17px;height:17px;flex:none}
+.stock19 .check17{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px}
+.stock19 .check17 .specDemo22{padding:3px 7px;color:#764825;font-size:11px;line-height:1.4;font-weight:600;background:#f9eee2;border-radius:5px}
+.stock19 .details11 .stockInfo11{display:grid;gap:4px}
+.stock19 .details11 .stockInfo11 span:first-child{font-size:12px;font-weight:400}
+.ck8-content .ck8-color,.ck8-content .bagShip22{display:block;line-height:1.35;color:#625b55;font-size:12px;margin-top:3px}
+@media(max-height:660px){
+ .stock19 .ship22{margin:-2px 0 9px;font-size:12px}
+}
+.ck8-row .samplePhoto22{display:block;position:relative;flex:none;border-radius:12px;overflow:hidden}
+.ck8-row .samplePhoto22 span{display:block;position:absolute;inset:auto 0 0;padding:8px 0 3px;background:linear-gradient(transparent,#110c09b8 45%);font-size:10.5px;line-height:1.3;font-weight:500;text-align:center;color:white}

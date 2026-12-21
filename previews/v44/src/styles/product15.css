@@ -1,0 +1,53 @@
+/* For You has two tap areas below each photo. A price goes to that option;
+   opening the title or photo leaves the choice to the shopper. */
+.pin .simple15 .pinText{padding:6px 3px 0}
+.pin .simple15 .pinText h3{font-weight:600;line-height:1.2;padding-right:32px}
+.pin .simple15 .savePiece{height:28px;width:34px;right:0;padding-top:3px}
+.pin .simple15 :is(.from15,.originalPrice14){
+ display:flex;align-items:center;flex-direction:row;justify-content:flex-start;
+ gap:4px;padding:0 3px;min-height:27px;line-height:1.25;border-radius:6px;
+ color:#764820;font-size:clamp(12px,6.95cqi,14px);font-weight:500;letter-spacing:-.015em;
+}
+.from15>i{font-style:normal;color:#937f6d}
+.from15 strong,.simple15 .originalPrice14 .meta7 .money7{
+ font-size:1.065em;font-weight:600;letter-spacing:-.025em;color:#26211e;white-space:nowrap
+}
+.simple15 .originalPrice14 .meta7 .money7::before{display:none}
+.from15 small,.only15{
+ font-size:clamp(10.5px,6.2cqi,12px);font-weight:500;letter-spacing:-.01em;
+ color:#75675d;white-space:nowrap;margin-left:auto
+}
+.pin .simple15 .originalPrice14 .meta7{width:100%;gap:5px;font-size:inherit}
+.pin .simple15 .ready .kind7{font-weight:550;letter-spacing:-.022em}
+.pin .simple15 .kind7 i{height:5px;width:5px;margin:0}
+.pin .simple15 .from15:active{background:#f6eee6}
+@media(hover:hover){.pin .simple15 .from15:hover{background:#faf5f0}}
+@container (max-width:164px){
+ .pin .simple15 .pinText{padding-inline:2px}
+ .pin .simple15 .pinText h3{padding-right:28px;font-size:12.75px;letter-spacing:-.032em}
+ .pin .simple15 :is(.from15,.originalPrice14){padding-inline:2px;font-size:11.5px;gap:3px}
+ .pin .simple15 .originalPrice14 .meta7{gap:4px}
+ .pin .simple15 .ready .kind7 i{display:none}
+ .pin .simple15 .savePiece{width:30px}
+}
+@container (min-width:216px){
+ .pin .simple15 .savePiece{width:40px;height:30px}
+ .pin .simple15 .pinText h3{padding-right:38px;min-height:24px}
+ .pin .simple15 :is(.from15,.originalPrice14){min-height:32px;gap:6px}
+ .from15 small,.only15{margin-left:4px}
+}
+@media(max-width:589px){
+ .feed .pins:has(.simple15){margin-inline:-2px;column-gap:8px;row-gap:11px}
+ .feed .pin[data-id="h22"]:has(.simple15) .pinPhoto{aspect-ratio:1 / 1.46!important}
+}
+/* The full material comparisons and quote links remain available in Details. */
+.viewer .viewFoot .compare13.custom14{margin-top:2px}
+.viewer .viewFoot .custom14+.watchActions{margin-top:11px}
+.viewer .viewFoot .custom14 .basis13{margin-top:7px}
+.viewer .viewFoot .oneRow15{display:flex;align-items:center;justify-content:space-between;gap:0 6px;flex-wrap:wrap}
+.viewer .oneRow15 .variant14{margin:3px 0;font-size:12.5px}
+.viewer .oneRow15 .optionRow14 button{min-height:39px}
+@media(max-height:700px){
+ .viewer .viewFoot .custom14+.watchActions{margin-top:7px}
+ .viewer .viewFoot .custom14 .basis13{margin-top:5px}
+}

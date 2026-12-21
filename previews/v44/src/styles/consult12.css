@@ -1,0 +1,53 @@
+/* The budget shortcut brings every price band above the message. */
+.quickSheet12 .budget12{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;
+ margin:0 0 13px
+}
+.budget12 #budgetTitle12{grid-column:1/-1;font-size:14px;font-weight:650}
+.budget12 small{font-size:12px;font-weight:400;color:var(--text6)}
+.budget12 button{
+ min-height:43px;border:1px solid #e3dcd4;border-radius:13px;
+ font-size:13.5px;font-weight:550;color:#342c26;background:#fff;
+ padding:5px;text-align:center;justify-content:center;line-height:1.25
+}
+.budget12 button:last-child{grid-column:1/-1}
+.budget12 button[aria-pressed="true"]{background:#211d19;border-color:#211d19;color:#fff}
+.budget12 button:focus-visible{outline:2px solid #9b673f;outline-offset:1px}
+.quickSheet12 .quickRow9 label:only-child{grid-column:1/-1}
+.quickSheet12 .quickRow9{margin-bottom:9px}
+.quickSheet12 .quickMeta9:has(#quickHint9:empty):has([hidden]){display:none}
+.quickSheet12 .quickMeta9 #quickHint9{margin:0}
+.quickSheet12 .quickMeta9 button{margin-left:auto}
+/* Keep the fallback visible without asking the buyer to edit their inquiry. */
+.v6Panel .contactDock12{
+ padding-bottom:calc(3px + env(safe-area-inset-bottom));
+ max-height:54dvh;overflow:auto;overscroll-behavior:contain
+}
+.contactDock12>*{flex-shrink:0}
+.contactDock12 .contactFallback8{border:0}
+.contactDock12 .contactFallback8 summary{
+ display:flex;align-items:center;justify-content:center;
+ font-weight:600;color:#745034;font-size:12.5px;min-height:40px;
+ padding:6px 0;gap:4px;cursor:pointer;list-style:none
+}
+.contactDock12 .contactFallback8 summary::-webkit-details-marker{display:none}
+.contactDock12 .contactFallback8 summary svg{width:14px;height:14px;margin:0}
+.contactDock12 .contactFallback8 dl{background:#f8f6f3;border-radius:13px;padding:6px 12px}
+@media(max-height:710px),(max-width:350px){
+ .quickSheet12 .budget12{gap:5px;margin-bottom:10px}
+ .budget12 button{min-height:40px;font-size:13px;border-radius:12px}
+ .v6Panel .contactDock12 .local6{margin-top:7px}
+ .contactDock12 .contactFallback8 summary{font-size:12px;min-height:36px}
+ .quickSheet12:has(.budget12)+.contactDock12 .channels6{grid-template-columns:1fr 1.25fr 1fr;gap:5px}
+ .quickSheet12:has(.budget12)+.contactDock12 .via6{flex-direction:row;justify-content:center;gap:4px;padding:7px 1px;min-height:48px;font-size:12px}
+ .quickSheet12:has(.budget12)+.contactDock12 .via6 span{width:22px;height:22px;border-radius:8px}
+ .quickSheet12:has(.budget12)+.contactDock12 .via6 svg{width:15px;height:15px}
+}
+@media(max-width:330px){
+ .budget12 button{font-size:12.5px}
+ .quickSheet12:has(.budget12)+.contactDock12 .via6{font-size:11.5px}
+}
+@media(max-height:430px){
+ .v6Panel .contactDock12{max-height:44dvh}
+ .v6Panel .contactDock12 .contactFallback8 summary{min-height:33px}
+}

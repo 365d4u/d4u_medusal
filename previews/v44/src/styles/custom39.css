@@ -1,0 +1,118 @@
+/* The same sheet and native links stay mounted as the customer changes intent. */
+.panel-custom38 .sheetHead h2{font-size:24px}
+.panel-custom38 .sheetHead h2 small{line-height:1.34;letter-spacing:0;font-size:12px}
+.panel-custom38 .sheetHead h2 img{height:46px;width:46px}
+.panel-custom38 .sheetHead{padding-block:1px 8px}
+.panel-custom38 .sheetHead .icon{flex-shrink:0}
+.panel-custom38 .body .scroll6.unified38{padding-block:0}
+.panel-custom38 .unified38 .metals38{margin:4px 0 0;padding:0}
+.materialTitle38{margin-bottom:8px;line-height:1.2}
+.materialTitle38 small{text-align:right}
+.panel-custom38 .unified38 .tier13{min-height:50px}
+.panel-custom38 .facts39{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;line-height:1.3;letter-spacing:-.01em;font-weight:440;color:#665e56;margin:8px 0 11px}
+.panel-custom38 .unified38 .quickOptions9,.panel-custom38 .unified38 .optional19{margin:0;padding:0;border-bottom:0}
+.panel-custom38 .unified38 #options10>summary,.panel-custom38 .unified38 .optional19>summary{
+ min-height:44px;display:flex;align-items:center;gap:6px;font-size:14px;font-weight:550;
+ border-top:1px solid var(--hair6);line-height:1.24;padding:6px 0
+}
+.panel-custom38 .optional19>summary b{font-weight:550}
+.panel-custom38 .optional19>summary span{display:inline-flex;align-items:center;margin-left:auto;gap:6px;font:430 12.5px/1.3 DM,Arial,sans-serif;color:#716b65}
+.panel-custom38 .optional19>summary svg{width:16px;height:16px;flex:none}
+.panel-custom38 .links39{display:flex;gap:8px;align-items:center;justify-content:space-between;border-top:1px solid var(--hair6)}
+.panel-custom38 .links39 button{min-height:44px;font-size:13px}
+.panel-custom38 .extraTools39 summary,.panel-custom38 .steps39 summary{
+ display:flex;align-items:center;justify-content:space-between;gap:8px;
+ list-style:none;cursor:pointer;min-height:42px;font-size:13px;font-weight:550
+}
+.extraTools39 summary svg,.steps39 summary svg{width:15px;height:15px;flex:none}
+.extraTools39[open]>summary svg,.steps39 details[open]>summary svg{transform:rotate(180deg)}
+.panel-custom38 details>summary::-webkit-details-marker{display:none}
+#unified38 .draft39,#unified38 .back39,#unified38 .editDraft39,.panel-custom38 .ask39,#draftSummary39{display:none}
+#unified38[data-mode=draft] .draft39{display:block}
+#unified38:not([data-mode=quote]) :is(#quickOptions9,#piece38),
+#unified38[data-mode=draft] #quoteChoices16,
+#unified38[data-mode=deposit][data-picking="0"] #quoteChoices16{display:none}
+#unified38 #sendNote38{gap:9px;padding:6px 0;margin:0;line-height:1.32;min-height:43px}
+#unified38 #sendNote38 input{flex-shrink:0}
+#unified38 #sendNote38 span{min-width:0}
+#unified38:not([data-mode=quote]) #sendNote38:not([hidden]){border:0}
+#unified38[data-mode=deposit] #draftSummary39,#unified38[data-mode=draft] #include38:not(:checked)+span #draftSummary39{
+ display:block;margin-top:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#72675b
+}
+.draftHead39,.chosen39,.receipt39>div,.back39,.draftHead39 button,.chosen39 button{display:flex;align-items:center}
+.draftHead39,.receipt39>div{justify-content:space-between}
+.draftHead39 b,.chosen39 strong{font-weight:600;font-size:14px}
+.back39,.draftHead39 button,.chosen39 button{
+ min-height:40px;gap:5px;color:#774622;font:560 13px/1.2 DM,Arial,sans-serif
+}
+.draftHead39 svg,.back39 svg{width:15px;height:15px}
+#unified38 .draft39 #outgoing39{
+ margin:0 0 4px;padding:14px 16px;border-radius:17px 17px 17px 5px;background:#f3f1ee;
+ font-size:15px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere;letter-spacing:-.01em
+}
+#unified38[data-mode=deposit] .back39{display:flex;min-height:38px;margin-left:-4px}
+#unified38[data-mode=deposit][data-picking="1"] .materialTitle38 b{font-size:16px}
+#amounts39{border-top:1px solid var(--hair6);padding-bottom:2px}
+.chosen39{gap:7px;min-height:44px;font-size:14px}
+.chosen39 .swatch38{display:inline-block;flex:none}
+.chosen39 button{margin-left:auto}
+.receipt39{background:#f6f5f2;border-radius:14px;margin:0;padding:10px 14px}
+.receipt39>div{line-height:1.3;font-size:14px;padding-block:3px;color:#453f3b}
+.receipt39 dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
+.receipt39 small{font-size:11px;background:#f1e6d9;padding:2px 5px;border-radius:4px;color:#764923;margin-left:3px}
+.receipt39>div:nth-child(2){color:#12543c;font-weight:600}
+.receipt39>div:nth-child(2) dd{font-size:18px;line-height:1.1;letter-spacing:-.025em}
+.receipt39>div:last-child{border-top:1px solid #e2dfd9;margin-top:5px;padding-top:8px}
+.panel-custom38 #amounts39 .changed39{color:#7c4924;font-size:12.5px;line-height:1.4;margin:8px 0 0}
+.panel-custom38 .unified38 .terms38{background:none;padding:0;border:none;margin:8px 0 0;font-size:13px;line-height:1.38}
+.panel-custom38 .steps39 strong{display:block;font-size:13.5px;font-weight:550;color:#2d2722}
+.panel-custom38 .steps39 p{margin:3px 0 10px;font-size:13px;line-height:1.4}
+.steps39 details{border-top:1px solid var(--hair6);color:#282420}
+.steps39 .d20Policy summary{color:#734322;min-height:44px;padding-block:5px}
+.steps39 .d20Gallery{padding:4px 0 11px}
+.panel-custom38 .dock35.dock38{padding-block:11px max(env(safe-area-inset-bottom),12px)}
+.panel-custom38 .dock38 .quotePair35{gap:9px}
+.panel-custom38 .dock38 .sms35,.panel-custom38 .dock38 #startDeposit19 button{min-height:52px;gap:3px;padding-block:8px}
+.panel-custom38 .dock38 #startDeposit19 button:active,.panel-custom38 .dock38 .sms35:active{transform:scale(.988)}
+.panel-custom38 .dock38 .attach35{padding:0;font-size:12px}
+.unified38[data-mode=draft]+.dock38 .quotePair35{grid-template-columns:1fr}
+.unified38[data-mode=deposit]+.dock38 .quotePair35{display:flex;flex-direction:column-reverse;gap:0}
+.panel-custom38 .unified38[data-mode=deposit]+.dock38 #startDeposit19 button{background:#1d1b19;color:white;border-color:#1d1b19;font-size:15px}
+.panel-custom38 .unified38[data-mode=deposit]+.dock38 #startDeposit19 button small{color:#e5e1dd}
+.panel-custom38 .unified38[data-mode=deposit]+.dock38 .sms35{border:0;color:#1c1c19;background:transparent;min-height:38px;padding:0;font-size:13px}
+.unified38[data-mode=deposit]+.dock38 .sms35 span{gap:4px}
+.unified38[data-mode=deposit]+.dock38 .sms35 svg{width:16px;height:16px}
+.unified38[data-mode=deposit]+.dock38 .ask39{display:inline;font-style:normal;font-weight:420}
+.unified38[data-mode=deposit]+.dock38 .sms35 small{display:none}
+.unified38[data-mode=deposit][data-picking="1"]+.dock38{padding-top:3px}
+@media(max-width:360px){
+ .panel-custom38 .facts39{font-size:11px;gap:2px}
+ .panel-custom38 .materialTitle38 small{font-size:10.5px}
+ .panel-custom38 .materialTitle38 b,.chosen39 strong{font-size:13px}
+ #unified38[data-mode=deposit][data-picking="1"] .materialTitle38 b{font-size:14px}
+ .receipt39{padding:6px 10px}.receipt39>div{font-size:13px}
+}
+@media(max-height:680px){
+ .panel-custom38 .sheetHead{padding-block:0 4px}
+ .panel-custom38 .sheetHead h2{font-size:22px}
+ .panel-custom38 .sheetHead h2 img{width:41px;height:41px}
+ .panel-custom38 .dock35.dock38{padding-block:8px max(env(safe-area-inset-bottom),8px)}
+ .panel-custom38 .dock38 .sms35,.panel-custom38 .dock38 #startDeposit19 button{min-height:48px}
+ .panel-custom38 .steps39 p{font-size:12.5px;margin:2px 0 6px}
+ .panel-custom38 .steps39 summary{min-height:39px}
+ .chosen39{min-height:40px}
+ .panel-custom38 .unified38 .tier13{min-height:45px}
+ .panel-custom38 .unified38 #options10>summary,.panel-custom38 .unified38 .optional19>summary{min-height:41px}
+}
+
+/* Give the refund condition priority over supplementary steps on short screens. */
+@media(max-height:620px){
+ .panel-custom38 .unified38 .terms38{margin-top:4px}
+ #unified38[data-mode=deposit] .back39{min-height:34px}
+ .panel-custom38 #amounts39 .changed39{font-size:12px;line-height:1.3;margin-top:5px}
+ .panel-custom38 .steps39 .d20Policy summary{min-height:38px}
+ .panel-custom38 .receipt39{padding:6px 11px}
+ .panel-custom38 .receipt39>div{padding-block:2px}
+ .panel-custom38 .receipt39>div:last-child{padding-top:5px;margin-top:4px}
+ .panel-custom38 .unified38[data-mode=deposit]+.dock38 .sms35{min-height:40px;font-size:12px}
+}

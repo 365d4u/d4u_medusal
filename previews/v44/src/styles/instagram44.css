@@ -1,0 +1,28 @@
+/* The store mark opens the current profile. The former avatar is only a
+   recognition cue, next to the inaccessible inbox and order support. */
+.igPanel .igCurrent44{display:flex;align-items:center;gap:15px;color:#211c17;text-decoration:none;border-radius:15px}
+.igPanel .igCurrent44:focus-visible{outline:2px solid #995231;outline-offset:5px}
+.igPanel .igBrand44{width:clamp(55px,15.5vw,68px);aspect-ratio:1;flex:none;background:#181716;border-radius:50%;display:grid;place-items:center}
+.igBrand44 img{display:block;width:68%;filter:brightness(0) invert(1)}
+.igPanel .igCurrent44 .igStatus{font-size:13px;font-weight:560}
+.igPanel .igGreeting{display:flex;align-items:center;gap:7px;font-size:clamp(26px,7.5vw,32px);letter-spacing:-.045em}
+.igGreeting svg{width:19px;height:19px;stroke-width:2;color:#895134}
+.igCurrent44:hover .igGreeting{text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px}
+.igPast44{display:flex;align-items:center;gap:12px;background:#f2ede6;padding:12px 13px;border-radius:15px;margin:5px 0 17px;color:#251f19;text-align:left}
+.igPanel .igPast44 .igAvatar{width:45px}
+.igPast44 strong{font:670 15px/1.3 DM,Arial,sans-serif;letter-spacing:-.025em}
+.igPast44 div span{display:inline-block;vertical-align:1px;font:520 11.5px/1.3 DM,Arial,sans-serif;color:#6a5748;margin-left:5px}
+.igPast44 p{font:450 13px/1.38 DM,Arial,sans-serif;letter-spacing:-.015em;color:#52473f;margin:3px 0 0}
+.igPanel .igIntro31{font-size:14px;font-weight:600;letter-spacing:-.015em;color:#29201c;margin-bottom:11px}
+.igPanel .igNote{margin-top:10px;font-size:12px}
+@media(max-width:370px){
+ .igPanel .igCurrent44{gap:12px}.igPanel .igCurrent44 .igStatus{font-size:12px}
+ .igPast44{gap:9px;padding:11px 9px}.igPanel .igPast44 .igAvatar{width:38px}
+ .igPast44 strong{font-size:13px}.igPast44 div span{font-size:11px;margin-left:2px}
+ .igPast44 p{font-size:12px}
+}
+@media(max-height:540px){
+ .igPanel .igBrand44{width:44px}.igPast44{margin-block:2px 8px;padding:7px 10px}
+ .igPanel .igGreeting{font-size:22px}.igPanel .igIntro31{margin-bottom:6px}
+ .igPanel .igNote{margin-top:3px}.igPanel .body{padding-bottom:11px}
+}

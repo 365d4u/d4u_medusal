@@ -1,0 +1,88 @@
+/* V21. One panel per purchase path, keeping the piece in view. */
+.viewer .floatInfo h1 .detailsTag18 svg{width:17px;height:17px}
+.viewer .floatInfo .pieceName18{font-size:inherit}
+.v6Panel.panel-message:has(.fast19) .sheetHead{padding-block:0 3px;border:0}
+.v6Panel.panel-message:has(.fast19) .sheetHead h2{font-size:27px}
+.v6Panel .body .scroll6.fast19{padding-block:1px 0}
+.fast19 .caption13 .time19{font-size:12px;margin-left:auto;color:#655b51;letter-spacing:-.02em}
+.v6Panel .fast19 .floatChoices{margin:1px 0 9px}
+.v6Panel .fast19 .floatChoices .caption13{margin-bottom:10px}
+.v6Panel .fast19 .tier13{min-height:53px}
+.v6Panel .fast19 .floatChoices .basis13{font-size:13px;color:#605850}
+.fast19 .optional19{border-top:1px solid var(--hair6)}
+.fast19 .optional19>summary,.dock19 .send19{display:flex;align-items:center;justify-content:space-between;line-height:1.25;gap:6px;font-size:14px}
+.fast19 .optional19>summary{cursor:pointer;min-height:44px;font-weight:550}
+.fast19 .optional19>summary::-webkit-details-marker{display:none}
+.fast19 .optional19>summary svg{height:17px;width:17px}
+.fast19 .optional19[open]>summary svg{transform:rotate(180deg)}
+.fast19 .extra19{padding:0 0 10px}
+.fast19 .extra19 .description6{margin:15px 0 6px;font-size:14px;line-height:1.45}
+.fast19 .extra19 .metalLinks19{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 14px}
+.fast19 .extra19 .premium14{min-height:40px}
+.fast19 .extra19 .detailRows11{margin-top:6px}
+.fast19 .extra19 .contactFallback8{margin-top:6px}
+.v6Panel .dock19{padding-top:12px;box-shadow:none}
+.dock19 .send19{margin-bottom:9px}
+.dock19 .send19 span{font-size:12px;color:#655f59}
+.v6Panel .dock19 .via6{min-height:49px;justify-content:center;border-radius:14px;gap:6px}
+.v6Panel .dock19 .via6 span{width:24px;height:24px;border-radius:8px}
+.v6Panel .dock19 .via6 svg{width:17px;height:17px}
+.v6Panel .dock19 .fileNote18{text-align:center;margin:7px 0 0}
+#startDeposit19[hidden]{display:none}
+#startDeposit19 button{display:flex;align-items:center;justify-content:center;width:100%;gap:8px;border-radius:15px;color:#392816;background:#f5eee5;margin-top:10px;font-weight:600;font-size:14px;min-height:47px;position:relative}
+#startDeposit19 small{font-size:11px;color:#774017;background:#fffaf4;border:1px solid #e8d7c3;border-radius:5px;padding:2px 5px}
+#startDeposit19 svg{width:17px;height:17px;position:absolute;right:12px}
+#startDeposit19 button:active,.v6Panel .dock19 .via6:active{background:#eadbca}
+.v6Panel .scroll6.receipt19{padding-top:14px}
+.receipt19 .identity6{margin-bottom:12px}
+.receipt19 dl{margin:0 0 8px}
+.receipt19 dl div,.receipt19 p:has(strong){display:flex;justify-content:space-between;gap:12px;align-items:baseline;font-size:14px;color:var(--ink6);padding:8px 0}
+.receipt19 dl div:first-child{border-top:1px solid var(--hair6);padding-top:12px}
+.receipt19 dd{margin:0;font-weight:550;text-align:right;max-width:60%;text-wrap:balance;overflow-wrap:anywhere}
+.receipt19 dt{color:#655b51}
+.receipt19 dl div:last-child{border-bottom:1px solid var(--hair6);padding-bottom:12px}
+.receipt19 dl div:last-child :is(dt,dd){font-size:17px;font-weight:600;color:#211f1c}
+.receipt19 p{font-size:14px;line-height:1.45;color:#514b45;margin:8px 0 0}
+.receipt19 .sim19{display:flex;align-items:center;gap:7px;background:#eff6f0;color:#225c40;padding:12px;border-radius:14px;margin-bottom:16px;font-size:16px;font-weight:600}
+.receipt19 .sim19 svg{height:20px;width:20px}
+.v6Panel .fixed6.depositDock19{flex-direction:column;align-items:stretch;gap:5px;padding-bottom:calc(4px + env(safe-area-inset-bottom))}
+.depositDock19 small{align-self:center;color:#6f492d;margin-bottom:4px;font-size:13px}
+.depositDock19 .cta{flex:auto;min-height:48px;width:100%}
+.depositDock19 .back19{display:flex;align-items:center;justify-content:center;gap:5px;min-height:41px;font-size:14px}
+.depositDock19 .back19 svg{height:16px;width:16px}
+@media(max-width:378px){
+ .v6Panel .fast19 .floatChoices .caption13{gap:4px}
+ .v6Panel .fast19 .caption13 .time19{font-size:11.5px}
+ .v6Panel .fast19 .floatChoices .tier13{padding-inline:7px;gap:4px;font-size:13px}
+ .v6Panel .fast19 .tier13 strong{font-size:16px}
+ .v6Panel .dock19 .channels6{gap:5px;grid-template-columns:1fr 1.29fr 1fr}
+ .v6Panel .dock19 .via6{gap:4px;padding-inline:0;font-size:12.5px}
+}
+@media(max-width:350px){
+ .v6Panel .fast19 .floatChoices .tier13{padding-inline:5px;font-size:12px}
+ .v6Panel .fast19 .floatChoices .caption13 b{font-size:12px}
+ .v6Panel .fast19 .floatChoices .caption13 small{font-size:10px;padding-inline:3px}
+ .v6Panel .fast19 .floatChoices .tier13 strong{font-size:15px}
+ .v6Panel .fast19 .tier13 .swatch13{width:14px;height:14px}
+ .v6Panel .dock19 .via6 span{height:20px;width:20px;border-radius:6px}
+ .v6Panel .dock19 .via6{font-size:11.5px}
+ .v6Panel .fast19 .floatChoices .basis13{font-size:12px}
+}
+@media(max-height:690px){
+ .v6Panel .dock19{padding-top:8px;padding-bottom:calc(9px + env(safe-area-inset-bottom))}
+ .v6Panel .dock19 .via6,.v6Panel .fast19 .tier13,#startDeposit19 button{min-height:44px}
+ .v6Panel .fast19 .floatChoices .caption13,.dock19 .send19{margin-bottom:6px}
+ #startDeposit19 button{margin-top:7px}
+ .v6Panel.panel-message:has(.fast19) .sheetHead h2{font-size:24px}
+}
+@media(max-height:495px){
+ .v6Panel.panel-message:has(.fast19) .body,.v6Panel.panel-deposit .body{overflow:auto}
+ .v6Panel .body .scroll6:is(.fast19,.receipt19){overflow:visible;flex:none}
+}
+/* The hint and action occupy the same footprint so selecting a material
+   cannot shift a contact link under the user's thumb. */
+.dock19 .hint19{display:none}
+#startDeposit19[hidden]+.hint19{display:flex;justify-content:center;align-items:center;min-height:47px;margin-top:10px;border-radius:15px;line-height:1.25;text-align:center;font-size:13px;color:#665c50;background:#f8f6f3;padding:5px}
+.fast19 .optional19>summary svg{margin-left:auto}
+#edited19{font-size:11px;font-weight:550;padding:3px 6px;border-radius:5px;color:#75441f;background:#fbefdf}
+@media(max-height:690px){#startDeposit19[hidden]+.hint19{min-height:44px;margin-top:7px}}

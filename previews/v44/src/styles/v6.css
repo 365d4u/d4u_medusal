@@ -1,0 +1,183 @@
+/* Unified product surface */
+html{--ink6:#1b1917;--hair6:#eae6e1;--soft6:#f5f3f0;--text6:#635e58}
+.stage6{position:relative;isolation:isolate;flex:1;min-height:0}
+.stage6 .stage5{position:absolute;inset:0}
+.reel{background:#100f0e;--bar6:calc(55px + env(safe-area-inset-top))}
+.stage5:before{backdrop-filter:blur(32px);background:linear-gradient(#1b1412af,#04030280 38%,#04030266 70%,#100f0e)}
+.stage5:after{background:linear-gradient(transparent,#100f0e)}
+.focused{inset:var(--bar6) 0 23px}
+.viewBar{z-index:5}
+.viewBar .help5{border:1px solid #fff2}
+.social6{position:absolute;right:13px;bottom:43px;display:flex;flex-direction:column;align-items:center;gap:12px;z-index:4}
+.social6 button,.expand6{border-radius:50%;display:grid;place-items:center;background:#15141282;backdrop-filter:blur(14px);color:white;box-shadow:0 1px 8px #0001,inset 0 0 0 1px #ffffff26;position:relative;width:44px;height:44px}
+.social6 button:hover,.expand6:hover{background:#080705a6}
+.social6 button:active,.detailsLink6:active{transform:scale(.94)}
+.social6 svg{width:22px;height:22px;stroke-width:1.85}
+.social6 .icon.liked{color:#ff8490;background:#2a1315a3}
+.social6 b{position:absolute;top:-3px;right:-1px;font-size:11px;font-weight:700;line-height:16px;min-width:18px;text-align:center;border-radius:16px;padding:1px 4px;background:#ffdec7;color:#271710}
+.social6 b:empty{display:none}
+.expand6{position:absolute;left:14px;bottom:43px;width:37px;height:37px;z-index:2}
+.expand6 svg{width:16px;height:16px}
+.heartBurst{display:grid;place-items:center;pointer-events:none;position:absolute;z-index:5;transform:translate(-50%,-50%);animation:burst6 .72s ease both}
+.heartBurst svg{width:82px;height:82px;fill:#fff;color:white;filter:drop-shadow(0 2px 14px #20010854)}
+@keyframes burst6{0%{opacity:0;transform:translate(-50%,-50%) scale(.45)}22%{opacity:1;transform:translate(-50%,-50%) scale(1.2) rotate(-9deg)}45%{opacity:1;transform:translate(-50%,-50%) scale(1)}100%{opacity:0;transform:translate(-50%,-90%) scale(.9)}}
+.gestureHint{bottom:2px;font-size:11.5px;color:#d7d2cd;gap:17px}
+.gestureHint svg{width:15px}
+.viewFoot{padding:0 17px calc(17px + env(safe-area-inset-bottom))}
+.views{height:46px}
+.piece6{display:flex;align-items:center;justify-content:space-between;gap:5px;margin:2px 0 19px}
+.piece6 h1{font-size:clamp(28px,7.9vw,39px);line-height:1.11;letter-spacing:-.048em}
+.piece6 h1 button{display:inline;text-align:left;letter-spacing:inherit}
+.piece6>div{min-width:0}
+.summary6{font-size:13px;color:#d6d1cc;margin-top:6px;letter-spacing:-.01em}
+.summary6 i{font-style:normal;padding-inline:2px}
+.detailsLink6{display:flex;gap:3px;font-size:12px;font-weight:600;border:1px solid #ffffff4f;border-radius:36px;padding:0 10px 0 13px;min-height:37px;white-space:nowrap;background:#ffffff0e}
+.detailsLink6 svg{width:15px;height:15px}
+
+.watchActions .make5 svg{width:20px;height:20px}
+.watchActions a{width:35%;padding:0}
+.immersed #savedCue{bottom:calc(213px + env(safe-area-inset-bottom))}
+@media(max-width:369px),(max-height:680px){
+ .viewFoot{padding:0 12px calc(12px + env(safe-area-inset-bottom))}
+ .piece6{margin:1px 0 12px;gap:5px}
+ .piece6 h1{font-size:clamp(23px,7vw,29px)}
+ .summary6{font-size:11.5px;margin-top:5px}
+ .detailsLink6{font-size:11.5px;padding:0 8px 0 10px;min-height:34px}
+ .views{height:39px}
+ .social6{gap:10px;bottom:35px;right:10px}
+ .social6 button{width:39px;height:39px}
+ .social6 svg{width:20px;height:20px}
+ .expand6{width:34px;height:34px;bottom:35px;left:10px}
+
+ .watchActions .make5 svg{width:17px;height:17px}
+ .immersed #savedCue{bottom:calc(175px + env(safe-area-inset-bottom))}
+}
+@media(min-width:590px) and (max-height:500px){
+ .stage6{height:100%}
+ .watchActions a{width:100%}
+ .piece6{flex-wrap:wrap}
+ .social6{gap:6px}
+ .social6 button{width:35px;height:35px}
+}
+@media(max-width:589px) and (max-height:510px){
+ .social6{gap:6px;bottom:23px}
+ .social6 button{width:34px;height:34px}
+ .gestureHint{display:none}
+ .focused{inset:38px 0 0}
+ .piece6{margin:0 0 9px}.piece6 h1{font-size:22px}
+ .views{height:34px}.summary6{margin-top:2px}
+}
+/* Shared sheets */
+dialog[open].v6Panel{--g6:clamp(16px,4.9vw,23px);margin:auto auto 0;max-height:min(84dvh,810px);width:min(100%,max(455px,69dvh));height:fit-content;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:contain;background:#fff;border-radius:24px 24px 0 0;box-shadow:0 -12px 42px #08030017;animation:sheetUp .22s cubic-bezier(.18,.76,.3,1)}
+dialog[open].v6Panel::backdrop{background:#0b090758}
+@keyframes sheetUp{0%{opacity:.45;transform:translateY(40px)}100%{opacity:1;transform:none}}
+.v6Panel .handle6,.v6Panel .sheetHead{touch-action:none;cursor:grab;user-select:none;flex:none}
+.v6Panel .handle6{display:flex;justify-content:center;padding:10px 0 3px}
+.handle6 i{height:4px;width:38px;background:#dbd8d4;border-radius:6px}
+.v6Panel .sheetHead{position:static;display:flex;align-items:center;justify-content:space-between;background:#fff;padding:3px 10px 9px var(--g6);border-bottom:1px solid var(--hair6);gap:9px}
+.v6Panel .sheetHead h2{font:400 29px/1.12 Georgia,serif;letter-spacing:-.045em;outline:0}
+.v6Panel .sheetHead .icon{width:41px;height:41px}
+.v6Panel .sheetHead .icon svg{width:20px;height:20px}
+.v6Panel .body{display:flex;flex:1 1 auto;flex-direction:column;min-height:0;overflow:hidden;padding:0}
+.v6Panel .scroll6{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:17px var(--g6) calc(20px + env(safe-area-inset-bottom));scrollbar-width:thin;scrollbar-color:#d1ccc7 transparent}
+.v6Panel .scroll6:has(+.fixed6){padding-bottom:12px}
+.v6Panel .fixed6{display:flex;align-items:center;gap:10px;flex:none;padding:11px var(--g6) calc(12px + env(safe-area-inset-bottom));background:white;border-top:1px solid var(--hair6)}
+.fixed6 .cta{flex:1;margin:0;border-radius:35px;min-height:49px;font-size:15px;padding:9px 10px}
+.fixedAux,.infoSave6{width:48px;height:48px;border-radius:50%;border:1px solid #ddd9d4}
+.infoSave6{width:42px;height:42px}
+.fixedAux svg,.infoSave6 svg{width:20px;height:20px}
+.identity6,.infoTop6{display:flex;align-items:center;gap:12px}
+.infoTop6{justify-content:space-between}
+.identity6 img{width:60px;height:63px;object-fit:cover;border-radius:13px}
+.identity6 strong{display:block;font:650 18px/1.22 DM,Arial;letter-spacing:-.033em}
+.identity6 small{display:block;font-size:13px;color:var(--text6);margin-top:4px}
+.price6{margin-top:17px;font-size:17px;letter-spacing:-.025em}
+.price6 b{font-weight:650}
+.price6 small{font-size:12px}
+.description6{font-size:14px;line-height:1.55;margin-top:6px;color:#514b46}
+.album6{display:flex;gap:7px;margin:16px 0 18px;overflow:auto;scrollbar-width:none}
+.album6 button{position:relative;width:clamp(46px,14vw,70px);aspect-ratio:1;flex:none;border-radius:10px;overflow:hidden;background:#edeae7}
+.album6 button[aria-pressed=true]:after{content:'';position:absolute;inset:0;border:2px solid #171614;box-shadow:inset 0 0 0 2px white;border-radius:inherit}
+.album6 img{width:100%;height:100%;object-fit:cover}
+.album6 i{display:grid;place-items:center;background:#110e0b55;position:absolute;inset:0}
+.album6 svg{width:15px;color:white;fill:white}
+.dep6{background:#fbefe5;padding:12px 13px;display:flex;align-items:flex-start;gap:9px;border-radius:13px;color:#5f3e2e;font-size:13px;line-height:1.4;margin:0 0 14px}
+.dep6 svg{width:17px;height:17px;margin-top:1px}
+.v6Panel .line6,.v6Panel .accord summary{display:flex;align-items:center;gap:10px;width:100%;text-align:left;justify-content:flex-start;font-size:14px;font-family:DM,Arial;font-weight:600;letter-spacing:-.01em;border-top:1px solid var(--hair6);min-height:48px;padding:9px 0}
+.v6Panel .accord{border:none}
+.v6Panel .accord summary{min-height:46px}
+.v6Panel .line6 svg,.v6Panel .accord summary svg{width:18px;height:18px;stroke-width:1.7}
+.v6Panel .line6 svg:last-child,.v6Panel .accord summary svg{margin-left:auto;color:var(--text6)}
+.v6Panel .accord p{margin:0 0 20px;padding-top:3px}
+.v6Panel.panel-details{height:min(75dvh,705px)}
+.v6Panel.panel-comments{height:min(68dvh,615px)}
+.v6Panel .local6{font-size:12px;line-height:1.5;color:#68635d;text-align:center;margin:13px 0 0}
+.draft6{padding:14px 16px;border-radius:7px 19px 19px 19px;background:#f7f3ee;color:#3b342d;margin:18px 0 20px;font-size:14px;line-height:1.5}
+.draft6 small{display:flex;align-items:center;gap:6px;margin-top:9px;font-size:12px;color:#76573e}
+.draft6 svg{width:15px;height:15px}
+.channels6{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.via6{display:flex;flex-direction:column;align-items:center;color:#161514;font-size:13px;font-weight:600;background:white;border:1px solid #e7e2de;gap:8px;padding:13px 3px;border-radius:15px}
+.via6 span{display:grid;place-items:center;width:39px;height:39px;background:#2175c7;color:white;border-radius:13px}
+.via6.text span{background:#218143}.via6.wa span{background:#008368}
+.via6 span svg{width:23px;height:23px}
+.via6:hover{border-color:#aba39a;background:#fdfbf9}
+.contactLinks6{margin-top:19px}
+.contactLinks6 .line6:last-child{margin-bottom:-7px}
+.shareTabs6,.linkBox6{display:flex;align-items:center;gap:5px;border-radius:28px;background:#f3f2f0;padding:4px;margin-top:22px}
+.shareTabs6 button{flex:1;min-height:37px;border-radius:28px;font-size:13px;font-weight:600;color:#625d58}
+.shareTabs6 [aria-pressed=true]{background:white;box-shadow:0 1px 5px #1d130e17;color:var(--ink6)}
+.scopeNote6{font-size:13px;color:#605850;margin:12px 0;line-height:1.42}
+.linkBox6{margin-top:12px;padding:5px 5px 5px 14px;border:1px solid var(--hair6);border-radius:15px;background:white}
+.linkBox6 input{flex:1;width:100%;min-width:0;font-size:14px;color:#524c45}
+.linkBox6 button{padding:0 12px;border-radius:11px;background:var(--ink6);color:white;min-height:39px;font-size:13px;font-weight:600;gap:6px}
+.linkBox6 svg{width:16px;height:16px}
+#copyStatus6{min-height:28px;padding:4px 7px;font-size:12px;color:#7a5033}
+#native6{margin-top:14px}
+@media(max-height:690px){
+ .v6Panel.panel-comments{height:82dvh}
+ .v6Panel.panel-details{height:80dvh}
+ .v6Panel .sheetHead h2{font-size:25px}.v6Panel .sheetHead{padding-top:0;padding-bottom:4px}
+ .draft6{margin:10px 0 13px;font-size:13px;padding:12px}
+ .identity6 img{width:48px;height:50px}
+ .identity6 strong{font-size:16px}
+ .identity6 small{font-size:12px}
+ .via6{padding:9px 2px;gap:6px;font-size:12px}
+ .via6 span{height:34px;width:34px}
+ .contactLinks6{margin-top:10px}.v6Panel .local6{margin-top:10px}
+ .v6Panel .scroll6{padding-top:13px}
+}
+@media(max-height:480px){dialog[open].v6Panel{max-height:96dvh}.v6Panel.panel-comments,.v6Panel.panel-details{height:96dvh}.v6Panel .sheetHead{padding:0 8px 5px 16px}.v6Panel .handle6{padding-top:6px}}
+
+
+/* Keep the current piece in sight while a sheet is open. */
+dialog.v6Panel[open].panel-details{height:min(70dvh,660px)}
+dialog.v6Panel[open].panel-comments{height:min(64dvh,610px)}
+dialog.v6Panel[open]::backdrop{background:#08060430}
+body:has(dialog.v6Panel[open]) :is(.viewBar,.social6,.gestureHint,.expand6,.toggle5){opacity:0;pointer-events:none}
+body:has(dialog.v6Panel[open]) .stage5 .focused{inset:0 0 auto;height:var(--open-space,31dvh)}
+body:has(dialog.v6Panel[open]) .focused :is(img,video){object-fit:contain;mask-image:linear-gradient(to right,transparent 0%,#000 3%,#000 97%,transparent 100%)}
+body:has(dialog.v6Panel[open]) .stage5:before{background:#08060555;backdrop-filter:blur(20px)}
+@media(max-height:690px){dialog.v6Panel[open].panel-details{height:74dvh}dialog.v6Panel[open].panel-comments{height:76dvh}}
+@media(max-height:480px){dialog.v6Panel[open].panel-details,dialog.v6Panel[open].panel-comments{height:94dvh}}
+@media(max-width:370px){.piece6 h1{font-size:24px}.summary6{font-size:11.5px}.identity6 img{width:46px;height:49px}}
+@media(max-width:450px){.v6Panel .fixed6 .cta{font-size:14px}.v6Panel .fixed6{padding-block:9px calc(10px + env(safe-area-inset-bottom))}}
+body:has(dialog.v6Panel[open]) .stage6{z-index:2}
+
+/* Inline SKU controls stay visible before adding a piece. */
+.inlineOptions6{display:flex;gap:8px;flex:none;margin:0 0 12px;--optionEdge:#ffffff38;--optionFill:#ffffff0d}
+.viewFoot .piece6:has(+.inlineOptions6){margin-bottom:13px}
+.inlineOptions6 label{position:relative;display:flex;min-width:0;flex:1 1 0}
+.inlineOptions6 label:first-child:not(:only-child){flex:.72 1 0}
+.inlineOptions6 select{appearance:none;-webkit-appearance:none;color-scheme:dark;width:100%;min-width:0;cursor:pointer;border:1px solid var(--optionEdge);border-radius:12px;background:var(--optionFill);color:inherit;padding:0 30px 0 12px;font:inherit;font-size:13px;font-weight:500;text-overflow:ellipsis;min-height:44px;line-height:1.25}
+.inlineOptions6 label>svg{pointer-events:none;position:absolute;top:50%;right:10px;width:16px;height:16px;transform:translateY(-50%);opacity:.8}
+.inlineOptions6 select:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+.v6Panel .inlineOptions6{--optionEdge:#dedad5;--optionFill:#faf9f7;padding:12px var(--g6) 0;margin:0;border-top:1px solid var(--hair6)}
+.v6Panel .inlineOptions6 select{color-scheme:light}
+.v6Panel .inlineOptions6+.fixed6{border-top:0}
+.v6Panel .scroll6:has(+.inlineOptions6){padding-bottom:12px}
+@media(max-width:365px),(max-height:500px){
+ .inlineOptions6{gap:6px;margin-bottom:9px}
+ .inlineOptions6 label>svg{right:6px;width:14px;height:14px}
+ .inlineOptions6 select{padding-inline:8px 21px;font-size:12px;min-height:40px}
+ .viewFoot .piece6:has(+.inlineOptions6){margin-bottom:9px}
+}

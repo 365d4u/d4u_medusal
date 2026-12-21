@@ -1,0 +1,39 @@
+/* Keep the vertical control lightweight. Only the current gallery has a count. */
+.viewer .viewBar .counter5{left:53%;gap:3px;max-width:none;display:flex;align-items:center;justify-content:center}
+.viewer .viewBar .counter5 .icon{height:40px;width:36px;flex:none;color:#fff}
+.viewer .viewBar .counter5 .onlyReady22,.viewer .viewBar .counter5 .readyBadge22{
+ display:inline-flex;align-items:center;justify-content:center;gap:4px;color:white;letter-spacing:-.01em;font:550 12px/1.2 DM,Arial,sans-serif;
+ min-height:34px;padding:6px 10px;border-radius:25px;white-space:nowrap;background:rgba(30,25,21,.62);border:1px solid #ffffff29;backdrop-filter:blur(12px)
+}
+.viewer .viewBar .counter5 .onlyReady22[aria-pressed=true]{background:#fef9f2;color:#241d19}
+.viewer .viewBar .counter5 .onlyReady22 svg{width:14px;height:14px;filter:none}
+.viewer .viewBar .counter5 .readyBadge22{background:transparent;backdrop-filter:none;border:none;text-shadow:0 1px 5px #000}
+.viewer .counter5:not(:has(.onlyReady22,.readyBadge22)){border-radius:30px;background:#19151338}
+.viewer .counter5:not(:has(.onlyReady22,.readyBadge22)):before{content:"";height:12px;width:1px;background:#ffffff55;position:absolute}
+.viewer .demoMark22{position:absolute;z-index:2;top:calc(64px + env(safe-area-inset-top));left:14px;color:white;background:#171412ab;pointer-events:none;display:flex;align-items:center;gap:5px;padding:5px 9px;border-radius:9px;font-size:11px;line-height:1.2;font-weight:500}
+.viewer .reel .stage5:has(.demoMark22) .gestureHint{top:calc(103px + env(safe-area-inset-top))}
+.viewer .quiet22 :is(.viewBar,.floatingSummary,.floatRail,.pager10,.expand6,.toggle5,.gestureHint,.voiceCaption21,.proofFloat22,.retry5),.viewer .quiet22 .stage5:after{
+ opacity:0!important;pointer-events:none!important;visibility:hidden!important
+}
+.viewer .quiet22 :is(.viewBar,.floatingSummary,.floatRail,.pager10,.voiceCaption21) *{pointer-events:none!important;visibility:hidden!important}
+.viewer .quiet22 .demoMark22{top:calc(12px + env(safe-area-inset-top))}
+body:not(:has(dialog[open])) .viewer .quiet22 .floatMedia .stage5 .focused{bottom:0}
+.viewer .reel.quiet22 .focused img{mask-image:none;transform:none}
+#savedCue.endStream22{display:flex;align-items:center;gap:12px;max-width:calc(100vw - 18px);justify-content:center}
+.pin[data-view=wear] .pinPhoto img,.pin[data-view=bench] .pinPhoto img,.pin[data-id=h6][data-view=sketch] .pinPhoto img{height:100%;top:0;mask-image:none}
+.pin[data-view=wear] .mediaBadge21,.pin[data-view=bench] .mediaBadge21{background:#211a15b8;backdrop-filter:blur(9px)}
+@media(max-width:365px){
+ .viewer .viewBar .counter5{gap:0;left:54%}
+ .viewer .viewBar .counter5 .icon{width:27px}
+ .viewer .viewBar .counter5 .onlyReady22{padding-inline:7px;font-size:11px}
+ .viewer .floatMedia .gestureHint{font-size:10.5px;gap:7px;padding-inline:8px}
+}
+@media(max-width:335px){
+ .viewer .viewBar .counter5 .onlyReady22 svg{display:none}
+}
+@media(hover:none) and (pointer:coarse){
+ .viewer .viewBar .counter5:not(:has(.onlyReady22,.readyBadge22)){display:none}
+}
+@container(max-width:188px){.pin .only15 .cz22{display:none}}
+@media(max-width:410px){.pin .only15 .cz22{display:none}}
+.viewer .sampleThumb22 span:after{content:"";position:absolute;bottom:1px;left:2px;border:1px solid #22180966;background:#ffddb1;height:5px;width:5px;border-radius:50%}

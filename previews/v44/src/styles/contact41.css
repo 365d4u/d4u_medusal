@@ -1,0 +1,44 @@
+/* Same targets and order across the storefront, including return-customer help. */
+dialog[open].contactPicker41 {
+ position:fixed;inset:0;width:min(100%,465px);height:fit-content;margin:auto auto 0;
+ max-height:90dvh;overflow:auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;
+ background:#fff;color:#1d1b19;padding:0;border:0
+}
+.contactPicker41 .sheetHead{padding:15px 12px 10px 20px;background:#fff;border:0}
+.contactPicker41 h2{font-size:29px;letter-spacing:-.04em;margin:0;line-height:1.16}
+.contactPicker41 h2:focus{outline:none}
+.contactPicker41 .body{padding:4px 19px max(23px,env(safe-area-inset-bottom))}
+.layer41::backdrop{background:#110e0a66}
+dialog .channels41{
+ display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%;margin:0
+}
+dialog .channels41 a[data-channel]{
+ display:flex;flex-direction:column;justify-content:center;align-items:center;
+ min-width:0;min-height:84px;padding:10px 2px;gap:7px;border-radius:16px;
+ background:#fff;border:1px solid #e6e2dc;color:#231f1c;white-space:nowrap;
+ font:600 13.5px/1.25 DM,Arial,sans-serif;letter-spacing:-.025em;text-decoration:none;text-align:center
+}
+dialog .channels41 a[data-channel] span{color:#2167b4;display:grid;place-items:center}
+dialog .channels41 a[data-channel=wa] span{color:#12854a}
+dialog .channels41 a[data-channel=email] span{color:#92552e}
+dialog .channels41 a[data-channel] svg{width:26px;height:26px;stroke-width:1.8}
+dialog .channels41 a[data-channel]:active{background:#f8f6f3;transform:scale(.98)}
+dialog .channels41 a[data-channel]:focus-visible{outline:2px solid #704626;outline-offset:1px}
+@media(hover:hover){dialog .channels41 a[data-channel]:hover{border-color:#b2a594;background:#faf9f7}}
+.messagePreview41,.thread34 .prompt34{
+ font:440 15px/1.45 DM,Arial,sans-serif;letter-spacing:-.005em;color:#332e29;
+ margin:0 0 15px;padding:13px 15px;max-height:25dvh;overflow:auto;
+ white-space:pre-line;overflow-wrap:anywhere;border-radius:15px;background:#f6f5f3
+}
+.channelNote41{display:block;text-align:center;color:#68625d;font:430 12px/1.4 DM,Arial,sans-serif;margin-top:12px}
+.choose41{display:block;font-size:14px;margin:0 0 10px}
+.igEmail{width:100%}
+.unified38[data-mode=draft]+.dock38 .quotePair35,
+.unified38:not([data-mode=draft])+.dock38 .draftChannels41{display:none}
+.draftChannels41{width:100%}
+@media(max-width:360px),(max-height:620px){
+ dialog .channels41{gap:6px}
+ dialog .channels41 a[data-channel]{min-height:71px;font-size:12px;gap:5px;border-radius:13px}
+ .messagePreview41,.thread34 .prompt34{padding:10px 12px;font-size:14px}
+ .channelNote41{margin-top:8px}
+}
