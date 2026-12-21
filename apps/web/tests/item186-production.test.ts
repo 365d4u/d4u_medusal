@@ -493,8 +493,10 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       // Start with the form in the middle of the screen. A real buyer has
       // not focused the card frame before tapping the first field.
       const firstView = width === 375
+      // Keep taps below the sticky header after rotation. Only the scaled
+      // frame workaround needs to align the fields with the viewport top.
       await host.evaluate((el, first) => el.scrollIntoView({
-        block: first ? 'center' : 'start', behavior: 'instant',
+        block: first || !el.style.clipPath ? 'center' : 'start', behavior: 'instant',
       }), firstView)
       if (!firstView) await secure.focus()
       await page.waitForFunction(() => {
@@ -546,7 +548,7 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     const frame = await secure.elementHandle()
     assert.ok(frame)
     assert.equal(await page.getByRole('button', {name:'Pay for order'}).count(), 1)
-    assert.equal(await page.locator('button[type=submit]').count(), 1)
+    assert.equal(await page.getByTestId('invoice-unpaid-checkout').locator('button[type=submit]').count(), 1)
     assert.doesNotMatch(await page.locator('main').innerText(), /oceanpayment|go to card details|pay securely/i)
     assert.deepEqual(apiPaths(), ['GET'])
     await pay.click()
