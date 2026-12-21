@@ -42,7 +42,11 @@ type Receipt = {
   metadata: Record<string,string>
 }
 const prefixes = {standard:'std_pay_',invoice:'inv_pay_',custom:'cst_pay_'}
+// Payment allocation generates tr_<UUIDv4>. Its digit runs can coincidentally
+// match the free-text card-number filter. Keep the exact ID for receipt deduplication.
+const trancheId = /^tr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 export function purchaseEventId(type: TrackingOrderType, id: string) {
+  if (type === 'custom' && typeof id === 'string' && trancheId.test(id)) return prefixes.custom + id
   return prefixes[type] + trackingId(id)
 }
 

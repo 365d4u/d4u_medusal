@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { trackingSchema } from '../src/modules/tracking/schema-v1'
 import TrackingService, { attribution, mergeAttribution, enqueue, publicEvent, type TrackingDatabase } from '../src/modules/tracking/service'
-import { registration } from '../src/lib/tracking/authoritative'
+import { purchaseEventId, registration } from '../src/lib/tracking/authoritative'
 import { paidCardReceipt } from '../src/modules/customization/queries'
 import { getCard } from '../src/modules/customization/store'
 import { capturedPurchases, projectNativeOrder } from '../src/lib/tracking/native'
@@ -454,6 +454,13 @@ test('invoice dispatch verifies the winning frozen payer, holds mismatches and r
   assert.doesNotMatch(JSON.stringify([logs,results,await rows(pg)]),/@example|12025550123|555-0123|Private street|Seattle|98101/)
   assert.equal(logs.find(l=>l.status==='sent')!.request_summary_json.body.events[0].user.email,
     createHash('sha256').update('payer@example.test').digest('hex'))
+})
+
+test('generated tranche UUIDs always retain the same custom Purchase ID even with checksum-like digit runs',()=>{
+  const id = 'tr_abc40000-0000-4000-8001-abcdefabcdef'
+  assert.equal(purchaseEventId('custom',id),'cst_pay_'+id)
+  assert.throws(()=>purchaseEventId('custom',id+'extra'),/Invalid text/)
+  assert.throws(()=>purchaseEventId('invoice',id),/Invalid text/)
 })
 
 test('custom card Purchase uses the winning frozen billing identity, never owner data or a conflicting payer',async t=>{
