@@ -201,13 +201,30 @@ test('Lead parameters and ecommerce values reach the v2 wire with their browser 
   }
 })
 
-test('isolated AddPaymentInfo uses the public frame URL and request context without payer attribution',async ()=>{
+test('invoice purchases require payer email and never inherit recipient identifiers or sensitive URLs',async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  const invoice = {...event,event_name:'purchase',event_id:'inv_pay_test',order_type:'invoice',payment_stage:'invoice_full'} as const
+  expect((await adapter.deliver(invoice)).status).toBe('failed')
+  expect(calls).toHaveLength(0)
+  for (const landing_page of [undefined,'/pay/private','/payit/1/private','/rings?ref=private']) {
+    await adapter.deliver({...invoice,attribution:{anonymous_id:'recipient',zernio_visitor_id:'old',
+      last_touch:{landing_page,fbp:'old',fbclid:'old'}}},{email:'Payer@Example.test'})
+    const wire = calls.at(-1)!.body.events[0]
+    expect(wire.sourceUrl).toBe('https://www.365d4u.com/tracking/meta-payment')
+    expect(wire.user).toEqual({email:'payer@example.test'})
+  }
+})
+
+test('isolated AddPaymentInfo sends the page UUID only as externalId and hashes it in previews',async ()=>{
   const {adapter,calls} = setup({...testEnv,ANALYTICS_STOREFRONT_ORIGIN:'https://store.test'})
+  const anonymous_id = '9ad87b1b-1978-44f6-a0d8-b58e8e944732'
   const result = await adapter.deliver({...event,event_name:'add_payment_info',source:'web',
-    event_id:'web_payment',metadata:{page_type:'payment_card_custom'},items:[],attribution:{},
+    event_id:'web_payment',metadata:{page_type:'payment_card_custom'},items:[],attribution:{anonymous_id},
     client:{client_ip_address:'192.0.2.1',client_user_agent:'TestBrowser'}})
   const wire = calls[0].body.events[0]
   expect(wire.sourceUrl).toBe('https://store.test/tracking/meta-payment')
-  expect(wire.user).toEqual({ipAddress:'192.0.2.1',userAgent:'TestBrowser'})
+  expect(wire.user).toEqual({ipAddress:'192.0.2.1',userAgent:'TestBrowser',externalId:anonymous_id})
+  expect(result.request.body).toMatchObject({events:[{user:{externalId:createHash('sha256').update(anonymous_id).digest('hex')}}]})
+  expect(JSON.stringify(result)).not.toContain(anonymous_id)
   expect(JSON.stringify(result)).not.toMatch(/192\.0\.2|TestBrowser/)
 })

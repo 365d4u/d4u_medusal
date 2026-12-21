@@ -1,8 +1,10 @@
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 import {
   createFirstPartyStoreAdapter, createMetaPixelAdapter, buildStoreTrackingEventPayload,
+  createDebugConsoleAdapter, trackPaymentCardViewed,
   track, trackPageView, trackViewItem, trackSearch, trackAddToCart, trackAddToWishlist,
   trackBeginCheckout, trackAddPaymentInfo, trackConfirmedPurchases, trackNewsletterSignup,
   trackContact, trackLead, mapWebEventToGa4, parseStoreTrackingEvent, setTrackingAdaptersForTests,
@@ -144,7 +146,7 @@ test('contact POST survives transport failure via JSON beacon with the same ID, 
         assert.deepEqual(payload.metadata,input.metadata)
         assert.equal(new Headers(init?.headers).get('user-agent'),'Browser')
         if (input === payment) {
-          assert.equal(payload.attribution,undefined)
+          assert.match(payload.attribution.anonymous_id,/^[a-f0-9-]{36}$/)
           assert.equal(payload.value_cents,7250)
           assert.equal(payload.currency,'USD')
         }
@@ -153,6 +155,76 @@ test('contact POST survives transport failure via JSON beacon with the same ID, 
     })
     assert.equal(res.status,202)
   }
+})
+
+test('invoice and custom submissions use a fresh document UUID only in the first-party request',async t=>{
+  const origin = 'https://www.365d4u.com'
+  const ids = new Set<string>()
+  const debug: unknown[] = [], frames: unknown[] = []
+  let cookieReads = 0
+  t.after(()=>{location.pathname='/shop';Object.assign(globalThis,{document:doc})})
+  for (const [kind,pathname] of [['invoice','/pay/inv_private'],['invoice','/payit/1/private'],['custom','/pay/private']] as const) {
+    const component = kind==='invoice' ? 'InvoiceCheckoutClient' : 'CardCheckoutClient'
+    const source = readFileSync(new URL('../src/components/'+component+'.tsx',import.meta.url),'utf8')
+    assert.match(source,new RegExp("trackAddPaymentInfo\\?\\.\\(\\{\\s*kind: '"+kind+"'"))
+    location.pathname=pathname
+    const frame = {sandbox:{add(value:string){assert.equal(value,'allow-scripts')}},isConnected:true,
+      contentWindow:{postMessage(message:unknown){frames.push(message)}},src:'',referrerPolicy:'',onload:()=>{}}
+    Object.assign(globalThis,{document:{...doc,get cookie(){cookieReads++;return 'should-not-read'},
+      createElement:(tag:string)=>{assert.equal(tag,'iframe');return frame},
+      body:{appendChild(){frame.onload()}}}})
+    const sent: string[] = [], credentials: (RequestCredentials | undefined)[] = []
+    setTrackingAdaptersForTests([createFirstPartyStoreAdapter({fetchImpl:async (_url,init)=>{
+      sent.push(String(init?.body))
+      credentials.push(init?.credentials)
+      return Response.json({queued:true},{status:202})
+    }}),createDebugConsoleAdapter({enabled:true,logger:{debug:(...args:unknown[])=>debug.push(args)}}),createMetaPixelAdapter()])
+    const submit = ()=>trackAddPaymentInfo({kind,amountCents:7250,currency:'USD'})!
+    const first = submit(), retry = submit()
+    assert.deepEqual(first.attribution,{})
+    assert.deepEqual(retry.attribution,{})
+    assert.notEqual(first.event_id,retry.event_id)
+    assert.deepEqual(credentials,['omit','omit'])
+    const payload = JSON.parse(sent[0])
+    const id = payload.attribution.anonymous_id
+    assert.match(id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    assert.equal(ids.has(id),false)
+    ids.add(id)
+    assert.deepEqual(JSON.parse(sent[1]).attribution,{anonymous_id:id})
+    assert.equal(frame.src,'/tracking/meta-payment')
+    assert.equal(frame.referrerPolicy,'no-referrer')
+    assert.deepEqual(frames.slice(-2),[first,retry].map(e=>({name:'AddPaymentInfo',id:e.event_id,params:{currency:'USD',value:72.5}})))
+    frame.isConnected=false
+    trackPaymentCardViewed({kind,cardRef:'PC-2026-01'})
+    assert.equal(JSON.parse(sent[2]).attribution,undefined)
+    assert.doesNotMatch(sent.join(''),/private|cookie|fbp|fbc|example\.test/)
+
+    const forwarded: RequestInit[] = []
+    const forward = async (attribution:unknown)=>handleTrackingEventsPost(new Request(origin+'/api/tracking/events',{
+      method:'POST',headers:{origin,'content-type':'application/json','x-forwarded-for':'192.0.2.1',
+        'user-agent':'Browser',cookie:'_d4u_aid=old; _fbp=old; _fbc=old; d4u_cust_at=private; d4u_cust_rt=private',authorization:'Bearer private'},
+      body:JSON.stringify({...payload,attribution})}),{
+      env:{MEDUSA_BACKEND_URL:'http://medusa.local:9000',MEDUSA_PUBLISHABLE_KEY:'pk_local',APP_ORIGIN:origin},
+      fetchImpl:async (_url,init)=>{
+        forwarded.push(init!)
+        return Response.json({event_id:payload.event_id,queued:true},{status:202})
+      }})
+    for (const bad of [{anonymous_id:'visitor'},{anonymous_id:'a'.repeat(43)},{anonymous_id:id,email:'buyer@example.test'}])
+      assert.equal((await forward(bad)).status,400)
+    assert.equal((await forward({anonymous_id:id,last_touch:{fbp:'old',fbclid:'old'},zernio_visitor_id:'old'})).status,202)
+    assert.equal(forwarded.length,1)
+    assert.deepEqual(JSON.parse(String(forwarded[0].body)).attribution,{anonymous_id:id})
+    const headers = new Headers(forwarded[0].headers)
+    assert.equal(headers.get('authorization'),null)
+    assert.equal(headers.get('cookie'),null)
+    assert.equal(headers.get('x-forwarded-for'),'192.0.2.1')
+    assert.equal(headers.get('user-agent'),'Browser')
+  }
+  assert.equal(cookieReads,0)
+  assert.equal(stored.size,0)
+  assert.equal(scripts.length,0)
+  assert.equal(win.fbq,undefined)
+  for (const id of ids) assert.ok(!JSON.stringify([frames,debug]).includes(id))
 })
 
 test('sandboxed payment Pixel can queue value + eventID without reading the parent token or cookies', async () => {
