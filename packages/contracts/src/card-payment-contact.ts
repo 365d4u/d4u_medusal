@@ -77,13 +77,14 @@ export function assertCardPaymentAddress(value: unknown, ocean: boolean, prefix 
   if (!/^[a-z]{2}$/.test(country_code)) invalid(prefix + '.country_code')
   const address_1 = field('address_1'), address_2 = field('address_2',true)
   if (ocean && Array.from([address_1,address_2].filter(Boolean).join(' ')).length > 500) invalid(prefix + '.address_1')
-  const postal_code = field('postal_code', !ocean)
+  const usOrCanada = country_code === 'us' || country_code === 'ca'
+  const postal_code = field('postal_code', !ocean && !usOrCanada)
   if (postal_code && (!/^[\p{L}\p{N}][\p{L}\p{N} -]*$/u.test(postal_code) ||
       (country_code === 'us' && !/^\d{5}(?:-?\d{4})?$/.test(postal_code)) ||
       (country_code === 'ca' && !/^[a-z]\d[a-z][ -]?\d[a-z]\d$/i.test(postal_code)))) invalid(prefix + '.postal_code')
   return {
     first_name: field('first_name'), last_name: field('last_name'), address_1, address_2,
-    city: field('city'), province: field('province', !['us','ca'].includes(country_code)),
+    city: field('city'), province: field('province', !usOrCanada),
     postal_code, country_code, phone: field('phone'),
   }
 }

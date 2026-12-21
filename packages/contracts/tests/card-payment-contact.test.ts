@@ -25,7 +25,7 @@ test('card v1 derives the hidden billing address, normalizes stable retry fields
   }
 })
 
-test('limits apply to each Ocean address, with independent US installment billing and optional PayPal postal code',()=>{
+test('limits apply to each Ocean address, with independent US installment billing',()=>{
   const ca = {...address,country_code:'ca',province:'ON',postal_code:'A1A 1A1'}
   for (const provider of ['ocean_card','ocean_applepay','klarna','afterpay'] as const) {
     for (const patch of [{postal_code:''},{postal_code:' --- '},{phone:'1'.repeat(51)},{address_1:'a'.repeat(499),address_2:'X'},
@@ -37,5 +37,17 @@ test('limits apply to each Ocean address, with independent US installment billin
     assert.equal(assertCardPaymentContact({...input,shipping_address:ca,same_address:false,billing_address:address},provider)?.shipping_address.country_code,'ca')
   }
   assert.throws(()=>assertCardPaymentContact({...input,same_address:false,billing_address:ca},'klarna'))
-  assert.equal(assertCardPaymentContact({...input,shipping_address:{...address,postal_code:''}},'paypal_ppcp')?.billing_address.postal_code,'')
+})
+
+test('v1 PayPal requires US and Canadian postal codes on both addresses and keeps other markets optional',()=>{
+  for (const provider of ['paypal_ppcp','paypal_pay_in_4'] as const) {
+    for (const country_code of ['US','ca']) for (const postal_code of [undefined,'','  ']) {
+      const missing = {...address,country_code,province:country_code==='ca'?'ON':'NY',postal_code}
+      assert.throws(()=>assertCardPaymentContact({...input,shipping_address:missing},provider),/shipping_address\.postal_code/)
+      assert.throws(()=>assertCardPaymentContact({...input,same_address:false,billing_address:missing},provider),/billing_address\.postal_code/)
+    }
+    const hk = {...address,country_code:'HK',province:'',postal_code:''}
+    assert.equal(assertCardPaymentContact({...input,shipping_address:hk},provider)?.billing_address.postal_code,'')
+    assert.equal(assertCardPaymentContact({billing_address:{...address,postal_code:''}},provider),undefined)
+  }
 })

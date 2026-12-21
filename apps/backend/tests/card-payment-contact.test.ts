@@ -77,6 +77,24 @@ test('later allocations never overwrite shipped or conflicting addresses, and a 
   assert.equal((await pg.query<Row>('SELECT * FROM order_address WHERE id=$1',[await current()])).rows[0].address_1,address.address_1)
 })
 
+test('PayPal rejects missing US/CA postal codes before v1 intent creation and accepts a versionless request',async t=>{
+  const {rt,pg,card,draft}=await fixture()
+  t.after(()=>pg.close())
+  const issued=await card([{custom_order_id:(await draft()).id,amount_cents:10000}])
+  const psp=protocolFixture()
+  rt.intentGateway=psp.gateway
+  const start=(fields:Row)=>createPaymentIntent(rt,{actor,id:issued.access_token,body:{
+    payment_provider:'paypal_ppcp',idempotency_key:'postal-check',...fields}})
+  for (const missing of [{...address,postal_code:''},{...address,country_code:'CA',province:'ON',postal_code:undefined}]) {
+    await assert.rejects(start({...contact,shipping_address:missing}),{httpStatus:400,message:'Invalid shipping_address.postal_code'})
+    await assert.rejects(start({...contact,same_address:false,billing_address:missing}),{httpStatus:400,message:'Invalid billing_address.postal_code'})
+  }
+  assert.equal(psp.orders.size,0)
+  assert.equal((await pg.query('SELECT 1 FROM d4u_custom_payment_intent')).rows.length,0)
+  assert.equal((await start({})).status,'pending_gateway')
+  assert.equal((await pg.query('SELECT 1 FROM d4u_payment_contact')).rows.length,0)
+})
+
 test('proxy card freezes before PSP, retries canonical payload, separates owners, and fails closed on evidence conflicts',async t=>{
   const {rt,pg,card,draft}=await fixture()
   t.after(()=>pg.close())

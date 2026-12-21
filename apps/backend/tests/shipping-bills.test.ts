@@ -26,7 +26,7 @@ test('mixed allocation rolls back all writes on interruption, then recovery and 
   const issued=await card([{custom_order_id:order.id,amount_cents:5000},{shipping_fee_bill_id:bill.id,allow_customer_deselect:false}])
   const start=(selected_order_ids?:string[])=>createPaymentIntent(rt,{actor:holder,id:issued.access_token,
     body:{payment_provider:'paypal_ppcp',idempotency_key:'batch',selected_order_ids,contact_version:1,email:'other@example.test',
-      shipping_address:{first_name:'Gift',last_name:'Recipient',address_1:'New delivery',city:'Seattle',country_code:'us',province:'WA',phone:'5550100'}}})
+      shipping_address:{first_name:'Gift',last_name:'Recipient',address_1:'New delivery',city:'Seattle',country_code:'us',province:'WA',postal_code:'98101',phone:'5550100'}}})
   await assert.rejects(start([order.id]),{code:'COMBINED_CARD_ITEM_INVALID'})
   await assert.rejects(start(['not-on-card',bill.id]),{code:'COMBINED_CARD_ITEM_INVALID'})
   const session=await start()
