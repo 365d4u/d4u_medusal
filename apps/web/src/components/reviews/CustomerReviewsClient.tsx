@@ -23,7 +23,10 @@ import type {
   PublicReviewsPage,
   PublicStoreReview,
 } from '@/lib/catalog-api'
-import { resolveReviewDisplayTitle } from '@/lib/customer-says'
+import {
+  formatReviewMetaLine,
+  resolveReviewDisplayTitle,
+} from '@/lib/customer-says'
 import {
   invalidateFeedbackSessionCache,
   probeFeedbackSession,
@@ -331,7 +334,10 @@ export function CustomerReviewsClient({
       items: review.media,
       index: startIndex,
       authorName: review.reviewerName,
-      dateLabel: formatReviewDate(review.reviewDate),
+      dateLabel: formatReviewMetaLine(
+        formatReviewDate(review.reviewDate),
+        review.sourcePlatform
+      ),
       rating: review.rating,
       title: resolveReviewDisplayTitle(review.title, review.reviewerName),
       content: review.content,
@@ -445,6 +451,10 @@ export function CustomerReviewsClient({
         >
           {pageData.reviews.map((review) => {
             const dateLabel = formatReviewDate(review.reviewDate)
+            const metaLabel = formatReviewMetaLine(
+              dateLabel,
+              review.sourcePlatform
+            )
             return (
               <article
                 key={review.id}
@@ -494,9 +504,12 @@ export function CustomerReviewsClient({
 
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <GoldStars rating={review.rating} />
-                  {dateLabel ? (
-                    <span className="text-[11.5px] text-[#8c8c8c] tabular-nums">
-                      {dateLabel}
+                  {metaLabel ? (
+                    <span
+                      data-review-meta-line="true"
+                      className="text-[11.5px] text-[#8c8c8c] tabular-nums text-right"
+                    >
+                      {metaLabel}
                     </span>
                   ) : null}
                 </div>

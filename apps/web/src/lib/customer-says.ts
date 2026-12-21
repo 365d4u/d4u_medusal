@@ -1,5 +1,68 @@
 import type { VerifiedReviewItem } from './storefront-api.ts'
 
+export const REVIEW_SOURCE_PLATFORM_LABELS = {
+  instagram: 'from Instagram',
+  whatsapp: 'from WhatsApp',
+  imessage: 'from iMessage',
+  facebook: 'from Facebook',
+  tiktok: 'from TikTok',
+  trustpilot: 'from Trustpilot',
+  google: 'from Google',
+  email: 'from Email',
+} as const
+
+export type ReviewSourcePlatform = keyof typeof REVIEW_SOURCE_PLATFORM_LABELS
+
+/**
+ * Strictly normalizes an optional review `source_platform` value against the
+ * controlled public platform whitelist (trim + lowercase).
+ * Any missing, empty, `website`, prototype-key, or unrecognized value returns `null`.
+ */
+export function normalizeReviewSourcePlatform(
+  raw: unknown
+): ReviewSourcePlatform | null {
+  if (typeof raw !== 'string') return null
+  const normalized = raw.trim().toLowerCase()
+  if (!normalized) return null
+  if (
+    Object.prototype.hasOwnProperty.call(
+      REVIEW_SOURCE_PLATFORM_LABELS,
+      normalized
+    )
+  ) {
+    return normalized as ReviewSourcePlatform
+  }
+  return null
+}
+
+/**
+ * Resolves a whitelisted `source_platform` value into its exact Style A copy
+ * (e.g. `from Instagram`), or `null` when absent / unrecognized.
+ */
+export function formatReviewSourcePlatformLabel(raw: unknown): string | null {
+  const platform = normalizeReviewSourcePlatform(raw)
+  return platform ? REVIEW_SOURCE_PLATFORM_LABELS[platform] : null
+}
+
+/**
+ * Formats the Style A inline review metadata string:
+ * - Both date & whitelisted platform: `{date} · from {Platform}`
+ * - Only date: `{date}` (zero extra separator)
+ * - Only whitelisted platform: `from {Platform}`
+ * - Neither: `''`
+ */
+export function formatReviewMetaLine(
+  dateLabel: string | null | undefined,
+  sourcePlatform: unknown
+): string {
+  const cleanDate = typeof dateLabel === 'string' ? dateLabel.trim() : ''
+  const sourceLabel = formatReviewSourcePlatformLabel(sourcePlatform)
+  if (cleanDate && sourceLabel) {
+    return `${cleanDate} · ${sourceLabel}`
+  }
+  return cleanDate || sourceLabel || ''
+}
+
 export function hasReviewMojibake(text: string | null | undefined): boolean {
   if (!text) return false
   return /\?{3,}/.test(text) || text.includes('\uFFFD')

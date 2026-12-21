@@ -10,6 +10,10 @@ import {
   lookupLegacyCustomCategoryPath,
   resolveStaticCanonicalCustomSegments,
 } from './custom-taxonomy-map.ts'
+import {
+  normalizeReviewSourcePlatform,
+  type ReviewSourcePlatform,
+} from './customer-says.ts'
 import { normalizeFavoritesCount, toSafeHttpUrl } from './format.ts'
 import {
   decodeHtmlEntities,
@@ -163,6 +167,7 @@ export interface VerifiedReviewItem {
   title: string | null
   content: string
   reviewDate: string | null
+  sourcePlatform?: ReviewSourcePlatform | null
   mediaType: 'image' | 'video' | 'none'
   mediaUrl: string
   previewImageUrl: string | null
@@ -1665,6 +1670,8 @@ export function projectHomeReviews(raw: unknown): VerifiedReviewItem[] {
         ? reviewerNameRaw
         : 'Verified Client'
 
+    const sourcePlatform = normalizeReviewSourcePlatform(rec.source_platform)
+
     projected.push({
       id,
       reviewerName,
@@ -1672,6 +1679,7 @@ export function projectHomeReviews(raw: unknown): VerifiedReviewItem[] {
       title,
       content,
       reviewDate: typeof rec.review_date === 'string' ? rec.review_date.trim() : null,
+      ...(sourcePlatform ? { sourcePlatform } : {}),
       mediaType: chosenMediaType,
       mediaUrl: chosenMediaUrl,
       previewImageUrl: primaryImage,
