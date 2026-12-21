@@ -154,9 +154,9 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
       if (signal.aborted) return
       const status = err instanceof StoreApiError ? err.status : null
       if (status === 401) return redirectToLogin('expired')
-      if (status === 403) setError('Sign out and sign in with an email code to view past custom orders.')
+      if (status === 403) setError('Sign out and sign in with an email code to view your products.')
       else if (status === 409) setError('Please contact us to confirm which orders belong to your account.')
-      else if (status === 404) setError('This order is unavailable in your account. Check Past Custom Orders or contact us.')
+      else if (status === 404) setError('This product is unavailable in your account. Check Products or contact us.')
       else setError('We couldn’t load this order. Select Refresh to try again.')
     })
     return () => controller.abort()
@@ -165,8 +165,8 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-2">
-        <Link href="/account/custom-orders?tab=history" className="flex items-center gap-2 text-sm font-medium hover:underline">
-          <ArrowLeft size={16} aria-hidden />Past Custom Orders
+        <Link href="/account/products" className="flex items-center gap-2 text-sm font-medium hover:underline">
+          <ArrowLeft size={16} aria-hidden />Products
         </Link>
         <Button size="sm" variant="secondary" disabled={loading} onClick={() => {
           setOrder(null)
@@ -185,7 +185,7 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
 
 export function StudioOrderDetailClient({ orderNo }: { orderNo: string }) {
   return (
-    <AccountShell activeTab="custom-orders">
+    <AccountShell activeTab="products">
       {({redirectToLogin}) => <DetailContent key={orderNo} orderNo={orderNo} redirectToLogin={redirectToLogin} />}
     </AccountShell>
   )

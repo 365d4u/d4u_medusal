@@ -9,6 +9,14 @@ const invalid = () => new AccountError(400,'INVALID_INPUT')
 const unavailable = () => new AccountError(503,'CHAT_UNAVAILABLE')
 const empty = () => ({ threads: [], messages: [], selected: null, earlier: null })
 const channels = ['instagram','whatsapp','imessage','facebook','email','apple_messages']
+// Public handles from the storefront's Instagram directory (workspace 1).
+// The chat reader only has access to channel account IDs, not account profiles.
+const instagramHandles = new Map([
+  ['1', '365d4u'],
+  ['5', 'custom365d'],
+  ['6', '365d4u_women'],
+  ['9', '365d4u_ada'],
+])
 const pageSize = 30
 const numeric = (s: unknown) => typeof s === 'string' && /^[1-9]\d{0,18}$/.test(s)
 
@@ -86,7 +94,10 @@ async function read(source: ChatSources, user: ChatAccount, query: ChatQuery) {
     WHERE ${scope} ORDER BY recent.timeline_at DESC,c.id DESC`,args)
   const threads = list.rows.map(row => {
     const key = threadKey(user,source.workspace,owner,row)
-    return { key, channel: row.channel, last_at: new Date(row.last_at).toISOString() }
+    const instagram_handle = source.workspace === '1' && row.channel === 'instagram'
+      ? instagramHandles.get(row.account) ?? null
+      : null
+    return { key, channel: row.channel, instagram_handle, last_at: new Date(row.last_at).toISOString() }
   })
   if (!threads.length) return empty()
   const index = query.thread ? threads.findIndex(t => t.key === query.thread) : 0

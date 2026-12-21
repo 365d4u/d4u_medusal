@@ -375,6 +375,7 @@ describe('Item 186 Wave 2: Anonymous Invoice BFF IP injection & cookie isolation
           provider_id: 'pp_oceanpayment_oceanpayment',
           payment_version: 1,
           email: '  Buyer@Example.com ',
+          terms_accepted: true,
           shipping_address: {
             first_name: 'Evelyn',
             last_name: 'Sterling',
@@ -421,6 +422,7 @@ describe('Item 186 Wave 2: Anonymous Invoice BFF IP injection & cookie isolation
     })
     assert.equal(calls[2].body?.ip_address, '203.0.113.42')
     assert.equal(calls[2].body?.email, 'buyer@example.com')
+    assert.equal(calls[2].body?.terms_accepted, true)
     assert.equal(
       (calls[2].body?.shipping_address as Record<string, string>).country_code,
       'us'
@@ -455,6 +457,15 @@ describe('Item 186 Wave 2: Invoice major-unit formatting, address validation & m
     })
     assert.equal(normalized.country_code, 'us')
     assert.deepEqual(validateInvoiceAddressFields(normalized), {})
+    for (const country_code of ['us', 'CA']) {
+      for (const key of ['first_name','last_name','address_1','city','province','postal_code','phone']) {
+        assert.deepEqual(Object.keys(validateInvoiceAddressFields({ ...normalized, country_code, [key]: '  ' })), [key])
+      }
+    }
+    assert.deepEqual(validateInvoiceAddressFields({ ...normalized, country_code: 'HK', province: '', postal_code: '' }), {})
+    assert.ok(validateInvoiceAddressFields({ ...normalized, country_code: '' }).country_code)
+    assert.ok(validateInvoiceEmail('  '))
+    assert.ok(validateInvoiceEmail('a@-b.example'))
     assert.equal(validateInvoiceEmail('evelyn@example.com'), null)
     assert.ok(validateInvoiceEmail('invalid-email'))
     assert.ok(validateInvoiceEmail('a@b@c.test'))

@@ -14,6 +14,7 @@ const knownReasons=new Set([
  'The payment method changed in another page. Refresh this page before paying.',
  'The payment method changed in another page. Refresh this page before switching.',
  'Please complete your name, street, city, country and phone.',
+ 'Please complete the state or province and postal code.','Please accept the terms before paying.',
  'Address fields must be 200 characters or fewer.','Select a valid country.','Enter a valid email address.',
  'Choose PayPal, credit card or Apple Pay.','Apple Pay is not enabled on this store.',
  'Credit card and Apple Pay are unavailable for this order. Please use PayPal.',

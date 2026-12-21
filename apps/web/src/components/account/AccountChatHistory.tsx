@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import {
   ArrowUp, FileText, Headphones, ImageIcon, MessagesSquare, RefreshCw, Share2, Video, PlayCircle, X,
 } from 'lucide-react'
-import { fetchChatHistory, type ChatChannel, type ChatEntry, type ChatHistory } from '@/lib/account-api'
+import { fetchChatHistory, type ChatChannel, type ChatEntry, type ChatHistory, type ChatThread } from '@/lib/account-api'
 import { StoreApiError } from '@/lib/store-api'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 import { Button } from '@/components/ui/Button'
@@ -20,6 +20,15 @@ const attachments = {
 } as const
 const date = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
 const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
+
+function threadLabel(thread: ChatThread, index?: number) {
+  const day = date.format(new Date(thread.last_at))
+  if (thread.channel === 'instagram') {
+    const name = thread.instagram_handle ? `@${thread.instagram_handle}` : channels.instagram
+    return `${name} · ${day}`
+  }
+  return index === undefined ? channels[thread.channel] : `Chat ${index + 1} · ${day}`
+}
 
 function ChatMediaItem({ file }: { file: NonNullable<ChatEntry['media']>[number] }) {
   const [failed, setFailed] = useState(false)
@@ -166,10 +175,10 @@ function ChatContent({ ctx: { redirectToLogin } }: { ctx: AccountShellContext })
                 <select className="max-w-full rounded-md border border-[#DDD] px-2 py-1.5 text-sm" aria-label="Conversation"
                   disabled={busy} value={selected.key} onChange={event => void load(event.target.value)}>
                   {threads.map((t, index) => <option key={t.key} value={t.key}>
-                    Chat {index + 1} · {date.format(new Date(t.last_at))}
+                    {threadLabel(t, index)}
                   </option>)}
                 </select>
-              ) : <span className="text-sm font-semibold">{channels[selected.channel]}</span>}
+              ) : <span className="text-sm font-semibold">{threadLabel(selected)}</span>}
               <span className="text-xs text-[#666]">Read only</span>
             </div>
             <div ref={transcript} tabIndex={0} role="region" aria-label="Messages"

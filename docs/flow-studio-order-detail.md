@@ -2,13 +2,13 @@
 
 ## 发布和验收
 
-已有订单详情页面的站点只需部署 apps/backend。列表和详情统一使用现有的 /en_products，无需配置专用密钥、修改 fsapi 或迁移数据库。仅保存在 Flow 扩展表中的演示数据不会自动出现在官网。
+个人中心的 Products 入口和页面由 apps/web 提供。列表和详情统一使用现有的 /en_products，无需配置专用密钥、修改 fsapi 或迁移数据库。仅保存在 Flow 扩展表中的演示数据不会自动出现在官网。
 
-登录已验证邮箱的账号，在 Custom Orders 的 Orders placed with your advisor 中点击订单。无阶段素材时只显示现有预览图。检查不同阶段的进度、刷新、返回列表，以及没有金额和物流信息时的提示。此页只读，设计确认和付款继续联系顾问处理。
+登录已验证邮箱的账号，在 My Orders 下方的 Products 中点击产品。无阶段素材时只显示现有预览图。检查不同阶段的进度、刷新、返回列表，以及没有金额和物流信息时的提示。此页只读，设计确认和付款继续联系顾问处理。
 
 ## 官网读取方式
 
-- 页面位于 /account/custom-orders/studio/[orderNo]。
+- 列表位于 /account/products，原 /account/custom-orders?tab=history 自动跳转到新列表。详情保留 /account/custom-orders/studio/[orderNo]，导航选中 Products。
 - 官网 GET /account/api/studio-orders/detail?order_no=CD001 转发给 GET /store/account/orders/studio/detail?order_no=CD001。只接受一个订单号，返回 { order: StudioOrderDetail }，字段定义见 packages/contracts/src/studio-order.ts。
 - 后端从已验证会话取得邮箱，调用现有 Flow /en_products 接口。先对整批订单检查客户归属，再取单件，返回前复查会话。多客户冲突返回 409，目标不存在或同号官网原生定制单返回 404。原生定制单走原来的入口。
 - 进度按 STATU_TS 映射，缺少状态文案时参考 Product Stage。进度表示当前阶段，不能证明各阶段已经审核。预览图沿用列表逻辑，不能作为设计稿或成品图。

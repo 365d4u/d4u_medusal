@@ -94,7 +94,7 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
       <div className={styles.field}>
         {key === 'country_code' ? (
           <label className="relative block">
-            <span className={styles.selectLabel}>{label}</span>
+            <span className={styles.selectLabel}>{label} *</span>
             <select {...props} className={fieldStyle} onChange={e => onChange(key, e.target.value)}>
               <option value="">Select a country / region…</option>
               {countries.map(c => <option key={c.code} value={c.code}>{c.name}{c.code === 'US' ? ' (US)' : ''}</option>)}
@@ -102,7 +102,7 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
           </label>
         ) : key === 'province' && regions ? (
           <label className="relative block">
-            <span className={styles.selectLabel}>{label}</span>
+            <span className={styles.selectLabel}>{label} *</span>
             <select {...props} className={fieldStyle} onChange={e => onChange(key, e.target.value)}>
               <option value="">Select an option…</option>
               {value && !Object.hasOwn(regions, value) && <option value={value}>{value}</option>}
@@ -110,7 +110,7 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
             </select>
           </label>
         ) : (
-          <CheckoutField {...props} label={label} type={key === 'phone' ? 'tel' : 'text'} maxLength={200}
+          <CheckoutField {...props} label={required ? label + ' *' : label} type={key === 'phone' ? 'tel' : 'text'} maxLength={200}
             onChange={e => onChange(key, e.target.value)} />
         )}
         {errors[key] && <p id={id + '-error'}>{errors[key]}</p>}
@@ -124,7 +124,7 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
           <h2 className={checkoutUI.heading}>Contact</h2>
           <p className="text-[13px] lg:text-base">We'll use this email to send you details and updates about your order.</p>
           <div className={styles.field}>
-            <CheckoutField id="invoice-email" label="Email address" type="email" autoComplete="email" required
+            <CheckoutField id="invoice-email" label="Email address *" type="email" autoComplete="email" required
               maxLength={254} value={email} onChange={e => onEmail(e.target.value)}
               aria-invalid={emailError ? true : undefined} aria-describedby={emailError ? 'invoice-email-error' : undefined} />
             {emailError && <p id="invoice-email-error">{emailError}</p>}
@@ -146,7 +146,7 @@ export function InvoiceAddressFields({ kind, address, errors, email, emailError,
         <div className={styles.pair}>
           {field('city', 'City', 'address-level2')}
           {field('province', ca ? 'Province' : us ? 'State' : 'State / Region (optional)', 'address-level1', !!regions)}
-          {field('postal_code', us ? 'ZIP Code' : 'Postal code', 'postal-code', false)}
+          {field('postal_code', us ? 'ZIP Code' : ca ? 'Postal code' : 'Postal code (optional)', 'postal-code', us || ca)}
           {field('phone', 'Phone', 'tel')}
         </div>
       </section>

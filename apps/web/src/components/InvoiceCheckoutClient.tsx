@@ -149,6 +149,7 @@ export function InvoiceCheckoutClient({
   const [oceanSession, setActiveOceanSession] = useState<ActiveOceanSession | null>(null)
   const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
   const [pendingMethod, setPendingMethod] = useState<InvoiceProviderId | null>(null)
+  const [draftMethod, setDraftMethod] = useState<InvoiceProviderId | null>(null)
   const [cardEpoch, setCardEpoch] = useState(0)
   const lastChoice = useRef<string | null>(null)
   const paymentPath = '/pay/' + encodeURIComponent(token)
@@ -167,16 +168,24 @@ export function InvoiceCheckoutClient({
   )
   // Open the selected row immediately. Only enable checkout after the server confirms the method.
   const selectedProvider = switchingMethod && pendingMethod ? pendingMethod
+    : draftMethod && availableMethods.some(m => m.id === draftMethod && m.available) ? draftMethod
     : invoice ? pickDefaultInvoiceProvider(invoice, availableMethods) : null
   const cardSelected = selectedProvider === cardProvider
   const cardSandbox = invoice?.payment_config?.ocean_sandbox !== false
   const choice = invoice ? paymentChoiceKey(invoice) : null
   const detailsLocked = savedChoice !== null && savedChoice === choice
   const fieldsDisabled = busy || detailsLocked
+  // Use the same checks for rendering, Enter, retries and the payment request.
+  const nextEmailError = validateInvoiceEmail(email)
+  const nextShippingErrors = validateInvoiceAddressFields(shipping)
+  const nextBillingErrors = sameAddress ? {} : validateInvoiceAddressFields(billing)
+  const shippingError = Object.values(nextShippingErrors)[0]
+  const fieldError = nextEmailError || shippingError || Object.values(nextBillingErrors)[0]
+  const formReady = !fieldError && termsAccepted
   // Exact in-memory snapshot equality avoids hash collisions. Never persist it.
   const formSnapshot = JSON.stringify([email, shipping, sameAddress, billing])
   const activeOceanSession =
-    invoice && canPayInvoice(invoice.status) && termsAccepted && detailsLocked &&
+    invoice && canPayInvoice(invoice.status) && formReady && detailsLocked &&
     oceanSession?.choice === choice && oceanSession.providerId === selectedProvider &&
     oceanSession.formSnapshot === formSnapshot
       ? oceanSession
@@ -232,11 +241,11 @@ export function InvoiceCheckoutClient({
   const applySnapshot = useCallback((
     owner: Operation,
     loaded: PublicInvoiceView,
-    resetForm = false
+    { resetForm, methodChange }: { resetForm?: boolean; methodChange?: boolean } = {}
   ) => {
     if (activeRef.current !== owner || terminalRef.current) return
     if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold'].includes(loaded.status)) throw new Error()
-    if (loaded.status !== 'unpaid' || owner.kind === 'method') {
+    if (loaded.status !== 'unpaid' || methodChange) {
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
       setPendingReturnNotice(null)
       setActiveOceanSession(null)
@@ -246,8 +255,9 @@ export function InvoiceCheckoutClient({
     }
     const nextChoice = paymentChoiceKey(loaded)
     // Keep the preparing frame across our own method change. Invalidate it on external changes.
-    if (lastChoice.current !== nextChoice && owner.kind !== 'method') setCardEpoch(n => n + 1)
+    if (lastChoice.current !== nextChoice && !methodChange) setCardEpoch(n => n + 1)
     lastChoice.current = nextChoice
+    setDraftMethod(null)
     setInvoice(loaded)
     setLoadError(null)
     setSavedChoice(previous => loaded.status !== 'failed' && previous === paymentChoiceKey(loaded) ? previous : null)
@@ -271,7 +281,7 @@ export function InvoiceCheckoutClient({
         : await fetchInvoiceByToken(token)
       if (activeRef.current !== owner) return
       if (kind === 'status' && canPayInvoice(latest.status)) throw new Error()
-      applySnapshot(owner, latest, kind === 'load' || kind === 'details')
+      applySnapshot(owner, latest, { resetForm: kind === 'load' || kind === 'details' })
       if (!canPayInvoice(latest.status)) return
       if (kind === 'verify' && latest.status === 'unpaid') {
         setPendingReturnNotice(
@@ -434,13 +444,19 @@ export function InvoiceCheckoutClient({
 
   const handleSelectMethod = async (nextProvider: InvoiceProviderId) => {
     if (!invoice || !canPayInvoice(invoice.status) || nextProvider === selectedProvider || loadError) return
+    // A method write materializes a Woo preview and can retire a previous session.
+    // Keep incomplete choices local. Locked attempts still need the change-method escape.
+    if (!formReady && !detailsLocked) {
+      setDraftMethod(nextProvider)
+      return
+    }
     await runMutation('method', async owner => {
       setPendingMethod(nextProvider)
       const result = await switchInvoicePaymentMethod(token, {
         provider_id: nextProvider,
         payment_version: invoice.payment_choice.version,
       })
-      applySnapshot(owner, result.invoice)
+      applySnapshot(owner, result.invoice, { methodChange: true })
     })
   }
 
@@ -473,14 +489,9 @@ export function InvoiceCheckoutClient({
 
     setSubmitError(null)
     setTermsError(null)
-    const nextEmailError = validateInvoiceEmail(email)
-    const nextShippingErrors = validateInvoiceAddressFields(shipping)
-    const nextBillingErrors = sameAddress ? {} : validateInvoiceAddressFields(billing)
     setEmailError(nextEmailError)
     setShippingErrors(nextShippingErrors)
     setBillingErrors(nextBillingErrors)
-    const fieldError = nextEmailError || Object.values(nextShippingErrors)[0] ||
-      Object.values(nextBillingErrors)[0]
     if (fieldError) {
       setSubmitError(fieldError)
       // React can batch identical error messages on consecutive taps.
@@ -517,7 +528,7 @@ export function InvoiceCheckoutClient({
         })
         if (activeRef.current !== owner) return
         current = switched.invoice
-        applySnapshot(owner, current)
+        applySnapshot(owner, current, { methodChange: current.payment_choice.provider_id === selectedProvider })
         if (!canPayInvoice(current.status)) return
         const methods = resolveInvoicePaymentMethods(current, applePaySupported, billingCountry)
         if (current.payment_choice.provider_id !== selectedProvider ||
@@ -531,6 +542,7 @@ export function InvoiceCheckoutClient({
         provider_id: selectedProvider,
         payment_version: current.payment_choice.version,
         email,
+        terms_accepted: termsAccepted,
         shipping_address: shipping,
         same_address: sameAddress,
         ...(sameAddress ? {} : { billing_address: billing }),
@@ -558,7 +570,7 @@ export function InvoiceCheckoutClient({
           invoiceAddressesDiffer(session.data?.shipping_address ?? saved.shipping_address, shipping) ||
           !resolveInvoicePaymentMethods(saved, applePaySupported, billingCountry)
             .some(method => method.id === selectedProvider && method.available)
-        applySnapshot(owner, saved, changed)
+        applySnapshot(owner, saved, { resetForm: changed })
         if (changed) {
           if (paymentChoiceKey(saved) === sessionChoice) setSavedChoice(sessionChoice)
           setSubmitError('Payment details have changed. Please review the saved addresses and payment method before continuing.')
@@ -633,7 +645,7 @@ export function InvoiceCheckoutClient({
     : operation === 'ocean' ? 'Processing Secure Payment…'
     : !selectedProvider ? 'Payment Unavailable'
     : selectedProvider === 'pp_paypal_paypal' ? 'Pay with PayPal'
-    : cardSelected && !inlineCard ? 'Loading card form…'
+    : cardSelected && formReady && !inlineCard ? 'Loading card form…'
     : 'Pay for order'
 
   return (
@@ -767,7 +779,7 @@ export function InvoiceCheckoutClient({
         </Card>
       ) : (
         <div className="space-y-8" data-testid="invoice-unpaid-checkout">
-          {availableMethods.some(method => method.available && method.id === cardProvider) &&
+          {formReady && availableMethods.some(method => method.available && method.id === cardProvider) &&
             <CardResources sandbox={cardSandbox} />}
           <CheckoutTitle detail={<>Order #{invoice.display_id}</>}>Invoice payment</CheckoutTitle>
           {invoice.status === 'failed' && !activeOceanSession ? (
@@ -864,13 +876,14 @@ export function InvoiceCheckoutClient({
                               {card ? (
                                 <div id="invoice-ocean-panel" tabIndex={-1}>
                                   <div className={styles.brands}><InstallmentBadge provider={method.id} /></div>
-                                  <OceanEmbeddedPanel key={cardEpoch}
+                                  {formReady ? <OceanEmbeddedPanel key={cardEpoch}
                                     attemptRef={'invoice-card-' + invoice.display_id + '-' + cardEpoch}
                                     method="Credit Card" sandbox={cardSandbox} fields={emptyFields}
                                     onInlineCardChange={setInlineCard}
                                     onDeclinedOrError={handleOceanDeclinedOrError}
                                     onProcessingChange={handleOceanProcessing}
                                     onPaymentComplete={() => void runQuery('verify')} />
+                                    : <p>Complete the required details and accept the terms to enter your card.</p>}
                                 </div>
                               ) : activeOceanSession?.method === 'ApplePay' ? (
                                 <div id="invoice-ocean-panel" tabIndex={-1}>
@@ -896,7 +909,7 @@ export function InvoiceCheckoutClient({
 
               <div className="space-y-5">
                 <label className={styles.terms}>
-                  <input id="invoice-terms" type="checkbox" checked={termsAccepted} disabled={busy}
+                  <input id="invoice-terms" type="checkbox" required checked={termsAccepted} disabled={busy}
                     aria-invalid={termsError ? true : undefined}
                     onChange={event => {
                       setTermsAccepted(event.target.checked)
@@ -916,7 +929,14 @@ export function InvoiceCheckoutClient({
                     <Alert variant="danger">{submitError}</Alert>
                   </div>
                 )}
-                <button className={'w-full bg-[#111] text-white hover:bg-[#262626] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' + checkoutUI.action} type="submit" disabled={busy || !selectedProvider || (cardSelected && !inlineCard)}
+                {!formReady && selectedProvider && (
+                  <p className="text-sm text-[#595959]">
+                    {!submitError && <span>{nextEmailError || (shippingError ? 'Delivery — ' + shippingError
+                      : fieldError ? 'Billing — ' + fieldError : 'Please accept the terms before paying.')} </span>}
+                    <button type="submit" className="underline cursor-pointer" disabled={busy}>Review required fields</button>
+                  </p>
+                )}
+                <button className={'w-full bg-[#111] text-white hover:bg-[#262626] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' + checkoutUI.action} type="submit" disabled={!formReady || busy || !selectedProvider || (cardSelected && !inlineCard)}
                   data-testid="invoice-pay-button">
                   {primaryButtonLabel}
                 </button>

@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import Link from 'next/link'
-import { MessagesSquare } from 'lucide-react'
+import { MessagesSquare, Package } from 'lucide-react'
 import { usePathname, useRouter } from 'next/navigation'
 import {
   describeAccountError,
@@ -35,6 +35,7 @@ export type AccountTabKey =
   | 'overview'
   | 'custom-orders'
   | 'orders'
+  | 'products'
   | 'chat-history'
   | 'wishlist'
   | 'addresses'
@@ -85,6 +86,12 @@ const NAV_ITEMS: ReadonlyArray<{
         <path d="M2 9h20" />
       </svg>
     ),
+  },
+  {
+    key: 'products',
+    label: 'Products',
+    href: '/account/products',
+    icon: <Package size={16} strokeWidth={1.75} aria-hidden />,
   },
   {
     key: 'chat-history',
