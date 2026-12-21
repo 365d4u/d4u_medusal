@@ -996,7 +996,7 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
 
   it('retries a short-lived empty result and refreshes non-empty data on expiry across pages', async t => {
     const { page, calls } = await openPage(t)
-    const items = parseFeishuDailyShipments([{ 产品编号: 'RETURNED' }])
+    const items = parseFeishuDailyShipments([{ 产品编号: 'RETURNED', 时间: browserNow - 60_000 }])
     await page.route('**' + DAILY_SHIPMENTS_API_PATH, route =>
       route.fulfill({ json: { items: calls.length === 1 ? [] : items } }))
     const fetched = page.waitForResponse(origin + DAILY_SHIPMENTS_API_PATH)
