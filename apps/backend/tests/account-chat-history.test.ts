@@ -5,7 +5,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { createServer } from 'node:http'
 import { chatFiles, streamChatMedia } from '../src/adapters/chat-media'
 import { chatMedia, chatHistory, parseChatQuery } from '../src/adapters/chat-history'
-import type { ChatSources } from '../src/adapters/chat-sources'
+import { flowCrmId, type ChatSources } from '../src/adapters/chat-sources'
 import { accountService } from '../src/modules/customer-account/account'
 import { accountFixture } from './account-fixture'
 import { fixture } from './customization-fixture'
@@ -26,9 +26,6 @@ test('chat history scopes every page to a verified email, its CRM customer and t
   const db = new PGlite()
   t.after(()=>db.close())
   await db.exec(`
-    CREATE TABLE active_customers(customer_no text,crm_id text,email text);
-    INSERT INTO active_customers VALUES ('CUS001','84001','other@example.test / USER@example.test；a@test.example'),
-      ('CUS002','84002','notuser@example.test');
     CREATE TABLE customers(id bigint,status text,merged_into_customer_id bigint);
     INSERT INTO customers VALUES (84001,'active',NULL),(84002,'active',NULL);
     CREATE TABLE channel_accounts(id bigint,workspace_id bigint,channel text);
@@ -67,7 +64,10 @@ test('chat history scopes every page to a verified email, its CRM customer and t
     UPDATE messages SET system_event='event' WHERE id=44;
     UPDATE messages SET kind='note' WHERE id=45;
   `)
-  const source: ChatSources = {flow:db,crm:db,workspace:'1'}
+  const source: ChatSources = {
+    crmId: async email => email === user.email ? '84001' : email === 'notuser@example.test' ? '84002' : null,
+    crm: db, workspace:'1',
+  }
   const first = await chatHistory(user,{},source)
   assert.deepEqual(first.threads.map(row=>row.channel),['instagram','whatsapp'])
   assert.equal(first.messages.length,30)
@@ -103,12 +103,10 @@ test('chat history scopes every page to a verified email, its CRM customer and t
   const otherPage = await chatHistory(otherUser,{},source)
   assert.deepEqual(otherPage.messages.map(m=>m.text),['private owner'])
   await assert.rejects(chatHistory(otherUser,{thread,earlier},source),{status:404})
-  await db.exec("BEGIN; INSERT INTO active_customers VALUES ('CUS003','84003','user@example.test')")
-  await assert.rejects(chatHistory(user,{},source),{code:'CHAT_ACCOUNT_CONFLICT'})
-  await db.exec('ROLLBACK')
+  const detached = {...source,crmId:async()=>null}
+  assert.deepEqual(await chatHistory(user,{},detached),empty)
+  await assert.rejects(chatMedia(user,media[0].key,detached),{status:404})
   for (const sql of [
-    "UPDATE active_customers SET email='unknown@example.test'",
-    "UPDATE active_customers SET crm_id=NULL",
     "UPDATE customers SET status='merged', merged_into_customer_id=84002 WHERE id=84001",
     "UPDATE channel_conversations SET merged_into_customer_id=84002 WHERE id=68001",
     "UPDATE channel_conversations SET customer_id=84002 WHERE id=68001",
@@ -119,7 +117,7 @@ test('chat history scopes every page to a verified email, its CRM customer and t
       err=>assert.equal(err.status,404))
     await db.exec('ROLLBACK')
   }
-  await assert.rejects(chatHistory(user,{}, {...source,flow:{query:async()=>{throw new Error('private')}}}),
+  await assert.rejects(chatHistory(user,{}, {...source,crmId:async()=>{throw new Error('private')}}),
     {message:'CHAT_UNAVAILABLE'})
 })
 
@@ -186,4 +184,28 @@ test('video streaming retries temporary failures and forwards only the requested
   assert.deepEqual(ranges,['bytes=2-4','bytes=2-4'])
   assert.equal((await fetch(url,{headers:{range:'bytes=0-1,3-4'}})).status,416)
   assert.equal(attempts,2)
+})
+
+test('Flow lookup sends the verified email only, rejects ambiguity and fails closed', async t => {
+  const original = process.env.FLOW_STUDIO_ORDERS_TOKEN
+  t.after(() => {
+    if (original === undefined) delete process.env.FLOW_STUDIO_ORDERS_TOKEN
+    else process.env.FLOW_STUDIO_ORDERS_TOKEN = original
+  })
+  delete process.env.FLOW_STUDIO_ORDERS_TOKEN
+  await assert.rejects(flowCrmId(user.email),{status:503})
+  process.env.FLOW_STUDIO_ORDERS_TOKEN = 'a'.repeat(43)
+  const lookup = (id: unknown, status = 200) => flowCrmId(user.email, async (url, options) => {
+    assert.equal(url,'https://flow.365d4u.cn/api/integrations/storefront/crm-id')
+    assert.equal(options?.method,'POST')
+    assert.equal(options?.body, JSON.stringify({email:user.email}))
+    assert.equal(options?.redirect,'error')
+    assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+'a'.repeat(43))
+    return Response.json({crm_id:id},{status})
+  })
+  assert.equal(await lookup('84001'),'84001')
+  assert.equal(await lookup(null),null)
+  await assert.rejects(lookup(null,409),{code:'CHAT_ACCOUNT_CONFLICT'})
+  await assert.rejects(lookup(null,401),{code:'CHAT_UNAVAILABLE'})
+  for (const id of ['0', 42, undefined, '9223372036854775808']) await assert.rejects(lookup(id),{status:503})
 })

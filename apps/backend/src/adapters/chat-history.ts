@@ -21,18 +21,9 @@ export function parseChatQuery(fields: Record<string,unknown>): ChatQuery {
   return fields as ChatQuery
 }
 
-// Use the authenticated mailbox only. Match a complete address even if Flow
-// stores multiple addresses in a single field. Never infer identity from orders.
 async function resolveOwner(source: ChatSources, email: string) {
-  const { rows } = await source.flow.query(
-    `SELECT customer_no,crm_id FROM public.active_customers f
-     WHERE strpos(lower(f.email),lower($1))>0
-       AND EXISTS (SELECT 1 FROM regexp_split_to_table(f.email,'[/,，;；、[:space:]]+') AS e
-         WHERE lower(btrim(e))=lower($1))
-     LIMIT 2`,[email])
-  if (rows.length > 1) throw new AccountError(409,'CHAT_ACCOUNT_CONFLICT')
-  if (!rows.length || !numeric(rows[0].crm_id) || !/^CUS\d+$/.test(rows[0].customer_no)) return null
-  return rows[0]
+  const crm_id = await source.crmId(email)
+  return crm_id ? {crm_id} : null
 }
 
 // Restrict both the directory and every message page to the same active customer,
@@ -52,7 +43,7 @@ const visible = `m.is_test IS FALSE AND m.is_deleted IS FALSE AND m.deleted_at I
 
 function threadKey(user:ChatAccount,workspace:string,owner:Record<string,unknown>,row:Record<string,unknown>) {
   return createHmac('sha256',user.secret).update(JSON.stringify([
-    'chat-thread-v1',user.id,user.family,user.email,workspace,owner.customer_no,owner.crm_id,row.account,row.channel,row.id,
+    'chat-thread-v2',user.id,user.family,user.email,workspace,owner.crm_id,row.account,row.channel,row.id,
   ])).digest('base64url')
 }
 
