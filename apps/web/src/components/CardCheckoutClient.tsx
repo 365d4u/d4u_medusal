@@ -2106,6 +2106,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         computedSelection.totalCents,
                         card.currency_code
                       )} Securely`
+          const showMobileBar =
+            !activeApplePaySession &&
+            !pendingReturnMessage &&
+            !pendingVerification
           const triggerFormSubmit = () => {
             if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
               formRef.current.requestSubmit()
@@ -2865,7 +2869,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         submitting || oceanProcessing || verifyingEmbedded
                       }
                       disabled={!canSubmitPayment}
-                      className={checkoutUI.action}
+                      className={
+                        showMobileBar
+                          ? `${checkoutUI.action} max-lg:hidden`
+                          : checkoutUI.action
+                      }
                       data-checkout-submit="true"
                       data-testid="card-pay-button"
                     >
@@ -2874,9 +2882,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   </div>
                 </form>
               </div>
-              {!activeApplePaySession &&
-              !pendingReturnMessage &&
-              !pendingVerification ? (
+              {showMobileBar ? (
                 <CheckoutMobileStickyBar
                   buttonLabel={primaryPayLabel}
                   loading={submitting || oceanProcessing || verifyingEmbedded}

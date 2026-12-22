@@ -752,6 +752,7 @@ export function InvoiceCheckoutClient({
     : 'Pay for order'
   const payButtonDisabled =
     busy || !selectedProvider || (cardSelected && formReady && !inlineCard)
+  const showMobileBar = activeOceanSession?.method !== 'ApplePay'
   const triggerFormSubmit = () => {
     if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
       formRef.current.requestSubmit()
@@ -1085,7 +1086,7 @@ export function InvoiceCheckoutClient({
                     />
                   </div>
                 ) : null}
-                <button className={'w-full bg-[#111] text-white hover:bg-[#262626] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' + checkoutUI.action} type="submit" disabled={payButtonDisabled}
+                <button className={'w-full bg-[#111] text-white hover:bg-[#262626] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ' + checkoutUI.action + (showMobileBar ? ' max-lg:hidden' : '')} type="submit" disabled={payButtonDisabled}
                   data-checkout-submit="true"
                   data-testid="invoice-pay-button">
                   {primaryButtonLabel}
@@ -1095,7 +1096,7 @@ export function InvoiceCheckoutClient({
               </div>
             </form>
           </div>
-          {activeOceanSession?.method !== 'ApplePay' ? (
+          {showMobileBar ? (
             <CheckoutMobileStickyBar
               buttonLabel={primaryButtonLabel}
               loading={submitting || switchingMethod || operation === 'ocean'}

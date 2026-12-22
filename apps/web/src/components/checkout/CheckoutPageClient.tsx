@@ -1455,6 +1455,7 @@ export function CheckoutPageClient() {
     !!ownershipConflictError ||
     !enabledPaymentMethods.some((m) => m.id === selectedProvider) ||
     (cardSelected && formReady && !inlineCard)
+  const showMobileBar = !activeApplePay && !pending
   const triggerFormSubmit = () => {
     if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
       formRef.current.requestSubmit()
@@ -1463,11 +1464,11 @@ export function CheckoutPageClient() {
     }
   }
   return (
-    <PageContainer width="default" maskSensitiveContent className={'checkout-form pb-[calc(10rem+env(safe-area-inset-bottom))] lg:pb-0 ' + checkoutUI.page}>
+    <PageContainer width="default" maskSensitiveContent className={'checkout-form ' + checkoutUI.page}>
       {canCard && (cardSelected || formReady) && !pending && !ownershipConflictError && paymentPolicy ? (
         <CardResources sandbox={paymentPolicy.ocean_sandbox} />
       ) : null}
-      <div className="space-y-8">
+      <div className="space-y-8 pb-[calc(10rem+env(safe-area-inset-bottom))] lg:pb-0">
         <CheckoutTitle>Checkout</CheckoutTitle>
         {sessionRevokedBanner ? (
           <Alert variant="warning" title="Session Expired — Please Sign In Again">
@@ -1936,13 +1937,13 @@ export function CheckoutPageClient() {
                   />
                 </div>
               ) : null}
-              {!activeApplePay && !pending && (
+              {showMobileBar && (
                 <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-4">
                   <Link href="/cart" className="text-sm hover:underline">← Return to Cart</Link>
                   <Button type="submit" form="checkout-form" size="lg" loading={processing}
                     disabled={payButtonDisabled}
                     data-checkout-submit="true"
-                    data-testid="checkout-pay-button" className={'w-full sm:w-1/2 ' + checkoutUI.action}
+                    data-testid="checkout-pay-button" className={'w-full sm:w-1/2 ' + checkoutUI.action + ' max-lg:hidden'}
                     aria-label={sdkSubmitting?'Processing Secure Payment…':(cardSelected?'Pay Securely':selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':'Place order')+' · '+price}>
                     {primaryButtonLabel}
                   </Button>
@@ -2137,7 +2138,7 @@ export function CheckoutPageClient() {
           </aside>
         </div>
       </div>
-      {!activeApplePay && !pending ? (
+      {showMobileBar ? (
         <CheckoutMobileStickyBar
           buttonLabel={`${primaryButtonLabel} · ${price}`}
           loading={processing}

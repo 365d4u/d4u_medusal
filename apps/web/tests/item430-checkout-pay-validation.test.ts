@@ -472,7 +472,11 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     })
 
     await page.goto('/checkout')
-    const pay = page.getByTestId('checkout-pay-button')
+    const pay = page.getByTestId(
+      (page.viewportSize()?.width ?? 1440) < 1024
+        ? 'checkout-mobile-pay-button'
+        : 'checkout-pay-button'
+    )
     await pay.waitFor()
 
     return { pay, checkoutWrites }
@@ -591,6 +595,8 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const stickyBar = page.getByTestId('checkout-mobile-sticky-bar')
     await stickyBar.waitFor()
     assert.equal(await stickyBar.isVisible(), true)
+    assert.equal(await page.getByTestId('checkout-pay-button').isVisible(), false)
+    assert.equal(await page.getByTestId('checkout-mobile-pay-button').isVisible(), true)
     assert.equal(
       await stickyBar.evaluate((el) => getComputedStyle(el).backdropFilter),
       'none'
@@ -785,7 +791,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
 
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/payit/200005/${PAYIT_KEY}`)
-    const pay = page.getByTestId('invoice-pay-button')
+    const pay = page.getByTestId('invoice-mobile-pay-button')
     await pay.waitFor()
     await page.locator('#oceanpayment-iframe-card').waitFor()
 
@@ -859,8 +865,12 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
 
   for (const gesture of ['click', 'tap'] as const) {
     it('validates on the first ' + gesture + ' near the Pay edge when a field blurs without a focus target', async () => {
-      const pay = await openInvoice()
+      await openInvoice()
       if (gesture === 'click') await page.setViewportSize({ width: 1200, height: 850 })
+      const pay = page.getByTestId(
+        gesture === 'click' ? 'invoice-pay-button' : 'invoice-mobile-pay-button'
+      )
+      await pay.waitFor()
       const phone = page.locator('#invoice-shipping-phone')
       await phone.fill('123')
       // A new inline error moves the button down further than this offset.
@@ -884,6 +894,8 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     // Pristine load despite missing prefilled State & invalid Phone -> 0 red borders, Pay clickable!
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await pay.isDisabled(), false)
+    assert.equal(await page.getByTestId('invoice-pay-button').isVisible(), false)
+    assert.equal(await pay.isVisible(), true)
 
     // Clicking mobile sticky Pay bar triggers full validation -> flags State & Phone, focuses State, fires 0 POSTs
     await page.getByTestId('invoice-mobile-pay-button').click()
