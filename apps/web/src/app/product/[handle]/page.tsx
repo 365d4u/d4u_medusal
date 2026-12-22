@@ -25,6 +25,7 @@ import {
 } from '@/lib/catalog-api'
 import { buildProductJsonLd } from '@/lib/custom-product-pricing'
 import { loadCachedProductDetail } from '@/lib/pdp-server-loader'
+import { buildProductPageMetadata } from '@/lib/seo-metadata'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,29 +41,10 @@ export async function generateMetadata({
   // Anonymous canonical lookup shared via module-level React.cache() with Page
   const resolution = await loadCachedProductDetail(handle, null)
   if (resolution.kind !== 'match') {
-    return { title: 'Product | 365D4U' }
+    return { title: 'Product' }
   }
 
-  const { product } = resolution
-  const firstImg = product.media.find((m) => m.type === 'image')?.url
-  const desc =
-    product.subtitle ||
-    (product.isCustomQuote
-      ? `${product.title} — Bespoke made-to-order fine jewelry crafted by 365D4U. Request a custom quote.`
-      : `${product.title} — Hand-set fine jewelry from 365D4U with 1.5-year free warranty and insured worldwide delivery.`)
-
-  return {
-    title: `${product.title} | 365D4U`,
-    description: desc,
-    alternates: {
-      canonical: `/product/${encodeURIComponent(product.handle)}`,
-    },
-    openGraph: {
-      title: `${product.title} | 365D4U`,
-      description: desc,
-      images: firstImg ? [{ url: firstImg }] : undefined,
-    },
-  }
+  return buildProductPageMetadata(resolution.product)
 }
 
 export default async function ProductDetailPage({

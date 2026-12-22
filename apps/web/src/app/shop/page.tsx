@@ -6,6 +6,7 @@ import {
   fetchShopFacets,
   parseShopSearchParams,
 } from '@/lib/catalog-api'
+import { buildStorefrontPageMetadata } from '@/lib/seo-metadata'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,32 +20,31 @@ export async function generateMetadata({
   const rawParams = await searchParams
   const params = parseShopSearchParams(rawParams)
 
-  let title = 'Shop Fine Jewelry | 365D4U'
+  let title = 'Shop Fine Jewelry'
   let description =
     'Explore custom iced-out pendants, VVS moissanite Cuban & tennis chains, signature designs, and ready-to-ship pieces backed by our 1.5-year warranty.'
 
   if (params.feed === 'flash') {
-    title = 'Flash Sale | 365D4U'
+    title = 'Flash Sale'
     description = 'Limited-time 365D4U flash drops on signature iced fine jewelry.'
   } else if (params.feed === 'live') {
-    title = 'Live Sale | 365D4U'
+    title = 'Live Sale'
     description = 'Exclusive 365D4U live stream fine jewelry drops.'
   } else if (params.feed === 'fresh') {
-    title = 'Fresh Drops | 365D4U'
+    title = 'Fresh Drops'
     description = 'Newest custom and signature jewelry designs from the 365D4U atelier.'
   } else if (params.tag) {
-    title = `${params.tag.replace(/-/g, ' ')} Jewelry | 365D4U`
+    title = `${params.tag.replace(/-/g, ' ')} Jewelry`
   } else if (params.collection) {
-    title = `${params.collection.replace(/-/g, ' ')} Collection | 365D4U`
+    title = `${params.collection.replace(/-/g, ' ')} Collection`
   }
 
-  return {
+  return buildStorefrontPageMetadata({
     title,
+    ogTitle: `${title} | 365D4U`,
     description,
-    alternates: {
-      canonical: '/shop',
-    },
-  }
+    canonicalPath: '/shop',
+  })
 }
 
 export default async function ShopPage({ searchParams }: ShopPageProps) {

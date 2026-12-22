@@ -1,6 +1,12 @@
 import { isSensitiveTrackingValue, sanitizeFreeTextValue } from './attribution.ts'
 import { hasSensitiveQueryParams, hasSensitiveReferrer, isSensitivePrivacyRoute } from './clarity.ts'
-import { purchaseSignals, trackingMetadataValue, type DispatchedWebEvent, type WebTrackingAdapter } from './types.ts'
+import {
+  metaProductContentId,
+  purchaseSignals,
+  trackingMetadataValue,
+  type DispatchedWebEvent,
+  type WebTrackingAdapter,
+} from './types.ts'
 
 type Pixel = ((...args: unknown[]) => void) & {
   queue?: unknown[][]
@@ -272,7 +278,7 @@ function mapEvent(event: DispatchedWebEvent): Message | undefined {
   const { event_id: id, metadata, items } = event
   const productId = safeField('product_id', metadata.product_id)
   const ids = items.flatMap(item => {
-    const value = safeField('product_id', item.sku) ?? safeField('product_id', item.item_id)
+    const value = metaProductContentId(item.item_id, item.sku)
     return value ? [value] : []
   })
   const product = { content_ids: ids.length ? ids : productId ? [productId] : [], content_type: 'product' }

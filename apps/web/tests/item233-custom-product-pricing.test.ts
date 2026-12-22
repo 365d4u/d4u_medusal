@@ -1687,8 +1687,10 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     ) as Record<string, unknown>
     assert.deepEqual(stdJsonLd.offers, {
       '@type': 'Offer',
+      url: 'https://www.365d4u.com/product/12mm-emerald-cuban-chain',
       priceCurrency: 'USD',
       price: '290.00',
+      itemCondition: 'https://schema.org/NewCondition',
       availability: 'https://schema.org/InStock',
     })
     await assertLayoutHygiene(p, 'PDP standard 1440x900')
