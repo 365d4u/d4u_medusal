@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import { checkCustomOrder } from '../src/modules/customization/order-authority'
+import { linkPromotions, nativeReadFixture } from './order-center-fixture'
 import { test, type TestContext } from 'node:test'
-import { cardPendingView, recovery } from '../src/modules/customization/card-recovery'
-import { getCard, type Row } from '../src/modules/customization/store'
+import { cardPendingView, probeId, recovery } from '../src/modules/customization/card-recovery'
+import { getCard, getOrder, type Row } from '../src/modules/customization/store'
 import { capturePaymentIntent, checkCardIntent, confirmCustomWebhook, createPaymentIntent, dispatchWallet,
   getIntent, recoverCapturedIntents } from '../src/workflows/customization/intents'
 import { billing, protocolFixture } from './custom-gateway-fixture'
-import { fixture } from './customization-fixture'
+import { settleCombinedPaymentCard } from '../src/workflows/customization/cards'
+import { finance, fixture } from './customization-fixture'
 
 const actor = {type:'card' as const,id:'token-holder'}
 const contact = {contact_version:1,email:'payer@example.test',same_address:true,
@@ -121,8 +125,20 @@ test('471 • Apple Pay preview can be revoked before signing, never after dispa
   assert.equal(first.session!.deferred,true)
   const second=await wallet('two')
   await assert.rejects(dispatch(first))
-  await assert.rejects(dispatch({...second,return_ref:'wrong'}))
+  const missing = {httpStatus:404,code:'NOT_FOUND'}
+  // A probe is not a dispatch credential, even with the correct return reference.
+  await assert.rejects(dispatch({...second,id:probeId(second.id)}),missing)
+  const ref = second.return_ref!
+  const compare = t.mock.method(crypto,'timingSafeEqual')
+  for (const invalid of [undefined,{},'wrong','é'+ref.slice(1)])
+    await assert.rejects(dispatch({...second,return_ref:invalid}),missing)
+  assert.equal(compare.mock.callCount(),0)
+  await assert.rejects(dispatch({...second,return_ref:'x'+ref.slice(1)}),missing)
+  assert.equal(compare.mock.callCount(),1)
   assert.ok((await dispatch(second)).signValue)
+  assert.equal(compare.mock.callCount(),2)
+  assert.ok(compare.mock.calls.every(c=>c.arguments.every(a=>Buffer.isBuffer(a) && a.length===Buffer.byteLength(ref))))
+  compare.mock.restore()
   await assert.rejects(dispatch(second))
   assert.equal((await wallet('two')).session,undefined)
   assert.equal((await check(second.id,{cancelled:true})).safe_to_retry,false)
@@ -170,4 +186,52 @@ test('471 • PayPal observation is never capture, hides capture ID, fences unce
   await pg.query("UPDATE d4u_custom_payment_intent SET settlement_receipt_json=NULL WHERE id=$1",[id])
   assert.equal((await cancel()).safe_to_retry,true)
   assert.ok(!psp.operations.some(s=>s.endsWith('/capture')))
+})
+
+test('471 • active custom orders block new charges and staff payments until unresolved sessions retire',async t=>{
+  const {rt,pg,draft,pay,card}=await fixture()
+  t.after(()=>pg.close())
+  await nativeReadFixture(pg)
+  const transaction=rt.transaction
+  rt.transaction=run=>transaction(tx=>run({...tx,checkOrder:(o,a,n,i)=>checkCustomOrder(tx,o,a,n,i)}))
+  const order=await draft({product_total_cents:50000,shipping_fee_cents:0})
+  await pay(order.id,10000,'deposit')
+  await linkPromotions(pg)
+  const active=await getOrder(pg,order.id)
+  assert.equal(active.status,'active')
+  assert.ok(active.medusa_order_id)
+  const psp=protocolFixture()
+  rt.intentGateway=psp.gateway
+  const items=[{custom_order_id:order.id,amount_cents:5000}]
+  const issued=await card(items)
+  const prior=await createPaymentIntent(rt,{actor,id:issued.access_token,body:{
+    payment_provider:'paypal_ppcp',idempotency_key:'original'}})
+  const direct=()=>createPaymentIntent(rt,{actor:{type:'customer',id:active.customer_id},id:active.id,
+    body:{payment_provider:'paypal_ppcp',amount_cents:5000,idempotency_key:'direct'}})
+  const blocked={code:'PAYMENT_PENDING',httpStatus:409}
+  for (const status of ['created','failed','expired']) {
+    await pg.query(`UPDATE d4u_custom_payment_intent SET status=$2,
+      failure_code=CASE WHEN $2='failed' THEN 'SESSION_FAILED' ELSE NULL END,
+      provider_session_id=CASE WHEN $2='expired' THEN $3::text ELSE NULL END,
+      gateway_session_json=CASE WHEN $2='expired' THEN $4::jsonb ELSE NULL END,
+      expires_at=now()-interval '1 minute' WHERE id=$1`,
+      [prior.id,status,prior.session!.order_id,JSON.stringify({id:prior.session!.order_id,checkout:prior.session})])
+    await assert.rejects(direct(),blocked)
+    await assert.rejects(pay(active.id,5000,'offline'),blocked)
+    await assert.rejects(settleCombinedPaymentCard(rt,{id:issued.id,actor:finance,body:{
+      payment_provider:'manual_recorded',payment_method:'cash',note:'Cash register',idempotency_key:'offline-card',
+    }}),blocked)
+    await assert.rejects(card(items),blocked)
+    await assert.rejects(checkCustomOrder(pg,active,'capture',5000,'other'),blocked)
+    await checkCustomOrder(pg,active,'capture',5000,prior.id)
+    await checkCustomOrder(pg,active,'post_capture',5000)
+  }
+  assert.equal(psp.orders.size,1)
+  assert.equal((await getOrder(pg,order.id)).paid_total_cents,10000)
+  await pg.query(`UPDATE d4u_custom_payment_intent SET gateway_session_json=gateway_session_json ||
+    '{"recovery":{"retired":true}}'::jsonb WHERE id=$1`,[prior.id])
+  await pay(active.id,5000,'offline')
+  const next=await direct()
+  assert.equal(next.status,'pending_gateway')
+  assert.equal(psp.orders.size,2)
 })

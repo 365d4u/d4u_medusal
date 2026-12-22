@@ -66,6 +66,8 @@ export async function checkCustomOrder(db: Connection,order: CustomOrder,action:
     return
   }
   if (action==='capture' || action==='record_payment' || action==='pay') {
+    // Native balances alone don't include unpublished sessions or unresolved expiry.
+    await assertNoPending(db,null,[order.id],exceptIntent)
     if (row.risk_status!=='clear' || row.order_status!=='active' || (row.refunded>0 && !row.reductions_only) || row.custom_status!=='active'
         || Number(row.total)-Number(row.net)<(amount??1)) conflict('Payment requires reconciliation')
     return

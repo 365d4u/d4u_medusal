@@ -2,7 +2,7 @@ import { assertNoPending, canCancel, closed, logRecovery, paid, pendingIntent, p
 import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { cardContactFingerprint, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
 import { assertCardOceanMode, assertCardPaymentContact } from '../../shared/contracts'
-import { createHmac } from 'node:crypto'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { CaptureOptions, GatewayNotification, GatewaySession, PaymentIntent, VerifiedCapture } from '../../adapters/custom-payment-gateway'
 import { customProviders, embeddedOcean } from '../../adapters/custom-payment-gateway'
 import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
@@ -659,9 +659,14 @@ async function boundCard(rt: CustomizationRuntime, command: Command) {
 }
 
 export async function dispatchWallet(rt: CustomizationRuntime, command: Command) {
+  // Probe handles are read-only. Reject them before looking up the card's attempts.
+  const ref = command.body.return_ref
+  if (!command.id || command.id.startsWith('probe_') || typeof ref !== 'string') notFound()
   const i = await boundCard(rt,command)
-  if (i.payment_provider !== 'ocean_applepay' || !embeddedOcean(i) ||
-      !i.return_token_hash || command.body.return_ref !== verifiedReturnRef(rt,i)) notFound()
+  if (i.payment_provider !== 'ocean_applepay' || !embeddedOcean(i)) notFound()
+  const expected = Buffer.from(verifiedReturnRef(rt,i) ?? notFound())
+  const supplied = Buffer.from(ref)
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied,expected)) notFound()
   await checkoutIntent(rt,i)
   return rt.transaction(async tx => {
     await getCard(tx,i.payment_card_id!,false,true)

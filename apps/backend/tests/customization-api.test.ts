@@ -28,7 +28,7 @@ import type { Row } from '../src/modules/customization/store'
 import { settleCombinedPaymentCard } from '../src/workflows/customization/cards'
 
 test('Medusa file router serves all custom order endpoints with live staff grants, bearer ownership and token-only payment cards', async t => {
-  const { rt, pg, draft: commandDraft, pay: commandDeposit } = await fixture()
+  const { rt, pg, draft: commandDraft, pay: commandDeposit, card: commandCard } = await fixture()
   t.after(() => pg.close())
   await migrateV9(pg,'up')
   const url = 'postgres://phase2a-access-fixture', secret = 'test-customization-auth'
@@ -1058,6 +1058,47 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   })
 
   await t.test('Headless customer account API', t => accountRoutes(t, pg, services, base, secret, account))
+
+  await t.test('471 • wallet dispatch checks the return reference, limits JSON to 2 KiB and throttles anonymous requests',async t=>{
+    process.env.OCEAN_APPLEPAY_MODE='embedded'
+    const order=await commandDraft()
+    const card=await commandCard([{custom_order_id:order.id,amount_cents:10000}])
+    const path='/store/payment-cards/'+card.access_token+'/payment-intents'
+    const wallet=await request(path,201,undefined,{
+      payment_provider:'ocean_applepay',ocean_applepay_mode:'embedded',defer_wallet:true,terms_accepted:true,
+      idempotency_key:'wallet-dispatch',contact_version:1,email:'payer@example.test',same_address:true,
+      shipping_address:{first_name:'Casey',last_name:'Lee',address_1:'1 Main St',city:'Seattle',
+        province:'WA',country_code:'us',postal_code:'98101',phone:'2065550100'},
+    })
+    assert.equal(wallet.session.deferred,true)
+    assert.equal(wallet.session.fields.signValue,undefined)
+    const dispatch=path+'/'+wallet.id+'/dispatch'
+    const post=(body:string)=>fetch(base+dispatch,{method:'POST',body,
+      headers:{'content-type':'application/json','x-publishable-api-key':'pk_test'}})
+    const payload=JSON.stringify({return_ref:wallet.return_ref})
+    // Other status/return tests share this IP budget. Start a deterministic fresh window.
+    let now=Date.now()+61000
+    t.mock.method(Date,'now',()=>now)
+    const oversized=await post(payload.padEnd(2049))
+    assert.equal(oversized.status,413)
+    await oversized.body?.cancel()
+    await request(dispatch,404,undefined,{return_ref:'x'+wallet.return_ref.slice(1)})
+    const issued=await post(payload.padEnd(2048))
+    assert.equal(issued.status,200)
+    assert.equal(issued.headers.get('cache-control'),'no-store')
+    assert.equal(issued.headers.get('referrer-policy'),'no-referrer')
+    assert.match((await issued.json() as Row).signValue,/^[0-9a-f]{64}$/i)
+    await request(dispatch,409,undefined,{return_ref:wallet.return_ref})
+
+    // Three requests reached the limiter. The oversized JSON was rejected before dispatch.
+    for (let n=3;n<30;n++) await request(dispatch,404,undefined,{return_ref:'wrong-'+n})
+    const throttled=await post(payload)
+    assert.equal(throttled.status,429)
+    assert.equal(throttled.headers.get('retry-after'),'60')
+    assert.equal((await throttled.json() as Row).code,'RATE_LIMITED')
+    now+=60000
+    await request(dispatch,409,undefined,{return_ref:wallet.return_ref})
+  })
 
 })
 
