@@ -1,6 +1,6 @@
 import { parseAttributionSnapshot, trackingId, trackingIsoTime, trackingText, type StandardTrackingEvent,
   type AttributionSnapshot, type TrackingItem, type TrackingOrderType, type TrackingPaymentStage } from '../../shared/contracts'
-import { attribution, mergeAttribution, snapshot, enqueue, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
+import { attribution, mergeAttribution, snapshot, enqueue, type TrackingClient, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
 
 export function bestEffort(work: () => Promise<unknown>) {
   void Promise.resolve().then(work).catch(()=>console.warn('Tracking projection failed after commit'))
@@ -85,9 +85,10 @@ export async function customReceipt(db: TrackingDatabase, order: CustomOrderRefe
 }
 
 export type RegistrationMethod = 'email_otp' | 'google'
-export async function registration(db: TrackingDatabase, id: string, method?: RegistrationMethod) {
+export async function registration(db: TrackingDatabase, id: string, method?: RegistrationMethod, client?: TrackingClient) {
   const target = {entity_type:'customer' as const,entity_id:id,customer_id:id}
   return enqueue(db,target,{event_id:'cust_reg_'+trackingId(id),event_name:'complete_registration',source:'server',
     event_time:new Date().toISOString(),order_type:null,payment_stage:null,currency:null,value_cents:null,items:[],
+    ...(client && Object.keys(client).length && {client}),
     attribution:snapshot(await attribution(db,'customer',id)),metadata:method ? {method} : {}})
 }

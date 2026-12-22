@@ -349,3 +349,33 @@ test('each Meta identity field permits a web POST and payment bindings remain fa
     expect((await adapter.deliver({...event,source:'web',event_name:'contact',attribution:{}},fields)).status).toBe('sent')
   expect(calls).toHaveLength(9)
 })
+
+test('production widget sends flat action data, exact ID, no test code and no synthetic hints',async ()=>{
+  const {adapter,calls} = setup({...testEnv,NODE_ENV:'production',ANALYTICS_ZERNIO_MODE:'production',
+    ANALYTICS_STOREFRONT_ORIGIN:'https://www.365d4u.com'})
+  const metadata = {placement:'floating_contact_widget',action:'more_options'}
+  const input = {...event,event_name:'open_contact_widget' as const,event_id:'web_widget',source:'web' as const,
+    order_type:null,payment_stage:null,currency:null,value_cents:null,items:[],metadata,attribution:{anonymous_id:'visitor'},
+    client:{client_ip_address:'127.0.0.1',client_user_agent:'undici'}}
+  expect((await adapter.deliver({...input,metadata:{...metadata,action:'bad'}})).status).toBe('not_supported_by_platform')
+  expect((await adapter.deliver(input)).status).toBe('sent')
+  expect(calls).toHaveLength(1)
+  expect(calls[0].body).toEqual({profileId:'profile',events:[{
+    eventId:'web_widget',eventName:'OpenContactWidget',eventTime:1767225600,actionSource:'web',
+    sourceUrl:'https://www.365d4u.com/contact',platformData:metadata,user:{externalId:'visitor'},
+  }]})
+})
+
+test('shared-link receipts never take callback or recipient device data even when the payer has no hints',async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  for (const invoice of [true,false]) {
+    const receipt = invoice ? {...event,event_name:'purchase',order_type:'invoice',payment_stage:'invoice_full'} as const
+      : {...event,metadata:{payment_card_id:'card'}}
+    const input = {...receipt,client:{client_ip_address:'192.0.2.44',client_user_agent:'Webhook'}}
+    const payer = {email:'payer@example.test',externalId:'owner',...(!invoice && {verifiedCardPayer:true as const})}
+    await adapter.deliver(input,payer)
+    expect(calls.at(-1)!.body.events[0].user).toEqual({email:'payer@example.test'})
+    await adapter.deliver(input,{...payer,payerClient:{client_user_agent:'Payer'}})
+    expect(calls.at(-1)!.body.events[0].user).toEqual({email:'payer@example.test',userAgent:'Payer'})
+  }
+})

@@ -85,6 +85,10 @@ const immutable = "a.source_locked AND (a.crm_contact_id IS NOT NULL OR a.entity
 // timestamps, only allow enrichment of that same touch, never reattribute it.
 const sourceFields = (row: string) =>
   `(${row}.last_touch_json - ARRAY['fbp','fbc','ttp','ga_client_id','ga_session_id','client_ip_address','client_user_agent'])`
+// A direct cart sync can arrive after the campaign. Refresh only the hints
+// under the same conflict lock, without replacing the touch or its click time.
+const cartHintsOnly = `a.entity_type='cart' AND a.last_touch_json IS NOT NULL AND
+  EXCLUDED.last_touch_json - ARRAY['client_ip_address','client_user_agent']='{}'::jsonb`
 const advance = `EXCLUDED.last_touch_json IS NOT NULL AND (a.last_touch_json IS NULL OR
   a.last_touch_json->>'captured_at' IS NULL OR
   EXCLUDED.last_touch_json->>'captured_at' > a.last_touch_json->>'captured_at' OR
@@ -109,7 +113,8 @@ const mergeSql = `INSERT INTO d4u_attribution_record AS a
     crm_contact_id=CASE WHEN a.source_locked THEN a.crm_contact_id ELSE EXCLUDED.crm_contact_id END,
     source_locked=a.source_locked OR EXCLUDED.source_locked, updated_at=now(),
     ${firstColumns.map(k=>k+'=CASE WHEN a.first_touch_json IS NULL THEN EXCLUDED.'+k+' ELSE a.'+k+' END').join(',\n    ')},
-    ${lastColumns.map(k=>k+'=CASE WHEN '+advance+' THEN EXCLUDED.'+k+' ELSE a.'+k+' END').join(',\n    ')},
+    ${lastColumns.map(k=>`${k}=CASE WHEN ${cartHintsOnly} THEN a.${k}${k==='last_touch_json' ? ' || EXCLUDED.last_touch_json' : ''}
+      WHEN ${advance} THEN EXCLUDED.${k} ELSE a.${k} END`).join(',\n    ')},
     ${meta.map(k=>`${k}=CASE WHEN ${replaceMeta} THEN EXCLUDED.${k}
       WHEN a.fbclid IS NOT NULL OR a.fbc IS NOT NULL THEN a.${k}
       ELSE coalesce(a.first_touch_json,EXCLUDED.first_touch_json)->>'${k}' END`).join(',\n    ')},

@@ -1,15 +1,22 @@
 import { isUnifiedInvoiceToken } from './invoice-token'
 
 export const STORE_TRACKING_EVENTS = [
-  'page_view','view_item','search','add_to_wishlist','contact','lead','add_to_cart','begin_checkout','add_payment_info','payment_card_viewed',
+  'page_view','view_item','search','add_to_wishlist','contact','open_contact_widget','lead','add_to_cart','begin_checkout','add_payment_info','payment_card_viewed',
 ] as const
+export type ContactWidgetAction = 'widget_open' | 'more_options'
+export function isContactWidgetMetadata(value?: Record<string,unknown>): value is Record<string,unknown> & {
+  placement:'floating_contact_widget'; action:ContactWidgetAction
+} {
+  return value?.placement==='floating_contact_widget' && Object.keys(value).length===2 &&
+    (value.action==='widget_open' || value.action==='more_options')
+}
 export const CONTACT_CHANNELS = [
   'whatsapp','imessage','sms','phone','email','instagram','facebook','tiktok','youtube','live_chat',
 ] as const
 export type ContactChannel = typeof CONTACT_CHANNELS[number]
 export const STORE_COMMERCE_EVENTS: readonly string[] = ['view_item','add_to_cart','begin_checkout','add_payment_info']
 export const STORE_METADATA_KEYS = [
-  'channel','placement','lead_type','page_type','product_id','product_handle','variant_id',
+  'channel','placement','action','lead_type','page_type','product_id','product_handle','variant_id',
   'payment_card_id','payment_card_no','search_term',
 ] as const
 export const SERVER_TRACKING_EVENTS = [
@@ -432,6 +439,9 @@ export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
   const items = input.items ?? []
   if (!Array.isArray(items) || items.length > 100) invalid('items')
   const metadata = trackingObject(input.metadata ?? {},STORE_METADATA_KEYS)
+  if (event_name==='open_contact_widget') {
+    if (input.source!=='web' || items.length || !isContactWidgetMetadata(metadata)) invalid('open_contact_widget')
+  } else if ('action' in metadata) invalid('action')
   if (event_name==='contact' && (metadata.channel == null || metadata.placement == null)) invalid('contact')
   if (event_name==='lead' && (metadata.lead_type==='newsletter' || metadata.lead_type==='contact_channel' ||
       metadata.page_type==='newsletter')) invalid('lead')

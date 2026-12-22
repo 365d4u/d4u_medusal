@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { freshMetaFbc, isMetaClickId, isMetaFbc, META_FBC_MAX_AGE_MS, metaFbc, metaProductContentId, purchaseSignals,
-  parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrackingEvent, SERVER_TRACKING_EVENTS,
+  parseAttributionV1, parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrackingEvent, SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
 
 const base = {source:'app',event_id:'client_42',event_name:'add_to_cart'}
@@ -47,8 +47,9 @@ test('card views accept public numbers and invoice IDs but never private checkou
 })
 
 test('Store events cannot claim server identities, revenue or reserved keys',()=>{
-  assert.equal(new Set(TRACKING_EVENTS).size,14)
+  assert.equal(new Set(TRACKING_EVENTS).size,15)
   for (const event_name of STORE_TRACKING_EVENTS) {
+    if (event_name==='open_contact_widget') continue // Web only, exercised separately below.
     const event = parseStoreTrackingEvent({...base,event_name,...(event_name==='contact' && {metadata:{channel:'email',placement:'faq'}}),items:[{item_id:'sku',quantity:1}]})
     assert.equal(event.event_name,event_name)
     assert.equal(event.value_cents,null)
@@ -205,4 +206,26 @@ test('purchase signals validate optional capture timestamps and retain the legac
   const signal = {event_id:'cst_pay_tr_abc',value_cents:100,currency:'USD',content_ids:['SKU']}
   const dated = {...signal,captured_at:'2026-01-02T03:04:05.123Z'}
   assert.deepEqual(purchaseSignals([signal,dated,{...signal,captured_at:'invalid'},{...signal,captured_at:123}]),[signal,dated])
+})
+
+test('widget accepts only a Web action on the floating placement, with its own event ID',()=>{
+  const metadata = {placement:'floating_contact_widget',action:'widget_open'}
+  const input = {...base,source:'web',event_name:'open_contact_widget',metadata}
+  for (const action of ['widget_open','more_options'])
+    assert.deepEqual(parseStoreTrackingEvent({...input,metadata:{...metadata,action}}).metadata,{...metadata,action})
+  for (const patch of [{metadata:{}},{metadata:{placement:metadata.placement}},{metadata:{action:metadata.action}},
+    {metadata:{...metadata,placement:'pdp'}},{metadata:{...metadata,action:'close'}},{metadata:{...metadata,channel:'sms'}},
+    {source:'app'},{event_id:'std_pay_1'},{items:[{item_id:'sku',quantity:1}]},{currency:'USD'},
+    {event_name:'contact',metadata:{...metadata,channel:'email'}},{event_name:'lead'}])
+    assert.throws(()=>parseStoreTrackingEvent({...input,...patch}),TrackingInputError)
+})
+
+test('legacy V1 preserves long mixed-case Meta IDs without increasing any other cap',()=>{
+  for (const length of [256,257,512]) {
+    const fbclid = 'AaB.7-Z_'.repeat(64).slice(0,length)
+    const value = {first_touch:{fbclid},last_touch:{fbclid}}
+    assert.deepEqual(parseAttributionV1(value),value)
+  }
+  for (const touch of [{fbclid:'A'.repeat(513)},{fbclid:'+'},{gclid:'x'.repeat(257)}])
+    assert.throws(()=>parseAttributionV1({first_touch:touch}))
 })

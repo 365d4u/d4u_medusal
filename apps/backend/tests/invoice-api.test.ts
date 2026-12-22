@@ -143,7 +143,11 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     assert.equal(oceanSession.session.provider_id,ocean)
     const switched = await request(old + '/method',200,{provider_id:paypal,payment_version:1},key(keys[1]))
     assert.equal(switched.invoice.payment_choice.version,2)
-    const paypalSession = await request(path + '/payment',200,{...payment,payment_version:2})
+    const paypalSession = await request(path + '/payment',200,{...payment,payment_version:2},
+      {'x-forwarded-for':'::1, 192.0.2.67','user-agent':'Invoice browser'})
+    assert.deepEqual((await db.query("SELECT contact_json->'payer_client' AS client FROM d4u_payment_contact WHERE payment_version='2'")).rows,
+      [{client:{client_ip_address:'192.0.2.67',client_user_agent:'Invoice browser'}}])
+    assert.doesNotMatch(JSON.stringify([sessions,paypalSession]),/192\.0\.2\.67|Invoice browser|payer_client/)
     assert.equal(paypalSession.session.provider_id,paypal)
     assert.equal(sessions.length,2)
     for (const {amount,data} of sessions) {

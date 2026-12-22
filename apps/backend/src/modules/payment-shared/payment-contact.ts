@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { TrackingClient } from '../tracking/service'
 import { validInvoiceEmail } from '../../lib/invoice-note'
 import { Quarantine, reviewNotification } from '../../lib/notification-scan'
 import type { Connection, Row } from '../customization/store'
@@ -17,11 +19,18 @@ type Contact = {
   target_id:string; payment_version:string
   customer_id?:string|null; owner_email?:string|null; email:string; shipping_address:Row; billing_address:Row
   amount:unknown; currency_code:string
-} & ({target_type:'invoice'|'cart'} | {target_type:'payment_card';same_address:boolean;ocean_mode?:CardOceanMode})
+} & ({target_type:'invoice';payerClient?:TrackingClient} | {target_type:'cart'} | {target_type:'payment_card';same_address:boolean;ocean_mode?:CardOceanMode})
+
+// Scope the card request to its own async chain. No tracking fields on the
+// payment command, signed contact, gateway request, order or webhook payload.
+export const cardSubmissionClient = new AsyncLocalStorage<TrackingClient>()
 
 // Immutable even on a provider retry or after the native session is removed.
 export async function freezePaymentContact(db: Connection, c: Contact) {
-  const data={customer_id:c.customer_id??null,owner_email:email(c.owner_email),email:email(c.email),
+  const client = c.target_type==='payment_card' ? cardSubmissionClient.getStore()
+    : c.target_type==='invoice' ? c.payerClient : undefined
+  const data={...(client && Object.keys(client).length && {payer_client:client}),
+    customer_id:c.customer_id??null,owner_email:email(c.owner_email),email:email(c.email),
     ...(c.target_type==='payment_card'
       ? {shipping_address:c.shipping_address,billing_address:c.billing_address,same_address:c.same_address,
         ...(c.ocean_mode==='embedded' && {ocean_mode:c.ocean_mode})}
@@ -30,8 +39,10 @@ export async function freezePaymentContact(db: Connection, c: Contact) {
   const {rows}=await db.query(`INSERT INTO d4u_payment_contact AS f
     (business_env,session_id,collection_id,target_type,target_id,provider_id,payment_version,contact_json)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (business_env,session_id) DO UPDATE SET session_id=f.session_id
-    WHERE (f.collection_id,f.target_type,f.target_id,f.provider_id,f.payment_version,f.contact_json)=
-      (excluded.collection_id,excluded.target_type,excluded.target_id,excluded.provider_id,excluded.payment_version,excluded.contact_json)
+    -- First submission wins. A retry from a different device cannot replace
+    -- hints, backfill a legacy row or bypass equality of any contact field.
+    WHERE (f.collection_id,f.target_type,f.target_id,f.provider_id,f.payment_version,f.contact_json-'payer_client')=
+      (excluded.collection_id,excluded.target_type,excluded.target_id,excluded.provider_id,excluded.payment_version,excluded.contact_json-'payer_client')
     RETURNING session_id`,[businessEnvironment(),c.session_id,c.collection_id,c.target_type,c.target_id,
       c.provider_id,c.payment_version,JSON.stringify(data)])
   if (!rows.length) throw new Quarantine('SESSION_CONTACT_CONFLICT')
