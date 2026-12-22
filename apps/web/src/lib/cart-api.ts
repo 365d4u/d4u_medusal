@@ -624,6 +624,52 @@ export function isValidCheckoutReturnRef(
   )
 }
 
+const KLARNA_RETURN_KEY = 'd4u_checkout_klarna_return_v1'
+const KLARNA_RETURN_LIFETIME = 60 * 60 * 1000
+const KLARNA_PROVIDER = 'pp_oceanpayment-klarna_oceanpayment'
+
+type KlarnaHandoff = {
+  attemptRef: string
+  cartId: string
+  provider: typeof KLARNA_PROVIDER
+  issuedAt: number
+}
+
+// One per checkout document. When storage is unavailable, only a persisted
+// pageshow can recover the handoff from memory. Never use shared localStorage.
+export function createKlarnaHandoff() {
+  let fallback: KlarnaHandoff | null = null
+
+  function save(attemptRef: string, cartId: string) {
+    const marker: KlarnaHandoff = { attemptRef, cartId, provider: KLARNA_PROVIDER, issuedAt: Date.now() }
+    fallback = marker
+    try {
+      window.sessionStorage.setItem(KLARNA_RETURN_KEY, JSON.stringify(marker))
+      // A restored older document must respect consumption by a newer one.
+      fallback = null
+    } catch { /* Keep the in-memory copy for Back. */ }
+  }
+
+  function take(): KlarnaHandoff | null {
+    let marker = fallback
+    fallback = null
+    try {
+      const raw = window.sessionStorage.getItem(KLARNA_RETURN_KEY)
+      if (raw !== null) {
+        window.sessionStorage.removeItem(KLARNA_RETURN_KEY)
+        if (!marker) marker = JSON.parse(raw)
+      }
+    } catch { /* Never act on a stored marker we could not remove. */ }
+    if (!marker || marker.provider !== KLARNA_PROVIDER || !isValidCheckoutReturnRef(marker.attemptRef) ||
+        typeof marker.cartId !== 'string' || !marker.cartId ||
+        !Number.isSafeInteger(marker.issuedAt)) return null
+    const age = Date.now() - marker.issuedAt
+    return age >= 0 && age < KLARNA_RETURN_LIFETIME ? marker : null
+  }
+
+  return { save, take }
+}
+
 export function shouldAutoPollCheckoutReturnState(
   state: PublicCheckoutAttemptView['state']
 ): boolean {
