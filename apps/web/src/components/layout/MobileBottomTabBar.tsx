@@ -263,22 +263,34 @@ export function MobileBottomTabBar() {
     const startPath = effectivePathnameRef.current
     const startAuthEpoch = getAccountAuthEpoch()
 
-    const isCurrentOp = () =>
+    const isOpStillActive = () =>
       mountedRef.current &&
       visibleRef.current &&
       messageOpSeqRef.current === opSeq &&
       effectivePathnameRef.current === startPath &&
-      getAccountAuthEpoch() === startAuthEpoch &&
       !(controller?.signal.aborted ?? false)
 
     setCheckingMessageSession(true)
     try {
       // Isolated fresh session check (does NOT touch or abort shared feedback-auth-session).
-      const session = await fetchAccountSession(
+      let session = await fetchAccountSession(
         undefined,
         controller ? { signal: controller.signal } : undefined
       )
-      if (!isCurrentOp()) return
+      if (!isOpStillActive()) return
+
+      // If fetchAccountSession itself observed a silent expiry or server-side account switch
+      // (bumping accountAuthEpoch without an external session-change event) or raced with
+      // another silent probe, re-verify at most once before branching so the first tap acts
+      // immediately on the latest verified state while still dropping externally cancelled ops.
+      if (getAccountAuthEpoch() !== startAuthEpoch) {
+        const recheckEpoch = getAccountAuthEpoch()
+        session = await fetchAccountSession(
+          undefined,
+          controller ? { signal: controller.signal } : undefined
+        )
+        if (!isOpStillActive() || getAccountAuthEpoch() !== recheckEpoch) return
+      }
 
       if (session.authenticated && session.customer) {
         setGuestSheetOpen(false)

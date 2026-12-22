@@ -1835,32 +1835,171 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await desktopReviewPage.evaluate(() => window.dispatchEvent(new Event('focus')))
     await desktopReviewPage.getByRole('dialog').waitFor({ state: 'visible', timeout: 5000 })
 
-    // 4. Short landscape (667x375) /account/chat-history with 35 messages keeps last message cleanly above TabBar without outer scroll
-    const { page: landscapeChatPage, state: landscapeChatState } = await setupSessionPage(
+    // 3e. P1-2 silent expiry: logged-in /account/products -> Home -> server silently expires (no local notify) -> FIRST Message tap immediately opens guest sheet
+    const { page: silentExpirePage, state: silentExpireState } = await setupSessionPage(
       t,
-      { width: 667, height: 375 },
+      { width: 390, height: 844 },
       { mobile: true, authenticated: true }
     )
-    landscapeChatState.chatMessagesCountOverride = 35
-    await landscapeChatPage.goto('/account/chat-history', { waitUntil: 'networkidle' })
-    await landscapeChatPage.getByText('Message #35 regarding custom pendant detail').waitFor({ state: 'visible' })
-    const landscapeMetrics = await landscapeChatPage.evaluate(() => {
-      const box = document.querySelector('[data-testid="chat-history-transcript"]')!
-      box.scrollTop = box.scrollHeight
-      const msgs = Array.from(document.querySelectorAll('[data-testid="chat-history-message"]'))
-      const lastMsg = msgs[msgs.length - 1]!
-      const bar = document.querySelector('[data-testid="mobile-bottom-tabbar"]')!
-      return {
-        windowScrollY: window.scrollY,
-        lastMsgBottom: Math.round(lastMsg.getBoundingClientRect().bottom),
-        tabBarTop: Math.round(bar.getBoundingClientRect().top),
+    await silentExpirePage.goto('/account/products', { waitUntil: 'networkidle' })
+    await silentExpirePage.getByTestId('studio-order-card-D4U-2026-0842').waitFor({ state: 'visible' })
+    await Promise.all([
+      silentExpirePage.waitForURL((u) => u.pathname === '/'),
+      silentExpirePage.getByTestId('mobile-tab-home').click(),
+    ])
+    silentExpireState.authenticated = false
+    const openEventsBeforeExpireTap = silentExpireState.trackingEvents.filter(
+      (e) => e.event_name === 'open_contact_widget'
+    ).length
+    await silentExpirePage.getByTestId('mobile-tab-message').click()
+    await silentExpirePage
+      .getByTestId('mobile-message-guest-sheet')
+      .waitFor({ state: 'visible', timeout: 5000 })
+    assert.equal(
+      silentExpireState.trackingEvents.filter((e) => e.event_name === 'open_contact_widget').length,
+      openEventsBeforeExpireTap + 1,
+      'P1-2: silent session expiry must open guest sheet and fire OpenContactWidget on FIRST Message click'
+    )
+
+    // 3f. P1-2 silent account switch: logged-in /account -> Home -> server silently switches to another customer -> FIRST Message tap enters /account/chat-history respecting privacy boundary
+    const { page: silentSwitchPage, state: silentSwitchState } = await setupSessionPage(
+      t,
+      { width: 390, height: 844 },
+      { mobile: true, authenticated: true }
+    )
+    await silentSwitchPage.goto('/account', { waitUntil: 'networkidle' })
+    await silentSwitchPage.getByTestId('mobile-me-personal-center').waitFor({ state: 'visible' })
+    await Promise.all([
+      silentSwitchPage.waitForURL((u) => u.pathname === '/'),
+      silentSwitchPage.getByTestId('mobile-tab-home').click(),
+    ])
+    // Install active Clarity + privacy boundary history trap on Home before silent account switch
+    await silentSwitchPage.evaluate(() => {
+      ;(window as unknown as Record<string, unknown>).__sameDocBeforeSwitch = true
+      sessionStorage.setItem('__p12_switch_hist', '[]')
+      sessionStorage.setItem('__p12_switch_clarity', '[]')
+      const w = window as unknown as Record<string, unknown>
+      w.clarity = (...args: unknown[]) => {
+        const cur = JSON.parse(sessionStorage.getItem('__p12_switch_clarity') || '[]')
+        cur.push(args)
+        sessionStorage.setItem('__p12_switch_clarity', JSON.stringify(cur))
+      }
+      for (const fn of ['pushState', 'replaceState'] as const) {
+        const prev = history[fn].bind(history)
+        history[fn] = function (s: unknown, u: string, url?: string | URL | null) {
+          const str = String(url ?? '')
+          if (str.includes('/account/chat-history')) {
+            const cur = JSON.parse(sessionStorage.getItem('__p12_switch_hist') || '[]')
+            cur.push({ fn, url: str })
+            sessionStorage.setItem('__p12_switch_hist', JSON.stringify(cur))
+          }
+          return prev(s, u, url)
+        }
       }
     })
-    assert.equal(landscapeMetrics.windowScrollY, 0)
+    silentSwitchState.customer = {
+      ...silentSwitchState.customer,
+      id: 'cus_switched_460_r2',
+      email: 'switched@example.com',
+      first_name: 'Morgan',
+      last_name: 'Lee',
+    }
+    await Promise.all([
+      silentSwitchPage.waitForURL('**/account/chat-history', { waitUntil: 'load', timeout: 5000 }),
+      silentSwitchPage.getByTestId('mobile-tab-message').click(),
+    ])
+    await silentSwitchPage.getByRole('heading', { name: 'Chat History' }).waitFor({ state: 'visible' })
+    const switchBoundary = await silentSwitchPage.evaluate(() => ({
+      sameDocSurvived: Boolean(
+        (window as unknown as Record<string, unknown>).__sameDocBeforeSwitch
+      ),
+      privHist: JSON.parse(sessionStorage.getItem('__p12_switch_hist') || '[]'),
+      clarityCalls: JSON.parse(sessionStorage.getItem('__p12_switch_clarity') || '[]'),
+    }))
+    assert.equal(switchBoundary.sameDocSurvived, false, 'P1-2+P0-1: silent account switch must hard-navigate across privacy boundary')
+    assert.deepEqual(switchBoundary.privHist, [], 'P1-2+P0-1: 0 private pushState/replaceState on silent account switch')
     assert.ok(
-      landscapeMetrics.lastMsgBottom <= landscapeMetrics.tabBarTop,
-      `Short landscape 667x375 last message bottom (${landscapeMetrics.lastMsgBottom}) must sit above TabBar top (${landscapeMetrics.tabBarTop}) without outer page scroll`
+      (switchBoundary.clarityCalls as unknown[][]).some((c) => c[0] === 'stop'),
+      'P1-2+P0-1: Clarity must be stopped before hard nav on silent account switch'
     )
+
+    // 4. Short landscape (667x375) /account/chat-history with BOTH 1 message and 35 messages:
+    //    auto-scroll on mount AND manual scroll-to-bottom keep single-line last message top, bottom,
+    //    text range, and (textTop + 2px) hit-test 100% inside visible transcript area above TabBar!
+    for (const msgCount of [1, 35] as const) {
+      const { page: landscapeChatPage, state: landscapeChatState } = await setupSessionPage(
+        t,
+        { width: 667, height: 375 },
+        { mobile: true, authenticated: true }
+      )
+      landscapeChatState.chatMessagesCountOverride = msgCount
+      await landscapeChatPage.goto('/account/chat-history', { waitUntil: 'networkidle' })
+      await landscapeChatPage
+        .getByText(`Message #${msgCount} regarding custom pendant detail`)
+        .waitFor({ state: 'visible' })
+
+      for (const phase of ['auto', 'manual'] as const) {
+        const landscapeMetrics = await landscapeChatPage.evaluate((currentPhase) => {
+          const box = document.querySelector('[data-testid="chat-history-transcript"]')!
+          if (currentPhase === 'manual') {
+            box.scrollTop = box.scrollHeight
+          }
+          const scrollRect = box.getBoundingClientRect()
+          const msgs = Array.from(
+            document.querySelectorAll('[data-testid="chat-history-message"]')
+          )
+          const lastMsg = msgs[msgs.length - 1]!
+          const lastMsgRect = lastMsg.getBoundingClientRect()
+          const barRect = document
+            .querySelector('[data-testid="mobile-bottom-tabbar"]')!
+            .getBoundingClientRect()
+          const textParagraph = lastMsg.querySelector('p')!
+          const range = document.createRange()
+          range.selectNodeContents(textParagraph)
+          const textRect = range.getBoundingClientRect()
+          const hitEl = document.elementFromPoint(
+            textRect.left + Math.min(20, textRect.width / 2),
+            textRect.top + 2
+          )
+          return {
+            windowScrollY: window.scrollY,
+            scrollTopEdge: scrollRect.top,
+            scrollBottomEdge: scrollRect.bottom,
+            tabBarTop: barRect.top,
+            lastMsgTop: lastMsgRect.top,
+            lastMsgBottom: lastMsgRect.bottom,
+            textTop: textRect.top,
+            textBottom: textRect.bottom,
+            hitInsideLastMsg: Boolean(hitEl && lastMsg.contains(hitEl)),
+            hitTag: hitEl ? hitEl.tagName : null,
+          }
+        }, phase)
+
+        const visibleBottom = Math.min(
+          landscapeMetrics.scrollBottomEdge,
+          landscapeMetrics.tabBarTop
+        )
+        assert.equal(landscapeMetrics.windowScrollY, 0)
+        assert.ok(
+          landscapeMetrics.lastMsgTop >= landscapeMetrics.scrollTopEdge,
+          `667x375 (${msgCount} msgs, ${phase}) lastMsg.top (${landscapeMetrics.lastMsgTop}) must be >= scrollRect.top (${landscapeMetrics.scrollTopEdge})`
+        )
+        assert.ok(
+          landscapeMetrics.lastMsgBottom <= visibleBottom,
+          `667x375 (${msgCount} msgs, ${phase}) lastMsg.bottom (${landscapeMetrics.lastMsgBottom}) must be <= visibleBottom (${visibleBottom})`
+        )
+        assert.ok(
+          landscapeMetrics.textTop >= landscapeMetrics.scrollTopEdge &&
+            landscapeMetrics.textBottom <= visibleBottom,
+          `667x375 (${msgCount} msgs, ${phase}) text range [${landscapeMetrics.textTop}, ${landscapeMetrics.textBottom}] must stay within [${landscapeMetrics.scrollTopEdge}, ${visibleBottom}]`
+        )
+        assert.equal(
+          landscapeMetrics.hitInsideLastMsg,
+          true,
+          `667x375 (${msgCount} msgs, ${phase}) elementFromPoint(textTop + 2px) must hit inside last message (got ${landscapeMetrics.hitTag})`
+        )
+      }
+    }
 
     // 5. Real Admin iframe Item 462 Flow Products preview isolation: 0 TabBar, 0 real auth/account calls, all 6 preview nav items preserved on mobile 390px & desktop
     const previewViewId = 'V'.repeat(43)

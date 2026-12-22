@@ -1289,7 +1289,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     await page.reload()
     await close.waitFor()
     assert.equal(await help.getAttribute('data-expanded'), 'true')
-    assert.equal(await contactTrigger.isVisible(), true)
+    await contactTrigger.waitFor({ state: 'visible' })
 
     // Navigating BEFORE clicking close (×) keeps OrderHelp expanded
     await page.goto('/shop')
