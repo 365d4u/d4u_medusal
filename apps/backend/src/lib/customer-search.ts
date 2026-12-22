@@ -3,7 +3,7 @@ import { customerOrderAttribution } from '../adapters/order-center-query'
 import type { Connection } from '../modules/customization/store'
 import { database } from '../modules/payment-shared/security'
 import type { CustomerSearchItem, CustomerSearchResponse } from '../shared/contracts/customer-tools'
-import { allowsStaffRequest, authorizedOrderKinds, currentStaffGrant, type StaffGrant } from './staff-access'
+import { allowsStaffRequest, currentStaffGrant, previewPermissions, type StaffGrant } from './staff-access'
 
 class SearchError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code) }
@@ -33,7 +33,8 @@ export async function searchCustomers(db: Connection, grant: StaffGrant | null,
   const offset = integer(query.offset, 0)
   if (offset < 0 || offset > 2147483647) invalid()
 
-  const kinds = authorizedOrderKinds(grant)
+  const permissions = previewPermissions(grant)
+  const kinds = permissions.authorized_order_kinds
   const params: unknown[] = [kinds, q, limit, offset]
   const orderNo = /^(?:#(\d+)|INV-(\d+)|CO[_-]([a-z0-9][a-z0-9_-]*))$/i.exec(q)
   let filter = 'TRUE'
@@ -89,7 +90,7 @@ export async function searchCustomers(db: Connection, grant: StaffGrant | null,
     ...item, created_at: created_at.toISOString(), updated_at: updated_at.toISOString(),
   }))
   return { customers, count: rows[0].total, limit, offset,
-    can_preview_orders: kinds.length > 0, authorized_order_kinds: kinds }
+    can_preview_orders: kinds.length > 0, ...permissions }
 }
 
 export async function customerSearch(req: AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }, res: MedusaResponse) {

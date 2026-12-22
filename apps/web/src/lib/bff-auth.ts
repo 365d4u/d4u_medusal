@@ -229,7 +229,7 @@ function parseJsonObjectSafe(rawText: string): Record<string, unknown> {
  * AbortController deadline and streaming response byte limit. The timer is cleared
  * ONLY after the entire response body finishes reading or aborts.
  */
-async function fetchUpstreamJsonWithTimeout(
+export async function fetchUpstreamJsonWithTimeout(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
@@ -920,13 +920,13 @@ function payloadTooLargeResponse(): Response {
  * oversized Content-Length headers upfront and cancelling the stream immediately
  * if accumulated chunks exceed MAX_BFF_JSON_BODY_BYTES.
  */
-export async function readJsonObjectBody(request: Request): Promise<
+export async function readJsonObjectBody(request: Request, maxBytes = MAX_BFF_JSON_BODY_BYTES): Promise<
   { ok: true; body: Record<string, unknown> } | { ok: false; response: Response }
 > {
   const rawContentLength = request.headers.get('content-length')?.trim()
   if (rawContentLength) {
     const parsedLength = Number(rawContentLength)
-    if (Number.isFinite(parsedLength) && parsedLength > MAX_BFF_JSON_BODY_BYTES) {
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
       return { ok: false, response: payloadTooLargeResponse() }
     }
   }
@@ -942,7 +942,7 @@ export async function readJsonObjectBody(request: Request): Promise<
         if (done) break
         if (!value || value.byteLength === 0) continue
         totalBytes += value.byteLength
-        if (totalBytes > MAX_BFF_JSON_BODY_BYTES) {
+        if (totalBytes > maxBytes) {
           try {
             await reader.cancel()
           } catch {
@@ -1011,11 +1011,12 @@ export async function readJsonObjectBody(request: Request): Promise<
 
 export async function readAllowedJsonBody(
   request: Request,
-  allowedKeys: readonly string[]
+  allowedKeys: readonly string[],
+  maxBytes = MAX_BFF_JSON_BODY_BYTES
 ): Promise<
   { ok: true; body: Record<string, unknown> } | { ok: false; response: Response }
 > {
-  const parsed = await readJsonObjectBody(request)
+  const parsed = await readJsonObjectBody(request, maxBytes)
   if (!parsed.ok) return parsed
   const allowedSet = new Set(allowedKeys)
   const record = parsed.body

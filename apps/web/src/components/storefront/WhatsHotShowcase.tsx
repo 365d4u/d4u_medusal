@@ -215,7 +215,6 @@ export function WhatsHotShowcase({
                     key={product.id}
                     product={product}
                     activeTab={activeTab}
-                    priority={false}
                     order={idx}
                     sectionKey="whats-hot"
                   />

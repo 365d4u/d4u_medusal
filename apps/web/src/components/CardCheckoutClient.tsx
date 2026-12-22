@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
+import { clearCheckoutDraft, saveCheckoutDraft, takeCheckoutDraft } from '@/lib/checkout-draft'
 import { Truck } from 'lucide-react'
 import { formatCentsToMajorString } from '@d4u/contracts/money'
 import type {
@@ -64,7 +65,7 @@ import {
   shouldClearCardAttemptOnConflict,
   StoreApiError,
   submitOceanCheckoutForm,
-  subscribeSessionChanges,
+  subscribePaymentSessionChanges,
   validateCardPaymentContact,
   type CardOceanMode,
   type CardPaymentAddressFormState,
@@ -277,6 +278,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   }, [selectedIds])
 
   useEffect(() => {
+    if (card && isTerminalCardState(card)) clearCheckoutDraft()
     if (card?.effective_status === 'paid') trackConfirmedPurchases?.(card.receipt?.tracking_purchases, true)
     if (!card || !card.card_no) return
     if (trackedCardNoRef.current === card.card_no) return
@@ -350,7 +352,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     []
   )
 
-  const loadCard = useCallback(async () => {
+  const loadCard = useCallback(async (initial = false) => {
+    const payer = submitSeqRef.current
     const seq = ++loadSeqRef.current
     const currentToken = token
     activeTokenRef.current = currentToken
@@ -389,10 +392,23 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       ) {
         return
       }
-      setCard(data)
-
       const terminal = isTerminalCardState(data)
       const confirmedUnpaid = returnOutcome?.kind === 'cancelled' || returnOutcome?.kind === 'refunded'
+      // The form is still hidden on first load. Never touch live inputs on
+      // status refresh, BFCache resume, or while the gateway is unresolved.
+      if (terminal || existingLock || data.effective_status !== 'open' || persistedShippingConflict.length ||
+          (handoff && !confirmedUnpaid)) clearCheckoutDraft()
+      else if (initial && payer === submitSeqRef.current) {
+        const draft = await takeCheckoutDraft('card', currentToken)
+        if (!mountedRef.current || loadSeqRef.current !== seq || activeTokenRef.current !== currentToken) return
+        if (draft && payer === submitSeqRef.current) {
+          setEmail(draft.email)
+          setShipping(draft.shipping)
+          setSameAddress(draft.sameAddress)
+          if (draft.billing) setBilling(draft.billing)
+        }
+      }
+      setCard(data)
       if (handoff && (confirmedUnpaid ||
           (terminal && (!handoff.verificationOnly || returnOutcome?.kind === 'settled')))) {
         clearPaymentContext({ intent_id: handoff.intentId, ref: handoff.ref })
@@ -460,6 +476,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         return
       }
       if (err instanceof StoreApiError && err.status === 404) {
+        clearCheckoutDraft()
         setLoadError({
           status: 404,
           message:
@@ -510,7 +527,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     resetValidationRef.current()
     setMethodFallbackNotice(null)
     setServerOceanBlocked(false)
-    void loadCard()
+    void loadCard(true)
   }, [loadCard, token])
 
   useEffect(() => {
@@ -524,6 +541,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       ) {
         return
       }
+      clearCheckoutDraft()
       submitSeqRef.current += 1
       verifySeqRef.current += 1
       inFlightRef.current = false
@@ -686,10 +704,15 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     [email, sameAddress, shipping, billing, provider]
   )
 
-  const nextEmailError = contactValidation.emailError
+  const depositEmail = email.trim().toLowerCase()
+  const depositEmailHelp = 'Use the same email you entered for your deposit. To change it, start again from the product page.'
+  // Only the mask is public. The server checks the complete address before creating an intent.
+  const depositEmailMismatch = card?.requires_matching_email &&
+    depositEmail[0] + '***' + depositEmail.slice(depositEmail.lastIndexOf('@')) !== card.masked_customer_email
+  const nextEmailError = contactValidation.emailError || (depositEmailMismatch ? depositEmailHelp : null)
   const nextShippingErrors = contactValidation.shippingErrors
   const nextBillingErrors = contactValidation.billingErrors
-  const fieldError = contactValidation.firstError
+  const fieldError = nextEmailError || contactValidation.firstError
   const nextItemsError =
     selectedIds.length === 0 || computedSelection.totalCents <= 0
       ? cardComposition.isShippingOnly
@@ -1020,7 +1043,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     [saveEmbeddedHandoff]
   )
 
-  useEffect(() => subscribeSessionChanges(() => {
+  useEffect(() => subscribePaymentSessionChanges(() => {
     // A new account must never inherit an old payer's form or a late session response.
     submitSeqRef.current += 1
     setSubmitting(false)
@@ -1472,7 +1495,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       }
 
       if (intent.status === 'pending_gateway') {
-        const openProviderCheckout = (navigate: () => void) => {
+        const openProviderCheckout = async (navigate: () => void) => {
+          const current = () => mountedRef.current && submitSeqRef.current === seq &&
+            activeTokenRef.current === currentToken
+          await saveCheckoutDraft('card', currentToken, { email, shipping, sameAddress, billing }, current)
+          if (!current()) return
           const handoff = intent.return_ref && { ref: effectiveRef, intentId: intent.id, attemptRef: returnRef }
           if (handoff) {
             handoffRef.current = { token: currentToken, payment: handoff }
@@ -1481,6 +1508,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           try {
             navigate()
           } catch (error) {
+            clearCheckoutDraft()
             clearCardPaymentHandoff(currentToken, intent.id)
             if (handoffRef.current?.payment.intentId === intent.id) handoffRef.current = null
             throw error
@@ -1494,7 +1522,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
               'Blocked unverified Oceanpayment redirect URL from payment session.'
             )
           }
-          openProviderCheckout(() => window.location.assign(approvalUrl))
+          await openProviderCheckout(() => window.location.assign(approvalUrl))
           return
         }
         if (isOceanProvider(intent.payment_provider)) {
@@ -1574,7 +1602,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 : '')
             if (actionUrl) {
               const { fields } = session
-              openProviderCheckout(() =>
+              await openProviderCheckout(() =>
                 submitOceanCheckoutForm(fields, {
                   mode: 'hosted',
                   actionUrl,
@@ -1591,7 +1619,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                 'Blocked unverified PayPal checkout URL from payment session.'
               )
             }
-            openProviderCheckout(() => window.location.assign(approvalUrl))
+            await openProviderCheckout(() => window.location.assign(approvalUrl))
             return
           }
         }
@@ -1609,6 +1637,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         return
       }
       if (err instanceof StoreApiError) {
+        if (err.code === 'DEPOSIT_EMAIL_MISMATCH') {
+          setSubmitError(depositEmailHelp)
+          return
+        }
         if (err.code === 'OCEAN_LIMIT_EXCEEDED') {
           setServerOceanBlocked(true)
           setProvider('paypal_ppcp')
@@ -2106,6 +2138,10 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         computedSelection.totalCents,
                         card.currency_code
                       )} Securely`
+          const showMobileBar =
+            !activeApplePaySession &&
+            !pendingReturnMessage &&
+            !pendingVerification
           const triggerFormSubmit = () => {
             if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
               formRef.current.requestSubmit()
@@ -2532,6 +2568,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
                               {thumbnail && (
                                 <img
+                                  loading="lazy"
+                                  decoding="async"
                                   key={thumbnail}
                                   src={thumbnail}
                                   alt=""
@@ -2740,7 +2778,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       )
                     }
                     disabled={formBusy}
-                    contactDescription="Enter the payer's email. Proxy payment will not change order ownership."
+                    contactDescription={card.requires_matching_email ? depositEmailHelp : "Enter the payer's email. Proxy payment will not change order ownership."}
                     shippingDescription={
                       cardComposition.isShippingOnly
                         ? "Enter the delivery address for this payment record. This payment does not change your original order's shipping address."
@@ -2865,7 +2903,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                         submitting || oceanProcessing || verifyingEmbedded
                       }
                       disabled={!canSubmitPayment}
-                      className={checkoutUI.action}
+                      className={
+                        showMobileBar
+                          ? `${checkoutUI.action} max-lg:hidden`
+                          : checkoutUI.action
+                      }
                       data-checkout-submit="true"
                       data-testid="card-pay-button"
                     >
@@ -2874,9 +2916,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                   </div>
                 </form>
               </div>
-              {!activeApplePaySession &&
-              !pendingReturnMessage &&
-              !pendingVerification ? (
+              {showMobileBar ? (
                 <CheckoutMobileStickyBar
                   buttonLabel={primaryPayLabel}
                   loading={submitting || oceanProcessing || verifyingEmbedded}

@@ -9,6 +9,7 @@ import { subscribeSessionChanges } from './store-api.ts'
 export const DEFAULT_FEEDBACK_SESSION_PROBE_TIMEOUT_MS = 8_000
 
 export interface FeedbackSessionSnapshot {
+  revoked?: boolean
   status: 'idle' | 'authenticated' | 'unauthenticated'
   accountKey: string | null
   prefill: SessionPrefillResult | null
@@ -24,6 +25,7 @@ export type FeedbackSessionProbeResult =
     }
   | {
       status: 'unauthenticated'
+      revoked?: boolean
       accountKey: null
       prefill: null
       generation: number
@@ -143,6 +145,7 @@ export function probeFeedbackSession(options?: {
     if (snapshot.status === 'unauthenticated') {
       return Promise.resolve({
         status: 'unauthenticated',
+        ...(snapshot.revoked && { revoked: true }),
         accountKey: null,
         prefill: null,
         generation: snapshot.generation,
@@ -270,12 +273,14 @@ export function probeFeedbackSession(options?: {
       }
       snapshot = {
         status: 'unauthenticated',
+        ...(session.revoked && { revoked: true }),
         accountKey: null,
         prefill: null,
         generation: probeGen,
       }
       finish({
         status: 'unauthenticated',
+        ...(session.revoked && { revoked: true }),
         accountKey: null,
         prefill: null,
         generation: probeGen,

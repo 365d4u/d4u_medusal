@@ -1016,6 +1016,8 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
 
   const PRODUCT_HANDLE = 'item243-cuban-chain'
   const PRODUCT_ID = 'prod_item243_chain'
+  // During streaming, an additional hidden copy can temporarily match the trigger.
+  const STORE_REVIEW_TRIGGER = '[data-customer-says-write-review-trigger="true"]:visible'
   const LIVE_ACCESS_TOKEN = 'item243_live_customer_at'
   const LIVE_REFRESH_TOKEN = 'item243_live_customer_rt'
   const OTHER_ACCESS_TOKEN = 'item243_other_customer_at'
@@ -1380,6 +1382,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       NEXT_PUBLIC_MEDUSA_BACKEND_URL: upstreamOrigin,
       MEDUSA_PUBLISHABLE_KEY: 'pk_test_item243',
       NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: 'pk_test_item243',
+      NEXT_PUBLIC_GA4_MEASUREMENT_ID: 'G-TEST468',
       STOREFRONT_COOKIE_SECRET: 'item243_test_secret_at_least_32_characters_long',
       ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
       R2_UPLOAD_ORIGIN: 'https://acct123.r2.cloudflarestorage.com',
@@ -1511,6 +1514,16 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
     assert.deepEqual(metrics.blurredNodes, [], `${label}: expected zero backdrop-blur on feedback modal/overlay`)
   }
 
+  // External scripts are stubbed. Read the browser's queued GA4 calls directly.
+  async function feedbackEvents(page: Page) {
+    return page.evaluate(() => {
+      const { dataLayer } = window as Window & { dataLayer?: IArguments[] }
+      return (dataLayer ?? [])
+        .filter(call => call[0] === 'event' && ['custom_comment', 'generate_lead'].includes(call[1]))
+        .map(call => call[1])
+    })
+  }
+
   async function expectGuestReview(page: Page, search = '') {
     await page.locator('[data-review-submission-mode="guest"] #pdp-review-email').waitFor({ state: 'visible', timeout: 13000 })
     assert.equal(page.url(), origin + '/customer-says' + search)
@@ -1541,7 +1554,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         })
 
         await page.goto('/customer-says?rating=5', { waitUntil: 'load' })
-        const writeBtn = page.locator('[data-customer-says-write-review-trigger="true"]')
+        const writeBtn = page.locator(STORE_REVIEW_TRIGGER)
         await writeBtn.waitFor({ state: 'visible' })
         await writeBtn.click()
 
@@ -1706,7 +1719,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
 
         // Reloading after URL cleanup must NOT auto-open modal again
         await page.reload({ waitUntil: 'load' })
-        await page.locator('[data-customer-says-write-review-trigger="true"]').waitFor({ state: 'visible' })
+        await page.locator(STORE_REVIEW_TRIGGER).waitFor({ state: 'visible' })
         assert.equal(await page.locator('[data-pdp-write-review-modal="true"]').count(), 0)
         assert.deepEqual(session.pageErrors, [])
       } finally {
@@ -1797,7 +1810,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       })
       assert.equal(loginStatus, 200)
 
-      await page.locator('[data-customer-says-write-review-trigger="true"]').click()
+      await page.locator(STORE_REVIEW_TRIGGER).click()
       await page.locator('#pdp-review-content').waitFor({ state: 'visible' })
       assert.equal(await page.locator('#pdp-review-email').count(), 0, 'Must NOT render email input')
       assert.equal(await page.locator('#pdp-review-name').inputValue(), 'Marcus Cole')
@@ -1818,6 +1831,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       const receiptText = (await receipt.textContent()) ?? ''
       assert.ok(receiptText.includes('Submitted for review'))
       assert.ok(receiptText.includes('once approved'))
+      assert.deepEqual(await feedbackEvents(page), [])
       await assertCleanVisualInvariants(page, 'desktop pending review receipt')
 
       await page.locator('[data-feedback-receipt-done="true"]').click()
@@ -1851,6 +1865,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       const qaReceipt = page.locator('[data-pdp-qa-modal="true"] [data-feedback-moderation-receipt="pending"]')
       await qaReceipt.waitFor({ state: 'visible' })
       assert.ok(((await qaReceipt.textContent()) ?? '').includes('Question submitted'))
+      assert.deepEqual(await feedbackEvents(page), ['generate_lead'])
       await page.locator('[data-feedback-receipt-done="true"]').click()
 
       const qaPanelText = (await section.locator('[data-pdp-panel="qa"]').textContent()) ?? ''
@@ -1882,7 +1897,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         })
       })
 
-      await page.locator('[data-customer-says-write-review-trigger="true"]').click()
+      await page.locator(STORE_REVIEW_TRIGGER).click()
       await page.locator('#pdp-review-content').waitFor({ state: 'visible' })
 
       // Select 4 stars, upload 1 PNG, edit display name, and fill review body
@@ -1930,7 +1945,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       await page.locator('[data-pdp-write-review-modal="true"]').waitFor({ state: 'hidden' })
 
       feedbackMode = 'pending'
-      await page.locator('[data-customer-says-write-review-trigger="true"]').click()
+      await page.locator(STORE_REVIEW_TRIGGER).click()
       await expectGuestReview(page, '?rating=5')
       await page.unroute('**/account/api/auth/session')
       assert.equal(await page.locator('#pdp-review-content').inputValue(), '')
@@ -1984,7 +1999,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       await page.locator('[data-feedback-receipt-done="true"]').click()
 
       // Reopening after successful submit must start clean
-      await page.locator('[data-customer-says-write-review-trigger="true"]').click()
+      await page.locator(STORE_REVIEW_TRIGGER).click()
       await page.locator('#pdp-review-content').waitFor({ state: 'visible' })
       assert.equal(await page.locator('#pdp-review-content').inputValue(), '')
       assert.equal(
@@ -2026,7 +2041,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       })
 
       // Tab 1: Open Write a Review modal as A -> fill 4-star draft + 1 PNG attachment
-      await tabReviews.locator('[data-customer-says-write-review-trigger="true"]').click()
+      await tabReviews.locator(STORE_REVIEW_TRIGGER).click()
       await tabReviews.locator('#pdp-review-content').waitFor({ state: 'visible' })
       await tabReviews.locator('[data-pdp-write-review-modal="true"] button[aria-label="Rate 4 out of 5 stars"]').click()
       await tabReviews.locator('#pdp-review-name').fill('Marcus Custom')
@@ -2340,7 +2355,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       })
 
       // 1. /customer-says Write a Review double-click
-      const csBtn = page.locator('[data-customer-says-write-review-trigger="true"]')
+      const csBtn = page.locator(STORE_REVIEW_TRIGGER)
       await csBtn.evaluate((el) => {
         ;(el as HTMLButtonElement).click()
         ;(el as HTMLButtonElement).click()
@@ -2497,7 +2512,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         })
 
         await page.goto('/customer-says?rating=5', { waitUntil: 'load' })
-        const btn = page.locator('[data-customer-says-write-review-trigger="true"]')
+        const btn = page.locator(STORE_REVIEW_TRIGGER)
         await btn.click()
         await page.waitForFunction(
           () =>
@@ -2555,7 +2570,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
         await section.locator('a[href="/customer-says"]').first().click()
         await page.waitForURL((u) => u.pathname === '/customer-says')
 
-        const csBtn = page.locator('[data-customer-says-write-review-trigger="true"]')
+        const csBtn = page.locator(STORE_REVIEW_TRIGGER)
         await csBtn.waitFor({ state: 'visible' })
         await csBtn.click()
         await page.waitForFunction(
@@ -2708,6 +2723,7 @@ describe('Item 243 Wave 2: Real Next.js + Playwright Chromium Auth Gate, Pending
       await reviewModal.locator('#pdp-review-content').fill('Review keeping only attachment B.')
       await reviewModal.locator('button[type="submit"]').click()
       await reviewModal.locator('[data-feedback-moderation-receipt="pending"]').waitFor({ state: 'visible' })
+      assert.deepEqual(await feedbackEvents(page), ['custom_comment'])
       const submittedReviewMedia = (recordedFeedbackCalls[recordedFeedbackCalls.length - 1]?.body.media ?? []) as Array<{ url: string }>
       assert.equal(submittedReviewMedia.length, 1)
       assert.ok(submittedReviewMedia[0].url.includes('review-p14-2'), `Expected only B, got ${submittedReviewMedia[0].url}`)

@@ -85,6 +85,7 @@ export {
 export type StoreTrackingEventName = (typeof STORE_TRACKING_EVENTS)[number]
 export const GA4_ONLY_EVENTS = [
   'newsletter_signup', 'view_cart', 'remove_from_cart', 'add_shipping_info',
+  'custom_comment',
 ] as const
 type WebTrackingEventName = StoreTrackingEventName | (typeof GA4_ONLY_EVENTS)[number]
 export type WebTrackingItem = TrackingItem & { item_name?: string }

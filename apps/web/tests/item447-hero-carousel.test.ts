@@ -33,6 +33,7 @@ const LIVE_RECONNECT_DESKTOP_URL =
   'https://img.3654u.top/c365/r2/3e19688d-635b-4dea-bb17-ae5487b4d808/2026/12/custom365d-reconnect-banner-desktop-20261221.webp'
 const LIVE_RECONNECT_MOBILE_URL =
   'https://img.3654u.top/c365/r2/3e19688d-635b-4dea-bb17-ae5487b4d808/2026/12/custom365d-reconnect-banner-mobile-20261221.webp'
+const REVIEW_VIDEO = 'https://img.3654u.top/c365/item420-review.mov'
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -295,7 +296,12 @@ describe('Item 447 E2E: Production Next.js & Playwright Homepage Hero Rolling Ca
         }
         if (action === 'reviews') {
           res.writeHead(200, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ data: { reviews: [] } }))
+          res.end(JSON.stringify({ data: { reviews: [{
+            id: 'review-420',
+            reviewer_name: 'Test Client',
+            content: 'The custom chain arrived in perfect condition and fits beautifully.',
+            media: [{ type: 'video', url: REVIEW_VIDEO, preview_url: 'https://img.3654u.top/c365/review.jpg' }],
+          }] } }))
           return
         }
       }
@@ -401,6 +407,9 @@ describe('Item 447 E2E: Production Next.js & Playwright Homepage Hero Rolling Ca
     await page.route('**/*', (route) => {
       const u = new URL(route.request().url())
       if (u.origin === origin) {
+        if (u.pathname === '/_next/image') {
+          return route.fulfill({ contentType: 'image/png', body: TINY_PNG })
+        }
         if (u.pathname.startsWith('/account/api/')) {
           return route.fulfill({
             json: { authenticated: false, cart: null, items: [] },
@@ -422,6 +431,55 @@ describe('Item 447 E2E: Production Next.js & Playwright Homepage Hero Rolling Ca
     })
 
     return { page, errors }
+  }
+
+  for (const width of [390, 1440]) {
+    it(`Item 420: ${width}px preloads only the matching Hero and defers review footage until visible`, async t => {
+      const { page } = await openPage(t, { width, height: 600 })
+      const requests: string[] = []
+      page.on('request', request => requests.push(request.url()))
+      const response = await page.goto('/', { waitUntil: 'networkidle' })
+      assert.ok(response && response.ok())
+      const html = await response.text()
+      const head = html.split('</head>')[0]
+      const hints = (head.match(/<link\b[^>]*>/g) ?? []).filter(tag =>
+        tag.includes('rel="preload"') && tag.includes('as="image"'))
+      assert.equal(hints.length, 2)
+      assert.ok(hints.every(tag => tag.includes('hero-christmas-giveaway-') && /fetchpriority="high"/i.test(tag)))
+      assert.doesNotMatch(response.headers().link ?? '', /payment-badges|setting-\d+|reconnect-banner/)
+      const expected = width < 768 ? CHRISTMAS_GIVEAWAY_HERO_ASSETS.mobile : CHRISTMAS_GIVEAWAY_HERO_ASSETS.desktop
+      const active = await page.locator('head link[rel="preload"][as="image"]').evaluateAll(links =>
+        (links as HTMLLinkElement[]).filter(link => matchMedia(link.media).matches).map(link => new URL(link.href).pathname))
+      assert.deepEqual(active, [expected])
+      assert.deepEqual(requests.filter(url => url.includes('hero-christmas-giveaway-')), [origin + expected])
+      assert.equal(requests.some(url => url.includes('reconnect-banner-')), false)
+      assert.equal(requests.filter(url => url.endsWith('/shop/api/daily-shipments')).length, width < 768 ? 0 : 1)
+      assert.equal(await page.locator('img[fetchpriority="high"]').count(), 1)
+      const images = page.locator('footer img, [aria-label="Setting Craftsmanship Styles"] img')
+      assert.equal(await images.count(), 13 + 32)
+      assert.ok(await images.evaluateAll(nodes => (nodes as HTMLImageElement[]).every(img =>
+        img.loading === 'lazy' && img.decoding === 'async' && img.hasAttribute('width') && img.hasAttribute('height'))))
+      const icon = page.locator('[aria-label="Setting Craftsmanship Styles"] img').first()
+      assert.match(await icon.getAttribute('sizes') ?? '', /86px, 65px/)
+      assert.match(await icon.getAttribute('srcset') ?? '', /96w/)
+
+      const videos = html.match(/<video\b[^>]*>/g) ?? []
+      assert.ok(videos.length > 0)
+      assert.ok(videos.every(tag => tag.includes('preload="none"') && !/\ssrc=/.test(tag)))
+      const review = page.locator('[data-customer-says-card] video')
+      assert.equal(await review.getAttribute('src'), null)
+      assert.equal(requests.includes(REVIEW_VIDEO), false)
+      const nextImage = page.waitForRequest(width < 768 ? LIVE_RECONNECT_MOBILE_URL : LIVE_RECONNECT_DESKTOP_URL)
+      await page.locator('[aria-label="Slide 2"]').click()
+      await nextImage
+      assert.equal(await page.locator('[data-hero-slide-index="1"] img').getAttribute('loading'), 'lazy')
+      const fetchVideo = page.waitForRequest(REVIEW_VIDEO)
+      await review.scrollIntoViewIfNeeded()
+      await fetchVideo
+      assert.equal(await review.getAttribute('src'), REVIEW_VIDEO)
+      await page.locator('[data-review-media-trigger]').click()
+      assert.equal(await page.locator('[data-review-lightbox] video').getAttribute('src'), REVIEW_VIDEO)
+    })
   }
 
   async function waitForSlideSettled(page: Page, slideIdx: number) {

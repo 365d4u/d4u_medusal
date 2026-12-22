@@ -424,10 +424,9 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
                   id: 'var_460',
                   title: '20 inch',
                   sku: 'D4U-460',
-                  calculated_price: '499.00',
-                  inventory_quantity: 5,
-                  manage_inventory: false,
-                  allow_backorder: true,
+                  price: '499.00',
+                  in_stock: true,
+                  options: [],
                 },
               ],
             },
@@ -534,6 +533,13 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       otpVerifications: [] as Array<Record<string, unknown>>,
       passwordLogins: [] as Array<Record<string, unknown>>,
       trackingEvents: [] as Array<Record<string, unknown>>,
+      orderCenterRequests: 0,
+      studioOrdersOverride: null as null | Array<Record<string, unknown>>,
+      chatMessagesCountOverride: null as null | number,
+      sessionDelayMs: 0,
+      sessionFailNext: false,
+      cartBindDelayMs: 0,
+      otpRateLimitNext: false,
       errors: [] as string[],
     }
 
@@ -613,11 +619,21 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
         }
         if (u.pathname === '/account/api/auth/session') {
           state.sessionProbes += 1
-          return route.fulfill({
-            json: state.authenticated
-              ? { authenticated: true, customer: state.customer }
-              : { authenticated: false, customer: null },
-          })
+          if (state.sessionFailNext) {
+            state.sessionFailNext = false
+            return route.abort('failed')
+          }
+          const respond = () =>
+            route.fulfill({
+              json: state.authenticated
+                ? { authenticated: true, customer: state.customer }
+                : { authenticated: false, customer: null },
+            })
+          if (state.sessionDelayMs > 0) {
+            setTimeout(() => void respond(), state.sessionDelayMs)
+            return
+          }
+          return respond()
         }
         if (
           u.pathname === '/account/api/auth/otp/request' &&
@@ -628,6 +644,18 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
             unknown
           >
           state.otpRequests.push(body)
+          if (state.otpRateLimitNext) {
+            state.otpRateLimitNext = false
+            return route.fulfill({
+              status: 429,
+              headers: { 'Retry-After': '49' },
+              json: {
+                code: 'RATE_LIMITED',
+                message: 'Please wait before requesting another code.',
+                retry_after_seconds: 49,
+              },
+            })
+          }
           return route.fulfill({
             json: {
               ok: true,
@@ -673,13 +701,40 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
           return route.fulfill({ json: { cart: mockCart } })
         }
         if (u.pathname === '/account/api/cart/bind') {
+          if (state.cartBindDelayMs > 0) {
+            setTimeout(
+              () => void route.fulfill({ json: { cart: mockCart } }),
+              state.cartBindDelayMs
+            )
+            return
+          }
           return route.fulfill({ json: { cart: mockCart } })
+        }
+        if (u.pathname === '/account/api/order-center/orders') {
+          state.orderCenterRequests += 1
+          return route.fulfill({
+            json: {
+              orders: [],
+              count: 0,
+              limit: 5,
+              offset: 0,
+              totals: [],
+            },
+          })
         }
         if (u.pathname === '/account/api/chat-history') {
           const igKey = 'thread_ig_alex_jewelry_20261222_00001'
           const waKey = 'thread_wa_concierge_vip_20261222_0002'
           const requestedThread = u.searchParams.get('thread')
           const selected = requestedThread === waKey ? waKey : igKey
+          const manyMessages =
+            state.chatMessagesCountOverride && state.chatMessagesCountOverride > 0
+              ? Array.from({ length: state.chatMessagesCountOverride }, (_, idx) => ({
+                  side: idx % 2 === 0 ? 'customer' : 'staff',
+                  text: `Message #${idx + 1} regarding custom pendant detail`,
+                  at: new Date(Date.UTC(2026, 11, 21, 10, idx)).toISOString(),
+                }))
+              : null
           return route.fulfill({
             json: {
               selected,
@@ -697,7 +752,8 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
                 },
               ],
               messages:
-                selected === waKey
+                manyMessages ??
+                (selected === waKey
                   ? [
                       {
                         side: 'customer',
@@ -721,7 +777,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
                         text: 'Your CAD preview is ready for review inside your account!',
                         at: '2026-12-21T16:30:00.000Z',
                       },
-                    ],
+                    ]),
               earlier: null,
             },
           })
@@ -729,7 +785,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
         if (u.pathname === '/account/api/studio-orders') {
           return route.fulfill({
             json: {
-              orders: [
+              orders: state.studioOrdersOverride ?? [
                 {
                   order_no: 'D4U-2026-0842',
                   title: 'Custom 14K VVS Moissanite Pendant',
@@ -1373,7 +1429,22 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.getByRole('heading', { name: 'Products' }).waitFor({ state: 'visible' })
     await page.getByTestId('mobile-products-subtitle').waitFor({ state: 'visible' })
     await page.getByTestId('mobile-products-refresh-button').waitFor({ state: 'visible' })
-    await page.getByTestId('studio-product-card').first().waitFor({ state: 'visible' })
+    await page.getByTestId('studio-order-card-D4U-2026-0842').waitFor({ state: 'visible' })
+    assert.equal(
+      await page.getByTestId('mobile-products-standard-orders-link').getAttribute('href'),
+      '/account/orders'
+    )
+    assert.equal(
+      await page.getByTestId('mobile-products-custom-orders-link').getAttribute('href'),
+      '/account/custom-orders'
+    )
+
+    // P1-4: Standard-orders-only customer (0 Studio orders) still has clear 1-tap access to /account/orders and /account/custom-orders
+    state.studioOrdersOverride = []
+    await page.getByTestId('mobile-products-refresh-button').click()
+    await page.getByTestId('products-empty-state').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-products-standard-orders-link').waitFor({ state: 'visible' })
+    state.studioOrdersOverride = null
 
     await Promise.all([
       page.waitForURL('**/account/chat-history'),
@@ -1385,9 +1456,19 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       await page.getByTestId('mobile-tab-message').getAttribute('data-active'),
       'true'
     )
+    // P1-6: Message tab exposes aria-current="page" and active visual indicator on /account/chat-history
+    assert.equal(
+      await page.getByTestId('mobile-tab-message').getAttribute('aria-current'),
+      'page'
+    )
+    await page.getByTestId('mobile-tab-message-active-indicator').waitFor({ state: 'visible' })
 
-    // 2. Auto-hide routes on mobile: /product/* keeps header icons + FloatingContactWidget and omits TabBar
+    // 2. Auto-hide routes on mobile: real /product/* renders Add to Bag CTA, keeps header icons + FloatingContactWidget, and omits TabBar
     await page.goto('/product/test-diamond-chain', { waitUntil: 'networkidle' })
+    await page.getByRole('heading', { name: '14K VVS Moissanite Cuban Chain' }).waitFor({ state: 'visible' })
+    const addToBagBtn = page.getByRole('button', { name: /Add to Bag/i }).first()
+    await addToBagBtn.waitFor({ state: 'visible' })
+    assert.equal(await addToBagBtn.isEnabled(), true)
     assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)
     await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
     assert.equal(await page.getByTestId('header-account-link').isVisible(), true)
@@ -1396,14 +1477,21 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.goto('/checkout', { waitUntil: 'networkidle' })
     assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)
 
-    // 3. Desktop 1440x900 remains 100% unchanged (TabBar hidden, header icons + CartDrawer + FloatingContactWidget + OrderHelp visible, and /account + /account/chat-history retain full 6-item left AccountSidebar & Overview KPI cards)
+    // P1-4: Mobile /account Me page must NOT perform wasted desktop /account/api/order-center/orders reads
+    assert.equal(
+      state.orderCenterRequests,
+      0,
+      'Mobile /account Me must not fetch hidden desktop /account/api/order-center/orders'
+    )
+
+    // 3. Desktop (768px & 1440px) remains 100% unchanged (TabBar hidden, 36px headings, baseline chat bubble colors, full 6-item sidebar & Overview KPI cards)
     const { page: desktopPage, state: desktopState } = await setupSessionPage(
       t,
       { width: 1440, height: 900 },
       { mobile: false, authenticated: true, cartItemCount: 2 }
     )
     await desktopPage.goto('/', { waitUntil: 'networkidle' })
-    assert.equal(await desktopPage.getByTestId('mobile-bottom-tabbar').isVisible(), false)
+    assert.equal(await desktopPage.getByTestId('mobile-bottom-tabbar').count(), 0)
     assert.equal(await desktopPage.getByTestId('header-account-link').isVisible(), true)
     assert.equal(await desktopPage.getByTestId('header-cart-button').isVisible(), true)
     await desktopPage.getByTestId('header-cart-button').click()
@@ -1434,19 +1522,461 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       false
     )
     await desktopPage.getByTestId('overview-total-orders').waitFor({ state: 'visible' })
+    assert.ok(desktopState.orderCenterRequests >= 1)
 
-    await desktopPage.goto('/account/chat-history', { waitUntil: 'networkidle' })
-    await desktopSidebarNav.waitFor({ state: 'visible' })
-    assert.equal(
-      await desktopPage.getByTestId('mobile-chat-contact-trigger').isVisible(),
-      false
-    )
-    await desktopPage.getByRole('heading', { name: 'Chat History' }).waitFor({ state: 'visible' })
-    await desktopPage
-      .getByText('Your CAD preview is ready for review inside your account!')
-      .waitFor({ state: 'visible' })
+    // P1-5: Verify 768px & 1440px exact 36px headings and desktop baseline Chat History bubble colors
+    for (const width of [768, 1440]) {
+      await desktopPage.setViewportSize({ width, height: 900 })
+      await desktopPage.goto('/account/products', { waitUntil: 'networkidle' })
+      const prodH1Size = await desktopPage
+        .getByRole('heading', { name: 'Products' })
+        .evaluate((el) => getComputedStyle(el).fontSize)
+      assert.equal(prodH1Size, '36px', `Products H1 at ${width}px must match baseline 36px`)
+
+      await desktopPage.goto('/account/chat-history', { waitUntil: 'networkidle' })
+      assert.equal(
+        await desktopPage.getByTestId('mobile-chat-contact-trigger').isVisible(),
+        false
+      )
+      const chatDesktopMetrics = await desktopPage.evaluate(() => {
+        const h1 = document.querySelector('h1')!
+        const customerBubble = document.querySelector(
+          '[data-testid="chat-history-message"][data-side="customer"] > div:nth-child(2)'
+        )!
+        const supportBubble = document.querySelector(
+          '[data-testid="chat-history-message"][data-side="staff"] > div:nth-child(2)'
+        )!
+        return {
+          h1Size: getComputedStyle(h1).fontSize,
+          customerBg: getComputedStyle(customerBubble).backgroundColor,
+          supportBg: getComputedStyle(supportBubble).backgroundColor,
+          supportBorderWidth: getComputedStyle(supportBubble).borderTopWidth,
+        }
+      })
+      assert.equal(chatDesktopMetrics.h1Size, '36px')
+      assert.equal(chatDesktopMetrics.customerBg, 'rgb(17, 17, 17)')
+      assert.equal(chatDesktopMetrics.supportBg, 'rgb(244, 244, 244)')
+      assert.equal(chatDesktopMetrics.supportBorderWidth, '0px')
+    }
 
     assert.deepEqual(state.errors, [])
     assert.deepEqual(desktopState.errors, [])
+  })
+
+  it('P0-1 & P1-1/P1-2/P1-3/P1-6 + Short Landscape: privacy boundary 0 pushState under Clarity/d4uPixel, Clarity mask + password reset, OTP cooldown Already have a code?, async race isolation, desktop focus safety, and 667x375 chat clearance', async (t: TestContext) => {
+    // 1. P0-1: Both Clarity & d4uPixel × (authenticated Message tap + guest password login) -> ZERO private pushState/replaceState before hard full-page stop+navigation
+    for (const trackerKind of ['clarity', 'd4uPixel'] as const) {
+      for (const loginPath of ['authenticated', 'guest_password'] as const) {
+        const { page } = await setupSessionPage(
+          t,
+          { width: 390, height: 844 },
+          { mobile: true, authenticated: loginPath === 'authenticated' }
+        )
+        await page.addInitScript((kind) => {
+          const w = window as unknown as Record<string, unknown>
+          const historyCalls: Array<{ fn: string; url: string }> = []
+          const clarityCalls: unknown[][] = []
+          w.__testHistoryCalls = historyCalls
+          w.__testClarityCalls = clarityCalls
+
+          const origPush = history.pushState.bind(history)
+          const origReplace = history.replaceState.bind(history)
+          history.pushState = function (s: unknown, u: string, url?: string | URL | null) {
+            historyCalls.push({ fn: 'pushState', url: String(url ?? '') })
+            return origPush(s, u, url)
+          }
+          history.replaceState = function (s: unknown, u: string, url?: string | URL | null) {
+            historyCalls.push({ fn: 'replaceState', url: String(url ?? '') })
+            return origReplace(s, u, url)
+          }
+
+          if (window.location.pathname === '/') {
+            if (kind === 'clarity') {
+              w.clarity = (...args: unknown[]) => {
+                clarityCalls.push(args)
+              }
+            } else {
+              w.d4uPixel = { loaded: true }
+            }
+          }
+        }, trackerKind)
+
+        await page.goto('/', { waitUntil: 'networkidle' })
+        // Install live document marker BEFORE clicking Message: hard full-page navigation clears it
+        await page.evaluate(() => {
+          ;(window as unknown as Record<string, unknown>).__sameDocMarker = true
+          // Record any private history call synchronously to sessionStorage so we can verify across full-page reload!
+          sessionStorage.setItem('__p0_priv_hist', '[]')
+          sessionStorage.setItem('__p0_clarity_calls', '[]')
+          const w = window as unknown as Record<string, unknown>
+          const origClarity = w.clarity as ((...args: unknown[]) => void) | undefined
+          if (origClarity) {
+            w.clarity = (...args: unknown[]) => {
+              const cur = JSON.parse(sessionStorage.getItem('__p0_clarity_calls') || '[]')
+              cur.push(args)
+              sessionStorage.setItem('__p0_clarity_calls', JSON.stringify(cur))
+              origClarity(...args)
+            }
+          }
+          const wrap = (fn: 'pushState' | 'replaceState') => {
+            const prev = history[fn].bind(history)
+            history[fn] = function (s: unknown, u: string, url?: string | URL | null) {
+              const str = String(url ?? '')
+              if (str.includes('/account/chat-history')) {
+                const cur = JSON.parse(sessionStorage.getItem('__p0_priv_hist') || '[]')
+                cur.push({ fn, url: str })
+                sessionStorage.setItem('__p0_priv_hist', JSON.stringify(cur))
+              }
+              return prev(s, u, url)
+            }
+          }
+          wrap('pushState')
+          wrap('replaceState')
+        })
+
+        if (loginPath === 'authenticated') {
+          await Promise.all([
+            page.waitForURL('**/account/chat-history', { waitUntil: 'load' }),
+            page.getByTestId('mobile-tab-message').click(),
+          ])
+        } else {
+          await page.getByTestId('mobile-tab-message').click()
+          await page.getByTestId('mobile-message-email-input').fill('alex@example.com')
+          await page.getByTestId('mobile-message-switch-password').click()
+          await page.getByTestId('mobile-message-password-input').fill('StrongPass123!')
+          await Promise.all([
+            page.waitForURL('**/account/chat-history', { waitUntil: 'load' }),
+            page.getByTestId('mobile-message-password-submit').click(),
+          ])
+        }
+        await page.getByRole('heading', { name: 'Chat History' }).waitFor({ state: 'visible' })
+
+        const boundaryResult = await page.evaluate(() => ({
+          sameDocMarker: Boolean((window as unknown as Record<string, unknown>).__sameDocMarker),
+          privateHistoryCalls: JSON.parse(sessionStorage.getItem('__p0_priv_hist') || '[]'),
+          clarityCalls: JSON.parse(sessionStorage.getItem('__p0_clarity_calls') || '[]'),
+        }))
+        assert.equal(
+          boundaryResult.sameDocMarker,
+          false,
+          `P0-1 (${trackerKind}/${loginPath}): must perform hard full-page reload when public tracker is active`
+        )
+        assert.deepEqual(
+          boundaryResult.privateHistoryCalls,
+          [],
+          `P0-1 (${trackerKind}/${loginPath}): ZERO private pushState/replaceState allowed before hard navigation`
+        )
+        if (trackerKind === 'clarity') {
+          assert.ok(
+            boundaryResult.clarityCalls.some((c: unknown[]) => c[0] === 'stop'),
+            `P0-1 (clarity/${loginPath}): clarity('stop') must fire before full-page navigation`
+          )
+          assert.ok(
+            boundaryResult.clarityCalls.some(
+              (c: unknown[]) => c[0] === 'consent' && c[1] === false
+            ),
+            `P0-1 (clarity/${loginPath}): clarity('consent', false) must fire before full-page navigation`
+          )
+        }
+      }
+    }
+
+    // 2. P1-1 & P1-3: Clarity mask on auth panel, masked email summary, password reset on Change email, and 429 cooldown Already have a code? + switch-to-OTP
+    const { page: guestPage, state: guestState } = await setupSessionPage(
+      t,
+      { width: 390, height: 844 },
+      { mobile: true, authenticated: false }
+    )
+    await guestPage.goto('/', { waitUntil: 'networkidle' })
+    assert.equal(
+      await guestPage.getByTestId('mobile-tab-message').getAttribute('aria-current'),
+      null
+    )
+    assert.equal(
+      await guestPage.getByTestId('mobile-tab-message-active-indicator').count(),
+      0
+    )
+
+    await guestPage.getByTestId('mobile-tab-message').click()
+    await guestPage.getByTestId('mobile-message-guest-sheet').waitFor({ state: 'visible' })
+
+    const maskPresent = await guestPage.evaluate(() => {
+      const panel = document.querySelector('[data-testid="mobile-message-signin-panel"]')
+      return Boolean(panel && panel.closest('[data-clarity-mask="true"]'))
+    })
+    assert.equal(maskPresent, true, 'P1-1: auth panel must be wrapped in data-clarity-mask="true"')
+
+    // Password -> Show -> Change email -> new email -> Password resets to empty & type="password"
+    await guestPage.getByTestId('mobile-message-email-input').fill('first@example.com')
+    await guestPage.getByTestId('mobile-message-switch-password').click()
+    await guestPage.getByTestId('mobile-message-password-input').fill('Secret123!')
+    await guestPage.getByRole('button', { name: 'Show', exact: true }).click()
+    assert.equal(
+      await guestPage.getByTestId('mobile-message-password-input').getAttribute('type'),
+      'text'
+    )
+    await guestPage.getByTestId('mobile-message-change-email').click()
+    await guestPage.getByTestId('mobile-message-email-input').fill('second@example.com')
+    await guestPage.getByTestId('mobile-message-switch-password').click()
+    assert.equal(
+      await guestPage.getByTestId('mobile-message-password-input').getAttribute('type'),
+      'password'
+    )
+    assert.equal(
+      await guestPage.getByTestId('mobile-message-password-input').inputValue(),
+      ''
+    )
+    // Masked email displayed rather than full plaintext email
+    const maskedEmailText =
+      (await guestPage.getByTestId('mobile-message-masked-email').textContent())?.trim() ?? ''
+    assert.equal(maskedEmailText.includes('second@example.com'), false)
+    assert.match(maskedEmailText, /^se\*\*\*@example\.com$/)
+
+    // P1-3: Send OTP -> close -> reopen -> 429 rate-limit -> Already have a code? enters OTP step & verifies;
+    // also Password -> Use 6-digit email code during cooldown jumps straight to OTP with 0 blind resend!
+    await guestPage.getByTestId('mobile-message-change-email').click()
+    await guestPage.getByTestId('mobile-message-email-input').fill('cooldown@example.com')
+    await guestPage.getByTestId('mobile-message-email-continue').click()
+    await guestPage.getByTestId('mobile-message-otp-input').waitFor({ state: 'visible' })
+    const otpInfoText =
+      (await guestPage.getByTestId('mobile-message-auth-info').textContent()) ?? ''
+    assert.equal(
+      otpInfoText.includes('cooldown@example.com'),
+      false,
+      'P1-1: status text should not echo plaintext email'
+    )
+    // Switch to Password and back to OTP during cooldown -> 0 additional OTP requests!
+    await guestPage.getByTestId('mobile-message-otp-use-password').click()
+    await guestPage.getByTestId('mobile-message-password-use-otp').click()
+    await guestPage.getByTestId('mobile-message-otp-input').waitFor({ state: 'visible' })
+    assert.equal(guestState.otpRequests.length, 1)
+
+    // Close and reopen -> fresh email hits 429 -> Already have a code? lets user enter existing 6-digit code
+    await guestPage.getByTestId('mobile-message-sheet-close').click()
+    await guestPage.getByTestId('mobile-message-guest-sheet').waitFor({ state: 'hidden' })
+    guestState.otpRateLimitNext = true
+    await guestPage.getByTestId('mobile-tab-message').click()
+    await guestPage.getByTestId('mobile-message-email-input').fill('limited@example.com')
+    await guestPage.getByTestId('mobile-message-email-continue').click()
+    await guestPage.getByTestId('mobile-message-auth-error').waitFor({ state: 'visible' })
+    await guestPage.getByTestId('mobile-message-already-have-code').click()
+    await guestPage.getByTestId('mobile-message-otp-input').waitFor({ state: 'visible' })
+    await guestPage.getByTestId('mobile-message-otp-input').fill('654321')
+    await Promise.all([
+      guestPage.waitForURL('**/account/chat-history'),
+      guestPage.getByTestId('mobile-message-verify-otp').click(),
+    ])
+    assert.equal(guestState.otpVerifications.length, 1)
+    assert.equal(guestState.otpVerifications[0]?.code, '654321')
+
+    // 3. P1-2: Async race isolation (Message tap -> Bag -> /cart during delayed session check yields 0 popup & 0 open_contact_widget;
+    //    network failure on Message tap does NOT open guest sheet and allows retry;
+    //    delayed cart bind after login while user taps Bag -> /cart does NOT pull user back to /account/chat-history!)
+    const { page: racePage, state: raceState } = await setupSessionPage(
+      t,
+      { width: 390, height: 844 },
+      { mobile: true, authenticated: false, cartItemCount: 1 }
+    )
+    await racePage.goto('/', { waitUntil: 'networkidle' })
+    // 3a. Network failure does NOT falsely show guest sheet and unlocks cleanly for retry
+    raceState.sessionFailNext = true
+    await racePage.getByTestId('mobile-tab-message').click()
+    await racePage.waitForTimeout(200)
+    assert.equal(await racePage.getByTestId('mobile-message-guest-sheet').count(), 0)
+    assert.equal(
+      raceState.trackingEvents.filter((e) => e.event_name === 'open_contact_widget').length,
+      0
+    )
+
+    // 3b. Delayed check (400ms) cancelled when user immediately navigates to /cart via Bag
+    raceState.sessionDelayMs = 400
+    await racePage.getByTestId('mobile-tab-message').click()
+    await Promise.all([
+      racePage.waitForURL('**/cart'),
+      racePage.getByTestId('mobile-tab-bag').click(),
+    ])
+    await racePage.waitForTimeout(550)
+    assert.equal(new URL(racePage.url()).pathname, '/cart')
+    assert.equal(await racePage.getByTestId('mobile-message-guest-sheet').count(), 0)
+    assert.equal(
+      raceState.trackingEvents.filter((e) => e.event_name === 'open_contact_widget').length,
+      0
+    )
+
+    // 3c. Delayed cart bind (500ms) after password login while user navigates to /cart -> must NOT force-pull user back to /account/chat-history
+    raceState.sessionDelayMs = 0
+    raceState.cartBindDelayMs = 500
+    await racePage.goto('/', { waitUntil: 'networkidle' })
+    await racePage.getByTestId('mobile-tab-message').click()
+    await racePage.getByTestId('mobile-message-email-input').fill('race@example.com')
+    await racePage.getByTestId('mobile-message-switch-password').click()
+    await racePage.getByTestId('mobile-message-password-input').fill('Pass1234!')
+    await racePage.getByTestId('mobile-message-password-submit').click()
+    await racePage.waitForTimeout(100)
+    await Promise.all([
+      racePage.waitForURL('**/cart'),
+      racePage.getByTestId('mobile-tab-bag').click({ force: true }),
+    ])
+    await racePage.waitForTimeout(650)
+    assert.equal(
+      new URL(racePage.url()).pathname,
+      '/cart',
+      'P1-2: navigating to /cart during delayed cart bind must NOT force-pull user back to /account/chat-history'
+    )
+
+    // 3d. Desktop 1440x900 /customer-says Write a Review with delayed session probe + window focus must NOT abort review modal
+    const { page: desktopReviewPage, state: desktopReviewState } = await setupSessionPage(
+      t,
+      { width: 1440, height: 900 },
+      { mobile: false, authenticated: true }
+    )
+    desktopReviewState.sessionDelayMs = 400
+    await desktopReviewPage.goto('/customer-says', { waitUntil: 'networkidle' })
+    await desktopReviewPage.getByRole('button', { name: /Write a Review/i }).first().click()
+    await desktopReviewPage.waitForTimeout(120)
+    await desktopReviewPage.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await desktopReviewPage.getByRole('dialog').waitFor({ state: 'visible', timeout: 5000 })
+
+    // 4. Short landscape (667x375) /account/chat-history with 35 messages keeps last message cleanly above TabBar without outer scroll
+    const { page: landscapeChatPage, state: landscapeChatState } = await setupSessionPage(
+      t,
+      { width: 667, height: 375 },
+      { mobile: true, authenticated: true }
+    )
+    landscapeChatState.chatMessagesCountOverride = 35
+    await landscapeChatPage.goto('/account/chat-history', { waitUntil: 'networkidle' })
+    await landscapeChatPage.getByText('Message #35 regarding custom pendant detail').waitFor({ state: 'visible' })
+    const landscapeMetrics = await landscapeChatPage.evaluate(() => {
+      const box = document.querySelector('[data-testid="chat-history-transcript"]')!
+      box.scrollTop = box.scrollHeight
+      const msgs = Array.from(document.querySelectorAll('[data-testid="chat-history-message"]'))
+      const lastMsg = msgs[msgs.length - 1]!
+      const bar = document.querySelector('[data-testid="mobile-bottom-tabbar"]')!
+      return {
+        windowScrollY: window.scrollY,
+        lastMsgBottom: Math.round(lastMsg.getBoundingClientRect().bottom),
+        tabBarTop: Math.round(bar.getBoundingClientRect().top),
+      }
+    })
+    assert.equal(landscapeMetrics.windowScrollY, 0)
+    assert.ok(
+      landscapeMetrics.lastMsgBottom <= landscapeMetrics.tabBarTop,
+      `Short landscape 667x375 last message bottom (${landscapeMetrics.lastMsgBottom}) must sit above TabBar top (${landscapeMetrics.tabBarTop}) without outer page scroll`
+    )
+
+    // 5. Real Admin iframe Item 462 Flow Products preview isolation: 0 TabBar, 0 real auth/account calls, all 6 preview nav items preserved on mobile 390px & desktop
+    const previewViewId = 'V'.repeat(43)
+    const previewCode = 'C'.repeat(43)
+    const previewState = {
+      realAccountRequests: [] as string[],
+      previewStudioRequests: 0,
+      errors: [] as string[],
+    }
+    const previewCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    })
+    t.after(() => previewCtx.close())
+    const hostPage = await previewCtx.newPage()
+    hostPage.on('pageerror', (err) => previewState.errors.push(`pageerror:${err.message}`))
+
+    await hostPage.route('**/*', (route) => {
+      const u = new URL(route.request().url())
+      if (u.origin === 'https://madmin.365d4u.com' && u.pathname === '/customers') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          body: `<!doctype html><html><body style="margin:0"><iframe id="preview-frame" src="${origin}/account/preview-orders" style="width:390px;height:844px;border:0"></iframe><script>
+            window.addEventListener('message', (ev) => {
+              if (ev.data && ev.data.type === 'd4u:storefront-preview:ready' && ev.data.nonce) {
+                document.getElementById('preview-frame').contentWindow.postMessage({
+                  type: 'd4u:storefront-preview:code',
+                  nonce: ev.data.nonce,
+                  code: '${previewCode}'
+                }, '${origin}');
+              }
+            });
+          </script></body></html>`,
+        })
+      }
+      if (u.origin === origin) {
+        if (u.pathname === '/account/preview-orders/exchange' && route.request().method() === 'POST') {
+          return route.fulfill({
+            status: 200,
+            json: {
+              view_id: previewViewId,
+              expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+              allowed_studio_orders: true,
+              customer: {
+                id: 'cus_preview_462',
+                email: 'vip@example.com',
+                first_name: 'VIP',
+                last_name: 'Client',
+                phone: null,
+                has_password: true,
+                linked_providers: [],
+                active_session_count: 1,
+                custom_orders_summary: {
+                  active_count: 1,
+                  pending_review_count: 0,
+                  unpaid_balance_cents: 0,
+                  unpaid_balances_by_currency: [],
+                },
+              },
+            },
+          })
+        }
+        if (u.pathname === `/account/preview-orders/${previewViewId}/api/studio-orders`) {
+          previewState.previewStudioRequests += 1
+          return route.fulfill({
+            status: 200,
+            json: {
+              orders: [
+                {
+                  order_no: 'D4U-2026-0842',
+                  title: 'Preview 14K VVS Custom Pendant',
+                  status: 'CAD Preview Ready',
+                  preview_url: null,
+                  total_cents: 145000,
+                  paid_cents: 50000,
+                },
+              ],
+            },
+          })
+        }
+        if (u.pathname.startsWith('/account/api/')) {
+          previewState.realAccountRequests.push(u.pathname)
+          return route.fulfill({ status: 403, json: { code: 'FORBIDDEN' } })
+        }
+        return route.continue()
+      }
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: '' })
+    })
+
+    await hostPage.goto('https://madmin.365d4u.com/customers', { waitUntil: 'domcontentloaded' })
+    const previewFrame = hostPage.frameLocator('#preview-frame')
+    await previewFrame.getByTestId('studio-order-card-D4U-2026-0842').waitFor({ state: 'visible', timeout: 10_000 })
+    assert.equal(await previewFrame.getByTestId('mobile-bottom-tabbar').count(), 0)
+    assert.equal(await previewFrame.getByTestId('mobile-products-orders-links').count(), 0)
+    assert.equal(await previewFrame.getByTestId('account-mobile-chrome').isVisible(), true)
+    const previewNavLabels = await previewFrame
+      .locator('[data-testid="account-mobile-chrome"] nav a')
+      .evaluateAll((els) =>
+        els
+          .filter((el) => getComputedStyle(el).display !== 'none')
+          .map((el) => (el as HTMLElement).innerText.trim())
+      )
+    assert.deepEqual(previewNavLabels, [
+      'Overview',
+      'Products',
+      'Chat History',
+      'Saved Items',
+      'Address Book',
+      'Profile & Security',
+    ])
+    assert.equal(previewState.previewStudioRequests, 1)
+    assert.deepEqual(previewState.realAccountRequests, [])
+    assert.deepEqual(previewState.errors, [])
   })
 })

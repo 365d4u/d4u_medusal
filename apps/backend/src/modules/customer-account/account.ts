@@ -4,7 +4,7 @@ import { createHmac, randomUUID } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { medusaAccount } from '../../adapters/medusa-account'
-import { flowStudioOrders, flowStudioOrderDetail, orderKey } from '../../adapters/flow-studio-orders'
+import { flowStudioOrders, flowStudioOrderDetail } from '../../adapters/flow-studio-orders'
 import { googleChallenge, issueGoogleChallenge } from './google-challenge'
 import { verifyGoogleToken } from '../../adapters/google-id-token'
 import { accountMailer } from '../../adapters/account-email'
@@ -20,7 +20,8 @@ import { chatHistory, chatMedia, type ChatQuery } from '../../adapters/chat-hist
 import { chatStep } from '../../adapters/chat-diagnostics'
 import { paymentRequests } from './payment-requests'
 import { profile, standardOrders } from './queries'
-import { accountEmail, type AccountOtpPurpose, type accountInput } from '../../shared/contracts'
+import { excludeLocalCustomOrders } from './studio-orders'
+import { accountEmail, type AccountOtpPurpose, type accountInput, type StudioOrder } from '../../shared/contracts'
 
 type Input<K extends keyof typeof accountInput> = ReturnType<typeof accountInput[K]>
 export interface AccountDependencies {
@@ -106,7 +107,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       return email
     })
   }
-  async function readStudio<T extends { order_no: string }>(
+  async function readStudio<T extends StudioOrder>(
     id: string, family: unknown, load: (email: string) => Promise<T[]>
   ) {
     const email = await verifiedMailbox(id, family, 'STUDIO_EMAIL_VERIFICATION_REQUIRED')
@@ -114,12 +115,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     const studio = await load(email)
     return db.run(async work => {
       if (typeof family !== 'string' || !await activeFamily(work,id,family)) throw revoked()
-      if (!studio.length) return []
-      // Check all native pages. Only native orders can expose payment or review actions.
-      const { rows } = await work.query(`SELECT order_no FROM d4u_custom_order
-        WHERE customer_id=$1 AND deleted_at IS NULL`, [id])
-      const nativeNumbers = new Set(rows.map(row => orderKey(row.order_no)))
-      return studio.filter(order => !nativeNumbers.has(order.order_no))
+      return excludeLocalCustomOrders(work, id, studio)
     })
   }
   return {

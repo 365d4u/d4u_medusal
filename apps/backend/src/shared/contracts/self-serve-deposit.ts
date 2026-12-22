@@ -1,4 +1,5 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+import { accountEmail } from './account'
 import { ContractValidationError } from './errors'
 import type { Cents, CurrencyCode } from './money'
 
@@ -55,4 +56,21 @@ export function assertSelfServeDepositRequest(input: unknown, header?: unknown):
     if (text) brief[field] = text
   }
   return { product_id, idempotency_key: key, ...brief }
+}
+
+export interface GuestDepositRequest extends SelfServeDepositRequest {
+  email: string
+}
+
+export const GUEST_DEPOSIT_FIELDS = [...SELF_SERVE_DEPOSIT_FIELDS, 'email']
+
+export function assertGuestDepositRequest(input: unknown, header?: unknown): GuestDepositRequest & { idempotency_key: string } {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) invalid('Expected a JSON object')
+  const { email, ...request } = input as Record<string, unknown>
+  const deposit = assertSelfServeDepositRequest(request, header)
+  try {
+    return { ...deposit, email: accountEmail(email) }
+  } catch {
+    throw new ContractValidationError('INVALID_CUSTOMER_EMAIL', 'Enter a valid email address')
+  }
 }

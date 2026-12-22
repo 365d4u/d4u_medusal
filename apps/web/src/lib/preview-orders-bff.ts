@@ -8,6 +8,7 @@ import {
   ORDER_FILTERS,
   type OrderKind,
 } from '../../../../packages/contracts/src/order-center.ts'
+import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import {
   isLocalDirectHttpRequest,
   isSecureCookieRequest,
@@ -24,6 +25,7 @@ import {
   PREVIEW_ORDERS_ROOT,
   PREVIEW_RESOURCE_ID_PATTERN,
   PREVIEW_TOKEN_PATTERN,
+  toSafePreviewMediaUrl,
 } from './preview-orders-path.ts'
 
 export const PREVIEW_COOKIE_NAME_SECURE = '__Secure-d4u_orders_preview'
@@ -345,7 +347,9 @@ export function sanitizePreviewMediaUrls(rawUrls: unknown): string[] {
 /**
  * Strips any untrusted external media URLs (including third-party trackers,
  * non-HTTPS links, or query-bearing URLs) from preview payloads before they
- * reach the browser, allowing ONLY strict HTTPS hosts in `ALLOWED_MEDIA_HOSTS`.
+ * reach the browser, allowing ONLY strict HTTPS hosts in `ALLOWED_MEDIA_HOSTS`
+ * for local orders and `PREVIEW_ALLOWED_MEDIA_HOSTS` (adding `img.365d4u.cn`)
+ * for Flow studio order `preview_url` and `galleries`.
  */
 export function sanitizePreviewPayloadMedia(
   body: Record<string, unknown>
@@ -363,10 +367,42 @@ export function sanitizePreviewPayloadMedia(
     return next
   }
 
+  const sanitizeStudioGalleries = (rawGalleries: unknown): unknown[] => {
+    if (!Array.isArray(rawGalleries)) return []
+    const out: unknown[] = []
+    for (const rawGroup of rawGalleries) {
+      if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) {
+        continue
+      }
+      const groupObj = rawGroup as Record<string, unknown>
+      if (!Array.isArray(groupObj.media)) continue
+      const safeMedia: unknown[] = []
+      for (const rawMedia of groupObj.media) {
+        if (!rawMedia || typeof rawMedia !== 'object' || Array.isArray(rawMedia)) {
+          continue
+        }
+        const mediaObj = rawMedia as Record<string, unknown>
+        const safeUrl = toSafePreviewMediaUrl(mediaObj.url)
+        if (!safeUrl) continue
+        safeMedia.push({ ...mediaObj, url: safeUrl })
+      }
+      if (safeMedia.length > 0) {
+        out.push({ ...groupObj, media: safeMedia })
+      }
+    }
+    return out
+  }
+
   const sanitizeOrderObject = (raw: unknown): unknown => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
     const obj = raw as Record<string, unknown>
     const next: Record<string, unknown> = { ...obj }
+    if ('preview_url' in obj) {
+      next.preview_url = toSafePreviewMediaUrl(obj.preview_url)
+    }
+    if ('galleries' in obj) {
+      next.galleries = sanitizeStudioGalleries(obj.galleries)
+    }
     if (Array.isArray(obj.artifacts)) {
       next.artifacts = obj.artifacts.map(sanitizeArtifact)
     }
@@ -663,6 +699,63 @@ export function resolvePreviewResourceUpstreamPath(
     }
   }
 
+  if (resource.length === 1 && resource[0] === 'studio-orders') {
+    if (Array.from(searchParams.keys()).length > 0) {
+      return {
+        ok: false,
+        response: previewJsonResponse(
+          {
+            code: 'INVALID_PREVIEW_REQUEST',
+            message: 'Unexpected query parameters.',
+          },
+          { status: 400 }
+        ),
+      }
+    }
+    return {
+      ok: true,
+      upstreamPath: `${PREVIEW_BACKEND_ROOT}/studio-orders`,
+    }
+  }
+
+  if (
+    resource.length === 2 &&
+    resource[0] === 'studio-orders' &&
+    resource[1] === 'detail'
+  ) {
+    const entries = Array.from(searchParams.entries())
+    if (entries.length !== 1 || entries[0]?.[0] !== 'order_no') {
+      return {
+        ok: false,
+        response: previewJsonResponse(
+          {
+            code: 'INVALID_PREVIEW_REQUEST',
+            message: 'A single valid order_no query parameter is required.',
+          },
+          { status: 400 }
+        ),
+      }
+    }
+    const orderNo = entries[0][1]
+    if (!studioOrderNumber.test(orderNo)) {
+      return {
+        ok: false,
+        response: previewJsonResponse(
+          {
+            code: 'INVALID_PREVIEW_REQUEST',
+            message: 'Invalid studio order number.',
+          },
+          { status: 400 }
+        ),
+      }
+    }
+    const qs = new URLSearchParams({ order_no: orderNo }).toString()
+    return {
+      ok: true,
+      upstreamPath: `${PREVIEW_BACKEND_ROOT}/studio-orders/detail?${qs}`,
+    }
+  }
+
   return { ok: false, response: previewForbiddenResponse() }
 }
 
@@ -820,6 +913,18 @@ export async function handlePreviewExchange(
   if (!upstreamResult.ok) return upstreamResult.response
 
   if (upstreamResult.status >= 500) {
+    if (
+      upstreamResult.status === 503 &&
+      upstreamResult.body.code === 'STUDIO_ORDERS_UNAVAILABLE'
+    ) {
+      return previewJsonResponse(
+        {
+          code: 'STUDIO_ORDERS_UNAVAILABLE',
+          message: 'Studio products are temporarily unavailable.',
+        },
+        { status: 503 }
+      )
+    }
     return previewUnavailableResponse()
   }
 
@@ -872,11 +977,15 @@ export async function handlePreviewExchange(
   })
 
   // Strictly strip `preview_token` before returning metadata to the browser.
+  // Enable Flow Products ONLY when backend explicitly returns `allowed_studio_orders === true`
+  // (older tokens/responses omitting the field fail closed to `false`).
+  const allowedStudioOrders = upstreamResult.body.allowed_studio_orders === true
   const browserSafeMetadata: StorefrontPreviewSession = {
     view_id: viewId,
     expires_at: parsedExpiry.iso,
     customer_summary: customerSummary,
     authorized_order_kinds: authorizedKinds,
+    allowed_studio_orders: allowedStudioOrders,
   }
 
   return previewJsonResponse(browserSafeMetadata, {
@@ -937,6 +1046,18 @@ export async function handlePreviewResourceRead(
   if (!upstreamResult.ok) return upstreamResult.response
 
   if (upstreamResult.status >= 500) {
+    if (
+      upstreamResult.status === 503 &&
+      upstreamResult.body.code === 'STUDIO_ORDERS_UNAVAILABLE'
+    ) {
+      return previewJsonResponse(
+        {
+          code: 'STUDIO_ORDERS_UNAVAILABLE',
+          message: 'Studio products are temporarily unavailable.',
+        },
+        { status: 503 }
+      )
+    }
     return previewUnavailableResponse()
   }
 

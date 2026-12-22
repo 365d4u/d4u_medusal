@@ -9,6 +9,28 @@ export class PayPalRequestError extends Error {
   constructor(readonly status: number) { super('PayPal request failed (' + status + ')') }
 }
 
+export class PayPalAuthenticationError extends Error {
+  constructor(readonly status: number) { super('PayPal authentication failed') }
+}
+
+// Only a GET of an individual checkout order can produce this error. Never
+// propagate arbitrary gateway text, details, request headers or response bodies.
+export class PayPalOrderRequestError extends PayPalRequestError {
+  constructor(status: number, readonly gatewayErrorName: string | null) { super(status) }
+}
+
+async function orderErrorName(response: Response) {
+  if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return null
+  const body = await response.json().catch(() => null)
+  if (!body || typeof body !== 'object' || Array.isArray(body) || 'status' in body || 'purchase_units' in body || 'error' in body) return null
+  if ('name' in body && 'code' in body && body.name !== body.code) return null
+  const name = body.name ?? body.code
+  if (name === 'RESOURCE_NOT_FOUND' && 'details' in body &&
+      (!Array.isArray(body.details) || body.details.some(detail => detail?.issue !== 'INVALID_RESOURCE_ID'))) return null
+  return ['RESOURCE_NOT_FOUND', 'AUTHENTICATION_FAILURE', 'NOT_AUTHORIZED', 'INTERNAL_SERVER_ERROR',
+    'INVALID_REQUEST', 'UNPROCESSABLE_ENTITY', 'RATE_LIMIT_REACHED'].includes(name) ? name : null
+}
+
 export class PayPalRefundDeclined extends Error {
   constructor(readonly issue: string) { super(issue) }
 }
@@ -30,9 +52,9 @@ export class PayPalClient {
       const response = await this.transport(base + '/v1/oauth2/token', { method: 'POST', redirect: 'error',
         headers: { Authorization: 'Basic ' + Buffer.from(options.client_id + ':' + options.client_secret).toString('base64'),
           'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: AbortSignal.timeout(this.oauthTimeoutMs) })
-      if (!response.ok) throw new Error('PayPal authentication failed')
+      if (!response.ok) throw new PayPalAuthenticationError(response.status)
       const result = await response.json()
-      if (typeof result.access_token !== 'string' || !result.access_token) throw new Error('PayPal authentication failed')
+      if (typeof result.access_token !== 'string' || !result.access_token) throw new PayPalAuthenticationError(response.status)
       token = { value: result.access_token, expires: Date.now() + (Number(result.expires_in) - 60) * 1000 }
       for (const [id, saved] of this.tokens) if (saved.expires <= Date.now()) this.tokens.delete(id)
       this.tokens.set(key, token)
@@ -42,6 +64,8 @@ export class PayPalClient {
       ...(requestId ? { 'PayPal-Request-Id': requestId } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(this.requestTimeoutMs) })
     if (!response.ok) {
+      if (method === 'GET' && /^\/v2\/checkout\/orders\/[A-Z0-9]{1,20}$/.test(route))
+        throw new PayPalOrderRequestError(response.status, await orderErrorName(response))
       if (response.status === 422 && method === 'POST' && route.endsWith('/capture')) {
         const error = await response.json().catch(() => null)
         if (Array.isArray(error?.details) && error.details.some(detail => captureDeclines.has(detail?.issue)))

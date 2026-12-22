@@ -31,6 +31,9 @@ import {
 import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 
 export interface SelfServeDepositModalProps {
+  mode: 'member' | 'guest' | 'expired'
+  onContinueGuest: () => void
+  onSignIn: () => void
   open: boolean
   onOpenChange: (open: boolean) => void
   productId: string
@@ -53,6 +56,9 @@ const FOUR_STAGE_ASSURANCE = [
 export function SelfServeDepositModal({
   open,
   onOpenChange,
+  mode,
+  onContinueGuest,
+  onSignIn,
   productId,
   productTitle,
   thumbnailUrl,
@@ -70,6 +76,8 @@ export function SelfServeDepositModal({
   const contactInputId = useId()
   const notesInputId = useId()
 
+  const [email, setEmail] = useState('')
+  const [emailError, setEmailError] = useState('')
   const [brief, setBrief] = useState<SelfServeDepositBriefInput>(
     EMPTY_SELF_SERVE_BRIEF
   )
@@ -119,6 +127,8 @@ export function SelfServeDepositModal({
         attemptKeyRef.current = null
         attemptProductIdRef.current = null
         lastSubmittedSnapshotRef.current = null
+        setEmail('')
+        setEmailError('')
         setBrief(EMPTY_SELF_SERVE_BRIEF)
         setFieldErrors({})
         setSubmitError(null)
@@ -134,6 +144,8 @@ export function SelfServeDepositModal({
       attemptKeyRef.current = generateSelfServeIdempotencyKey()
       attemptProductIdRef.current = productId
       lastSubmittedSnapshotRef.current = null
+      setEmail('')
+      setEmailError('')
       setBrief(EMPTY_SELF_SERVE_BRIEF)
       setFieldErrors({})
       setSubmitError(null)
@@ -209,6 +221,12 @@ export function SelfServeDepositModal({
       return
     }
 
+    if (mode === 'expired') return
+    const guestEmail = mode === 'guest' ? email.trim().toLowerCase() : undefined
+    if (guestEmail !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail)) {
+      setEmailError('Enter a valid email address to continue.')
+      return
+    }
     const validation = validateSelfServeDepositBrief(brief)
     if (!validation.valid) {
       setFieldErrors(validation.errors)
@@ -221,6 +239,7 @@ export function SelfServeDepositModal({
 
     const currentSnapshot: SelfServeAttemptSnapshot = {
       productId,
+      guestEmail,
       sanitizedBrief: validation.sanitized,
     }
     const mustRotateKey =
@@ -248,6 +267,7 @@ export function SelfServeDepositModal({
         {
           productId,
           idempotencyKey,
+          guestEmail,
           brief,
         },
         { signal: controller.signal }
@@ -283,10 +303,13 @@ export function SelfServeDepositModal({
       }
 
       const classified = classifySelfServeDepositError(error)
+      if (mode === 'guest' && classified.kind === 'invalid_email') {
+        setEmailError('Check your email address and try again.')
+        return
+      }
       if (classified.kind === 'unauthenticated') {
         submitInFlightRef.current = false
         setSubmitting(false)
-        onOpenChange(false)
         onUnauthenticated()
         return
       }
@@ -381,8 +404,9 @@ export function SelfServeDepositModal({
                 id={descId}
                 className="m-0 mt-1 text-[12.5px] leading-[1.45] text-[#55524D]"
               >
-                Add optional design details below or continue straight to secure
-                payment.
+                {mode === 'expired'
+                  ? 'Your sign-in has expired. Choose how you’d like to continue.'
+                  : 'Add optional design details below or continue straight to secure payment.'}
               </Dialog.Description>
             </div>
 
@@ -399,13 +423,39 @@ export function SelfServeDepositModal({
             </Dialog.Close>
           </div>
 
-          {/* Scrollable Body + Form */}
+          {mode === 'expired' ? (
+            <div className="flex flex-col gap-3 px-5 py-5 sm:px-6">
+              <button type="button" onClick={onContinueGuest}
+                className="min-h-11 rounded-full bg-[#0B0B0B] px-5 text-sm font-semibold text-white">
+                Continue as a guest
+              </button>
+              <button type="button" onClick={onSignIn}
+                className="min-h-11 rounded-full border border-[#DFDCD5] px-5 text-sm font-medium">
+                Sign in again
+              </button>
+            </div>
+          ) : (
           <form
             onSubmit={(event) => void handleSubmit(event)}
             noValidate
             className="flex min-h-0 flex-1 flex-col"
           >
             <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5 space-y-4">
+              {mode === 'guest' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="deposit-email" className="block text-sm font-semibold">Email address</label>
+                  <input id="deposit-email" type="email" autoComplete="email" required maxLength={254}
+                    value={email} disabled={isBusy} data-clarity-mask="true"
+                    aria-invalid={Boolean(emailError)} aria-describedby="deposit-email-help"
+                    onChange={(event) => { setEmail(event.target.value); setEmailError('') }}
+                    className="block min-h-11 w-full rounded-lg border border-[#C9C6C0] bg-white px-3 text-base"
+                  />
+                  <p id="deposit-email-help" className="text-xs leading-5 text-[#55524D]">
+                    We’ll send your receipt and design updates here. Use the same email at checkout.
+                  </p>
+                  {emailError && <p role="alert" className="text-sm text-red-700">{emailError}</p>}
+                </div>
+              )}
               {/* Piece Summary Card */}
               <div
                 data-testid="self-serve-deposit-summary"
@@ -752,6 +802,7 @@ export function SelfServeDepositModal({
               </p>
             </div>
           </form>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

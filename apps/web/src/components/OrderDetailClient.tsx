@@ -1,5 +1,6 @@
 'use client'
 
+import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
@@ -1516,16 +1517,17 @@ export function OrderDetailContent({
                                           className="rounded-lg border border-[#E5E5E5] bg-white overflow-hidden"
                                         >
                                           {isVideoMediaUrl(safeUrl) ? (
-                                            <video
+                                            <DeferredVideo
                                               src={safeUrl}
                                               controls
-                                              preload="metadata"
                                               className="w-full max-h-56 bg-black"
                                             />
                                           ) : isImageMediaUrl(safeUrl) ? (
                                             isPreview ? (
                                               /* eslint-disable-next-line @next/next/no-img-element */
                                               <img
+                                                loading="lazy"
+                                                decoding="async"
                                                 src={safeUrl}
                                                 alt={`${artifact.title} preview ${idx + 1}`}
                                                 className="w-full h-44 object-cover"
@@ -1539,6 +1541,8 @@ export function OrderDetailContent({
                                               >
                                                 {/* eslint-disable-next-line @next/next/no-img-element */}
                                                 <img
+                                                  loading="lazy"
+                                                  decoding="async"
                                                   src={safeUrl}
                                                   alt={`${artifact.title} preview ${idx + 1}`}
                                                   className="w-full h-44 object-cover hover:opacity-95 transition-opacity"

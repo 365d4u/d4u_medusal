@@ -87,6 +87,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
   const [ordersError, setOrdersError] = useState<string | null>(null)
   const [navigatingOrderId, setNavigatingOrderId] = useState<string | null>(null)
   const [navigationError, setNavigationError] = useState<string | null>(null)
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean | null>(null)
 
   const mountedRef = useRef(true)
   const reqSeqRef = useRef(0)
@@ -94,9 +95,19 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
 
   useEffect(() => {
     mountedRef.current = true
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(min-width: 768px)')
+        : null
+    const syncViewport = () => {
+      setIsDesktopViewport(mql ? mql.matches : true)
+    }
+    syncViewport()
+    mql?.addEventListener('change', syncViewport)
     return () => {
       mountedRef.current = false
       reqSeqRef.current += 1
+      mql?.removeEventListener('change', syncViewport)
     }
   }, [])
 
@@ -151,8 +162,12 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
     setOrdersError(null)
     setNavigationError(null)
     setNavigatingOrderId(null)
+    if (isDesktopViewport !== true) {
+      setOrdersLoading(false)
+      return
+    }
     void loadOrderSummary()
-  }, [customer.id, loadOrderSummary])
+  }, [customer.id, isDesktopViewport, loadOrderSummary])
 
   const handleOpenCustomOrder = async (order: OrderSummary) => {
     if (navigatingOrderId) return

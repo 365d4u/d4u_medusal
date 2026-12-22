@@ -573,6 +573,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     origin = `http://${HOST}:${port}`
     await new Promise<void>((resolveClose) => probe.close(() => resolveClose()))
 
+    env.APP_ORIGIN = origin
+    env.STOREFRONT_COOKIE_SECRET = 'item464-local-test-cookie-secret-only'
     nextProc = spawn(process.execPath, [cli, 'start', '-H', HOST, '-p', String(port)], {
       cwd,
       env,
@@ -878,8 +880,13 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       /Continue to our secure card payment page to enter your card details\./
     )
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(), false)
+    const draft = page.waitForRequest(req => req.url().endsWith('/pay/api/checkout-draft'))
     await page.getByTestId('card-pay-button').click()
     await page.waitForURL('https://secure.oceanpayment.com/gateway/service/pay')
+    const saved = (await draft).postDataJSON()
+    assert.deepEqual(Object.keys(saved.contact).sort(), ['email', 'sameAddress', 'shipping'])
+    assert.doesNotMatch(JSON.stringify(saved), /signValue|sig_hosted|order_number|session|fields|cvv|expiry|card_number/i)
+    assert.ok((await page.context().cookies()).some(c => c.name.includes('checkout_draft') && c.httpOnly && c.secure))
     assert.match(hostedPostBody, /order_number=d4u_ci_385_hosted_1/)
     assert.equal('ocean_card_mode' in state.intentCalls[0].body, false)
 
@@ -913,6 +920,9 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       },
     ])
     await page.goto(`/pay/${fallbackToken}`)
+    assert.equal(await page.inputValue('#card-email'), '')
+    assert.equal(await page.inputValue('#card-shipping-phone'), '')
+    assert.equal((await page.context().cookies()).some(c => c.name.includes('checkout_draft')), false)
     await page.getByTestId('card-payment-method-ocean_card').click()
     await fillContact()
     await page.locator('#oceanpayment-iframe-card').waitFor()

@@ -104,6 +104,7 @@ function ChatMediaItem({
   if (file.type === 'video')
     return playing ? (
       <video
+        preload="none"
         aria-label="Chat video"
         className="block w-64 max-w-full rounded-lg bg-black aspect-video object-contain"
         src={src}
@@ -137,6 +138,7 @@ function ChatMediaItem({
         {/* Private media must go through the authenticated route without the public image cache. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
+          decoding="async"
           src={src}
           alt="Chat photo"
           loading="lazy"
@@ -164,6 +166,8 @@ function ChatMediaItem({
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {expanded && (
           <img
+            loading="lazy"
+            decoding="async"
             src={src}
             alt="Full-size photo"
             referrerPolicy="no-referrer"
@@ -186,19 +190,19 @@ function Message({ message }: { message: ChatEntry }) {
       data-side={message.side}
       className={`flex flex-col gap-1 ${mine ? 'items-end' : 'items-start'}`}
     >
-      <div className="flex items-center gap-2 px-1 text-[11px] text-[#78746C]">
-        <span className="font-medium text-[#59554E]">
+      <div className="flex gap-2 max-md:items-center max-md:px-1 text-[11px] max-md:text-[#78746C] md:text-[#656565]">
+        <span className="font-medium max-md:text-[#59554E]">
           {mine ? 'You' : '365D4U Support'}
         </span>
-        <time dateTime={message.at} className="tabular-nums">
+        <time dateTime={message.at} className="max-md:tabular-nums">
           {time.format(new Date(message.at))}
         </time>
       </div>
       <div
-        className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-4 py-2.5 text-[14px] leading-[1.5] space-y-1.5 ${
+        className={`max-md:max-w-[88%] md:max-w-[78%] rounded-2xl px-4 py-2.5 max-md:text-[14px] max-md:leading-[1.5] md:text-sm md:leading-relaxed space-y-1.5 ${
           mine
-            ? 'bg-[#0B0B0B] text-white rounded-tr-[4px]'
-            : 'bg-[#F4F2EE] border border-[#EAE6DF] text-[#0B0B0B] rounded-tl-[4px]'
+            ? 'max-md:bg-[#0B0B0B] md:bg-[#111] text-white max-md:rounded-tr-[4px] md:rounded-tr-sm'
+            : 'max-md:bg-[#F4F2EE] max-md:border max-md:border-[#EAE6DF] max-md:text-[#0B0B0B] max-md:rounded-tl-[4px] md:bg-[#F4F4F4] md:border-0 md:text-[#111] md:rounded-tl-sm'
         }`}
       >
         {message.media?.map((file) => (
@@ -403,16 +407,16 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
   return (
     <div
       data-testid="account-chat-history-root"
-      className="min-w-0 bg-white md:space-y-5"
+      className="min-w-0 max-md:bg-white md:space-y-5"
       aria-busy={busy}
     >
-      {/* Mobile (< 768px) Compact Solid Message Header | Desktop (>= 768px) Classic Heading */}
+      {/* Mobile (< 768px) Compact Solid Message Header | Desktop (>= 768px) Exact Baseline Heading (36px) */}
       <div
         data-testid="chat-history-header"
-        className="flex items-center justify-between gap-2.5 border-b border-[#E5E2DC] bg-white px-4 py-3 md:border-b-0 md:px-0 md:py-0"
+        className="flex items-center justify-between gap-2 max-md:gap-2.5 max-md:border-b max-md:border-[#E5E2DC] max-md:bg-white max-md:px-4 max-md:py-3"
       >
         <div className="min-w-0">
-          <h1 className="m-0 text-[18px] font-bold leading-tight tracking-[-0.02em] text-[#0B0B0B] md:font-serif-luxury md:text-3xl lg:text-4xl md:font-semibold">
+          <h1 className="m-0 max-md:text-[18px] max-md:font-bold max-md:leading-tight max-md:tracking-[-0.02em] max-md:text-[#0B0B0B] md:font-serif-luxury md:text-4xl md:font-semibold">
             Chat History
           </h1>
           <p
@@ -459,7 +463,7 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
           </button>
         </div>
 
-        {/* Desktop classic Refresh button */}
+        {/* Desktop exact baseline Refresh button */}
         <div className="hidden md:block">
           <Button
             variant="secondary"
@@ -478,7 +482,7 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
       </div>
 
       {error && (
-        <div className="px-4 pt-3 md:px-0 md:pt-0">
+        <div className="max-md:px-4 max-md:pt-3">
           <Alert variant="warning">{error}</Alert>
         </div>
       )}
@@ -486,7 +490,7 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
       {busy && retry > 0 && (
         <p
           role="status"
-          className="px-4 pt-3 text-sm text-[#595959] md:px-0 md:pt-0"
+          className="text-sm text-[#595959] max-md:px-4 max-md:pt-3"
         >
           Reconnecting to your chats…
         </p>
@@ -497,46 +501,55 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
         !retry && (
           <p
             role="status"
-            className="px-4 py-8 text-sm text-[#595959] md:px-0 md:py-0"
+            className="text-sm text-[#595959] max-md:px-4 max-md:py-8"
           >
             Loading chats…
           </p>
         )
       ) : !selected ? (
-        <div className="px-4 py-6 pb-[calc(116px+env(safe-area-inset-bottom,0px))] md:px-0 md:py-0 md:pb-0">
-          <div
-            data-testid="chat-history-empty-state"
-            className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-5 py-10 text-center md:rounded-xl md:border-[#E5E5E5] md:bg-white md:py-12"
-          >
-            <span className="mx-auto mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B]">
-              <MessagesSquare size={20} aria-hidden />
-            </span>
-            <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
-              No conversations yet.
-            </p>
-            <p className="mx-auto mt-1.5 mb-0 max-w-xs text-[13px] leading-relaxed text-[#6E6A63]">
-              Start a conversation with our concierge on Instagram, WhatsApp,
-              iMessage, or Email.
-            </p>
-            <div className="mt-5 md:hidden">
-              <button
-                type="button"
-                onClick={openContactSheet}
-                data-testid="mobile-chat-empty-contact-cta"
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-[#0B0B0B] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#222222] cursor-pointer"
-              >
-                <MessageCircle size={15} strokeWidth={2} aria-hidden />
-                <span>Contact us</span>
-              </button>
+        <>
+          {/* Mobile (< 768px) Warm-Stone Empty State + Contact CTA */}
+          <div className="px-4 py-6 pb-[calc(116px+env(safe-area-inset-bottom,0px))] md:hidden">
+            <div
+              data-testid="chat-history-empty-state"
+              className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] px-5 py-10 text-center"
+            >
+              <span className="mx-auto mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B]">
+                <MessagesSquare size={20} aria-hidden />
+              </span>
+              <p className="m-0 text-[15px] font-semibold text-[#0B0B0B]">
+                No conversations yet.
+              </p>
+              <p className="mx-auto mt-1.5 mb-0 max-w-xs text-[13px] leading-relaxed text-[#6E6A63]">
+                Start a conversation with our concierge on Instagram, WhatsApp,
+                iMessage, or Email.
+              </p>
+              <div className="mt-5">
+                <button
+                  type="button"
+                  onClick={openContactSheet}
+                  data-testid="mobile-chat-empty-contact-cta"
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-[#0B0B0B] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#222222] cursor-pointer"
+                >
+                  <MessageCircle size={15} strokeWidth={2} aria-hidden />
+                  <span>Contact us</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+
+          {/* Desktop (>= 768px) Verbatim Baseline Empty State */}
+          <div className="hidden md:block rounded-xl border border-[#E5E5E5] px-4 py-12 text-center text-sm">
+            <MessagesSquare size={26} className="mx-auto mb-3" aria-hidden />
+            No conversations yet.
+          </div>
+        </>
       ) : (
         <>
-          {/* Compact Channel Switcher Pill Strip (with subtle count badges on mobile) */}
+          {/* Compact Channel Switcher Pill Strip (mobile counts) | Desktop Baseline Pills */}
           <div
             data-testid="chat-history-channels-bar"
-            className="flex items-center gap-2 overflow-x-auto border-b border-[#EFECE6] bg-white px-4 py-2.5 md:flex-wrap md:overflow-visible md:border-b-0 md:px-0 md:py-0"
+            className="flex gap-2 max-md:items-center max-md:overflow-x-auto max-md:border-b max-md:border-[#EFECE6] max-md:bg-white max-md:px-4 max-md:py-2.5 md:flex-wrap"
             role="group"
             aria-label="Chat channels"
           >
@@ -554,10 +567,10 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
                       data.threads.find((t) => t.channel === channel)?.key
                     )
                   }
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[13px] font-medium transition-colors cursor-pointer md:px-4 md:py-2 md:text-sm ${
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border max-md:px-3.5 max-md:py-1.5 max-md:text-[13px] md:px-4 md:py-2 md:text-sm font-medium transition-colors cursor-pointer ${
                     isSelected
-                      ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                      : 'border-[#E5E2DC] bg-white text-[#4A463F] hover:border-[#0B0B0B] hover:text-[#0B0B0B] md:border-[#DDD] md:text-[#111]'
+                      ? 'max-md:border-[#0B0B0B] max-md:bg-[#0B0B0B] md:border-[#111] md:bg-[#111] text-white'
+                      : 'max-md:border-[#E5E2DC] max-md:bg-white max-md:text-[#4A463F] max-md:hover:border-[#0B0B0B] max-md:hover:text-[#0B0B0B] md:border-[#DDD] md:hover:border-black'
                   }`}
                 >
                   <span>{channels[channel]}</span>
@@ -578,13 +591,13 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
             })}
           </div>
 
-          {/* Conversation Container: Edge-to-edge native message stream on mobile, classic bordered card on desktop */}
-          <div className="bg-white md:rounded-xl md:border md:border-[#E5E5E5] md:overflow-hidden">
+          {/* Conversation Container: Edge-to-edge native message stream on mobile, exact baseline card on desktop */}
+          <div className="max-md:bg-white md:rounded-xl md:border md:border-[#E5E5E5] md:overflow-hidden">
             {/* Slim Thread Context Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] bg-[#FAF9F7] px-4 py-2 md:border-[#E5E5E5] md:bg-white md:py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 max-md:py-2 max-md:bg-[#FAF9F7] border-b max-md:border-[#EFECE6] md:py-3 md:border-[#E5E5E5]">
               {threads.length > 1 ? (
                 <select
-                  className="max-w-full rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1 text-[13px] font-medium text-[#0B0B0B] md:rounded-md md:border-[#DDD] md:px-2 md:py-1.5 md:text-sm"
+                  className="max-w-full rounded-md border max-md:border-[#E5E2DC] max-md:bg-white max-md:px-2.5 max-md:py-1 max-md:text-[13px] max-md:font-medium max-md:text-[#0B0B0B] md:border-[#DDD] md:px-2 md:py-1.5 md:text-sm"
                   aria-label="Conversation"
                   disabled={busy}
                   value={selected.key}
@@ -597,30 +610,30 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
                   ))}
                 </select>
               ) : (
-                <span className="text-[12.5px] font-semibold text-[#0B0B0B] md:text-sm">
+                <span className="max-md:text-[12.5px] md:text-sm font-semibold max-md:text-[#0B0B0B]">
                   {threadLabel(selected)}
                 </span>
               )}
-              <span className="text-[11px] font-medium text-[#78746C] md:text-xs md:text-[#666]">
+              <span className="max-md:text-[11px] max-md:font-medium max-md:text-[#78746C] md:text-xs md:text-[#666]">
                 Read only
               </span>
             </div>
 
-            {/* Maximized Scrollable Message Stream with Safe Bottom Clearance Above Mobile 5-Tab Bar */}
+            {/* Maximized Scrollable Message Stream: Adapts to portrait (390x844) & short landscape (667x375) above 5-tab bar */}
             <div
               ref={transcript}
               tabIndex={0}
               role="region"
               aria-label="Messages"
               data-testid="chat-history-transcript"
-              className="h-[calc(100dvh-204px)] min-h-[360px] space-y-4 overflow-y-auto overscroll-contain bg-white px-4 pt-4 pb-[calc(116px+env(safe-area-inset-bottom,0px))] md:h-[min(58dvh,560px)] md:min-h-64 md:p-6 md:pb-6"
+              className="max-md:h-[max(148px,calc(100dvh-var(--d4u-header-height,57px)-138px))] max-md:min-h-0 max-md:bg-white max-md:px-4 max-md:pt-4 max-md:pb-[calc(104px+env(safe-area-inset-bottom,0px))] md:h-[min(58dvh,560px)] md:min-h-64 md:p-6 space-y-4 overflow-y-auto overscroll-contain"
             >
               {data.earlier && (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void load(selected.key, data.earlier)}
-                  className="mx-auto flex items-center gap-1.5 rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-1.5 text-xs font-medium text-[#0B0B0B] transition-colors hover:bg-[#EFECE6] md:border-0 md:bg-transparent md:px-0 md:py-2 md:underline md:underline-offset-4 cursor-pointer"
+                  className="mx-auto flex items-center gap-1 max-md:gap-1.5 max-md:rounded-full max-md:border max-md:border-[#E5E2DC] max-md:bg-[#F7F6F3] max-md:px-3.5 max-md:py-1.5 max-md:text-[#0B0B0B] max-md:hover:bg-[#EFECE6] md:py-2 md:underline md:underline-offset-4 text-xs font-medium cursor-pointer"
                 >
                   <ArrowUp size={13} aria-hidden />
                   Earlier messages
@@ -633,11 +646,16 @@ function ChatContent({ ctx: { customer, redirectToLogin } }: { ctx: AccountShell
                   <div key={m.at + '-' + i}>
                     {(!i ||
                       date.format(new Date(data.messages[i - 1].at)) !== day) && (
-                      <div className="mb-3.5 flex justify-center">
-                        <span className="rounded-full border border-[#ECE8E1] bg-[#F7F6F3] px-3 py-0.5 text-[11px] font-medium text-[#6E6A63] md:border-0 md:bg-transparent md:px-0 md:py-0 md:text-xs md:text-[#666]">
+                      <>
+                        <div className="mb-3.5 flex justify-center md:hidden">
+                          <span className="rounded-full border border-[#ECE8E1] bg-[#F7F6F3] px-3 py-0.5 text-[11px] font-medium text-[#6E6A63]">
+                            {day}
+                          </span>
+                        </div>
+                        <p className="hidden md:block mb-4 text-center text-xs text-[#666]">
                           {day}
-                        </span>
-                      </div>
+                        </p>
+                      </>
                     )}
                     <Message message={m} />
                   </div>

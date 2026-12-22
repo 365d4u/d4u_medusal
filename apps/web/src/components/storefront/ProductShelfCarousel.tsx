@@ -32,7 +32,6 @@ export interface ProductShelfCarouselProps {
   tabs?: ShelfTabItem[]
   shelfKind?: 'tag' | 'collection'
   fallbackMicroTag?: string | null
-  priorityImages?: boolean
   showTopDivider?: boolean
 }
 
@@ -54,7 +53,6 @@ export function ProductShelfCarousel({
   tabs = [],
   shelfKind,
   fallbackMicroTag = null,
-  priorityImages = false,
   showTopDivider = false,
 }: ProductShelfCarouselProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -247,7 +245,6 @@ export function ProductShelfCarousel({
                     product={product}
                     activeTab={activeTab}
                     fallbackMicroTag={fallbackMicroTag}
-                    priority={priorityImages}
                     order={idx}
                     sectionKey={sectionKey}
                   />

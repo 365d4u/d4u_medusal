@@ -391,7 +391,7 @@ test('the account, order center and paid card agree without changing settlement 
   const snapshot = JSON.stringify(card)
   const receipt = await requirePaidReceipt(pg,card)
   assert.equal(receipt.is_self_serve_deposit,true)
-  assert.equal(receipt.receipt_email,'a@example.test')
+  assert.doesNotMatch(JSON.stringify(receipt), /a@example\.test|receipt_email/)
   assert.equal(receipt.masked_customer_email,'a***@example.test')
   assert.equal(receipt.items[0].order_no,orders[0].order_no)
   assert.equal(receipt.tracking_purchases?.[0].event_id,'cst_pay_'+card.receipt_json?.receipts[0].tranche_id)
@@ -419,7 +419,7 @@ test('only a single self-serve first deposit is projected and a failed link look
   ]) {
     const otherReceipt = await requirePaidReceipt(pg,other)
     assert.equal(otherReceipt.is_self_serve_deposit,undefined)
-    assert.equal(otherReceipt.receipt_email,undefined)
+    assert.ok(!('receipt_email' in otherReceipt))
     assert.equal(otherReceipt.masked_customer_email,'a***@example.test')
     assert.doesNotMatch(JSON.stringify(otherReceipt),/a@example\.test|receipt_email/)
     assert.equal(otherReceipt.items[0].order_no,checkout.draft_number)
@@ -429,7 +429,7 @@ test('only a single self-serve first deposit is projected and a failed link look
   for (const db of [pg,broken]) {
     const receipt = await requirePaidReceipt(db,card)
     assert.equal(receipt.is_self_serve_deposit,true)
-    assert.equal(receipt.receipt_email,'a@example.test')
+    assert.doesNotMatch(JSON.stringify(receipt), /a@example\.test|receipt_email/)
     assert.equal(receipt.items[0].order_no,'—')
     assert.equal(receipt.amount_cents,3000)
     assert.deepEqual((await checkoutCard(db,card)).receipt,receipt)

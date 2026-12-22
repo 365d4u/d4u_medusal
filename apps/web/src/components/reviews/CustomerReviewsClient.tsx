@@ -1,5 +1,6 @@
 'use client'
 
+import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -478,12 +479,11 @@ export function CustomerReviewsClient({
                       >
                         {m.type === 'video' ? (
                           <>
-                            <video
+                            <DeferredVideo
                               src={m.url}
                               poster={m.previewUrl || undefined}
                               muted
                               playsInline
-                              preload="metadata"
                               className="h-full w-full object-cover block bg-black"
                             />
                             <span className="absolute inset-0 flex items-center justify-center bg-black/30 text-white">

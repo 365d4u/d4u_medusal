@@ -7,7 +7,9 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type Dispatch,
   type FormEvent,
+  type SetStateAction,
 } from 'react'
 import Link from 'next/link'
 import { ChevronRight, MessageSquare, X } from 'lucide-react'
@@ -49,6 +51,7 @@ import {
   recordOtpRateLimited,
   recordOtpSent,
   resolveContinueEmailOtpAction,
+  resolveSwitchToOtpAction,
   type OtpCooldownState,
 } from '@/lib/otp-cooldown-state'
 import { StoreApiError } from '@/lib/store-api'
@@ -76,8 +79,21 @@ function getChannelSubtitle(channel: ContactChannelDefinition): string {
   return channel.helper
 }
 
+function maskEmailForDisplay(email: string): string {
+  const atIndex = email.indexOf('@')
+  if (atIndex <= 0) return email
+  const local = email.slice(0, atIndex)
+  const domain = email.slice(atIndex + 1)
+  if (local.length <= 2) {
+    return `${local[0]}***@${domain}`
+  }
+  return `${local.slice(0, 2)}***@${domain}`
+}
+
 export interface MobileMessageGuestSheetProps {
   id: string
+  otpState?: OtpCooldownState
+  setOtpState?: Dispatch<SetStateAction<OtpCooldownState>>
   onClose: (restoreFocus?: boolean) => void
   onAuthenticated: (customer: AccountCustomerProfile) => Promise<void> | void
 }
@@ -89,12 +105,15 @@ export interface MobileMessageGuestSheetProps {
  * - Upper section: authentic live `Contact us` channels from `ContactChannelsProvider`
  *   (Live Chat + iMessage/SMS + WhatsApp + Call us + optional Item 419 Email Support),
  *   preserving live switches, sticky rotation, and Item 455 `OpenContactWidget` + `Contact` tracking.
- * - Lower warm-stone card (immediately visible without tab switching): in-place 2-step
- *   email verification sign-in/sign-up flow with Google & Password secondary actions,
- *   opening `/account/chat-history` upon verification.
+ * - Lower warm-stone card (explicitly masked with `data-clarity-mask="true"`, immediately visible
+ *   without tab switching): in-place 2-step email verification sign-in/sign-up flow with
+ *   `Already have a code?`, Google & Password secondary actions, opening `/account/chat-history`
+ *   via privacy-boundary-safe navigation upon verification.
  */
 export function MobileMessageGuestSheet({
   id,
+  otpState: controlledOtpState,
+  setOtpState: controlledSetOtpState,
   onClose,
   onAuthenticated,
 }: MobileMessageGuestSheetProps) {
@@ -117,9 +136,11 @@ export function MobileMessageGuestSheet({
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [resending, setResending] = useState(false)
-  const [otpState, setOtpState] = useState<OtpCooldownState>(() =>
+  const [localOtpState, setLocalOtpState] = useState<OtpCooldownState>(() =>
     createOtpCooldownState()
   )
+  const otpState = controlledOtpState ?? localOtpState
+  const setOtpState = controlledSetOtpState ?? setLocalOtpState
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now())
 
   const mountedRef = useRef(true)
@@ -137,11 +158,19 @@ export function MobileMessageGuestSheet({
     }
   }, [])
 
+  const closeSheetCleanly = (restoreFocus = false) => {
+    setPassword('')
+    setShowPassword(false)
+    onClose(restoreFocus)
+  }
+
   // Escape key dismissal
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault()
+      setPassword('')
+      setShowPassword(false)
       onClose(true)
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -215,12 +244,16 @@ export function MobileMessageGuestSheet({
   const normalizedEmail = normalizeAccountEmail(email)
   const loginOtpStatus = getOtpStatus(otpState, normalizedEmail, 'login', nowTickMs)
 
-  const sendLoginOtp = async (isResend = false): Promise<boolean> => {
-    if (submitInFlightRef.current || resendInFlightRef.current) return false
+  const sendLoginOtp = async (
+    isResend = false
+  ): Promise<{ ok: boolean; rateLimited?: boolean }> => {
+    if (submitInFlightRef.current || resendInFlightRef.current) {
+      return { ok: false }
+    }
     if (!isValidAccountEmail(normalizedEmail)) {
       setErrorMessage('Please enter a valid email address.')
       emailInputRef.current?.focus({ preventScroll: true })
-      return false
+      return { ok: false }
     }
 
     const inFlight = isResend ? resendInFlightRef : submitInFlightRef
@@ -234,19 +267,21 @@ export function MobileMessageGuestSheet({
         email: normalizedEmail,
         purpose: 'login',
       })
-      if (!mountedRef.current) return false
+      if (!mountedRef.current) return { ok: false }
       const cooldown = receipt.cooldown_seconds || 60
       const now = Date.now()
       setNowTickMs(now)
       setOtpState((prev) =>
         recordOtpSent(prev, normalizedEmail, 'login', cooldown, now)
       )
-      setInfoMessage(`Sent a 6-digit code to ${normalizedEmail}.`)
-      return true
+      setInfoMessage('We sent a 6-digit verification code to your email.')
+      return { ok: true }
     } catch (err) {
-      if (!mountedRef.current) return false
+      if (!mountedRef.current) return { ok: false }
       const msg = describeAccountError(err)
+      let rateLimited = false
       if (err instanceof StoreApiError && err.status === 429) {
+        rateLimited = true
         const retryAfter =
           typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
             ? err.retryAfterSeconds
@@ -259,7 +294,7 @@ export function MobileMessageGuestSheet({
         setInfoMessage(null)
       }
       setErrorMessage(msg)
-      return false
+      return { ok: false, rateLimited }
     } finally {
       inFlight.current = false
       if (mountedRef.current) setBusy(false)
@@ -275,6 +310,8 @@ export function MobileMessageGuestSheet({
       return
     }
     setEmail(normalizedEmail)
+    setPassword('')
+    setShowPassword(false)
     const now = Date.now()
     setNowTickMs(now)
     const nextAction = resolveContinueEmailOtpAction(
@@ -289,18 +326,38 @@ export function MobileMessageGuestSheet({
     }
     if (nextAction.action === 'resume_sent_otp') {
       setErrorMessage(null)
-      setInfoMessage(nextAction.infoMessage)
+      setInfoMessage('We already sent a 6-digit verification code to your email.')
       setOtpCode('')
       setAuthStep('otp')
       return
     }
 
-    const ok = await sendLoginOtp(false)
+    const res = await sendLoginOtp(false)
     if (!mountedRef.current) return
-    if (ok) {
+    if (res.ok) {
       setOtpCode('')
       setAuthStep('otp')
     }
+  }
+
+  const handleDirectCodeFromEmail = () => {
+    if (submitting || submitInFlightRef.current || resending) return
+    if (!isValidAccountEmail(normalizedEmail)) {
+      setErrorMessage('Please enter your email address first.')
+      emailInputRef.current?.focus({ preventScroll: true })
+      return
+    }
+    setEmail(normalizedEmail)
+    setPassword('')
+    setShowPassword(false)
+    setErrorMessage(null)
+    setInfoMessage(
+      loginOtpStatus.hasSent
+        ? 'Enter the 6-digit verification code sent to your email.'
+        : 'Enter the 6-digit verification code for your email.'
+    )
+    setOtpCode('')
+    setAuthStep('otp')
   }
 
   const handleVerifyOtp = async (event: FormEvent<HTMLFormElement>) => {
@@ -353,6 +410,8 @@ export function MobileMessageGuestSheet({
         password,
       })
       if (!mountedRef.current) return
+      setPassword('')
+      setShowPassword(false)
       await onAuthenticated(res.customer)
     } catch (err) {
       if (!mountedRef.current) return
@@ -375,25 +434,44 @@ export function MobileMessageGuestSheet({
     setErrorMessage(null)
     setInfoMessage(null)
     setPassword('')
+    setShowPassword(false)
     setAuthStep('password')
   }
 
   const handleSwitchBackToOtp = async () => {
     if (submitting || submitInFlightRef.current || resending) return
     if (!isValidAccountEmail(normalizedEmail)) {
+      setPassword('')
+      setShowPassword(false)
       setAuthStep('email')
       return
     }
+    setPassword('')
+    setShowPassword(false)
     setErrorMessage(null)
-    if (loginOtpStatus.hasSent) {
-      setInfoMessage(`Enter the 6-digit code sent to ${normalizedEmail}.`)
+    setInfoMessage(null)
+
+    const now = Date.now()
+    setNowTickMs(now)
+    const nextAction = resolveSwitchToOtpAction(otpState, normalizedEmail, now)
+    if (nextAction.action === 'show_rate_limited_otp') {
+      setErrorMessage(nextAction.errorMessage)
+      setInfoMessage(null)
       setOtpCode('')
       setAuthStep('otp')
       return
     }
-    const ok = await sendLoginOtp(false)
+    if (nextAction.action === 'show_sent_otp') {
+      setErrorMessage(null)
+      setInfoMessage('Enter the 6-digit verification code sent to your email.')
+      setOtpCode('')
+      setAuthStep('otp')
+      return
+    }
+
+    const res = await sendLoginOtp(false)
     if (!mountedRef.current) return
-    if (ok) {
+    if (res.ok || res.rateLimited) {
       setOtpCode('')
       setAuthStep('otp')
     }
@@ -404,6 +482,7 @@ export function MobileMessageGuestSheet({
     setAuthStep('email')
     setOtpCode('')
     setPassword('')
+    setShowPassword(false)
     setErrorMessage(null)
     setInfoMessage(null)
     window.requestAnimationFrame(() => {
@@ -426,7 +505,7 @@ export function MobileMessageGuestSheet({
       <div
         aria-hidden="true"
         data-testid="mobile-message-sheet-backdrop"
-        onClick={() => onClose(true)}
+        onClick={() => closeSheetCleanly(true)}
         className="fixed inset-0 z-[46] bg-[#0B0B0B]/45 md:hidden d4u-overlay-animate"
       />
 
@@ -465,7 +544,7 @@ export function MobileMessageGuestSheet({
               </h2>
               <button
                 type="button"
-                onClick={() => onClose(true)}
+                onClick={() => closeSheetCleanly(true)}
                 aria-label="Close contact menu"
                 data-testid="mobile-message-sheet-close"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] transition-colors hover:bg-[#EFECE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
@@ -492,7 +571,7 @@ export function MobileMessageGuestSheet({
                                   channel: 'live_chat',
                                   pageType: 'floating_contact_widget',
                                 })
-                                onClose(false)
+                                closeSheetCleanly(false)
                               }
                             }}
                             data-contact-channel-action="true"
@@ -610,9 +689,10 @@ export function MobileMessageGuestSheet({
               <span aria-hidden="true" className="h-px flex-1 bg-[#ECEAE4]" />
             </div>
 
-            {/* LOWER WARM-STONE CARD: Direct Email Sign-In / Sign-Up -> In-Place 6-Digit OTP */}
+            {/* LOWER WARM-STONE CARD: Direct Email Sign-In / Sign-Up -> In-Place 6-Digit OTP (Clarity-masked) */}
             <div
               ref={signinSectionRef}
+              data-clarity-mask="true"
               data-testid="mobile-message-signin-panel"
               className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-2.5 space-y-2"
             >
@@ -676,14 +756,22 @@ export function MobileMessageGuestSheet({
                     </button>
                   </form>
 
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#6E6A63]">
-                    <span>6-digit verification code</span>
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-[#6E6A63]">
+                    <button
+                      type="button"
+                      disabled={submitting || resending}
+                      data-testid="mobile-message-already-have-code"
+                      onClick={handleDirectCodeFromEmail}
+                      className="font-semibold text-[#5C5851] underline underline-offset-2 hover:text-[#0B0B0B] disabled:opacity-45 cursor-pointer"
+                    >
+                      Already have a code?
+                    </button>
                     <span className="inline-flex items-center gap-1.5 shrink-0">
                       <Link
                         href={MOBILE_TABBAR_GOOGLE_LOGIN_HREF}
                         prefetch={false}
                         data-testid="mobile-message-google-link"
-                        onClick={() => onClose(false)}
+                        onClick={() => closeSheetCleanly(false)}
                         className="font-semibold text-[#0B0B0B] underline underline-offset-2 hover:opacity-75"
                       >
                         Google
@@ -713,8 +801,11 @@ export function MobileMessageGuestSheet({
                   noValidate
                 >
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1.5 text-[11.5px]">
-                    <span className="truncate font-semibold text-[#0B0B0B]">
-                      {normalizedEmail}
+                    <span
+                      data-testid="mobile-message-masked-email"
+                      className="truncate font-semibold text-[#0B0B0B]"
+                    >
+                      {maskEmailForDisplay(normalizedEmail)}
                     </span>
                     <button
                       type="button"
@@ -812,8 +903,11 @@ export function MobileMessageGuestSheet({
                   noValidate
                 >
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1.5 text-[11.5px]">
-                    <span className="truncate font-semibold text-[#0B0B0B]">
-                      {normalizedEmail}
+                    <span
+                      data-testid="mobile-message-masked-email"
+                      className="truncate font-semibold text-[#0B0B0B]"
+                    >
+                      {maskEmailForDisplay(normalizedEmail)}
                     </span>
                     <button
                       type="button"
@@ -882,7 +976,7 @@ export function MobileMessageGuestSheet({
                     <Link
                       href="/account/login?mode=reset&next=%2Faccount%2Fchat-history"
                       prefetch={false}
-                      onClick={() => onClose(false)}
+                      onClick={() => closeSheetCleanly(false)}
                       className="text-[#6E6A63] underline underline-offset-2 hover:text-[#0B0B0B]"
                     >
                       Forgot password?
@@ -902,7 +996,7 @@ export function MobileMessageGuestSheet({
                   if (quickEntries.length > 0) {
                     trackOpenContactWidget('more_options')
                   }
-                  onClose(false)
+                  closeSheetCleanly(false)
                 }}
                 className="inline-flex items-center justify-center gap-1 py-0.5 text-[12px] font-semibold text-[#3E3B36] no-underline transition-colors hover:text-[#0B0B0B]"
               >
@@ -918,7 +1012,7 @@ export function MobileMessageGuestSheet({
                   href={optInUrl}
                   prefetch={false}
                   data-testid="mobile-message-sms-consent"
-                  onClick={() => onClose(false)}
+                  onClick={() => closeSheetCleanly(false)}
                   className="inline-block text-[10.5px] text-[#8C8881] no-underline transition-colors hover:text-[#0B0B0B]"
                 >
                   SMS Opt-in &amp; Consent

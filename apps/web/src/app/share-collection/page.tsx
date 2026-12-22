@@ -51,7 +51,6 @@ export default async function ShareCollectionPage({
                   key={product.id}
                   product={product}
                   layout="grid"
-                  priority={idx < 4}
                   order={idx}
                 />
               ))}

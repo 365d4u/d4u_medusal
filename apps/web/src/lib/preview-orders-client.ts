@@ -1,13 +1,26 @@
 import type { StorefrontPreviewSession } from '../../../../packages/contracts/src/customer-tools.ts'
+import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import {
   PREVIEW_ORDERS_ROOT,
   PREVIEW_RESOURCE_ID_PATTERN,
 } from './preview-orders-path.ts'
 
-const sessionStore = new Map<string, StorefrontPreviewSession>()
+export interface PreviewHandshakeContext {
+  nonce: string | null
+  parentOrigin: string | null
+}
 
-export function setPreviewSessionMetadata(session: StorefrontPreviewSession): void {
+const sessionStore = new Map<string, StorefrontPreviewSession>()
+const handshakeStore = new Map<string, PreviewHandshakeContext>()
+
+export function setPreviewSessionMetadata(
+  session: StorefrontPreviewSession,
+  handshake?: PreviewHandshakeContext
+): void {
   sessionStore.set(session.view_id, session)
+  if (handshake) {
+    handshakeStore.set(session.view_id, handshake)
+  }
 }
 
 export function getPreviewSessionMetadata(
@@ -16,16 +29,24 @@ export function getPreviewSessionMetadata(
   return sessionStore.get(viewId) ?? null
 }
 
+export function getPreviewHandshakeContext(
+  viewId: string
+): PreviewHandshakeContext | null {
+  return handshakeStore.get(viewId) ?? null
+}
+
 export function clearPreviewSessionMetadata(viewId?: string): void {
   if (viewId) {
     sessionStore.delete(viewId)
+    handshakeStore.delete(viewId)
     return
   }
   sessionStore.clear()
+  handshakeStore.clear()
 }
 
 /**
- * Rewrites ONLY the 4 allowlisted read-only `/account/api/...` endpoints to the
+ * Rewrites ONLY the 6 allowlisted read-only `/account/api/...` endpoints to the
  * view-scoped preview BFF under `/account/preview-orders/<viewId>/api/...`.
  * Returns `null` for any other path or any non-GET request (fail closed).
  */
@@ -77,6 +98,22 @@ export function rewriteToPreviewApiPath(
       return null
     }
     return `${base}/custom-orders/${encodeURIComponent(rawId)}`
+  }
+
+  if (pathname === '/account/api/studio-orders') {
+    if (parsed.search !== '') return null
+    return `${base}/studio-orders`
+  }
+
+  if (pathname === '/account/api/studio-orders/detail') {
+    const entries = Array.from(parsed.searchParams.entries())
+    if (entries.length !== 1 || entries[0]?.[0] !== 'order_no') {
+      return null
+    }
+    const orderNo = entries[0][1]
+    if (!studioOrderNumber.test(orderNo)) return null
+    const qs = new URLSearchParams({ order_no: orderNo }).toString()
+    return `${base}/studio-orders/detail?${qs}`
   }
 
   return null

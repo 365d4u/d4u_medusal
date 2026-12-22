@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as contactChannelsLib from '../src/lib/contact-channels.ts'
+import * as mobileTabbar from '../src/lib/mobile-tabbar.ts'
 
 import nextConfig from '../next.config.ts'
 import { buildStorefrontPreviewCsp, resolveAllowedPreviewParentOrigins } from '../src/lib/preview-orders-path.ts'
@@ -1437,6 +1438,10 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
         default: ({ href, children, prefetch: _prefetch, ...rest }: Record<string, unknown>) =>
           React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
       },
+      'next/navigation': {
+        usePathname: () => '/',
+      },
+      '@/lib/mobile-tabbar': mobileTabbar,
       '@/content/pages/contact-config': contactConfig,
       '@/components/contact/ContactChannelsProvider': {
         useContactChannels: () => contactChannelsLib.DEFAULT_CONTACT_CHANNELS_VIEW,

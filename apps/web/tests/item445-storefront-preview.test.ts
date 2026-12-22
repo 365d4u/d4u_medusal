@@ -4,7 +4,9 @@ import path from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import nextConfig from '../next.config.ts'
 import { isCrispExcludedRoute, shouldProbeCustomerSessionForCrisp } from '../src/lib/crisp.ts'
+import { ALLOWED_MEDIA_HOSTS, toSafeMediaUrl } from '../src/lib/media-url.ts'
 import {
   buildPreviewSessionCookie,
   extractSinglePreviewCookieValue,
@@ -24,8 +26,13 @@ import {
   buildStorefrontPreviewCsp,
   isStorefrontPreviewPath,
   isStorefrontPreviewViewPath,
+  parsePreviewNavigateMessage,
+  PREVIEW_ALLOWED_MEDIA_HOSTS,
+  PREVIEW_HANDSHAKE_MESSAGE_TYPES,
+  PREVIEW_STUDIO_MEDIA_HOST,
   PRODUCTION_PREVIEW_PARENT_ORIGIN,
   resolveAllowedPreviewParentOrigins,
+  toSafePreviewMediaUrl,
 } from '../src/lib/preview-orders-path.ts'
 import { shouldSetSmsSeedForRequest } from '../src/lib/sms-rotation.ts'
 import {
@@ -115,7 +122,7 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
     resetTrackingDispatcherForTests()
   })
 
-  it('locks production frame-ancestors strictly to https://madmin.365d4u.com', () => {
+  it('locks production frame-ancestors strictly to https://madmin.365d4u.com and scopes img.365d4u.cn ONLY to preview CSP/media', async () => {
     const prodOrigins = resolveAllowedPreviewParentOrigins({
       env: {
         NODE_ENV: 'production',
@@ -126,9 +133,49 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
     const prodCsp = buildStorefrontPreviewCsp(prodOrigins)
     assert.equal(
       prodCsp,
-      "frame-ancestors https://madmin.365d4u.com; form-action 'none'; base-uri 'none'; img-src 'self' data: https://img.3654u.top https://img.365d4u.com; media-src 'self' https://img.3654u.top https://img.365d4u.com"
+      "frame-ancestors https://madmin.365d4u.com; form-action 'none'; base-uri 'none'; img-src 'self' data: https://img.3654u.top https://img.365d4u.com https://img.365d4u.cn; media-src 'self' https://img.3654u.top https://img.365d4u.com https://img.365d4u.cn"
     )
     assert.equal(/\bhttps:\s|\bhttps:;|[*]/i.test(prodCsp), false, 'CSP must never allow wildcard https: or *')
+
+    // img.365d4u.cn must NEVER leak into global storefront ALLOWED_MEDIA_HOSTS or non-preview headers
+    assert.equal(ALLOWED_MEDIA_HOSTS.has(PREVIEW_STUDIO_MEDIA_HOST), false)
+    assert.equal(PREVIEW_ALLOWED_MEDIA_HOSTS.has(PREVIEW_STUDIO_MEDIA_HOST), true)
+    assert.equal(toSafeMediaUrl('https://img.365d4u.cn/flow/ring.jpg'), null)
+    assert.equal(
+      toSafePreviewMediaUrl('https://img.365d4u.cn/flow/ring.jpg'),
+      'https://img.365d4u.cn/flow/ring.jpg'
+    )
+    for (const badPreviewMedia of [
+      'https://img.365d4u.cn/flow/ring.jpg?token=secret',
+      'http://img.365d4u.cn/flow/ring.jpg',
+      'https://img.365d4u.cn:8443/flow/ring.jpg',
+      'https://user:pass@img.365d4u.cn/flow/ring.jpg',
+      'https://img.365d4u.cn.evil.com/flow/ring.jpg',
+      'https://tracker.evil.example/pixel.gif',
+    ]) {
+      assert.equal(
+        toSafePreviewMediaUrl(badPreviewMedia),
+        null,
+        `Expected ${badPreviewMedia} to be rejected`
+      )
+    }
+
+    // Verify next.config.ts headers scope CSP + img.365d4u.cn strictly to /account/preview-orders*
+    const rules = await nextConfig.headers!()
+    const previewSources = new Set(['/account/preview-orders', '/account/preview-orders/:path*'])
+    for (const rule of rules) {
+      const csp = rule.headers.find((h) => h.key === 'Content-Security-Policy')?.value ?? ''
+      if (previewSources.has(rule.source)) {
+        assert.ok(csp.includes('https://img.365d4u.cn'), `Expected img.365d4u.cn in ${rule.source}`)
+        assert.equal(/\bhttps:\s|\bhttps:;|[*]/i.test(csp), false)
+      } else {
+        assert.equal(
+          csp.includes('img.365d4u.cn'),
+          false,
+          `img.365d4u.cn must never leak into ${rule.source}`
+        )
+      }
+    }
 
     // Even with local smoke override, non-loopback origins are strictly rejected
     const prodLoopback = resolveAllowedPreviewParentOrigins({
@@ -252,6 +299,45 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
     assert.equal(body.view_id, VALID_43_VIEW)
     assert.equal(body.expires_at, expiresAt)
     assert.deepEqual(body.authorized_order_kinds, ['standard', 'custom'])
+    // Older backend response omitting allowed_studio_orders fails closed to false
+    assert.equal(body.allowed_studio_orders, false)
+
+    // Explicit allowed_studio_orders === true is passed through cleanly
+    const okStudioRes = await handlePreviewExchange(
+      new Request('https://www.365d4u.com/account/preview-orders/exchange', {
+        method: 'POST',
+        headers: {
+          origin: 'https://www.365d4u.com',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ code: VALID_43_CODE }),
+      }),
+      {
+        env,
+        nowMs: () => nowMs,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              preview_token: VALID_43_TOKEN,
+              view_id: VALID_43_VIEW,
+              expires_at: expiresAt,
+              customer_summary: {
+                id: 'cus_b',
+                email: 'customer.b@example.com',
+                first_name: 'Maya',
+                last_name: 'Chen',
+              },
+              authorized_order_kinds: ['standard', 'custom'],
+              allowed_studio_orders: true,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+      }
+    )
+    assert.equal(okStudioRes.status, 200)
+    const studioBody = (await okStudioRes.json()) as Record<string, unknown>
+    assert.equal(studioBody.allowed_studio_orders, true)
+    assert.equal('preview_token' in studioBody, false)
 
     const setCookie = okRes.headers.get('set-cookie') || ''
     assert.ok(setCookie.startsWith(`${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN};`))
@@ -615,6 +701,35 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
       rewriteToPreviewApiPath(VALID_43_VIEW, '/account/api/custom-orders/co_123'),
       `/account/preview-orders/${VALID_43_VIEW}/api/custom-orders/co_123`
     )
+    assert.equal(
+      rewriteToPreviewApiPath(VALID_43_VIEW, '/account/api/studio-orders'),
+      `/account/preview-orders/${VALID_43_VIEW}/api/studio-orders`
+    )
+    assert.equal(
+      rewriteToPreviewApiPath(VALID_43_VIEW, '/account/api/studio-orders?limit=10'),
+      null
+    )
+    assert.equal(
+      rewriteToPreviewApiPath(
+        VALID_43_VIEW,
+        '/account/api/studio-orders/detail?order_no=365D-2026%2F01'
+      ),
+      `/account/preview-orders/${VALID_43_VIEW}/api/studio-orders/detail?order_no=365D-2026%2F01`
+    )
+    assert.equal(
+      rewriteToPreviewApiPath(
+        VALID_43_VIEW,
+        '/account/api/studio-orders/detail?order_no=365D-1&extra=1'
+      ),
+      null
+    )
+    assert.equal(
+      rewriteToPreviewApiPath(
+        VALID_43_VIEW,
+        '/account/api/studio-orders/detail?order_no=lowercase-bad'
+      ),
+      null
+    )
 
     let networkHit = false
     const scopedFetch = createPreviewScopedFetch(VALID_43_VIEW, async () => {
@@ -646,6 +761,9 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
       'src/components/layout/SiteFooter.tsx',
       'src/components/layout/NewsletterForm.tsx',
       'src/components/account/AccountShell.tsx',
+      'src/components/account/AccountProductsClient.tsx',
+      'src/components/account/StudioOrderDetailClient.tsx',
+      'src/components/account/StudioOrderMedia.tsx',
       'src/components/account/OrderReadContext.tsx',
       'src/components/account/PreviewOrdersHandshakeClient.tsx',
       'src/components/account/PreviewOrdersViewClient.tsx',
@@ -672,5 +790,277 @@ describe('Item 445: Storefront Preview Isolation, CSP, BFF & Zero Tracking', () 
     )
     assert.equal(previewViewSrc.includes('<AccountShellFrame'), true)
     assert.equal(previewViewSrc.includes('preview-top-bar'), false)
+  })
+
+  it('Item 462: proxies read-only studio-orders list & detail, sanitizes Flow media URLs, and verifies bidirectional navigate postMessage', async () => {
+    const env = {
+      NODE_ENV: 'production',
+      MEDUSA_BACKEND_URL: 'http://127.0.0.1:9000',
+      STOREFRONT_PREVIEW_INTERNAL_SECRET: 'super-secret-internal-key',
+    }
+
+    // List endpoint rejects ANY query parameter with 400
+    const badListQuery = resolvePreviewResourceUpstreamPath(
+      ['studio-orders'],
+      new URLSearchParams('email=evil@example.com')
+    )
+    assert.equal(badListQuery.ok, false)
+    if (!badListQuery.ok) assert.equal(badListQuery.response.status, 400)
+
+    // Detail endpoint validates single studioOrderNumber
+    const goodDetailQuery = resolvePreviewResourceUpstreamPath(
+      ['studio-orders', 'detail'],
+      new URLSearchParams('order_no=365D 2026/01-A')
+    )
+    assert.equal(goodDetailQuery.ok, true)
+    if (goodDetailQuery.ok) {
+      assert.equal(
+        goodDetailQuery.upstreamPath,
+        '/api/internal/storefront-preview/studio-orders/detail?order_no=365D+2026%2F01-A'
+      )
+    }
+
+    for (const badDetailQs of [
+      '',
+      'order_no=365D-1&order_no=365D-2',
+      'order_no=365D-1&customer_id=cus_2',
+      'order_no=bad_lower',
+      'order_no=../escape',
+    ]) {
+      const check = resolvePreviewResourceUpstreamPath(
+        ['studio-orders', 'detail'],
+        new URLSearchParams(badDetailQs)
+      )
+      assert.equal(check.ok, false, `Expected 400 for ${badDetailQs}`)
+      if (!check.ok) assert.equal(check.response.status, 400)
+    }
+
+    // Non-GET on studio-orders rejected with 403
+    const postStudio = await handlePreviewResourceRead(
+      new Request(
+        `https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/studio-orders`,
+        { method: 'POST' }
+      ),
+      { view: VALID_43_VIEW, resource: ['studio-orders'] },
+      { env }
+    )
+    assert.equal(postStudio.status, 403)
+
+    // GET studio-orders sanitizes preview_url, preserves img.365d4u.cn, strips external/query URLs, ignores customer cookies
+    const forwardedHeaders: Headers[] = []
+    const listRes = await handlePreviewResourceRead(
+      new Request(
+        `https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/studio-orders`,
+        {
+          method: 'GET',
+          headers: {
+            cookie: `d4u_cust_at=custA_secret; ${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}`,
+            authorization: 'Bearer custA_secret',
+          },
+        }
+      ),
+      { view: VALID_43_VIEW, resource: ['studio-orders'] },
+      {
+        env,
+        fetchImpl: async (url, init) => {
+          assert.equal(String(url), 'http://127.0.0.1:9000/api/internal/storefront-preview/studio-orders')
+          forwardedHeaders.push(new Headers(init?.headers))
+          return new Response(
+            JSON.stringify({
+              orders: [
+                {
+                  order_no: '365D-901',
+                  title: 'Emerald Ring',
+                  status: '3D Design',
+                  preview_url: 'https://img.365d4u.cn/flow/ring.jpg',
+                  total_cents: 450000,
+                  paid_cents: 200000,
+                },
+                {
+                  order_no: '365D-902',
+                  title: 'Blocked Tracker Piece',
+                  status: 'Sketch',
+                  preview_url: 'https://img.365d4u.cn/flow/tracked.jpg?uid=leak',
+                  total_cents: 120000,
+                  paid_cents: 60000,
+                },
+                {
+                  order_no: '365D-903',
+                  title: 'Evil Host Piece',
+                  status: 'Sketch',
+                  preview_url: 'https://tracker.evil.example/beacon.png',
+                  total_cents: 120000,
+                  paid_cents: 60000,
+                },
+              ],
+              count: 3,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        },
+      }
+    )
+    assert.equal(listRes.status, 200)
+    assert.equal(forwardedHeaders[0]?.get('cookie'), null)
+    assert.equal(forwardedHeaders[0]?.get('authorization'), null)
+    const listBody = (await listRes.json()) as { orders: Array<{ preview_url: string | null }> }
+    assert.equal(listBody.orders[0]?.preview_url, 'https://img.365d4u.cn/flow/ring.jpg')
+    assert.equal(listBody.orders[1]?.preview_url, null)
+    assert.equal(listBody.orders[2]?.preview_url, null)
+
+    // GET studio-orders/detail sanitizes preview_url + galleries & drops empty galleries
+    const detailRes = await handlePreviewResourceRead(
+      new Request(
+        `https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/studio-orders/detail?order_no=365D-901`,
+        {
+          method: 'GET',
+          headers: {
+            cookie: `${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}`,
+          },
+        }
+      ),
+      { view: VALID_43_VIEW, resource: ['studio-orders', 'detail'] },
+      {
+        env,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              order: {
+                order_no: '365D-901',
+                title: 'Emerald Ring',
+                status: '3D Design',
+                preview_url: 'https://img.365d4u.cn/flow/ring.jpg',
+                total_cents: 450000,
+                paid_cents: 200000,
+                current_stage: 'cad',
+                stage_updates: { sketch: '2026-12-08' },
+                galleries: [
+                  {
+                    kind: 'cad',
+                    media: [
+                      { type: 'image', url: 'https://img.365d4u.cn/flow/cad-1.webp' },
+                      { type: 'video', url: 'https://img.365d4u.cn/flow/cad-spin.mp4' },
+                      { type: 'image', url: 'https://img.365d4u.cn/flow/cad-2.jpg?sig=bad' },
+                      { type: 'image', url: 'https://tracker.evil.example/open.gif' },
+                    ],
+                  },
+                  {
+                    kind: 'wax',
+                    media: [{ type: 'image', url: 'https://tracker.evil.example/wax.png' }],
+                  },
+                ],
+                balance_cents: 250000,
+                payments: [],
+                shipment: null,
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+      }
+    )
+    assert.equal(detailRes.status, 200)
+    const detailBody = (await detailRes.json()) as {
+      order: {
+        preview_url: string | null
+        galleries: Array<{ kind: string; media: Array<{ url: string }> }>
+      }
+    }
+    assert.equal(detailBody.order.preview_url, 'https://img.365d4u.cn/flow/ring.jpg')
+    assert.equal(detailBody.order.galleries.length, 1)
+    assert.equal(detailBody.order.galleries[0]?.kind, 'cad')
+    assert.deepEqual(
+      detailBody.order.galleries[0]?.media.map((m) => m.url),
+      ['https://img.365d4u.cn/flow/cad-1.webp', 'https://img.365d4u.cn/flow/cad-spin.mp4']
+    )
+
+    // Preserves 503 STUDIO_ORDERS_UNAVAILABLE and missing_customer_email empty reason
+    const unavailableRes = await handlePreviewResourceRead(
+      new Request(
+        `https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api/studio-orders`,
+        {
+          method: 'GET',
+          headers: { cookie: `${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}` },
+        }
+      ),
+      { view: VALID_43_VIEW, resource: ['studio-orders'] },
+      {
+        env,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ code: 'STUDIO_ORDERS_UNAVAILABLE' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          }),
+      }
+    )
+    assert.equal(unavailableRes.status, 503)
+    assert.equal(((await unavailableRes.json()) as { code?: string }).code, 'STUDIO_ORDERS_UNAVAILABLE')
+
+    // Bidirectional navigate postMessage parser enforces origin, source, nonce, viewId & safe target
+    const parentWin = {} as MessageEventSource
+    const otherWin = {} as MessageEventSource
+    const validNonce = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6'
+    const allowedOrigins = new Set([PRODUCTION_PREVIEW_PARENT_ORIGIN])
+
+    assert.deepEqual(
+      parsePreviewNavigateMessage(
+        {
+          origin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+          source: parentWin,
+          data: {
+            type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE,
+            nonce: validNonce,
+            viewId: VALID_43_VIEW,
+            target: 'orders',
+          },
+        },
+        {
+          allowedOrigins,
+          expectedParentOrigin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+          expectedSource: parentWin,
+          expectedNonce: validNonce,
+          expectedViewId: VALID_43_VIEW,
+        }
+      ),
+      { target: 'orders' }
+    )
+    // Reject bad origin, bad source, bad nonce, bad viewId, and unsafe target
+    for (const badEvent of [
+      {
+        origin: 'https://evil.example',
+        source: parentWin,
+        data: { type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE, nonce: validNonce, viewId: VALID_43_VIEW, target: 'products' },
+      },
+      {
+        origin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+        source: otherWin,
+        data: { type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE, nonce: validNonce, viewId: VALID_43_VIEW, target: 'products' },
+      },
+      {
+        origin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+        source: parentWin,
+        data: { type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE, nonce: 'wrong_nonce_1234567890', viewId: VALID_43_VIEW, target: 'products' },
+      },
+      {
+        origin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+        source: parentWin,
+        data: { type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE, nonce: validNonce, viewId: 'X'.repeat(43), target: 'products' },
+      },
+      {
+        origin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+        source: parentWin,
+        data: { type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE, nonce: validNonce, viewId: VALID_43_VIEW, target: '/shop' },
+      },
+    ]) {
+      assert.equal(
+        parsePreviewNavigateMessage(badEvent, {
+          allowedOrigins,
+          expectedParentOrigin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+          expectedSource: parentWin,
+          expectedNonce: validNonce,
+          expectedViewId: VALID_43_VIEW,
+        }),
+        null
+      )
+    }
   })
 })

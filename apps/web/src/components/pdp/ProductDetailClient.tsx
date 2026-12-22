@@ -1,5 +1,6 @@
 'use client'
 
+import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -1547,13 +1548,12 @@ export function ProductDetailClient({
             className="h-full w-full will-change-transform"
           >
             {activeMedia?.type === 'video' ? (
-              <video
+              <DeferredVideo
                 key={activeMedia.url}
                 src={activeMedia.url}
                 poster={activeMedia.posterUrl || undefined}
                 controls
                 playsInline
-                preload="metadata"
                 className="h-full w-full object-contain bg-black block"
               />
             ) : (

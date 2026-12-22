@@ -1,5 +1,6 @@
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { readChatWithRetry } from './chat-retry.ts'
+import type { PreviewStudioOrdersResponse } from '@d4u/contracts/customer-tools'
 import type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
 export type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
 import {
@@ -1309,9 +1310,15 @@ export async function fetchStandardOrders(
 
 // --- BFF Custom Orders & Single-Order Payment Proxies ---
 
-export async function fetchStudioOrder(orderNo: string, signal?: AbortSignal): Promise<StudioOrderDetail> {
+export async function fetchStudioOrder(
+  orderNo: string,
+  signal?: AbortSignal,
+  fetchImpl?: typeof fetch
+): Promise<StudioOrderDetail> {
+  const qs = new URLSearchParams({ order_no: orderNo }).toString()
   const result = await bffRequest<{ order: StudioOrderDetail }>(
-    '/account/api/studio-orders/detail?order_no=' + encodeURIComponent(orderNo), { signal }
+    `/account/api/studio-orders/detail?${qs}`,
+    { signal, fetchImpl }
   )
   if (result.order?.order_no !== orderNo) throw new Error('Invalid studio order response')
   return result.order
@@ -1368,10 +1375,31 @@ export function fetchPaymentRequests(offset: number, signal: AbortSignal) {
   )
 }
 
-export async function fetchStudioOrders(signal?: AbortSignal): Promise<StudioOrder[]> {
-  const result = await bffRequest<{ orders: StudioOrder[] }>('/account/api/studio-orders', { signal })
+export async function fetchStudioOrdersPage(
+  signal?: AbortSignal,
+  fetchImpl?: typeof fetch
+): Promise<PreviewStudioOrdersResponse> {
+  const result = await bffRequest<{
+    orders: StudioOrder[]
+    count?: number
+    empty_reason?: 'missing_customer_email'
+  }>('/account/api/studio-orders', { signal, fetchImpl })
   if (!Array.isArray(result.orders)) throw new Error('Invalid studio orders response')
-  return result.orders
+  return {
+    orders: result.orders,
+    count: typeof result.count === 'number' ? result.count : result.orders.length,
+    ...(result.empty_reason === 'missing_customer_email'
+      ? { empty_reason: 'missing_customer_email' as const }
+      : {}),
+  }
+}
+
+export async function fetchStudioOrders(
+  signal?: AbortSignal,
+  fetchImpl?: typeof fetch
+): Promise<StudioOrder[]> {
+  const page = await fetchStudioOrdersPage(signal, fetchImpl)
+  return page.orders
 }
 
 export async function fetchBffCustomOrders(

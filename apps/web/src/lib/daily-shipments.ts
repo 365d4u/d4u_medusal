@@ -11,6 +11,7 @@ import {
   MAX_TIMELINE_QUERY_LENGTH,
   filterDailyShipments,
   findShipmentByHash,
+  recentShipments,
   toShipmentAnchorId,
   type DailyShipmentFilter,
   type DailyShipmentItem,
@@ -591,6 +592,27 @@ export function queryDailyShipmentsPage(
   }
 }
 
+// 24 cards at 9s each. Keep the shared, sorted timeline cache intact so
+// anchors, pagination and the lightbox still have every original media item.
+const TOAST_LIMIT = 24
+const TOAST_MAX_BYTES = 24 * 1024
+
+export function buildToastPayload(shipments: readonly DailyShipmentItem[], now: number): DailyShipmentsPayload {
+  const items: DailyShipmentsPayload['items'] = []
+  let bytes = Buffer.byteLength('{"items":[]}')
+  for (const shipment of recentShipments(shipments, now)) {
+    const { id, anchorId, timestampMs, status, customerMasked, coverImageUrl, hasVideo } = shipment
+    const item = { id, anchorId, timestampMs, status, customerMasked, coverImageUrl, hasVideo }
+    // A signed URL can be arbitrarily long. Never truncate a link or send a partial record.
+    const size = Buffer.byteLength(JSON.stringify(item)) + (items.length ? 1 : 0)
+    if (bytes + size > TOAST_MAX_BYTES) continue
+    items.push(item)
+    bytes += size
+    if (items.length === TOAST_LIMIT) break
+  }
+  return { items }
+}
+
 /**
  * Read-only public BFF handler for `GET /shop/api/daily-shipments`.
  * Intentionally ignores incoming Cookie / Authorization headers and returns
@@ -601,7 +623,7 @@ export async function handleDailyShipmentsQuery(
   options: FetchDailyShipmentsOptions = {}
 ): Promise<Response> {
   const items = await fetchDailyShipments(options)
-  const payload: DailyShipmentsPayload = { items }
+  const payload = buildToastPayload(items, options.nowMs ?? Date.now())
 
   return new Response(JSON.stringify(payload), {
     status: 200,

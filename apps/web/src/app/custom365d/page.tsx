@@ -46,6 +46,8 @@ export default function Custom365dNoticePage() {
         {SHOW_RETURNING_CUSTOMER_GIFT_OFFER ? (
           <figure className="mx-auto mt-4 max-w-[620px] md:mt-5">
             <img
+              loading="lazy"
+              decoding="async"
               src="/images/custom365d-cross.webp"
               width={1002}
               height={1002}

@@ -1,3 +1,4 @@
+import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import type { ReactNode } from 'react'
 import { AlertTriangle, Info, Sparkles } from 'lucide-react'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
@@ -123,11 +124,12 @@ export function EditorialVideoFigure({
 
   return (
     <figure className="my-6 overflow-hidden rounded-2xl border border-[#E5E5E5] bg-[#0B0B0B]">
-      <video
+      <DeferredVideo
         controls
         playsInline
-        preload="metadata"
         src={safeSrc}
+        width={540}
+        height={960}
         className="w-full max-h-[520px] block bg-black"
       />
       {caption ? (

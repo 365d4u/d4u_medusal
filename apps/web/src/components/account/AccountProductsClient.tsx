@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { ArrowRight, Package, RefreshCw } from 'lucide-react'
-import { fetchStudioOrders, type StudioOrder } from '@/lib/account-api'
+import { ArrowRight, ChevronRight, Package, ReceiptText, RefreshCw } from 'lucide-react'
+import { fetchStudioOrdersPage, type StudioOrder } from '@/lib/account-api'
+import { toSafePreviewMediaUrl } from '@/lib/preview-orders-path'
 import { StoreApiError } from '@/lib/store-api'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
@@ -11,49 +12,74 @@ import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { MoneyText } from '@/components/ui/MoneyText'
 import { AccountShell, type AccountShellContext } from './AccountShell'
+import { useOrderReadContext } from './OrderReadContext'
 
 const PAGE_SIZE = 20
 
-function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
+function StudioOrderList({
+  orders,
+  buildDetailHref,
+  isPreview,
+}: {
+  orders: StudioOrder[]
+  buildDetailHref: (orderNo: string) => string
+  isPreview: boolean
+}) {
   const [visible, setVisible] = useState(PAGE_SIZE)
   return (
     <section aria-label="Products" className="space-y-4">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5">
+      <div
+        className={
+          isPreview
+            ? 'grid grid-cols-1 md:grid-cols-2 gap-5'
+            : 'grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5'
+        }
+      >
         {orders.slice(0, visible).map((order) => (
           <Link
             key={order.order_no}
-            href={'/account/custom-orders/studio/' + encodeURIComponent(order.order_no)}
+            href={buildDetailHref(order.order_no)}
             prefetch={false}
-            data-testid="studio-product-card"
-            className="group flex min-w-0 flex-col gap-4 rounded-2xl md:rounded-xl border border-[#E5E2DC] md:border-[#E5E5E5] bg-white p-4 sm:p-5 no-underline text-[#0B0B0B] transition-colors hover:border-[#0B0B0B] md:hover:border-[#999] focus-visible:outline-2 focus-visible:outline-offset-2"
+            data-testid={`studio-order-card-${order.order_no}`}
+            data-studio-product-card="true"
+            className={
+              isPreview
+                ? 'group flex min-w-0 flex-col gap-4 rounded-xl border border-[#E5E5E5] bg-white p-5 transition-colors hover:border-[#999] focus-visible:outline-2 focus-visible:outline-offset-2'
+                : 'group flex min-w-0 flex-col gap-4 max-md:rounded-2xl md:rounded-xl max-md:border-[#E5E2DC] md:border-[#E5E5E5] border bg-white max-md:p-4 md:p-5 max-md:no-underline max-md:text-[#0B0B0B] transition-colors max-md:hover:border-[#0B0B0B] md:hover:border-[#999] focus-visible:outline-2 focus-visible:outline-offset-2'
+            }
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold tracking-wider text-[#59554E] break-all tabular-nums">
+              <span className="text-xs font-semibold tracking-wider text-[#595959] break-all tabular-nums">
                 Order #{order.order_no}
               </span>
               {order.status && <Badge variant="neutral">{order.status}</Badge>}
             </div>
-            <div className="flex items-center gap-3.5 sm:gap-4">
+            <div className="flex items-center gap-4">
               {order.preview_url && (
                 /* eslint-disable-next-line @next/next/no-img-element */
                 <img
+                  decoding="async"
                   src={order.preview_url}
                   alt=""
                   loading="lazy"
                   referrerPolicy="no-referrer"
-                  className="h-20 w-20 shrink-0 rounded-xl border border-[#EFECE6] bg-[#F7F6F3] object-cover"
+                  className={
+                    isPreview
+                      ? 'h-20 w-20 shrink-0 rounded-lg object-cover'
+                      : 'h-20 w-20 shrink-0 max-md:rounded-xl md:rounded-lg max-md:border max-md:border-[#EFECE6] max-md:bg-[#F7F6F3] object-cover'
+                  }
                 />
               )}
               <div className="min-w-0 space-y-1.5">
-                <h2 className="m-0 text-[15px] sm:text-base font-semibold leading-snug text-[#0B0B0B] break-words">
+                <h2 className="text-base font-semibold break-words">
                   {order.title || 'Custom jewelry'}
                 </h2>
                 {order.total_cents !== null && order.total_cents > 0 && (
-                  <p className="m-0 text-sm text-[#59554E] tabular-nums">
+                  <p className="text-sm text-[#595959]">
                     {order.paid_cents !== null ? (
                       <>
                         Paid{' '}
-                        <strong className="text-[#0B0B0B]">
+                        <strong className="text-[#0D0D0D]">
                           <MoneyText cents={order.paid_cents} />
                         </strong>{' '}
                         of{' '}
@@ -66,7 +92,13 @@ function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
                 )}
               </div>
             </div>
-            <span className="mt-auto flex items-center justify-end gap-1.5 border-t border-[#F3F1EC] pt-3 md:border-t-0 md:pt-0 text-[13.5px] md:text-sm font-semibold md:font-medium text-[#0B0B0B] group-hover:underline">
+            <span
+              className={
+                isPreview
+                  ? 'mt-auto flex items-center justify-end gap-2 text-sm font-medium group-hover:underline'
+                  : 'mt-auto flex items-center justify-end gap-2 max-md:border-t max-md:border-[#F3F1EC] max-md:pt-3 text-sm max-md:font-semibold md:font-medium group-hover:underline'
+              }
+            >
               View details <ArrowRight aria-hidden size={15} />
             </span>
           </Link>
@@ -85,9 +117,13 @@ function StudioOrderList({ orders }: { orders: StudioOrder[] }) {
   )
 }
 
-function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
+export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, redirectToLogin } = ctx
+  const readCtx = useOrderReadContext()
+  const isPreview = readCtx.readOnlyPreview
+  const previewFetchImpl = readCtx.fetchImpl
   const [studioOrders, setStudioOrders] = useState<StudioOrder[]>([])
+  const [emptyReason, setEmptyReason] = useState<'missing_customer_email' | null>(null)
   const [studioLoading, setStudioLoading] = useState(true)
   const [studioError, setStudioError] = useState<string | null>(null)
   const [studioRefresh, setStudioRefresh] = useState(0)
@@ -97,14 +133,35 @@ function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
     const { signal } = controller
     setStudioLoading(true)
     setStudioError(null)
+    setEmptyReason(null)
     setStudioOrders([])
-    fetchStudioOrders(signal)
-      .then((rows) => {
-        if (!signal.aborted) setStudioOrders(rows)
+    fetchStudioOrdersPage(signal, previewFetchImpl)
+      .then((page) => {
+        if (signal.aborted) return
+        const sanitizedRows = isPreview
+          ? page.orders.map((order) => ({
+              ...order,
+              preview_url: toSafePreviewMediaUrl(order.preview_url),
+            }))
+          : page.orders
+        setStudioOrders(sanitizedRows)
+        setEmptyReason(
+          page.empty_reason === 'missing_customer_email'
+            ? 'missing_customer_email'
+            : null
+        )
       })
       .catch((err) => {
         if (signal.aborted) return
-        if (err instanceof StoreApiError && err.status === 401) {
+        if (
+          err instanceof StoreApiError &&
+          (err.status === 401 || (isPreview && err.status === 403))
+        ) {
+          if (isPreview) {
+            setStudioOrders([])
+            readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
+            return
+          }
           redirectToLogin('expired')
           return
         }
@@ -117,8 +174,16 @@ function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
           )
         } else if (err instanceof StoreApiError && err.status === 409) {
           setStudioError(
-            'Please contact us to confirm which products belong to your account.'
+            isPreview
+              ? 'Multiple Flow customer profiles matched this email address. Please confirm ownership in Flow before sharing.'
+              : 'Please contact us to confirm which products belong to your account.'
           )
+        } else if (
+          err instanceof StoreApiError &&
+          err.status === 404 &&
+          err.code === 'CUSTOMER_NOT_FOUND'
+        ) {
+          setStudioError('Customer record is no longer available.')
         } else {
           setStudioError(
             'We couldn’t load your products. Select Refresh to try again.'
@@ -129,17 +194,89 @@ function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
         if (!signal.aborted) setStudioLoading(false)
       })
     return () => controller.abort()
-  }, [customer.id, redirectToLogin, studioRefresh])
+  }, [customer.id, isPreview, previewFetchImpl, readCtx, redirectToLogin, studioRefresh])
+
+  const buildDetailHref = (orderNo: string) =>
+    readCtx.buildOrderHref
+      ? readCtx.buildOrderHref({ kind: 'studio-detail', orderNo })
+      : '/account/custom-orders/studio/' + encodeURIComponent(orderNo)
+
+  const allOrdersHref = readCtx.buildOrderHref
+    ? readCtx.buildOrderHref({ kind: 'all' })
+    : '/account/orders'
+
+  // Strict preview isolation: keep 100% baseline layout inside Admin read-only preview iframe.
+  if (isPreview) {
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">
+            Products
+          </h1>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={studioLoading}
+            onClick={() => setStudioRefresh((n) => n + 1)}
+          >
+            Refresh
+          </Button>
+        </div>
+        {studioError ? (
+          <Alert variant="warning">{studioError}</Alert>
+        ) : studioLoading ? (
+          <p role="status">Loading products…</p>
+        ) : studioOrders.length ? (
+          <StudioOrderList
+            orders={studioOrders}
+            buildDetailHref={buildDetailHref}
+            isPreview
+          />
+        ) : emptyReason === 'missing_customer_email' ? (
+          <Card
+            padding="lg"
+            data-testid="preview-products-missing-email"
+            className="border-[#E5E2DC] bg-[#F7F6F3] text-center space-y-3"
+          >
+            <p className="text-sm font-semibold text-[#0B0B0B]">
+              No customer email on file
+            </p>
+            <p className="mx-auto max-w-md text-xs leading-relaxed text-[#595959]">
+              Flow Products are matched by customer email. This customer does not
+              have a valid email address, so no Flow studio works were queried.
+            </p>
+            <div className="pt-1">
+              <Link
+                href={allOrdersHref}
+                prefetch={false}
+                className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+              >
+                View All Orders
+              </Link>
+            </div>
+          </Card>
+        ) : (
+          <Card
+            padding="lg"
+            data-testid="products-empty-state"
+            className="text-center text-sm"
+          >
+            No products yet.
+          </Card>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div
       data-testid="account-products-root"
       className="min-w-0 bg-white md:space-y-5"
     >
-      {/* Mobile (< 768px) Compact Solid Header | Desktop (>= 768px) Classic Heading */}
-      <div className="flex items-center justify-between gap-3 border-b border-[#E5E2DC] bg-white px-4 py-3 md:border-b-0 md:px-0 md:py-0">
+      {/* Mobile (< 768px) Compact Solid Header | Desktop (>= 768px) Exact Baseline Heading (36px) */}
+      <div className="flex items-center justify-between gap-3 max-md:border-b max-md:border-[#E5E2DC] max-md:bg-white max-md:px-4 max-md:py-3">
         <div className="min-w-0">
-          <h1 className="m-0 text-[18px] font-bold leading-tight tracking-[-0.02em] text-[#0B0B0B] md:font-serif-luxury md:text-3xl lg:text-4xl md:font-semibold">
+          <h1 className="m-0 max-md:text-[18px] max-md:font-bold max-md:leading-tight max-md:tracking-[-0.02em] max-md:text-[#0B0B0B] md:font-serif-luxury md:text-4xl md:font-semibold md:text-[#0D0D0D]">
             Products
           </h1>
           <p
@@ -177,36 +314,100 @@ function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
         </div>
       </div>
 
+      {/* Desktop (>= 768px) exact Item 472 link */}
+      <Link
+        href="/account/custom-orders"
+        prefetch={false}
+        className="hidden md:inline-flex items-center gap-2 text-sm font-semibold underline underline-offset-4"
+      >
+        View custom orders, deposits and design progress{' '}
+        <ArrowRight size={16} aria-hidden="true" />
+      </Link>
+
       {/* Content body with generous mobile bottom clearance above floating 5-tab bar */}
-      <div className="px-4 pt-4 pb-[calc(116px+env(safe-area-inset-bottom,0px))] md:px-0 md:pt-0 md:pb-0">
+      <div className="max-md:px-4 max-md:pt-4 max-md:pb-[calc(116px+env(safe-area-inset-bottom,0px))] max-md:space-y-4">
         {studioError ? (
           <Alert variant="warning">{studioError}</Alert>
         ) : studioLoading ? (
-          <p role="status" className="text-sm text-[#595959]">
-            Loading products…
-          </p>
+          <p role="status">Loading products…</p>
         ) : studioOrders.length ? (
-          <StudioOrderList orders={studioOrders} />
+          <StudioOrderList
+            orders={studioOrders}
+            buildDetailHref={buildDetailHref}
+            isPreview={false}
+          />
         ) : (
           <Card
             padding="lg"
-            className="rounded-2xl md:rounded-xl border-[#E5E2DC] bg-[#F7F6F3] md:bg-white text-center text-sm space-y-2"
+            data-testid="products-empty-state"
+            className="max-md:rounded-2xl max-md:border-[#E5E2DC] max-md:bg-[#F7F6F3] text-center text-sm max-md:space-y-2"
           >
             <span className="mx-auto inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B] md:hidden">
               <Package size={18} aria-hidden />
             </span>
-            <p className="m-0 font-medium text-[#0B0B0B]">No products yet.</p>
+            <p className="m-0 max-md:font-medium max-md:text-[#0B0B0B]">
+              No products yet.
+            </p>
           </Card>
         )}
+
+        {/* Mobile (< 768px) restrained secondary links so standard-order & payment-link customers stay 1-tap reachable */}
+        <div
+          data-testid="mobile-products-orders-links"
+          className="overflow-hidden rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] divide-y divide-[#EAE6DF] md:hidden"
+        >
+          <Link
+            href={allOrdersHref}
+            prefetch={false}
+            data-testid="mobile-products-standard-orders-link"
+            className="group flex items-center gap-3 px-4 py-3 text-left no-underline transition-colors hover:bg-[#EFECE6]"
+          >
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-white text-[#0B0B0B]">
+              <ReceiptText className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13.5px] font-semibold leading-tight text-[#0B0B0B]">
+                Standard Orders &amp; Payment Links
+              </span>
+              <span className="mt-0.5 block truncate text-[11.5px] text-[#6E6A63]">
+                Track regular orders, invoices &amp; balances
+              </span>
+            </span>
+            <ChevronRight
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-[#8C8881] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#0B0B0B]"
+              strokeWidth={2}
+            />
+          </Link>
+
+          <Link
+            href="/account/custom-orders"
+            prefetch={false}
+            data-testid="mobile-products-custom-orders-link"
+            className="group flex items-center justify-between gap-3 px-4 py-3 text-left no-underline transition-colors hover:bg-[#EFECE6]"
+          >
+            <span className="min-w-0 flex-1 text-[13px] font-medium text-[#3E3B36]">
+              View custom orders, deposits &amp; design progress
+            </span>
+            <ChevronRight
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-[#8C8881] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#0B0B0B]"
+              strokeWidth={2}
+            />
+          </Link>
+        </div>
       </div>
     </div>
   )
 }
 
-export function AccountProductsClient() {
+export function AccountProductsClient({ ctx }: { ctx?: AccountShellContext } = {}) {
+  if (ctx) {
+    return <ProductsContent ctx={ctx} />
+  }
   return (
     <AccountShell activeTab="products" hideMobileChrome>
-      {(ctx) => <ProductsContent ctx={ctx} />}
+      {(shellCtx) => <ProductsContent ctx={shellCtx} />}
     </AccountShell>
   )
 }

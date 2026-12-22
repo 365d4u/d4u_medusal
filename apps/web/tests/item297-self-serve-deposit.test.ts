@@ -869,7 +869,7 @@ describe('Item 297 Wave 2 Lane A: BFF Route Security & Contract (`handleSelfServ
   })
 })
 
-describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDPs, login gate, brief modal, retries, 409/429/401, 2x DPR screenshots)', () => {
+describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDPs, member and guest checkout, brief modal, retries, 409/429/401, 2x DPR screenshots)', () => {
   let upstream: Server | null = null
   let nextProc: ChildProcess | null = null
   let browser: Browser | null = null
@@ -1138,7 +1138,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
         return
       }
 
-      if (url.pathname === '/store/custom-orders/self-serve-deposit' && req.method === 'POST') {
+      if (['/store/custom-orders/self-serve-deposit', '/store/guest-deposits'].includes(url.pathname) && req.method === 'POST') {
         const body = await readJsonBody(req)
         const idempotencyHeader =
           typeof req.headers['idempotency-key'] === 'string'
@@ -1147,7 +1147,10 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
         const auth = req.headers.authorization ?? null
         depositRequests.push({ idempotencyHeader, body, auth })
 
-        if (depositBehavior === 'unauthorized_401' || auth !== 'Bearer at_item297_valid') {
+        if (url.pathname === '/store/guest-deposits') {
+          assert.match(String(req.headers['x-d4u-deposit-session']), /^[\w-]{43}$/)
+          assert.equal(auth, null)
+        } else if (depositBehavior === 'unauthorized_401' || auth !== 'Bearer at_item297_valid') {
           res.statusCode = 401
           res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Sign-in required' }))
           return
@@ -1689,42 +1692,43 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     await page!.keyboard.press('Escape')
   })
 
-  it('redirects logged-out customers cleanly to /account/login?next=%2Fproduct%2F... and returns back to the product page after sign-in', async () => {
+  it('lets guests start with email and reach their new card without signing in', async () => {
     const p = page!
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
-
-    // Click primary Pay Deposit CTA while logged out
     await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    await p.waitForURL((u) => u.pathname === '/account/login')
-
-    const loginUrl = new URL(p.url())
-    assert.equal(loginUrl.pathname, '/account/login')
-    assert.equal(
-      loginUrl.searchParams.get('next'),
-      '/product/bespoke-diamond-lion-medallion'
-    )
-    assert.equal(p.url().includes(VALID_CARD_TOKEN), false)
-    assert.equal(p.url().includes('/pay/'), false)
+    const email = p.getByTestId('self-serve-deposit-modal').getByLabel('Email address', { exact: true })
+    await email.fill('invalid')
+    await p.getByTestId('self-serve-deposit-submit').click()
+    await p.getByText('Enter a valid email address to continue.').waitFor()
     assert.equal(depositRequests.length, 0)
+    await email.fill('Guest@Example.Test')
+    await p.getByTestId('self-serve-deposit-submit').click()
+    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    assert.equal(depositRequests.length, 1)
+    assert.equal(depositRequests[0].auth, null)
+    assert.equal(depositRequests[0].body.email, 'guest@example.test')
+    const cookie = (await p.context().cookies()).find(c => c.name === 'd4u_guest_deposit')
+    assert.equal(cookie?.path, '/pay/api/self-serve-deposit')
+    assert.equal(cookie?.httpOnly, true)
+    assert.equal(cookie?.sameSite, 'Lax')
+  })
 
-    // Displays calm deposit login notice on email step
-    const notice = p.getByTestId('auth-notice')
-    await notice.waitFor({ state: 'visible' })
-    assert.match(
-      (await notice.textContent()) ?? '',
-      /Sign in to start your custom design deposit/i
-    )
-
-    // Sign in with email + password -> lands cleanly back on the product page
-    await p.locator('input[type="email"]').fill('collector@365d4u.test')
-    await p.getByRole('button', { name: 'Sign in with password' }).click()
-    await p.locator('input[type="password"]').waitFor({ state: 'visible' })
-    await p.locator('input[type="password"]').fill('LuxuryGold2026!')
-    await p.locator('button[type="submit"]').click()
-    await p.waitForURL(
-      (u) => u.pathname === '/product/bespoke-diamond-lion-medallion'
-    )
-    await p.getByTestId('pdp-self-serve-deposit-cta').waitFor({ state: 'visible' })
+  it('allows a signed-out member to continue the same brief as a guest after a 401', async () => {
+    const p = page!
+    await setLoggedInCookies(p)
+    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+    depositBehavior = 'unauthorized_401'
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    const modal = p.getByTestId('self-serve-deposit-modal')
+    await modal.locator('textarea').fill('A brushed finish')
+    await p.getByTestId('self-serve-deposit-submit').click()
+    await p.getByRole('button', { name: 'Continue as a guest' }).click()
+    await modal.getByLabel('Email address', { exact: true }).fill('guest@example.test')
+    await p.getByTestId('self-serve-deposit-submit').click()
+    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    assert.equal(depositRequests.at(-1)?.auth, null)
+    assert.equal(depositRequests.at(-1)?.body.notes, 'A brushed finish')
+    assert.notEqual(depositRequests.at(-1)?.idempotencyHeader, depositRequests[0].idempotencyHeader)
   })
 
   it('opens solid-white brief modal for signed-in buyer, validates brief, preserves Idempotency-Key across 500 retry, prevents double-click duplicates, and navigates to verified /pay/<token>', async () => {
@@ -1810,7 +1814,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     )
   })
 
-  it('handles 409 disabled fallback cleanly (offers Request a Custom Quote), 429 rate-limit Retry-After, and mid-session 401 redirect', async () => {
+  it('handles 409 disabled fallback cleanly (offers Request a Custom Quote), 429 rate-limit Retry-After, and mid-session 401 choices', async () => {
     const p = page!
     await setLoggedInCookies(p)
 
@@ -1849,11 +1853,13 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     assert.match((await err429.textContent()) ?? '', /wait \d+ seconds/i)
     await p.getByTestId('self-serve-deposit-close').click()
 
-    // 3. Mid-session 401 on submit -> redirects cleanly to /account/login?next=%2Fproduct%2F...
+    // 3. An expired member can choose whether to sign in again.
     depositBehavior = 'unauthorized_401'
     await p.getByTestId('pdp-self-serve-deposit-cta').click()
     await p.getByTestId('self-serve-deposit-modal').waitFor({ state: 'visible' })
     await p.getByTestId('self-serve-deposit-submit').click()
+    await p.getByRole('button', { name: 'Continue as a guest' }).waitFor()
+    await p.getByRole('button', { name: 'Sign in again' }).click()
     await p.waitForURL((u) => u.pathname === '/account/login')
     const redirectUrl = new URL(p.url())
     assert.equal(

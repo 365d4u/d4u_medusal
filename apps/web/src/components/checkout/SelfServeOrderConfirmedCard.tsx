@@ -53,11 +53,9 @@ export function SelfServeOrderConfirmedCard({
   const paymentMethodLabel = receipt.payment_method?.trim()
     ? formatPaymentMethodLabel(receipt.payment_method)
     : null
-  const receiptEmail =
-    receipt.receipt_email?.trim() ||
-    receipt.masked_customer_email?.trim() ||
-    fallbackMaskedEmail?.trim() ||
-    null
+  const receiptEmail = [receipt.masked_customer_email, fallbackMaskedEmail]
+    .map((value) => value?.trim())
+    .find((value) => value && /^[^@\s]\*{3}@[^@\s]+$/.test(value))
 
   const subtitle =
     variant === 'reopen'
@@ -189,8 +187,11 @@ export function SelfServeOrderConfirmedCard({
         </p>
       </div>
 
+      <p className="m-0 text-center text-sm text-[#595959]">
+        Sign in with the same email and a 6-digit code to see your design previews and track your order.
+      </p>
       <div className="flex flex-wrap justify-center gap-3 pt-1">
-        <ButtonLink href="/account/custom-orders" variant="primary" size="md">
+        <ButtonLink href="/account/products" prefetch={false} variant="primary" size="md">
           Track My Custom Order
         </ButtonLink>
         <ButtonLink href="/" variant="secondary" size="md" prefetch={false}>

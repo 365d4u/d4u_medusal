@@ -117,6 +117,7 @@ export function PreviewOrdersHandshakeClient({
       consumedRef.current = true
       stopPolling()
       const code = data.code
+      const verifiedParentOrigin = event.origin
 
       try {
         targetParent.postMessage(
@@ -124,7 +125,7 @@ export function PreviewOrdersHandshakeClient({
             type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.ACK,
             nonce,
           },
-          event.origin
+          verifiedParentOrigin
         )
       } catch {
         // Non-fatal ack failure.
@@ -170,7 +171,10 @@ export function PreviewOrdersHandshakeClient({
             notifyParentExpired('error')
             return
           }
-          setPreviewSessionMetadata(session)
+          setPreviewSessionMetadata(session, {
+            nonce,
+            parentOrigin: isEmbedded && !isPopup ? verifiedParentOrigin : null,
+          })
           router.replace(`${PREVIEW_ORDERS_ROOT}/${encodeURIComponent(session.view_id)}`)
         })
         .catch(() => {

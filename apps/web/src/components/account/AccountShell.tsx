@@ -147,6 +147,7 @@ export interface AccountShellFrameProps {
   onSignOut?: () => void
   previewMode?: boolean
   onPreviewNavBlocked?: (label: string) => void
+  previewNavHrefs?: Partial<Record<AccountTabKey, string>>
   hideMobileChrome?: boolean
   children: ReactNode
 }
@@ -164,27 +165,30 @@ export function AccountShellFrame({
   onSignOut,
   previewMode = false,
   onPreviewNavBlocked,
+  previewNavHrefs,
   hideMobileChrome = false,
   children,
 }: AccountShellFrameProps) {
   const displayName = getCustomerDisplayName(customer)
   const initials = getCustomerInitials(customer)
   const previewBlockedTitle = previewMode ? '仅支持订单只读预览' : undefined
+  // Strictly gate mobile standalone chrome hiding to real storefront sessions (never Admin preview).
+  const effectiveHideMobileChrome = !previewMode && hideMobileChrome
 
   return (
     <PageContainer
       maskSensitiveContent
       className={
-        hideMobileChrome
-          ? '!px-0 !py-0 md:!px-6 md:!py-12 lg:!px-8'
+        effectiveHideMobileChrome
+          ? 'max-md:!px-0 max-md:!py-0'
           : undefined
       }
     >
-      {/* Mobile Header + Horizontal Scrollable Tab Bar (hidden < 768px on standalone mobile Message viewport) */}
+      {/* Mobile Header + Horizontal Scrollable Tab Bar (strictly untouched in previewMode and >= 768px) */}
       <div
         data-testid="account-mobile-chrome"
         className={
-          hideMobileChrome
+          effectiveHideMobileChrome
             ? 'hidden md:block lg:hidden mb-6 space-y-4'
             : 'lg:hidden mb-6 space-y-4'
         }
@@ -226,24 +230,26 @@ export function AccountShellFrame({
           className={
             previewMode
               ? 'flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1'
-              : 'flex flex-wrap items-center gap-2 md:flex-nowrap md:overflow-x-auto pb-1'
+              : 'flex flex-wrap items-center gap-2 pb-1 md:flex-nowrap md:overflow-x-auto md:-mx-1 md:px-1'
           }
         >
           {NAV_ITEMS.map((item) => {
             const isActive = item.key === activeTab
+            const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
+            const isBlockedInPreview = previewMode && !previewHref
             const ownedByMobileTabBar =
               !previewMode &&
               (item.key === 'products' || item.key === 'chat-history')
             return (
               <Link
                 key={item.key}
-                href={item.href}
+                href={previewHref ?? item.href}
                 prefetch={previewMode ? false : undefined}
                 aria-current={isActive ? 'page' : undefined}
-                title={previewBlockedTitle}
+                title={isBlockedInPreview ? previewBlockedTitle : undefined}
                 data-account-mobile-nav-key={item.key}
                 onClick={
-                  previewMode
+                  isBlockedInPreview
                     ? (e) => {
                         e.preventDefault()
                         onPreviewNavBlocked?.(item.label)
@@ -255,7 +261,9 @@ export function AccountShellFrame({
                 } items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
                   isActive
                     ? 'bg-[#0D0D0D] text-white'
-                    : 'border border-[#E5E2DC] bg-white text-[#595959] hover:text-[#0D0D0D] hover:border-[#0D0D0D]'
+                    : previewMode
+                      ? 'border border-[#E5E5E5] bg-white text-[#595959] hover:text-[#0D0D0D] hover:border-[#0D0D0D]'
+                      : 'border border-[#E5E2DC] md:border-[#E5E5E5] bg-white text-[#595959] hover:text-[#0D0D0D] hover:border-[#0D0D0D]'
                 }`}
               >
                 {!previewMode && item.key === 'overview' ? (
@@ -298,15 +306,17 @@ export function AccountShellFrame({
           <nav aria-label="Account navigation" className="space-y-1">
             {NAV_ITEMS.map((item) => {
               const isActive = item.key === activeTab
+              const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
+              const isBlockedInPreview = previewMode && !previewHref
               return (
                 <Link
                   key={item.key}
-                  href={item.href}
+                  href={previewHref ?? item.href}
                   prefetch={previewMode ? false : undefined}
                   aria-current={isActive ? 'page' : undefined}
-                  title={previewBlockedTitle}
+                  title={isBlockedInPreview ? previewBlockedTitle : undefined}
                   onClick={
-                    previewMode
+                    isBlockedInPreview
                       ? (e) => {
                           e.preventDefault()
                           onPreviewNavBlocked?.(item.label)

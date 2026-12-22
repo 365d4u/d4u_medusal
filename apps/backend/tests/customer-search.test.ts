@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { searchCustomers } from '../src/lib/customer-search'
-import { allowsStaffRequest, authorizedOrderKinds, type StaffGrant } from '../src/lib/staff-access'
+import { allowsStaffRequest, authorizedOrderKinds, previewPermissions, type StaffGrant } from '../src/lib/staff-access'
 import { readOrderCenter } from '../src/modules/customization/order-center'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import { fixture } from './customization-fixture'
@@ -24,6 +24,9 @@ test('exact customer tools permissions and URL redaction', () => {
   assert.equal(allowsStaffRequest({...all,pages:['orders']},'POST',issue),false)
   assert.deepEqual(authorizedOrderKinds({...grant(),super_admin:true}),['standard','custom','invoice'])
   assert.deepEqual(authorizedOrderKinds({...all,enabled:false}),[])
+  assert.equal(previewPermissions({...grant(),pages:[],super_admin:true}).allowed_studio_orders,true)
+  assert.equal(previewPermissions({...all,enabled:false,super_admin:true}).allowed_studio_orders,false)
+  assert.equal(previewPermissions({...all,pages:['custom-orders']}).allowed_studio_orders,false)
   assert.equal(redactWooUrl(search+'?q=private%40example.org'),search)
   const exchange = '/api/internal/storefront-preview/exchange'
   assert.equal(redactWooUrl(exchange+'?code=secret'),exchange)
@@ -99,9 +102,11 @@ test('customer search in PostgreSQL with real Order Center visibility', async t 
     const result = await find('',grant())
     assert.deepEqual(result.authorized_order_kinds,[])
     assert.equal(result.can_preview_orders,false)
+    assert.equal(result.allowed_studio_orders,false)
     assert.ok(result.customers.every(c => c.order_count === null))
     for (const access of [grant('orders'),grant('custom-orders'),grant('invoices'),all]) {
       const result = await find('',access)
+      assert.equal(result.allowed_studio_orders,access.pages.includes('custom-orders'))
       for (const c of result.customers) {
         const page = await readOrderCenter(pg,{customerId:c.id,kinds:result.authorized_order_kinds,finance:false},{limit:20,offset:0})
         assert.ok('count' in page)

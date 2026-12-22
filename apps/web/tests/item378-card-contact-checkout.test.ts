@@ -1,3 +1,4 @@
+import { inspectDraft } from './checkout-draft-assertions.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -853,6 +854,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     origin = `http://${HOST}:${port}`
     await new Promise<void>((resolveClose) => probe.close(() => resolveClose()))
 
+    env.APP_ORIGIN = origin
+    env.STOREFRONT_COOKIE_SECRET = 'item464-local-test-cookie-secret-only'
     nextProc = spawn(process.execPath, [cli, 'start', '-H', HOST, '-p', String(port)], {
       cwd,
       env,
@@ -904,10 +907,11 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     pageErrors.length = 0
     authProbes.length = 0
 
-    page = await browser!.newPage({
+    const context = await browser!.newContext({
       baseURL: origin,
       viewport: { width: 1440, height: 900 },
     })
+    page = await context.newPage()
     page.setDefaultTimeout(7000)
     page.on('pageerror', (err) => pageErrors.push(err.message))
     page.on('console', (msg) => {
@@ -938,7 +942,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
   })
 
   afterEach(async () => {
-    await page?.close()
+    await page?.context().close()
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`)
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
     assert.deepEqual(authProbes, [], 'Card checkout must never probe /account/api/auth/session')
@@ -1143,6 +1147,33 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     })
     assert.ok(mobileMetrics.summaryY < mobileMetrics.formY, 'Order summary must render above form on 390px mobile')
     assert.equal(mobileMetrics.overflowX, false)
+  })
+
+  it('checks guest contact against the public mask and handles a same-mask mismatch without probing an account', async () => {
+    const token = 'tok_item472_guest'
+    state.cards.set(token, {
+      card_no: 'CC-472-GUEST', status: 'open', effective_status: 'open', currency_code: 'usd',
+      requires_matching_email: true, masked_customer_email: 'g***@example.test',
+      total_amount_cents: 10000, suggested_total_cents: 10000, receipt: null,
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      ocean_over_limit: false, ocean_exempt: false, payment_policy: FIVE_CHANNEL_POLICY,
+      items: [DEPOSIT_ITEM],
+    })
+    state.intentReplies.set(token, [{ status: 400, body: { code: 'DEPOSIT_EMAIL_MISMATCH', message: 'Invalid email' } }])
+    await page.goto(`/pay/${token}`)
+    const pay = page.getByTestId('card-pay-button')
+    await pay.waitFor()
+    await fillDelivery({ email: 'another@example.test' })
+    await pay.click()
+    assert.match(await page.locator('#card-email-error').innerText(), /same email you entered for your deposit/)
+    assert.equal(state.intentCalls.length, 0)
+
+    await page.fill('#card-email', 'guess@example.test')
+    await pay.click()
+    assert.match(await page.locator('#card-error-message').innerText(), /start again from the product page/)
+    assert.equal(state.intentCalls.length, 1)
+    assert.deepEqual(consoleErrors, ['Failed to load resource: the server responded with a status of 400 (Bad Request)'])
+    consoleErrors.length = 0
   })
 
   it('gates all five channels including deposits and missing US ZIP on Pay/Enter before requests or redirects', async () => {
@@ -1406,6 +1437,57 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal('email' in (body.billing_address as Record<string, unknown>), false)
   })
 
+  it('Item 464 restores a verified cancelled card once, scoped to the submitting tab, including separate billing', async () => {
+    const token = 'tok_item464_card_cancel'
+    const ref = 'rt_item464paypal000000000000000000000000001'
+    const provider = 'https://www.sandbox.paypal.com/checkoutnow?token=item464'
+    state.cards.set(token, {
+      card_no: 'CC-464', status: 'open', effective_status: 'open', currency_code: 'usd',
+      total_amount_cents: 10000, suggested_total_cents: 10000, expires_at: null,
+      ocean_over_limit: false, ocean_exempt: false, payment_policy: FIVE_CHANNEL_POLICY,
+      items: [DEPOSIT_ITEM], receipt: null,
+    })
+    state.intentReplies.set(token, [{ status: 201, body: {
+      id: 'pi_464', intent_no: 'ci_464', return_ref: ref, status: 'pending_gateway',
+      amount_cents: 10000, currency_code: 'usd', payment_provider: 'paypal_ppcp',
+      expires_at: '2099-12-31T00:00:00.000Z', session: { approval_url: provider },
+    } }])
+    state.returnReplies.set(ref, { status: 200, body: { status: 'cancelled' } })
+    await page.route(provider, route => route.fulfill({ contentType: 'text/html', body: '<h1>Outside checkout</h1>' }))
+    const link = '/pay/' + token
+    await page.goto(link)
+    await page.getByTestId('card-payment-method-paypal_ppcp').click()
+    await fillDelivery()
+    await page.getByTestId('card-same-billing-address').uncheck()
+    await fillSeparateBilling()
+    const response = page.waitForResponse(r => r.url().endsWith('/pay/api/checkout-draft'))
+    await page.getByTestId('card-pay-button').click()
+    await page.waitForURL(provider)
+    assert.equal((await response).status(), 200)
+    const cookie = (await page.context().cookies()).find(c => c.name.includes('checkout_draft'))
+    assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'Lax')
+    assert.equal(cookie.path, '/pay/api/checkout-draft')
+    assert.doesNotMatch(cookie.value, /Casey|payer|Seattle|Fifth|2065550123/)
+    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065550123|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
+    const other = await page.context().newPage()
+    await other.goto(link)
+    assert.equal(await other.inputValue('#card-email'), '')
+    await other.close()
+    await page.goto(link)
+    assert.equal(await page.inputValue('#card-email'), 'payer.378@example.test')
+    assert.equal(await page.inputValue('#card-shipping-first-name'), 'Casey')
+    assert.equal(await page.inputValue('#card-shipping-phone'), '2065550123')
+    assert.equal(await page.inputValue('#card-shipping-address-1'), '3 Main St')
+    assert.equal(await page.inputValue('#card-billing-address-1'), '725 Fifth Avenue')
+    assert.equal(await page.inputValue('#card-billing-first-name'), 'Morgan')
+    assert.equal((await page.context().cookies()).some(c => c.name.includes('checkout_draft')), false)
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('d4u_checkout_draft_v1')), null)
+    await page.reload()
+    assert.equal(await page.inputValue('#card-email'), '')
+    assert.equal(await page.inputValue('#card-shipping-phone'), '')
+    assert.equal(state.intentCalls.length, 1)
+  })
+
   it('rotates idempotency keys on contact edits & 409 conflicts, keeps raw PII out of storage/tracking/masked receipts', async () => {
     const token = 'tok_item378_privacy_01'
     const returnRef = 'rt_item378privacy00000000000000000000000001'
@@ -1600,7 +1682,6 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     const returnRef = 'rt_item444selfserve000000000000000000000001'
     const selfServeReceipt: PaymentCardReceipt = {
       is_self_serve_deposit: true,
-      receipt_email: 'marcus.chen@example.com',
       amount_cents: 3000,
       currency_code: 'usd',
       payment_method: 'paypal_ppcp',
@@ -1686,7 +1767,9 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
         )
 
         const trackLink = card.getByRole('link', { name: 'Track My Custom Order' })
-        assert.equal(await trackLink.getAttribute('href'), '/account/custom-orders')
+        assert.equal(await trackLink.getAttribute('href'), '/account/products')
+        assert.match(bodyText, /same email and a 6-digit code/)
+        assert.doesNotMatch(bodyText,/marcus\.chen@example\.com/)
         const shopLink = card.getByRole('link', { name: 'Continue Shopping' })
         assert.equal(await shopLink.getAttribute('href'), '/')
 
@@ -1712,21 +1795,21 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       'return-settled-receipt',
       'return-receipt-total',
       'A confirmation email with next steps is on its way.',
-      'marcus.chen@example.com'
+      'm***@example.com'
     )
     await assertConfirmedReceipt(
       `/pay/${token}`,
       'card-paid-receipt',
       'card-receipt-settled-total',
       'This payment link has already been paid in full.',
-      'marcus.chen@example.com'
+      'm***@example.com'
     )
 
-    // Verify long plaintext email wraps cleanly without horizontal overflow on 393px mobile
-    const longEmail = 'alexandra.montgomery.smith@fine-jewelry-collector.example.com'
+    // Verify long masked email wraps cleanly without horizontal overflow on 393px mobile
+    const longEmail = 'a***@fine-jewelry-collector.example.com'
     state.cards.set(token, {
       ...state.cards.get(token)!,
-      receipt: { ...selfServeReceipt, receipt_email: longEmail },
+      receipt: { ...selfServeReceipt, masked_customer_email: longEmail },
     })
     await assertConfirmedReceipt(
       `/pay/${token}`,
@@ -1736,10 +1819,10 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       longEmail
     )
 
-    // Verify graceful fallback to masked_customer_email when receipt_email is absent
+    // Ignore any old server's plaintext field
     state.cards.set(token, {
       ...state.cards.get(token)!,
-      receipt: { ...selfServeReceipt, receipt_email: null },
+      receipt: Object.assign({}, selfServeReceipt, { receipt_email: 'marcus.chen@example.com' }),
     })
     await assertConfirmedReceipt(
       `/pay/${token}`,

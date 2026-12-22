@@ -1,4 +1,5 @@
 import type { OrderKind } from '@d4u/contracts/order-center'
+import { studioOrderNumber } from '@d4u/contracts/studio-order'
 import { getPublicStorefrontUrl } from './bff/config'
 
 export const DEFAULT_PRODUCTION_STOREFRONT_ORIGIN = 'https://www.365d4u.com'
@@ -9,9 +10,38 @@ export const STOREFRONT_PREVIEW_MESSAGE_TYPES = {
   CODE: 'd4u.storefront_preview.code',
   ACK: 'd4u.storefront_preview.ack',
   EXPIRED: 'd4u.storefront_preview.expired',
+  ROUTE: 'd4u.storefront_preview.route',
+  NAVIGATE: 'd4u.storefront_preview.navigate',
 } as const
 
+export type StorefrontPreviewRouteKind =
+  | 'products'
+  | 'studio-detail'
+  | 'orders'
+  | 'custom-orders'
+  | 'custom-detail'
+
+export type StorefrontPreviewNavigateTarget = 'products' | 'orders'
+
+export interface StorefrontPreviewRoutePayload {
+  viewId: string
+  routeKind: StorefrontPreviewRouteKind
+  storefrontPath: string
+  allowedStudioOrders?: boolean
+}
+
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
+const VIEW_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
+const CUSTOM_DETAIL_PATH_PATTERN = /^\/account\/custom-orders\/[A-Za-z0-9_-]{1,128}$/
+const STUDIO_DETAIL_PATH_PREFIX = '/account/custom-orders/studio/'
+
+const ALLOWED_ROUTE_KINDS: ReadonlySet<StorefrontPreviewRouteKind> = new Set([
+  'products',
+  'studio-detail',
+  'orders',
+  'custom-orders',
+  'custom-detail',
+])
 
 export interface StorefrontPreviewOriginTarget {
   origin: string
@@ -41,8 +71,61 @@ export function resolveStorefrontPreviewTarget(
   }
 }
 
+export function resolveStorefrontDisplayOrigin(previewOrigin: string): string {
+  try {
+    const parsed = new URL(previewOrigin)
+    const host = parsed.hostname.toLowerCase()
+    const isLoopback =
+      host === 'localhost' || host === '127.0.0.1' || host === '[::1]'
+    if (parsed.protocol === 'https:' && !isLoopback) {
+      return parsed.origin
+    }
+  } catch {
+    // Fall back to canonical public storefront origin.
+  }
+  return DEFAULT_PRODUCTION_STOREFRONT_ORIGIN
+}
+
 export function isValidPreviewHandshakeNonce(value: unknown): value is string {
   return typeof value === 'string' && NONCE_PATTERN.test(value)
+}
+
+export function isValidPreviewViewId(value: unknown): value is string {
+  return typeof value === 'string' && VIEW_ID_PATTERN.test(value)
+}
+
+export function isValidSyncedStorefrontPath(
+  routeKind: StorefrontPreviewRouteKind,
+  value: unknown
+): value is string {
+  if (typeof value !== 'string') return false
+  if (
+    !value ||
+    value.length > 320 ||
+    value.includes('?') ||
+    value.includes('#') ||
+    value.includes('..') ||
+    value.includes('//') ||
+    /[\x00-\x1f\x7f\\]/.test(value)
+  ) {
+    return false
+  }
+  if (routeKind === 'products') return value === '/account/products'
+  if (routeKind === 'orders') return value === '/account/orders'
+  if (routeKind === 'custom-orders') return value === '/account/custom-orders'
+  if (routeKind === 'custom-detail') return CUSTOM_DETAIL_PATH_PATTERN.test(value)
+  if (routeKind === 'studio-detail') {
+    if (!value.startsWith(STUDIO_DETAIL_PATH_PREFIX)) return false
+    const encodedSegment = value.slice(STUDIO_DETAIL_PATH_PREFIX.length)
+    if (!encodedSegment || encodedSegment.includes('/')) return false
+    try {
+      const decoded = decodeURIComponent(encodedSegment)
+      return studioOrderNumber.test(decoded) && encodeURIComponent(decoded) === encodedSegment
+    } catch {
+      return false
+    }
+  }
+  return false
 }
 
 export function parseStorefrontPreviewReadyMessage(
@@ -88,6 +171,83 @@ export function parseStorefrontPreviewExpiredMessage(
   const reason =
     data.reason === 'forbidden' || data.reason === 'error' ? data.reason : 'expired'
   return { reason }
+}
+
+export function parseStorefrontPreviewRouteMessage(
+  event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+  expectedOrigin: string,
+  expectedSource: MessageEventSource | null,
+  expectedNonce: string | null,
+  expectedViewId?: string | null
+): StorefrontPreviewRoutePayload | null {
+  if (!expectedSource || !expectedNonce || event.source !== expectedSource) return null
+  if (event.origin !== expectedOrigin) return null
+  const data = event.data as Record<string, unknown> | null | undefined
+  if (!data || typeof data !== 'object') return null
+  if (data.type !== STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE) return null
+  if (data.nonce !== expectedNonce) return null
+  if (!isValidPreviewViewId(data.viewId)) return null
+  if (expectedViewId && data.viewId !== expectedViewId) return null
+
+  const routeKind = data.routeKind as StorefrontPreviewRouteKind
+  if (!ALLOWED_ROUTE_KINDS.has(routeKind)) return null
+  if (!isValidSyncedStorefrontPath(routeKind, data.storefrontPath)) return null
+
+  return {
+    viewId: data.viewId,
+    routeKind,
+    storefrontPath: data.storefrontPath,
+    ...(typeof data.allowedStudioOrders === 'boolean'
+      ? { allowedStudioOrders: data.allowedStudioOrders }
+      : {}),
+  }
+}
+
+export function buildStorefrontPreviewNavigateMessage(params: {
+  nonce: string
+  viewId: string
+  target: StorefrontPreviewNavigateTarget
+}) {
+  return {
+    type: STOREFRONT_PREVIEW_MESSAGE_TYPES.NAVIGATE,
+    nonce: params.nonce,
+    viewId: params.viewId,
+    target: params.target,
+  } as const
+}
+
+export function defaultPreviewRouteForAccess(allowedStudioOrders: boolean): {
+  routeKind: StorefrontPreviewRouteKind
+  storefrontPath: string
+} {
+  return allowedStudioOrders
+    ? { routeKind: 'products', storefrontPath: '/account/products' }
+    : { routeKind: 'orders', storefrontPath: '/account/orders' }
+}
+
+export function formatStorefrontPreviewRouteLabel(
+  routeKind: StorefrontPreviewRouteKind,
+  locale: 'zh-CN' | 'en'
+): string {
+  if (routeKind === 'products') {
+    return locale === 'en'
+      ? 'Account → Products (Flow)'
+      : '个人中心 → Products（Flow 作品）'
+  }
+  if (routeKind === 'studio-detail') {
+    return locale === 'en'
+      ? 'Flow 6-Stage Detail'
+      : 'Flow 作品六阶段详情'
+  }
+  if (routeKind === 'orders') {
+    return locale === 'en'
+      ? 'Order Center → All Orders'
+      : '本地订单中心 → All Orders'
+  }
+  if (routeKind === 'custom-orders') {
+    return locale === 'en' ? 'Local Custom Orders' : '本地定制单列表'
+  }
+  return locale === 'en' ? 'Local Custom Order Detail' : '本地定制单详情'
 }
 
 export function formatAuthorizedOrderKindsScope(

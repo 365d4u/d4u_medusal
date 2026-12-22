@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import type { VerifiedReviewItem } from '@/lib/storefront-api'
+import { REVIEW_SIZES } from '@/lib/responsive-images'
 import {
   filterDisplayableReviews,
   formatRelativeReviewDate,
@@ -94,6 +95,7 @@ function ViewportAutoPlayVideo({
         const entry = entries[0]
         if (!entry) return
         if (entry.isIntersecting) {
+          if (video.getAttribute('src') !== src) video.src = src
           const playPromise = video.play()
           if (playPromise && typeof playPromise.catch === 'function') {
             playPromise.catch(() => {
@@ -111,6 +113,8 @@ function ViewportAutoPlayVideo({
     return () => {
       observer.disconnect()
       video.pause()
+      video.removeAttribute('src')
+      video.load()
     }
   }, [src])
 
@@ -125,6 +129,7 @@ function ViewportAutoPlayVideo({
       {poster ? (
         <SafeMediaImage
           src={poster}
+          sizes={REVIEW_SIZES}
           alt=""
           aria-hidden="true"
           loading="lazy"
@@ -146,14 +151,13 @@ function ViewportAutoPlayVideo({
         </div>
       )}
 
+      {/* The lazy poster underneath avoids a second download of the full-size image. */}
       <video
         ref={videoRef}
-        src={src}
-        poster={poster}
         muted
         loop
         playsInline
-        preload="metadata"
+        preload="none"
         aria-label={ariaLabel}
         onLoadedData={(e) => markReadyIfDecoded(e.currentTarget)}
         onPlaying={(e) => markReadyIfDecoded(e.currentTarget)}
@@ -296,6 +300,7 @@ export function VerifiedReviewsGallery({ reviews }: VerifiedReviewsGalleryProps)
                           {mediaKind === 'image' ? (
                             <SafeMediaImage
                               src={review.mediaUrl}
+                              sizes={REVIEW_SIZES}
                               alt={`Customer review photo by ${review.reviewerName}`}
                               loading="lazy"
                               className="w-full h-full object-cover block transition-transform duration-300 ease-out group-hover/media:scale-[1.03]"
@@ -410,6 +415,7 @@ export function VerifiedReviewsGallery({ reviews }: VerifiedReviewsGalleryProps)
                 <div className="md:col-span-7 bg-[#0B0B0B] flex items-center justify-center min-h-[280px] sm:min-h-[420px] p-2 sm:p-4">
                   {selectedReview.mediaType === 'video' ? (
                     <video
+                      preload="none"
                       src={selectedReview.mediaUrl}
                       poster={selectedReview.previewImageUrl ?? undefined}
                       controls
@@ -421,7 +427,7 @@ export function VerifiedReviewsGallery({ reviews }: VerifiedReviewsGalleryProps)
                     <SafeMediaImage
                       src={selectedReview.mediaUrl}
                       alt={`Customer review photo by ${selectedReview.reviewerName}`}
-                      loading="eager"
+                      loading="lazy"
                       className="max-h-[72vh] w-full object-contain block"
                     />
                   )}

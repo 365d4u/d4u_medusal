@@ -5,6 +5,8 @@ import type { OrderKind } from '@/lib/order-center-api'
 
 export type PreviewOrderRouteTarget =
   | { kind: 'all' }
+  | { kind: 'products' }
+  | { kind: 'studio-detail'; orderNo: string }
   | { kind: 'custom-list' }
   | { kind: 'custom-detail'; customOrderId: string }
 
@@ -12,6 +14,7 @@ export interface OrderReadContextValue {
   readOnlyPreview: boolean
   fetchImpl?: typeof fetch
   authorizedOrderKinds?: readonly OrderKind[]
+  allowedStudioOrders?: boolean
   buildOrderHref?: (target: PreviewOrderRouteTarget) => string
   navigateToCustomOrder?: (customOrderId: string) => void
   onPreviewAuthError?: (status: 401 | 403, code?: string) => void

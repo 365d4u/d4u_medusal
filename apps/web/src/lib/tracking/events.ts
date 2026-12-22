@@ -417,6 +417,24 @@ export function trackNewsletterSignup() {
     isolated_attribution: true })
 }
 
+export interface ProductReviewContext {
+  productId: string
+  pageType: 'pdp_standard' | 'pdp_custom' | 'pdp'
+}
+
+export function trackProductReview(
+  input: ProductReviewContext & { rating: number; hasMedia: boolean },
+  options?: TrackDispatchOptions
+) {
+  return track({
+    event_name: 'custom_comment',
+    metadata: { product_id: input.productId, page_type: input.pageType },
+    properties: { rating: input.rating, has_media: input.hasMedia },
+    dedup_key: `custom_comment:${input.productId}`,
+    dedup_window_ms: 2_000,
+  }, options)
+}
+
 export function trackAddPaymentInfo(input: {
   amountCents: number | null
   currency: string

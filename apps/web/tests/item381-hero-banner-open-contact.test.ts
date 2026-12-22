@@ -591,7 +591,9 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     )
 
     await page.goto('/', { waitUntil: 'networkidle' })
-    await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
+    // On mobile (< 768px) TabBar pages, the centered Message tab replaces the legacy collapsed bubble;
+    // tapping Slide 2 (/contact#open-contact) still opens the floating contact panel cleanly.
+    await page.getByTestId('mobile-tab-message').waitFor({ state: 'visible' })
 
     // Roll to Slide 2 (/contact#open-contact)
     await activateHeroSlide(page, 2)

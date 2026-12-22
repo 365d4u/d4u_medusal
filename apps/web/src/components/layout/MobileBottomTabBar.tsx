@@ -24,13 +24,12 @@ import {
   useIsCrispEnabled,
 } from '@/components/chat/CrispChatProvider'
 import { MobileMessageGuestSheet } from '@/components/layout/MobileMessageGuestSheet'
-import type { AccountCustomerProfile } from '@/lib/account-api'
-import { attachLocalCartAfterLogin } from '@/lib/cart-api'
 import {
-  invalidateFeedbackSessionCache,
-  probeFeedbackSession,
-  subscribeSessionChangesWithCache,
-} from '@/lib/feedback-auth-session'
+  fetchAccountSession,
+  getAccountAuthEpoch,
+  type AccountCustomerProfile,
+} from '@/lib/account-api'
+import { attachLocalCartAfterLogin } from '@/lib/cart-api'
 import {
   notifyContactMenuOpened,
   subscribeContactMenuOpened,
@@ -45,7 +44,15 @@ import {
   normalizeMobileTabPathname,
   resolveMobileBottomTabBarVisibility,
 } from '@/lib/mobile-tabbar'
-import { trackOpenContactWidget } from '@/lib/tracking'
+import {
+  createOtpCooldownState,
+  type OtpCooldownState,
+} from '@/lib/otp-cooldown-state'
+import { subscribeSessionChanges } from '@/lib/store-api'
+import {
+  navigateRespectingPrivacyBoundary,
+  trackOpenContactWidget,
+} from '@/lib/tracking'
 
 function isUnmodifiedPrimaryClick(
   event: MouseEvent<HTMLAnchorElement>
@@ -80,10 +87,12 @@ function smoothScrollToTop(): void {
  * - Strictly opaque solid surfaces with zero glassmorphism.
  * - 5 symmetric items: Home · Bag · [Message] · Products · Me.
  * - Center `Message` medallion features a raised obsidian disc with 3px pure-white inner
- *   ring + 1.5px champagne-gold ring (`#C5A059`) and gold indicator dot.
- * - Authenticated tap on `Message` navigates directly to `/account/chat-history`; guest tap
- *   opens Layout 2 Contact us + direct email verification sheet with on-demand session
- *   verification (zero idle `/account/api/auth/session` probes on page load).
+ *   ring + 1.5px champagne-gold ring (`#C5A059`), gold indicator dot, and distinct
+ *   current-page state (`aria-current="page"` + active halo/indicator) on `/account/chat-history`.
+ * - Strictly viewport-gated (< 768px) and isolated from shared `feedback-auth-session` so
+ *   desktop (>= 768px) and PDP/review components experience zero interference.
+ * - Crosses public -> private `/account/chat-history` boundary via `navigateRespectingPrivacyBoundary`
+ *   so zero sensitive URL history entries occur while Clarity / d4uPixel is active.
  */
 export function MobileBottomTabBar() {
   const pathname = usePathname()
@@ -94,12 +103,17 @@ export function MobileBottomTabBar() {
   const unreadCount = isCrispEnabled ? rawUnreadCount : 0
 
   const [mounted, setMounted] = useState(false)
+  const [isMobileViewport, setIsMobileViewport] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [guestSheetOpen, setGuestSheetOpen] = useState(false)
   const [checkingMessageSession, setCheckingMessageSession] = useState(false)
+  const [otpState, setOtpState] = useState<OtpCooldownState>(() =>
+    createOtpCooldownState()
+  )
 
   const messageButtonRef = useRef<HTMLButtonElement | null>(null)
-  const messageTapInFlightRef = useRef(false)
+  const messageOpSeqRef = useRef(0)
+  const messageProbeControllerRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
   const wasSheetOpenRef = useRef(false)
   const sheetId = useId()
@@ -107,6 +121,7 @@ export function MobileBottomTabBar() {
   useEffect(() => {
     mountedRef.current = true
     setMounted(true)
+
     const syncBrowserPath = () => {
       if (typeof window !== 'undefined') {
         setBrowserPathname(window.location.pathname)
@@ -114,9 +129,30 @@ export function MobileBottomTabBar() {
     }
     syncBrowserPath()
     window.addEventListener('popstate', syncBrowserPath)
+
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(max-width: 767px)')
+        : null
+    const syncViewport = () => {
+      setIsMobileViewport(mql ? mql.matches : false)
+    }
+    syncViewport()
+    mql?.addEventListener('change', syncViewport)
+
     return () => {
       mountedRef.current = false
+      messageOpSeqRef.current += 1
+      messageProbeControllerRef.current?.abort()
+      messageProbeControllerRef.current = null
       window.removeEventListener('popstate', syncBrowserPath)
+      mql?.removeEventListener('change', syncViewport)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setBrowserPathname(window.location.pathname)
     }
   }, [pathname])
 
@@ -124,51 +160,57 @@ export function MobileBottomTabBar() {
   const effectivePathname =
     normalizedRouterPathname && normalizedRouterPathname !== '/_not-found'
       ? normalizedRouterPathname
-      : browserPathname
+      : normalizeMobileTabPathname(browserPathname)
 
   const visible =
-    mounted && resolveMobileBottomTabBarVisibility(pathname, browserPathname)
+    mounted &&
+    isMobileViewport &&
+    resolveMobileBottomTabBarVisibility(pathname, browserPathname)
 
-  // Close guest popup cleanly on route change and invalidate stale auth cache
-  // so logins completed on /account/login or external redirects are recognized immediately.
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
+  const effectivePathnameRef = useRef(effectivePathname)
+  effectivePathnameRef.current = effectivePathname
+
+  const cancelPendingMessageOps = useCallback(() => {
+    messageOpSeqRef.current += 1
+    messageProbeControllerRef.current?.abort()
+    messageProbeControllerRef.current = null
+    if (mountedRef.current) {
+      setCheckingMessageSession(false)
+    }
+  }, [])
+
+  // Cancel any in-flight Message check/post-login redirect and close guest sheet when route or visibility changes.
   useEffect(() => {
+    cancelPendingMessageOps()
     setGuestSheetOpen(false)
-    invalidateFeedbackSessionCache()
-  }, [pathname])
+  }, [pathname, visible, cancelPendingMessageOps])
 
-  // Close guest popup if another contact menu opens (e.g. HeroBanner -> FloatingContactWidget)
+  // Subscribe to contact menu bus and session changes strictly while visible on mobile (< 768px).
+  // Never registers focus/visibility listeners and never touches shared feedback-auth-session.
   useEffect(() => {
-    return subscribeContactMenuOpened('mobile_tabbar_message', () => {
-      setGuestSheetOpen(false)
-    })
-  }, [])
+    if (!visible) return
 
-  // Keep auth awareness synchronized across same-tab/cross-tab logins, focus, and visibility changes
-  // without issuing idle /account/api/auth/session probes on anonymous storefront pages.
-  useEffect(() => {
-    const unsubscribeSession = subscribeSessionChangesWithCache(() => {
-      if (!mountedRef.current) return
-      setGuestSheetOpen(false)
-    })
-    const handleFocusOrVisible = () => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'hidden'
-      ) {
-        return
+    const unsubscribeContact = subscribeContactMenuOpened(
+      'mobile_tabbar_message',
+      () => {
+        setGuestSheetOpen(false)
       }
-      invalidateFeedbackSessionCache()
-    }
-    window.addEventListener('focus', handleFocusOrVisible)
-    document.addEventListener('visibilitychange', handleFocusOrVisible)
+    )
+    const unsubscribeSession = subscribeSessionChanges(() => {
+      if (!mountedRef.current) return
+      cancelPendingMessageOps()
+      setGuestSheetOpen(false)
+      setOtpState(createOtpCooldownState())
+    })
     return () => {
+      unsubscribeContact()
       unsubscribeSession()
-      window.removeEventListener('focus', handleFocusOrVisible)
-      document.removeEventListener('visibilitychange', handleFocusOrVisible)
     }
-  }, [])
+  }, [visible, cancelPendingMessageOps])
 
-  // Item 455 analytics contract: fire OpenContactWidget (widget_open) strictly on closed -> open
+  // Item 455 analytics contract: fire OpenContactWidget (widget_open) strictly on closed -> open while visible
   useEffect(() => {
     const opening = guestSheetOpen && !wasSheetOpenRef.current
     wasSheetOpenRef.current = guestSheetOpen
@@ -176,6 +218,18 @@ export function MobileBottomTabBar() {
       trackOpenContactWidget('widget_open')
     }
   }, [guestSheetOpen, visible])
+
+  const navigateToChatHistory = useCallback(
+    (refreshOnSpa = false) => {
+      navigateRespectingPrivacyBoundary(MOBILE_TABBAR_MESSAGE_HREF, (href) => {
+        router.push(href)
+        if (refreshOnSpa) {
+          router.refresh()
+        }
+      })
+    },
+    [router]
+  )
 
   const closeGuestSheet = useCallback((restoreFocus = false) => {
     setGuestSheetOpen(false)
@@ -191,80 +245,129 @@ export function MobileBottomTabBar() {
       closeGuestSheet(true)
       return
     }
-    if (normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_MESSAGE_HREF) {
+    if (
+      normalizeMobileTabPathname(effectivePathnameRef.current) ===
+      MOBILE_TABBAR_MESSAGE_HREF
+    ) {
       smoothScrollToTop()
       return
     }
-    if (messageTapInFlightRef.current) return
+    if (checkingMessageSession || !visibleRef.current) return
 
-    messageTapInFlightRef.current = true
+    messageProbeControllerRef.current?.abort()
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null
+    messageProbeControllerRef.current = controller
+
+    const opSeq = ++messageOpSeqRef.current
+    const startPath = effectivePathnameRef.current
+    const startAuthEpoch = getAccountAuthEpoch()
+
+    const isCurrentOp = () =>
+      mountedRef.current &&
+      visibleRef.current &&
+      messageOpSeqRef.current === opSeq &&
+      effectivePathnameRef.current === startPath &&
+      getAccountAuthEpoch() === startAuthEpoch &&
+      !(controller?.signal.aborted ?? false)
+
     setCheckingMessageSession(true)
     try {
-      // Always verify live session state on user tap so customers who signed in via
-      // /account/login, Google OAuth, another tab, or the in-sheet flow go straight to /account/chat-history.
-      const result = await probeFeedbackSession({ force: true })
-      if (!mountedRef.current) return
-      if (result.status === 'authenticated') {
+      // Isolated fresh session check (does NOT touch or abort shared feedback-auth-session).
+      const session = await fetchAccountSession(
+        undefined,
+        controller ? { signal: controller.signal } : undefined
+      )
+      if (!isCurrentOp()) return
+
+      if (session.authenticated && session.customer) {
         setGuestSheetOpen(false)
         cart?.setDrawerOpen(false)
-        router.push(MOBILE_TABBAR_MESSAGE_HREF)
+        navigateToChatHistory(false)
         return
       }
-      cart?.setDrawerOpen(false)
-      notifyContactMenuOpened('mobile_tabbar_message')
-      setGuestSheetOpen(true)
+
+      if (session.authenticated === false) {
+        cart?.setDrawerOpen(false)
+        notifyContactMenuOpened('mobile_tabbar_message')
+        setGuestSheetOpen(true)
+      }
     } catch {
-      if (!mountedRef.current) return
-      cart?.setDrawerOpen(false)
-      notifyContactMenuOpened('mobile_tabbar_message')
-      setGuestSheetOpen(true)
+      // Network/abort failure is NOT a confirmed guest session: unlock so user can retry cleanly
+      // without opening the guest contact sheet or firing OpenContactWidget.
     } finally {
-      messageTapInFlightRef.current = false
-      if (mountedRef.current) {
+      if (messageProbeControllerRef.current === controller) {
+        messageProbeControllerRef.current = null
+      }
+      if (mountedRef.current && messageOpSeqRef.current === opSeq) {
         setCheckingMessageSession(false)
       }
     }
-  }, [cart, closeGuestSheet, effectivePathname, guestSheetOpen, router])
+  }, [
+    cart,
+    checkingMessageSession,
+    closeGuestSheet,
+    guestSheetOpen,
+    navigateToChatHistory,
+  ])
 
   const handleGuestAuthenticated = useCallback(
     async (_customer: AccountCustomerProfile) => {
-      invalidateFeedbackSessionCache()
-      if (cart) {
+      const opSeq = ++messageOpSeqRef.current
+      const startPath = effectivePathnameRef.current
+      const authEpochAfterLogin = getAccountAuthEpoch()
+      const cartEpoch = cart ? cart.beginCartWrite() : null
+
+      const sessionOrRouteChanged = () =>
+        !mountedRef.current ||
+        !visibleRef.current ||
+        messageOpSeqRef.current !== opSeq ||
+        effectivePathnameRef.current !== startPath ||
+        getAccountAuthEpoch() !== authEpochAfterLogin ||
+        (cart !== null &&
+          cartEpoch !== null &&
+          cart.getSessionEpoch() !== cartEpoch)
+
+      if (cart && cartEpoch !== null) {
         try {
-          const epoch = cart.beginCartWrite()
-          const sessionChanged = () => cart.getSessionEpoch() !== epoch
           await attachLocalCartAfterLogin({
             nextPath: MOBILE_TABBAR_MESSAGE_HREF,
-            sessionChanged,
-            setCartDirect: (nextCart) => cart.setCartDirect(nextCart, epoch),
+            sessionChanged: () =>
+              cart.getSessionEpoch() !== cartEpoch ||
+              getAccountAuthEpoch() !== authEpochAfterLogin,
+            setCartDirect: (nextCart) => cart.setCartDirect(nextCart, cartEpoch),
             refreshCart: cart.refreshCart,
             clearCartLocal: (reason) =>
               reason === 'conflict'
-                ? cart.setCartDirect(null, epoch)
+                ? cart.setCartDirect(null, cartEpoch)
                 : cart.clearCartLocal(),
           })
         } catch {
-          // Do not block post-login chat history redirect on cart sync errors.
+          // Do not block post-login chat history redirect on non-fatal cart sync errors.
         }
       }
-      if (!mountedRef.current) return
+
+      if (sessionOrRouteChanged()) return
       setGuestSheetOpen(false)
-      router.push(MOBILE_TABBAR_MESSAGE_HREF)
-      router.refresh()
+      navigateToChatHistory(true)
     },
-    [cart, router]
+    [cart, navigateToChatHistory]
   )
 
   if (!visible) return null
 
   const itemCount = cart?.itemCount ?? 0
   const bagOpen = Boolean(cart?.drawerOpen)
+  const isOnChatHistoryRoute =
+    normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_MESSAGE_HREF
+  const isMessageCurrent = isOnChatHistoryRoute && !guestSheetOpen
   const activeTab = getActiveMobileTabId(effectivePathname, {
     bagOpen,
     messageMenuOpen: guestSheetOpen,
   })
 
   const handleHomeClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    cancelPendingMessageOps()
     setGuestSheetOpen(false)
     if (
       activeTab === 'home' &&
@@ -277,6 +380,7 @@ export function MobileBottomTabBar() {
   }
 
   const handleBagClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    cancelPendingMessageOps()
     setGuestSheetOpen(false)
     cart?.setDrawerOpen(false)
     if (
@@ -290,6 +394,7 @@ export function MobileBottomTabBar() {
   }
 
   const handleProductsClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    cancelPendingMessageOps()
     setGuestSheetOpen(false)
     if (
       normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_ORDERS_HREF &&
@@ -302,6 +407,7 @@ export function MobileBottomTabBar() {
   }
 
   const handleMeClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    cancelPendingMessageOps()
     setGuestSheetOpen(false)
     if (
       normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_ME_HREF &&
@@ -318,6 +424,8 @@ export function MobileBottomTabBar() {
       {guestSheetOpen ? (
         <MobileMessageGuestSheet
           id={sheetId}
+          otpState={otpState}
+          setOtpState={setOtpState}
           onClose={closeGuestSheet}
           onAuthenticated={handleGuestAuthenticated}
         />
@@ -421,19 +529,23 @@ export function MobileBottomTabBar() {
                   ? `Message (${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'})`
                   : 'Message'
             }
-            aria-expanded={guestSheetOpen}
-            aria-haspopup="dialog"
+            aria-current={isMessageCurrent ? 'page' : undefined}
+            aria-expanded={isOnChatHistoryRoute ? undefined : guestSheetOpen}
+            aria-haspopup={isOnChatHistoryRoute ? undefined : 'dialog'}
             aria-controls={guestSheetOpen ? sheetId : undefined}
             aria-busy={checkingMessageSession || undefined}
             data-testid="mobile-tab-message"
             data-active={activeTab === 'message' ? 'true' : 'false'}
+            data-current-page={isMessageCurrent ? 'true' : 'false'}
             className="group -mt-[22px] flex flex-col items-center justify-end gap-[3px] bg-transparent p-0 focus-visible:outline-none cursor-pointer"
           >
             <span
               data-testid="mobile-tab-message-medallion"
-              className={`relative inline-flex h-[46px] w-[46px] items-center justify-center rounded-full border-[3px] border-white bg-[#0B0B0B] text-white shadow-[0_8px_20px_rgba(11,11,11,0.22),0_0_0_1.5px_#C5A059] transition-transform duration-150 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[#0B0B0B] group-focus-visible:ring-offset-2 ${
-                checkingMessageSession ? 'opacity-85' : ''
-              }`}
+              className={`relative inline-flex h-[46px] w-[46px] items-center justify-center rounded-full border-[3px] border-white bg-[#0B0B0B] transition-transform duration-150 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[#0B0B0B] group-focus-visible:ring-offset-2 ${
+                isMessageCurrent
+                  ? 'text-[#F6E7C1] shadow-[0_10px_24px_rgba(197,160,89,0.34),0_0_0_2.5px_#C5A059]'
+                  : 'text-white shadow-[0_8px_20px_rgba(11,11,11,0.22),0_0_0_1.5px_#C5A059]'
+              } ${checkingMessageSession ? 'opacity-85' : ''}`}
             >
               {guestSheetOpen ? (
                 <X
@@ -447,8 +559,10 @@ export function MobileBottomTabBar() {
                   <MessageCircle
                     aria-hidden="true"
                     data-testid="mobile-tab-message-icon"
-                    className="h-[20px] w-[20px] shrink-0 text-white"
-                    strokeWidth={1.95}
+                    className={`h-[20px] w-[20px] shrink-0 ${
+                      isMessageCurrent ? 'text-[#F6E7C1]' : 'text-white'
+                    }`}
+                    strokeWidth={isMessageCurrent ? 2.2 : 1.95}
                   />
                   {unreadCount > 0 ? (
                     <span
@@ -462,15 +576,30 @@ export function MobileBottomTabBar() {
                     <span
                       data-testid="mobile-tab-message-gold-dot"
                       aria-hidden="true"
-                      className="pointer-events-none absolute top-[4px] right-[4px] h-[6.5px] w-[6.5px] rounded-full border-[1.25px] border-[#0B0B0B] bg-[#C5A059]"
+                      className={`pointer-events-none absolute top-[4px] right-[4px] rounded-full border-[1.25px] border-[#0B0B0B] bg-[#C5A059] ${
+                        isMessageCurrent ? 'h-[7.5px] w-[7.5px]' : 'h-[6.5px] w-[6.5px]'
+                      }`}
                     />
                   )}
                 </>
               )}
             </span>
-            <span className="whitespace-nowrap text-[10px] font-bold leading-none tracking-[0.01em] text-[#0B0B0B]">
+            <span
+              className={`whitespace-nowrap text-[10px] leading-none tracking-[0.01em] ${
+                isMessageCurrent || guestSheetOpen
+                  ? 'font-bold text-[#0B0B0B]'
+                  : 'font-semibold text-[#59554E]'
+              }`}
+            >
               Message
             </span>
+            {isMessageCurrent ? (
+              <span
+                aria-hidden="true"
+                data-testid="mobile-tab-message-active-indicator"
+                className="mt-[1px] h-[2px] w-4 rounded-full bg-[#C5A059]"
+              />
+            ) : null}
           </button>
 
           {/* Right 1: Products */}

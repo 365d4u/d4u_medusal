@@ -5,6 +5,7 @@ import {
 import {
   GA4_ONLY_EVENTS,
   isContactWidgetMetadata,
+  metaProductContentId,
   type DispatchedWebEvent,
   type Ga4AdapterConfig,
   type WebTrackingAdapter,
@@ -846,6 +847,24 @@ export function mapWebEventToGa4(
 
     case 'newsletter_signup':
       return { name: 'newsletter_signup', params: baseParams }
+    case 'custom_comment': {
+      const productId = metaProductContentId(event.metadata.product_id)
+      const { rating, has_media } = event.properties
+      const reviewPage = pageType === 'pdp_standard' || pageType === 'pdp_custom' ? pageType : 'pdp'
+      return {
+        name: 'custom_comment',
+        params: {
+          ...baseParams,
+          page_type: reviewPage,
+          ...(productId && { item_id: productId }),
+          ...(reviewPage === 'pdp_standard' && { pricing_mode: 'standard' }),
+          ...(reviewPage === 'pdp_custom' && { pricing_mode: 'custom_quote' }),
+          ...(typeof rating === 'number' && Number.isInteger(rating) && rating >= 1 && rating <= 5
+            ? { rating } : {}),
+          ...(typeof has_media === 'boolean' && { has_media }),
+        },
+      }
+    }
     case 'add_payment_info':
       return { name: 'add_payment_info', params: { ...baseParams, currency,
         ...(eventValue !== undefined && { value: eventValue }) } }

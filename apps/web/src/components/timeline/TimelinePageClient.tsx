@@ -1,5 +1,6 @@
 'use client'
 
+import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -189,9 +190,9 @@ function TimelineOrderCard({
               >
                 {mediaItem.type === 'video' ? (
                   <>
-                    <video
+                    <DeferredVideo
                       src={mediaItem.url}
-                      preload="metadata"
+                      poster={item.coverImageUrl ?? undefined}
                       muted
                       playsInline
                       tabIndex={-1}
@@ -1066,6 +1067,7 @@ export function TimelinePageClient({
                 <div className="flex min-h-[260px] sm:min-h-[400px] max-h-[72vh] items-center justify-center bg-[#000000] p-2 sm:p-4">
                   {activeMedia.type === 'video' ? (
                     <video
+                      preload="none"
                       key={activeMedia.url}
                       ref={videoRef}
                       src={activeMedia.url}
@@ -1080,7 +1082,7 @@ export function TimelinePageClient({
                       key={activeMedia.url}
                       src={activeMedia.url}
                       alt={`Order #${lightbox.item.id} preview ${lightbox.mediaIndex + 1}`}
-                      loading="eager"
+                      loading="lazy"
                       className="max-h-[68vh] max-w-full w-auto h-auto object-contain block"
                     />
                   )}

@@ -73,7 +73,7 @@ export async function resolveOrEnsureCustomer(customers: ICustomerModuleService,
   if (input.customer_id && (!customer || (email && customer.email.toLowerCase() !== email))) invalid('Customer identity mismatch')
   if (!customer) {
     try {
-      customer = await customers.createCustomers({ email: email! })
+      customer = await customers.createCustomers({ email: email!, has_account: false })
     } catch (error) {
       customer = await find()
       if (!customer) throw error

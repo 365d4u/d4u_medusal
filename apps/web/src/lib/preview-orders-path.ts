@@ -2,8 +2,13 @@ import { ALLOWED_MEDIA_HOSTS } from './site-assets.ts'
 
 export const PREVIEW_ORDERS_ROOT = '/account/preview-orders'
 export const PRODUCTION_PREVIEW_PARENT_ORIGIN = 'https://madmin.365d4u.com'
+export const PREVIEW_STUDIO_MEDIA_HOST = 'img.365d4u.cn'
+export const PREVIEW_ALLOWED_MEDIA_HOSTS: ReadonlySet<string> = new Set([
+  ...ALLOWED_MEDIA_HOSTS,
+  PREVIEW_STUDIO_MEDIA_HOST,
+])
 export const PREVIEW_TRUSTED_MEDIA_ORIGINS: readonly string[] = Object.freeze(
-  [...ALLOWED_MEDIA_HOSTS].map((host) => `https://${host}`)
+  [...PREVIEW_ALLOWED_MEDIA_HOSTS].map((host) => `https://${host}`)
 )
 
 export const PREVIEW_HANDSHAKE_MESSAGE_TYPES = {
@@ -11,10 +16,98 @@ export const PREVIEW_HANDSHAKE_MESSAGE_TYPES = {
   CODE: 'd4u.storefront_preview.code',
   ACK: 'd4u.storefront_preview.ack',
   EXPIRED: 'd4u.storefront_preview.expired',
+  ROUTE: 'd4u.storefront_preview.route',
+  NAVIGATE: 'd4u.storefront_preview.navigate',
 } as const
+
+export type PreviewSyncedRouteKind =
+  | 'products'
+  | 'studio-detail'
+  | 'orders'
+  | 'custom-orders'
+  | 'custom-detail'
+
+export type PreviewNavigateTarget = 'products' | 'orders'
 
 export const PREVIEW_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
 export const PREVIEW_RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+const PREVIEW_HANDSHAKE_NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
+
+/**
+ * Strictly validates a media URL exclusively for read-only storefront preview
+ * responses and preview components. Allows ONLY strict HTTPS hosts in
+ * `PREVIEW_ALLOWED_MEDIA_HOSTS` (storefront CDN + Flow studio host
+ * `img.365d4u.cn`) with zero query strings, credentials, non-default ports,
+ * control characters, or protocol-relative paths.
+ */
+export function toSafePreviewMediaUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (
+    !trimmed ||
+    trimmed.startsWith('//') ||
+    !/^https:\/\/[^/\\\s]/i.test(trimmed) ||
+    /[\s\\\x00-\x1f\x7f]/.test(trimmed)
+  ) {
+    return null
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+
+  if (parsed.protocol !== 'https:') return null
+  if (parsed.username || parsed.password) return null
+  if (parsed.port !== '') return null
+  if (!PREVIEW_ALLOWED_MEDIA_HOSTS.has(parsed.hostname.toLowerCase())) return null
+  if (parsed.search !== '') return null
+  if (!parsed.pathname || parsed.pathname === '/') return null
+
+  parsed.hash = ''
+  return parsed.href
+}
+
+export function isValidPreviewHandshakeNonce(value: unknown): value is string {
+  return typeof value === 'string' && PREVIEW_HANDSHAKE_NONCE_PATTERN.test(value)
+}
+
+export function parsePreviewNavigateMessage(
+  event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+  options: {
+    allowedOrigins: ReadonlySet<string>
+    expectedParentOrigin: string | null
+    expectedSource: MessageEventSource | null
+    expectedNonce: string | null
+    expectedViewId: string
+  }
+): { target: PreviewNavigateTarget } | null {
+  if (!options.expectedSource || event.source !== options.expectedSource) {
+    return null
+  }
+  if (!options.allowedOrigins.has(event.origin)) return null
+  if (
+    options.expectedParentOrigin &&
+    event.origin !== options.expectedParentOrigin
+  ) {
+    return null
+  }
+  if (!options.expectedNonce || !isValidPreviewHandshakeNonce(options.expectedNonce)) {
+    return null
+  }
+  if (!PREVIEW_TOKEN_PATTERN.test(options.expectedViewId)) return null
+
+  const data = event.data as Record<string, unknown> | null | undefined
+  if (!data || typeof data !== 'object') return null
+  if (data.type !== PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE) return null
+  if (data.nonce !== options.expectedNonce) return null
+  if (data.viewId !== options.expectedViewId) return null
+  if (data.target !== 'products' && data.target !== 'orders') return null
+
+  return { target: data.target }
+}
 
 const DEV_DEFAULT_PARENT_ORIGINS = [
   'http://localhost:3002',

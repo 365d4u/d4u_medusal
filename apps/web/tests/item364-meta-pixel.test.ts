@@ -13,7 +13,7 @@ import {
   markCustomerAttributionLoggedOut, resetAttributionSyncCacheForTests, resetClarityRuntimeForTests,
   resetMetaPixelStateForTests, trackPaymentCardViewed,
   track, trackPageView, trackViewItem, trackSearch, trackAddToCart, trackAddToWishlist,
-  trackBeginCheckout, trackAddPaymentInfo, trackConfirmedPurchases, trackNewsletterSignup,
+  trackBeginCheckout, trackAddPaymentInfo, trackConfirmedPurchases, trackNewsletterSignup, trackProductReview,
   trackContact, trackLead, mapWebEventToGa4, parseStoreTrackingEvent, setTrackingAdaptersForTests,
   type DispatchedWebEvent,
 } from '../src/lib/tracking/index.ts'
@@ -83,7 +83,7 @@ test('Pixel stays off without a valid public ID, including SSR and private URLs'
   assert.equal(win.fbq, undefined)
 })
 
-test('one SDK init, matched eventIDs, public params and GA4-only newsletter', () => {
+test('one SDK init, matched eventIDs, public params and GA4-only newsletter and review events', () => {
   const events: DispatchedWebEvent[] = []
   const ga: string[] = []
   setTrackingAdaptersForTests([createMetaPixelAdapter(),
@@ -102,6 +102,8 @@ test('one SDK init, matched eventIDs, public params and GA4-only newsletter', ()
   trackLead({ leadType:'product_question', placement:'qa_modal', productId:'prod_1' })
   trackNewsletterSignup()
   assert.equal(ga.at(-1),'newsletter_signup')
+  trackProductReview({ productId: 'prod_1', pageType: 'pdp_standard', rating: 5, hasMedia: true })
+  assert.equal(ga.at(-1),'custom_comment')
   assert.equal(ga[7],'contact')
   assert.equal(mapWebEventToGa4(events[7])?.params.item_id,'prod_1')
   assert.equal(track({ event_name: 'purchase' as 'lead' }),null)
@@ -841,11 +843,12 @@ test('Item 415 Wave 2: InvoiceCheckoutClient suppresses Purchase on unloading re
       '@/components/invoice/InvoiceOrder': { InvoiceAddressFields: noop, InvoiceOrder: noop },
       '@/components/invoice/InvoiceReceipt': { InvoiceAlreadyPaid: noop, InvoiceReceipt: noop },
       '@/components/invoice/OrderPay.module.css': { default: {} },
+      '@/lib/checkout-draft': { clearCheckoutDraft: noop },
       '@/lib/store-api': {
         submitHostedApplePay: noop,
         isAllowedPaypalEndpoint: () => true,
         StoreApiError: Error,
-        subscribeSessionChanges: () => () => {},
+        subscribePaymentSessionChanges: () => () => {},
       },
       '@/lib/installments': { installmentMethod: () => null, installmentUrl: () => true },
       '@/components/checkout/InstallmentBadge': { InstallmentBadge: noop },
@@ -1075,6 +1078,7 @@ test('Item 415 Wave 2: PaymentReturnClient wires settled direct single-order tra
       'lucide-react': { Truck: noop },
       '@/lib/format': { formatDateTime: () => '', formatMilestoneFundingLabel: () => '' },
       '@/lib/account-api': { captureBffOrderPaymentIntent: async () => captureResponse },
+      '@/lib/checkout-draft': { clearCheckoutDraft: noop },
       '@/lib/storage': {
         clearOrderReturnResume: noop,
         ORDER_RETURN_LOGIN_PATH: '/account/login',

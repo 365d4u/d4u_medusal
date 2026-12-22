@@ -16,7 +16,6 @@ export interface BrandLogoProps {
   tone?: BrandLogoTone
   alt?: string
   className?: string
-  priority?: boolean
 }
 
 /**
@@ -29,7 +28,6 @@ export function BrandLogo({
   tone = 'dark',
   alt = '365D4U',
   className = 'h-[40px]',
-  priority = true,
 }: BrandLogoProps) {
   return (
     // eslint-disable-next-line @next/next/no-img-element
@@ -38,8 +36,7 @@ export function BrandLogo({
       alt={alt}
       width={BRAND_LOGO_INTRINSIC_SIZE.width}
       height={BRAND_LOGO_INTRINSIC_SIZE.height}
-      loading={priority ? 'eager' : 'lazy'}
-      fetchPriority={priority ? 'high' : undefined}
+      loading="lazy"
       decoding="async"
       className={`block w-auto object-contain select-none ${className}`.trim()}
     />

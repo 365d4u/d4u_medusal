@@ -506,6 +506,11 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     const page = await context.newPage()
     await stubCdnBadges(page)
     await page.goto(`${origin}/about`, { waitUntil: 'networkidle' })
+    const badges = page.getByTestId('footer-payment-badges')
+    await badges.scrollIntoViewIfNeeded()
+    await badges.locator('img').evaluateAll(async images => {
+      await Promise.all(images.map(image => (image as HTMLImageElement).decode()))
+    })
 
     const desktopResult = await page.evaluate(() => {
       const container = document.querySelector('[data-testid="footer-payment-badges"]')
@@ -687,7 +692,10 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     await page.goto(paymentPage)
     const pay = page.getByRole('button', { name: 'Pay $450.00 Securely' })
     const cardMethod = page.getByRole('radio', { name: 'Debit or Credit Card Payment' })
-    assert.equal(await pay.isDisabled(), true)
+    assert.equal(await pay.isDisabled(), false)
+    await pay.click()
+    await page.waitForFunction(() => document.activeElement?.id === 'card-email')
+    assert.equal(attempts.length, 0)
     await fillCardContact()
     assert.equal(await pay.isDisabled(), false)
     await pay.click()

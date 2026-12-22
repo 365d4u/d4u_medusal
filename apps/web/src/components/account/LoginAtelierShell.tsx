@@ -108,9 +108,8 @@ export function LoginAtelierShell({
           <img
             src={safeImageUrl}
             alt={LOGIN_SHOWCASE_ALT}
-            loading="eager"
+            loading="lazy"
             decoding="async"
-            fetchPriority="high"
             className="h-full w-full object-cover object-[50%_46%] lg:object-[50%_46%] select-none pointer-events-none"
           />
         </div>

@@ -43,6 +43,7 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
  */
 export function HeroBanner({ slides }: HeroBannerProps) {
   const [activeIndex, setActiveIndex] = useState(0)
+  const [visited, setVisited] = useState<readonly number[]>([0])
   const [isHovered, setIsHovered] = useState(false)
   const [isFocusWithin, setIsFocusWithin] = useState(false)
   const [isTouching, setIsTouching] = useState(false)
@@ -56,6 +57,14 @@ export function HeroBanner({ slides }: HeroBannerProps) {
   const slideCount = slides.length
   const safeActiveIndex =
     slideCount > 0 && activeIndex < slideCount ? activeIndex : 0
+
+  // Native lazy loading still fetches adjacent horizontal slides on first paint.
+  // Keep visited artwork mounted so the outgoing slide remains visible in motion.
+  useEffect(() => {
+    setVisited(previous =>
+      previous.includes(safeActiveIndex) ? previous : [...previous, safeActiveIndex]
+    )
+  }, [safeActiveIndex])
 
   useEffect(() => {
     if (typeof document === 'undefined') return
@@ -100,6 +109,9 @@ export function HeroBanner({ slides }: HeroBannerProps) {
   }, [slideCount])
 
   if (slideCount === 0) return null
+
+  const firstDesktop = slides[0].desktopImage || PLACEHOLDER_JEWELRY_IMAGE
+  const firstMobile = slides[0].mobileImage || firstDesktop
 
   const goPrev = () =>
     setActiveIndex((prev) => (prev - 1 + slideCount) % slideCount)
@@ -170,6 +182,16 @@ export function HeroBanner({ slides }: HeroBannerProps) {
       }}
       className="group relative w-full overflow-hidden bg-white touch-pan-y"
     >
+      {/* React hoists these links into head. Match the picture exactly, including
+          the single-image CMS fallback, so each viewport preloads one file. */}
+      {firstMobile === firstDesktop ? (
+        <link rel="preload" as="image" href={firstDesktop} fetchPriority="high" />
+      ) : (
+        <>
+          <link rel="preload" as="image" href={firstMobile} media="(max-width: 767px)" fetchPriority="high" />
+          <link rel="preload" as="image" href={firstDesktop} media="(min-width: 768px)" fetchPriority="high" />
+        </>
+      )}
       {/* Responsive Aspect Ratio Viewport: 1200:1200 (1:1) mobile, 2000:888 desktop (0.00 CLS) */}
       <div className="relative w-full aspect-square md:aspect-[2000/888] overflow-hidden bg-white">
         <div
@@ -210,20 +232,23 @@ export function HeroBanner({ slides }: HeroBannerProps) {
 
             const mediaContent = (
               <div className="relative w-full h-full bg-white">
-                {/* Crisp responsive poster image always rendered underneath */}
-                <picture className="block w-full h-full">
-                  <source media="(max-width: 767px)" srcSet={mobilePoster} />
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={desktopPoster}
-                    alt={slide.alt ?? `Slide ${idx + 1}`}
-                    fetchPriority={idx === 0 ? 'high' : 'auto'}
-                    loading={idx === 0 ? 'eager' : 'lazy'}
-                    decoding="async"
-                    draggable={false}
-                    className="w-full h-full object-cover block select-none"
-                  />
-                </picture>
+                {isActive || visited.includes(idx) ? (
+                  <picture className="block w-full h-full">
+                    <source media="(max-width: 767px)" srcSet={mobilePoster} width={1200} height={1200} />
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={desktopPoster}
+                      width={2000}
+                      height={888}
+                      alt={slide.alt ?? `Slide ${idx + 1}`}
+                      fetchPriority={idx === 0 ? 'high' : 'auto'}
+                      loading={idx === 0 ? 'eager' : 'lazy'}
+                      decoding="async"
+                      draggable={false}
+                      className="w-full h-full object-cover block select-none"
+                    />
+                  </picture>
+                ) : null}
 
                 {/* Mount at most ONE breakpoint-matched video strictly for the active slide */}
                 {shouldMountVideo && activeVideoUrl ? (

@@ -142,7 +142,9 @@ describe('Item 188: Server-side email masking & media URL sanitization', () => {
     assert.equal(replacements[1].status, 'processing')
     assert.equal(replacements[1].media.length, 0)
     const response = await handleDailyShipmentsQuery(undefined, {
-      env: TEST_ENV, fetchImpl: async () => Response.json({ items: privateRecords }),
+      env: TEST_ENV, fetchImpl: async () => Response.json({
+        items: privateRecords.map(record => ({ ...record, fields: { ...record.fields, 时间: Date.now() - 1000 } })),
+      }),
     })
     assertNoPrivateData(await response.text())
     for (const id of ['<invalid>', 'A'.repeat(120) + 'hidden@example.test', '%%%']) {
@@ -414,7 +416,7 @@ describe('Item 188: Feishu multi-shape parsing, anchors & zero-plaintext API con
       env: TEST_ENV,
       fetchImpl: mockFetch,
       useCache: true,
-      nowMs: 1_000_000,
+      nowMs: 1765684800000,
     })
     assert.equal(res1.status, 200)
     const bodyText = await res1.text()
@@ -429,7 +431,7 @@ describe('Item 188: Feishu multi-shape parsing, anchors & zero-plaintext API con
       env: TEST_ENV,
       fetchImpl: mockFetch,
       useCache: true,
-      nowMs: 1_010_000,
+      nowMs: 1765684810000,
     })
     assert.equal(res2.status, 200)
     assert.equal(fetchCalls, 1)
@@ -597,14 +599,15 @@ describe('Item 188: Floating toast 3h collapse memory & UI guardrails', () => {
   })
 })
 
-const browserNow = Date.UTC(2026, 11, 14, 21)
+// The production BFF and browser now both enforce the 30-day toast window.
+const browserNow = Date.now()
 const productionRecords = [
   { 产品编号: 'PAIR', 时间: browserNow - 180_000, 每日出货素材: [{ url: validImage }, { url: validVideo }] },
   { 产品编号: 'SINGLE', 时间: browserNow - 240_000, 每日出货素材: [{ url: validVideo }] },
   ...['ABC', 'ABC', 'ABC-2'].map((产品编号, i) => ({ 产品编号, 时间: browserNow - 600_000 + i })),
   { 产品编号: 'A'.repeat(80) }, { 产品编号: 'A'.repeat(80) },
   { 产品编号: 'main-content' },
-  ...privateRecords,
+  ...privateRecords.map(record => ({ ...record, fields: { ...record.fields, 时间: browserNow - 900_000 } })),
 ]
 
 // Generate a playable clip in Chromium so the video regression exercises a real
@@ -644,7 +647,7 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
   let origin65: string
 
   const total65Orders = 65
-  const base65NowMs = Date.UTC(2026, 11, 15, 16, 0, 0)
+  const base65NowMs = browserNow
   const valid65ImgBase = 'https://media.example.invalid/item231'
   const synthetic65Records = Array.from({ length: total65Orders }, (_, idx) => {
     const num = String(idx + 1).padStart(3, '0')
@@ -865,7 +868,12 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
       const text = await res.text()
       assertNoPrivateData(text)
       if (type === 'text/html') assert.match(text, /self\.__next_f\.push/)
-      if (url === DAILY_SHIPMENTS_API_PATH) assert.equal(JSON.parse(text).items.length, productionRecords.length)
+      if (url === DAILY_SHIPMENTS_API_PATH) {
+        const expected = parseFeishuDailyShipments(productionRecords)
+          .filter(item => item.timestampMs > 0)
+          .map(({ media, ...summary }) => summary)
+        assert.deepEqual(JSON.parse(text).items, expected)
+      }
       if (url === TIMELINE_API_PATH) assert.equal(JSON.parse(text).total, productionRecords.length)
     }
   })
@@ -1042,11 +1050,12 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
     assert.equal(calls.length, 4)
   })
 
-  it('renders a single December label and no per-order dates', async t => {
+  it('renders a single label for each shipment month and no per-order dates', async t => {
     const { page } = await openPage(t)
     await page.goto('/timeline')
     const months = await page.getByTestId('timeline-month-label').allTextContents()
-    assert.equal(months.filter(label => label === 'December').length, 1)
+    const month = formatShipmentMonth(browserNow - 180_000, 'America/Los_Angeles')
+    assert.equal(months.filter(label => label === month).length, 1)
     assert.equal(months.some(label => /\d/.test(label)), false)
     assert.equal(await page.getByTestId('timeline-order-time').count(), 0)
     await page.clock.fastForward(2600)
@@ -1242,7 +1251,8 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
           const circle = await contact.boundingBox()
           assert.ok(circle && order.y + order.height < circle.y, route)
         }
-        assert.match(await page.getByTestId('daily-shipments-toast-meta').innerText(), /December \u2192$/)
+        const month = formatShipmentMonth(base65NowMs - 3_600_000, await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone))
+        assert.ok((await page.getByTestId('daily-shipments-toast-meta').innerText()).endsWith(`${month} →`))
         if (route === '/') {
           await watch.click()
           const modal = page.getByRole('dialog', { name: 'Official update' })
