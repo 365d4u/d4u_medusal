@@ -13,7 +13,11 @@ export interface OrderAccess {
   nativeAdmin?: boolean
 }
 
-const identities = `
+// The index uses the exact same draft, ownership, grant and search rules.
+// Address hashes, invoice totals and ledger joins belong only to visible rows.
+function identityScope(mode: 'all' | 'index' | 'page') {
+  const indexOnly = mode === 'index'
+  return `
 WITH duplicate_anchors AS (
   SELECT metadata->>'custom_order_id' AS custom_id FROM "order" WHERE deleted_at IS NULL
     AND metadata->>'custom_order_id' IS NOT NULL
@@ -21,7 +25,7 @@ WITH duplicate_anchors AS (
 ), identities AS (
   SELECT o.id,o.display_id::text AS display_id,o.created_at,o.updated_at,o.version AS native_version,
     o.status::text AS native_status,o.customer_id,lower(o.currency_code) AS currency_code,
-    CASE WHEN nullif(trim(addr.first_name),'') IS NOT NULL AND nullif(trim(addr.last_name),'') IS NOT NULL
+    ${indexOnly ? '' : `CASE WHEN nullif(trim(addr.first_name),'') IS NOT NULL AND nullif(trim(addr.last_name),'') IS NOT NULL
       AND nullif(trim(addr.address_1),'') IS NOT NULL AND nullif(trim(addr.city),'') IS NOT NULL
       AND nullif(trim(addr.postal_code),'') IS NOT NULL AND addr.country_code ~ '^[A-Za-z]{2}$'
       AND nullif(trim(addr.phone),'') IS NOT NULL
@@ -29,17 +33,17 @@ WITH duplicate_anchors AS (
         addr.last_name,addr.company,addr.address_1,addr.address_2,addr.city,addr.province,addr.country_code,
         addr.postal_code,addr.phone)::text,'UTF8')),'hex') END AS address_digest,
     addr.updated_at AS address_updated,
-    cur.decimal_digits AS minor_digits,power(10::numeric,cur.decimal_digits) AS scale,
+    cur.decimal_digits AS minor_digits,power(10::numeric,cur.decimal_digits) AS scale,`}
     CASE WHEN coalesce(o.metadata->>'cd_no',o.metadata->>'cdNo') ~ '^[a-zA-Z0-9_-]{1,100}$'
       THEN coalesce(o.metadata->>'cd_no',o.metadata->>'cdNo') END AS cd_no,
     c.id AS custom_id,c.order_no AS custom_number,c.version AS custom_version,c.updated_at AS custom_updated,
     c.status AS custom_status,c.source AS custom_source,c.promoted_at,
-    ${decimal("c.cancellation_summary_json->>'final_retained_cents'")} AS retained,
+    ${indexOnly ? '' : `${decimal("c.cancellation_summary_json->>'final_retained_cents'")} AS retained,
     ${decimal("c.cancellation_summary_json->>'approved_refund_cents'")} AS approved_refund,
     ${decimal("c.cancellation_summary_json->>'refunded_at_cancellation_cents'")} AS prior_refunds,
     c.product_total_cents,c.shipping_fee_cents,c.paid_total_cents,c.refunded_total_cents,
     c.threshold_policy_snapshot_json AS policy,c.custom_stage_thresholds_json AS overrides,
-    CASE WHEN c.stage_started THEN c.current_stage WHEN c.id IS NOT NULL THEN 0 END AS custom_stage,
+    CASE WHEN c.stage_started THEN c.current_stage WHEN c.id IS NOT NULL THEN 0 END AS custom_stage,`}
     CASE WHEN c.id IS NOT NULL OR archived.medusa_order_id IS NOT NULL OR NOT (${legacyNativeOrderSql}) THEN 'custom'
       WHEN o.metadata->>'is_invoice'='true' OR i.payload->>'order_id'=o.id THEN 'invoice'
       ELSE 'standard' END AS order_kind,
@@ -47,23 +51,24 @@ WITH duplicate_anchors AS (
       AND c.customer_id=o.customer_id AND c.id=o.metadata->>'custom_order_id'
       AND coalesce(o.metadata->>'order_kind','custom_bespoke')='custom_bespoke'
       AND coalesce(o.metadata->>'d4u_ledger_authority','customization_module')='customization_module'
-      AND i.payload->>'order_id' IS DISTINCT FROM o.id AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true' AS valid_owner,
-    lower(c.currency_code) IS DISTINCT FROM lower(o.currency_code) AS custom_currency_mismatch,
+      AND i.payload->>'order_id' IS DISTINCT FROM o.id AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true' AS valid_owner
+    ${indexOnly ? '' : `,lower(c.currency_code) IS DISTINCT FROM lower(o.currency_code) AS custom_currency_mismatch,
     (legacy.payload->>'legacy_receipt_review'='true' OR i.payload->>'legacy_receipt_review'='true'
       OR o.metadata->>'legacy_receipt_review'='true') AS legacy_review,
-    ${invoiceFields}
+    ${invoiceFields}`}
   FROM "order" o
-  LEFT JOIN order_address addr ON addr.id=o.shipping_address_id AND addr.deleted_at IS NULL
-  LEFT JOIN currency cur ON cur.code=lower(o.currency_code) AND cur.deleted_at IS NULL AND cur.decimal_digits BETWEEN 0 AND 6
+  ${mode === 'page' ? 'JOIN page_keys pk ON pk.id=o.id' : ''}
+  ${indexOnly ? '' : `LEFT JOIN order_address addr ON addr.id=o.shipping_address_id AND addr.deleted_at IS NULL
+  LEFT JOIN currency cur ON cur.code=lower(o.currency_code) AND cur.deleted_at IS NULL AND cur.decimal_digits BETWEEN 0 AND 6`}
   LEFT JOIN d4u_custom_order c ON c.medusa_order_id=o.id AND c.deleted_at IS NULL
   LEFT JOIN duplicate_anchors dup ON dup.custom_id=c.id
   LEFT JOIN (SELECT DISTINCT medusa_order_id FROM d4u_custom_order WHERE deleted_at IS NOT NULL) archived
     ON archived.medusa_order_id=o.id
   LEFT JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
-  LEFT JOIN d4u_content_record legacy ON legacy.key='order:'||coalesce(o.metadata->>'woo_bill_number',o.display_id::text)
+  ${indexOnly ? '' : `LEFT JOIN d4u_content_record legacy ON legacy.key='order:'||coalesce(o.metadata->>'woo_bill_number',o.display_id::text)
     AND legacy.deleted_at IS NULL AND (legacy.payload->>'medusa_invoice_id'=o.id
       OR (i.payload->>'created_by'='api:woo-bill' AND o.metadata->>'woo_bill_number' IS NOT NULL))
-  ${summaryJoin}
+  ${summaryJoin}`}
   WHERE o.deleted_at IS NULL AND o.is_draft_order=false AND o.status IS DISTINCT FROM 'draft'
     AND c.status IS DISTINCT FROM 'draft'
     AND NOT EXISTS (SELECT 1 FROM d4u_custom_order draft WHERE draft.id=o.metadata->>'custom_order_id'
@@ -95,6 +100,9 @@ scoped AS (
       AND $6 IN (display_id,'INV-'||display_id)))
     AND ($7::text IS NULL OR source=$7)
 )`
+}
+
+const identities = identityScope('all')
 
 const facts = `
 action_history AS (
@@ -278,6 +286,23 @@ SELECT f.*,f.native_total*f.scale AS native_minor,
 FROM filtered f`
 
 const orderFacts = [identities,nativeLedger,invoiceLedger,customLedger(),allocations,facts].join(',\n')
+// One snapshot. The window precedes all payment and fulfillment calculations;
+// an empty window still returns the full authorized count. No monetary values
+// from the window are presented as totals for the entire collection.
+const pageScope = `WITH eligible AS MATERIALIZED (
+  ${identityScope('index')}
+  SELECT id,created_at FROM scoped
+), page_keys AS MATERIALIZED (
+  SELECT id FROM eligible ORDER BY created_at DESC,id LIMIT $13 OFFSET $14
+), scoped AS MATERIALIZED (
+  ${identityScope('page')}
+  SELECT * FROM scoped
+)`
+const pageFacts = [pageScope,nativeLedger,invoiceLedger,customLedger(),allocations,facts].join(',\n')
+const pageRows = `
+SELECT stats.*,f.* FROM (SELECT count(*) AS count FROM eligible) stats
+LEFT JOIN filtered f ON true ORDER BY f.created_at DESC,f.id`
+
 const captureFacts = [identities,nativeLedger,invoiceLedger,customLedger(true),allocations,facts].join(',\n')
 
 function factParams(access: OrderAccess, query: Partial<OrderQuery>, id?: string) {
@@ -287,6 +312,14 @@ function factParams(access: OrderAccess, query: Partial<OrderQuery>, id?: string
   return [businessEnvironment(),access.customerId,kinds,id ?? null,query.currency_code ?? null,
     query.q ?? null,query.source ?? null,query.order_status ?? null,query.payment_status ?? null,
     query.refund_status ?? null,query.fulfillment_status ?? null,query.risk_status ?? null]
+}
+
+// Post-ledger filters must be evaluated before pagination. Only the bare
+// admin list opts in; existing callers retain the complete OrderPage contract.
+export function orderWindowQuery(access: OrderAccess, query: OrderQuery) {
+  if (access.customerId !== null || Object.keys(query).some(k => k !== 'limit' && k !== 'offset'))
+    throw new Error('Expected an unfiltered staff order window')
+  return { sql: pageFacts + pageRows, params: [...factParams(access,query),query.limit,query.offset] }
 }
 
 export function orderCenterQuery(access: OrderAccess, query: OrderQuery, id?: string, exceptIntent?: string) {

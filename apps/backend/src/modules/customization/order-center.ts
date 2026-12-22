@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { orderCenterQuery, type OrderAccess } from '../../adapters/order-center-query'
+import { orderCenterQuery, orderWindowQuery, type OrderAccess } from '../../adapters/order-center-query'
 import { approvedDifference, ContractValidationError, orderActions, orderAmounts, type OrderAlias, type OrderDetail,
   type OrderFinance, type OrderPage, type OrderQuery, type OrderSummary, type StaffOrderDetail } from '../../shared/contracts'
 import { evaluateOrderProgress } from '../../shared/customization-core'
@@ -121,6 +121,17 @@ function totals(row: Row): OrderPage['totals'][number] {
     total_minor: integer(row.total_minor), captured_minor: integer(row.captured_minor),
     refunded_minor: integer(row.refunded_minor), net_minor: integer(row.net_minor),
     due_minor: integer(row.due_minor), overpaid_minor: integer(row.overpaid_minor) }
+}
+
+export async function readStaffOrderWindow(db: Connection, access: OrderAccess, query: OrderQuery) {
+  if (access.customerId !== null || Object.keys(query).some(k => k !== 'limit' && k !== 'offset'))
+    throw new ContractValidationError('INVALID_ORDER_QUERY', 'Only pagination is allowed for the staff order window')
+  const { sql, params } = orderWindowQuery(access,query)
+  const { rows } = await db.query(sql,params)
+  return {
+    orders: rows.filter(row => row.id).map(row => summary(row,access)),
+    count: integer(rows[0].count), limit: query.limit, offset: query.offset, totals_deferred: true,
+  }
 }
 
 export async function readOrderCenter(db: Connection, access: OrderAccess, query: OrderQuery, id?: string):
