@@ -170,7 +170,8 @@ def release_commit():
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=ROOT, text=True).strip()
 
-    if git('branch', '--show-current') != 'main' or git('status', '--porcelain'):
+    if git('branch', '--show-current') != 'main' or git(
+            'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'):
         raise SystemExit('Production requires a clean main checkout.')
     commit = git('rev-parse', 'HEAD')
     remote = git('ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/main').splitlines()
@@ -226,7 +227,9 @@ def publish(reviewed=None):
         raise SystemExit('Review the pinned main checkout and Biz preflight before publishing.')
     if reviewed is not None and pin != reviewed:
         raise SystemExit('The reviewed plan changed. Run plan again.')
-    # Biz recomputes the plan, checks main again and owns staging, activation and verification.
+    if release_commit() != commit:
+        raise SystemExit('Main changed during preflight. Retest and review a new plan.')
+    # Biz recomputes the plan and owns staging, activation and verification.
     reply = biz_deploy('--yes', '--plan', pin)
     result = reply['data']
     if (result.get('code') not in ('VERIFIED', 'NO_RUNTIME_CHANGES')
