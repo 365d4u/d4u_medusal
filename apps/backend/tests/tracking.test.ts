@@ -203,7 +203,7 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   await mergeAttribution(pg,{entity_type:'cart',entity_id:'cart'},{first_touch:first})
   const payment = {id:'pay',currency_code:'USD',captured_at:'',captures:[{amount:'20.10'},{amount:'10.00'}],
     refunds:['pending','failed','succeeded'].map(status=>({id:status,status,amount:1,created_at:'2026-12-01'}))}
-  const order = {id:'order',currency_code:'usd',items:[{id:'line',variant_sku:'SKU',quantity:2,unit_price:15.05}],
+  const order = {id:'order',currency_code:'usd',items:[{id:'line',variant_id:'variant_1',variant_sku:'SKU',quantity:2,unit_price:15.05}],
     payment_collections:[{payments:[payment]}]}
   await projectNativeOrder(pg,order,'cart')
   assert.equal((await rows(pg)).length,0)
@@ -225,6 +225,7 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   assert.deepEqual(results.map(r=>r.event_id),['std_pay_pay','ref_succeeded','inv_pay_inv'])
   assert.equal(results[0].payload_json.value_cents,3010)
   assert.equal(results[0].payload_json.items[0].price_cents,1505)
+  assert.equal(results[0].payload_json.items[0].item_id,'variant_1')
   assert.equal(results[1].payload_json.metadata.original_event_id,'std_pay_pay')
   assert.equal(results[2].payment_stage,'invoice_full')
   payment.captured_at='2000-01-01'
@@ -232,7 +233,7 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   payment.captured_at=new Date().toISOString()
   assert.deepEqual(capturedPurchases({...order,currency_code:'eur'},'standard'),[])
   assert.deepEqual(capturedPurchases(order,'standard'),[
-    {event_id:results[0].event_id,value_cents:results[0].payload_json.value_cents,currency:'USD',content_ids:['SKU'],captured_at:payment.captured_at},
+    {event_id:results[0].event_id,value_cents:results[0].payload_json.value_cents,currency:'USD',content_ids:['variant_1'],captured_at:payment.captured_at},
   ])
   payment.id='inv'
   assert.deepEqual(capturedPurchases(order,'invoice'),[
@@ -323,7 +324,7 @@ test('purchase retries deliver only to the failed destination and store no GA cr
   assert.equal((await call(storeAttribution,{body:{cart_id:'cart',first_touch:hints,last_touch:hints},
     auth_context:{actor_type:'customer',actor_id:'owner'},ip:'192.0.2.1'})).status,200)
   const order = async (id:string)=>projectNativeOrder(pg,{id,customer_id:'owner',currency_code:'usd',
-    items:[{id:'ordli_1',variant_id:'variant_1',unit_price:'12.50',quantity:1}],
+    items:[{id:'ordli_1',variant_id:'variant_1',variant_sku:'WP-1',unit_price:'12.50',quantity:1}],
     payment_collections:[{payments:[{id,currency_code:'usd',captured_at:new Date().toISOString(),
       captures:[{amount:'12.50'}],refunds:[]}]}]},'cart')
   await order('first')
@@ -339,6 +340,10 @@ test('purchase retries deliver only to the failed destination and store no GA cr
       return ga.length===1 ? new Response('ga-private',{status:503}) : new Response(null,{status:204})
     }
     const id = body.events[0].eventId
+    if (id.startsWith('std_pay_')) {
+      assert.deepEqual(body.events[0].platformData,{content_ids:['variant_1'],content_type:'product'})
+      assert.deepEqual(body.events[0].items,[{id:'variant_1',quantity:1,price:12.5}])
+    }
     zernio.push(id)
     return id==='std_pay_second' && zernio.filter(s=>s===id).length===1
       ? Response.json({},{status:503}) : Response.json({queuedDestinations:1},{status:202})

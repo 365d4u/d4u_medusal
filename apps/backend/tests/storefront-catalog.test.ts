@@ -7,6 +7,7 @@ import { database } from '../src/modules/payment-shared/security'
 import { parseCatalogProductsQuery, parseCatalogProductsResponse, type CatalogProductCard } from '../src/shared/contracts'
 import { PGlite } from '@electric-sql/pglite'
 import { GET } from '../src/api/store/catalog/products/route'
+import { GET as feedRoute } from '../src/api/store/catalog-feed/route'
 import { saleVersion } from '../src/lib/storefront-pricing'
 import { GET as contextRoute } from '../src/api/store/catalog/context/route'
 import { GET as detailRoute } from '../src/api/store/catalog/products/[handle]/route'
@@ -199,6 +200,108 @@ async function catalogFixture(t, size: number, real = false) {
   }
   return {pg,reads,scope,get,detail,amounts,queries:query.mock}
 }
+
+async function feedRequest(scope:any, channels=['A'], query={}) {
+  const res:any = {code:200,status(code){this.code=code;return this},json(body){this.body=body},
+    setHeader(name,value){assert.deepEqual([name,value],['Cache-Control','private, no-store'])}}
+  await feedRoute({scope,query,publishable_key_context:{sales_channel_ids:channels}} as any,res)
+  return {code:res.code,body:res.body}
+}
+
+test('catalog feed enforces active key grants, public fields, real inventory, custom ancestry and USD pricing',async t=>{
+  const {pg,scope,amounts,reads,queries} = await catalogFixture(t,17)
+  assert.equal((await feedRequest(scope,[])).code,403)
+  assert.equal((await feedRequest(scope,['A'],{sales_channel_id:'B'})).code,400)
+  assert.equal((await feedRequest(scope,['missing'])).code,404)
+  await pg.exec(`UPDATE product SET thumbnail='https://img.3654u.top/test/1.jpg',
+      metadata='{"legacy":{"is_ready_to_ship":true},"internal_note":"admin@example.test"}';
+    UPDATE product SET status='draft' WHERE id='p2';
+    UPDATE product SET deleted_at=now() WHERE id='p3';
+    UPDATE product_sales_channel SET sales_channel_id='B' WHERE product_id='p4';
+    UPDATE product_variant SET sku='CUSTOM-JEWELRY-GENERIC' WHERE id='vp5';
+    UPDATE product_variant SET metadata='{"legacy":{"is_semi":true}}' WHERE id='vp6';
+    UPDATE product_variant SET title='First Deposit $50' WHERE id='vp7';
+    UPDATE product SET thumbnail='https://img.3654u.top/preview.m3u8' WHERE id='p8';
+    UPDATE product SET metadata='{"is_ready_to_ship":true,"legacy":{"is_semi":true}}' WHERE id='p9';
+    UPDATE product_variant SET deleted_at=now() WHERE id='vp10';
+    INSERT INTO product_category VALUES('root',null,true,true,null,'high-custom','Hidden',0),
+      ('child','root',true,false,null,'design','Design',0),('stock',null,true,false,null,'ready-to-ship','Stock',1),
+      ('chain','stock',true,false,null,'chains','Chains',0);
+    INSERT INTO product_category_product VALUES('p11','child'),('p1','chain');
+    UPDATE product SET metadata='{}',description='<b>Chain</b><script>secret</script>' WHERE id='p1';
+    UPDATE product_variant SET allow_backorder=true WHERE id='vp13';
+    UPDATE price_set SET deleted_at=now() WHERE id='set-vp15';
+    UPDATE product_variant SET metadata='{"requires_quote":true}' WHERE id='vp16';
+    INSERT INTO product_option VALUES ('color','Color',null);
+    INSERT INTO product_option_value VALUES ('gold','color','Gold',null);
+    INSERT INTO product_variant_option VALUES ('vp1','gold');
+    INSERT INTO image VALUES ('i1','p1','https://img.3654u.top/view.webp',1,null),
+      ('i2','p1','https://img.3654u.top/mov.mp4',0,null),('i3','p1','https://img.3654u.top/gone.png',2,now());
+    INSERT INTO sales_channel_stock_location VALUES ('A','l1',null);
+    INSERT INTO inventory_item VALUES ('item1',null);
+    INSERT INTO product_variant_inventory_item VALUES ('link','vp1','item1',2,null);
+    INSERT INTO inventory_level VALUES ('item1','l1',4,2,null)`)
+  await upsertProductSpec(pg,{product_id:'p12',pricing_mode:'custom_quote',deposit_cents:5000,updated_by:'private-editor'})
+  amounts.set('set-vp1',[159,199])
+  amounts.set('set-vp14',[0,0])
+  const before = queries.callCount()
+  const {body,code} = await feedRequest(scope)
+  assert.equal(code,200)
+  assert.equal(queries.callCount()-before,5)
+  assert.equal(body.currency,'USD')
+  assert.equal(body.item_count,3)
+  assert.equal(body.product_count,3)
+  assert.deepEqual(body.items.map(i=>[i.id,i.item_group_id,i.availability]),[
+    ['vp1','p1','in stock'],['vp13','p13','in stock'],['vp17','p17','out of stock']])
+  const item = body.items[0]
+  assert.deepEqual([item.price,item.sale_price,item.description,item.product_type,item.color,item.additional_image_links],
+    ['199.00 USD','159.00 USD','Chain','Ready to Ship > Chains','Gold',['https://img.3654u.top/view.webp']])
+  assert.doesNotMatch(JSON.stringify(body),/secret|admin@|private-editor|Hidden|metadata|price_set|deposit/i)
+  assert.ok(!reads.prices.includes('set-vp12') && !reads.prices.includes('set-vp11'))
+  assert.deepEqual((await feedRequest(scope,['B'])).body.items.map(i=>i.id),['vp4'])
+  await pg.exec("UPDATE sales_channel SET is_disabled=true WHERE id='B'; UPDATE inventory_level SET reserved_quantity=3")
+  assert.equal((await feedRequest(scope,['B'])).code,404)
+  assert.equal((await feedRequest(scope)).body.items[0].availability,'out of stock')
+  await pg.exec("UPDATE region SET currency_code='eur'")
+  assert.equal((await feedRequest(scope)).code,404)
+})
+
+test('feed and PDP use the same active offer, including quota holds and same-variant compare price',async t=>{
+  const {pg,scope,amounts,detail} = await catalogFixture(t,1)
+  const sale = {enabled:true,price:25,total:1}
+  await pg.query("UPDATE product SET metadata=$1,thumbnail='https://img.3654u.top/chain.jpg'",[
+    {is_ready_to_ship:true,legacy:{seckill:sale,gallery_images:[{type:'image',url:'https://img.3654u.top/rear.png'}]}},
+  ])
+  await pg.exec('UPDATE product_variant SET manage_inventory=false')
+  amounts.set('set-vp1',[25,75])
+  const [offer] = (await feedRequest(scope)).body.items
+  const [sku] = (await detail()).data.product.variants
+  assert.deepEqual([offer.id,offer.price,offer.sale_price,offer.additional_image_links],
+    [sku.id,sku.compare_at_price+' USD',sku.price+' USD',['https://img.3654u.top/rear.png']])
+  await pg.query(`INSERT INTO d4u_catalog_sale_hold VALUES ('a','p1','vp1','cart',$1,1,'held',now()+interval '1 hour',null)`,
+    [saleVersion({},sale)])
+  assert.deepEqual((await feedRequest(scope)).body.items,[])
+  assert.deepEqual((await detail()).data.product.variants,[])
+})
+
+test('feed uses bounded batches, deterministic item order and never serves a partial catalog on pricing failure',async t=>{
+  const {pg,scope,queries} = await catalogFixture(t,405)
+  await pg.exec(`UPDATE product SET metadata='{"is_ready_to_ship":true}',thumbnail='https://img.3654u.top/main.jpg';
+    UPDATE product_variant SET manage_inventory=false`)
+  const before = queries.callCount()
+  const {body} = await feedRequest(scope)
+  assert.equal(queries.callCount()-before,8) // region + grants + 3 pairs of header/variant reads
+  assert.equal(body.item_count,405)
+  assert.deepEqual(body.items.map(i=>i.id),Array.from({length:405},(_,i)=>'vp'+(i+1)).sort())
+  let calls = 0
+  const pricing = scope.resolve('pricing')
+  scope.resolve = name=>name==='logger' ? {error:()=>{}} : {calculatePrices:async (...args)=>{
+    if (++calls===2) throw new Error('private diagnostic')
+    return pricing.calculatePrices(...args)
+  }}
+  assert.deepEqual(await feedRequest(scope),{code:503,body:{code:'CATALOG_FEED_UNAVAILABLE'}})
+  assert.equal(calls,2)
+})
 
 test('favorites use one live batch for search, feeds and popularity with the same counts on detail',async t=>{
   const {pg,get,detail,queries} = await catalogFixture(t,5)

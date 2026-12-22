@@ -394,6 +394,16 @@ export function trackingMetadataValue(key: string, value: unknown): string {
   return id
 }
 
+// Standard item_id is the Medusa variant ID throughout the funnel. Optional
+// SKUs can disappear when a browser payload is compacted and must never win.
+export function metaProductContentId(itemId: unknown, sku?: unknown): string | undefined {
+  for (const value of [itemId, sku]) {
+    if (value == null) continue
+    try { return trackingMetadataValue('product_id',value) }
+    catch { /* Ignore malformed or private references, including historical data. */ }
+  }
+}
+
 export function isPaymentLinkSubmission(name: string, pageType?: string) {
   return name==='add_payment_info' && (pageType==='payment_card_invoice' || pageType==='payment_card_custom')
 }

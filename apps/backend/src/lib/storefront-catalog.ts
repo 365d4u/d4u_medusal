@@ -9,7 +9,7 @@ import { storefrontProductVideoUrl } from '../shared/contracts'
 import { managementDb } from './store-management'
 import { catalogCardVideo } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
-import { catalogOffer, comparePrice, priceAmount, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
+import { catalogOffer, comparePrice, priceAmount, pricedVariants, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
 
 const majorPrice = new Intl.NumberFormat('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:20})
 type Region = { id: string; currency_code: string }
@@ -76,27 +76,7 @@ function saleView(offer: ReturnType<typeof catalogOffer> | undefined): CatalogPr
 function productCard(entry: Candidate, variants: any[], holds: any[], currency: string, now: number,
   stock?: Set<string>, detail = false): CatalogProductCard {
   const p = entry.product
-  let hasStandardPrice = false
-  const priced = variants.flatMap(v=>{
-    const price = priceAmount(v.calculated_price?.calculated_amount)
-    if (price == null) return []
-    hasStandardPrice = true
-    const original = priceAmount(v.calculated_price?.original_amount)
-    const offer = catalogOffer(p,v,price,currency,now)
-    if (offer && holds.length) {
-      const usage = holds.filter(h=>h.sale_version===offer.version)
-      const productUsed = usage.reduce((n,h)=>n+Number(h.product_reserved),0)
-      const variantUsed = usage.filter(h=>h.variant_id===v.id).reduce((n,h)=>n+Number(h.variant_reserved),0)
-      offer.remaining = Math.max(0,Math.min((offer.productLimit ?? Infinity)-productUsed,(offer.variantLimit ?? Infinity)-variantUsed))
-      offer.active = offer.active && offer.remaining>0
-    }
-    if (offer && !offer.active) return []
-    const availableIn = (channel: string) => !!v.allow_backorder || (v.metadata?.source_stock_status !== 'outofstock' &&
-      (!v.manage_inventory || (stock ? stock.has(channel+'/'+v.id) : v.inventory_quantity > 0)))
-    return [{price,original,offer,availableIn,v,id:v.id}]
-  }).sort((a,b)=>a.price-b.price || a.id.localeCompare(b.id))
-  const channel = p.preferred_channel_id ?? p.channel_ids?.find(id=>priced.some(v=>v.availableIn(id))) ?? p.sales_channel_id
-  const available = priced.filter(v=>v.availableIn(channel))
+  const {hasStandardPrice, priced, channel, available} = pricedVariants(p,variants,holds,currency,now,stock)
   const pool = available.length ? available : priced
   const first = pool[0]
   const offer = available.find(v=>v.offer?.active)?.offer
@@ -171,9 +151,10 @@ async function saleCandidates(db: Pool, entries: Candidate[], live: boolean, cur
   return entries.filter(e=>eligible(e.product.metadata?.legacy?.seckill) || ids.has(e.id))
 }
 
-async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number, detail = false) {
-  const byProduct = new Map(entries.map(e=>[e.id,e.product]))
-  const rows = await productVariants(db,entries.map(e=>e.id))
+export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, products: {id:string;metadata?:any}[],
+  channels: string[], region: Region, projection:'store'|'feed'='store') {
+  const byProduct = new Map(products.map(p=>[p.id,p]))
+  const rows = await productVariants(db,products.map(p=>p.id),projection)
   const variants = rows.filter(v=>v.price_set_id && standardVariant(v,byProduct.get(v.product_id)))
   const priceSets = Array.from(new Set<string>(variants.map(v=>v.price_set_id).filter(Boolean)))
   const managed = variants.filter(v=>v.manage_inventory && !v.allow_backorder && v.metadata?.source_stock_status !== 'outofstock').map(v=>v.id)
@@ -183,7 +164,7 @@ async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate
     const list = grouped.get(v.product_id) ?? []
     list.push(v)
     grouped.set(v.product_id,list)
-    const campaign = byProduct.get(v.product_id).metadata?.legacy?.seckill
+    const campaign = byProduct.get(v.product_id)!.metadata?.legacy?.seckill
     const own = v.metadata?.catalog_pricing?.sale ?? v.metadata?.sale
     if ((campaign ?? own)?.enabled && (priceAmount(campaign?.total) != null || priceAmount(own?.total) != null)) limited.add(v.product_id)
   }
@@ -195,6 +176,11 @@ async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate
   ])
   const byPriceSet = new Map(prices.map(p=>[p.id,p] as const))
   for (const v of variants) v.calculated_price = byPriceSet.get(v.price_set_id)
+  return {grouped,stock,holds}
+}
+
+async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number, detail = false) {
+  const {grouped,stock,holds} = await catalogVariantBatch(scope,db,entries.map(e=>e.product),channels,region)
   for (const e of entries) {
     e.card = productCard(e,grouped.get(e.id) ?? [],holds.filter(h=>h.product_id===e.id),region.currency_code,now,stock,detail)
   }

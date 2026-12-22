@@ -50,6 +50,37 @@ export interface CatalogProductCard {
 }
 export interface CatalogProductsResponse { products: CatalogProductCard[]; count: number; limit: number; offset: number }
 
+/** Public, plain-text Store projection. The XML serializer must escape each value once. */
+export interface CatalogFeedItem {
+  id: string
+  item_group_id: string
+  title: string
+  description: string
+  link: string
+  image_link: string
+  additional_image_links: string[]
+  availability: 'in stock' | 'out of stock'
+  price: string
+  sale_price?: string
+  brand: '365D4U'
+  condition: 'new'
+  google_product_category: string
+  product_type: string
+  color?: string
+  size?: string
+  material?: string
+  sku?: string
+}
+
+export interface CatalogFeedResponse {
+  generated_at: string
+  currency: 'USD'
+  item_count: number
+  product_count: number
+  id_scheme: {id:'variant_id'; item_group_id:'product_id'; content_type:'product'}
+  items: CatalogFeedItem[]
+}
+
 export interface CatalogRegion {
   id: string
   name: string
