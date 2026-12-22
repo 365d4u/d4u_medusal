@@ -1588,7 +1588,9 @@ describe('Item 258 Chromium E2E: Full Round 2 Remediation Matrix (6 P1 + 11 P2)'
       const stdJsonLd = JSON.parse(
         (await page.locator('script[type="application/ld+json"]').first().textContent()) ?? '{}'
       ) as Record<string, unknown>
-      assert.ok('offers' in stdJsonLd)
+      assert.equal(stdJsonLd['@type'], 'ProductGroup')
+      assert.ok(Array.isArray(stdJsonLd.hasVariant))
+      assert.deepEqual(stdJsonLd.hasVariant.map(v => v.offers.price), ['290.00', '320.00'])
 
       await assertZeroOverflowAndNoBlur(page, 'desktop standard PDP')
       assert.deepEqual(pageErrors, [])

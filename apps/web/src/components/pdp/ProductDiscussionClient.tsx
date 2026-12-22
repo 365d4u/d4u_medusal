@@ -1707,6 +1707,7 @@ export function ProductDiscussionClient({
 
       <WriteStoreReviewModal
         open={writeReviewOpen}
+        pdp={{ productId, pageType: 'pdp_standard' }}
         onOpenChange={(open) => {
           if (!open) {
             setActiveModal((prev) =>

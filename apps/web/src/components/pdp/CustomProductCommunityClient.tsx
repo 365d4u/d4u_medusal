@@ -2253,6 +2253,7 @@ export function CustomProductCommunityClient({
 
       <WriteStoreReviewModal
         open={writeReviewOpen}
+        pdp={{ productId, pageType: 'pdp_custom' }}
         onOpenChange={(open) => {
           if (!open) {
             const fallbackTarget =

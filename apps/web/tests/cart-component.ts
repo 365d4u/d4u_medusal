@@ -10,7 +10,12 @@ import * as installments from '../src/lib/installments.ts'
 
 // Run the actual TSX callbacks with deterministic hooks. The node test runner
 // has no DOM. Preserve refs and dependency changes across explicit renders.
-export function component(t: TestContext, name: string, modules: Record<string, unknown>) {
+export function component(
+  t: TestContext,
+  name: string,
+  modules: Record<string, unknown>,
+  exportName = name.split('/').at(-1)!
+) {
   const source = readFileSync(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8')
   const { outputText } = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, jsxFactory: 'element',
@@ -28,6 +33,7 @@ export function component(t: TestContext, name: string, modules: Record<string, 
   }
   const hooks = {
     createContext: () => ({ Provider: 'Provider' }),
+    useId: () => memo(() => 'test-id-' + index, []),
     useState(initial: unknown) {
       const i = index++
       if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
@@ -62,9 +68,9 @@ export function component(t: TestContext, name: string, modules: Record<string, 
   new Function('require', 'exports', 'element', 'fragment', outputText)(
     (key: string) => imports[key] ?? {}, exports, element, 'fragment'
   )
-  return () => {
+  return (props: object = {}) => {
     index = 0
-    const tree = exports[name.split('/').at(-1)!]({})
+    const tree = exports[exportName](props)
     for (const run of effects.splice(0)) run()
     return tree
   }

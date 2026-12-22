@@ -27,7 +27,7 @@ import {
   type UploadedReviewMedia,
 } from '@/components/reviews/MediaUploadHelper'
 import type { PublicMediaAttachment } from '@/lib/catalog-api'
-import { trackLead } from '@/lib/tracking'
+import { trackLead, trackProductReview, type ProductReviewContext } from '@/lib/tracking'
 import {
   buildFeedbackLoginHref,
   clearSavedFeedbackDraft,
@@ -944,6 +944,8 @@ export function AskQuestionModal({
 
 export interface WriteStoreReviewModalProps {
   open: boolean
+  /** Browser analytics only. Store-wide reviews on /customer-says have no product. */
+  pdp?: ProductReviewContext
   onOpenChange: (open: boolean) => void
   lifecycleKey: string
   sessionEpoch: number
@@ -964,6 +966,7 @@ export interface WriteStoreReviewModalProps {
 
 export function WriteStoreReviewModal({
   open,
+  pdp,
   onOpenChange,
   lifecycleKey,
   sessionEpoch,
@@ -1361,7 +1364,7 @@ export function WriteStoreReviewModal({
         requires_approval?: boolean
       } | null
 
-      if (activeSeqRef.current !== requestSeq) return
+      if (activeSeqRef.current !== requestSeq || controller.signal.aborted) return
 
       if (!submitAsGuest && res.status === 401) {
         persistDraftForReauth()
@@ -1378,6 +1381,10 @@ export function WriteStoreReviewModal({
           })
         )
         return
+      }
+
+      if (pdp) {
+        trackProductReview({ ...pdp, rating, hasMedia: attachments.length > 0 })
       }
 
       if (!submitAsGuest) {
