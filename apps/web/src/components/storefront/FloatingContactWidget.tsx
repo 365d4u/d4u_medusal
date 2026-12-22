@@ -71,7 +71,7 @@ function BrandBadgeGlyph() {
         draggable={false}
         width={BRAND_LOGO_INTRINSIC_SIZE.width}
         height={BRAND_LOGO_INTRINSIC_SIZE.height}
-        loading="eager"
+        loading="lazy"
         decoding="async"
         data-testid="floating-contact-brand-logo"
         className="block h-[19px] w-[21px] object-contain select-none pointer-events-none"

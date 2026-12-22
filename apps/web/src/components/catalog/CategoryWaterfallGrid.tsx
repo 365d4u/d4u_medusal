@@ -127,7 +127,6 @@ const RecycledWaterfallSlot = memo(function RecycledWaterfallSlot({
         product={item}
         index={rect.index}
         aspect={rect.aspect}
-        priority={rect.index < 4}
         mediaHeightPx={rect.mediaHeightPx}
         metaHeightPx={rect.metaHeightPx}
       />
@@ -563,7 +562,6 @@ export function CategoryWaterfallGrid({
                     product={product}
                     index={index}
                     aspect={computeWaterfallAspectRatio(product)}
-                    priority={index < 4}
                   />
                 </div>
               ))}

@@ -1,5 +1,6 @@
 'use client'
 
+import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -141,11 +142,10 @@ function MediaThumbButton({
               className="h-full w-full object-cover block"
             />
           ) : (
-            <video
+            <DeferredVideo
               src={media.url}
               muted
               playsInline
-              preload="metadata"
               className="h-full w-full object-cover block bg-[#111111]"
             />
           )}

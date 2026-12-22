@@ -107,6 +107,7 @@ function LightboxVideoStage({
   return (
     <div className="flex h-full w-full items-center justify-center px-4 py-20 sm:px-20">
       <video
+        preload="none"
         ref={videoRef}
         key={src}
         src={src}
@@ -1086,7 +1087,7 @@ export function ProductGalleryLightbox({
                   src={safeImageUrl}
                   alt={activeSlide.alt || productTitle}
                   draggable={false}
-                  loading="eager"
+                  loading="lazy"
                   decoding="async"
                   onError={() => {
                     if (activeSlide.url && imageFailedUrl !== activeSlide.url) {

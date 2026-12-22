@@ -2559,6 +2559,8 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
                               {thumbnail && (
                                 <img
+                                  loading="lazy"
+                                  decoding="async"
                                   key={thumbnail}
                                   src={thumbnail}
                                   alt=""

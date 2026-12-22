@@ -1,4 +1,5 @@
 import { SITE_UI_ASSETS } from '@/lib/site-assets'
+import { SafeMediaImage } from './SafeMediaImage'
 
 const SETTING_BRAND_ICONS = [
   { alt: 'Lab Setting', src: SITE_UI_ASSETS.settings['01'] },
@@ -32,12 +33,14 @@ export function BrandScrollMarquee() {
                 aria-hidden={setIdx > 0}
                 className="shrink-0 flex items-center justify-center px-[4px] py-[4px]"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
+                <SafeMediaImage
                   src={icon.src}
+                  sizes="(min-width: 768px) 86px, 65px"
+                  thumbnail="icon"
+                  width={923}
+                  height={859}
                   alt={setIdx === 0 ? icon.alt : ''}
-                  loading="eager"
-                  decoding="async"
+                  loading="lazy"
                   className="h-[60px] md:h-[80px] w-auto object-contain block transform-gpu backface-hidden transition-transform duration-300 ease-out hover:scale-[1.03]"
                 />
               </div>

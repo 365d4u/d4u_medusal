@@ -1130,7 +1130,6 @@ export function SiteHeader({
             <BrandLogo
               tone="dark"
               alt="Custom 365D"
-              priority={false}
               className="h-[32px]"
             />
             <button

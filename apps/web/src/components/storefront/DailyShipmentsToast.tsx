@@ -19,11 +19,11 @@ import {
   isDailyShipmentsToastListingPath,
   readDailyShipmentsCollapsed,
   writeDailyShipmentsCollapsed,
-  type DailyShipmentItem,
+  type ToastShipment,
 } from '@/lib/daily-shipments-shared'
 
 interface ClientShipments {
-  items: DailyShipmentItem[]
+  items: ToastShipment[]
   expiresAt: number
 }
 
@@ -39,7 +39,7 @@ async function loadClientDailyShipments(): Promise<ClientShipments> {
   }
 
   inFlightClientRequest = (async () => {
-    let items: DailyShipmentItem[] = []
+    let items: ToastShipment[] = []
     try {
       const response = await fetch(DAILY_SHIPMENTS_API_PATH, {
         method: 'GET',
@@ -74,7 +74,7 @@ export function DailyShipmentsToast() {
   const pathname = usePathname()
   const isListingPath = isDailyShipmentsToastListingPath(pathname)
   const [isDesktopViewport, setIsDesktopViewport] = useState(false)
-  const [items, setItems] = useState<DailyShipmentItem[]>([])
+  const [items, setItems] = useState<ToastShipment[]>([])
   const [visible, setVisible] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [isFooterVisible, setIsFooterVisible] = useState(false)
@@ -352,6 +352,10 @@ export function DailyShipmentsToast() {
                 <SafeMediaImage
                   src={current.coverImageUrl}
                   alt={`Order #${current.id}`}
+                  width={44}
+                  height={44}
+                  sizes="44px"
+                  thumbnail="icon"
                   loading="lazy"
                   className="h-full w-full object-cover block"
                 />

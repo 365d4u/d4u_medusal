@@ -17,6 +17,7 @@ import {
 } from '@/lib/format'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { toSafeCoverVideoUrl } from '@/lib/media-url'
+import { retryOriginalImage, thumbnailSrcSet } from '@/lib/responsive-images'
 import { CardCoverVideo } from './CardCoverVideo'
 import { SafeMediaImage } from './SafeMediaImage'
 import { CardNavigationFeedback } from './CardNavigationFeedback'
@@ -27,7 +28,6 @@ const useIsomorphicLayoutEffect =
 
 export interface ProductCardProps {
   product: CatalogProductCard
-  priority?: boolean
   order?: number
   layout?: 'carousel' | 'grid'
 }
@@ -58,7 +58,6 @@ function formatCatalogMoney(amount: string, currencyCode: string): string {
  */
 export function ProductCard({
   product,
-  priority = false,
   order = 0,
   layout = 'carousel',
 }: ProductCardProps) {
@@ -161,6 +160,9 @@ export function ProductCard({
       ? 'w-full'
       : 'shrink-0 snap-start w-[70vw] min-w-[250px] max-w-[300px] md:w-[calc(33.333%-20px)] md:min-w-0 md:max-w-none lg:w-[calc(25%-22.5px)] lg:max-w-[280px]'
 
+  const sizes = layout === 'grid'
+    ? 'auto, (min-width: 1200px) 266px, (min-width: 1024px) calc(25vw - 34px), (min-width: 768px) calc(33.333vw - 32px), (min-width: 640px) calc(50vw - 36px), calc(50vw - 24px)'
+    : 'auto, (min-width: 1024px) 280px, (min-width: 768px) calc(33.333vw - 33px), clamp(250px, 70vw, 300px)'
   const mediaLayoutClasses =
     layout === 'grid'
       ? 'aspect-square'
@@ -206,7 +208,6 @@ export function ProductCard({
               coverVideoUrl={coverVideoUrl}
               posterUrl={product.image}
               alt={product.title}
-              priority={priority}
               order={order}
               hovered={isCardHovered}
             />
@@ -214,9 +215,9 @@ export function ProductCard({
             <>
               <SafeMediaImage
                 src={product.image}
+                sizes={sizes}
                 alt={product.title}
-                loading={priority ? 'eager' : 'lazy'}
-                fetchPriority={priority ? 'high' : 'auto'}
+                loading="lazy"
                 className="w-full h-full object-cover block opacity-100 backface-hidden"
               />
 
@@ -224,16 +225,19 @@ export function ProductCard({
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   ref={hoverImgRef}
+                  sizes={sizes}
+                  srcSet={thumbnailSrcSet(hoverImageUrl)}
                   src={hoverImageUrl}
                   alt=""
                   aria-hidden="true"
-                  loading="eager"
+                  loading="lazy"
                   decoding="async"
                   data-hover-image="true"
                   onLoad={(event) => {
                     markHoverReady(hoverImageUrl, event.currentTarget)
                   }}
-                  onError={() => {
+                  onError={(event) => {
+                    if (retryOriginalImage(event.currentTarget)) return
                     setFailedHoverSrc(hoverImageUrl)
                   }}
                   className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${

@@ -17,7 +17,7 @@ export function StudioMediaPreview({ item, label }: { item: StudioMedia; label: 
           <span className="flex flex-col items-center gap-1 text-xs"><Play size={20} aria-hidden />Video</span>
         ) : (
           <>
-            <img src={item.url} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+            <img decoding="async" src={item.url} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
             <span className="absolute bottom-1 right-1 rounded-full bg-black/60 p-1"><Expand size={12} aria-hidden /></span>
           </>
         )}
@@ -33,9 +33,9 @@ export function StudioMediaPreview({ item, label }: { item: StudioMedia; label: 
             </Dialog.Close>
           </div>
           {item.type === 'video' ? (
-            <video className="max-h-[80dvh] w-full" src={item.url} controls playsInline preload="metadata" />
+            <video className="max-h-[80dvh] w-full" src={item.url} controls playsInline preload="none" />
           ) : (
-            <img className="max-h-[80dvh] w-full object-contain" src={item.url} alt={label} referrerPolicy="no-referrer" />
+            <img loading="lazy" decoding="async" className="max-h-[80dvh] w-full object-contain" src={item.url} alt={label} referrerPolicy="no-referrer" />
           )}
         </Dialog.Content>
       </Dialog.Portal>

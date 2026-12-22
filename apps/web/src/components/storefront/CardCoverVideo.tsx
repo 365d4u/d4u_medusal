@@ -10,7 +10,6 @@ export interface CardCoverVideoProps {
   coverVideoUrl: string
   posterUrl: string | null
   alt?: string
-  priority?: boolean
   order?: number
   hovered?: boolean
   className?: string
@@ -83,7 +82,6 @@ export function CardCoverVideo({
   coverVideoUrl,
   posterUrl,
   alt = '',
-  priority = false,
   order = 0,
   hovered = false,
   className,
@@ -335,8 +333,7 @@ export function CardCoverVideo({
         key={posterKey}
         src={posterUrl}
         alt={alt}
-        loading={priority ? 'eager' : 'lazy'}
-        fetchPriority={priority ? 'high' : 'auto'}
+        loading="lazy"
         data-cover-video-poster="true"
         className="relative z-0 block h-full w-full object-cover opacity-100"
       />

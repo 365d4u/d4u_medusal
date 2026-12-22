@@ -214,7 +214,7 @@ export function SiteFooter({ previewMode = false }: SiteFooterProps = {}) {
               alt={badge.alt}
               width={100}
               height={64}
-              loading="eager"
+              loading="lazy"
               decoding="async"
               className="w-[50px] md:w-[60px] aspect-[100/64] h-auto block rounded-[5px]"
             />

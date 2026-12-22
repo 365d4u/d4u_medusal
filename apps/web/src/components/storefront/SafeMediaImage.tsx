@@ -2,13 +2,17 @@
 
 import { useState } from 'react'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
+import { retryOriginalImage, thumbnailSrcSet } from '@/lib/responsive-images'
 
 export interface SafeMediaImageProps {
   src: string | null | undefined
   alt: string
   className?: string
+  width?: number
+  height?: number
+  sizes?: string
+  thumbnail?: 'icon' | 'card'
   loading?: 'eager' | 'lazy'
-  fetchPriority?: 'high' | 'low' | 'auto'
   hideOnError?: boolean
   'aria-hidden'?: boolean | 'true' | 'false'
   'data-hover-image'?: string
@@ -24,8 +28,11 @@ export function SafeMediaImage({
   src,
   alt,
   className = '',
+  width,
+  height,
+  sizes,
+  thumbnail,
   loading = 'lazy',
-  fetchPriority = 'auto',
   hideOnError = false,
   'aria-hidden': ariaHidden,
   'data-hover-image': dataHoverImage,
@@ -40,16 +47,20 @@ export function SafeMediaImage({
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
+      width={width}
+      height={height}
+      sizes={sizes}
+      srcSet={sizes ? thumbnailSrcSet(resolvedSrc, thumbnail) : undefined}
       src={resolvedSrc}
       alt={alt}
       loading={loading}
-      fetchPriority={fetchPriority}
       decoding="async"
       aria-hidden={ariaHidden}
       data-hover-image={dataHoverImage}
       data-cover-video-poster={dataCoverVideoPoster}
       data-lazy-video-poster={dataLazyVideoPoster}
-      onError={() => {
+      onError={(event) => {
+        if (retryOriginalImage(event.currentTarget)) return
         if (src && failedSrc !== src) setFailedSrc(src)
       }}
       className={className}

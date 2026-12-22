@@ -131,14 +131,25 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
     const clip = preview.current
     const modal = dialog.current
     if (!clip || !modal) return
+    let visible = typeof IntersectionObserver === 'undefined'
     const syncPlayback = () => {
-      if (document.hidden || modal.open) clip.pause()
-      else void clip.play().catch(() => setPreviewPaused(true))
+      if (!visible || document.hidden || modal.open) {
+        clip.pause()
+        return
+      }
+      if (!clip.hasAttribute('src')) clip.src = previewUrl
+      void clip.play().catch(() => setPreviewPaused(true))
     }
-    syncPlayback()
+    const observer = visible ? null : new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting
+      syncPlayback()
+    })
+    if (observer) observer.observe(clip)
+    else syncPlayback()
     document.addEventListener('visibilitychange', syncPlayback)
     modal.addEventListener('close', syncPlayback)
     return () => {
+      observer?.disconnect()
       document.removeEventListener('visibilitychange', syncPlayback)
       modal.removeEventListener('close', syncPlayback)
       clip.pause()
@@ -208,7 +219,6 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
         <div className="relative aspect-[9/16] w-[90px] md:w-[124px] max-h-[45dvh] overflow-hidden rounded-xl bg-[#191919] shadow-lg ring-1 ring-white">
           <video
             ref={preview}
-            src={previewUrl}
             muted playsInline loop preload="none"
             aria-hidden="true"
             onPlaying={() => setPreviewPaused(false)}

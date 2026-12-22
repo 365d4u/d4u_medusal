@@ -21,6 +21,7 @@ import {
   type ReviewSourcePlatform,
 } from '../src/lib/customer-says.ts'
 import * as pdpReviewsQa from '../src/lib/pdp-reviews-qa.ts'
+import * as responsiveImages from '../src/lib/responsive-images.ts'
 import {
   fetchHomeReviews,
   projectHomeReviews,
@@ -50,6 +51,10 @@ function loadTsxModule<T>(
   const mod = { exports: {} as T }
   const req = (spec: string) => {
     if (spec === 'react') return React
+    if (spec === '@/lib/responsive-images') return responsiveImages
+    if (spec === '@/components/storefront/DeferredVideo') {
+      return loadTsxModule('src/components/storefront/DeferredVideo.tsx')
+    }
     if (spec in mocks) return mocks[spec]
     throw new Error(`Unexpected import ${spec} in ${relPath}`)
   }

@@ -21,7 +21,7 @@ export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
             const thumb = toSafeHttpUrl(item.thumbnail)
             return (
               <li key={index} className="flex gap-3 py-3 first:pt-0 last:pb-0">
-                {thumb && <img src={thumb} alt="" width={52} height={52} referrerPolicy="no-referrer"
+                {thumb && <img loading="lazy" decoding="async" src={thumb} alt="" width={52} height={52} referrerPolicy="no-referrer"
                   className="size-13 shrink-0 rounded-md border border-[#eee] object-cover"
                   onError={event => { event.currentTarget.hidden = true }} />}
                 <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
@@ -49,7 +49,7 @@ export function InvoiceOrder({ invoice }: { invoice: PublicInvoiceView }) {
           ['2222', '1.5-year warranty'],
           ['333', 'You’re part of every step'],
         ].map(([name, alt]) => (
-          <img key={name} alt={alt} src={'https://img.3654u.top/c365/2025/11/' + name + '.png'}
+          <img loading="lazy" decoding="async" key={name} alt={alt} src={'https://img.3654u.top/c365/2025/11/' + name + '.png'}
             className="w-[30%] aspect-[4.2] object-contain" />
         ))}
       </div>

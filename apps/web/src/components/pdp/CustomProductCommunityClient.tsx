@@ -1,5 +1,6 @@
 'use client'
 
+import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import {
   useCallback,
   useEffect,
@@ -277,11 +278,10 @@ function MediaThumbButton({
               className="h-full w-full object-cover block"
             />
           ) : (
-            <video
+            <DeferredVideo
               src={media.url}
               muted
               playsInline
-              preload="metadata"
               className="h-full w-full object-cover block bg-[#111111]"
             />
           )}
@@ -1106,6 +1106,8 @@ export function CustomProductCommunityClient({
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
+                  loading="lazy"
+                  decoding="async"
                   src={SITE_BRAND_ASSETS.logoLight}
                   alt=""
                   className="h-full w-full object-contain block"
@@ -1218,6 +1220,8 @@ export function CustomProductCommunityClient({
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
+                  loading="lazy"
+                  decoding="async"
                   src={SITE_BRAND_ASSETS.logoLight}
                   alt=""
                   className="h-full w-full object-contain block"

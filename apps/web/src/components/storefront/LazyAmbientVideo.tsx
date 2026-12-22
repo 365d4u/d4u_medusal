@@ -123,7 +123,7 @@ export interface LazyAmbientVideoProps {
 
 /**
  * Off-screen lazy ambient `<video>` player:
- * - Renders immediately with `preload="none"` and SSR `poster` (zero initial video download)
+ * - Leaves the lazy image underlay in place until the video approaches the viewport
  * - Uses `IntersectionObserver` (`rootMargin: '250px 0px'`) to attach `src` only near viewport
  * - Gates `<video>` opacity strictly behind decoded frame readiness (`readyState >= 2 && videoWidth > 0`)
  *   so underlying `<picture>` / `<SafeMediaImage>` posters stay visible across WebKit/Gecko/Blink
@@ -270,7 +270,7 @@ export function LazyAmbientVideo({
   return (
     <video
       ref={videoRef}
-      poster={poster || undefined}
+      poster={shouldAttachSrc ? poster : undefined}
       muted
       loop
       playsInline

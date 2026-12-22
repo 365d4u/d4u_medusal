@@ -1829,6 +1829,7 @@ export function SolidMediaLightbox({
                 <div className="relative flex-1 flex items-center justify-center p-4 sm:p-6">
                   {activeMedia.type === 'video' ? (
                     <video
+                      preload="none"
                       key={activeMedia.url}
                       src={activeMedia.url}
                       poster={activeMedia.previewUrl || undefined}
@@ -1841,7 +1842,7 @@ export function SolidMediaLightbox({
                     <SafeMediaImage
                       src={activeMedia.url}
                       alt={`${state.badgeLabel} media by ${state.authorName}`}
-                      loading="eager"
+                      loading="lazy"
                       className="max-h-[64vh] w-auto max-w-full object-contain block"
                     />
                   )}

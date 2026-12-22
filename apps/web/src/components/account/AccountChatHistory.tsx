@@ -43,7 +43,7 @@ function ChatMediaItem({ file }: { file: NonNullable<ChatEntry['media']>[number]
     </button>
   )
   if (file.type === 'video') return playing ? (
-    <video aria-label="Chat video" className="block w-64 max-w-full rounded-lg bg-black aspect-video object-contain"
+    <video preload="none" aria-label="Chat video" className="block w-64 max-w-full rounded-lg bg-black aspect-video object-contain"
       src={src} controls playsInline autoPlay onError={() => setFailed(true)} />
   ) : (
     <button type="button" aria-label="Play video" onClick={() => setPlaying(true)}
@@ -57,7 +57,7 @@ function ChatMediaItem({ file }: { file: NonNullable<ChatEntry['media']>[number]
         className="block cursor-zoom-in rounded-lg overflow-hidden bg-black/5">
         {/* Private media must go through the authenticated route without the public image cache. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={src} alt="Chat photo" loading="lazy" width={224} height={168} referrerPolicy="no-referrer"
+        <img decoding="async" src={src} alt="Chat photo" loading="lazy" width={224} height={168} referrerPolicy="no-referrer"
           className="block w-56 max-w-full aspect-[4/3] object-contain" onError={() => setFailed(true)} />
       </button>
       <dialog ref={dialog} aria-label="Full-size photo" className="m-auto bg-transparent p-0 backdrop:bg-black/85"
@@ -66,7 +66,7 @@ function ChatMediaItem({ file }: { file: NonNullable<ChatEntry['media']>[number]
           <X size={20} aria-hidden />
         </button>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        {expanded && <img src={src} alt="Full-size photo" referrerPolicy="no-referrer" onError={() => setFailed(true)}
+        {expanded && <img loading="lazy" decoding="async" src={src} alt="Full-size photo" referrerPolicy="no-referrer" onError={() => setFailed(true)}
           className="block max-w-[90vw] max-h-[88dvh] cursor-zoom-out object-contain" />}
       </dialog>
     </>

@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { toSafeCoverVideoUrl } from '@/lib/media-url'
 import type { CatalogProductCard, HomepageLiveAd } from '@/lib/storefront-api'
 import { SITE_UI_ASSETS } from '@/lib/site-assets'
+import { LIVE_SIZES } from '@/lib/responsive-images'
 import { CardCoverVideo } from './CardCoverVideo'
 import { CardNavigationFeedback } from './CardNavigationFeedback'
 import {
@@ -77,10 +78,14 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
       {liveAd && (liveAd.imageUrl || liveAd.videoUrl) ? (
         <div className="w-full md:w-[calc(100%-40px)] max-w-[1200px] mx-auto my-[20px]">
           <div className="relative">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
+            <SafeMediaImage
               src={SITE_UI_ASSETS.live.iconWhite}
+              sizes="(min-width: 768px) 64px, 48px"
+              thumbnail="icon"
               alt="LIVE"
+              width={1024}
+              height={1024}
+              loading="lazy"
               className="pointer-events-none absolute top-[8px] left-[15px] md:left-[24px] z-[3] w-[48px] md:w-[64px] h-auto object-contain"
             />
             {liveAd.href ? (
@@ -165,11 +170,13 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
             >
               <CardNavigationFeedback />
               <picture className="block w-full">
-                <source media="(max-width: 767px)" srcSet={SITE_UI_ASSETS.live.posterMobile} />
+                <source media="(max-width: 767px)" srcSet={SITE_UI_ASSETS.live.posterMobile} width={1536} height={1024} />
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={SITE_UI_ASSETS.live.posterDesktop}
                   alt="Live Sale"
+                  width={2048}
+                  height={768}
                   loading="lazy"
                   decoding="async"
                   className="w-full h-auto block rounded-[8px] md:rounded-[12px]"
@@ -295,6 +302,7 @@ export function LiveSaleSection({ liveAd, products }: LiveSaleSectionProps) {
                           ) : (
                             <SafeMediaImage
                               src={item.image}
+                              sizes={LIVE_SIZES}
                               alt={item.title}
                               className="w-full h-full object-cover block"
                             />

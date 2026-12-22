@@ -44,6 +44,7 @@ function StudioOrderList({
             <div className="flex items-center gap-4">
               {order.preview_url && (
                 <img
+                  decoding="async"
                   src={order.preview_url}
                   alt=""
                   loading="lazy"

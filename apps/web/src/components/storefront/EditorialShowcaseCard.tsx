@@ -16,6 +16,7 @@ import {
 } from '@/lib/format'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { toSafeCoverVideoUrl } from '@/lib/media-url'
+import { EDITORIAL_SIZES, retryOriginalImage, thumbnailSrcSet } from '@/lib/responsive-images'
 import {
   deriveWhatsHotMicroTag,
   resolveWhatsHotPriceDisplay,
@@ -38,7 +39,6 @@ export interface EditorialShowcaseCardProps {
   product: CatalogProductCard
   activeTab?: Pick<WhatsHotTabItem, 'key' | 'label'> | null
   fallbackMicroTag?: string | null
-  priority?: boolean
   order?: number
   sectionKey: 'fresh-drops' | 'whats-hot' | 'collections'
 }
@@ -56,7 +56,6 @@ export function EditorialShowcaseCard({
   product,
   activeTab = null,
   fallbackMicroTag = null,
-  priority = false,
   order = 0,
   sectionKey,
 }: EditorialShowcaseCardProps) {
@@ -187,7 +186,6 @@ export function EditorialShowcaseCard({
               coverVideoUrl={coverVideoUrl}
               posterUrl={product.image}
               alt={product.title}
-              priority={priority}
               order={order}
               hovered={isCardHovered}
             />
@@ -195,9 +193,9 @@ export function EditorialShowcaseCard({
             <>
               <SafeMediaImage
                 src={product.image}
+                sizes={EDITORIAL_SIZES}
                 alt={product.title}
-                loading={priority ? 'eager' : 'lazy'}
-                fetchPriority={priority ? 'high' : 'auto'}
+                loading="lazy"
                 className="w-full h-full object-cover block opacity-100 backface-hidden"
               />
 
@@ -205,16 +203,19 @@ export function EditorialShowcaseCard({
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   ref={hoverImgRef}
+                  sizes={EDITORIAL_SIZES}
+                  srcSet={thumbnailSrcSet(hoverImageUrl)}
                   src={hoverImageUrl}
                   alt=""
                   aria-hidden="true"
-                  loading="eager"
+                  loading="lazy"
                   decoding="async"
                   data-hover-image="true"
                   onLoad={(event) => {
                     markHoverReady(hoverImageUrl, event.currentTarget)
                   }}
-                  onError={() => {
+                  onError={(event) => {
+                    if (retryOriginalImage(event.currentTarget)) return
                     setFailedHoverSrc(hoverImageUrl)
                   }}
                   className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${

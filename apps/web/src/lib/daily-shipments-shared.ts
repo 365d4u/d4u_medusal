@@ -16,8 +16,12 @@ export interface DailyShipmentItem {
 
 export type DailyShipmentFilter = 'all' | 'video'
 
+export type ToastShipment = Pick<DailyShipmentItem,
+  'id' | 'anchorId' | 'timestampMs' | 'status' | 'customerMasked' | 'coverImageUrl' | 'hasVideo'
+>
+
 export interface DailyShipmentsPayload {
-  items: DailyShipmentItem[]
+  items: ToastShipment[]
 }
 
 export interface TimelineApiPayload {
@@ -62,11 +66,11 @@ export const DAILY_SHIPMENTS_TOAST_ENTRANCE_DELAY_MS = 2500
 export const DAILY_SHIPMENTS_TOAST_ROTATE_INTERVAL_MS = 9000
 const dayMs = 24 * 60 * 60 * 1000
 
-export function recentShipments(items: DailyShipmentItem[], now: number) {
+export function recentShipments<T extends ToastShipment>(items: readonly T[], now: number) {
   return items.filter(item => item.timestampMs > 0 && item.timestampMs <= now && now - item.timestampMs < 30 * dayMs)
 }
 
-export function shipmentLabel(item: DailyShipmentItem, now: number) {
+export function shipmentLabel(item: ToastShipment, now: number) {
   if (item.status !== 'completed') return 'IN STUDIO QC'
   return now >= item.timestampMs && now - item.timestampMs < dayMs ? 'JUST COMPLETED' : 'RECENTLY COMPLETED'
 }

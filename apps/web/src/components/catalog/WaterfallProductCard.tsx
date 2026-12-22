@@ -22,6 +22,7 @@ import {
 } from '@/lib/format'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import { PLACEHOLDER_JEWELRY_IMAGE, toSafeCoverVideoUrl } from '@/lib/media-url'
+import { retryOriginalImage, thumbnailSrcSet, WATERFALL_SIZES } from '@/lib/responsive-images'
 import {
   computeWaterfallAspectRatio,
   type WaterfallAspectRatio,
@@ -35,7 +36,6 @@ export interface WaterfallProductCardProps {
   product: CatalogProductCard
   index: number
   aspect?: WaterfallAspectRatio
-  priority?: boolean
   mediaHeightPx?: number
   metaHeightPx?: number
 }
@@ -146,7 +146,6 @@ export function WaterfallProductCard({
   product,
   index,
   aspect: providedAspect,
-  priority = false,
   mediaHeightPx,
   metaHeightPx,
 }: WaterfallProductCardProps) {
@@ -384,7 +383,8 @@ export function WaterfallProductCard({
     [resolvedPosterSrc]
   )
 
-  const handlePosterError = useCallback(() => {
+  const handlePosterError = useCallback((event: SyntheticEvent<HTMLImageElement>) => {
+    if (retryOriginalImage(event.currentTarget)) return
     if (resolvedPosterSrc !== PLACEHOLDER_JEWELRY_IMAGE) {
       setFailedPosterSrc(posterSrc)
     }
@@ -543,7 +543,6 @@ export function WaterfallProductCard({
                 coverVideoUrl={coverVideoUrl}
                 posterUrl={product.image}
                 alt={product.title}
-                priority={priority}
                 order={index}
                 hovered={isCardHovered}
                 onPlaybackStateChange={handleCoverPlaybackStateChange}
@@ -554,10 +553,11 @@ export function WaterfallProductCard({
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   ref={posterImgRef}
+                  sizes={WATERFALL_SIZES}
+                  srcSet={thumbnailSrcSet(resolvedPosterSrc)}
                   src={resolvedPosterSrc}
                   alt={product.title}
-                  loading={priority ? 'eager' : 'lazy'}
-                  fetchPriority={priority ? 'high' : 'auto'}
+                  loading="lazy"
                   decoding="async"
                   onLoad={handlePosterLoad}
                   onError={handlePosterError}
@@ -569,16 +569,19 @@ export function WaterfallProductCard({
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     ref={hoverImgRef}
+                    sizes={WATERFALL_SIZES}
+                    srcSet={thumbnailSrcSet(hoverImageUrl)}
                     src={hoverImageUrl}
                     alt=""
                     aria-hidden="true"
-                    loading="eager"
+                    loading="lazy"
                     decoding="async"
                     data-hover-image="true"
                     onLoad={(event) => {
                       markHoverReady(hoverImageUrl, event.currentTarget)
                     }}
-                    onError={() => {
+                    onError={(event) => {
+                      if (retryOriginalImage(event.currentTarget)) return
                       setFailedHoverSrc(hoverImageUrl)
                     }}
                     className={`pointer-events-none absolute inset-0 w-full h-full object-cover block backface-hidden transition-opacity duration-300 ease-out ${

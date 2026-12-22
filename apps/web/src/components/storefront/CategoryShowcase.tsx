@@ -71,10 +71,12 @@ export function CategoryShowcase({ banners }: CategoryShowcaseProps) {
                 <CardNavigationFeedback />
                 {/* Crisp responsive banner artwork underneath */}
                 <picture className="block w-full">
-                  <source media="(max-width: 767px)" srcSet={mobilePoster} />
+                  <source media="(max-width: 767px)" srcSet={mobilePoster} width={2560} height={1010} />
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={desktopPoster}
+                    width={2560}
+                    height={1010}
                     alt={banner.name}
                     loading="lazy"
                     decoding="async"

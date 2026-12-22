@@ -1,5 +1,6 @@
 'use client'
 
+import { DeferredVideo } from '@/components/storefront/DeferredVideo'
 import {
   useCallback,
   useEffect,
@@ -249,11 +250,10 @@ function PeekFrame({
             className="h-full w-full object-cover object-center block"
           />
         ) : (
-          <video
+          <DeferredVideo
             src={slide.url}
             muted
             playsInline
-            preload="metadata"
             aria-hidden="true"
             className="h-full w-full object-cover object-center block bg-[#060606]"
           />
@@ -1394,6 +1394,7 @@ export function CustomProductDetailClient({
           >
             {activeSlide.type === 'video' ? (
               <video
+                preload="none"
                 ref={stageVideoRef}
                 key={activeSlide.url}
                 src={activeSlide.url}

@@ -91,9 +91,11 @@ export default function AboutPage() {
           <div className="mx-auto flex w-full max-w-[320px] items-center justify-center p-8 sm:p-10">
             <SafeMediaImage
               src={emblemUrl}
+              width={512}
+              height={467}
               alt="365D4U Custom Fine Jewelry Brand Emblem"
               className="block w-[170px] sm:w-[210px] max-w-full h-auto aspect-[512/467] object-contain"
-              loading="eager"
+              loading="lazy"
             />
           </div>
         ) : null}
