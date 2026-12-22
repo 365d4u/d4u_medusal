@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { CardResources, OceanEmbeddedPanel, type InlineCardControl } from '@/components/checkout/OceanEmbeddedPanel'
 import { CheckoutTitle, SameBillingAddress, checkoutUI } from './checkout/CheckoutLayout'
 import { InvoiceAddressFields, InvoiceOrder } from '@/components/invoice/InvoiceOrder'
-import { InvoiceAlreadyPaid, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
+import { InvoiceAlreadyPaid, InvoiceOnHold, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import styles from '@/components/invoice/OrderPay.module.css'
 import { submitHostedApplePay } from '@/lib/store-api'
 import { installmentMethod, installmentUrl } from '@/lib/installments'
@@ -760,39 +760,27 @@ export function InvoiceCheckoutClient({
           <h1 className="text-2xl font-bold">Payment not confirmed</h1>
           <a className="underline" href={paymentPath}>Check order status</a>
         </Card>
-      ) : invoice.status === 'on_hold' || invoice.status === 'refunded' ? (
+      ) : invoice.status === 'on_hold' ? (
+        <InvoiceOnHold
+          invoice={invoice}
+          refreshFailed={holdRefreshFailed}
+          action={
+            <Button className="mt-4" variant="secondary" loading={busy} disabled={busy} onClick={() => void runQuery('refresh')}>
+              Refresh Status
+            </Button>
+          }
+        />
+      ) : invoice.status === 'refunded' ? (
         <Card
           padding="lg"
           className="mx-auto max-w-xl text-center space-y-5"
           data-testid="invoice-payment-status"
         >
           <p className="text-sm text-[#595959]">Order #{invoice.display_id} · {formattedTotal}</p>
-          {invoice.status === 'on_hold' ? (
-            <>
-              <h1 className="text-2xl font-bold">On Hold</h1>
-              <p className="text-sm text-[#595959]">
-                {invoice.payment_reason === 'echeck'
-                  ? 'Your PayPal eCheck is still clearing.'
-                  : installmentMethod(invoice.payment_choice.provider_id) === 'Klarna'
-                    ? 'We are waiting for Klarna to confirm your payment. This page will update automatically.'
-                    : 'We are waiting for confirmation of your payment.'}{' '}
-                Please do not pay again.
-              </p>
-              {holdRefreshFailed && (
-                <p role="status" className="text-sm text-[#795425]">We couldn&apos;t refresh the payment status. We&apos;ll keep checking.</p>
-              )}
-              <Button variant="secondary" loading={busy} disabled={busy} onClick={() => void runQuery('refresh')}>
-                Refresh Status
-              </Button>
-            </>
-          ) : (
-            <>
-              <h1 className="text-2xl font-bold">Payment Refunded</h1>
-              <p className="text-sm text-[#595959]">
-                This order has been fully refunded. No further payment is due.
-              </p>
-            </>
-          )}
+          <h1 className="text-2xl font-bold">Payment Refunded</h1>
+          <p className="text-sm text-[#595959]">
+            This order has been fully refunded. No further payment is due.
+          </p>
         </Card>
       ) : invoice.status === 'canceled' ? (
         <Card
