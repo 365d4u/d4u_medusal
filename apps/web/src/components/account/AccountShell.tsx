@@ -223,10 +223,17 @@ export function AccountShellFrame({
 
         <nav
           aria-label="Account sections"
-          className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1"
+          className={
+            previewMode
+              ? 'flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1'
+              : 'flex flex-wrap items-center gap-2 md:flex-nowrap md:overflow-x-auto pb-1'
+          }
         >
           {NAV_ITEMS.map((item) => {
             const isActive = item.key === activeTab
+            const ownedByMobileTabBar =
+              !previewMode &&
+              (item.key === 'products' || item.key === 'chat-history')
             return (
               <Link
                 key={item.key}
@@ -234,6 +241,7 @@ export function AccountShellFrame({
                 prefetch={previewMode ? false : undefined}
                 aria-current={isActive ? 'page' : undefined}
                 title={previewBlockedTitle}
+                data-account-mobile-nav-key={item.key}
                 onClick={
                   previewMode
                     ? (e) => {
@@ -242,13 +250,22 @@ export function AccountShellFrame({
                       }
                     : undefined
                 }
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
+                className={`${
+                  ownedByMobileTabBar ? 'hidden md:inline-flex' : 'inline-flex'
+                } items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
                   isActive
                     ? 'bg-[#0D0D0D] text-white'
-                    : 'border border-[#E5E5E5] bg-white text-[#595959] hover:text-[#0D0D0D] hover:border-[#0D0D0D]'
+                    : 'border border-[#E5E2DC] bg-white text-[#595959] hover:text-[#0D0D0D] hover:border-[#0D0D0D]'
                 }`}
               >
-                <span>{item.label}</span>
+                {!previewMode && item.key === 'overview' ? (
+                  <>
+                    <span className="md:hidden">Account</span>
+                    <span className="hidden md:inline">{item.label}</span>
+                  </>
+                ) : (
+                  <span>{item.label}</span>
+                )}
               </Link>
             )
           })}

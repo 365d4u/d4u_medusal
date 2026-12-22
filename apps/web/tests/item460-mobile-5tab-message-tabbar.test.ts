@@ -21,6 +21,7 @@ import {
   MOBILE_TABBAR_ME_HREF,
   MOBILE_TABBAR_MESSAGE_HREF,
   MOBILE_TABBAR_ORDERS_HREF,
+  MOBILE_TABBAR_PRODUCTS_HREF,
   getActiveMobileTabId,
   normalizeMobileTabPathname,
   resolveActiveTab,
@@ -78,13 +79,14 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
     )
     assert.deepEqual(
       MOBILE_TABBAR_ITEMS.map((item) => item.label),
-      ['Home', 'Bag', 'Message', 'Orders', 'Me']
+      ['Home', 'Bag', 'Message', 'Products', 'Me']
     )
     assert.equal(MOBILE_TABBAR_HOME_HREF, '/')
     assert.equal(MOBILE_TABBAR_BAG_HREF, '/cart')
     assert.equal(MOBILE_TABBAR_ITEMS[1]?.href, '/cart')
     assert.equal(MOBILE_TABBAR_MESSAGE_HREF, '/account/chat-history')
     assert.equal(MOBILE_TABBAR_ORDERS_HREF, '/account/products')
+    assert.equal(MOBILE_TABBAR_PRODUCTS_HREF, '/account/products')
     assert.equal(MOBILE_TABBAR_ME_HREF, '/account')
     assert.equal(
       MOBILE_TABBAR_GOOGLE_LOGIN_HREF,
@@ -243,6 +245,8 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
       'components/cart/CartDrawer.tsx',
       'components/account/AccountShell.tsx',
       'components/account/AccountChatHistory.tsx',
+      'components/account/AccountProductsClient.tsx',
+      'components/account/AccountOverviewClient.tsx',
     ]
 
     const uuidRegex =
@@ -814,6 +818,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       '/account/products'
     )
     assert.equal(
+      (await page.getByTestId('mobile-tab-orders').textContent())?.trim(),
+      'Products'
+    )
+    assert.equal(
       await page.getByTestId('mobile-tab-me').getAttribute('href'),
       '/account'
     )
@@ -1251,21 +1259,99 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.getByTestId('mobile-tab-message').click()
     assert.equal(await page.getByTestId('mobile-message-guest-sheet').count(), 0)
 
-    // 1. Logged-in /account on mobile: clean UI, keeps Personal Center shell visible, no Official update pill, Orders goes to /account/products & highlights Orders, Message goes straight to /account/chat-history
+    // 1. Logged-in /account (Tab 5 Me) on mobile: dedicated minimal Personal Center with zero duplicate Chat History / Products / KPI cards
     await page.goto('/account', { waitUntil: 'networkidle' })
     await page.getByTestId('mobile-bottom-tabbar').waitFor({ state: 'visible' })
-    assert.equal(
-      await page.getByTestId('account-mobile-chrome').isVisible(),
-      true,
-      'Non-chat /account pages must preserve Personal Center mobile header and tabs'
-    )
     assert.equal(
       await page.getByTestId('mobile-tab-me').getAttribute('data-active'),
       'true'
     )
+    assert.equal(
+      await page.getByTestId('account-mobile-chrome').isVisible(),
+      false,
+      'Mobile /account Me home uses native vertical Personal Center without redundant top chrome/horizontal tabs'
+    )
+    await page.getByTestId('mobile-me-personal-center').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-me-identity-card').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-me-settings-menu').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-me-signout-button').waitFor({ state: 'visible' })
+
+    const mobileMeMetrics = await page.evaluate(() => {
+      const meRoot = document.querySelector('[data-testid="mobile-me-personal-center"]')!
+      const menuLinks = Array.from(
+        meRoot.querySelectorAll('[data-testid="mobile-me-settings-menu"] a')
+      ).map((a) => ({
+        href: a.getAttribute('href'),
+        text: a.textContent?.trim() || '',
+      }))
+      const signOutBtn = document.querySelector('[data-testid="mobile-me-signout-button"]')!
+      const bar = document.querySelector('[data-testid="mobile-bottom-tabbar"]')!
+      const visibleText = (document.querySelector('main') as HTMLElement | null)?.innerText || ''
+      const blurs = [meRoot, ...Array.from(meRoot.querySelectorAll('*'))].filter(
+        (el) => (getComputedStyle(el).backdropFilter || 'none') !== 'none'
+      )
+      return {
+        menuHrefs: menuLinks.map((m) => m.href),
+        hasTotalOrders: /TOTAL ORDERS/i.test(visibleText),
+        hasPendingApprovals: /PENDING APPROVALS/i.test(visibleText),
+        hasPaymentSummary: /PAYMENT SUMMARY/i.test(visibleText),
+        hasReviewOrders: /Review Orders/i.test(visibleText),
+        hasChatHistory: /Chat History/i.test(visibleText),
+        hasProducts: /\bProducts\b/i.test(visibleText),
+        signOutBottom: Math.round(signOutBtn.getBoundingClientRect().bottom),
+        tabBarTop: Math.round(bar.getBoundingClientRect().top),
+        blurCount: blurs.length,
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+      }
+    })
+    assert.deepEqual(mobileMeMetrics.menuHrefs, [
+      '/account/wishlist',
+      '/account/addresses',
+      '/account/profile',
+    ])
+    assert.equal(mobileMeMetrics.hasTotalOrders, false)
+    assert.equal(mobileMeMetrics.hasPendingApprovals, false)
+    assert.equal(mobileMeMetrics.hasPaymentSummary, false)
+    assert.equal(mobileMeMetrics.hasReviewOrders, false)
+    assert.equal(mobileMeMetrics.hasChatHistory, false)
+    assert.equal(mobileMeMetrics.hasProducts, false)
+    assert.equal(mobileMeMetrics.blurCount, 0)
+    assert.ok(
+      mobileMeMetrics.signOutBottom <= mobileMeMetrics.tabBarTop,
+      `Mobile Me Sign out bottom (${mobileMeMetrics.signOutBottom}) must sit cleanly above 5-tab bar (${mobileMeMetrics.tabBarTop})`
+    )
+    assert.ok(mobileMeMetrics.overflowX <= 1)
     assert.equal(await page.locator('[data-statement-video="true"]').count(), 0)
     assert.equal(await page.getByTestId('order-help').count(), 0)
 
+    // 1b. Mobile subpage (/account/wishlist): keeps Personal Center chrome with ONLY personal tabs (hides Products & Chat History)
+    await Promise.all([
+      page.waitForURL('**/account/wishlist'),
+      page.getByTestId('mobile-me-link-wishlist').click(),
+    ])
+    await page.getByTestId('account-mobile-chrome').waitFor({ state: 'visible' })
+    const subpageNavVisibility = await page.evaluate(() => {
+      const nav = document.querySelector('[data-testid="account-mobile-chrome"] nav')!
+      return Array.from(nav.querySelectorAll('a')).map((a) => ({
+        key: a.getAttribute('data-account-mobile-nav-key'),
+        visible: getComputedStyle(a).display !== 'none',
+        text: (a as HTMLElement).innerText.trim(),
+      }))
+    })
+    assert.deepEqual(
+      subpageNavVisibility.filter((i) => i.visible).map((i) => i.key),
+      ['overview', 'wishlist', 'addresses', 'profile']
+    )
+    assert.equal(
+      subpageNavVisibility.find((i) => i.key === 'products')?.visible,
+      false
+    )
+    assert.equal(
+      subpageNavVisibility.find((i) => i.key === 'chat-history')?.visible,
+      false
+    )
+
+    // 1c. Mobile Tab 4 (Products -> /account/products): standalone clean viewport without redundant member card/tabs
     await Promise.all([
       page.waitForURL('**/account/products'),
       page.getByTestId('mobile-tab-orders').click(),
@@ -1279,7 +1365,15 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       await page.getByTestId('mobile-tab-me').getAttribute('data-active'),
       'false'
     )
+    assert.equal(
+      await page.getByTestId('account-mobile-chrome').isVisible(),
+      false,
+      'Mobile /account/products must hide redundant Personal Center top chrome'
+    )
     await page.getByRole('heading', { name: 'Products' }).waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-products-subtitle').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-products-refresh-button').waitFor({ state: 'visible' })
+    await page.getByTestId('studio-product-card').first().waitFor({ state: 'visible' })
 
     await Promise.all([
       page.waitForURL('**/account/chat-history'),
@@ -1302,7 +1396,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.goto('/checkout', { waitUntil: 'networkidle' })
     assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)
 
-    // 3. Desktop 1440x900 remains 100% unchanged (TabBar hidden, header icons + CartDrawer + FloatingContactWidget + OrderHelp visible, and /account/chat-history retains full left AccountSidebar)
+    // 3. Desktop 1440x900 remains 100% unchanged (TabBar hidden, header icons + CartDrawer + FloatingContactWidget + OrderHelp visible, and /account + /account/chat-history retain full 6-item left AccountSidebar & Overview KPI cards)
     const { page: desktopPage, state: desktopState } = await setupSessionPage(
       t,
       { width: 1440, height: 900 },
@@ -1319,10 +1413,30 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await desktopPage.getByTestId('order-help').waitFor({ state: 'visible' })
     assert.equal(desktopState.sessionProbes, 0)
 
+    await desktopPage.goto('/account', { waitUntil: 'networkidle' })
+    const desktopSidebarNav = desktopPage.getByRole('navigation', {
+      name: 'Account navigation',
+    })
+    await desktopSidebarNav.waitFor({ state: 'visible' })
+    const desktopSidebarLabels = await desktopSidebarNav
+      .locator('a')
+      .evaluateAll((els) => els.map((e) => (e as HTMLElement).innerText.trim()))
+    assert.deepEqual(desktopSidebarLabels, [
+      'Overview',
+      'Products',
+      'Chat History',
+      'Saved Items',
+      'Address Book',
+      'Profile & Security',
+    ])
+    assert.equal(
+      await desktopPage.getByTestId('mobile-me-personal-center').isVisible(),
+      false
+    )
+    await desktopPage.getByTestId('overview-total-orders').waitFor({ state: 'visible' })
+
     await desktopPage.goto('/account/chat-history', { waitUntil: 'networkidle' })
-    await desktopPage
-      .getByRole('navigation', { name: 'Account navigation' })
-      .waitFor({ state: 'visible' })
+    await desktopSidebarNav.waitFor({ state: 'visible' })
     assert.equal(
       await desktopPage.getByTestId('mobile-chat-contact-trigger').isVisible(),
       false

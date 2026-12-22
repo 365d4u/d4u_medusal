@@ -78,7 +78,7 @@ function smoothScrollToTop(): void {
  *   content bleed-through, framing a centered floating white capsule island
  *   (`rounded-full bg-white border border-[#E5E2DC] shadow-[0_8px_22px_rgba(11,11,11,0.10)]`).
  * - Strictly opaque solid surfaces with zero glassmorphism.
- * - 5 symmetric items: Home · Bag · [Message] · Orders · Me.
+ * - 5 symmetric items: Home · Bag · [Message] · Products · Me.
  * - Center `Message` medallion features a raised obsidian disc with 3px pure-white inner
  *   ring + 1.5px champagne-gold ring (`#C5A059`) and gold indicator dot.
  * - Authenticated tap on `Message` navigates directly to `/account/chat-history`; guest tap
@@ -289,6 +289,30 @@ export function MobileBottomTabBar() {
     }
   }
 
+  const handleProductsClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    setGuestSheetOpen(false)
+    if (
+      normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_ORDERS_HREF &&
+      isUnmodifiedPrimaryClick(event) &&
+      typeof window !== 'undefined'
+    ) {
+      event.preventDefault()
+      smoothScrollToTop()
+    }
+  }
+
+  const handleMeClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    setGuestSheetOpen(false)
+    if (
+      normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_ME_HREF &&
+      isUnmodifiedPrimaryClick(event) &&
+      typeof window !== 'undefined'
+    ) {
+      event.preventDefault()
+      smoothScrollToTop()
+    }
+  }
+
   return (
     <>
       {guestSheetOpen ? (
@@ -334,7 +358,7 @@ export function MobileBottomTabBar() {
               />
             </span>
             <span
-              className={`text-[10px] leading-none tracking-[0.01em] ${
+              className={`whitespace-nowrap text-[10px] leading-none tracking-[0.01em] ${
                 activeTab === 'home' ? 'font-bold text-[#0B0B0B]' : 'font-medium'
               }`}
             >
@@ -377,7 +401,7 @@ export function MobileBottomTabBar() {
               ) : null}
             </span>
             <span
-              className={`text-[10px] leading-none tracking-[0.01em] ${
+              className={`whitespace-nowrap text-[10px] leading-none tracking-[0.01em] ${
                 activeTab === 'bag' ? 'font-bold text-[#0B0B0B]' : 'font-medium'
               }`}
             >
@@ -444,16 +468,16 @@ export function MobileBottomTabBar() {
                 </>
               )}
             </span>
-            <span className="text-[10px] font-bold leading-none tracking-[0.01em] text-[#0B0B0B]">
+            <span className="whitespace-nowrap text-[10px] font-bold leading-none tracking-[0.01em] text-[#0B0B0B]">
               Message
             </span>
           </button>
 
-          {/* Right 1: Orders */}
+          {/* Right 1: Products */}
           <Link
             href={MOBILE_TABBAR_ORDERS_HREF}
             prefetch={false}
-            onClick={() => setGuestSheetOpen(false)}
+            onClick={handleProductsClick}
             aria-current={activeTab === 'orders' ? 'page' : undefined}
             data-testid="mobile-tab-orders"
             data-active={activeTab === 'orders' ? 'true' : 'false'}
@@ -471,13 +495,13 @@ export function MobileBottomTabBar() {
               />
             </span>
             <span
-              className={`text-[10px] leading-none tracking-[0.01em] ${
+              className={`whitespace-nowrap text-[10px] leading-none tracking-[0.01em] ${
                 activeTab === 'orders'
                   ? 'font-bold text-[#0B0B0B]'
                   : 'font-medium'
               }`}
             >
-              Orders
+              Products
             </span>
           </Link>
 
@@ -485,7 +509,7 @@ export function MobileBottomTabBar() {
           <Link
             href={MOBILE_TABBAR_ME_HREF}
             prefetch={false}
-            onClick={() => setGuestSheetOpen(false)}
+            onClick={handleMeClick}
             aria-current={activeTab === 'me' ? 'page' : undefined}
             data-testid="mobile-tab-me"
             data-active={activeTab === 'me' ? 'true' : 'false'}
@@ -503,7 +527,7 @@ export function MobileBottomTabBar() {
               />
             </span>
             <span
-              className={`text-[10px] leading-none tracking-[0.01em] ${
+              className={`whitespace-nowrap text-[10px] leading-none tracking-[0.01em] ${
                 activeTab === 'me' ? 'font-bold text-[#0B0B0B]' : 'font-medium'
               }`}
             >
