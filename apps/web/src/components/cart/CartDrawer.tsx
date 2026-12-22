@@ -1,11 +1,13 @@
 'use client'
 
 import Link from 'next/link'
+import { useEffect, useRef } from 'react'
 import { Minus, Plus, ShoppingBag, Trash2 } from 'lucide-react'
 import { Drawer } from '@/components/ui/Drawer'
 import { ButtonLink } from '@/components/ui/Button'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { formatMajorDecimalCurrency } from '@/lib/format'
+import { trackViewCart } from '@/lib/tracking'
 import { FreeShippingProgress } from './FreeShippingProgress'
 import { useCart } from './CartProvider'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
@@ -14,6 +16,7 @@ export function CartDrawer() {
   const {
     cart,
     itemCount,
+    loading,
     mutating,
     error,
     drawerOpen,
@@ -28,6 +31,15 @@ export function CartDrawer() {
     : contactChannels.support.concierge_title
 
   const hasItems = Boolean(cart && cart.items.length > 0)
+  const viewed = useRef(false)
+  useEffect(() => {
+    if (!drawerOpen) {
+      viewed.current = false
+    } else if (!viewed.current && !loading && cart?.items.length) {
+      viewed.current = true
+      trackViewCart('drawer', cart)
+    }
+  }, [drawerOpen, loading, cart])
 
   return (
     <Drawer

@@ -37,6 +37,7 @@ import {
   GA4_REDACTED_PAY_PATH,
   GA4_REDACTED_SHARE_COLLECTION_PATH,
   buildAnalyticsCspDirectives,
+  buildStoreTrackingEventPayload,
   captureAttribution,
   centsToGa4Amount,
   consumePendingSearchNavigation,
@@ -74,6 +75,7 @@ import {
   sanitizeSafePaymentCardRef,
   setTrackingAdaptersForTests,
   stopClaritySession,
+  track,
   trackAddToCart,
   trackAddToWishlist,
   trackBeginCheckout,
@@ -408,12 +410,62 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       { cartId: 'cart_1', items: [{ item_id: 'var_1', quantity: 1, price_cents: 45_000 }], totalCents: 45_000 },
       opts
     )
+    for (const event_name of ['view_cart', 'remove_from_cart', 'add_shipping_info'] as const) {
+      track({ event_name, items: [{ item_id: 'var_1', quantity: 1 }] }, opts)
+    }
     trackPaymentCardViewed({ kind: 'custom', cardRef: 'PC-2026-001', amountCents: 20_000 }, opts)
 
     assert.equal(browser.scripts.length, 0)
     assert.equal(browser.win.gtag, undefined)
     assert.equal(browser.win.dataLayer, undefined)
     assert.equal(browser.win.clarity, undefined)
+  })
+
+  it('routes cart funnel events exclusively to GA4 with isolated attribution and sanitized page context', () => {
+    const browser = createFakeBrowserEnv('https://www.365d4u.com/cart?email=buyer@example.test&utm_source=shop',
+      'Shopping bag', 'https://www.365d4u.com/pay/secret-token')
+    const unexpected: string[] = []
+    setTrackingAdaptersForTests([
+      createGa4Adapter({ measurementId: 'G-FUNNEL433' }, {
+        getWindow: () => browser.win, getDocument: () => browser.doc,
+      }),
+      ...['meta_pixel', 'first_party_store', 'clarity', 'zernio_web', 'debug_console', 'posthog'].map(name => ({
+        name, isEnabled: () => true, track() { unexpected.push(name) },
+      })),
+    ])
+    const names = ['view_cart', 'remove_from_cart', 'add_shipping_info'] as const
+    for (const event_name of names) {
+      if (event_name === 'add_shipping_info') {
+        browser.win.setUrl('/checkout?code=private&utm_source=private')
+        browser.win.setTitle('Checkout for buyer@example.test')
+      }
+      const event = track({
+        event_name, currency: 'usd', value_cents: 999_999,
+        items: [{ item_id: 'v1', item_name: 'Ring', quantity: 2, price_cents: 1234 }],
+        properties: { shipping_tier: '123 Private Road', email: 'buyer@example.test' },
+      }, { attributionSnapshot: { anonymous_id: 'private-id' } })
+      assert.ok(event)
+      assert.deepEqual(event.attribution, {})
+      assert.equal(buildStoreTrackingEventPayload(event), null)
+    }
+    assert.deepEqual(unexpected, [])
+    const calls = browser.readDataLayerCalls().filter(c => c[0] === 'event')
+    assert.deepEqual(calls.map(c => c[1]), names)
+    for (const [, name, raw] of calls) {
+      const params = raw as Record<string, unknown>
+      assert.equal(params.currency, 'USD')
+      assert.equal(params.value, 24.68)
+      assert.equal(params.page_referrer, '')
+      if (name === 'add_shipping_info') {
+        assert.equal(params.page_location, 'https://www.365d4u.com/checkout')
+        assert.equal(params.page_title, 'Checkout')
+        assert.equal(params.shipping_tier, 'Free shipping')
+      } else {
+        assert.equal(params.page_location, 'https://www.365d4u.com/cart?utm_source=shop')
+        assert.ok(!('shipping_tier' in params))
+      }
+    }
+    assert.doesNotMatch(JSON.stringify(browser.readDataLayerCalls()), /@|private|secret-token/i)
   })
 
   it('uses static process.env.NEXT_PUBLIC_* reads in tracking env modules without dynamic env indexing', () => {

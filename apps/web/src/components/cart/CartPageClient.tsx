@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import {
   ArrowRight,
@@ -19,12 +19,14 @@ import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { formatMajorDecimalCurrency } from '@/lib/format'
+import { trackViewCart } from '@/lib/tracking'
 import { useCart } from './CartProvider'
 import { FreeShippingProgress } from './FreeShippingProgress'
 
 export function CartPageClient() {
   const {
     cart,
+    cartConfirmedSeq,
     loading,
     mutating,
     error,
@@ -42,9 +44,19 @@ export function CartPageClient() {
     text: string
   } | null>(null)
 
+  const initialSeq = useRef(cartConfirmedSeq)
+  const viewed = useRef(false)
   useEffect(() => {
     void refreshCart()
   }, [refreshCart])
+
+  useEffect(() => {
+    // Wait for the mount refresh or a subsequent confirmed write.
+    if (viewed.current || loading || !cart?.items.length) return
+    if (cartConfirmedSeq !== undefined && cartConfirmedSeq === initialSeq.current) return
+    viewed.current = true
+    trackViewCart('page', cart)
+  }, [cart, cartConfirmedSeq, loading])
 
   const handlePromoSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
