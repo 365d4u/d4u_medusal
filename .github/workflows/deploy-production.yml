@@ -155,6 +155,15 @@ jobs:
         working-directory: apps/backend
         env:
           NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-backend
+          # Medusa validates R2 config during compilation. Real credentials stay on the runtime host.
+          BUSINESS_ENVIRONMENT: production
+          STOREFRONT_URL: https://www.365d4u.com
+          PUBLIC_BACKEND_URL: https://medusa.365d4u.com
+          R2_ENDPOINT: https://00000000000000000000000000000000.r2.cloudflarestorage.com
+          R2_BUCKET: build-placeholder
+          R2_ACCESS_KEY_ID: build-placeholder
+          R2_SECRET_ACCESS_KEY: build-placeholder
+          R2_PUBLIC_URL: https://img.3654u.top
         run: |
           set -euo pipefail
           npm ci
