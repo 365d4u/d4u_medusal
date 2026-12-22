@@ -18,6 +18,7 @@ import {
 import {
   ALLOWED_STORE_METADATA_KEYS,
   GA4_ONLY_EVENTS,
+  isContactWidgetMetadata,
   trackingMetadataValue,
   type DispatchedWebEvent,
   type StoreAttributionSnapshot,
@@ -270,6 +271,10 @@ export function track(
         ? new Date(input.event_time).toISOString()
         : new Date(now).toISOString()
 
+    if (rawName === 'open_contact_widget') {
+      if (!isContactWidgetMetadata(input.metadata) || input.items?.length ||
+          input.value_cents != null || input.currency != null) return null
+    } else if (input.metadata && 'action' in input.metadata) return null
     const cleanMetadata = sanitizeStoreMetadata(input.metadata)
     if (rawName === 'contact' && (!cleanMetadata.channel || !cleanMetadata.placement)) return null
     const shouldIsolateAttribution =

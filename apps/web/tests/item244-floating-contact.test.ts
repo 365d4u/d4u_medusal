@@ -1326,7 +1326,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     await trigger.waitFor()
   })
 
-  it('Item 401 / Item 451: keeps order help expanded on mobile non-TabBar routes (PDP 390x844 & 375x667), hides redundant order help when TabBar is visible, keeps Contact us + Livestream visible, and persists close (x)', async (t) => {
+  it('Item 401: defaults order help expanded on mobile (390x844 & 375x667), hides daily toast, keeps Contact us + Livestream visible, and persists close (x)', async (t) => {
     for (const vp of [
       { width: 390, height: 844 },
       { width: 375, height: 667 },
@@ -1337,17 +1337,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
           json: { link: { url: 'https://www.tiktok.com/@studio', label: 'Livestream' } },
         })
       )
-      // On TabBar routes (e.g. /custom365d), Item 451 hides redundant OrderHelp on mobile while keeping Livestream + Contact FAB cleanly above TabBar
       await page.goto('/custom365d')
-      await page.clock.fastForward(2600)
-      await page.getByTestId('mobile-bottom-tabbar-pill').waitFor({ state: 'visible' })
-      assert.equal(await page.getByTestId('order-help').count(), 0)
-      assert.equal(await page.getByTestId('daily-shipments-toast-root').count(), 0)
-      await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
-      await page.getByRole('link', { name: 'Livestream', exact: true }).waitFor({ state: 'visible' })
-
-      // On mobile routes where TabBar is auto-hidden (PDP /product/test-chain), OrderHelp stays expanded above Livestream + Contact FAB
-      await page.goto('/product/test-chain')
       await page.clock.fastForward(2600)
 
       const help = page.getByTestId('order-help')
@@ -1384,7 +1374,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       )
       assert.equal(boxesIntersect(helpBox, contactBox), false)
       assert.equal(boxesIntersect(helpBox, liveBox), false)
-      await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} /product/test-chain initial expanded`)
+      await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} /custom365d initial expanded`)
 
       // Reloading BEFORE clicking close (×) keeps OrderHelp expanded
       await page.reload()
@@ -1426,13 +1416,13 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       await trigger.waitFor({ state: 'visible' })
     }
 
-    // Signed-out visitors clicking View orders / Chat history from default-expanded card on mobile PDP land on login?next=...
+    // Signed-out visitors clicking View orders / Chat history from default-expanded card land on login?next=...
     const navPage = await openPage(t, { width: 390, height: 844 }, { mobile: true })
     for (const [label, destination] of [
       ['View orders', '/account/orders'],
       ['Chat history', '/account/chat-history'],
     ]) {
-      await navPage.goto('/product/test-chain')
+      await navPage.goto('/custom365d')
       const help = navPage.getByTestId('order-help')
       const link = help.getByRole('link', { name: label })
       await link.waitFor({ state: 'visible' })
@@ -1728,7 +1718,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     )
   })
 
-  it('P2-2 / Item 401 / Item 451: hides DailyShipmentsToast & redundant OrderHelp on mobile / (320x568, 360x640, 375x667, 390x844), clears Floating Pill Dock cleanly, and keeps S2 Contact FAB always visible', async (t) => {
+  it('P2-2 / Item 401: hides DailyShipmentsToast on mobile (320x568, 360x640, 375x667, 390x844), shows expanded OrderHelp above bottom bar, and keeps S2 Contact FAB always visible', async (t) => {
     for (const vp of [
       { width: 320, height: 568 },
       { width: 360, height: 640 },
@@ -1749,33 +1739,55 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       const toastRoot = page.getByTestId('daily-shipments-toast-root')
       const toastCard = page.getByTestId('daily-shipments-toast-card')
       const trigger = page.getByTestId('floating-contact-trigger')
-      const tabBarPill = page.getByTestId('mobile-bottom-tabbar-pill')
-      const video = page.getByRole('button', { name: 'Watch official update with sound' })
+      const orderHelpEl = page.getByTestId('order-help')
+      const closeOrderHelp = orderHelpEl.getByRole('button', {
+        name: 'Minimize order help',
+      })
+      await closeOrderHelp.waitFor({ state: 'visible' })
       await trigger.waitFor({ state: 'visible' })
-      await tabBarPill.waitFor({ state: 'visible' })
-      await video.waitFor({ state: 'visible' })
       await assertMobileS2Trigger(page, `mobile ${vp.width}x${vp.height} / collapsed`, {
         open: false,
       })
 
-      // Daily shipment toast & redundant OrderHelp MUST NOT appear on mobile `/` (TabBar provides Orders)
+      // Daily shipment toast MUST NOT appear on narrow/mobile viewports
       assert.equal(await toastRoot.count(), 0)
       assert.equal(await toastCard.count(), 0)
-      assert.equal(await page.getByTestId('order-help').count(), 0)
+      assert.equal(await orderHelpEl.getAttribute('data-expanded'), 'true')
 
       const triggerBox = await trigger.boundingBox()
-      const pillBox = await tabBarPill.boundingBox()
-      const videoBox = await video.boundingBox()
-      assert.ok(triggerBox && pillBox && videoBox)
-      // Mobile trigger (<640px) is a compact 48x48 white circle cleanly above Floating Solid Pill Dock
+      const orderHelpBox = await orderHelpEl.boundingBox()
+      const videoPill = page.getByRole('button', { name: 'Restore official update' })
+      await videoPill.waitFor({ state: 'visible' })
+      const videoPillBox = await videoPill.boundingBox()
+      assert.ok(triggerBox && orderHelpBox && videoPillBox)
+      // Mobile trigger (<640px) is a compact 48x48 white circle
       assert.equal(Math.round(triggerBox.width), 48)
       assert.equal(Math.round(triggerBox.height), 48)
-      assert.equal(boxesIntersect(videoBox, triggerBox), false)
-      assert.equal(boxesIntersect(videoBox, pillBox), false)
-      assert.equal(boxesIntersect(triggerBox, pillBox), false)
-      assert.ok(triggerBox.y + triggerBox.height <= pillBox.y)
-      assert.ok(videoBox.y + videoBox.height <= pillBox.y)
-      await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} /`)
+      assert.equal(boxesIntersect(orderHelpBox, videoPillBox), false)
+      assert.equal(boxesIntersect(orderHelpBox, triggerBox), false)
+      assert.ok(
+        orderHelpBox.y + orderHelpBox.height <= triggerBox.y,
+        `Mobile ${vp.width}x${vp.height} expanded OrderHelp bottom (${orderHelpBox.y + orderHelpBox.height}) must sit strictly above Contact FAB top (${triggerBox.y})`
+      )
+      assert.ok(
+        orderHelpBox.y + orderHelpBox.height <= videoPillBox.y,
+        `Mobile ${vp.width}x${vp.height} expanded OrderHelp bottom (${orderHelpBox.y + orderHelpBox.height}) must sit strictly above left update pill top (${videoPillBox.y})`
+      )
+      await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} / expanded`)
+
+      // Closing OrderHelp (×) collapses into Find my order pill, restores full video left, zero overlap
+      await closeOrderHelp.click()
+      await orderHelpEl.getByRole('button', { name: 'Find my order' }).waitFor({
+        state: 'visible',
+      })
+      const video = page.getByRole('button', { name: 'Watch official update with sound' })
+      await video.waitFor({ state: 'visible' })
+      const collapsedOrderHelpBox = await orderHelpEl.boundingBox()
+      const videoBox = await video.boundingBox()
+      assert.ok(collapsedOrderHelpBox && videoBox)
+      assert.equal(boxesIntersect(collapsedOrderHelpBox, videoBox), false)
+      assert.equal(boxesIntersect(collapsedOrderHelpBox, triggerBox), false)
+      assert.equal(await toastRoot.count(), 0)
 
       await trigger.click()
       const panel = page.getByTestId('floating-contact-panel')
@@ -1802,7 +1814,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       if (process.env.ITEM244_LOG_COORDS === '1') {
         console.log(
           `[ITEM244_COORDS] mobile ${vp.width}x${vp.height} /`,
-          JSON.stringify({ pillBox, videoBox, triggerBox, panelBox })
+          JSON.stringify({ orderHelpBox, triggerBox, panelBox })
         )
       }
       await assertZeroOverflow(page, `mobile ${vp.width}x${vp.height} /`)
@@ -2182,6 +2194,62 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
           `Floating contact trigger must not render on ${route} at ${vp.width}x${vp.height}`
         )
       }
+    }
+  })
+
+  it('Item 455 counts visible opens and floating More only, never refocus, dismissal or shared PDP links', async t => {
+    const page = await openPage(t, { width: 1440, height: 900 })
+    const events: {event_name:string; event_id:string; metadata:Record<string,string>}[] = []
+    await page.route('**/api/tracking/events', async route => {
+      const body = route.request().postDataJSON()
+      if (['open_contact_widget','contact','lead'].includes(body.event_name)) events.push(body)
+      await route.fulfill({ json: { event_id:body.event_id, queued:true } })
+    })
+    const trigger = page.getByTestId('floating-contact-trigger')
+    const panel = page.getByTestId('floating-contact-panel')
+    const clickOpen = async () => {
+      const sent = page.waitForResponse(r => r.url().endsWith('/api/tracking/events') &&
+        r.request().postDataJSON().metadata?.action === 'widget_open')
+      await trigger.click()
+      await panel.waitFor({ state:'visible' })
+      await sent
+    }
+    await page.goto('/product/custom-diamond-pendant', { waitUntil:'load' })
+    await waitForHydratedStreamingSettle(page)
+    await page.getByTestId('pdp-custom-quote-cta').first().click()
+    await page.getByTestId('pdp-custom-quote-more-options').click()
+    await page.waitForURL('**/contact')
+    await page.goto('/custom365d', { waitUntil:'load' })
+    await waitForHydratedStreamingSettle(page)
+    await page.evaluate(name => window.dispatchEvent(new CustomEvent(name)), FLOATING_CONTACT_OPEN_EVENT)
+    await panel.waitFor({ state:'visible' })
+    await page.evaluate(name => window.dispatchEvent(new CustomEvent(name, {
+      detail:{owner:'pdp_custom_quote_cta'},
+    })), CONTACT_MENU_OPENED_EVENT)
+    await panel.waitFor({ state:'detached' })
+    await clickOpen()
+    await page.evaluate(name => window.dispatchEvent(new CustomEvent(name)), FLOATING_CONTACT_OPEN_EVENT)
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state:'detached' })
+    await clickOpen()
+    await trigger.click()
+    await panel.waitFor({ state:'detached' })
+    await clickOpen()
+    await page.locator('main h1').first().click()
+    await panel.waitFor({ state:'detached' })
+    await clickOpen()
+    const more = page.waitForResponse(r => r.url().endsWith('/api/tracking/events') &&
+      r.request().postDataJSON().metadata?.action === 'more_options')
+    await page.getByTestId('floating-contact-more-options').click()
+    await more
+    await page.waitForURL('**/contact')
+    await panel.waitFor({ state:'detached' })
+    assert.deepEqual(events.map(e => e.metadata.action),
+      ['widget_open','widget_open','widget_open','widget_open','widget_open','more_options'])
+    assert.equal(new Set(events.map(e => e.event_id)).size, 6)
+    for (const e of events) {
+      assert.equal(e.event_name, 'open_contact_widget')
+      assert.equal(e.metadata.placement, 'floating_contact_widget')
     }
   })
 

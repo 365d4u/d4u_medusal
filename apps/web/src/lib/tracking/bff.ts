@@ -8,6 +8,7 @@ import {
 } from '../../../../../packages/contracts/src/tracking.ts'
 import {
   executeAuthenticatedMedusa,
+  visitorHeaders,
   isExactJsonContentType,
   isLocalDirectHttpRequest,
   jsonBffResponse,
@@ -77,30 +78,6 @@ function validateTrackingMutationRequest(
   return rejection
 }
 
-function buildPublicForwardedHeaders(
-  request: Request,
-  publishableKey: string
-): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-    'x-publishable-api-key': publishableKey,
-  }
-  const userAgent = request.headers.get('user-agent')?.trim()
-  if (userAgent) {
-    headers['user-agent'] = userAgent
-  }
-  const forwardedFor = request.headers.get('x-forwarded-for')?.trim()
-  if (forwardedFor) {
-    headers['x-forwarded-for'] = forwardedFor
-  }
-  const realIp = request.headers.get('x-real-ip')?.trim()
-  if (realIp) {
-    headers['x-real-ip'] = realIp
-  }
-  return headers
-}
-
 type UpstreamSuccessValidator = (body: Record<string, unknown>) => boolean
 
 function isValidAttributionUpstreamBody(body: Record<string, unknown>): boolean {
@@ -143,7 +120,12 @@ async function forwardPublicTrackingPost(
   try {
     const response = await fetchImpl(`${upstream.config.backendUrl}${upstreamPath}`, {
       method: 'POST',
-      headers: buildPublicForwardedHeaders(request, upstream.config.publishableKey),
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-publishable-api-key': upstream.config.publishableKey,
+        ...visitorHeaders(request, env),
+      },
       body: JSON.stringify(payload),
       cache: 'no-store',
       signal: controller.signal,

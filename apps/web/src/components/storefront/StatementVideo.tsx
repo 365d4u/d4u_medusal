@@ -6,7 +6,6 @@ import { usePathname } from 'next/navigation'
 import { Play, VolumeX, X } from 'lucide-react'
 import { useStorefrontDockState } from '@/components/storefront/FloatingContactWidget'
 import { isCrispExcludedRoute } from '@/lib/crisp'
-import { shouldHideStatementVideoOnMobile } from '@/lib/mobile-tabbar'
 import type { LivestreamLink } from '@/lib/storefront-api'
 
 const baseUrl = 'https://img.3654u.top/c365/r2/15372874-a0d6-4826-bc2d-ff39c01660d6/2026/12/official-account-update'
@@ -19,7 +18,7 @@ function useLivestreamLink(disabled: boolean) {
 
   useEffect(() => {
     if (disabled) {
-      setLink(undefined)
+      setLink(null)
       return
     }
     let pending: AbortController | undefined
@@ -58,38 +57,12 @@ function useLivestreamLink(disabled: boolean) {
 
 export function StatementVideo() {
   const pathname = usePathname()
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean | null>(null)
-  const [browserPath, setBrowserPath] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const syncPath = () => setBrowserPath(window.location.pathname)
-    syncPath()
-    window.addEventListener('popstate', syncPath)
-
-    const mql =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(max-width: 767px)')
-        : null
-    const syncViewport = () => setIsMobileViewport(mql ? mql.matches : false)
-    syncViewport()
-    mql?.addEventListener('change', syncViewport)
-
-    return () => {
-      window.removeEventListener('popstate', syncPath)
-      mql?.removeEventListener('change', syncViewport)
-    }
-  }, [pathname])
-
-  const effectiveBrowserPath = browserPath ?? pathname
-  const hiddenOnMobileAccount =
-    isMobileViewport === true &&
-    shouldHideStatementVideoOnMobile(pathname, effectiveBrowserPath)
+  const browserPath =
+    typeof window !== 'undefined' && window.location?.pathname
+      ? window.location.pathname
+      : pathname
   const excluded =
-    isMobileViewport === null ||
-    hiddenOnMobileAccount ||
-    isCrispExcludedRoute(pathname) ||
-    isCrispExcludedRoute(effectiveBrowserPath)
+    isCrispExcludedRoute(pathname) || isCrispExcludedRoute(browserPath)
   const link = useLivestreamLink(excluded)
   // Wait for the initial setting so live visitors never see the recorded-video action first.
   if (excluded || link === undefined) return null

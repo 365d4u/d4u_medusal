@@ -882,18 +882,21 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
       })
       const card = page.getByTestId('daily-shipments-toast-card')
       if (mobile) {
-        // On mobile (< 768px), DailyShipmentsToast is completely hidden and redundant OrderHelp is hidden on TabBar routes (/about, /);
-        // TabBar and Contact FAB remain cleanly visible while surviving localStorage SecurityError.
+        // On mobile (< 768px), DailyShipmentsToast is completely hidden while OrderHelp defaults open
+        // and survives SecurityError with in-document dismissal memory.
         for (const route of ['/about', '/']) {
           await page.goto(route)
           await page.clock.fastForward(2600)
           await checkLayout(page)
           assert.equal(await card.count(), 0)
           assert.equal(calls.length, 0)
-          assert.equal(await page.getByTestId('order-help').count(), 0)
-          await page.getByTestId('mobile-bottom-tabbar-pill').waitFor({ state: 'visible' })
-          assert.equal(await page.getByTestId('floating-contact-trigger').isVisible(), true)
         }
+        const orderHelp = page.getByTestId('order-help')
+        const closeOrderHelp = orderHelp.getByRole('button', { name: 'Minimize order help' })
+        await closeOrderHelp.waitFor({ state: 'visible' })
+        assert.equal(await page.getByTestId('floating-contact-trigger').isVisible(), true)
+        await closeOrderHelp.click()
+        await orderHelp.getByRole('button', { name: 'Find my order' }).waitFor({ state: 'visible' })
         return
       }
       for (const route of ['/about', '/']) {
@@ -1107,6 +1110,13 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
         assert.equal(await page.locator('dialog[open]').count(), 0)
       }
       await page.goto('/')
+      if (mobile) {
+        // On mobile, OrderHelp starts expanded above the compact livestream pill; dismissing OrderHelp restores the full video preview.
+        const orderHelpClose = page.getByTestId('order-help').getByRole('button', { name: 'Minimize order help' })
+        await orderHelpClose.waitFor()
+        await page.getByRole('link', { name: 'Watch live', exact: true }).waitFor()
+        await orderHelpClose.click()
+      }
       const link = page.getByRole('link', { name: 'Watch live', exact: true })
       await link.waitFor()
       assert.equal(await link.getAttribute('href'), url)
@@ -1169,29 +1179,29 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
           // Mobile (< 768px) completely omits DailyShipmentsToast across all routes
           assert.equal(await card.count(), 0, route)
           const orderHelp = page.getByTestId('order-help')
-          // Item 451 declutter: OrderHelp only renders on mobile where TabBar is hidden (PDP /product/*);
-          // StatementVideo is hidden on mobile /account/* routes.
-          const expectsOrderHelp = route === '/product/test-chain'
-          assert.equal(await orderHelp.count(), expectsOrderHelp ? 1 : 0, route)
-          if (route === '/account/login') {
-            assert.equal(await page.locator('[data-statement-video="true"]').count(), 0, route)
-            continue
-          }
-          if (route === '/cart') {
+          const isSilent = route === '/cart' || route === '/account/login'
+          assert.equal(await orderHelp.count(), isSilent ? 0 : 1, route)
+          if (isSilent) {
             await watch.waitFor()
             continue
           }
           const contact = page.getByTestId('floating-contact-trigger')
           await contact.waitFor({ state: 'visible' })
           if (route === '/') {
-            // Item 451 declutter: OrderHelp hidden on mobile /, full Official update video left & Contact FAB right sit cleanly above TabBar
+            // Default expanded OrderHelp sits cleanly above bottom bar (Official update pill + Contact us FAB)
+            const closeOrderHelp = orderHelp.getByRole('button', { name: 'Minimize order help' })
+            const restoreVideo = page.getByRole('button', { name: 'Restore official update' })
+            await closeOrderHelp.waitFor({ state: 'visible' })
+            await restoreVideo.waitFor({ state: 'visible' })
+            const helpBox = await orderHelp.boundingBox()
+            const contactBox = await contact.boundingBox()
+            const pillBox = await restoreVideo.boundingBox()
+            assert.ok(helpBox && contactBox && pillBox)
+            assert.ok(helpBox.y + helpBox.height <= contactBox.y)
+            assert.ok(helpBox.y + helpBox.height <= pillBox.y)
+            // Dismissing OrderHelp restores full official update video cleanly on bottom-left
+            await closeOrderHelp.click()
             await watch.waitFor({ state: 'visible' })
-            const video = await watch.boundingBox()
-            const circle = await contact.boundingBox()
-            const pill = await page.getByTestId('mobile-bottom-tabbar-pill').boundingBox()
-            assert.ok(video && circle && pill)
-            assert.ok(video.x <= 24 && video.x + video.width < circle.x)
-            assert.ok(video.y + video.height <= pill.y && circle.y + circle.height <= pill.y)
             await watch.click()
             const modal = page.getByRole('dialog', { name: 'Official update' })
             await modal.waitFor()
@@ -1205,21 +1215,8 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
             await page.getByLabel('Minimize official update').click()
             await page.getByLabel('Restore official update').click()
             await watch.waitFor()
-          } else if (route === '/product/test-chain') {
-            // Mobile PDP hides TabBar, so OrderHelp defaults expanded above official update pill & Contact FAB
-            const closeOrderHelp = orderHelp.getByRole('button', { name: 'Minimize order help' })
-            const restoreVideo = page.getByRole('button', { name: 'Restore official update' })
-            await closeOrderHelp.waitFor({ state: 'visible' })
-            await restoreVideo.waitFor({ state: 'visible' })
-            const helpBox = await orderHelp.boundingBox()
-            const contactBox = await contact.boundingBox()
-            const pillBox = await restoreVideo.boundingBox()
-            assert.ok(helpBox && contactBox && pillBox)
-            assert.ok(helpBox.y + helpBox.height <= contactBox.y)
-            assert.ok(helpBox.y + helpBox.height <= pillBox.y)
-            await closeOrderHelp.click()
-            await watch.waitFor({ state: 'visible' })
           } else {
+            // Subsequent public routes remember OrderHelp dismissal so full video is directly visible
             await watch.waitFor({ state: 'visible' })
             const video = await watch.boundingBox()
             const circle = await contact.boundingBox()

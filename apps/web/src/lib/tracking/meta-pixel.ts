@@ -1,6 +1,7 @@
 import { isSensitiveTrackingValue, sanitizeFreeTextValue } from './attribution.ts'
 import { hasSensitiveQueryParams, hasSensitiveReferrer, isSensitivePrivacyRoute } from './clarity.ts'
 import {
+  isContactWidgetMetadata,
   metaProductContentId,
   purchaseSignals,
   trackingMetadataValue,
@@ -307,6 +308,9 @@ function mapEvent(event: DispatchedWebEvent): Message | undefined {
       ...product, ...money, num_items: items.reduce((total, item) => total + item.quantity, 0),
     } }
     case 'add_payment_info': return { name: 'AddPaymentInfo', id, params: money }
+    case 'open_contact_widget':
+      if (!isContactWidgetMetadata(metadata)) return
+      return { name: 'OpenContactWidget', id, params: { placement: metadata.placement, action: metadata.action } }
     case 'contact':
     case 'lead': {
       const contact = event.event_name === 'contact'
@@ -343,7 +347,7 @@ function deliver(id: string, message: Message, isolated = false, callbacks?: Del
     const pixel = publicPixel(window, id)
     const send = () => {
       try {
-        pixel('track', message.name, message.params, { eventID: message.id })
+        pixel(message.name === 'OpenContactWidget' ? 'trackCustom' : 'track', message.name, message.params, { eventID: message.id })
         callbacks?.onAck()
       } catch { callbacks?.onFail() }
     }

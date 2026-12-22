@@ -19,7 +19,7 @@ import {
 } from '../src/lib/tracking/index.ts'
 import { handleTrackingEventsPost } from '../src/lib/tracking/bff.ts'
 import { paymentPixelDocument } from '../src/lib/tracking/meta-payment.ts'
-import { isCombinedCardCaptureReceipt, isPaymentCardReceiptResponse, isSingleOrderCaptureReceipt } from '../src/lib/store-api.ts'
+import { isCombinedCardCaptureReceipt, isPaymentCardReceiptResponse, isSelfServeDepositReceipt, isSingleOrderCaptureReceipt } from '../src/lib/store-api.ts'
 
 const configured = '1'.repeat(16)
 const location = { pathname: '/shop', search: '', hash: '' }
@@ -1096,6 +1096,7 @@ test('Item 415 Wave 2: PaymentReturnClient wires settled direct single-order tra
         formatShippingMethodTransition: () => '',
         isCombinedCardCaptureReceipt,
         isPaymentCardReceiptResponse,
+        isSelfServeDepositReceipt,
         isSingleOrderCaptureReceipt,
         isShippingFeeBillItem: () => false,
         isShippingUpgrade: () => false,

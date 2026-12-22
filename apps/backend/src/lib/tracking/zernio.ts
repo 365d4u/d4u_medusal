@@ -1,13 +1,15 @@
+import { visitorIp, visitorUserAgent } from '../../shared/contracts/tracking-client'
+import { metaPhone } from './phone'
 import { createHash } from 'node:crypto'
 import type { TrackingClient, TrackingPayload } from '../../modules/tracking/service'
-import { parseAttributionTouch, freshMetaFbc, metaProductContentId, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
+import { isContactWidgetMetadata, parseAttributionTouch, freshMetaFbc, metaProductContentId, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
   type StandardTrackingEvent, type StandardTrackingEventName, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
 import { validInvoiceEmail } from '../invoice-note'
 import { prodAllowed, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 
 const names: Record<StandardTrackingEventName,string> = {
   page_view:'PageView',view_item:'ViewContent',search:'Search',add_to_wishlist:'AddToWishlist',
-  contact:'Contact',lead:'Lead',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',add_payment_info:'AddPaymentInfo',
+  contact:'Contact',open_contact_widget:'OpenContactWidget',lead:'Lead',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',add_payment_info:'AddPaymentInfo',
   payment_card_viewed:'PaymentCardViewed',
   complete_registration:'CompleteRegistration',purchase:'Purchase',custom_payment_received:'Purchase',order_refunded:'Refund',
 }
@@ -97,6 +99,7 @@ function eventSourceUrl(event: TrackingPayload, identity: Identity, origin?: str
     case 'add_payment_info': return storefront+(order_type==='custom' ? paymentPath : '/checkout')
     case 'begin_checkout': return storefront+'/checkout'
     case 'complete_registration': return storefront+'/account/login'
+    case 'open_contact_widget':
     case 'contact':
     case 'lead': return storefront+'/contact'
     default: return storefront+'/shop'
@@ -135,13 +138,18 @@ function hasMetaMatchKey(fields: Record<string,string>) {
 function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, origin?: string) {
   const invoice = event.event_name==='purchase' && event.payment_stage==='invoice_full'
   // Order attribution can belong to the recipient, even with a complete frozen payer.
-  const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = invoice || identity.verifiedCardPayer ? {} : event.attribution
+  const sharedLink = invoice || identity.verifiedCardPayer ||
+    (event.event_name==='custom_payment_received' && !!event.metadata.payment_card_id)
+  const {first_touch:first,last_touch:last,anonymous_id,zernio_visitor_id} = sharedLink ? {} : event.attribution
   const eventTime = trackingUnixSeconds(event.event_time)
   const sourceUrl = eventSourceUrl(event,identity,origin)
   const campaign = last?.utm_campaign ?? first?.utm_campaign
-  const client = identity.verifiedCardPayer ? undefined : event.client ?? (last as TrackingClient | undefined)
+  // A shared-link receipt must never fall back to the owner's or a callback's device.
+  const client = sharedLink ? identity.payerClient : event.client
+  const previous = last as TrackingClient | undefined
   const fbc = freshMetaFbc({first_touch:first,last_touch:last},nowMs,Date.parse(event.event_time))
-  const data = conversionData(event.metadata)
+  const data: Record<string,string> = event.event_name==='open_contact_widget' && isContactWidgetMetadata(event.metadata)
+    ? {placement:event.metadata.placement,action:event.metadata.action} : conversionData(event.metadata)
   const catalog = ['view_item','add_to_cart','begin_checkout','add_to_wishlist'].includes(event.event_name) ||
     (event.event_name==='purchase' && event.order_type==='standard')
   const items = event.items.flatMap(i=>{
@@ -156,15 +164,16 @@ function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, or
     gclid:last?.gclid ?? first?.gclid,ttclid:last?.ttclid ?? first?.ttclid,
   })
   const user = present({
-    email:identity.email?.trim().toLowerCase(),phone:identity.phone?.replace(/\D/g,''),
-    ipAddress:client?.client_ip_address,userAgent:client?.client_user_agent,
+    email:identity.email?.trim().toLowerCase(),phone:metaPhone(identity.phone,identity.country),
+    ipAddress:visitorIp(client?.client_ip_address,previous?.client_ip_address),
+    userAgent:visitorUserAgent(client?.client_user_agent) ?? visitorUserAgent(previous?.client_user_agent),
     firstName:identity.firstName,lastName:identity.lastName,city:identity.city,
     state:identity.state,zip:identity.zip,country:identity.country,
-    externalId:identity.externalId?.trim() || anonymous_id,visitorId:zernio_visitor_id,
+    externalId:sharedLink ? undefined : identity.externalId?.trim() || anonymous_id,visitorId:zernio_visitor_id,
   })
   return {
     eventName:names[event.event_name],eventId:event.event_id,eventTime,
-    ...((event.event_name==='contact' || event.event_name==='lead') && Object.keys(data).length && {platformData:data}),
+    ...((event.event_name==='contact' || event.event_name==='lead' || event.event_name==='open_contact_widget') && Object.keys(data).length && {platformData:data}),
     ...(catalog && ids.length && {platformData:{content_ids:ids,content_type:'product'}}),
     actionSource:event.source === 'app' ? 'app' : 'web',
     ...(event.value_cents != null && {value:event.value_cents/100}),
@@ -193,6 +202,8 @@ export class ZernioTrackingAdapter implements TrackingDestinationAdapter {
   }
 
   async deliver(event: TrackingPayload, identity: Identity = {}): Promise<Delivery> {
+    if (event.event_name==='open_contact_widget' && (event.source!=='web' || !isContactWidgetMetadata(event.metadata)))
+      return unsupported('invalid_contact_widget')
     // Privacy-page views remain first-party only, even for historical outbox rows.
     if (event.event_name==='payment_card_viewed') return unsupported('payment_card_viewed')
     const {profileId,destinations,base,origin,apiKey,testCode,errors,mode} = this.config

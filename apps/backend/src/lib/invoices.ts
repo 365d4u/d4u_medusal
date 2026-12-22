@@ -1,3 +1,4 @@
+import type { TrackingClient } from '../modules/tracking/service'
 import { freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
 import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
 import { cancelOceanCheckout } from '../modules/oceanpayment/cancel-checkout'
@@ -259,7 +260,7 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     return {invoice:invoiceView(record,await invoiceOrder(scope,record))}
   },{timeout:60})
 }
-export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string){
+export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient){
   return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
     record=await invoiceRecord(String(record.display_id))
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
@@ -274,7 +275,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     const shipping=cleanInvoiceAddress(input.shipping_address),billing=input.same_address!==false?shipping:cleanInvoiceAddress(input.billing_address)
     const email=typeof input.email==='string'?input.email.trim().toLowerCase():''
     if(!validInvoiceEmail(email))throw invalid("Enter a valid email address.")
-    const freeze=(sessionId:string)=>freezePaymentContact(db(),{session_id:sessionId,collection_id:record.payment_collection_id,
+    const freeze=(sessionId:string,payerClient?:TrackingClient)=>freezePaymentContact(db(),{payerClient,session_id:sessionId,collection_id:record.payment_collection_id,
       provider_id:provider,target_type:'invoice',target_id:order.id,payment_version:String(record.payment_version||0),
       customer_id:order.customer_id,owner_email:order.email,email,shipping_address:shipping,billing_address:billing,
       amount:record.amount,currency_code:record.currency_code})
@@ -295,7 +296,8 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
       data:{shipping_address:shipping,billing_address:billing,email,ip_address:ip,invoice_number:record.display_id,
         ...(installmentProvider(provider) && {installment_items:installmentItems(order)}),
         invoice_payment_version:Number(record.payment_version||0),return_path:returnPath,cancel_path:path,back_path:returnPath}})
-    await freeze(result.id)
+    // A repaired older session above must never inherit the retrying device.
+    await freeze(result.id,client)
     return {session:{id:result.id,provider_id:result.provider_id,data:result.data}}
   },{timeout:30})
 }
