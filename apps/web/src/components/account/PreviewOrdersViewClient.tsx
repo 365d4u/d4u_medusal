@@ -13,11 +13,13 @@ import {
   getPreviewSessionMetadata,
 } from '@/lib/preview-orders-client'
 import {
+  buildPreviewChatMediaUrl,
   parsePreviewNavigateMessage,
   PREVIEW_HANDSHAKE_MESSAGE_TYPES,
   PREVIEW_ORDERS_ROOT,
   type PreviewSyncedRouteKind,
 } from '@/lib/preview-orders-path'
+import { AccountChatHistory } from './AccountChatHistory'
 import { AccountProductsClient } from './AccountProductsClient'
 import {
   AccountShellFrame,
@@ -42,6 +44,7 @@ export type PreviewOrderRouteView =
   | { kind: 'orders' }
   | { kind: 'custom-list' }
   | { kind: 'custom-detail'; orderId: string }
+  | { kind: 'chat-history' }
   | { kind: 'invalid' }
 
 type ResolvedPreviewRouteView = Exclude<PreviewOrderRouteView, { kind: 'default' }>
@@ -114,6 +117,13 @@ function describeSyncedRoute(
       pageLabel: 'Custom Order Detail',
     }
   }
+  if (view.kind === 'chat-history') {
+    return {
+      routeKind: 'chat-history',
+      storefrontPath: '/account/chat-history',
+      pageLabel: 'Chat History',
+    }
+  }
   return null
 }
 
@@ -133,6 +143,7 @@ export function PreviewOrdersViewClient({
   const blockedHintTimerRef = useRef<number | null>(null)
 
   const allowedStudioOrders = session?.allowed_studio_orders === true
+  const allowedChatHistory = session?.allowed_chat_history === true
   const effectiveView: ResolvedPreviewRouteView = useMemo(() => {
     if (routeView.kind === 'default') {
       return allowedStudioOrders ? { kind: 'products' } : { kind: 'orders' }
@@ -165,6 +176,9 @@ export function PreviewOrdersViewClient({
       }
       if (target.kind === 'custom-detail') {
         return `${basePath}/custom-orders/${encodeURIComponent(target.customOrderId)}`
+      }
+      if (target.kind === 'chat-history') {
+        return `${basePath}/chat-history`
       }
       return `${basePath}/orders`
     },
@@ -217,6 +231,7 @@ export function PreviewOrdersViewClient({
             storefrontPath: synced.storefrontPath,
             pageLabel: synced.pageLabel,
             allowedStudioOrders,
+            allowedChatHistory,
           },
           origin
         )
@@ -225,6 +240,7 @@ export function PreviewOrdersViewClient({
       }
     }
   }, [
+    allowedChatHistory,
     allowedOriginSet,
     allowedStudioOrders,
     effectiveView,
@@ -253,6 +269,11 @@ export function PreviewOrdersViewClient({
         router.push(buildOrderHref({ kind: 'products' }))
         return
       }
+      if (parsed.target === 'chat-history') {
+        if (!allowedChatHistory) return
+        router.push(buildOrderHref({ kind: 'chat-history' }))
+        return
+      }
       router.push(buildOrderHref({ kind: 'all' }))
     }
 
@@ -261,6 +282,7 @@ export function PreviewOrdersViewClient({
       window.removeEventListener('message', handleNavigateMessage)
     }
   }, [
+    allowedChatHistory,
     allowedOriginSet,
     allowedStudioOrders,
     buildOrderHref,
@@ -271,7 +293,7 @@ export function PreviewOrdersViewClient({
   ])
 
   const handlePreviewNavBlocked = useCallback((label: string) => {
-    setBlockedNavHint(`${label} · 仅支持订单只读预览`)
+    setBlockedNavHint(`${label} · 仅支持客户只读预览`)
     if (blockedHintTimerRef.current !== null) {
       window.clearTimeout(blockedHintTimerRef.current)
     }
@@ -327,19 +349,28 @@ export function PreviewOrdersViewClient({
   )
   const canViewCustom = authorizedOrderKinds.includes('custom')
 
+  const buildChatMediaUrl = useCallback(
+    (key: string) => buildPreviewChatMediaUrl(viewId, key),
+    [viewId]
+  )
+
   const orderReadContextValue = useMemo<OrderReadContextValue>(
     () => ({
       readOnlyPreview: true,
       fetchImpl: scopedFetch,
       authorizedOrderKinds,
       allowedStudioOrders,
+      allowedChatHistory,
       buildOrderHref,
+      buildChatMediaUrl,
       navigateToCustomOrder,
       onPreviewAuthError: handlePreviewAuthError,
     }),
     [
+      allowedChatHistory,
       allowedStudioOrders,
       authorizedOrderKinds,
+      buildChatMediaUrl,
       buildOrderHref,
       handlePreviewAuthError,
       navigateToCustomOrder,
@@ -362,19 +393,33 @@ export function PreviewOrdersViewClient({
     [handlePreviewAuthError, syntheticCustomer]
   )
 
-  const previewNavHrefs = useMemo<Partial<Record<AccountTabKey, string>>>(
-    () => ({
-      products: buildOrderHref({ kind: 'products' }),
-    }),
-    [buildOrderHref]
-  )
+  const previewNavHrefs = useMemo<Partial<Record<AccountTabKey, string>>>(() => {
+    const hrefs: Partial<Record<AccountTabKey, string>> = {}
+    if (allowedStudioOrders) {
+      hrefs.products = buildOrderHref({ kind: 'products' })
+    }
+    if (allowedChatHistory) {
+      hrefs['chat-history'] = buildOrderHref({ kind: 'chat-history' })
+    }
+    return hrefs
+  }, [allowedChatHistory, allowedStudioOrders, buildOrderHref])
+
+  const previewHiddenTabs = useMemo<ReadonlySet<AccountTabKey>>(() => {
+    const hidden = new Set<AccountTabKey>()
+    if (!allowedChatHistory) {
+      hidden.add('chat-history')
+    }
+    return hidden
+  }, [allowedChatHistory])
 
   const activeAccountTab: AccountTabKey =
     effectiveView.kind === 'products' || effectiveView.kind === 'studio-detail'
       ? 'products'
-      : effectiveView.kind === 'custom-list' || effectiveView.kind === 'custom-detail'
-        ? 'custom-orders'
-        : 'orders'
+      : effectiveView.kind === 'chat-history'
+        ? 'chat-history'
+        : effectiveView.kind === 'custom-list' || effectiveView.kind === 'custom-detail'
+          ? 'custom-orders'
+          : 'orders'
 
   if (expiredReason) {
     return (
@@ -390,8 +435,8 @@ export function PreviewOrdersViewClient({
           </h1>
           <p className="text-xs text-[#595959] leading-relaxed">
             {expiredReason === 'forbidden'
-              ? 'Your account permissions changed or do not include this order view. Reopen from the Customers page to refresh.'
-              : 'For customer privacy, read-only preview sessions expire automatically. Please reopen from the Customers page.'}
+              ? 'Your account permissions changed or do not include this customer view. Reopen from the Customers page to refresh.'
+              : 'For customer privacy, read-only customer view sessions expire automatically. Please reopen from the Customers page.'}
           </p>
         </div>
       </PageContainer>
@@ -431,17 +476,48 @@ export function PreviewOrdersViewClient({
         activeTab={activeAccountTab}
         previewMode
         previewNavHrefs={previewNavHrefs}
+        previewHiddenTabs={previewHiddenTabs}
         onPreviewNavBlocked={handlePreviewNavBlocked}
       >
         <OrderReadContext.Provider value={orderReadContextValue}>
           <Suspense
             fallback={
               <div className="py-12 text-center text-xs text-[#595959]">
-                Loading orders…
+                Loading preview…
               </div>
             }
           >
-            {effectiveView.kind === 'products' ? (
+            {effectiveView.kind === 'chat-history' ? (
+              allowedChatHistory ? (
+                <AccountChatHistory
+                  key={`${viewId}:${syntheticCustomer.id}`}
+                  ctx={previewShellContext}
+                />
+              ) : (
+                <div
+                  data-testid="preview-chat-not-authorized"
+                  className="mx-auto my-12 max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-3"
+                >
+                  <p className="text-sm font-semibold text-[#0B0B0B]">
+                    Chat History is outside your preview scope
+                  </p>
+                  <p className="text-xs leading-relaxed text-[#595959]">
+                    This preview session does not include chat history access. Reopen from the Customers page to refresh permissions.
+                  </p>
+                  <Link
+                    href={
+                      allowedStudioOrders
+                        ? buildOrderHref({ kind: 'products' })
+                        : buildOrderHref({ kind: 'all' })
+                    }
+                    prefetch={false}
+                    className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
+                  >
+                    {allowedStudioOrders ? 'Back to Products' : 'View All Orders'}
+                  </Link>
+                </div>
+              )
+            ) : effectiveView.kind === 'products' ? (
               allowedStudioOrders ? (
                 <AccountProductsClient ctx={previewShellContext} />
               ) : (
@@ -537,7 +613,7 @@ export function PreviewOrdersViewClient({
           data-testid="preview-standalone-pill"
           className="fixed bottom-4 right-4 z-40 rounded-full border border-[#E5E2DC] bg-[#0B0B0B] px-3 py-1 text-[11px] font-medium text-[#FFFFFF] shadow-md"
         >
-          Read-Only Preview · Actions Disabled
+          Read-Only Customer View · Actions Disabled
         </div>
       ) : null}
     </div>

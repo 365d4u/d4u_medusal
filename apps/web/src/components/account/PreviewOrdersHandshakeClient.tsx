@@ -215,7 +215,7 @@ export function PreviewOrdersHandshakeClient({
         >
           <div className="h-7 w-7 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
           <p className="text-sm font-medium text-[#0B0B0B]">
-            Opening read-only customer order preview…
+            Opening read-only customer view…
           </p>
         </div>
       ) : status === 'standalone' ? (
@@ -224,10 +224,10 @@ export function PreviewOrdersHandshakeClient({
           className="w-full max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-2"
         >
           <p className="text-sm font-semibold text-[#0B0B0B]">
-            Read-Only Order Preview
+            Read-Only Customer View
           </p>
           <p className="text-xs text-[#595959]">
-            Please open this customer preview from the Customers page.
+            Please open this customer view from the Customers page.
           </p>
         </div>
       ) : (
@@ -239,7 +239,7 @@ export function PreviewOrdersHandshakeClient({
             Preview session expired — please reopen from Customers
           </p>
           <p className="text-xs text-[#595959]">
-            Return to the Customers page and select Storefront Orders again to open a fresh preview.
+            Return to the Customers page and select Storefront Customer View again to open a fresh preview.
           </p>
         </div>
       )}

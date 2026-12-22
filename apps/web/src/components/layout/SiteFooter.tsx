@@ -76,7 +76,7 @@ export function SiteFooter({ previewMode = false }: SiteFooterProps = {}) {
     .map((network) => contactChannels.social[network])
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
   const footerEmail = contactChannels.email
-  const previewBlockedTitle = previewMode ? '仅支持订单只读预览' : undefined
+  const previewBlockedTitle = previewMode ? '仅支持客户只读预览' : undefined
   const blockPreviewClick = (e: MouseEvent<HTMLAnchorElement>) => {
     if (!previewMode) return
     e.preventDefault()

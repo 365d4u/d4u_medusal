@@ -7,14 +7,105 @@ import net from 'node:net'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { deflateSync } from 'node:zlib'
 import { chromium } from 'playwright'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
 const WEB_ROOT = path.resolve(ADMIN_ROOT, '../web')
-const SCREENSHOT_DIR = '/tmp/item-462-preview'
-const INTERNAL_SECRET = 'e2e-preview-internal-secret-item462'
-const STAFF_BFF_SECRET = 'e2e-staff-bff-secret-item462'
+const SCREENSHOT_DIR = '/tmp'
+const SCREENSHOT_PREFIX = 'item-481-preview'
+const INTERNAL_SECRET = 'e2e-preview-internal-secret-item481'
+const STAFF_BFF_SECRET = 'e2e-staff-bff-secret-item481'
+
+// 1,526-byte valid H.264 baseline +faststart MP4 fixture for real Chromium <video> Range playback.
+const SAMPLE_CHAT_VIDEO_MP4 = Buffer.from(
+  'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMtbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAZAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAld0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAZAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAEAAAAAkAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAGQAAAAAAABAAAAAAHPbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAoAAAAEABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABem1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAATpzdGJsAAAAunN0c2QAAAAAAAAAAQAAAKphdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAAJABIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAAMGF2Y0MBQsAK/+EAGGdCwArZBH+fARAAAAMAEAAAAwCg8SJkgAEABWjLg8sgAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAM/QAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAIAAAgAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAIAAAABAAAAHHN0c3oAAAAAAAAAAAAAAAIAAAKPAAAACgAAABRzdGNvAAAAAAAAAAEAAANdAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDEAAAAIZnJlZQAAAqFtZGF0AAACcAYF//9s3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NSByMzIyMiBiMzU2MDVhIC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MToweDExMSBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MCBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0wIHdlaWdodHA9MCBrZXlpbnQ9MjUwIGtleWludF9taW49NSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAABdliIQEPEYoAAwSxwY4ZOTk666666668AAAAAZBmjgf42A=',
+  'base64'
+)
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i]!
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length, 0)
+  const tag = Buffer.from(type, 'ascii')
+  const crcBuf = Buffer.alloc(4)
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([tag, data])), 0)
+  return Buffer.concat([len, tag, data, crcBuf])
+}
+
+// Pure-Node crisp 240x180 PNG jewelry CAD thumbnail (warm stone card + gold band + emerald gem)
+function buildSampleJewelryChatPng(): Buffer {
+  const width = 240
+  const height = 180
+  const raw = Buffer.alloc((width * 3 + 1) * height)
+  const cx = width / 2
+  const cy = height / 2 + 6
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (width * 3 + 1)
+    raw[rowStart] = 0
+    for (let x = 0; x < width; x += 1) {
+      const idx = rowStart + 1 + x * 3
+      // Warm stone background (#F7F4EE)
+      let r = 247
+      let g = 244
+      let b = 238
+      // Outer hairline border (#E5E2DC)
+      if (x < 2 || x >= width - 2 || y < 2 || y >= height - 2) {
+        r = 229; g = 226; b = 220
+      } else if (x >= 10 && x < width - 10 && y >= 10 && y < height - 10 &&
+          (x === 10 || x === width - 11 || y === 10 || y === height - 11)) {
+        // Subtle champagne gold inner frame (#D8C7A6)
+        r = 216; g = 199; b = 166
+      } else {
+        const dx = x - cx
+        const dy = y - cy
+        const dist = Math.hypot(dx, dy)
+        // Gold ring band
+        if (dist >= 34 && dist <= 46) {
+          r = 183; g = 151; b = 89
+        }
+        // Emerald-cut crown stone above the ring
+        const gx = Math.abs(x - cx)
+        const gy = Math.abs(y - (cy - 44))
+        if (gx + gy <= 24 && gx <= 18 && gy <= 16) {
+          if (gx <= 10 && gy <= 9) {
+            r = 16; g = 138; b = 104 // Deep emerald core
+          } else {
+            r = 52; g = 185; b = 144 // Facet highlight
+          }
+        }
+      }
+      raw[idx] = r
+      raw[idx + 1] = g
+      raw[idx + 2] = b
+    }
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 2 // RGB
+  const idat = deflateSync(raw)
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+const SAMPLE_CHAT_PHOTO_PNG = buildSampleJewelryChatPng()
 
 function buildFlowJewelrySvg(options: {
   bg: string
@@ -86,12 +177,18 @@ function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown
 function createMockMedusa(options: { externalTrackerOrigin: string }) {
   const { externalTrackerOrigin } = options
   const state = {
-    staffMode: 'full' as 'full' | 'orders_only' | 'customers_only',
+    staffMode: 'full' as 'full' | 'orders_only' | 'customers_only' | 'legacy_no_chat',
     forcePreviewExpired: false,
+    forceChatConflictCustomerId: null as string | null,
     issuedCodes: [] as string[],
     activeCodes: new Map<
       string,
-      { customer_id: string; kinds: string[]; allowed_studio_orders: boolean }
+      {
+        customer_id: string
+        kinds: string[]
+        allowed_studio_orders: boolean
+        allowed_chat_history?: boolean
+      }
     >(),
     activeSessions: new Map<
       string,
@@ -100,6 +197,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
         customer_id: string
         kinds: string[]
         allowed_studio_orders: boolean
+        allowed_chat_history?: boolean
         expires_at: string
       }
     >(),
@@ -107,7 +205,67 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
     exchangeCount: 0,
     internalPreviewReadCalls: [] as string[],
     flowUpstreamHits: 0,
+    chatUpstreamHits: 0,
+    chatMediaRangeRequests: [] as Array<string | null>,
   }
+
+  const ELENA_THREADS = {
+    igPrimary: 'T'.repeat(41) + '01',
+    igAlt: 'T'.repeat(41) + '02',
+    whatsapp: 'T'.repeat(41) + '03',
+    imessage: 'T'.repeat(41) + '04',
+    facebook: 'T'.repeat(41) + '05',
+    email: 'T'.repeat(41) + '06',
+    appleMessages: 'T'.repeat(41) + '07',
+  } as const
+  const ELENA_EARLIER_CURSOR = 'E'.repeat(48)
+  const ELENA_PHOTO_KEY = 'P'.repeat(48)
+  const ELENA_VIDEO_KEY = 'V'.repeat(48)
+
+  const elenaThreadList = [
+    {
+      key: ELENA_THREADS.igPrimary,
+      channel: 'instagram',
+      instagram_handle: '365d4u',
+      last_at: '2026-12-21T16:40:00.000Z',
+    },
+    {
+      key: ELENA_THREADS.igAlt,
+      channel: 'instagram',
+      instagram_handle: 'custom365d',
+      last_at: '2026-12-19T14:20:00.000Z',
+    },
+    {
+      key: ELENA_THREADS.whatsapp,
+      channel: 'whatsapp',
+      instagram_handle: null,
+      last_at: '2026-12-18T11:15:00.000Z',
+    },
+    {
+      key: ELENA_THREADS.imessage,
+      channel: 'imessage',
+      instagram_handle: null,
+      last_at: '2026-12-15T09:30:00.000Z',
+    },
+    {
+      key: ELENA_THREADS.facebook,
+      channel: 'facebook',
+      instagram_handle: null,
+      last_at: '2026-12-11T19:05:00.000Z',
+    },
+    {
+      key: ELENA_THREADS.email,
+      channel: 'email',
+      instagram_handle: null,
+      last_at: '2026-12-08T15:00:00.000Z',
+    },
+    {
+      key: ELENA_THREADS.appleMessages,
+      channel: 'apple_messages',
+      instagram_handle: null,
+      last_at: '2026-12-03T12:10:00.000Z',
+    },
+  ]
 
   const customers = [
     {
@@ -444,7 +602,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
 
     // Staff IAM session & user info
     if (pathname === '/admin/staff-access/me' && method === 'GET') {
-      const isFull = state.staffMode === 'full'
+      const isFull = state.staffMode === 'full' || state.staffMode === 'legacy_no_chat'
       const isOrdersOnly = state.staffMode === 'orders_only'
       return sendJson(200, {
         grant: {
@@ -490,14 +648,17 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
       const q = url.searchParams.get('q')
       state.searchCalls.push({ q, rawSearch: url.search })
       const trimmed = (q || '').trim()
-      const isFull = state.staffMode === 'full'
+      const isFull = state.staffMode === 'full' || state.staffMode === 'legacy_no_chat'
       const isOrdersOnly = state.staffMode === 'orders_only'
+      const isLegacyNoChat = state.staffMode === 'legacy_no_chat'
       const authorizedKinds = isFull
         ? ['standard', 'custom', 'invoice']
         : isOrdersOnly
           ? ['standard']
           : []
       const allowedStudioOrders = isFull
+      const allowedChatHistory =
+        isLegacyNoChat ? undefined : authorizedKinds.length > 0
 
       const isOrderQuery = /^(?:#\d+|INV-\d+|CO[_-][a-z0-9][a-z0-9_-]*)$/i.test(trimmed)
       if (isOrderQuery && authorizedKinds.length === 0) {
@@ -536,6 +697,9 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
         can_preview_orders: authorizedKinds.length > 0,
         authorized_order_kinds: authorizedKinds,
         allowed_studio_orders: allowedStudioOrders,
+        ...(allowedChatHistory !== undefined
+          ? { allowed_chat_history: allowedChatHistory }
+          : {}),
       })
     }
 
@@ -549,14 +713,17 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
       const found = customers.find(c => c.id === cid)
       if (!found) return sendJson(404, { code: 'CUSTOMER_NOT_FOUND' })
       const code = rand43()
-      const isFull = state.staffMode === 'full'
+      const isFull = state.staffMode === 'full' || state.staffMode === 'legacy_no_chat'
+      const isLegacyNoChat = state.staffMode === 'legacy_no_chat'
       const kinds = isFull ? ['standard', 'custom', 'invoice'] : ['standard']
       const allowedStudioOrders = isFull
+      const allowedChatHistory = isLegacyNoChat ? undefined : true
       state.issuedCodes.push(code)
       state.activeCodes.set(code, {
         customer_id: found.id,
         kinds,
         allowed_studio_orders: allowedStudioOrders,
+        allowed_chat_history: allowedChatHistory,
       })
       return sendJson(200, {
         code,
@@ -569,10 +736,13 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
         },
         authorized_order_kinds: kinds,
         allowed_studio_orders: allowedStudioOrders,
+        ...(allowedChatHistory !== undefined
+          ? { allowed_chat_history: allowedChatHistory }
+          : {}),
       })
     }
 
-    // Wave 1 Internal Preview Exchange & 6 GET endpoints
+    // Wave 1 Internal Preview Exchange & 8 GET endpoints
     if (pathname.startsWith('/api/internal/storefront-preview/')) {
       const secret = req.headers['x-d4u-preview-internal-secret']
       if (secret !== INTERNAL_SECRET) {
@@ -598,6 +768,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
           customer_id: found.id,
           kinds: grant.kinds,
           allowed_studio_orders: grant.allowed_studio_orders,
+          allowed_chat_history: grant.allowed_chat_history,
           expires_at,
         })
         return sendJson(200, {
@@ -612,6 +783,9 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
           },
           authorized_order_kinds: grant.kinds,
           allowed_studio_orders: grant.allowed_studio_orders,
+          ...(grant.allowed_chat_history !== undefined
+            ? { allowed_chat_history: grant.allowed_chat_history }
+            : {}),
         })
       }
 
@@ -630,6 +804,173 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
       assert.equal(req.headers['cookie'], undefined)
       assert.equal(req.headers['authorization'], undefined)
       state.internalPreviewReadCalls.push(pathname)
+
+      if (pathname === '/api/internal/storefront-preview/chat-history') {
+        if (session.allowed_chat_history !== true) {
+          return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+        }
+        if (state.forceChatConflictCustomerId === session.customer_id) {
+          return sendJson(409, { code: 'CHAT_ACCOUNT_CONFLICT' })
+        }
+        const target = customers.find(c => c.id === session.customer_id)
+        if (!target?.email) {
+          return sendJson(200, {
+            threads: [],
+            selected: null,
+            messages: [],
+            earlier: null,
+            empty_reason: 'missing_customer_email',
+          })
+        }
+        state.chatUpstreamHits += 1
+        if (session.customer_id === 'cus_elena') {
+          const requestedThread = url.searchParams.get('thread') || ELENA_THREADS.igPrimary
+          const earlier = url.searchParams.get('earlier')
+          if (!elenaThreadList.some(t => t.key === requestedThread)) {
+            return sendJson(404, { code: 'CHAT_UNAVAILABLE' })
+          }
+          if (requestedThread === ELENA_THREADS.igPrimary) {
+            if (earlier === ELENA_EARLIER_CURSOR) {
+              return sendJson(200, {
+                threads: elenaThreadList,
+                selected: ELENA_THREADS.igPrimary,
+                earlier: null,
+                messages: [
+                  {
+                    side: 'customer',
+                    at: '2026-12-18T10:05:00.000Z',
+                    text: 'Hi team, I would love to start a custom 18K emerald-cut ring in size 6.5.',
+                    attachment: null,
+                    media: [],
+                  },
+                ],
+              })
+            }
+            return sendJson(200, {
+              threads: elenaThreadList,
+              selected: ELENA_THREADS.igPrimary,
+              earlier: ELENA_EARLIER_CURSOR,
+              messages: [
+                {
+                  side: 'support',
+                  at: '2026-12-21T16:12:00.000Z',
+                  text: 'Your 18K Emerald-Cut Ring CAD render is ready for review.',
+                  attachment: 'image',
+                  media: [{ type: 'image', key: ELENA_PHOTO_KEY }],
+                },
+                {
+                  side: 'customer',
+                  at: '2026-12-21T16:28:00.000Z',
+                  text: 'Looks gorgeous! Could you share the 360° lighting clip?',
+                  attachment: null,
+                  media: [],
+                },
+                {
+                  side: 'support',
+                  at: '2026-12-21T16:40:00.000Z',
+                  text: null,
+                  attachment: 'video',
+                  media: [{ type: 'video', key: ELENA_VIDEO_KEY }],
+                },
+              ],
+            })
+          }
+          if (requestedThread === ELENA_THREADS.whatsapp) {
+            return sendJson(200, {
+              threads: elenaThreadList,
+              selected: ELENA_THREADS.whatsapp,
+              earlier: null,
+              messages: [
+                {
+                  side: 'customer',
+                  at: '2026-12-18T11:15:00.000Z',
+                  text: 'Confirmed shipping address for insured FedEx delivery on WhatsApp.',
+                  attachment: 'file',
+                  media: [],
+                },
+              ],
+            })
+          }
+          return sendJson(200, {
+            threads: elenaThreadList,
+            selected: requestedThread,
+            earlier: null,
+            messages: [
+              {
+                side: 'support',
+                at: '2026-12-15T09:30:00.000Z',
+                text: `Thread verified on ${requestedThread.slice(-2)}.`,
+                attachment: null,
+                media: [],
+              },
+            ],
+          })
+        }
+        return sendJson(200, { threads: [], selected: null, messages: [], earlier: null })
+      }
+
+      if (pathname === '/api/internal/storefront-preview/chat-history/media') {
+        if (session.allowed_chat_history !== true) {
+          return sendJson(403, { code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+        }
+        const acceptEncodingTokens = String(req.headers['accept-encoding'] || '')
+          .split(',')
+          .map(t => t.trim().toLowerCase())
+          .filter(Boolean)
+        assert.ok(
+          acceptEncodingTokens.length > 0 &&
+            acceptEncodingTokens.every(t => t === 'identity'),
+          `Expected Accept-Encoding identity only, got: ${req.headers['accept-encoding']}`
+        )
+        const key = url.searchParams.get('key')
+        const rangeHeader = typeof req.headers['range'] === 'string' ? req.headers['range'] : null
+        state.chatMediaRangeRequests.push(rangeHeader)
+
+        let payload: Buffer | null = null
+        let contentType = ''
+        if (key === ELENA_PHOTO_KEY) {
+          payload = SAMPLE_CHAT_PHOTO_PNG
+          contentType = 'image/png'
+        } else if (key === ELENA_VIDEO_KEY) {
+          payload = SAMPLE_CHAT_VIDEO_MP4
+          contentType = 'video/mp4'
+        } else {
+          return sendJson(404, { code: 'MEDIA_UNAVAILABLE' })
+        }
+
+        if (rangeHeader) {
+          const m = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader)
+          if (!m) return sendJson(416, { code: 'INVALID_RANGE' })
+          const start = Number(m[1])
+          const end = m[2] ? Math.min(Number(m[2]), payload.length - 1) : payload.length - 1
+          if (start >= payload.length || start > end) {
+            return sendJson(416, { code: 'INVALID_RANGE' })
+          }
+          const slice = payload.subarray(start, end + 1)
+          res.writeHead(206, {
+            'Content-Type': contentType,
+            'Content-Length': String(slice.length),
+            'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'private, no-store',
+            'Referrer-Policy': 'no-referrer',
+            'X-Content-Type-Options': 'nosniff',
+          })
+          res.end(slice)
+          return
+        }
+
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Length': String(payload.length),
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'private, no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Content-Type-Options': 'nosniff',
+        })
+        res.end(payload)
+        return
+      }
 
       if (pathname === '/api/internal/storefront-preview/studio-orders') {
         if (!session.allowed_studio_orders) {
@@ -828,7 +1169,7 @@ function createMockMedusa(options: { externalTrackerOrigin: string }) {
   return { server, state }
 }
 
-test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 1-click All Orders switch, isolation, zero tracking & 3 2x screenshots', { timeout: 120_000 }, async () => {
+test('Item 481 E2E: Customer View rename, read-only Chat History + binary Range media, 3-way switcher, isolation, zero tracking & 3 2x screenshots', { timeout: 120_000 }, async () => {
   await mkdir(SCREENSHOT_DIR, { recursive: true })
 
   const medusaPort = await getFreePort()
@@ -934,7 +1275,7 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
     )
 
     const context = await browser.newContext({
-      viewport: { width: 1440, height: 960 },
+      viewport: { width: 1440, height: 1000 },
       deviceScaleFactor: 2,
     })
 
@@ -1042,7 +1383,7 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
         const text = msg.text()
         if (
           allowExpectedHttpErrors &&
-          /Failed to load resource: the server responded with a status of (?:401|403)/.test(text)
+          /Failed to load resource: the server responded with a status of (?:401|403|409|416)/.test(text)
         ) {
           return
         }
@@ -1056,10 +1397,26 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
       }
     })
 
-    // Verify upgraded customers table & search controls
+    // Verify upgraded customers table, renamed 「前台客户视角」 button & search controls
     await page.goto(`${adminOrigin}/app/customers`, { waitUntil: 'networkidle' })
     await page.waitForSelector('[data-testid="customer-row-cus_elena"]')
     await page.waitForSelector('[data-testid="open-storefront-preview-cus_elena"]')
+
+    assert.equal(
+      (await page.locator('[data-testid="open-storefront-preview-cus_elena"]').innerText()).trim(),
+      '前台客户视角'
+    )
+    assert.equal(
+      (await page.locator('body').innerText()).includes('前台订单视角'),
+      false,
+      'Customers page must have zero leftover 前台订单视角 copy'
+    )
+
+    // Capture Screenshot #1: Admin Customers page with renamed 「前台客户视角」 buttons (2x)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, `${SCREENSHOT_PREFIX}-01-admin-customers-renamed.png`),
+      fullPage: false,
+    })
 
     assert.equal(
       await page.locator('[data-testid="customers-search-input"]').getAttribute('placeholder'),
@@ -1109,9 +1466,17 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
     await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]')
     await page.waitForSelector('[data-testid="storefront-preview-frame"]')
 
-    // Ensure code is NOT in iframe src
+    // Ensure drawer title & iframe title reflect 「前台客户视角」, and code is NOT in iframe src
+    assert.equal(
+      (await page.locator('[data-testid="preview-dialog-title"]').innerText()).trim(),
+      '前台客户视角'
+    )
     const iframeSrc = await page.locator('[data-testid="storefront-preview-frame"]').getAttribute('src')
     assert.equal(iframeSrc, `${webOrigin}/account/preview-orders`)
+    assert.equal(
+      await page.locator('[data-testid="storefront-preview-frame"]').getAttribute('title'),
+      '前台客户视角只读预览'
+    )
     assert.equal(
       await page.locator('[data-testid="storefront-preview-frame"]').getAttribute('sandbox'),
       'allow-scripts allow-same-origin'
@@ -1138,9 +1503,9 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
       'Sidebar Products tab must be highlighted on default Flow Products view'
     )
 
-    // Confirm Admin top locator bar + 1-click switcher synced cleanly to /account/products
+    // Confirm Admin top locator bar + 3-way switcher synced cleanly to /account/products
     await page.waitForFunction(() => {
-      const btn = document.querySelector('[data-testid="preview-switch-orders"]') as HTMLButtonElement | null
+      const btn = document.querySelector('[data-testid="preview-switch-chat-history"]') as HTMLButtonElement | null
       return Boolean(btn && !btn.disabled)
     })
     assert.equal(
@@ -1157,6 +1522,10 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
     )
     assert.equal(
       await page.locator('[data-testid="preview-switch-orders"]').getAttribute('aria-pressed'),
+      'false'
+    )
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-chat-history"]').getAttribute('aria-pressed'),
       'false'
     )
 
@@ -1204,13 +1573,169 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
         { timeout: 8_000 }
       )
       .catch(() => {})
-    await page.waitForTimeout(200)
 
-    // Capture Screenshot #1: Default Products (Flow) view inside Admin modal
+    // 2A. One-click switch to Chat History from Admin top locator bar (ZERO iframe reload / re-exchange!)
+    const exchangesBeforeChat = state.exchangeCount
+    await page.click('[data-testid="preview-switch-chat-history"]')
+    await frame.locator('[data-testid="account-chat-history"]').waitFor({ timeout: 15_000 })
+    await frame.locator('[data-testid="chat-channels"]').waitFor({ timeout: 15_000 })
+    assert.equal(
+      state.exchangeCount,
+      exchangesBeforeChat,
+      'Switching to Chat History must NOT reload iframe or re-exchange preview code'
+    )
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="preview-storefront-url"]')
+          ?.textContent?.trim() === 'https://www.365d4u.com/account/chat-history'
+    )
+    assert.equal(
+      (await page.locator('[data-testid="preview-page-label"]').innerText()).trim(),
+      '个人中心 → Chat History（聊天记录）'
+    )
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-chat-history"]').getAttribute('aria-pressed'),
+      'true'
+    )
+    assert.equal(
+      await frame
+        .locator('nav[aria-label="Account navigation"] a', { hasText: 'Chat History' })
+        .getAttribute('aria-current'),
+      'page'
+    )
+    // Verify all 6 channels, thread dropdown, read-only badge, bubbles, photo thumbnail, and video trigger rendered
+    for (const ch of ['instagram', 'whatsapp', 'imessage', 'facebook', 'email', 'apple_messages']) {
+      assert.equal(await frame.locator(`[data-testid="chat-channel-${ch}"]`).count(), 1)
+    }
+    assert.equal(await frame.locator('[data-testid="chat-thread-select"]').count(), 1)
+    assert.equal(
+      (await frame.locator('[data-testid="chat-readonly-indicator"]').innerText()).trim(),
+      'Read only'
+    )
+    // Strictly read-only: zero text inputs or textareas inside chat history
+    assert.equal(await frame.locator('[data-testid="account-chat-history"] input, [data-testid="account-chat-history"] textarea').count(), 0)
+
+    const chatFrame = page
+      .frames()
+      .find(f => f.url().includes(`/account/preview-orders/${viewId}`))!
+    // Scroll chat photo into view and wait for same-origin preview binary PNG to finish loading!
+    await chatFrame.evaluate(() => {
+      document.querySelector('[data-testid="chat-media-photo"]')?.scrollIntoView({ block: 'center' })
+    })
+    await chatFrame.waitForFunction(
+      () => {
+        const img = document.querySelector('[data-testid="chat-media-photo"]') as HTMLImageElement | null
+        return Boolean(img && img.complete && img.naturalWidth > 0)
+      },
+      undefined,
+      { timeout: 10_000 }
+    )
+    const chatPhotoSrc = await frame.locator('[data-testid="chat-media-photo"]').getAttribute('src')
+    assert.ok(
+      chatPhotoSrc?.startsWith(`/account/preview-orders/${viewId}/api/chat-history/media?key=`),
+      `Chat photo MUST use view-scoped preview media proxy, got: ${chatPhotoSrc}`
+    )
+    assert.equal(chatPhotoSrc?.includes('/_next/image'), false)
+    assert.equal(chatPhotoSrc?.includes('/account/api/chat-history'), false)
+
+    // Keep Chat History heading, all 6 channels, thread selector & Read only visible at top,
+    // and position transcript so full photo thumbnail, customer bubble, and video card all sit cleanly in frame.
+    await chatFrame.evaluate(() => {
+      window.scrollTo({ top: 0, behavior: 'instant' })
+      const box = document.querySelector('[data-testid="chat-transcript"]') as HTMLElement | null
+      if (box) box.scrollTop = 136
+    })
+    await page.waitForTimeout(250)
+
+    // Capture Screenshot #2: Drawer Chat History view (Products / All Orders / Chat History bar + 6 channels + bubbles + photo + video + Read only)
     await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '01-admin-preview-products-flow.png'),
+      path: path.join(SCREENSHOT_DIR, `${SCREENSHOT_PREFIX}-02-drawer-chat-history-view.png`),
       fullPage: false,
     })
+
+    // Test lightbox photo expand & close
+    await frame.locator('[data-testid="chat-media-photo-btn"]').click()
+    await frame.locator('[data-testid="chat-media-lightbox-img"]').waitFor({ timeout: 5_000 })
+    const lightboxSrc = await frame.locator('[data-testid="chat-media-lightbox-img"]').getAttribute('src')
+    assert.equal(lightboxSrc, chatPhotoSrc)
+    await frame.locator('[data-testid="chat-media-lightbox-close"]').click()
+
+    // Test video play trigger -> <video> mounts with view-scoped preview media proxy src & loads metadata!
+    await frame.locator('[data-testid="chat-media-video-play"]').click()
+    await frame.locator('[data-testid="chat-media-video"]').waitFor({ timeout: 5_000 })
+    const videoSrc = await frame.locator('[data-testid="chat-media-video"]').getAttribute('src')
+    assert.ok(
+      videoSrc?.startsWith(`/account/preview-orders/${viewId}/api/chat-history/media?key=`),
+      `Chat video MUST use view-scoped preview media proxy, got: ${videoSrc}`
+    )
+
+    // Directly inspect real HTTP headers & 206 Range streaming from the built Next.js BFF media route!
+    allowExpectedHttpErrors = true
+    const mediaHeaderCheck = await chatFrame.evaluate(async (vUrl: string) => {
+      const fullRes = await fetch(vUrl)
+      const fullBytes = (await fullRes.arrayBuffer()).byteLength
+      const rangeRes = await fetch(vUrl, { headers: { Range: 'bytes=0-63' } })
+      const rangeBytes = (await rangeRes.arrayBuffer()).byteLength
+      const badRangeRes = await fetch(vUrl, { headers: { Range: 'bytes=0-10,20-30' } })
+      const badRangeJson = await badRangeRes.json()
+      return {
+        fullStatus: fullRes.status,
+        fullBytes,
+        fullType: fullRes.headers.get('content-type'),
+        fullCache: fullRes.headers.get('cache-control'),
+        fullReferrer: fullRes.headers.get('referrer-policy'),
+        fullNosniff: fullRes.headers.get('x-content-type-options'),
+        fullCorp: fullRes.headers.get('cross-origin-resource-policy'),
+        fullCsp: fullRes.headers.get('content-security-policy'),
+        rangeStatus: rangeRes.status,
+        rangeBytes,
+        contentRange: rangeRes.headers.get('content-range'),
+        acceptRanges: rangeRes.headers.get('accept-ranges'),
+        badRangeStatus: badRangeRes.status,
+        badRangeCode: badRangeJson.code,
+      }
+    }, videoSrc!)
+    allowExpectedHttpErrors = false
+    assert.equal(mediaHeaderCheck.fullStatus, 200)
+    assert.equal(mediaHeaderCheck.fullBytes, SAMPLE_CHAT_VIDEO_MP4.length)
+    assert.equal(mediaHeaderCheck.fullType, 'video/mp4')
+    assert.equal(mediaHeaderCheck.fullCache, 'private, no-store')
+    assert.equal(mediaHeaderCheck.fullReferrer, 'no-referrer')
+    assert.equal(mediaHeaderCheck.fullNosniff, 'nosniff')
+    assert.equal(mediaHeaderCheck.fullCorp, 'same-origin')
+    assert.equal(
+      mediaHeaderCheck.fullCsp,
+      "default-src 'none'; media-src 'self'; sandbox"
+    )
+    assert.equal(mediaHeaderCheck.rangeStatus, 206)
+    assert.equal(mediaHeaderCheck.rangeBytes, 64)
+    assert.equal(mediaHeaderCheck.contentRange, `bytes 0-63/${SAMPLE_CHAT_VIDEO_MP4.length}`)
+    assert.equal(mediaHeaderCheck.acceptRanges, 'bytes')
+    assert.equal(mediaHeaderCheck.badRangeStatus, 416)
+    assert.equal(mediaHeaderCheck.badRangeCode, 'INVALID_RANGE')
+
+    // Test "Earlier messages" pagination prepends cleanly
+    await frame.locator('[data-testid="chat-earlier-btn"]').click()
+    await frame.locator('text=start a custom 18K emerald-cut ring in size 6.5').waitFor({ timeout: 10_000 })
+    assert.equal(await frame.locator('[data-testid="chat-earlier-btn"]').count(), 0)
+
+    // Test channel switch to WhatsApp clears old Instagram messages/media cleanly
+    await frame.locator('[data-testid="chat-channel-whatsapp"]').click()
+    await frame.locator('text=Confirmed shipping address for insured FedEx delivery on WhatsApp.').waitFor({ timeout: 10_000 })
+    assert.equal(await frame.locator('[data-testid="chat-media-photo"]').count(), 0)
+    assert.equal(await frame.locator('[data-testid="chat-media-video"]').count(), 0)
+
+    // 2B. One-click switch back to Products from Admin top bar -> open 6-stage Studio Detail & capture Screenshot #3!
+    const exchangesBeforeProductsReturn = state.exchangeCount
+    await page.click('[data-testid="preview-switch-products"]')
+    await frame.locator('[data-testid="studio-order-card-365D-2026-901"]').waitFor({ timeout: 15_000 })
+    assert.equal(
+      state.exchangeCount,
+      exchangesBeforeProductsReturn,
+      'Switching back to Products must NOT reload iframe or re-exchange preview code'
+    )
+    assert.equal(await frame.locator('[data-testid="account-chat-history"]').count(), 0)
 
     // Click into Flow 6-Stage Studio Detail & verify live locator bar sync + img.365d4u.cn galleries + untrusted media stripping
     await frame.locator('[data-testid="studio-order-card-365D-2026-901"]').click()
@@ -1271,9 +1796,9 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
     assert.deepEqual(externalTrackerHits, [])
     await page.waitForTimeout(200)
 
-    // Capture Screenshot #2: Flow 6-Stage Studio Detail with live locator bar & img.365d4u.cn artwork
+    // Capture Screenshot #3: Same drawer switched back to Products showing real 6-stage progress (2x)
     await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '02-admin-preview-studio-detail.png'),
+      path: path.join(SCREENSHOT_DIR, `${SCREENSHOT_PREFIX}-03-drawer-products-switch.png`),
       fullPage: false,
     })
 
@@ -1320,13 +1845,6 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
       .locator('[data-testid="order-card-CO-2026-8812"] [data-testid="order-amount-due"]')
       .innerText()
     assert.equal(customCardDue.trim(), '$1,500.00')
-    await page.waitForTimeout(200)
-
-    // Capture Screenshot #3: Switched to All Orders (Local) with live /account/orders locator bar
-    await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, '03-admin-preview-all-orders-switch.png'),
-      fullPage: false,
-    })
 
     // Clicking sidebar "Products" in AccountShellFrame is NOT intercepted in preview mode -> switches directly back to Products!
     await frame.locator('nav[aria-label="Account navigation"] a', { hasText: 'Products' }).click()
@@ -1418,6 +1936,11 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
           headers: { 'content-type': 'application/json' },
           body: '{}',
         })
+        const postChat = await fetch(`/account/preview-orders/${vId}/api/chat-history`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        })
         const postActions = await fetch(
           `/account/preview-orders/${vId}/api/order-center/orders/ord_custom_8812/actions`,
           { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }
@@ -1429,6 +1952,7 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
         return {
           postOrders: postOrders.status,
           postStudio: postStudio.status,
+          postChat: postChat.status,
           postActions: postActions.status,
           getAuthSession: getAuthSession.status,
           headOrders: headOrders.status,
@@ -1437,6 +1961,7 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
     assert.deepEqual(forbiddenChecks, {
       postOrders: 403,
       postStudio: 403,
+      postChat: 403,
       postActions: 403,
       getAuthSession: 403,
       headOrders: 403,
@@ -1463,6 +1988,10 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
     const openerCleared = await newTab.evaluate(() => window.opener === null)
     assert.equal(openerCleared, true, 'New tab must sever window.opener after handshake')
     await newTab.locator('[data-testid="preview-standalone-pill"]').waitFor()
+    // Standalone tab sidebar Chat History link works cleanly without calling /account/api/chat-history*
+    await newTab.locator('nav[aria-label="Account navigation"] a', { hasText: 'Chat History' }).click()
+    await newTab.locator('[data-testid="chat-channels"]').waitFor({ timeout: 10_000 })
+    await newTab.locator('nav[aria-label="Account navigation"] a', { hasText: 'Products' }).click()
     await newTab.locator('[data-testid="studio-order-card-365D-2026-901"]').click()
     await newTab.locator('[data-testid="studio-order-detail"]').waitFor({ timeout: 10_000 })
     assert.equal(
@@ -1472,13 +2001,16 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
       0
     )
     assert.deepEqual(externalTrackerHits, [])
-    const newTabExternalMedia = newTabTrafficUrls.filter(
-      u => u.startsWith(trackerOrigin) || u.includes('tracker.evil.invalid')
+    const newTabForbidden = newTabTrafficUrls.filter(
+      u =>
+        u.startsWith(trackerOrigin) ||
+        u.includes('tracker.evil.invalid') ||
+        /\/account\/api\/chat-history|\/store\/account\/chat-history/i.test(u)
     )
     assert.deepEqual(
-      newTabExternalMedia,
+      newTabForbidden,
       [],
-      `New-tab preview requested untrusted external media: ${newTabExternalMedia.join(', ')}`
+      `New-tab preview requested forbidden media or customer chat endpoints: ${newTabForbidden.join(', ')}`
     )
     await newTab.close()
 
@@ -1501,8 +2033,9 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
       state: 'detached',
     })
 
-    // 2B. Verify no-email customer (Sophia) renders safe missing_customer_email empty state with 0 Flow hits!
+    // 2B. Verify no-email customer (Sophia) renders safe missing_customer_email empty state on BOTH Products & Chat History with 0 upstream hits!
     const flowHitsBeforeGuest = state.flowUpstreamHits
+    const chatHitsBeforeGuest = state.chatUpstreamHits
     await page.click('[data-testid="open-storefront-preview-cus_guest_zero"]')
     await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]')
     const guestFrame = page.frameLocator('[data-testid="storefront-preview-frame"]')
@@ -1512,13 +2045,40 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
       flowHitsBeforeGuest,
       'Missing-email customer must never query Flow upstream'
     )
+    await page.click('[data-testid="preview-switch-chat-history"]')
+    await guestFrame.locator('[data-testid="preview-chat-missing-email"]').waitFor({ timeout: 15_000 })
+    assert.equal(
+      state.chatUpstreamHits,
+      chatHitsBeforeGuest,
+      'Missing-email customer must never query Chat CRM upstream'
+    )
     await page.click('[data-testid="preview-close-btn"]')
     await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {
       state: 'detached',
     })
 
-    // 2C. Verify orders-only staff (no custom-orders grant -> allowed_studio_orders=false):
-    // falls back to All Orders & disables Products switcher with clear permission hint!
+    // 2B2. Verify 409 CHAT_ACCOUNT_CONFLICT clearly warns and shows zero chat/media
+    allowExpectedHttpErrors = true
+    state.forceChatConflictCustomerId = 'cus_marcus'
+    await page.click('[data-testid="open-storefront-preview-cus_marcus"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]')
+    const conflictFrame = page.frameLocator('[data-testid="storefront-preview-frame"]')
+    await page.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="preview-switch-chat-history"]') as HTMLButtonElement | null
+      return Boolean(btn && !btn.disabled)
+    })
+    await page.click('[data-testid="preview-switch-chat-history"]')
+    await conflictFrame.locator('[data-testid="chat-error-alert"][data-error-code="CHAT_ACCOUNT_CONFLICT"]').waitFor({ timeout: 15_000 })
+    assert.equal(await conflictFrame.locator('[data-testid="chat-transcript"]').count(), 0)
+    state.forceChatConflictCustomerId = null
+    allowExpectedHttpErrors = false
+    await page.click('[data-testid="preview-close-btn"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {
+      state: 'detached',
+    })
+
+    // 2C. Verify orders-only staff (no custom-orders grant -> allowed_studio_orders=false, allowed_chat_history=true):
+    // falls back to All Orders, HIDES Products button, and STILL shows All Orders + Chat History!
     state.staffMode = 'orders_only'
     await page.goto(`${adminOrigin}/app/customers`, { waitUntil: 'networkidle' })
     await page.waitForSelector('[data-testid="open-storefront-preview-cus_elena"]')
@@ -1531,10 +2091,35 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
       'https://www.365d4u.com/account/orders'
     )
     assert.equal(
-      await page.locator('[data-testid="preview-switch-products"]').isDisabled(),
-      true
+      await page.locator('[data-testid="preview-switch-products"]').count(),
+      0,
+      'Products button must be hidden when allowed_studio_orders is false'
     )
-    await page.waitForSelector('[data-testid="preview-products-permission-hint"]')
+    assert.equal(await page.locator('[data-testid="preview-switch-orders"]').count(), 1)
+    assert.equal(await page.locator('[data-testid="preview-switch-chat-history"]').count(), 1)
+    await page.click('[data-testid="preview-close-btn"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {
+      state: 'detached',
+    })
+
+    // 2D. Verify legacy/omitted allowed_chat_history hides Chat History in BOTH Admin top bar AND Web sidebar!
+    state.staffMode = 'legacy_no_chat'
+    await page.goto(`${adminOrigin}/app/customers`, { waitUntil: 'networkidle' })
+    await page.waitForSelector('[data-testid="open-storefront-preview-cus_elena"]')
+    await page.click('[data-testid="open-storefront-preview-cus_elena"]')
+    await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]')
+    const legacyFrame = page.frameLocator('[data-testid="storefront-preview-frame"]')
+    await legacyFrame.locator('[data-testid="studio-order-card-365D-2026-901"]').waitFor({ timeout: 15_000 })
+    assert.equal(
+      await page.locator('[data-testid="preview-switch-chat-history"]').count(),
+      0,
+      'Chat History button must be hidden when allowed_chat_history is omitted'
+    )
+    assert.equal(
+      await legacyFrame.locator('nav[aria-label="Account navigation"] a', { hasText: 'Chat History' }).count(),
+      0,
+      'Web preview sidebar must hide Chat History when allowed_chat_history is omitted'
+    )
     await page.click('[data-testid="preview-close-btn"]')
     await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {
       state: 'detached',
@@ -1548,10 +2133,10 @@ test('Item 462 E2E: Admin preview defaults to Flow Products, live locator sync, 
       `Expected >=4 allowlisted img.365d4u.cn requests, got ${flowImageRequests.length}`
     )
 
-    // 3. ZERO TRACKING & COOKIE ISOLATION PROOF
+    // 3. ZERO TRACKING, ZERO REAL CUSTOMER CHAT ENDPOINTS & COOKIE ISOLATION PROOF
     const forbiddenRequestMatches = previewTrafficUrls.filter(u =>
       u.startsWith(trackerOrigin) ||
-      /tracker\.evil\.invalid|googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|clarity\.ms|client\.crisp\.chat|\/shop\/api\/contact-channels|\/shop\/api\/sms-rotation|\/shop\/api\/runtime-config|\/shop\/api\/newsletter|\/account\/api\/auth\/session|\/account\/api\/profile|\/account\/api\/cart|\/account\/api\/wishlist|\/account\/api\/payment-requests|\/api\/tracking/i.test(
+      /tracker\.evil\.invalid|googletagmanager\.com|google-analytics\.com|connect\.facebook\.net|clarity\.ms|client\.crisp\.chat|\/shop\/api\/contact-channels|\/shop\/api\/sms-rotation|\/shop\/api\/runtime-config|\/shop\/api\/newsletter|\/account\/api\/auth\/session|\/account\/api\/profile|\/account\/api\/cart|\/account\/api\/wishlist|\/account\/api\/payment-requests|\/account\/api\/chat-history|\/store\/account\/chat-history|\/api\/tracking/i.test(
         u
       )
     )

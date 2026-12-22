@@ -26,12 +26,24 @@ export type PreviewSyncedRouteKind =
   | 'orders'
   | 'custom-orders'
   | 'custom-detail'
+  | 'chat-history'
 
-export type PreviewNavigateTarget = 'products' | 'orders'
+export type PreviewNavigateTarget = 'products' | 'orders' | 'chat-history'
 
 export const PREVIEW_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
 export const PREVIEW_RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+export const PREVIEW_CHAT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,512}$/
 const PREVIEW_HANDSHAKE_NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
+
+export function buildPreviewChatMediaUrl(
+  viewId: string,
+  key: string
+): string | null {
+  if (!PREVIEW_TOKEN_PATTERN.test(viewId) || !PREVIEW_CHAT_TOKEN_PATTERN.test(key)) {
+    return null
+  }
+  return `${PREVIEW_ORDERS_ROOT}/${encodeURIComponent(viewId)}/api/chat-history/media?key=${encodeURIComponent(key)}`
+}
 
 /**
  * Strictly validates a media URL exclusively for read-only storefront preview
@@ -104,7 +116,13 @@ export function parsePreviewNavigateMessage(
   if (data.type !== PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE) return null
   if (data.nonce !== options.expectedNonce) return null
   if (data.viewId !== options.expectedViewId) return null
-  if (data.target !== 'products' && data.target !== 'orders') return null
+  if (
+    data.target !== 'products' &&
+    data.target !== 'orders' &&
+    data.target !== 'chat-history'
+  ) {
+    return null
+  }
 
   return { target: data.target }
 }
@@ -151,6 +169,16 @@ export function isStorefrontPreviewViewPath(
   const rest = normalized.slice(PREVIEW_ORDERS_ROOT.length + 1)
   const firstSegment = rest.split('/', 1)[0] ?? ''
   return /^[a-z0-9_-]{43}$/.test(firstSegment)
+}
+
+export function isStorefrontPreviewApiPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizePreviewPathname(pathname)
+  return (
+    normalized === `${PREVIEW_ORDERS_ROOT}/exchange` ||
+    /^\/account\/preview-orders\/[a-z0-9_-]{43}\/api(?:\/|$)/.test(normalized)
+  )
 }
 
 function parseOrigin(

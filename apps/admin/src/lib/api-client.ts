@@ -117,9 +117,9 @@ const CODE_MESSAGES: Record<string, string> = {
   CUSTOMER_SEARCH_UNAVAILABLE: '客户搜索服务暂时不可用，请稍后重试 / Customer search is temporarily unavailable.',
   CUSTOMER_NOT_FOUND: '未找到该客户记录 / Customer not found.',
   PREVIEW_RATE_LIMITED: '打开预览过于频繁，请稍后再试 / Too many preview requests. Please try again shortly.',
-  READ_ONLY_PREVIEW_FORBIDDEN: '当前账号无权预览该客户的前台订单 / You do not have permission to preview storefront orders.',
+  READ_ONLY_PREVIEW_FORBIDDEN: '当前账号无权打开该客户的前台客户视角 / You do not have permission to open Storefront Customer View.',
   INVALID_PREVIEW_REQUEST: '预览请求参数无效，请重新打开 / Invalid preview request.',
-  PREVIEW_UNAVAILABLE: '前台订单预览服务暂时不可用，请稍后重试 / Storefront order preview is temporarily unavailable.',
+  PREVIEW_UNAVAILABLE: '前台客户视角服务暂时不可用，请稍后重试 / Storefront Customer View is temporarily unavailable.',
   [SELF_SERVE_PDF_ERROR]:
     '高定自助定金不支持导出老式发票 PDF / Self-serve deposits do not support legacy invoice PDF export.',
 }

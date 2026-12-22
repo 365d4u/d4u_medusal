@@ -12,6 +12,7 @@ import {
 import { isLocalDirectHttpRequest } from '@/lib/bff-auth'
 import {
   buildStorefrontPreviewCsp,
+  isStorefrontPreviewApiPath,
   isStorefrontPreviewPath,
   resolveAllowedPreviewParentOrigins,
 } from '@/lib/preview-orders-path'
@@ -54,17 +55,19 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
   if (isStorefrontPreviewPath(pathname)) {
     const response = NextResponse.next()
-    const allowLoopbackOverride =
-      process.env.ALLOW_LOCAL_HTTP_AUTH_COOKIES === '1' &&
-      isLocalDirectHttpRequest(request)
-    if (process.env.NODE_ENV !== 'production' || allowLoopbackOverride) {
-      const allowedParents = resolveAllowedPreviewParentOrigins({
-        allowLoopbackOverride,
-      })
-      response.headers.set(
-        'Content-Security-Policy',
-        buildStorefrontPreviewCsp(allowedParents)
-      )
+    if (!isStorefrontPreviewApiPath(pathname)) {
+      const allowLoopbackOverride =
+        process.env.ALLOW_LOCAL_HTTP_AUTH_COOKIES === '1' &&
+        isLocalDirectHttpRequest(request)
+      if (process.env.NODE_ENV !== 'production' || allowLoopbackOverride) {
+        const allowedParents = resolveAllowedPreviewParentOrigins({
+          allowLoopbackOverride,
+        })
+        response.headers.set(
+          'Content-Security-Policy',
+          buildStorefrontPreviewCsp(allowedParents)
+        )
+      }
     }
     return response
   }

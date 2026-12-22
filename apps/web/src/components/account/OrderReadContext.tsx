@@ -9,13 +9,16 @@ export type PreviewOrderRouteTarget =
   | { kind: 'studio-detail'; orderNo: string }
   | { kind: 'custom-list' }
   | { kind: 'custom-detail'; customOrderId: string }
+  | { kind: 'chat-history' }
 
 export interface OrderReadContextValue {
   readOnlyPreview: boolean
   fetchImpl?: typeof fetch
   authorizedOrderKinds?: readonly OrderKind[]
   allowedStudioOrders?: boolean
+  allowedChatHistory?: boolean
   buildOrderHref?: (target: PreviewOrderRouteTarget) => string
+  buildChatMediaUrl?: (key: string) => string | null
   navigateToCustomOrder?: (customOrderId: string) => void
   onPreviewAuthError?: (status: 401 | 403, code?: string) => void
 }

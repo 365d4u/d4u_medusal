@@ -70,6 +70,7 @@ export default function CustomersPage() {
   const [canPreviewOrders, setCanPreviewOrders] = React.useState(false)
   const [authorizedOrderKinds, setAuthorizedOrderKinds] = React.useState<OrderKind[]>([])
   const [allowedStudioOrders, setAllowedStudioOrders] = React.useState(false)
+  const [allowedChatHistory, setAllowedChatHistory] = React.useState(false)
 
   const [activeCustomer, setActiveCustomer] = React.useState<AdminCustomerSummary | null>(null)
   const [sheetOpen, setSheetOpen] = React.useState(false)
@@ -135,6 +136,7 @@ export default function CustomersPage() {
         Array.isArray(res.authorized_order_kinds) ? res.authorized_order_kinds : []
       )
       setAllowedStudioOrders(res.allowed_studio_orders === true)
+      setAllowedChatHistory(res.allowed_chat_history === true)
     } catch (err) {
       if (controller.signal.aborted || seq !== listSeqRef.current) return
       setCustomers([])
@@ -440,7 +442,7 @@ export default function CustomersPage() {
                             data-testid={`open-storefront-preview-${c.id}`}
                           >
                             <MonitorSmartphone className="h-3.5 w-3.5" />
-                            {t('前台订单视角', 'Storefront Orders')}
+                            {t('前台客户视角', 'Storefront Customer View')}
                           </Button>
                         ) : null}
                       </div>
@@ -512,12 +514,13 @@ export default function CustomersPage() {
         }}
       />
 
-      {/* Read-Only Storefront Orders Preview Dialog (keyed by previewCustomer.id to guarantee isolation) */}
+      {/* Read-Only Storefront Customer View Dialog (keyed by previewCustomer.id to guarantee isolation) */}
       <StorefrontOrdersDialog
         key={previewCustomer?.id || 'none'}
         customer={previewCustomer}
         authorizedOrderKinds={authorizedOrderKinds}
         allowedStudioOrders={allowedStudioOrders}
+        allowedChatHistory={allowedChatHistory}
         open={previewOpen}
         onOpenChange={nextOpen => {
           setPreviewOpen(nextOpen)

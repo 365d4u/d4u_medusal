@@ -20,14 +20,16 @@ export type StorefrontPreviewRouteKind =
   | 'orders'
   | 'custom-orders'
   | 'custom-detail'
+  | 'chat-history'
 
-export type StorefrontPreviewNavigateTarget = 'products' | 'orders'
+export type StorefrontPreviewNavigateTarget = 'products' | 'orders' | 'chat-history'
 
 export interface StorefrontPreviewRoutePayload {
   viewId: string
   routeKind: StorefrontPreviewRouteKind
   storefrontPath: string
   allowedStudioOrders?: boolean
+  allowedChatHistory?: boolean
 }
 
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
@@ -41,6 +43,7 @@ const ALLOWED_ROUTE_KINDS: ReadonlySet<StorefrontPreviewRouteKind> = new Set([
   'orders',
   'custom-orders',
   'custom-detail',
+  'chat-history',
 ])
 
 export interface StorefrontPreviewOriginTarget {
@@ -112,6 +115,7 @@ export function isValidSyncedStorefrontPath(
   }
   if (routeKind === 'products') return value === '/account/products'
   if (routeKind === 'orders') return value === '/account/orders'
+  if (routeKind === 'chat-history') return value === '/account/chat-history'
   if (routeKind === 'custom-orders') return value === '/account/custom-orders'
   if (routeKind === 'custom-detail') return CUSTOM_DETAIL_PATH_PATTERN.test(value)
   if (routeKind === 'studio-detail') {
@@ -200,6 +204,9 @@ export function parseStorefrontPreviewRouteMessage(
     ...(typeof data.allowedStudioOrders === 'boolean'
       ? { allowedStudioOrders: data.allowedStudioOrders }
       : {}),
+    ...(typeof data.allowedChatHistory === 'boolean'
+      ? { allowedChatHistory: data.allowedChatHistory }
+      : {}),
   }
 }
 
@@ -243,6 +250,11 @@ export function formatStorefrontPreviewRouteLabel(
     return locale === 'en'
       ? 'Order Center → All Orders'
       : '本地订单中心 → All Orders'
+  }
+  if (routeKind === 'chat-history') {
+    return locale === 'en'
+      ? 'Account → Chat History'
+      : '个人中心 → Chat History（聊天记录）'
   }
   if (routeKind === 'custom-orders') {
     return locale === 'en' ? 'Local Custom Orders' : '本地定制单列表'

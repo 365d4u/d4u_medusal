@@ -13,7 +13,7 @@ import { resolveServerPreviewAllowedParentOrigins } from '@/lib/preview-orders-s
 export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
-  title: 'Read-Only Order Preview',
+  title: 'Read-Only Customer View',
   robots: { index: false, follow: false },
 }
 
@@ -37,6 +37,9 @@ function resolveRouteView(segments: string[] | undefined): PreviewOrderRouteView
   }
   if (segments.length === 1 && segments[0] === 'orders') {
     return { kind: 'orders' }
+  }
+  if (segments.length === 1 && segments[0] === 'chat-history') {
+    return { kind: 'chat-history' }
   }
   if (segments.length === 2 && segments[0] === 'studio') {
     const orderNo = decodeStudioOrderNoSegment(segments[1] ?? '')

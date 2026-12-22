@@ -22,6 +22,7 @@ import {
 } from './bff-auth.ts'
 import { toSafeMediaUrl } from './media-url.ts'
 import {
+  PREVIEW_CHAT_TOKEN_PATTERN,
   PREVIEW_ORDERS_ROOT,
   PREVIEW_RESOURCE_ID_PATTERN,
   PREVIEW_TOKEN_PATTERN,
@@ -47,6 +48,32 @@ const ORDER_CENTER_ALLOWED_QUERY_KEYS = new Set([
   'offset',
 ])
 const CUSTOM_ORDERS_ALLOWED_QUERY_KEYS = new Set(['limit', 'offset'])
+const CHAT_HISTORY_TIMEOUT_MS = 12_000
+const CHAT_MEDIA_TIMEOUT_MS = 18_000
+const MAX_CHAT_MEDIA_ERROR_BYTES = 16 * 1024
+const MAX_CHAT_IMAGE_BYTES = 32 * 1024 * 1024
+const MAX_CHAT_VIDEO_BYTES = 512 * 1024 * 1024
+const CHAT_MEDIA_RANGE_PATTERN = /^bytes=(?:(\d{1,12})-(\d{0,12})|-(\d{1,12}))$/
+const ALLOWED_CHAT_MEDIA_CONTENT_TYPE =
+  /^(?:image\/(?:jpeg|png|webp|gif|avif|bmp)|video\/(?:mp4|quicktime|webm|ogg))$/
+const CHAT_CONTENT_RANGE_PATTERN = /^bytes \d+-\d+\/\d+$/
+const CHAT_CHANNELS: ReadonlySet<string> = new Set([
+  'instagram',
+  'whatsapp',
+  'imessage',
+  'facebook',
+  'email',
+  'apple_messages',
+])
+const CHAT_ATTACHMENTS: ReadonlySet<string> = new Set([
+  'image',
+  'video',
+  'audio',
+  'file',
+  'share',
+])
+const CHAT_REQUEST_ID_PATTERN = /^[a-f0-9]{16}$/
+const CHAT_ATTEMPT_PATTERN = /^[123]$/
 
 export interface PreviewBffRuntimeOptions {
   fetchImpl?: typeof fetch
@@ -619,10 +646,96 @@ export function parsePreviewCustomOrdersQuery(
   return { ok: true, queryString: qs ? `?${qs}` : '' }
 }
 
+export function parsePreviewChatHistoryQuery(
+  searchParams: URLSearchParams
+): { ok: true; queryString: string } | { ok: false; response: Response } {
+  const seen = new Set<string>()
+  let thread: string | null = null
+  let earlier: string | null = null
+
+  for (const [key, value] of searchParams.entries()) {
+    if ((key !== 'thread' && key !== 'earlier') || seen.has(key)) {
+      return {
+        ok: false,
+        response: previewJsonResponse(
+          {
+            code: 'INVALID_PREVIEW_REQUEST',
+            message: `Unsupported query parameter: ${key}`,
+          },
+          { status: 400 }
+        ),
+      }
+    }
+    if (!PREVIEW_CHAT_TOKEN_PATTERN.test(value)) {
+      return {
+        ok: false,
+        response: previewJsonResponse(
+          { code: 'INVALID_PREVIEW_REQUEST', message: `Invalid ${key}` },
+          { status: 400 }
+        ),
+      }
+    }
+    seen.add(key)
+    if (key === 'thread') thread = value
+    else earlier = value
+  }
+
+  if (earlier !== null && thread === null) {
+    return {
+      ok: false,
+      response: previewJsonResponse(
+        {
+          code: 'INVALID_PREVIEW_REQUEST',
+          message: 'The earlier cursor requires a thread parameter.',
+        },
+        { status: 400 }
+      ),
+    }
+  }
+
+  const out = new URLSearchParams()
+  if (thread !== null) out.set('thread', thread)
+  if (earlier !== null) out.set('earlier', earlier)
+  const qs = out.toString()
+  return { ok: true, queryString: qs ? `?${qs}` : '' }
+}
+
+export function parsePreviewChatMediaQuery(
+  searchParams: URLSearchParams
+): { ok: true; queryString: string } | { ok: false; response: Response } {
+  const entries = Array.from(searchParams.entries())
+  if (entries.length !== 1 || entries[0]?.[0] !== 'key') {
+    return {
+      ok: false,
+      response: previewJsonResponse(
+        {
+          code: 'INVALID_PREVIEW_REQUEST',
+          message: 'A single valid media key query parameter is required.',
+        },
+        { status: 400 }
+      ),
+    }
+  }
+  const key = entries[0][1]
+  if (!PREVIEW_CHAT_TOKEN_PATTERN.test(key)) {
+    return {
+      ok: false,
+      response: previewJsonResponse(
+        { code: 'INVALID_PREVIEW_REQUEST', message: 'Invalid media key.' },
+        { status: 400 }
+      ),
+    }
+  }
+  const qs = new URLSearchParams({ key }).toString()
+  return { ok: true, queryString: `?${qs}` }
+}
+
 export function resolvePreviewResourceUpstreamPath(
   resource: readonly string[] | undefined | null,
   searchParams: URLSearchParams
-): { ok: true; upstreamPath: string } | { ok: false; response: Response } {
+):
+  | { ok: true; upstreamPath: string; resourceKind?: 'chat-history' | 'chat-media' }
+  | { ok: false; response: Response } {
   if (!Array.isArray(resource) || resource.length === 0) {
     return { ok: false, response: previewForbiddenResponse() }
   }
@@ -756,16 +869,392 @@ export function resolvePreviewResourceUpstreamPath(
     }
   }
 
+  if (resource.length === 1 && resource[0] === 'chat-history') {
+    const query = parsePreviewChatHistoryQuery(searchParams)
+    if (!query.ok) return query
+    return {
+      ok: true,
+      upstreamPath: `${PREVIEW_BACKEND_ROOT}/chat-history${query.queryString}`,
+      resourceKind: 'chat-history',
+    }
+  }
+
+  if (
+    resource.length === 2 &&
+    resource[0] === 'chat-history' &&
+    resource[1] === 'media'
+  ) {
+    const query = parsePreviewChatMediaQuery(searchParams)
+    if (!query.ok) return query
+    return {
+      ok: true,
+      upstreamPath: `${PREVIEW_BACKEND_ROOT}/chat-history/media${query.queryString}`,
+      resourceKind: 'chat-media',
+    }
+  }
+
   return { ok: false, response: previewForbiddenResponse() }
+}
+
+function parseValidRetryAfterHeader(raw: string | null): string | undefined {
+  const trimmed = raw?.trim() ?? ''
+  return /^[1-9]\d{0,4}$/.test(trimmed) ? trimmed : undefined
+}
+
+function parseValidChatMediaRange(
+  raw: string | null
+): { ok: true; range: string | null } | { ok: false; response: Response } {
+  if (raw === null) {
+    return { ok: true, range: null }
+  }
+  const match = CHAT_MEDIA_RANGE_PATTERN.exec(raw)
+  if (!match) {
+    return {
+      ok: false,
+      response: previewJsonResponse({ code: 'INVALID_RANGE' }, { status: 416 }),
+    }
+  }
+  if (match[1] !== undefined && match[2]) {
+    const start = Number(match[1])
+    const end = Number(match[2])
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+      return {
+        ok: false,
+        response: previewJsonResponse({ code: 'INVALID_RANGE' }, { status: 416 }),
+      }
+    }
+  }
+  return { ok: true, range: raw }
+}
+
+function buildSafePreviewChatErrorResponse(
+  status: number,
+  body: Record<string, unknown>,
+  retryAfter: string | undefined,
+  isMedia: boolean
+): Response {
+  const rawCode =
+    typeof body.code === 'string' && body.code.trim() ? body.code.trim() : ''
+
+  if (status === 400) {
+    return previewJsonResponse({ code: 'INVALID_PREVIEW_REQUEST' }, { status: 400 })
+  }
+  if (status === 401) {
+    return previewJsonResponse({ code: 'PREVIEW_EXPIRED' }, { status: 401 })
+  }
+  if (status === 403) {
+    return previewJsonResponse(
+      { code: 'READ_ONLY_PREVIEW_FORBIDDEN' },
+      { status: 403 }
+    )
+  }
+  if (status === 404) {
+    const allowed404 = isMedia
+      ? new Set(['MEDIA_UNAVAILABLE', 'CUSTOMER_NOT_FOUND'])
+      : new Set(['CHAT_UNAVAILABLE', 'CUSTOMER_NOT_FOUND'])
+    const code = allowed404.has(rawCode)
+      ? rawCode
+      : isMedia
+        ? 'MEDIA_UNAVAILABLE'
+        : 'CHAT_UNAVAILABLE'
+    return previewJsonResponse({ code }, { status: 404 })
+  }
+  if (status === 409) {
+    return previewJsonResponse({ code: 'CHAT_ACCOUNT_CONFLICT' }, { status: 409 })
+  }
+  if (status === 416) {
+    return previewJsonResponse({ code: 'INVALID_RANGE' }, { status: 416 })
+  }
+  if (status === 429) {
+    return previewJsonResponse(
+      { code: 'RATE_LIMITED' },
+      {
+        status: 429,
+        extraHeaders: retryAfter ? { 'Retry-After': retryAfter } : undefined,
+      }
+    )
+  }
+  if (status === 503) {
+    const allowed503 = isMedia
+      ? new Set(['MEDIA_UNAVAILABLE', 'PREVIEW_UNAVAILABLE'])
+      : new Set(['CHAT_UNAVAILABLE', 'PREVIEW_UNAVAILABLE'])
+    const code = allowed503.has(rawCode) ? rawCode : 'PREVIEW_UNAVAILABLE'
+    return previewJsonResponse({ code }, { status: 503 })
+  }
+  return previewUnavailableResponse()
+}
+
+function sanitizePreviewChatHistoryPayload(
+  body: Record<string, unknown>
+): Record<string, unknown> | null {
+  if (!Array.isArray(body.threads) || !Array.isArray(body.messages)) {
+    return null
+  }
+  if (
+    body.selected !== null &&
+    (typeof body.selected !== 'string' || !PREVIEW_TOKEN_PATTERN.test(body.selected))
+  ) {
+    return null
+  }
+  if (
+    body.earlier !== null &&
+    (typeof body.earlier !== 'string' || !PREVIEW_CHAT_TOKEN_PATTERN.test(body.earlier))
+  ) {
+    return null
+  }
+
+  const threads: Array<{
+    key: string
+    channel: string
+    instagram_handle: string | null
+    last_at: string
+  }> = []
+  for (const rawThread of body.threads) {
+    if (!rawThread || typeof rawThread !== 'object' || Array.isArray(rawThread)) {
+      return null
+    }
+    const t = rawThread as Record<string, unknown>
+    if (
+      typeof t.key !== 'string' ||
+      !PREVIEW_TOKEN_PATTERN.test(t.key) ||
+      typeof t.channel !== 'string' ||
+      !CHAT_CHANNELS.has(t.channel) ||
+      typeof t.last_at !== 'string' ||
+      !Number.isFinite(Date.parse(t.last_at))
+    ) {
+      return null
+    }
+    const handle =
+      t.instagram_handle === null || t.instagram_handle === undefined
+        ? null
+        : typeof t.instagram_handle === 'string'
+          ? t.instagram_handle
+          : null
+    threads.push({
+      key: t.key,
+      channel: t.channel,
+      instagram_handle: handle,
+      last_at: t.last_at,
+    })
+  }
+
+  const messages: Array<{
+    side: 'customer' | 'support'
+    at: string
+    text: string | null
+    attachment: string | null
+    media: Array<{ type: 'image' | 'video'; key: string }>
+  }> = []
+  for (const rawMsg of body.messages.slice(0, 30)) {
+    if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) {
+      return null
+    }
+    const m = rawMsg as Record<string, unknown>
+    if (
+      (m.side !== 'customer' && m.side !== 'support') ||
+      typeof m.at !== 'string' ||
+      !Number.isFinite(Date.parse(m.at))
+    ) {
+      return null
+    }
+    const text =
+      m.text === null || m.text === undefined
+        ? null
+        : typeof m.text === 'string'
+          ? m.text
+          : null
+    const attachment =
+      m.attachment === null || m.attachment === undefined
+        ? null
+        : typeof m.attachment === 'string' && CHAT_ATTACHMENTS.has(m.attachment)
+          ? m.attachment
+          : null
+    const media: Array<{ type: 'image' | 'video'; key: string }> = []
+    if (Array.isArray(m.media)) {
+      for (const rawFile of m.media.slice(0, 20)) {
+        if (!rawFile || typeof rawFile !== 'object' || Array.isArray(rawFile)) {
+          continue
+        }
+        const f = rawFile as Record<string, unknown>
+        if (
+          (f.type === 'image' || f.type === 'video') &&
+          typeof f.key === 'string' &&
+          PREVIEW_CHAT_TOKEN_PATTERN.test(f.key)
+        ) {
+          media.push({ type: f.type, key: f.key })
+        }
+      }
+    }
+    messages.push({
+      side: m.side,
+      at: m.at,
+      text,
+      attachment,
+      media,
+    })
+  }
+
+  const sanitized: Record<string, unknown> = {
+    threads,
+    selected: body.selected,
+    messages,
+    earlier: body.earlier,
+  }
+  if (body.empty_reason === 'missing_customer_email') {
+    sanitized.empty_reason = 'missing_customer_email'
+  }
+  return sanitized
+}
+
+async function handlePreviewChatMediaStream(params: {
+  request: Request
+  upstreamUrl: string
+  internalSecret: string
+  previewToken: string
+  viewId: string
+  fetchImpl: typeof fetch
+  timeoutMs?: number
+}): Promise<Response> {
+  const rangeCheck = parseValidChatMediaRange(params.request.headers.get('range'))
+  if (!rangeCheck.ok) return rangeCheck.response
+
+  const timeoutMs =
+    typeof params.timeoutMs === 'number' && params.timeoutMs > 0
+      ? Math.floor(params.timeoutMs)
+      : CHAT_MEDIA_TIMEOUT_MS
+
+  const controller = new AbortController()
+  let timedOut = false
+  const onClientAbort = () => controller.abort()
+  params.request.signal?.addEventListener('abort', onClientAbort, { once: true })
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+  if (typeof timer.unref === 'function') {
+    timer.unref()
+  }
+
+  const upstreamHeaders: Record<string, string> = {
+    'Accept-Encoding': 'identity',
+    [PREVIEW_HEADERS.internal]: params.internalSecret,
+    [PREVIEW_HEADERS.session]: params.previewToken,
+    [PREVIEW_HEADERS.view]: params.viewId,
+    ...(rangeCheck.range ? { Range: rangeCheck.range } : {}),
+  }
+
+  let keepClientAbortListener = false
+  try {
+    const upstream = await params.fetchImpl(params.upstreamUrl, {
+      method: 'GET',
+      headers: upstreamHeaders,
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal,
+    })
+
+    if (upstream.status === 200 || upstream.status === 206) {
+      const rawType = upstream.headers.get('content-type') || ''
+      const contentType = rawType.split(';', 1)[0]?.trim().toLowerCase() || ''
+      const isValidType = ALLOWED_CHAT_MEDIA_CONTENT_TYPE.test(contentType)
+      const isImage = contentType.startsWith('image/')
+      const rawLength = upstream.headers.get('content-length')?.trim() || ''
+      let validLength: string | null = null
+      if (rawLength) {
+        if (!/^[1-9]\d{0,11}$/.test(rawLength)) {
+          await upstream.body?.cancel().catch(() => {})
+          return previewJsonResponse({ code: 'MEDIA_UNAVAILABLE' }, { status: 404 })
+        }
+        const lengthNum = Number(rawLength)
+        const maxBytes = isImage ? MAX_CHAT_IMAGE_BYTES : MAX_CHAT_VIDEO_BYTES
+        if (!Number.isSafeInteger(lengthNum) || lengthNum <= 0 || lengthNum > maxBytes) {
+          await upstream.body?.cancel().catch(() => {})
+          return previewJsonResponse({ code: 'MEDIA_UNAVAILABLE' }, { status: 404 })
+        }
+        validLength = rawLength
+      }
+
+      const rawContentRange = upstream.headers.get('content-range')?.trim() || ''
+      const partialInvalid =
+        upstream.status === 206 &&
+        (!rangeCheck.range ||
+          !rawContentRange ||
+          !CHAT_CONTENT_RANGE_PATTERN.test(rawContentRange))
+
+      if (!isValidType || !upstream.body || partialInvalid) {
+        await upstream.body?.cancel().catch(() => {})
+        return previewJsonResponse({ code: 'MEDIA_UNAVAILABLE' }, { status: 404 })
+      }
+
+      const headers = new Headers({
+        ...PREVIEW_BFF_HEADERS,
+        'Content-Type': contentType,
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Content-Security-Policy': "default-src 'none'; media-src 'self'; sandbox",
+      })
+      if (validLength) {
+        headers.set('Content-Length', validLength)
+      }
+      if (upstream.status === 206 && rawContentRange) {
+        headers.set('Content-Range', rawContentRange)
+      }
+      const acceptRanges = upstream.headers.get('accept-ranges')?.trim().toLowerCase()
+      if (acceptRanges === 'bytes' || upstream.status === 206) {
+        headers.set('Accept-Ranges', 'bytes')
+      }
+
+      keepClientAbortListener = true
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers,
+      })
+    }
+
+    const rawText = await readBoundedText(upstream, MAX_CHAT_MEDIA_ERROR_BYTES, {
+      signal: controller.signal,
+      isTimedOut: () => timedOut,
+    })
+    let errorBody: Record<string, unknown> = {}
+    if (rawText) {
+      try {
+        const parsed = JSON.parse(rawText)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          errorBody = parsed as Record<string, unknown>
+        }
+      } catch {
+        errorBody = {}
+      }
+    }
+    const retryAfter = parseValidRetryAfterHeader(
+      upstream.headers.get('retry-after')
+    )
+    return buildSafePreviewChatErrorResponse(
+      upstream.status,
+      errorBody,
+      retryAfter,
+      true
+    )
+  } catch {
+    return previewJsonResponse({ code: 'MEDIA_UNAVAILABLE' }, { status: 503 })
+  } finally {
+    clearTimeout(timer)
+    if (!keepClientAbortListener) {
+      params.request.signal?.removeEventListener('abort', onClientAbort)
+    }
+  }
 }
 
 async function fetchPreviewUpstreamJson(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
-  options: { timeoutMs?: number; maxResponseBytes?: number } = {}
+  options: {
+    timeoutMs?: number
+    maxResponseBytes?: number
+    clientSignal?: AbortSignal
+  } = {}
 ): Promise<
-  | { ok: true; status: number; body: Record<string, unknown> }
+  | { ok: true; status: number; body: Record<string, unknown>; retryAfter?: string }
   | { ok: false; response: Response }
 > {
   const timeoutMs =
@@ -779,6 +1268,8 @@ async function fetchPreviewUpstreamJson(
 
   const controller = new AbortController()
   let timedOut = false
+  const onClientAbort = () => controller.abort()
+  options.clientSignal?.addEventListener('abort', onClientAbort, { once: true })
   const timer = setTimeout(() => {
     timedOut = true
     controller.abort()
@@ -808,7 +1299,10 @@ async function fetchPreviewUpstreamJson(
         body = {}
       }
     }
-    return { ok: true, status: upstream.status, body }
+    const retryAfter = parseValidRetryAfterHeader(
+      upstream.headers.get('retry-after')
+    )
+    return { ok: true, status: upstream.status, body, retryAfter }
   } catch (err) {
     if (
       timedOut ||
@@ -820,6 +1314,7 @@ async function fetchPreviewUpstreamJson(
     return { ok: false, response: previewUnavailableResponse() }
   } finally {
     clearTimeout(timer)
+    options.clientSignal?.removeEventListener('abort', onClientAbort)
   }
 }
 
@@ -977,15 +1472,17 @@ export async function handlePreviewExchange(
   })
 
   // Strictly strip `preview_token` before returning metadata to the browser.
-  // Enable Flow Products ONLY when backend explicitly returns `allowed_studio_orders === true`
-  // (older tokens/responses omitting the field fail closed to `false`).
+  // Enable Flow Products and Chat History ONLY when backend explicitly returns `=== true`
+  // (older tokens/responses omitting either field fail closed to `false`).
   const allowedStudioOrders = upstreamResult.body.allowed_studio_orders === true
+  const allowedChatHistory = upstreamResult.body.allowed_chat_history === true
   const browserSafeMetadata: StorefrontPreviewSession = {
     view_id: viewId,
     expires_at: parsedExpiry.iso,
     customer_summary: customerSummary,
     authorized_order_kinds: authorizedKinds,
     allowed_studio_orders: allowedStudioOrders,
+    allowed_chat_history: allowedChatHistory,
   }
 
   return previewJsonResponse(browserSafeMetadata, {
@@ -1026,24 +1523,72 @@ export async function handlePreviewResourceRead(
   if (!configResult.ok) return configResult.response
 
   const fetchImpl = runtime.fetchImpl ?? fetch
+  const upstreamUrl = `${configResult.backendUrl}${resourceResult.upstreamPath}`
+
+  // Branch binary chat media proxy BEFORE any JSON parsing!
+  if (resourceResult.resourceKind === 'chat-media') {
+    return handlePreviewChatMediaStream({
+      request,
+      upstreamUrl,
+      internalSecret: configResult.internalSecret,
+      previewToken,
+      viewId,
+      fetchImpl,
+      timeoutMs: runtime.timeoutMs,
+    })
+  }
+
+  const upstreamHeaders: Record<string, string> = {
+    Accept: 'application/json',
+    [PREVIEW_HEADERS.internal]: configResult.internalSecret,
+    [PREVIEW_HEADERS.session]: previewToken,
+    [PREVIEW_HEADERS.view]: viewId,
+  }
+  if (resourceResult.resourceKind === 'chat-history') {
+    const rawReqId = request.headers.get('x-chat-request-id')?.trim() ?? ''
+    if (CHAT_REQUEST_ID_PATTERN.test(rawReqId)) {
+      upstreamHeaders['x-chat-request-id'] = rawReqId
+    }
+    const rawAttempt = request.headers.get('x-chat-attempt')?.trim() ?? ''
+    if (CHAT_ATTEMPT_PATTERN.test(rawAttempt)) {
+      upstreamHeaders['x-chat-attempt'] = rawAttempt
+    }
+  }
+
   const upstreamResult = await fetchPreviewUpstreamJson(
     fetchImpl,
-    `${configResult.backendUrl}${resourceResult.upstreamPath}`,
+    upstreamUrl,
     {
       method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        [PREVIEW_HEADERS.internal]: configResult.internalSecret,
-        [PREVIEW_HEADERS.session]: previewToken,
-        [PREVIEW_HEADERS.view]: viewId,
-      },
+      headers: upstreamHeaders,
     },
     {
-      timeoutMs: runtime.timeoutMs,
+      timeoutMs:
+        runtime.timeoutMs ??
+        (resourceResult.resourceKind === 'chat-history'
+          ? CHAT_HISTORY_TIMEOUT_MS
+          : undefined),
       maxResponseBytes: runtime.maxResponseBytes,
+      clientSignal: request.signal,
     }
   )
   if (!upstreamResult.ok) return upstreamResult.response
+
+  if (resourceResult.resourceKind === 'chat-history') {
+    if (upstreamResult.status !== 200) {
+      return buildSafePreviewChatErrorResponse(
+        upstreamResult.status,
+        upstreamResult.body,
+        upstreamResult.retryAfter,
+        false
+      )
+    }
+    const sanitizedChat = sanitizePreviewChatHistoryPayload(upstreamResult.body)
+    if (!sanitizedChat) {
+      return previewJsonResponse({ code: 'CHAT_UNAVAILABLE' }, { status: 503 })
+    }
+    return previewJsonResponse(sanitizedChat, { status: 200 })
+  }
 
   if (upstreamResult.status >= 500) {
     if (

@@ -240,7 +240,7 @@ export function SiteHeader({
   const headerChannels = contactChannels.surfaces.header
     .map((id) => getResolvedChannelDefinition(contactChannels, id))
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-  const previewBlockedTitle = previewMode ? '仅支持订单只读预览' : undefined
+  const previewBlockedTitle = previewMode ? '仅支持客户只读预览' : undefined
   const blockPreviewInteraction = useCallback(
     (e: MouseEvent<HTMLElement>) => {
       if (!previewMode) return

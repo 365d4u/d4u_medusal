@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -199,6 +199,34 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
     }
   )
 
+  assert.deepEqual(
+    parseStorefrontPreviewRouteMessage(
+      {
+        origin: 'https://www.365d4u.com',
+        source: frameWin,
+        data: {
+          type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+          nonce: validNonce,
+          viewId: validViewId,
+          routeKind: 'chat-history',
+          storefrontPath: '/account/chat-history',
+          allowedStudioOrders: true,
+          allowedChatHistory: true,
+        },
+      },
+      'https://www.365d4u.com',
+      frameWin,
+      validNonce
+    ),
+    {
+      viewId: validViewId,
+      routeKind: 'chat-history',
+      storefrontPath: '/account/chat-history',
+      allowedStudioOrders: true,
+      allowedChatHistory: true,
+    }
+  )
+
   // Reject mismatched origin, nonce, viewId, or spoofed/query storefrontPath
   for (const badRouteData of [
     {
@@ -226,6 +254,13 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
       type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
       nonce: validNonce,
       viewId: validViewId,
+      routeKind: 'chat-history',
+      storefrontPath: '/account/chat-history?thread=abc',
+    },
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+      nonce: validNonce,
+      viewId: validViewId,
       routeKind: 'studio-detail',
       storefrontPath: '/account/custom-orders/studio/365D-1?evil=1',
     },
@@ -248,6 +283,8 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
 
   assert.equal(isValidSyncedStorefrontPath('products', '/account/products'), true)
   assert.equal(isValidSyncedStorefrontPath('orders', '/account/orders'), true)
+  assert.equal(isValidSyncedStorefrontPath('chat-history', '/account/chat-history'), true)
+  assert.equal(isValidSyncedStorefrontPath('chat-history', '/account/chat-history/extra'), false)
   assert.equal(isValidSyncedStorefrontPath('custom-orders', '/account/custom-orders'), true)
   assert.equal(isValidSyncedStorefrontPath('custom-detail', '/account/custom-orders/co_123'), true)
   assert.equal(
@@ -287,6 +324,14 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
     formatStorefrontPreviewRouteLabel('orders', 'zh-CN'),
     '本地订单中心 → All Orders'
   )
+  assert.equal(
+    formatStorefrontPreviewRouteLabel('chat-history', 'zh-CN'),
+    '个人中心 → Chat History（聊天记录）'
+  )
+  assert.equal(
+    formatStorefrontPreviewRouteLabel('chat-history', 'en'),
+    'Account → Chat History'
+  )
   assert.deepEqual(
     buildStorefrontPreviewNavigateMessage({
       nonce: validNonce,
@@ -300,9 +345,22 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
       target: 'orders',
     }
   )
+  assert.deepEqual(
+    buildStorefrontPreviewNavigateMessage({
+      nonce: validNonce,
+      viewId: validViewId,
+      target: 'chat-history',
+    }),
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.NAVIGATE,
+      nonce: validNonce,
+      viewId: validViewId,
+      target: 'chat-history',
+    }
+  )
 })
 
-test('Admin customer search & preview dialog enforce sandbox, zero backdrop-blur, and zero jargon copy', () => {
+test('Admin customer search & preview dialog enforce Customer View rename, Chat History gating, sandbox, zero backdrop-blur, zero jargon, and 0 /invoices routes', () => {
   const dialogSrc = readFileSync(
     path.join(ADMIN_SRC, 'components/customers/storefront-orders-dialog.tsx'),
     'utf8'
@@ -336,13 +394,27 @@ test('Admin customer search & preview dialog enforce sandbox, zero backdrop-blur
       false,
       `${name} must not contain developer jargon`
     )
+    assert.equal(
+      src.includes('前台订单视角'),
+      false,
+      `${name} must rename all 前台订单视角 copy to 前台客户视角`
+    )
   }
 
   assert.equal(customersPageSrc.includes('搜索邮箱、姓名、电话、#订单号或 CO 单号'), true)
   assert.equal(customersPageSrc.includes('可见订单数'), true)
-  assert.equal(customersPageSrc.includes('前台订单视角'), true)
+  assert.equal(customersPageSrc.includes('前台客户视角'), true)
+  assert.equal(customersPageSrc.includes('res.allowed_chat_history === true'), true)
   assert.equal(customersPageSrc.includes('360° 档案'), true)
+  assert.equal(dialogSrc.includes('前台客户视角'), true)
+  assert.equal(dialogSrc.includes('res.allowed_chat_history === true'), true)
   assert.equal(dialogSrc.includes('preview-locator-bar'), true)
-  assert.equal(dialogSrc.includes('Products（Flow 作品）'), true)
-  assert.equal(dialogSrc.includes('All Orders（本地单）'), true)
+  assert.equal(dialogSrc.includes('preview-switch-products'), true)
+  assert.equal(dialogSrc.includes('preview-switch-orders'), true)
+  assert.equal(dialogSrc.includes('preview-switch-chat-history'), true)
+  assert.equal(dialogSrc.includes('Chat History'), true)
+
+  // Confirm 0 /invoices routes in Admin App Router
+  assert.equal(existsSync(path.join(ADMIN_SRC, 'app/(console)/invoices')), false)
+  assert.equal(existsSync(path.join(ADMIN_SRC, 'app/invoices')), false)
 })

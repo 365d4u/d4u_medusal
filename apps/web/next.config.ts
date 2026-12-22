@@ -91,6 +91,35 @@ const storefrontPreviewHeaders = [
   },
 ]
 
+// Overrides the page preview CSP exclusively on the binary chat media proxy so
+// Next.js config headers never clobber the route handler's sandbox media CSP.
+const storefrontPreviewChatMediaHeaders = [
+  {
+    key: 'Content-Security-Policy',
+    value: "default-src 'none'; media-src 'self'; sandbox",
+  },
+  {
+    key: 'Cross-Origin-Resource-Policy',
+    value: 'same-origin',
+  },
+  {
+    key: 'Cache-Control',
+    value: 'private, no-store',
+  },
+  {
+    key: 'Referrer-Policy',
+    value: 'no-referrer',
+  },
+  {
+    key: 'X-Robots-Tag',
+    value: 'noindex, nofollow',
+  },
+  {
+    key: 'X-Content-Type-Options',
+    value: 'nosniff',
+  },
+]
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   env: { NEXT_PUBLIC_META_PIXEL_ID: process.env.NEXT_PUBLIC_META_PIXEL_ID?.trim() || '' },
@@ -264,6 +293,10 @@ const nextConfig: NextConfig = {
       {
         source: '/account/preview-orders/:path*',
         headers: storefrontPreviewHeaders,
+      },
+      {
+        source: '/account/preview-orders/:view/api/chat-history/media',
+        headers: storefrontPreviewChatMediaHeaders,
       },
       {
         source: '/account/login',

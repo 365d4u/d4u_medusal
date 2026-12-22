@@ -1,6 +1,7 @@
 import type { StorefrontPreviewSession } from '../../../../packages/contracts/src/customer-tools.ts'
 import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import {
+  PREVIEW_CHAT_TOKEN_PATTERN,
   PREVIEW_ORDERS_ROOT,
   PREVIEW_RESOURCE_ID_PATTERN,
 } from './preview-orders-path.ts'
@@ -46,7 +47,7 @@ export function clearPreviewSessionMetadata(viewId?: string): void {
 }
 
 /**
- * Rewrites ONLY the 6 allowlisted read-only `/account/api/...` endpoints to the
+ * Rewrites ONLY the 8 allowlisted read-only `/account/api/...` endpoints to the
  * view-scoped preview BFF under `/account/preview-orders/<viewId>/api/...`.
  * Returns `null` for any other path or any non-GET request (fail closed).
  */
@@ -114,6 +115,40 @@ export function rewriteToPreviewApiPath(
     if (!studioOrderNumber.test(orderNo)) return null
     const qs = new URLSearchParams({ order_no: orderNo }).toString()
     return `${base}/studio-orders/detail?${qs}`
+  }
+
+  if (pathname === '/account/api/chat-history') {
+    const seen = new Set<string>()
+    let thread: string | null = null
+    let earlier: string | null = null
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if ((key !== 'thread' && key !== 'earlier') || seen.has(key)) {
+        return null
+      }
+      if (!PREVIEW_CHAT_TOKEN_PATTERN.test(value)) {
+        return null
+      }
+      seen.add(key)
+      if (key === 'thread') thread = value
+      else earlier = value
+    }
+    if (earlier !== null && thread === null) return null
+    const out = new URLSearchParams()
+    if (thread !== null) out.set('thread', thread)
+    if (earlier !== null) out.set('earlier', earlier)
+    const qs = out.toString()
+    return `${base}/chat-history${qs ? `?${qs}` : ''}`
+  }
+
+  if (pathname === '/account/api/chat-history/media') {
+    const entries = Array.from(parsed.searchParams.entries())
+    if (entries.length !== 1 || entries[0]?.[0] !== 'key') {
+      return null
+    }
+    const key = entries[0][1]
+    if (!PREVIEW_CHAT_TOKEN_PATTERN.test(key)) return null
+    const qs = new URLSearchParams({ key }).toString()
+    return `${base}/chat-history/media?${qs}`
   }
 
   return null

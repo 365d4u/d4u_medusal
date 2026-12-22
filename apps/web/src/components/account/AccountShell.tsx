@@ -147,6 +147,7 @@ export interface AccountShellFrameProps {
   previewMode?: boolean
   onPreviewNavBlocked?: (label: string) => void
   previewNavHrefs?: Partial<Record<AccountTabKey, string>>
+  previewHiddenTabs?: ReadonlySet<AccountTabKey>
   children: ReactNode
 }
 
@@ -164,11 +165,16 @@ export function AccountShellFrame({
   previewMode = false,
   onPreviewNavBlocked,
   previewNavHrefs,
+  previewHiddenTabs,
   children,
 }: AccountShellFrameProps) {
   const displayName = getCustomerDisplayName(customer)
   const initials = getCustomerInitials(customer)
-  const previewBlockedTitle = previewMode ? '仅支持订单只读预览' : undefined
+  const previewBlockedTitle = previewMode ? '仅支持客户只读预览' : undefined
+  const visibleNavItems =
+    previewMode && previewHiddenTabs
+      ? NAV_ITEMS.filter((item) => !previewHiddenTabs.has(item.key))
+      : NAV_ITEMS
 
   return (
     <PageContainer maskSensitiveContent>
@@ -210,7 +216,7 @@ export function AccountShellFrame({
           aria-label="Account sections"
           className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1"
         >
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const isActive = item.key === activeTab
             const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
             const isBlockedInPreview = previewMode && !previewHref
@@ -266,7 +272,7 @@ export function AccountShellFrame({
           </div>
 
           <nav aria-label="Account navigation" className="space-y-1">
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems.map((item) => {
               const isActive = item.key === activeTab
               const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
               const isBlockedInPreview = previewMode && !previewHref

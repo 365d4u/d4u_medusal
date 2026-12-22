@@ -1338,15 +1338,26 @@ export type ChatHistory = {
   selected: string | null
   messages: ChatEntry[]
   earlier: string | null
+  empty_reason?: 'missing_customer_email'
 }
 
-export function fetchChatHistory(thread: string | null, earlier: string | null, signal: AbortSignal, onRetry?: (retry: number) => void) {
+export function fetchChatHistory(
+  thread: string | null,
+  earlier: string | null,
+  signal: AbortSignal,
+  onRetry?: (retry: number) => void,
+  fetchImpl?: typeof fetch
+) {
   const params = new URLSearchParams()
   if (thread) params.set('thread', thread)
   if (earlier) params.set('earlier', earlier)
   const path = '/account/api/chat-history' + (params.size ? '?' + params : '')
   return readChatWithRetry(signal, async (attemptSignal, headers) => {
-    const page = await bffRequest<ChatHistory>(path, { signal: attemptSignal, headers })
+    const page = await bffRequest<ChatHistory>(path, {
+      signal: attemptSignal,
+      headers,
+      fetchImpl,
+    })
     if (!Array.isArray(page.threads) || !Array.isArray(page.messages) ||
         page.threads.some(row => !row?.key || !Number.isFinite(Date.parse(row.last_at))) ||
         page.messages.some(row => !Number.isFinite(Date.parse(row?.at)) ||

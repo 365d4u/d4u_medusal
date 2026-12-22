@@ -5,7 +5,7 @@ import { resolveServerPreviewAllowedParentOrigins } from '@/lib/preview-orders-s
 export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
-  title: 'Read-Only Order Preview',
+  title: 'Read-Only Customer View',
   robots: { index: false, follow: false },
 }
 

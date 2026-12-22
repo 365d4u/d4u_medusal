@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   Lock,
+  MessagesSquare,
   Monitor,
   Package,
   ReceiptText,
@@ -54,6 +55,7 @@ export interface StorefrontOrdersDialogProps {
   customer: CustomerSearchItem | null
   authorizedOrderKinds: readonly OrderKind[]
   allowedStudioOrders?: boolean
+  allowedChatHistory?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
 }
@@ -65,14 +67,14 @@ function describePreviewError(
   if (err instanceof AdminApiError) {
     if (err.code === 'PREVIEW_RATE_LIMITED' || err.status === 429) {
       return t(
-        '打开预览过于频繁，请稍后再试。',
+        '打开前台客户视角过于频繁，请稍后再试。',
         'Too many preview requests. Please wait a moment and try again.'
       )
     }
     if (err.code === 'READ_ONLY_PREVIEW_FORBIDDEN' || err.status === 403) {
       return t(
-        '当前账号无权预览该客户的前台订单。',
-        'Your account does not have permission to preview storefront orders.'
+        '当前账号无权打开该客户的前台客户视角。',
+        'Your account does not have permission to open Storefront Customer View.'
       )
     }
     if (err.code === 'CUSTOMER_NOT_FOUND' || err.status === 404) {
@@ -80,14 +82,14 @@ function describePreviewError(
     }
     if (err.status === 503 || err.code === 'PREVIEW_UNAVAILABLE') {
       return t(
-        '前台订单预览暂时不可用，请稍后重试。',
-        'Storefront order preview is temporarily unavailable. Please try again shortly.'
+        '前台客户视角暂时不可用，请稍后重试。',
+        'Storefront Customer View is temporarily unavailable. Please try again shortly.'
       )
     }
   }
   return t(
-    '无法启动前台订单预览，请稍后重试。',
-    'Could not open the storefront order preview. Please try again.'
+    '无法启动前台客户视角，请稍后重试。',
+    'Could not open Storefront Customer View. Please try again.'
   )
 }
 
@@ -95,6 +97,7 @@ export function StorefrontOrdersDialog({
   customer,
   authorizedOrderKinds,
   allowedStudioOrders = false,
+  allowedChatHistory = false,
   open,
   onOpenChange,
 }: StorefrontOrdersDialogProps) {
@@ -119,6 +122,9 @@ export function StorefrontOrdersDialog({
   )
   const [effectiveAllowedStudio, setEffectiveAllowedStudio] = React.useState<boolean>(
     allowedStudioOrders === true
+  )
+  const [effectiveAllowedChat, setEffectiveAllowedChat] = React.useState<boolean>(
+    allowedChatHistory === true
   )
   const [activeRoute, setActiveRoute] = React.useState<{
     routeKind: StorefrontPreviewRouteKind
@@ -158,6 +164,10 @@ export function StorefrontOrdersDialog({
 
       setPhase('issuing')
       setErrorMessage(null)
+      setEffectiveKinds(authorizedOrderKinds)
+      setEffectiveAllowedStudio(false)
+      setEffectiveAllowedChat(false)
+      setActiveRoute(defaultPreviewRouteForAccess(allowedStudioOrders === true))
 
       try {
         const res = await adminApi.createStorefrontPreviewCode(
@@ -180,16 +190,18 @@ export function StorefrontOrdersDialog({
         }
 
         const nextAllowedStudio = res.allowed_studio_orders === true
+        const nextAllowedChat = res.allowed_chat_history === true
         pendingIframeCodeRef.current = res.code
         iframeDeliveredRef.current = false
         iframeNonceRef.current = null
         iframeViewIdRef.current = null
         setEffectiveKinds(
-          Array.isArray(res.authorized_order_kinds) && res.authorized_order_kinds.length > 0
+          Array.isArray(res.authorized_order_kinds)
             ? res.authorized_order_kinds
-            : authorizedOrderKinds
+            : []
         )
         setEffectiveAllowedStudio(nextAllowedStudio)
+        setEffectiveAllowedChat(nextAllowedChat)
         setActiveRoute(defaultPreviewRouteForAccess(nextAllowedStudio))
         setAttemptId(prev => prev + 1)
         setPhase('mounting')
@@ -205,7 +217,7 @@ export function StorefrontOrdersDialog({
         setErrorMessage(describePreviewError(err, t))
       }
     },
-    [authorizedOrderKinds, clearIframeHandshakeState, t]
+    [allowedStudioOrders, authorizedOrderKinds, clearIframeHandshakeState, t]
   )
 
   React.useEffect(() => {
@@ -214,16 +226,22 @@ export function StorefrontOrdersDialog({
 
   React.useEffect(() => {
     const nextStudio = allowedStudioOrders === true
-    setEffectiveAllowedStudio(nextStudio)
+    const nextChat = allowedChatHistory === true
     if (!open) {
+      setEffectiveAllowedStudio(nextStudio)
+      setEffectiveAllowedChat(nextChat)
       setActiveRoute(defaultPreviewRouteForAccess(nextStudio))
     }
-  }, [allowedStudioOrders, open])
+  }, [allowedStudioOrders, allowedChatHistory, open])
 
   React.useEffect(() => {
     if (!open || !customer) {
       attemptSeqRef.current += 1
       clearIframeHandshakeState()
+      setEffectiveKinds(authorizedOrderKinds)
+      setEffectiveAllowedStudio(allowedStudioOrders === true)
+      setEffectiveAllowedChat(allowedChatHistory === true)
+      setActiveRoute(defaultPreviewRouteForAccess(allowedStudioOrders === true))
       setPhase('idle')
       setErrorMessage(null)
       return
@@ -233,7 +251,15 @@ export function StorefrontOrdersDialog({
       attemptSeqRef.current += 1
       clearIframeHandshakeState()
     }
-  }, [open, customer, startFreshIframePreview, clearIframeHandshakeState])
+  }, [
+    open,
+    customer,
+    allowedChatHistory,
+    allowedStudioOrders,
+    authorizedOrderKinds,
+    startFreshIframePreview,
+    clearIframeHandshakeState,
+  ])
 
   React.useEffect(() => {
     const cleanups = activePopupCleanupsRef.current
@@ -303,6 +329,7 @@ export function StorefrontOrdersDialog({
         if (typeof routeUpdate.allowedStudioOrders === 'boolean') {
           setEffectiveAllowedStudio(routeUpdate.allowedStudioOrders)
         }
+        setEffectiveAllowedChat(routeUpdate.allowedChatHistory === true)
         setActiveRoute({
           routeKind: routeUpdate.routeKind,
           storefrontPath: routeUpdate.storefrontPath,
@@ -330,6 +357,8 @@ export function StorefrontOrdersDialog({
   const handleNavigateSection = (target: StorefrontPreviewNavigateTarget) => {
     if (phase !== 'active' || !iframeSynced) return
     if (target === 'products' && !effectiveAllowedStudio) return
+    if (target === 'orders' && effectiveKinds.length === 0) return
+    if (target === 'chat-history' && !effectiveAllowedChat) return
     const frameWindow = iframeRef.current?.contentWindow ?? null
     const nonce = iframeNonceRef.current
     const viewId = iframeViewIdRef.current
@@ -349,8 +378,8 @@ export function StorefrontOrdersDialog({
     if (!popup) {
       toast.error(
         t(
-          '浏览器拦截了新窗口，请允许弹窗后重试。',
-          'Your browser blocked the new tab. Please allow pop-ups and try again.'
+          '浏览器拦截了前台客户视角新窗口，请允许弹窗后重试。',
+          'Your browser blocked the new Customer View tab. Please allow pop-ups and try again.'
         )
       )
       return
@@ -472,14 +501,14 @@ export function StorefrontOrdersDialog({
 
   const isProductsSectionActive =
     activeRoute.routeKind === 'products' || activeRoute.routeKind === 'studio-detail'
-  const isOrdersSectionActive = !isProductsSectionActive
+  const isChatHistorySectionActive = activeRoute.routeKind === 'chat-history'
+  const isOrdersSectionActive = !isProductsSectionActive && !isChatHistorySectionActive
   const fullStorefrontDisplayUrl = `${displayOrigin}${activeRoute.storefrontPath}`
   const activeRouteLabel = formatStorefrontPreviewRouteLabel(activeRoute.routeKind, locale)
   const canSwitchSection = phase === 'active' && iframeSynced
-  const productsDisabledReason = t(
-    '需同时具备「客户」与「定制单」权限方可预览 Flow 作品',
-    'Requires both Customers and Custom Orders access to preview Flow Products'
-  )
+  const hasVisibleOrderTab = effectiveKinds.length > 0
+  const hasAnySectionButton =
+    effectiveAllowedStudio || hasVisibleOrderTab || effectiveAllowedChat
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -488,14 +517,19 @@ export function StorefrontOrdersDialog({
         data-testid="storefront-orders-preview-dialog"
         className="w-[min(97vw,1360px)] max-w-[min(97vw,1360px)] h-[min(95vh,940px)] p-0 gap-0 flex flex-col overflow-hidden bg-[#FFFFFF] border border-[#E5E2DC] rounded-xl shadow-xl"
       >
-        {/* Row 1: Customer Header + Viewport & Window Controls */}
+        {/* Row 1: Customer View Header + Viewport & Window Controls */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E2DC] bg-[#FFFFFF] px-4 py-2.5">
           <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <DialogTitle
-              data-testid="preview-dialog-customer-name"
-              className="text-sm font-semibold text-[#0B0B0B] truncate"
-            >
-              {displayName}
+            <DialogTitle className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B] truncate">
+              <span data-testid="preview-dialog-title" className="shrink-0">
+                {t('前台客户视角', 'Storefront Customer View')}
+              </span>
+              <span className="text-[#C4BFB5]" aria-hidden="true">
+                ·
+              </span>
+              <span data-testid="preview-dialog-customer-name" className="truncate">
+                {displayName}
+              </span>
             </DialogTitle>
             <DialogDescription
               data-testid="preview-dialog-customer-email"
@@ -564,6 +598,7 @@ export function StorefrontOrdersDialog({
               variant="outline"
               disabled={!customer || openingNewTab}
               onClick={handleOpenInNewTab}
+              title={t('在新标签页打开前台客户视角', 'Open Storefront Customer View in New Tab')}
               data-testid="preview-open-new-tab"
               className="border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3]"
             >
@@ -575,7 +610,7 @@ export function StorefrontOrdersDialog({
               type="button"
               size="sm"
               variant="ghost"
-              aria-label={t('关闭预览', 'Close preview')}
+              aria-label={t('关闭前台客户视角', 'Close Storefront Customer View')}
               onClick={() => onOpenChange(false)}
               data-testid="preview-close-btn"
               className="h-8 w-8 p-0 text-[#595959] hover:bg-[#F7F6F3] hover:text-[#0B0B0B]"
@@ -585,7 +620,7 @@ export function StorefrontOrdersDialog({
           </div>
         </div>
 
-        {/* Row 2: Browser-Style Storefront Page Locator + 1-Click Section Switcher */}
+        {/* Row 2: Browser-Style Storefront Page Locator + 3-Way Section Switcher */}
         <div
           data-testid="preview-locator-bar"
           className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E2DC] bg-[#F7F6F3] px-4 py-2"
@@ -614,57 +649,72 @@ export function StorefrontOrdersDialog({
             </span>
           </div>
 
-          {/* Right: 1-Click Products (Flow) / All Orders (Local) Segmented Switcher */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div
-              role="group"
-              aria-label={t('前台页面切换', 'Storefront section switcher')}
-              data-testid="preview-section-switcher"
-              className="inline-flex items-center rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-0.5"
-            >
-              <button
-                type="button"
-                aria-pressed={isProductsSectionActive}
-                disabled={!effectiveAllowedStudio || !canSwitchSection}
-                title={!effectiveAllowedStudio ? productsDisabledReason : undefined}
-                data-testid="preview-switch-products"
-                onClick={() => handleNavigateSection('products')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                  !effectiveAllowedStudio
-                    ? 'text-[#A39E93] bg-transparent cursor-not-allowed'
-                    : isProductsSectionActive
-                      ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
-                      : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
-                }`}
+          {/* Right: 1-Click Products / All Orders / Chat History Segmented Switcher (strictly gated by grants) */}
+          {hasAnySectionButton ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <div
+                role="group"
+                aria-label={t('前台客户视角页面切换', 'Storefront Customer View switcher')}
+                data-testid="preview-section-switcher"
+                className="inline-flex items-center rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-0.5"
               >
-                <Package className="h-3.5 w-3.5" />
-                {t('Products（Flow 作品）', 'Products (Flow)')}
-              </button>
-              <button
-                type="button"
-                aria-pressed={isOrdersSectionActive}
-                disabled={!canSwitchSection}
-                data-testid="preview-switch-orders"
-                onClick={() => handleNavigateSection('orders')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                  isOrdersSectionActive
-                    ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
-                    : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
-                }`}
-              >
-                <ReceiptText className="h-3.5 w-3.5" />
-                {t('All Orders（本地单）', 'All Orders (Local)')}
-              </button>
+                {effectiveAllowedStudio ? (
+                  <button
+                    type="button"
+                    aria-pressed={isProductsSectionActive}
+                    disabled={!canSwitchSection}
+                    title="/account/products"
+                    data-testid="preview-switch-products"
+                    onClick={() => handleNavigateSection('products')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      isProductsSectionActive
+                        ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
+                        : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                    }`}
+                  >
+                    <Package className="h-3.5 w-3.5" />
+                    Products
+                  </button>
+                ) : null}
+                {hasVisibleOrderTab ? (
+                  <button
+                    type="button"
+                    aria-pressed={isOrdersSectionActive}
+                    disabled={!canSwitchSection}
+                    title="/account/orders"
+                    data-testid="preview-switch-orders"
+                    onClick={() => handleNavigateSection('orders')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      isOrdersSectionActive
+                        ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
+                        : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                    }`}
+                  >
+                    <ReceiptText className="h-3.5 w-3.5" />
+                    All Orders
+                  </button>
+                ) : null}
+                {effectiveAllowedChat ? (
+                  <button
+                    type="button"
+                    aria-pressed={isChatHistorySectionActive}
+                    disabled={!canSwitchSection}
+                    title="/account/chat-history"
+                    data-testid="preview-switch-chat-history"
+                    onClick={() => handleNavigateSection('chat-history')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      isChatHistorySectionActive
+                        ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
+                        : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                    }`}
+                  >
+                    <MessagesSquare className="h-3.5 w-3.5" />
+                    Chat History
+                  </button>
+                ) : null}
+              </div>
             </div>
-            {!effectiveAllowedStudio ? (
-              <span
-                data-testid="preview-products-permission-hint"
-                className="text-[11px] text-[#737373] whitespace-nowrap"
-              >
-                {t('无 Flow 作品权限', 'No Flow access')}
-              </span>
-            ) : null}
-          </div>
+          ) : null}
         </div>
 
         {/* Preview Stage Canvas */}
@@ -675,7 +725,7 @@ export function StorefrontOrdersDialog({
               className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#595959]"
             >
               <div className="h-7 w-7 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
-              <span>{t('正在准备只读预览…', 'Preparing read-only preview…')}</span>
+              <span>{t('正在准备前台客户视角…', 'Preparing Storefront Customer View…')}</span>
             </div>
           ) : phase === 'expired' ? (
             <div
@@ -684,11 +734,11 @@ export function StorefrontOrdersDialog({
             >
               <div className="rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] p-6 space-y-4 w-full">
                 <p className="text-sm font-semibold text-[#0B0B0B]">
-                  {t('预览已超时，请重新打开', 'Preview session expired — please reopen')}
+                  {t('前台客户视角预览已超时，请重新打开', 'Customer View session expired — please reopen')}
                 </p>
                 <p className="text-xs text-[#595959]">
                   {t(
-                    '为保障客户订单信息安全，每次只读预览均有固定时效限制。',
+                    '为保障客户信息安全，每次只读预览均有固定时效限制。',
                     'For customer data protection, each read-only preview session has a short time limit.'
                   )}
                 </p>
@@ -701,7 +751,7 @@ export function StorefrontOrdersDialog({
                     className="bg-[#0B0B0B] text-[#FFFFFF] hover:bg-[#262626]"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    {t('重新打开', 'Reopen Preview')}
+                    {t('重新打开', 'Reopen Customer View')}
                   </Button>
                 ) : null}
               </div>
@@ -713,7 +763,7 @@ export function StorefrontOrdersDialog({
             >
               <Alert variant="destructive" className="bg-[#FFFFFF]">
                 <AlertTriangle className="h-4 w-4" />
-                <AlertTitle>{t('无法打开前台订单视角', 'Preview Unavailable')}</AlertTitle>
+                <AlertTitle>{t('无法打开前台客户视角', 'Customer View Unavailable')}</AlertTitle>
                 <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-3">
                   <span>{errorMessage}</span>
                   {customer ? (
@@ -746,7 +796,7 @@ export function StorefrontOrdersDialog({
                 src={previewTarget.entryUrl}
                 sandbox="allow-scripts allow-same-origin"
                 referrerPolicy="no-referrer"
-                title={t('客户前台订单只读预览', 'Customer Storefront Orders Read-Only Preview')}
+                title={t('前台客户视角只读预览', 'Storefront Customer View Read-Only Preview')}
                 data-testid="storefront-preview-frame"
                 className="h-full w-full flex-1 border-0 bg-[#FFFFFF]"
               />
