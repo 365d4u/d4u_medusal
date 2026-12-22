@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
 import { initializeCustomizationSchema } from '../src/modules/customization/schema-v1'
 import nodemailer, { type SMTPTransportOptions } from 'nodemailer'
-import { accountMailer } from '../src/adapters/account-email'
+import { accountMailer, resetAccountEmailTransporterForTests } from '../src/adapters/account-email'
 import { issueOtp } from '../src/modules/customer-account/otp'
 import { decode } from 'jsonwebtoken'
 import { accountFixture } from './account-fixture'
@@ -293,20 +293,45 @@ test('maintenance and a reset wakeup share a dispatcher while the first delivery
   assert.equal((await row("SELECT count(*) n FROM d4u_customer_auth_mail_outbox WHERE status='sent' AND attempts=1")).n,2)
 })
 
-test('both synchronous OTP purposes cancel at six seconds and release the OTP and resend cooldown',async t=>{
+test('login starts a fresh delivery budget after the lock and commit',async t=>{
+  const { f } = await setup(t)
+  const now = Date.now
+  let delay = 0
+  t.mock.method(Date,'now',()=>now()+delay)
+  const db = f.deps.db
+  const previous = process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS
+  process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS = '13000'
+  t.after(()=>{ if (previous === undefined) delete process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS
+    else process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS = previous })
+  let remaining = 0
+  const service = accountService({...f.deps,
+    db:{run:fn=>db.run(work=>fn({...work,lock:async()=>{ delay += 1000 }}))},
+    mailer:()=>async(_email,_purpose,_code,_signal,deadline)=>{ remaining = deadline - Date.now() },
+  })
+  await service.requestOtp({email:f.users[0].email},'local')
+  assert.equal(delay,1000)
+  assert.ok(remaining>12500 && remaining<=13000)
+})
+
+test('login and set-password cancel at 15s and 6s respectively and release failed OTPs and cooldowns',async t=>{
   const { f,row,service } = await setup(t)
+  const previous = process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS
+  delete process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS
+  t.after(()=>{ if (previous !== undefined) process.env.CUSTOMER_AUTH_LOGIN_OTP_DELIVERY_TIMEOUT_MS=previous })
   const signals: AbortSignal[] = []
-  const timeouts: number[] = []
-  const slow = accountService({...f.deps,mailer:()=>async(_email,_purpose,_code,signal,deadline)=>{
+  const timeouts: Record<string, number> = {}
+  const slow = accountService({...f.deps,mailer:()=>async(_email,purpose,_code,signal,deadline)=>{
     signals.push(signal)
-    timeouts.push(deadline - Date.now())
+    timeouts[purpose] = deadline - Date.now()
     await new Promise<void>(()=>{})
   }})
   const { id,email } = f.users[0]
   await Promise.all([slow.requestOtp({email},'local'),slow.passwordOtp(id,'local')].map(request =>
     assert.rejects(request,{status:503,code:'EMAIL_DELIVERY_UNAVAILABLE'})))
   assert.equal(signals.length,2)
-  assert.ok(signals.every(signal=>signal.aborted) && timeouts.every(ms=>ms>5000 && ms<=6000))
+  assert.ok(signals.every(signal=>signal.aborted))
+  assert.ok(timeouts.login>14000 && timeouts.login<=15000)
+  assert.ok(timeouts.set_password>5000 && timeouts.set_password<=6000)
   assert.equal((await row("SELECT count(*) n FROM d4u_customer_auth_otp WHERE consumed_at IS NOT NULL AND deleted_at IS NOT NULL")).n,2)
   assert.equal((await row("SELECT count(*) n FROM d4u_customer_auth_mail_outbox WHERE status='failed' AND payload_ciphertext IS NULL")).n,2)
   await service.requestOtp({email},'local')
@@ -314,6 +339,7 @@ test('both synchronous OTP purposes cancel at six seconds and release the OTP an
 })
 
 test('Nodemailer receives the delivery signal and closes an in-flight SMTP connection on abort',async t=>{
+  t.after(resetAccountEmailTransporterForTests)
   const socket = new Socket()
   const original = nodemailer.createTransport
   let options: SMTPTransportOptions | undefined
@@ -341,9 +367,12 @@ test('Nodemailer receives the delivery signal and closes an in-flight SMTP conne
   assert.equal(socket.destroyed,false)
   controller.abort()
   await assert.rejects(sending,{code:'EMAIL_DELIVERY_UNAVAILABLE'})
-  assert.equal(messageSignal,controller.signal)
+  assert.ok(messageSignal?.aborted)
   assert.ok(socket.destroyed)
-  for (const timeout of [options?.connectionTimeout,options?.greetingTimeout,options?.socketTimeout]) assert.ok(timeout && timeout<=1500)
+  // Shared phase limits do not inherit an individual short caller deadline.
+  assert.equal(options?.connectionTimeout,10000)
+  assert.equal(options?.greetingTimeout,10000)
+  assert.ok(options?.socketTimeout && options.socketTimeout>60000)
 })
 
 test('a separate Node process recovers the committed same-device response nine seconds into grace',async t=>{

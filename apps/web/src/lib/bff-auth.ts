@@ -32,6 +32,8 @@ export const MAX_IN_FLIGHT_REFRESHES = 1_024
 export const MAX_BFF_JSON_BODY_BYTES = 32 * 1024
 export const UPSTREAM_FETCH_TIMEOUT_MS = 8_000
 export const SYNC_OTP_UPSTREAM_TIMEOUT_MS = 12_000
+// Login mail gets 15s after OTP issuance. Leave room for the database and response.
+export const LOGIN_OTP_UPSTREAM_TIMEOUT_MS = 20_000
 export const GOOGLE_AUTH_UPSTREAM_TIMEOUT_MS = 15_000
 export const MAX_UPSTREAM_AUTH_RESPONSE_BYTES = 256 * 1024
 export const MAX_UPSTREAM_PROXY_RESPONSE_BYTES = 1024 * 1024

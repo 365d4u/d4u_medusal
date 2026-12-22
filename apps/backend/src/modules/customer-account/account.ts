@@ -11,7 +11,7 @@ import { accountMailer } from '../../adapters/account-email'
 import { database } from '../payment-shared/security'
 import { accountDatabase, type AccountDatabase, type AccountWork } from './database'
 import { AccountError, invalidCode, invalidCredentials, revoked } from './errors'
-import { consumeOtp, issueOtp, otpReceipt, synchronousMailTimeout, type OtpSender } from './otp'
+import { consumeOtp, issueOtp, loginOtpDeliveryTimeoutMs, otpReceipt, setPasswordMailTimeout, type OtpSender } from './otp'
 import { credentialState, markPasswordVerified, verifyMailbox } from './credentials'
 import { drainAuthMailOutbox, outboxBatchSize, scheduleMailCleanup, scheduleOutboxDrain, sendImmediate } from './outbox'
 import { purgeExpiredAccountRecords } from './maintenance'
@@ -57,15 +57,23 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     if (!accepted) throw invalidCode()
     return accepted.value
   }
-  async function requestMail(email: string,purpose: AccountOtpPurpose,ip: string,customerId?: string,deadline = Date.now() + synchronousMailTimeout) {
+  async function requestMail(email: string,purpose: AccountOtpPurpose,ip: string,customerId?: string,passwordDeadline?: number) {
     const message = await db.run(async work => {
-      await work.lock('email:'+email)
+      const lock = () => work.lock('email:'+email)
+      if (purpose === 'login') {
+        // The session lock survives this transaction. Start the OTP transaction
+        // afterwards so PostgreSQL now() gives the full cooldown and lifetime.
+        await work.transaction(async tx => {
+          await tx.query("SET LOCAL lock_timeout = '1500ms'")
+          await lock()
+        })
+      } else await lock()
       if (customerId && await native.hasPassword(customerId,email)) throw new AccountError(409,'PASSWORD_ALREADY_SET')
       return work.transaction(tx => issueOtp(tx,secret,email,purpose,ip))
     })
     scheduleMailCleanup(db,message.expiryDelay)
     if (purpose === 'password_reset') void scheduleDrain().catch(() => { /* Maintenance retries persisted work. */ })
-    else await sendImmediate(db,mailer,message,deadline)
+    else await sendImmediate(db,mailer,message,passwordDeadline ?? Date.now() + loginOtpDeliveryTimeoutMs())
     return otpReceipt(purpose)
   }
   async function writePassword(work: AccountWork,id: string,email: string,password: string) {
@@ -230,7 +238,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
       return profile(work,native,id)
     }),
     async passwordOtp(id: string, ip: string) {
-      const deadline = Date.now() + synchronousMailTimeout
+      const deadline = Date.now() + setPasswordMailTimeout
       const email = (await native.get(id)).email.trim().toLowerCase()
       return requestMail(email,'set_password',ip,id,deadline)
     },
