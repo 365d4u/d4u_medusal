@@ -27,6 +27,7 @@ import { nativeReadFixture, linkPromotions } from './order-center-fixture'
 const issuePath = '/admin/customer-tools/preview-codes'
 const root = '/api/internal/storefront-preview'
 const center = root+'/order-center/orders', custom = root+'/custom-orders'
+const studio = root+'/studio-orders', studioDetail = studio+'/detail?order_no='
 const secret = randomToken()
 const internal = { [PREVIEW_HEADERS.internal]:secret }
 
@@ -140,8 +141,11 @@ test('storefront preview through the Medusa file router with verified human IAM 
   await loadApi({ app,container:scope as any,plugins:[{resolve:resolve('src'),name:'app',id:'app',version:'0.0.1',options:{}}] })
 
   const admin = {cookie:'d4u_staff_iam_sid='+sid, origin}
+  // Only the local HTTP test client can reach the network. Exercise the real Flow adapter.
+  const localFetch = fetch
+  const flow = t.mock.method(globalThis,'fetch',async () => Response.json({products:[]}))
   async function request(path: string, method: string, headers: Record<string,string>, body?: unknown) {
-    const response = await fetch(origin+path, {method,headers:{...headers,'content-type':'application/json'},
+    const response = await localFetch(origin+path, {method,headers:{...headers,'content-type':'application/json'},
       body:body === undefined ? undefined : JSON.stringify(body)})
     const text = await response.text()
     const result = {status:response.status,headers:response.headers,data:text.startsWith('{') ? JSON.parse(text) : {}}
@@ -167,6 +171,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
   await t.test('Admin search, human-only issuance, missing customer and storage outage',async () => {
     const results = await expect('/admin/customer-tools/search?q=Ann',200,admin)
     assert.equal(results.customers[0].order_count,2)
+    assert.equal(results.allowed_studio_orders,true)
     await expect('/admin/customer-tools/search?q=a@example.test',200,admin)
     assert.deepEqual(results.authorized_order_kinds,['standard','custom','invoice'])
     await expect(issuePath,403,{origin},{customer_id:'cus_a'})
@@ -205,12 +210,14 @@ test('storefront preview through the Medusa file router with verified human IAM 
   await t.test('racing exchanges consume once, one audit, scoped public projections only',async () => {
     const issued = await issue()
     assert.equal(issued.expires_in_seconds,60)
+    assert.equal(issued.allowed_studio_orders,true)
     assert.deepEqual(issued.customer_summary,{id:'cus_a',email:'a@example.test',first_name:'Ann',last_name:'Lee'})
     const codeKey = previewKey(config,'code',issued.code)
     assert.ok(!codeKey.includes(issued.code))
     const raw = await previewCache.read(codeKey)
     assert.ok(raw && !raw.includes(issued.code) && !raw.includes('example.test'))
     assert.equal(JSON.parse(raw).expires_at-JSON.parse(raw).created_at,60000)
+    assert.equal(JSON.parse(raw).allowed_studio_orders,true)
     const before = Date.now()
     const results = await Promise.all([1,2].map(() => request(root+'/exchange','POST',internal,{code:issued.code})))
     assert.deepEqual(results.map(r => r.status).sort(),[200,401])
@@ -218,6 +225,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
     assert.ok(Date.parse(view.expires_at) >= before+300000 && Date.parse(view.expires_at) <= Date.now()+300000)
     assert.deepEqual(view.customer_summary,issued.customer_summary)
     assert.deepEqual(view.authorized_order_kinds,issued.authorized_order_kinds)
+    assert.equal(view.allowed_studio_orders,true)
     assert.match(view.preview_token,/^[\w-]{43}$/)
     assert.notEqual(view.preview_token,view.view_id)
     await exchange(issued.code,401)
@@ -234,6 +242,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
     assert.ok(savedSession && !savedSession.includes(view.preview_token) && !savedSession.includes('example.test'))
     assert.equal(JSON.parse(savedSession).scope,'storefront_orders:read_only')
     assert.equal(JSON.parse(savedSession).view_id,view.view_id)
+    assert.equal(JSON.parse(savedSession).allowed_studio_orders,true)
     assert.equal(JSON.parse(savedSession).expires_at,Date.parse(view.expires_at))
     await expect(center,401,{...auth,[PREVIEW_HEADERS.view]:randomToken()})
     await expect(center,401,{...auth,[PREVIEW_HEADERS.session]:randomToken()})
@@ -274,6 +283,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
     await permissions('customers','orders','invoices')
     const view = await exchange(code)
     assert.deepEqual(view.authorized_order_kinds,['standard'])
+    assert.equal(view.allowed_studio_orders,false)
     assert.deepEqual((await audits()).at(-1)?.details,{staff_open_id:'open-1',customer_id:'cus_a',
       scope:'storefront_orders:read_only',kinds:['standard']})
     await restore()
@@ -283,10 +293,15 @@ test('storefront preview through the Medusa file router with verified human IAM 
     await expect(center+'?order_kind=custom',403,auth)
     await expect(custom,403,auth)
     await expect(custom+'/'+piece.id,403,auth)
+    await expect(studio,403,auth)
+    await expect(studioDetail+'CD1',403,auth)
     const broad = headers(await exchange((await issue()).code))
     const beforeLoss = await issue()
     await permissions('customers','orders')
     await expect(custom,403,broad)
+    await expect(studio,403,broad)
+    const limited = await issue()
+    assert.equal(limited.allowed_studio_orders,false)
     await expect(center+'/order_'+piece.id,404,broad)
     await permissions('customers','custom-orders')
     await expect(center,403,auth)
@@ -294,6 +309,129 @@ test('storefront preview through the Medusa file router with verified human IAM 
     await expect(center,403,broad)
     await exchange(beforeLoss.code,403)
     await restore()
+    const limitedView = await exchange(limited.code)
+    assert.equal(limitedView.allowed_studio_orders,false)
+    await expect(studio,403,headers(limitedView))
+    assert.equal(flow.mock.callCount(),0)
+  })
+
+  await t.test('Products require a scoped preview and only accept the two exact GETs',async () => {
+    const view = await exchange((await issue()).code)
+    const auth = headers(view)
+    const before = flow.mock.callCount()
+    for (const path of [studio,studioDetail+'CD1']) {
+      await expect(path,403,{[PREVIEW_HEADERS.session]:view.preview_token,[PREVIEW_HEADERS.view]:view.view_id})
+      await expect(path,403,{...auth,[PREVIEW_HEADERS.internal]:randomToken()})
+      await expect(path,401,{...internal,cookie:'customer=cus_b',authorization:'Bearer customer'})
+      await expect(path,401,{...auth,[PREVIEW_HEADERS.view]:randomToken()})
+      await expect(path,401,{...auth,[PREVIEW_HEADERS.session]:randomToken()})
+      for (const method of ['POST','PATCH','PUT','DELETE','HEAD','OPTIONS'])
+        await expect(path,403,auth,undefined,method)
+    }
+    for (const path of ['/','/CD1','/detail/other','/payment-intents'])
+      await expect(studio+path,403,auth)
+    for (const path of [studio+'?email=b@example.test',studio+'?order_no=CD1',studio+'/detail',studioDetail,
+      studioDetail+'cd1',studioDetail+'%23CD1',studioDetail+'A'.repeat(81),studioDetail+'CD1&order_no=CD2',
+      studioDetail+'CD1&customer_id=cus_b']) await expect(path,400,auth)
+    const legacy = JSON.parse((await previewCache.read(previewKey(config,'session',view.preview_token)))!)
+    delete legacy.allowed_studio_orders
+    const token = randomToken()
+    await previewCache.save(previewKey(config,'session',token),legacy,300)
+    const old = {...auth,[PREVIEW_HEADERS.session]:token}
+    await expect(custom,200,old)
+    await expect(studio,403,old)
+    assert.equal(flow.mock.callCount(),before)
+  })
+
+  const mailbox = (value: string | null) => pg.query("UPDATE customer SET email=$1 WHERE id='cus_a'",[value])
+  const product = {ID:' #cd 1/2 ', 'Customer ID':'CUS101','PRODUCT NAME':'<b>Ring</b>',STATU_TS:'<i>In production</i>',
+    'PRODUCT PIC':['https://other.example.test/tracker.jpg','https://img.365d4u.cn/ring.jpg'],
+    'TOTAL PRICE':'100.50','ALREADY PAID':25,flat_design:['https://img.365d4u.cn/design.jpg'],
+    '3d_design':['https://img.365d4u.cn/cad.mp4'],record_id:'PRIVATE'}
+  const detailPath = studioDetail+encodeURIComponent('CD 1/2')
+  await t.test('Products use the current bound mailbox and exclude only active local numbers for that customer',async t => {
+    await permissions('customers','custom-orders')
+    t.after(async () => { await restore(); await mailbox('a@example.test') })
+    const view = await exchange((await issue()).code)
+    assert.deepEqual(view.authorized_order_kinds,['custom'])
+    assert.equal(view.allowed_studio_orders,true)
+    const auth = {...headers(view),cookie:'customer=cus_b',authorization:'Bearer customer'}
+    await mailbox('  A+Flow@Example.test  ')
+    const own = await draft(), removed = await draft()
+    await pg.query("UPDATE d4u_custom_order SET order_no=' #cd002 ' WHERE id=$1",[own.id])
+    await pg.query("UPDATE d4u_custom_order SET order_no='CD 1/2' WHERE id=$1",[foreign.id])
+    await pg.query("UPDATE d4u_custom_order SET order_no='CD003',deleted_at=now() WHERE id=$1",[removed.id])
+    const products = [product,{...product,ID:'CD 1/2'},{...product,ID:'CD002'},{...product,ID:'CD003'}]
+    const start = flow.mock.callCount()
+    flow.mock.mockImplementation(async () => Response.json({products}))
+    t.after(() => flow.mock.mockImplementation(async () => Response.json({products:[]})))
+    const summary = {order_no:'CD 1/2',title:'Ring',status:'In production',preview_url:'https://img.365d4u.cn/ring.jpg',
+      total_cents:10050,paid_cents:2500}
+    assert.deepEqual(await expect(studio,200,auth),{orders:[summary,{...summary,order_no:'CD003'}],count:2})
+    assert.deepEqual(await expect(detailPath,200,auth),{order:{...summary,current_stage:'production',
+      stage_updates:{},balance_cents:7550,payments:[],shipment:null,galleries:[
+        {kind:'sketch',media:[{type:'image',url:'https://img.365d4u.cn/design.jpg'}]},
+        {kind:'cad',media:[{type:'video',url:'https://img.365d4u.cn/cad.mp4'}]},
+      ]}})
+    for (const number of ['CD002','MISSING'])
+      assert.deepEqual(await expect(studioDetail+number,404,auth),{code:'STUDIO_ORDER_NOT_FOUND'})
+    assert.equal(flow.mock.callCount()-start,4)
+    for (const call of flow.mock.calls.slice(start)) {
+      const [url,init] = call.arguments
+      assert.equal(String(url),'https://flow.365d4u.cn/en_products?email=a%2Bflow%40example.test')
+      assert.equal(init?.method,'GET')
+      assert.deepEqual(init?.headers,{Accept:'application/json'})
+      assert.equal(init?.redirect,'error')
+      assert.equal(init?.cache,'no-store')
+      assert.ok(init?.signal)
+    }
+    assert.ok(!logs.some(line => [secret,view.preview_token,view.view_id,'a+flow@example.test','b@example.test']
+      .some(value => line.includes(value))))
+  })
+
+  await t.test('missing or invalid email never reaches Flow, deleted customers cannot be previewed',async t => {
+    const auth = headers(await exchange((await issue()).code))
+    t.after(async () => {
+      await pg.query("UPDATE customer SET deleted_at=NULL,email='a@example.test' WHERE id='cus_a'")
+    })
+    const before = flow.mock.callCount()
+    for (const email of [null,'  ','bad','a/b@example.test','a@example.test,b@example.test']) {
+      await mailbox(email)
+      assert.deepEqual(await expect(studio,200,auth),{orders:[],count:0,empty_reason:'missing_customer_email'})
+      assert.deepEqual(await expect(detailPath,404,auth),{code:'STUDIO_ORDER_NOT_FOUND'})
+    }
+    await pg.query("UPDATE customer SET deleted_at=now(),email='a@example.test' WHERE id='cus_a'")
+    for (const path of [studio,detailPath]) await expect(path,404,auth)
+    assert.equal(flow.mock.callCount(),before)
+  })
+
+  await t.test('Products preserve ownership conflicts and upstream errors without leaking private values',async () => {
+    const view = await exchange((await issue()).code)
+    const auth = headers(view)
+    assert.deepEqual(await expect(studio,200,auth),{orders:[],count:0})
+    for (const path of [studio,detailPath]) {
+      flow.mock.mockImplementationOnce(async () => Response.json({products:[product,{ID:'CD2','Customer ID':'CUS202'}]}))
+      assert.deepEqual(await expect(path,409,auth),{code:'STUDIO_ORDER_OWNER_CONFLICT'})
+      flow.mock.mockImplementationOnce(async () => { throw new Error('a@example.test '+secret+' '+view.preview_token) })
+      assert.deepEqual(await expect(path,503,auth),{code:'STUDIO_ORDERS_UNAVAILABLE'})
+    }
+    assert.ok(!logs.some(line => [secret,view.preview_token,'a@example.test'].some(value => line.includes(value))))
+  })
+
+  await t.test('Products recheck IAM and mailbox ownership after Flow returns',async t => {
+    const auth = headers(await exchange((await issue()).code))
+    t.after(async () => { await restore(); await mailbox('a@example.test') })
+    flow.mock.mockImplementationOnce(async () => {
+      await permissions('customers','orders')
+      return Response.json({products:[product]})
+    })
+    await expect(studio,403,auth)
+    await restore()
+    flow.mock.mockImplementationOnce(async () => {
+      await mailbox('changed@example.test')
+      return Response.json({products:[product]})
+    })
+    await expect(detailPath,401,auth)
   })
 
   await t.test('expiry, IAM revocation and Redis errors never fall back to customer credentials',async () => {

@@ -1,4 +1,5 @@
 import type { OrderKind } from './order-center'
+import type { StudioOrder, StudioOrderDetail } from './studio-order'
 
 export interface PreviewCustomerSummary {
   id: string
@@ -23,13 +24,18 @@ export interface CustomerSearchQuery {
   offset?: number
 }
 
-export interface CustomerSearchResponse {
+export interface StorefrontPreviewPermissions {
+  authorized_order_kinds: OrderKind[]
+  /** Flow Products require customer access and the custom order grant. */
+  allowed_studio_orders: boolean
+}
+
+export interface CustomerSearchResponse extends StorefrontPreviewPermissions {
   customers: CustomerSearchItem[]
   count: number
   limit: number
   offset: number
   can_preview_orders: boolean
-  authorized_order_kinds: OrderKind[]
 }
 
 export const STOREFRONT_PREVIEW_SCOPE = 'storefront_orders:read_only' as const
@@ -44,25 +50,36 @@ export const PREVIEW_HEADERS = {
 export interface StorefrontPreviewCodeRequest { customer_id: string }
 export interface StorefrontPreviewExchangeRequest { code: string }
 
-interface PreviewAccess {
+export interface StorefrontPreviewCodeResponse extends StorefrontPreviewPermissions {
   customer_summary: PreviewCustomerSummary
-  authorized_order_kinds: OrderKind[]
-}
-
-export interface StorefrontPreviewCodeResponse extends PreviewAccess {
   code: string
   expires_in_seconds: typeof PREVIEW_CODE_TTL_SECONDS
 }
 
 /** Browser-safe exchange metadata. The opaque session belongs only in an HttpOnly cookie. */
-export interface StorefrontPreviewSession extends PreviewAccess {
+export interface StorefrontPreviewSession {
+  customer_summary: PreviewCustomerSummary
+  authorized_order_kinds: OrderKind[]
+  /** Older browser metadata omits this flag. Only explicit true grants access. */
+  allowed_studio_orders?: boolean
   view_id: string
   expires_at: string // UTC ISO 8601, absolute and non-renewable
 }
 
 /** Internal server-to-server response. Never serialize preview_token to a browser. */
 export interface StorefrontPreviewExchangeResponse extends StorefrontPreviewSession {
+  allowed_studio_orders: boolean
   preview_token: string
+}
+
+export interface PreviewStudioOrdersResponse {
+  orders: StudioOrder[]
+  count: number
+  empty_reason?: 'missing_customer_email'
+}
+
+export interface PreviewStudioOrderDetailResponse {
+  order: StudioOrderDetail
 }
 
 export interface PreviewCustomOrdersMeta {
