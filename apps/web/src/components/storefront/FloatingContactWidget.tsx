@@ -38,6 +38,7 @@ import {
   type FloatingContactOpenDetail,
 } from '@/lib/floating-contact-bus'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
+import { shouldShowMobileBottomTabBar } from '@/lib/mobile-tabbar'
 import {
   getFloatingContactLayoutMode,
   normalizeContactPathname,
@@ -112,10 +113,11 @@ function getPositionClasses(
     return 'right-3 sm:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-[84px]'
   }
   if (layoutMode === 'listing') {
-    // On mobile listing routes, lift strictly above the centered Filter & Sort pill (bottom 24px..70px)
-    return 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6'
+    // On mobile listing routes, lift strictly above the mobile Filter & Sort pill (which clears the Floating Pill Dock)
+    return 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+134px)] md:right-6 md:bottom-6'
   }
-  return 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
+  // On default mobile routes, lift cleanly above the Floating Solid Pill Dock (~68px top edge)
+  return 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-6'
 }
 
 function getPanelMaxHeightClasses(
@@ -126,10 +128,11 @@ function getPanelMaxHeightClasses(
     return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-150px)] md:max-h-[calc(100dvh-156px)]'
   }
   if (layoutMode === 'listing') {
-    // Reserves mobile bottom offset (82px) + trigger (48px) + gap (12px) + 12px top margin = 154px
-    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-110px)]'
+    // Reserves mobile bottom offset (134px) + trigger (48px) + gap (12px) + 8px top margin = 202px
+    return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-202px)] md:max-h-[calc(100dvh-110px)]'
   }
-  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-84px)] md:max-h-[calc(100dvh-110px)]'
+  // Reserves mobile bottom offset (78px) + trigger (48px) + gap (12px) + 12px top margin = 150px
+  return 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-150px)] md:max-h-[calc(100dvh-110px)]'
 }
 
 function isElementFocusableAndVisible(
@@ -578,7 +581,11 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     ? getPositionClasses(dockMode)
     : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
       ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+104px)] lg:bottom-6'
-      : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
+      : shouldShowMobileBottomTabBar(
+            hasConcreteRouterPathname ? normalizedRouterPathname : browserPathname
+          )
+        ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-6'
+        : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
   const panelMaxHeightClasses = showContact ? getPanelMaxHeightClasses(layoutMode) : ''
   const hideForMobileProtectedZone =
     dockMode === 'pdp' && pdpMobileZoneHidden && !open

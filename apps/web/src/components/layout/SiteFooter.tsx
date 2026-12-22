@@ -1,10 +1,12 @@
 'use client'
 
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { NewsletterForm } from '@/components/layout/NewsletterForm'
+import { shouldShowMobileBottomTabBar } from '@/lib/mobile-tabbar'
 import { getActiveFooterPaymentBadges } from '@/lib/payment-methods-registry'
 import {
   isHighIntentPublicPrefetchHref,
@@ -66,6 +68,12 @@ export function SiteFooter() {
     information: false,
     category: true,
   })
+  const pathname = usePathname()
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => {
+    setMounted(true)
+  }, [])
+  const showMobileTabBar = mounted && shouldShowMobileBottomTabBar(pathname)
   const contactChannels = useContactChannels()
   const paymentBadges = getActiveFooterPaymentBadges()
   const footerSocialChannels = contactChannels.surfaces.footer_social
@@ -80,7 +88,12 @@ export function SiteFooter() {
   return (
     <footer
       role="contentinfo"
-      className="bg-[#0f1014] text-white pt-[48px] px-[14px] pb-[24px] sm:pt-[64px] sm:px-[18px] sm:pb-[32px] lg:pt-[96px] lg:px-[24px] lg:pb-[48px]"
+      data-mobile-tabbar-clearance={showMobileTabBar ? 'true' : 'false'}
+      className={`bg-[#0f1014] text-white pt-[48px] px-[14px] sm:pt-[64px] sm:px-[18px] lg:pt-[96px] lg:px-[24px] ${
+        showMobileTabBar
+          ? 'pb-[calc(104px+env(safe-area-inset-bottom,0px))] md:pb-[32px] lg:pb-[48px]'
+          : 'pb-[24px] sm:pb-[32px] lg:pb-[48px]'
+      }`}
     >
       <div className="mx-auto max-w-[1200px] grid grid-cols-1 lg:grid-cols-[1fr_1fr_1fr_1.3fr] gap-[12px] lg:gap-[32px] items-start">
         {FOOTER_COLUMNS.map((col) => {
