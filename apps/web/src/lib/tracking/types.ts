@@ -79,6 +79,11 @@ export {
 }
 
 export type StoreTrackingEventName = (typeof STORE_TRACKING_EVENTS)[number]
+export const GA4_ONLY_EVENTS = [
+  'newsletter_signup', 'view_cart', 'remove_from_cart', 'add_shipping_info',
+] as const
+type WebTrackingEventName = StoreTrackingEventName | (typeof GA4_ONLY_EVENTS)[number]
+export type WebTrackingItem = TrackingItem & { item_name?: string }
 export type ServerTrackingEventName = (typeof SERVER_TRACKING_EVENTS)[number]
 export type StoreEventMetadata = NonNullable<StoreTrackingEventRequest['metadata']>
 
@@ -113,10 +118,10 @@ export type AdIdentifierTouchKey = (typeof AD_IDENTIFIER_TOUCH_KEYS)[number]
 export type TrackingPropertyValue = string | number | boolean | null | undefined
 
 export interface TrackEventInput {
-  event_name: StoreTrackingEventName | 'newsletter_signup'
+  event_name: WebTrackingEventName
   event_id?: string
   event_time?: string
-  items?: TrackingItem[]
+  items?: WebTrackingItem[]
   attribution?: StoreAttributionSnapshot
   /**
    * When true (enforced automatically for `payment_card_viewed` and `/pay/*` views),
@@ -150,10 +155,10 @@ export interface TrackEventInput {
 
 export interface DispatchedWebEvent {
   event_id: string
-  event_name: StoreTrackingEventName | 'newsletter_signup'
+  event_name: WebTrackingEventName
   event_time: string
   source: 'web'
-  items: TrackingItem[]
+  items: WebTrackingItem[]
   attribution: StoreAttributionSnapshot
   metadata: StoreEventMetadata
   properties: Record<string, string | number | boolean>

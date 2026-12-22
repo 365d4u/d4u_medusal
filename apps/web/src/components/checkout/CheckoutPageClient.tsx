@@ -73,7 +73,7 @@ import {
   scrollAndFocusField,
 } from '@/lib/checkout-validation'
 import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
-import { syncAttributionToBackend, trackBeginCheckout, trackAddPaymentInfo } from '@/lib/tracking'
+import { syncAttributionToBackend, trackBeginCheckout, trackAddShippingInfo, trackAddPaymentInfo } from '@/lib/tracking'
 import {
   notifyCartSynced,
   submitHostedApplePay,
@@ -306,23 +306,14 @@ export function CheckoutPageClient() {
   // or a verified signed-in customer whose account cart bind succeeded.
   // Account 503, cart refresh 503, ownership conflicts, or transient bind failures defer
   // telemetry cleanly without blocking the checkout UI or locking in a stale cart.
+  const readyForTelemetry = !!cart?.id && (
+    (accountIdentityState === 'guest' && confirmedGuestCartKey === `${identityCycle}:${cart.id}`) ||
+    (accountIdentityState === 'signed_in' && cartBindSuccessKey === `${identityCycle}:${cart.id}`)
+  )
   useEffect(() => {
-    if (!cart || !cart.id || cart.items.length === 0) return
-    const readyForTelemetry =
-      (accountIdentityState === 'guest' &&
-        confirmedGuestCartKey === `${identityCycle}:${cart.id}`) ||
-      (accountIdentityState === 'signed_in' &&
-        cartBindSuccessKey === `${identityCycle}:${cart.id}`)
     if (!readyForTelemetry) return
     emitBeginCheckoutOnce(cart, identityCycle)
-  }, [
-    accountIdentityState,
-    confirmedGuestCartKey,
-    cartBindSuccessKey,
-    identityCycle,
-    cart,
-    emitBeginCheckoutOnce,
-  ])
+  }, [readyForTelemetry, identityCycle, cart, emitBeginCheckoutOnce])
   const sessionChanged = useCallback(
     (epoch: number, identityVersion?: number) =>
       !mountedRef.current ||
@@ -675,6 +666,12 @@ export function CheckoutPageClient() {
   const needsDelivery = !!cart?.items.length && canQuote && !hasFreeDelivery(cart, destination)
   const deliveryPaused = cartLoading || cartMutating || addressSaving || paymentSubmitting ||
     sdkSubmitting || recovering || !!pending || !!activeAttempt || !!ownershipConflictError
+  useEffect(() => {
+    if (readyForTelemetry && cart && canQuote && deliveryReady && !deliveryPaused) {
+      trackAddShippingInfo?.(cart.id, cart.items, cart.shipping_methods)
+    }
+  }, [readyForTelemetry, cart, canQuote, deliveryReady, deliveryPaused])
+
   useEffect(() => {
     if (!needsDelivery || deliveryPaused || shippingError || !cart) return
     let stopped = false
@@ -1110,7 +1107,7 @@ export function CheckoutPageClient() {
     setActiveAttempt(null)
 
     try {
-      let activeCartRevision = cart.cart_revision
+      let confirmedCart = cart
 
       // If mount-time bind hit a transient error, retry idempotent account bind before preparing payment
       if (signedIn && autoBoundCartIdRef.current !== cart.id) {
@@ -1128,9 +1125,12 @@ export function CheckoutPageClient() {
           setPaymentError('Your shopping bag changed. Review the delivery address and total before continuing.')
           return
         }
-        activeCartRevision = bound.cart.cart_revision
+        confirmedCart = bound.cart
       }
 
+      // A retry bind or submit-time selection can confirm a different cart or tier.
+      const activeCartRevision = confirmedCart.cart_revision
+      trackAddShippingInfo?.(confirmedCart.id, confirmedCart.items, confirmedCart.shipping_methods)
       trackAddPaymentInfo?.({
         amountCents: parseMajorToCents(cart.total, { allowZero: true }),
         currency: cart.currency_code,

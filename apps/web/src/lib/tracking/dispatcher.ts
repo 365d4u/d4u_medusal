@@ -17,6 +17,7 @@ import {
 } from './attribution.ts'
 import {
   ALLOWED_STORE_METADATA_KEYS,
+  GA4_ONLY_EVENTS,
   trackingMetadataValue,
   type DispatchedWebEvent,
   type StoreAttributionSnapshot,
@@ -214,9 +215,10 @@ export function track(
   options: TrackDispatchOptions = {}
 ): DispatchedWebEvent | null {
   try {
-    const rawName: unknown = input?.event_name
+    const rawName = input?.event_name
+    const ga4Only = GA4_ONLY_EVENTS.some(name => name === rawName)
     if (
-      (rawName !== 'newsletter_signup' && !isStoreTrackingEventName(rawName)) ||
+      (!ga4Only && !isStoreTrackingEventName(rawName)) ||
       isServerAuthoritativeEventName(rawName)
     ) {
       return null
@@ -257,6 +259,7 @@ export function track(
     const cleanMetadata = sanitizeStoreMetadata(input.metadata)
     if (rawName === 'contact' && (!cleanMetadata.channel || !cleanMetadata.placement)) return null
     const shouldIsolateAttribution =
+      ga4Only ||
       Boolean(input.isolated_attribution) ||
       isPaymentCardIsolatedEvent(rawName, cleanMetadata)
 
@@ -289,7 +292,7 @@ export function track(
     const state = ensureDefaultAdaptersInitialized()
     for (const adapter of state.adapters) {
       try {
-        if (rawName === 'newsletter_signup' && adapter.name !== 'ga4') continue
+        if (ga4Only && adapter.name !== 'ga4') continue
         if (!adapter.isEnabled()) continue
         const result = adapter.track(event)
         if (result && typeof (result as Promise<void>).catch === 'function') {

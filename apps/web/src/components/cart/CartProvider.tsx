@@ -31,7 +31,7 @@ import {
 } from '@/lib/cart-api'
 import { StoreApiError, subscribeCartSync, subscribeSessionChanges } from '@/lib/store-api'
 import { parseMajorToCents } from '@/lib/format'
-import { syncAttributionToBackend, trackAddToCart } from '@/lib/tracking'
+import { syncAttributionToBackend, trackAddToCart, trackRemoveFromCart } from '@/lib/tracking'
 import { CartDrawer } from './CartDrawer'
 
 export interface CartContextValue {
@@ -208,7 +208,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const mutate = useCallback(async (
     action: 'add' | 'update' | 'remove' | 'promo',
-    write: () => Promise<{ cart: StorefrontCartView }>
+    write: () => Promise<{ cart: StorefrontCartView }>,
+    onConfirmed?: (next: StorefrontCartView) => void
   ) => {
     const epoch = beginCartWrite()
     const changed = () => !mountedRef.current || getSessionEpoch() !== epoch
@@ -219,6 +220,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const { cart } = await write()
       if (changed()) return interrupted
       setCartDirect(cart, epoch)
+      onConfirmed?.(cart)
       if (action === 'add') setDrawerOpen(true)
       return { ok: true as const, cart }
     } catch (err) {
@@ -275,9 +277,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
   )
 
   const updateItemQuantity = useCallback<CartContextValue['updateItemQuantity']>((lineId, quantity) =>
-    mutate('update', () => updateCartItemQuantity(lineId, quantity)), [mutate])
+    mutate('update', () => updateCartItemQuantity(lineId, quantity), next => {
+      if (cart) trackRemoveFromCart?.(cart, next, lineId, quantity)
+    }), [cart, mutate])
   const removeItem = useCallback((lineId: string) =>
-    mutate('remove', () => removeCartItem(lineId)), [mutate])
+    mutate('remove', () => removeCartItem(lineId), next => {
+      if (cart) trackRemoveFromCart?.(cart, next, lineId, 0)
+    }), [cart, mutate])
   const applyPromo = useCallback((code: string) =>
     mutate('promo', () => applyCartPromoCode(code)), [mutate])
   const removePromo = useCallback((code: string) =>

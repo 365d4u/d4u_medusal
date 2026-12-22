@@ -1,6 +1,9 @@
-import { sanitizeFreeTextValue } from './attribution.ts'
+import type { StorefrontCartLineItem, StorefrontCartShippingMethod, StorefrontCartView } from '../cart-api.ts'
+import { parseMajorToCents } from '../format.ts'
+import { isSensitiveTrackingValue, sanitizeFreeTextValue } from './attribution.ts'
 import { track, type TrackDispatchOptions } from './dispatcher.ts'
-import type { ContactChannel, DispatchedWebEvent, TrackingItem } from './types.ts'
+import { safeShippingTier } from './ga4.ts'
+import type { ContactChannel, DispatchedWebEvent, TrackingItem, WebTrackingItem } from './types.ts'
 
 export const MAX_SEARCH_QUERY_CHARS = 120
 const MAX_PENDING_SEARCH_QUEUE = 8
@@ -503,6 +506,89 @@ export function trackAddToCart(
     },
     options
   )
+}
+
+function cartTrackingItem(line: StorefrontCartLineItem): WebTrackingItem {
+  const cents = parseMajorToCents(line.unit_price, { allowZero: true })
+  return {
+    item_id: line.variant_id || line.id,
+    quantity: line.quantity,
+    ...(line.product_title && !isSensitiveTrackingValue(line.product_title)
+      ? { item_name: line.product_title } : {}),
+    ...(line.variant_sku && !isSensitiveTrackingValue(line.variant_sku)
+      ? { sku: line.variant_sku } : {}),
+    ...(cents !== null ? { price_cents: cents } : {}),
+  }
+}
+
+function hasCartItems(lines: StorefrontCartLineItem[]) {
+  return lines.length > 0 && lines.every(line => Number.isSafeInteger(line.quantity) && line.quantity > 0)
+}
+
+// Local dedup only. Exclude checkout fields and revision changes, and ignore line order.
+function cartSignature(items: TrackingItem[]) {
+  return items.map(item => JSON.stringify([item.item_id, item.quantity, item.price_cents])).sort()
+}
+
+type TrackingCart = Pick<StorefrontCartView, 'id' | 'items' | 'currency_code'>
+
+export function trackViewCart(
+  surface: 'drawer' | 'page',
+  cart: TrackingCart,
+  options?: TrackDispatchOptions
+) {
+  if (!cart.id || !hasCartItems(cart.items)) return null
+  const items = cart.items.map(cartTrackingItem)
+  return track({
+    event_name: 'view_cart',
+    metadata: { page_type: 'cart' },
+    currency: cart.currency_code,
+    items,
+    dedup_key: JSON.stringify(['view_cart', surface, cart.id, cartSignature(items)]),
+    dedup_window_ms: 5_000,
+  }, options)
+}
+
+export function trackRemoveFromCart(
+  before: TrackingCart,
+  after: TrackingCart,
+  lineId: string,
+  requestedQuantity: number
+) {
+  if (!before.id || before.id !== after.id) return null
+  const line = before.items.find(item => item.id === lineId)
+  if (!line || requestedQuantity >= line.quantity) return null
+  const remaining = after.items.find(item => item.id === lineId)?.quantity ?? 0
+  const removed = line.quantity - remaining
+  if (!Number.isSafeInteger(removed) || removed <= 0 || remaining < 0) return null
+  return track({
+    event_name: 'remove_from_cart',
+    metadata: { page_type: 'cart' },
+    currency: before.currency_code,
+    items: [{ ...cartTrackingItem(line), quantity: removed }],
+  })
+}
+
+export function trackAddShippingInfo(
+  cartId: string,
+  lines: StorefrontCartLineItem[],
+  methods: StorefrontCartShippingMethod[]
+) {
+  if (!cartId || !hasCartItems(lines)) return null
+  const method = methods.find(m => m.shipping_option_id?.trim() && (m.amount == null || Number(m.amount) === 0))
+  if (!method) return null
+  const tier = safeShippingTier(method.name)
+  const items = lines.map(cartTrackingItem)
+  return track({
+    event_name: 'add_shipping_info',
+    metadata: { page_type: 'checkout' },
+    properties: { shipping_tier: tier },
+    currency: 'USD',
+    items,
+    dedup_key: JSON.stringify(['add_shipping_info', cartId, tier, cartSignature(items)]),
+    // Once per confirmation in the dispatcher's bounded, in-memory page session.
+    dedup_window_ms: Infinity,
+  })
 }
 
 export function trackBeginCheckout(
