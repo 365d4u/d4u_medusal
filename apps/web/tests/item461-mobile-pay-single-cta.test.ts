@@ -635,4 +635,188 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       )
     }
   })
+
+  it('/checkout bottom CTA layout: full-width flush alignment & below-CTA Return to Cart on 1024/1440 across all 5 methods, zero phantom gap & unobstructed mobile bar on 390/768', async () => {
+    const cart = {
+      id: 'cart_cta_layout',
+      cart_revision: 'rev1',
+      currency_code: 'usd',
+      email: 'alex.morgan@example.com',
+      shipping_address: {
+        first_name: 'Alex',
+        last_name: 'Morgan',
+        address_1: '725 Fifth Avenue',
+        address_2: '',
+        city: 'New York',
+        province: 'NY',
+        postal_code: '10022',
+        country_code: 'us',
+        phone: '+1 212 555 0194',
+      },
+      billing_address: null,
+      item_count: 1,
+      promotions: [],
+      items: [
+        {
+          id: 'l1',
+          product_title: '14K Gold VVS Moissanite Cuban Link Chain',
+          variant_title: '20 in · 10mm',
+          quantity: 1,
+          line_total: '450.00',
+          unit_price: '450.00',
+        },
+      ],
+      shipping_methods: [{ shipping_option_id: 'standard' }],
+      item_subtotal: '450.00',
+      total: '450.00',
+      shipping_total: '0.00',
+      discount_total: '0.00',
+      tax_total: '0.00',
+    }
+    await page.route('**/account/api/**', (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/account/api/cart') return route.fulfill({ json: { cart } })
+      if (path === '/account/api/addresses') return route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
+      if (path === '/account/api/checkout/payment-methods') {
+        return route.fulfill({
+          json: {
+            methods: [
+              { id: 'pp_paypal_paypal', label: 'PayPal', enabled: true },
+              { id: 'pp_oceanpayment_oceanpayment', label: 'Debit or Credit Card Payment', enabled: true },
+              { id: 'pp_oceanpayment-applepay_oceanpayment', label: 'Apple Pay', enabled: true },
+              { id: 'pp_oceanpayment-klarna_oceanpayment', label: 'Klarna', enabled: true },
+              { id: 'pp_oceanpayment-afterpay_oceanpayment', label: 'Afterpay', enabled: true },
+            ],
+            applepay_enabled: true,
+            applepay_hosted: true,
+            ocean_sandbox: false,
+            ocean: { enabled: true, threshold: 1000 },
+          },
+        })
+      }
+      return route.fulfill({ json: { cart, shipping_options: [] } })
+    })
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/checkout')
+    await page.getByTestId('checkout-pay-button').waitFor()
+
+    const methodExpectations = [
+      ['pp_paypal_paypal', 'Proceed to PayPal'],
+      ['pp_oceanpayment_oceanpayment', 'Pay Securely'],
+      ['pp_oceanpayment-applepay_oceanpayment', 'Continue with Apple Pay'],
+      ['pp_oceanpayment-klarna_oceanpayment', 'Continue to Klarna'],
+      ['pp_oceanpayment-afterpay_oceanpayment', 'Continue to Afterpay'],
+    ] as const
+
+    for (const [width, height] of [
+      [1440, 900],
+      [1024, 768],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      for (const [providerId, expectedLabel] of methodExpectations) {
+        await page.getByTestId(`payment-method-${providerId}`).click()
+        if (providerId === 'pp_oceanpayment_oceanpayment') {
+          await page.locator('#oceanpayment-iframe-card').waitFor()
+          await page.waitForFunction(
+            () =>
+              document.querySelector('[data-testid="checkout-pay-button"]')?.textContent?.trim() ===
+              'Pay Securely'
+          )
+        }
+        await assertSingleVisiblePayCta(page, {
+          prefix: 'checkout',
+          expectedLabel,
+          mobile: false,
+          checkAriaCount: false,
+        })
+
+        const layout = await page.evaluate(() => {
+          const methods = document.querySelector('[data-testid="checkout-payment-methods"]')?.getBoundingClientRect()
+          const payBtn = document.querySelector('[data-testid="checkout-pay-button"]')?.getBoundingClientRect()
+          const returnLink = document.querySelector('[data-testid="checkout-return-to-cart"]')?.getBoundingClientRect()
+          const main = document.querySelector('main.checkout-form')
+          const footer = document.querySelector('footer')?.getBoundingClientRect()
+          const mainPaddingBottom = main ? parseFloat(getComputedStyle(main).paddingBottom) : 0
+          return { methods, payBtn, returnLink, footer, mainPaddingBottom }
+        })
+        assert.ok(layout.methods && layout.payBtn && layout.returnLink && layout.footer)
+        assert.ok(
+          Math.abs(layout.payBtn.left - layout.methods.left) <= 1,
+          `${width}px ${providerId}: payBtn left (${layout.payBtn.left}) must align with payment methods left (${layout.methods.left})`
+        )
+        assert.ok(
+          Math.abs(layout.payBtn.right - layout.methods.right) <= 1,
+          `${width}px ${providerId}: payBtn right (${layout.payBtn.right}) must align with payment methods right (${layout.methods.right})`
+        )
+        assert.ok(
+          Math.abs(layout.payBtn.width - layout.methods.width) <= 1,
+          `${width}px ${providerId}: payBtn width (${layout.payBtn.width}) must match payment methods width (${layout.methods.width})`
+        )
+        assert.ok(
+          layout.payBtn.height >= 52,
+          `${width}px ${providerId}: payBtn height (${layout.payBtn.height}) must be >= 52px`
+        )
+        assert.ok(
+          layout.returnLink.top >= layout.payBtn.bottom + 8,
+          `${width}px ${providerId}: Return to Cart (${layout.returnLink.top}) must sit cleanly below primary CTA (${layout.payBtn.bottom})`
+        )
+        const payCenter = layout.payBtn.left + layout.payBtn.width / 2
+        const returnCenter = layout.returnLink.left + layout.returnLink.width / 2
+        assert.ok(
+          Math.abs(returnCenter - payCenter) <= 2,
+          `${width}px ${providerId}: Return to Cart must be centered under primary CTA`
+        )
+        assert.ok(
+          layout.mainPaddingBottom >= 80,
+          `${width}px ${providerId}: main bottom padding (${layout.mainPaddingBottom}px) must provide generous footer breathing room`
+        )
+        assert.ok(
+          layout.footer.top - layout.returnLink.bottom >= 80,
+          `${width}px ${providerId}: Return to Cart must have >= 80px breathing room above footer (got ${layout.footer.top - layout.returnLink.bottom}px)`
+        )
+      }
+    }
+
+    await page.getByTestId('payment-method-pp_paypal_paypal').click()
+    for (const [width, height] of [
+      [768, 1024],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await assertSingleVisiblePayCta(page, {
+        prefix: 'checkout',
+        expectedLabel: 'Proceed to PayPal · $450.00',
+        mobile: true,
+      })
+
+      await page.getByTestId('checkout-return-to-cart').scrollIntoViewIfNeeded()
+      const mobileLayout = await page.evaluate(() => {
+        const methods = document.querySelector('[data-testid="checkout-payment-methods"]')?.getBoundingClientRect()
+        const actions = document.querySelector('[data-testid="checkout-cta-actions"]')?.getBoundingClientRect()
+        const returnLink = document.querySelector('[data-testid="checkout-return-to-cart"]')?.getBoundingClientRect()
+        const bar = document.querySelector('[data-testid="checkout-mobile-sticky-bar"]')?.getBoundingClientRect()
+        return { methods, actions, returnLink, bar }
+      })
+      assert.ok(mobileLayout.methods && mobileLayout.actions && mobileLayout.returnLink && mobileLayout.bar)
+      assert.ok(
+        mobileLayout.actions.height <= mobileLayout.returnLink.height + 12,
+        `${width}px: hidden desktop CTA must not leave phantom height in actions container (actions=${mobileLayout.actions.height}, link=${mobileLayout.returnLink.height})`
+      )
+      assert.ok(
+        mobileLayout.returnLink.top - mobileLayout.actions.top <= 12,
+        `${width}px: Return to Cart must sit at top of actions container without hidden-button gap`
+      )
+      const methodsCenter = mobileLayout.methods.left + mobileLayout.methods.width / 2
+      const returnCenter = mobileLayout.returnLink.left + mobileLayout.returnLink.width / 2
+      assert.ok(
+        Math.abs(returnCenter - methodsCenter) <= 2,
+        `${width}px: Return to Cart must stay horizontally centered`
+      )
+      assert.ok(
+        mobileLayout.returnLink.bottom < mobileLayout.bar.top,
+        `${width}px: Return to Cart must stay unobstructed above mobile sticky bar`
+      )
+    }
+  })
 })
