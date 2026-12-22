@@ -60,7 +60,7 @@ export interface PublicInvoiceView {
   /** USD major currency unit (e.g. 1250.5 — NOT cents). */
   amount: number
   currency_code: string
-  status: 'unpaid' | 'failed' | 'on_hold' | 'paid' | 'refunded' | 'canceled'
+  status: 'unpaid' | 'failed' | 'on_hold' | 'approved' | 'paid' | 'refunded' | 'canceled'
   payment_reason?: 'echeck'
   receipt_payment?: { paid_at: string; provider_id: string; time_basis?: 'receipt_received_at'; held_at?: string } | null
   email: string
@@ -394,7 +394,7 @@ export function isInvoiceOpenPaymentError(err: unknown): boolean {
 
 export function isInvoiceTerminalError(err: unknown): boolean {
   return isInvoiceConflict(err) &&
-    /\b(?:already (?:been )?paid|(?:is|was|has been) (?:cancell?ed|refunded)|payment is awaiting confirmation)\b/i.test(err.message)
+    /\b(?:already (?:been )?paid|(?:is|was|has been) (?:cancell?ed|refunded)|payment is awaiting confirmation|Klarna approved this payment)\b/i.test(err.message)
 }
 
 export const SAVED_INVOICE_DETAILS_NOTICE =

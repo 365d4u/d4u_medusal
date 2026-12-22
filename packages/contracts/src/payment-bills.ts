@@ -2,7 +2,7 @@
 export const PAYMENT_BILL_SOURCES = ['medusa_invoice', 'woo_legacy', 'self_serve_deposit'] as const
 export const PAYMENT_BILL_ORIGINS = ['manual', 'crm', 'woo_migrated', 'woo_legacy', 'woo_mobile', 'self_serve_deposit'] as const
 export const PAYMENT_BILL_STATUSES = [
-  'paid', 'unpaid', 'partially_refunded', 'refunded', 'failed', 'on_hold', 'canceled', 'pending_review',
+  'paid', 'approved', 'unpaid', 'partially_refunded', 'refunded', 'failed', 'on_hold', 'canceled', 'pending_review',
 ] as const
 export const PAYMENT_BILL_SORTS = ['paid_desc', 'created_desc', 'amount_desc', 'number_desc'] as const
 export const PAYMENT_BILL_DATES = ['all', 'today_shanghai', 'last_7d', 'custom'] as const

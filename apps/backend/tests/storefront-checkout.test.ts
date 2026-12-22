@@ -137,6 +137,40 @@ test('standard checkout resolves active leaf ancestry and rejects deposits while
   await native.validate(current)
 })
 
+test('verified Klarna approval stops cart payment and a later failure reopens it without a capture',async t=>{
+  const {pg,work}=await checkoutFixture()
+  t.after(()=>pg.close())
+  const secret='fixture',ref='chk_'+randomBytes(32).toString('base64url')
+  const cart=saleCart()
+  const caller={channels:['channel'],ip:'127.0.0.1',capability:randomBytes(32).toString('base64url')}
+  const provider='pp_oceanpayment-klarna_oceanpayment'
+  const binding={session_id:'payses_1',attempt_ref:ref,amount:'10.00',currency:'USD',trade_id:'12345',method:'Klarna'}
+  const receipt={payment_status:'-1',payment_authType:'1',payment_details:'80000:Transaction Approved',
+    methods:'Klarna',payment_id:'12345',response_type:'1',notice_type:'transaction',
+    order_number:binding.session_id,order_amount:binding.amount,order_currency:binding.currency}
+  cart.payment_collection={id:'pc',payment_sessions:[{id:binding.session_id,provider_id:provider}]}
+  await pg.query("INSERT INTO payment_session VALUES('payses_1','pc',$1,'pending',$2,null)",
+    [provider,JSON.stringify({binding,seal:seal(binding,secret)})])
+  await pg.query(`INSERT INTO d4u_storefront_checkout_attempt(id,attempt_ref,capability_hash,idempotency_key,
+    fingerprint_hash,cart_id,cart_revision,provider_id,return_profile,payment_collection_id,payment_session_id,
+    amount_major,currency_code,state,expires_at) VALUES('prior',$1,$2,'first','hash','cart',$3,$4,
+    'next_storefront','pc','payses_1','10.00','usd','awaiting_provider',now()+interval '1 hour')`,
+    [ref,sha256(caller.capability),cartRevision(cart),provider])
+  await pg.query("INSERT INTO d4u_content_record VALUES('receipt','ocean-receipt:payses_1',$1,null)",[receipt])
+  let calls=0
+  const native:any={cart:async()=>cart,order:async()=>undefined,finish:async()=>{calls++}}
+  const approved=await completeAttempt(work,native,ref,caller,secret)
+  assert.equal(approved.klarna_approved,true)
+  assert.equal(approved.safe_to_retry,false)
+  assert.equal(approved.action,undefined)
+  assert.equal(approved.state,'verifying')
+  assert.equal(calls,0)
+  await pg.query("UPDATE d4u_content_record SET payload=$1 WHERE id='receipt'",[{...receipt,payment_status:'0'}])
+  const failure=await readAttempt(work,native,ref,caller,secret)
+  assert.equal(failure.klarna_approved,undefined)
+  assert.equal(failure.safe_to_retry,true)
+})
+
 test('expired installments require the original capability and a signed gateway closure before another provider can start',async t=>{
   const {pg,work}=await checkoutFixture()
   t.after(()=>pg.close())

@@ -1,6 +1,7 @@
 import type { Connection, Row } from '../modules/customization/store'
 import { installmentProvider, plans } from '../modules/oceanpayment/installments'
 import { ordinaryOrderSql } from './custom-native-order'
+import { klarnaApprovedSql } from '../modules/payment-shared/ocean-finality'
 import { chinaTime, internalHoldEmail, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
 
 // A successful receipt awaiting local posting must not generate a stale hold.
@@ -28,6 +29,7 @@ const heldInvoices = `SELECT o.id, o.display_id::text AS order_no, o.currency_co
       AND e.target_type='invoice' AND e.target_ref=o.id AND e.allocation_status<>'resolved')
     AND ((s.provider_id='pp_paypal_paypal' AND r.payload->>'status'='pending')
       OR (s.provider_id=ANY($3::text[]) AND s.data->>'mode'='installment'
+        AND NOT coalesce(${klarnaApprovedSql('r.payload','s')},false)
         AND r.payload->>'payment_status'='-1' AND r.payload->>'notice_type'='transaction'
         AND r.payload->>'response_type'='1' AND r.payload->>'order_number'=coalesce(s.data->'binding'->>'order_number',s.id)
         AND r.payload->>'payment_id'=s.data->'binding'->>'trade_id'))`

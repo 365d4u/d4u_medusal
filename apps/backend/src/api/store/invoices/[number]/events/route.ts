@@ -45,7 +45,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       if (closed() || data === lastStatus) return
       lastStatus = data
       const written = res.write(`event: payment-status\ndata: ${data}\n\n`)
-      if (!written || !['unpaid', 'on_hold'].includes(status)) end()
+      if (!written || !['unpaid', 'on_hold', 'approved'].includes(status)) end()
     }).catch(end)
   }
 

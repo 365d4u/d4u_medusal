@@ -192,6 +192,8 @@ test('Payment bills helpers format Shanghai times, preserve unknown risk reasons
   assert.equal(translateBillOrigin('self_serve_deposit', 'zh-CN'), '高定自助定金')
   assert.equal(translateBillStatus('paid', 'zh-CN'), '已实付')
   assert.equal(billStatusTone('paid'), 'emerald')
+  assert.equal(billStatusTone('approved'), 'emerald')
+  assert.equal(translateBillStatus('approved','zh-CN'),'支付已批准，待入账')
   assert.equal(translateBillTimeBasis('receipt_received_at', 'zh-CN'), '历史回执')
   assert.equal(translateBillGateway('ppcp-gateway', 'zh-CN'), 'PayPal')
   assert.equal(translateBillGateway('pp_oceanpayment_oceanpayment', 'en'), 'Oceanpayment Card')
@@ -406,6 +408,7 @@ test('P1-5, P2-2, P1-2, Wave 2 helpers: source authorization intersection, custo
   // Status-change conflict codes vs version conflict
   assert.equal(isInvoiceStatusChangeConflict('INVOICE_PAID'), true)
   assert.equal(isInvoiceStatusChangeConflict('INVOICE_ON_HOLD'), true)
+  assert.equal(isInvoiceStatusChangeConflict('INVOICE_APPROVED'), true)
   assert.equal(isInvoiceStatusChangeConflict('INVOICE_REFUNDED'), true)
   assert.equal(isInvoiceStatusChangeConflict('INVOICE_CANCELED'), true)
   assert.equal(isInvoiceStatusChangeConflict('INVOICE_VERSION_CONFLICT'), false)

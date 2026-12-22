@@ -672,7 +672,8 @@ describe('Item 186 Wave 2b: proxy trust and customer messages', () => {
       'A payment is already open. Refresh this page to continue with its saved billing details.')
     assert.ok(isInvoiceOpenPaymentError(open))
     assert.equal(isInvoiceVersionConflictError(open), false)
-    for (const message of ['This invoice has already been paid.', 'This invoice is canceled.', 'Invoice was cancelled.']) {
+    for (const message of ['This invoice has already been paid.', 'This invoice is canceled.', 'Invoice was cancelled.',
+      'Klarna approved this payment. Please do not pay again.']) {
       assert.ok(isInvoiceTerminalError(new StoreApiError(400, 'INVALID_DATA', message)))
     }
     for (const code of ['INVALID_DATA', 'INVALID_INTENT', 'INVALID_ARTIFACT_REQUEST', 'STORAGE_UNAVAILABLE', 'UNKNOWN']) {

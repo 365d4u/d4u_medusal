@@ -444,7 +444,43 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['/complete', 'GET', 'GET', 'GET', 'GET'])
   })
 
-  it('shows On Hold after Klarna preauthorization and opens the receipt only after a paid read', async () => {
+  for (const outcome of ['failed','paid']) it('keeps Klarna approval locked until '+outcome, async () => {
+    await page.setViewportSize({width:393,height:852})
+    const klarna='pp_oceanpayment-klarna_oceanpayment'
+    const order={...invoice,payment_choice:{provider_id:klarna,version:1},
+      payment_methods:[...methods,{id:klarna,enabled:true,label:'Klarna'}]}
+    const approved={body:{invoice:{...order,status:'approved'}}}
+    replies.push({body:{invoice:{...order,status:'on_hold'}}},approved,unpaid,failure,approved,
+      {body:{invoice:{...order,status:outcome}}},paid)
+    await page.goto(returning)
+    await page.getByRole('heading',{name:'On Hold',exact:true}).waitFor()
+    await refresh.click()
+    const success=page.getByRole('heading',{name:'Payment Approved',exact:true})
+    await success.waitFor()
+    assert.match(await page.getByTestId('invoice-payment-status').innerText(), /No further payment is needed/)
+    assert.equal(await page.getByRole('link',{name:'View receipt'}).count(),0)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await refresh.click()
+    await refresh.click()
+    await page.getByText(/couldn't refresh the payment status/).waitFor()
+    assert.ok(await success.isVisible())
+    await page.reload()
+    await success.waitFor()
+    assert.equal(await pay.count(),0)
+    assert.equal(await choosePaypal.count(),0)
+    await refresh.click()
+    if (outcome==='failed') {
+      await page.getByText('Payment Failed',{exact:true}).waitFor()
+      assert.ok(await pay.isEnabled())
+      assert.ok(await choosePaypal.isVisible())
+    } else {
+      await receipt.waitFor()
+      assert.equal(page.url(),origin+thankYou)
+    }
+    assert.ok(apiPaths().every((path,i)=>i===0?path==='/complete':path==='GET'))
+  })
+
+  it('shows On Hold without a Klarna approval and opens the receipt only after a paid read', async () => {
     const klarna = 'pp_oceanpayment-klarna_oceanpayment'
     const order = { ...invoice, payment_choice: { provider_id: klarna, version: 1 } }
     const held = { body: { invoice: { ...order, status: 'on_hold' } } }
@@ -1040,6 +1076,17 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     assert.deepEqual(apiPaths(), ['GET', '/payment'])
   })
 
+  it('locks a stale tab on a verified Klarna approval conflict without replaying payment', async () => {
+    replies.push(unpaid,{status:400,body:{message:'Klarna approved this payment. Please do not pay again.'}},
+      {body:{invoice:{...invoice,status:'approved',payment_choice:{provider_id:'pp_oceanpayment-klarna_oceanpayment',version:2}}}})
+    await page.goto(link)
+    await pay.click()
+    await page.getByRole('heading',{name:'Payment Approved',exact:true}).waitFor()
+    assert.equal(await pay.count(),0)
+    assert.equal(await choosePaypal.count(),0)
+    assert.deepEqual(apiPaths(),['GET','/payment','GET'])
+  })
+
   it('freezes after a paid error through GET failure and stale unpaid until authoritative paid', async () => {
     replies.push(unpaid, { status: 400, body: { message: 'This invoice has already been paid.' } },
       failure, unpaid, paid, paid)
@@ -1178,6 +1225,24 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
     await processing.waitFor()
     assert.deepEqual(apiPaths(), ['GET', '/method', 'GET', '/method', '/payment'])
     assert.deepEqual(calls.filter(c => c.path !== 'GET').map(c => c.body.payment_version), [1, 4, 5])
+  })
+
+  it('shows the Klarna approval on checkout return and only reads status',async()=>{
+    const requests:string[]=[]
+    await page.route('**/account/api/**',route=>{
+      const path=new URL(route.request().url()).pathname
+      if (!path.includes('/checkout/')) return route.fulfill({status:404,json:{}})
+      requests.push(route.request().method()+' '+path)
+      return route.fulfill({json:{state:'verifying',klarna_approved:true,safe_to_retry:false,
+        attempt_ref:'chk_browser_test',provider_id:'pp_oceanpayment-klarna_oceanpayment',
+        amount:'59.97',currency_code:'usd',retry_after_seconds:10}})
+    })
+    await page.goto('/checkout/return')
+    const card=page.getByTestId('checkout-klarna-approved')
+    await card.waitFor()
+    assert.match(await card.innerText(),/Payment Approved[\s\S]*59\.97[\s\S]*No further payment/)
+    assert.equal(await card.getByRole('button').count(),1)
+    assert.deepEqual(requests,['GET /account/api/checkout/status'])
   })
 
   it('restores a pending installment, rejects unconfirmed cancellation and unlocks after verified cancellation', async () => {

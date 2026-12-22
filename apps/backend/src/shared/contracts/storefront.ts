@@ -118,6 +118,7 @@ export type CheckoutAction = { kind: 'paypal_redirect'; approval_url: string } |
   { kind: 'ocean_embedded' | 'ocean_hosted'; method: 'Credit Card' | 'ApplePay'; sandbox: boolean; fields: Record<string, string> }
 export interface StorefrontCheckoutAttemptView {
   safe_to_retry: boolean
+  klarna_approved?: true
   attempt_ref: string
   capability_token?: string
   state: CheckoutState

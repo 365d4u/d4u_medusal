@@ -163,6 +163,8 @@ export function invoiceContactConflictMessage(err: unknown, locale: AdminLocale)
   const en = locale === 'en'
   if (err.status === 409) {
     switch (err.code) {
+      case 'INVOICE_APPROVED':
+        return en ? 'Klarna approved this payment. Editing is locked.' : 'Klarna 已批准付款，账单暂时无法修改。'
       case 'INVOICE_ON_HOLD':
         return en ? 'Payment is pending. Please wait for confirmation before editing.' : '付款审核中，请等待确认后再修改账单。'
       case 'INVOICE_PAID':
@@ -600,6 +602,7 @@ export function translateManualInvoiceStatus(
     unpaid: '待支付',
     failed: '支付失败',
     on_hold: reason === 'echeck' ? 'PayPal 电子支票待清算' : '付款审核中',
+    approved: '支付已批准，待入账',
     refunded: '已退款',
     paid: '已支付',
     canceled: '已作废',
@@ -609,6 +612,7 @@ export function translateManualInvoiceStatus(
     unpaid: 'Unpaid',
     failed: 'Payment Failed',
     on_hold: reason === 'echeck' ? 'PayPal eCheck Pending' : 'Payment Pending',
+    approved: 'Payment Approved',
     refunded: 'Refunded',
     paid: 'Paid',
     canceled: 'Canceled',

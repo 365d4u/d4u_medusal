@@ -71,6 +71,8 @@ async function heldInvoice(t:TestContext, provider:string, numbered=false) {
     DELETE FROM payment; DELETE FROM capture;
     UPDATE payment_collection SET captured_amount=0,authorized_amount=0,status='not_paid' WHERE id='invoice'`)
   await pg.query("UPDATE payment_session SET id=$1,provider_id=$2,data=$3 WHERE id='ip'",[id,provider,data])
+  await pg.query("UPDATE d4u_content_record SET payload=payload||$1::jsonb WHERE key='invoice:17'",
+    [{payment_version:1,payment_provider:provider}])
   await freezePaymentContact(pg,{session_id:id,collection_id:'invoice',target_type:'invoice',target_id:'bill',
     provider_id:provider,payment_version:'1',customer_id:'cus_b',owner_email:'payer@example.test',
     amount:150,currency_code:'usd',email:'buyer@example.test',shipping_address:address,billing_address:billing})
@@ -110,10 +112,10 @@ test('early Klarna return holds the staff bill without a receipt, payment, or no
   assert.equal((await bill()).status,'failed')
 })
 
-for (const numbered of [false,true]) test('verified installment hold → full capture sends two distinct internal emails and just one paid event ('+
-  (numbered?'invoice number':'legacy session')+')',async t=>{
+async function klarnaFixture(t:TestContext, numbered:boolean) {
   const provider='pp_oceanpayment-klarna_oceanpayment'
-  const {pg,scope,sent,requests,tasks,data,id,trade,collection,reference}=await heldInvoice(t,provider,numbered)
+  const fixture=await heldInvoice(t,provider,numbered)
+  const {trade,reference}=fixture
   const ocean=new OceanKlarnaProvider({},{database_url:process.env.DATABASE_URL!,session_secret:'test-secret',
     account:'unused',terminal:'unused',secure_code:'unused',environment:'production',storefront_url:'',backend_url:''})
   const notice=(status:string,extra:Row={})=>{
@@ -123,22 +125,29 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
     fields.signValue=sha256(RESPONSE_FIELDS.map(k=>fields[k]??'').join('')+'test-key')
     return ocean.getWebhookActionAndData({data:fields,headers:{},rawData:''})
   }
+  return {...fixture,ocean,notice,provider}
+}
+
+for (const numbered of [false,true]) for (const approved of [false,true]) test('verified Klarna '+(approved?'approval':'hold')+
+  ' then capture sends one success email and one paid event ('+(numbered?'invoice number':'legacy session')+')',async t=>{
+  const {pg,scope,sent,requests,tasks,data,id,trade,collection,ocean,notice,provider}=await klarnaFixture(t,numbered)
+  const pending=()=>notice('-1',approved?{}:{payment_details:'Pending review'})
   await enqueueInvoiceHolds(pg)
   assert.deepEqual(await tasks(),[])
   await assert.rejects(notice('1',{payment_id:'wrong'}),/mismatch/)
   await assert.rejects(notice('1',{response_type:'0'}),/mismatch/)
   await assert.rejects(notice('1',{order_amount:'1.00'}),/does not match/)
-  assert.equal((await notice('-1')).action,'not_supported')
+  assert.equal((await pending()).action,'not_supported')
   assert.equal((await ocean.getPaymentStatus({data})).status,'pending')
-  assert.deepEqual((await tasks()).map(p=>p.channel),['on_hold_email'])
-  await notice('-1')
+  assert.deepEqual((await tasks()).map(p=>p.channel),[approved?'klarna_approved_email':'on_hold_email'])
+  await pending()
   await reconcilePaidNotifications(scope)
-  assert.deepEqual(sent.map(m=>[m.to,m.subject]),[['zsc@365d4u.com','Order On Hold#17']])
+  assert.deepEqual(sent.map(m=>[m.to,m.subject]),[['zsc@365d4u.com',approved?'Order Pay Success#17':'Order On Hold#17']])
   assert.doesNotMatch(sent[0].html,/payment received|<Main>/i)
   assert.match(sent[0].html,/Klarna/)
   assert.equal(requests.length,0)
   assert.equal((await pg.query('SELECT * FROM d4u_payment_gateway_evidence')).rows.length,0)
-  assert.equal((await listEmailLog({})).emails[0].type,'Payment on hold - internal')
+  assert.equal((await listEmailLog({})).emails[0].type,approved?'Klarna approved - internal':'Payment on hold - internal')
   for (let i=0;i<2;i++) assert.equal((await notice('1')).action,'captured')
   await notice('-1')
   assert.equal((await ocean.getPaymentStatus({data})).status,'captured')
@@ -159,13 +168,21 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
   await enqueuePaidOrder(scope,'bill')
   await reconcilePaidNotifications(scope)
   await reconcilePaidNotifications(scope)
-  assert.deepEqual(sent.map(m=>m.subject),['Order On Hold#17','Order Pay Success#17'])
-  assert.match(sent[1].html, /Your Order 17 had been paid, and changed to processing/)
-  assert.match(sent[1].html, /Shipping Address:<\/th>\s*<td[^>]*>Buyer<br>&lt;Main&gt;<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
-  assert.match(sent[1].html, /Billing Address:<\/th>\s*<td[^>]*>Buyer<br>Billing street<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
-  assert.match(sent[1].html, /Shipping Phone:<\/th>\s*<td[^>]*>5550101<\/td>/)
-  assert.match(sent[1].html, /Billing Phone:<\/th>\s*<td[^>]*>5550102<\/td>/)
-  assert.notEqual(sent[0].messageId,sent[1].messageId)
+  if (approved) {
+    await notice('0')
+    await reconcilePaidNotifications(scope)
+    assert.deepEqual(sent.map(m=>m.subject),['Order Pay Success#17'])
+    assert.match(sent[0].html,/Capture is pending/)
+    assert.equal((await tasks()).find(m=>m.channel==='email')?.state,'suppressed')
+  } else {
+    assert.deepEqual(sent.map(m=>m.subject),['Order On Hold#17','Order Pay Success#17'])
+    assert.match(sent[1].html, /Your Order 17 had been paid, and changed to processing/)
+    assert.match(sent[1].html, /Shipping Address:<\/th>\s*<td[^>]*>Buyer<br>&lt;Main&gt;<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
+    assert.match(sent[1].html, /Billing Address:<\/th>\s*<td[^>]*>Buyer<br>Billing street<br>Apt 2<br>Boston,MA,US<br>02108<\/td>/)
+    assert.match(sent[1].html, /Shipping Phone:<\/th>\s*<td[^>]*>5550101<\/td>/)
+    assert.match(sent[1].html, /Billing Phone:<\/th>\s*<td[^>]*>5550102<\/td>/)
+    assert.notEqual(sent[0].messageId,sent[1].messageId)
+  }
   assert.equal(requests.length,1)
   assert.equal(requests[0].routing_key,'order_paid_test')
   const body=JSON.parse(requests[0].payload)
@@ -177,7 +194,64 @@ for (const numbered of [false,true]) test('verified installment hold → full ca
   assert.equal(body.ocean_transaction_id,trade)
   assert.equal(body.crm_payment_evidence.row.date_paid_gmt,'2026-12-20T06:00:17+00:00')
   assert.equal(body.crm_payment_evidence.row.order_id,'17')
-  assert.deepEqual((await tasks()).map(p=>p.state),['sent','sent','sent'])
+  assert.deepEqual((await tasks()).map(p=>p.state),[approved?'suppressed':'sent','sent','sent'])
+})
+
+for (const outcome of ['declined','canceled','early decline','decline before mail','pre-upgrade approval']) test('Klarna '+outcome+' only alerts once after approval',async t=>{
+  const {pg,scope,sent,requests,tasks,id,notice}=await klarnaFixture(t,true)
+  await pg.exec('ALTER TABLE "order" ADD COLUMN billing_address_id text')
+  const bill=async()=> (await pg.query<Row>(billProjection(true,false,false,false)+
+    " SELECT status,captured::int,paid_at FROM bills WHERE number='17'",['test','',[]])).rows[0]
+  if (outcome!=='early decline') {
+    await notice('-1',{payment_details:'80000'})
+    await notice('-1',{payment_details:'Pending'})
+    assert.deepEqual(await bill(),{status:'approved',captured:0,paid_at:null})
+    if (outcome!=='decline before mail') await reconcilePaidNotifications(scope)
+    if (outcome==='pre-upgrade approval') await pg.query("DELETE FROM d4u_content_record WHERE key=$1",['klarna-approval:'+id])
+  }
+  if (outcome==='canceled') await pg.query("UPDATE payment_session SET status='canceled' WHERE id=$1",[id])
+  else {
+    await notice('0')
+    await notice('0')
+    await notice('-1')
+  }
+  await reconcilePaidNotifications(scope)
+  await reconcilePaidNotifications(scope)
+  assert.deepEqual(await bill(),{status:'failed',captured:0,paid_at:null})
+  assert.equal(requests.length,0)
+  assert.equal((await pg.query('SELECT 1 FROM d4u_payment_gateway_evidence')).rows.length,0)
+  if (outcome==='early decline') {
+    assert.deepEqual(await tasks(),[])
+    assert.deepEqual(sent,[])
+  } else {
+    assert.deepEqual(sent.map(m=>m.subject),outcome==='decline before mail'?['Order Pay Failed#17']:
+      ['Order Pay Success#17','Order Pay Failed#17'])
+    assert.equal((await tasks()).filter(m=>m.channel==='klarna_failed_email').length,1)
+    assert.ok(sent.every(m=>m.to==='zsc@365d4u.com'))
+    assert.match(sent.at(-1)!.html,/after approval/)
+    assert.equal((await listEmailLog({})).emails.some((m:Row)=>m.type==='Klarna failed - internal'),true)
+  }
+})
+
+test('a cart approval that fails before an order exists sends one internal alert with the checkout reference',async t=>{
+  const {pg,data,id,scope,sent,requests,tasks,notice}=await klarnaFixture(t,false)
+  const binding={...data.binding,attempt_ref:'chk_cart'}
+  await pg.exec(`ALTER TABLE d4u_storefront_checkout_attempt ADD COLUMN id text, ADD COLUMN state text,
+    ADD COLUMN action_ciphertext text, ADD COLUMN failure_code text, ADD COLUMN recovery_status text,
+    ADD COLUMN deleted_at timestamptz;
+    CREATE TEMP TABLE d4u_catalog_sale_hold(attempt_id text,status text,updated_at timestamptz,deleted_at timestamptz);
+    INSERT INTO d4u_storefront_checkout_attempt(id,cart_id,payment_collection_id,payment_session_id,
+      attempt_ref,state,recovery_status) VALUES ('test','cart','invoice','payses_test','chk_cart','verifying','pending');
+    UPDATE d4u_payment_contact SET target_type='cart',target_id='cart' WHERE session_id='payses_test'`)
+  await pg.query('UPDATE payment_session SET data=$1 WHERE id=$2',
+    [{mode:'installment',binding,seal:seal(binding,'test-secret')},id])
+  await notice('-1')
+  assert.deepEqual(await tasks(),[])
+  await notice('0',{payment_details:'Declined'})
+  await reconcilePaidNotifications(scope)
+  await reconcilePaidNotifications(scope)
+  assert.deepEqual(sent.map(m=>m.subject),['Checkout Pay Failed#'+id])
+  assert.equal(requests.length,0)
 })
 
 test('queued payments use the verified order kind independently of attribution',async t=>{

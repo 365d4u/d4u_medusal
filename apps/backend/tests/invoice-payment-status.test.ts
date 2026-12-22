@@ -48,6 +48,25 @@ test('Klarna preauthorization holds the invoice until the asynchronous success i
   assert.equal(oceanFinality('notification', receipt, binding), 'pending')
   assert.equal(state(), 'on_hold')
   assert.equal(canPayInvoice(state()), false)
+  for (const payment_details of ['800001','180000','80000 pending','Declined:80000']) {
+    Object.assign(receipt,{payment_details})
+    assert.equal(state(),'on_hold')
+  }
+  for (const payment_details of ['80000','80000:Transaction Approved']) {
+    Object.assign(receipt,{payment_details})
+    assert.equal(state(),'approved')
+    assert.equal(canPayInvoice(state()),false)
+  }
+  for (const invalid of [{order_currency:'EUR'},{order_amount:'1.00'},{response_type:'0'}, {methods:'Afterpay'},
+    {payment_id:'wrong'},{order_number:'wrong'},{notice_type:'refund'},{payment_authType:'0'}]) {
+    assert.notEqual(invoicePaymentState(invoice,{...order,invoice_receipts:{
+      ['ocean-receipt:'+session.id]:{...receipt,...invalid},
+    }}).status,'approved')
+  }
+  receipt.payment_status='0'
+  assert.equal(state(),'failed')
+  receipt.payment_status='-1'
+  Object.assign(receipt,{payment_details:'Pending'})
   session.status = 'canceled'
   assert.equal(state(), 'failed')
   receipt.payment_status = '1'

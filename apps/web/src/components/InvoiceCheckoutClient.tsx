@@ -263,14 +263,14 @@ export function InvoiceCheckoutClient({
     { resetForm, methodChange }: { resetForm?: boolean; methodChange?: boolean } = {}
   ) => {
     if (activeRef.current !== owner || terminalRef.current) return
-    if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold'].includes(loaded.status)) throw new Error()
+    if (!canPayInvoice(loaded.status) && !['paid', 'canceled', 'refunded', 'on_hold', 'approved'].includes(loaded.status)) throw new Error()
     setHoldRefreshFailed(false)
     // Manual refresh and browser Back must ignore the same stale unpaid reads as polling.
     if (loaded.status === 'unpaid' && klarnaHoldRef.current === loaded.id) {
       setLoadError(null)
       return
     }
-    klarnaHoldRef.current = loaded.status === 'on_hold' && installmentMethod(loaded.payment_choice.provider_id) === 'Klarna'
+    klarnaHoldRef.current = loaded.status === 'approved' || (loaded.status === 'on_hold' && installmentMethod(loaded.payment_choice.provider_id) === 'Klarna')
       ? loaded.id : null
     if (loaded.status !== 'unpaid' || methodChange) {
       terminalRef.current = ['paid', 'canceled', 'refunded'].includes(loaded.status)
@@ -386,7 +386,7 @@ export function InvoiceCheckoutClient({
     (loadError?.retry === 'verify' && loadError.status !== 404)
   useEffect(() => {
     const status = invoice?.status
-    if (!awaitingReturn && status !== 'on_hold' && status !== 'unpaid') return
+    if (!awaitingReturn && status !== 'on_hold' && status !== 'approved' && status !== 'unpaid') return
     let stopped = false
     let reading = false
     let readAgain = false
@@ -407,7 +407,7 @@ export function InvoiceCheckoutClient({
       try {
         const { invoice: next } = await fetchInvoiceByToken(token)
         if (stopped || terminalRef.current) return
-        if (next.status === 'on_hold') setHoldRefreshFailed(false)
+        if (next.status === 'on_hold' || next.status === 'approved') setHoldRefreshFailed(false)
         if (next.status === 'unpaid' || next.status === status) return
         // A verified capture can precede the embedded SDK callback.
         if (activeRef.current?.kind === 'ocean' && next.status === 'paid') finish(activeRef.current)
@@ -760,7 +760,7 @@ export function InvoiceCheckoutClient({
           <h1 className="text-2xl font-bold">Payment not confirmed</h1>
           <a className="underline" href={paymentPath}>Check order status</a>
         </Card>
-      ) : invoice.status === 'on_hold' ? (
+      ) : invoice.status === 'on_hold' || invoice.status === 'approved' ? (
         <InvoiceOnHold
           invoice={invoice}
           refreshFailed={holdRefreshFailed}

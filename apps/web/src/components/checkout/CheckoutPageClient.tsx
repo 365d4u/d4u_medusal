@@ -1406,8 +1406,10 @@ export function CheckoutPageClient() {
 
               <div id="checkout-payment-notice" className="empty:hidden space-y-3">
               {pending && (
-                <Alert variant="info" title={'Pending ' + pendingName + ' payment'} className="break-words">
-                  <p className="mb-3">{canChange
+                <Alert variant="info" title={pending.klarna_approved ? 'Payment Approved' : 'Pending ' + pendingName + ' payment'} className="break-words">
+                  <p className="mb-3">{pending.klarna_approved
+                    ? 'Klarna has approved your payment. No further payment is needed.'
+                    : canChange
                     ? 'If you cancelled, select another method below. We will check the previous payment before switching. If you already paid, check the status instead.'
                     : pendingPlan && pending.state === 'expired'
                     ? 'The payment window has closed. If you did not pay, cancel this payment to choose another method. If you paid, check the status before continuing.'

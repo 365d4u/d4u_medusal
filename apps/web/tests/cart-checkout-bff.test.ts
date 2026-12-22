@@ -37,6 +37,7 @@ import {
   handleCheckoutShippingGet,
   handleCheckoutShippingPost,
   handleCheckoutStatusGet,
+  parseStorefrontCheckoutAttemptView,
   projectStorefrontCart,
   readSignedCheckoutCookie,
   RECEIPT_COOKIE_NAME,
@@ -49,6 +50,15 @@ import {
   type OrderReceiptCookiePayload,
 } from '../src/lib/cart-checkout-bff.ts'
 import { storefrontCartRevisionPayload as contractsRevisionPayload } from '../../../packages/contracts/src/storefront.ts'
+
+it('passes only a locked Klarna approval to checkout while capture is pending',()=>{
+  const approved={attempt_ref:'attempt_1',state:'verifying',safe_to_retry:false,klarna_approved:true,
+    provider_id:'pp_oceanpayment-klarna_oceanpayment',cart_id:'cart_1',cart_revision:'r1',
+    currency_code:'usd',amount:'12.00',expires_at:'2026-12-22T03:00:00Z'}
+  assert.equal(parseStorefrontCheckoutAttemptView(approved).klarna_approved,true)
+  for (const patch of [{provider_id:'pp_paypal_paypal'},{safe_to_retry:true},{state:'awaiting_provider'},{action:{}}])
+    assert.throws(()=>parseStorefrontCheckoutAttemptView({...approved,...patch}),/Invalid Klarna approval/)
+})
 
 const TEST_SECRET = 'test-storefront-cookie-secret-0123456789abcdef'
 const TEST_ENV: Record<string, string | undefined> = {

@@ -1,10 +1,26 @@
 import { matchesPlanReceipt, plans } from '../oceanpayment/installments'
+import { decimal } from './money-amount'
 
 // The query API reports auth_status. In a signed installment notification,
 // payment_authType remains the transaction type even after -1 changes to 1.
 // https://dev.oceanpayment.com/docs/webhook/payments/checkout/
 const saleCodes = { notification: ['0','2'], query: ['0','3'] }
 const preauthTypes = ['1','3']
+export const KLARNA_PROVIDER = 'pp_oceanpayment-klarna_oceanpayment'
+
+// Only evaluate server-verified receipts. Approval lets the buyer finish
+// checkout, but must never satisfy a capture, allocation or payout check.
+export function klarnaApproved(session: string, provider: string, binding?: Record<string,unknown>,
+  receipt?: Record<string,unknown>) {
+  if (provider!==KLARNA_PROVIDER || binding?.method!=='Klarna' || !session || binding.session_id!==session ||
+      !receipt || !matchesPlanReceipt(binding,receipt) || receipt.order_number!==(binding.order_number??session) ||
+      typeof binding.currency!=='string' || receipt.order_currency!==binding.currency ||
+      !preauthTypes.includes(String(receipt.payment_authType)) || !['-1','1'].includes(String(receipt.payment_status)) ||
+      !/^80000(?::|$)/.test(String(receipt.payment_details))) return false
+  try { return decimal(receipt.order_amount)===binding.amount }
+  catch { return false }
+}
+
 export function oceanFinality(source: keyof typeof saleCodes, data?: Record<string,unknown> | null,
   binding?: Record<string,unknown> | null) {
   const result = source === 'notification' ? data?.payment_status : data?.payment_results
@@ -36,6 +52,16 @@ export const boundInstallmentSql = (payload: string, row: string, session: strin
 const installmentSql = (payload: string, session: string) => `EXISTS (
   SELECT 1 FROM payment_session bound_plan WHERE bound_plan.id=${session}
   AND ${boundInstallmentSql(payload,'bound_plan','bound_plan.id')})`
+
+export const klarnaApprovedSql = (payload: string, row: string) => `(
+  ${row}.provider_id='${KLARNA_PROVIDER}' AND ${boundInstallmentSql(payload,row,row+'.id')}
+  AND ${payload}->>'payment_status' IN ('-1','1')
+  AND split_part(${payload}->>'payment_details',':',1)='80000'
+  AND ${payload}->>'order_currency'=${row}.data#>>'{binding,currency}'
+  AND CASE WHEN ${payload}->>'order_amount' ~ '^[0-9]{1,12}([.][0-9]{1,2}0{0,30})?$'
+    AND ${row}.data#>>'{binding,amount}' ~ '^[0-9]{1,12}([.][0-9]{1,2})?$'
+    THEN (${payload}->>'order_amount')::numeric=(${row}.data#>>'{binding,amount}')::numeric
+      AND (${payload}->>'order_amount')::numeric>0 ELSE false END)`
 
 export const oceanSaleSql = (payload: string) =>
   `${payload}->>'payment_authType' IN ('${saleCodes.notification.join("','")}')`
