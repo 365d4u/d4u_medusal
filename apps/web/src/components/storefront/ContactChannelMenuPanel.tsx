@@ -11,7 +11,7 @@ import {
   type Ref,
 } from 'react'
 import Link from 'next/link'
-import { ChevronRight, MessageSquare } from 'lucide-react'
+import { ChevronRight, Mail, MessageSquare } from 'lucide-react'
 import {
   useCrispUiState,
   useIsCrispEnabled,
@@ -84,6 +84,16 @@ export function ChannelGlyph({ id }: { id: ContactChannelDefinition['id'] }) {
     )
   }
 
+  if (id === 'email') {
+    return (
+      <Mail
+        aria-hidden="true"
+        className="h-[19px] w-[19px] text-white"
+        strokeWidth={2}
+      />
+    )
+  }
+
   return (
     <svg
       viewBox="0 0 24 24"
@@ -115,7 +125,11 @@ function formatFallbackMethodNames(names: string[]): string {
 
 type QuickPanelEntry =
   | { kind: 'live_chat'; id: 'live_chat' }
-  | { kind: 'direct'; id: 'sms' | 'whatsapp' | 'phone'; channel: ContactChannelDefinition }
+  | {
+      kind: 'direct'
+      id: 'sms' | 'whatsapp' | 'phone' | 'email'
+      channel: ContactChannelDefinition
+    }
 
 export interface ContactChannelMenuPanelProps {
   id: string
@@ -183,7 +197,12 @@ export function ContactChannelMenuPanel({
         }
         continue
       }
-      if (channelId === 'sms' || channelId === 'whatsapp' || channelId === 'phone') {
+      if (
+        channelId === 'sms' ||
+        channelId === 'whatsapp' ||
+        channelId === 'phone' ||
+        channelId === 'email'
+      ) {
         const def = getResolvedChannelDefinition(contactChannels, channelId)
         if (def) {
           out.push({ kind: 'direct', id: channelId, channel: def })
@@ -200,6 +219,7 @@ export function ContactChannelMenuPanel({
       if (entry.id === 'sms') names.push('SMS')
       else if (entry.id === 'whatsapp') names.push('WhatsApp')
       else if (entry.id === 'phone') names.push('phone')
+      else if (entry.id === 'email') names.push('email')
     }
     return formatFallbackMethodNames(names)
   }, [quickEntries])

@@ -2037,12 +2037,74 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
         await page.fill('[data-testid="whatsapp-label-1"]', 'LA VIP Desk')
         assert.match((await page.locator('[data-testid="whatsapp-mode-badge"]').textContent()) || '', /Sticky Rotation/)
 
-        // Verify social canonical preview + surface reorder + support copy edit
+        // Item 419: Verify unchecked defaults for surfaces.quick (4/5, email unchecked) & surfaces.header (3/4, whatsapp unchecked)
+        assert.equal(
+          (await page.locator('[data-testid="surface-quick-count"]').textContent())?.trim(),
+          '4/5'
+        )
+        assert.equal(
+          (await page.locator('[data-testid="surface-header-count"]').textContent())?.trim(),
+          '3/4'
+        )
+        await page.waitForSelector('[data-testid="surface-quick-excluded-email"]')
+        await page.waitForSelector('[data-testid="surface-header-excluded-whatsapp"]')
+        assert.equal(
+          await page.locator('[data-testid="surface-quick-toggle-email"]').getAttribute('data-state'),
+          'unchecked'
+        )
+        assert.equal(
+          await page.locator('[data-testid="surface-header-toggle-whatsapp"]').getAttribute('data-state'),
+          'unchecked'
+        )
+        assert.match(
+          (await page.locator('[data-testid="surface-quick-excluded-email"]').textContent()) || '',
+          /客服邮箱|Support Email/
+        )
+        assert.match(
+          (await page.locator('[data-testid="surface-header-excluded-whatsapp"]').textContent()) || '',
+          /WhatsApp/
+        )
+
+        // Verify social canonical preview + surface reorder + opt-in quick email & header WhatsApp + global-off badges + support copy edit
         assert.equal(
           await page.locator('[data-testid="social-url-preview-facebook"]').textContent(),
           'https://www.facebook.com/p/Custom365d-100085503407078/'
         )
         await page.click('[data-testid="surface-quick-down-live_chat"]')
+        // Check email in surfaces.quick (4/5 -> 5/5), move it up, verify global-off badge reacts to email.visible switch
+        await page.click('[data-testid="surface-quick-toggle-email"]')
+        assert.equal(
+          (await page.locator('[data-testid="surface-quick-count"]').textContent())?.trim(),
+          '5/5'
+        )
+        await page.click('[data-testid="surface-quick-up-email"]')
+        assert.equal(await page.locator('[data-testid="surface-quick-off-globally-email"]').count(), 0)
+        await page.click('[data-testid="email-visible-switch"]')
+        await page.waitForSelector('[data-testid="surface-quick-off-globally-email"]')
+        assert.match(
+          (await page.locator('[data-testid="surface-quick-off-globally-email"]').textContent()) || '',
+          /全局已关|Off globally/
+        )
+        await page.click('[data-testid="email-visible-switch"]')
+        assert.equal(await page.locator('[data-testid="surface-quick-off-globally-email"]').count(), 0)
+
+        // Check whatsapp in surfaces.header (3/4 -> 4/4), move it up, verify global-off badge reacts to whatsapp.visible switch
+        await page.click('[data-testid="surface-header-toggle-whatsapp"]')
+        assert.equal(
+          (await page.locator('[data-testid="surface-header-count"]').textContent())?.trim(),
+          '4/4'
+        )
+        await page.click('[data-testid="surface-header-up-whatsapp"]')
+        assert.equal(await page.locator('[data-testid="surface-header-off-globally-whatsapp"]').count(), 0)
+        await page.click('[data-testid="whatsapp-visible-switch"]')
+        await page.waitForSelector('[data-testid="surface-header-off-globally-whatsapp"]')
+        assert.match(
+          (await page.locator('[data-testid="surface-header-off-globally-whatsapp"]').textContent()) || '',
+          /全局已关|Off globally/
+        )
+        await page.click('[data-testid="whatsapp-visible-switch"]')
+        assert.equal(await page.locator('[data-testid="surface-header-off-globally-whatsapp"]').count(), 0)
+
         await page.fill('[data-testid="support-concierge-title"]', '24/7 Bespoke Concierge')
 
         // Save & Publish -> exact { revision, value } POST -> transitions to Active Contact Hub!
@@ -2062,9 +2124,55 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
         assert.equal(savedValue.sms.pool.numbers[1].display, 'VIP Line +1 929-872-7151')
         assert.equal(savedValue.whatsapp.greeting, 'Hello 365D4U Atelier!')
         assert.equal(savedValue.whatsapp.pool.numbers.length, 2)
-        assert.equal(savedValue.surfaces.quick[0], 'sms')
-        assert.equal(savedValue.surfaces.quick[1], 'live_chat')
+        assert.deepEqual(savedValue.surfaces.quick, ['sms', 'live_chat', 'whatsapp', 'email', 'phone'])
+        assert.deepEqual(savedValue.surfaces.header, ['email', 'sms', 'whatsapp', 'phone'])
         assert.equal(savedValue.support.concierge_title, '24/7 Bespoke Concierge')
+
+        // Reload and verify opted-in quick email & header WhatsApp + order persist cleanly!
+        await page.click('[data-testid="contact-channels-reload-btn"]')
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="surface-quick-count"]')?.textContent?.trim() === '5/5'
+        )
+        assert.equal(
+          (await page.locator('[data-testid="surface-header-count"]').textContent())?.trim(),
+          '4/4'
+        )
+        const reloadedQuickIds = await page
+          .locator('[data-testid^="surface-quick-item-"]')
+          .evaluateAll(els => els.map(el => el.getAttribute('data-testid')?.replace('surface-quick-item-', '')))
+        const reloadedHeaderIds = await page
+          .locator('[data-testid^="surface-header-item-"]')
+          .evaluateAll(els => els.map(el => el.getAttribute('data-testid')?.replace('surface-header-item-', '')))
+        assert.deepEqual(reloadedQuickIds, ['sms', 'live_chat', 'whatsapp', 'email', 'phone'])
+        assert.deepEqual(reloadedHeaderIds, ['email', 'sms', 'whatsapp', 'phone'])
+
+        // Toggle both back OFF -> Save & Publish -> Reload -> verify 4/5 & 3/4 return cleanly!
+        await page.click('[data-testid="surface-quick-toggle-email"]')
+        await page.click('[data-testid="surface-header-toggle-whatsapp"]')
+        assert.equal(
+          (await page.locator('[data-testid="surface-quick-count"]').textContent())?.trim(),
+          '4/5'
+        )
+        assert.equal(
+          (await page.locator('[data-testid="surface-header-count"]').textContent())?.trim(),
+          '3/4'
+        )
+        await page.click('[data-testid="contact-channels-save-btn"]')
+        await page.waitForFunction(() => {
+          const badge = document.querySelector('[data-testid="contact-channels-draft-badge"]')?.textContent || ''
+          return /Saved|已保存/.test(badge)
+        })
+        await page.click('[data-testid="contact-channels-reload-btn"]')
+        await page.waitForSelector('[data-testid="surface-quick-excluded-email"]')
+        await page.waitForSelector('[data-testid="surface-header-excluded-whatsapp"]')
+        assert.equal(
+          (await page.locator('[data-testid="surface-quick-count"]').textContent())?.trim(),
+          '4/5'
+        )
+        assert.equal(
+          (await page.locator('[data-testid="surface-header-count"]').textContent())?.trim(),
+          '3/4'
+        )
 
         // 5e. 409 CONFIG_CHANGED preserves user's draft & provides one-click Reload Latest!
         await page.fill('[data-testid="support-hours-label"]', 'Draft Kept Across 409')
