@@ -78,10 +78,11 @@ export function notificationKey(environment: string, orderId: string, channel: s
 export type KlarnaMail = 'klarna_approved_email' | 'klarna_failed_email'
 
 export async function saveInternalNotification(db: Connection, targets: ReturnType<typeof notificationTargets>,
-  orderId: string, notice: {channel:'email'|'queue'|'on_hold_email'|KlarnaMail; order_no:string; session_id?:string; payload?:Row; email_body?:Row}) {
+  orderId: string, notice: {channel:'email'|'queue'|'on_hold_email'|KlarnaMail; order_no:string; session_id?:string; self_serve_tranche_id?:string; payload?:Row; email_body?:Row}) {
   const perAttempt=notice.channel==='klarna_approved_email'||notice.channel==='klarna_failed_email'
   if (perAttempt && !notice.session_id) throw new Error('Klarna notification requires a payment session')
-  const key=notificationKey(targets.environment,orderId,perAttempt?notice.channel+':'+notice.session_id:notice.channel)
+  const suffix = perAttempt ? notice.session_id : notice.self_serve_tranche_id
+  const key=notificationKey(targets.environment,orderId,suffix ? notice.channel+':'+suffix : notice.channel)
   const envelope={...targets,...notice,order_id:orderId,state:'pending',attempts:0,next_at:new Date().toISOString(),
     message_id:createHash('sha256').update(key).digest('hex')}
   await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())

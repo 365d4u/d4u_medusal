@@ -85,10 +85,17 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
   for (const stage of evaluation.stages.slice(before.current_unlocked_stage, evaluation.current_unlocked_stage))
     events.push(stageEvent(order, stage, evaluation.total_paid_cents, { release_mode: 'auto_threshold_met' }))
   const receipt = { tranche_id: trancheId, order: publicOrder(order), medusa_order_id: medusaId, progress: evaluation, events }
+  // The order lock gives even two equal payments distinct, stable sequence
+  // numbers. Only new gateway allocations opt into staff notifications.
+  const selfServe = order.source === 'storefront_self_serve' && origin.intentId && providerPaymentId
+  const sequence = selfServe && !promoted ? (await tx.query(
+    'SELECT count(*)::int + 1 AS seq FROM d4u_custom_payment_tranche WHERE custom_order_id=$1', [o.id]
+  )).rows[0].seq : 1
   await insert(tx, 'payment_tranche', { id: trancheId, custom_order_id: o.id, payment_card_id: cardId ?? null,
     amount_cents: p.amount_cents, currency_code: o.currency_code, provider: p.payment_provider, payment_method: method,
     provider_payment_id: providerPaymentId, status: 'captured', paid_at: paidAt, idempotency_key: p.idempotency_key,
     actor_type: actor.type, actor_id: actor.id, metadata_json: { ...(origin.intentId ? { payment_intent_id: origin.intentId } : {}),
+      ...(selfServe ? { storefront_payment_sequence: sequence } : {}),
       ...('fingerprint' in origin ? { request_fingerprint: origin.fingerprint } : {}), details: { mode: p.payment_mode, installment: p.installment_metadata, note: p.note }, receipt } })
   tx.afterCommit?.(db=>customReceipt(db,order,{payment_id:trancheId,card_id:cardId,time:paidAt,
     card_no:'cardNo' in origin ? origin.cardNo : undefined,
