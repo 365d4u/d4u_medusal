@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { TrackingClient, TrackingPayload } from '../../modules/tracking/service'
-import { parseAttributionTouch, freshMetaFbc, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
+import { parseAttributionTouch, freshMetaFbc, metaProductContentId, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
   type StandardTrackingEvent, type StandardTrackingEventName, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
 import { validInvoiceEmail } from '../invoice-note'
 import { prodAllowed, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
@@ -142,6 +142,14 @@ function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, or
   const client = identity.verifiedCardPayer ? undefined : event.client ?? (last as TrackingClient | undefined)
   const fbc = freshMetaFbc({first_touch:first,last_touch:last},nowMs,Date.parse(event.event_time))
   const data = conversionData(event.metadata)
+  const catalog = ['view_item','add_to_cart','begin_checkout','add_to_wishlist'].includes(event.event_name) ||
+    (event.event_name==='purchase' && event.order_type==='standard')
+  const items = event.items.flatMap(i=>{
+    const id = catalog ? metaProductContentId(i.item_id,i.sku) : i.sku ?? i.item_id
+    return id ? [{id,quantity:i.quantity,...(i.price_cents != null && {price:i.price_cents/100})}] : []
+  })
+  const ids = items.map(item=>item.id)
+  if (!ids.length && data.product_id) ids.push(data.product_id)
   const clickIds = present({
     fbp:last?.fbp ?? first?.fbp,
     fbc,
@@ -157,12 +165,12 @@ function wireEvent(event: TrackingPayload, identity: Identity, nowMs: number, or
   return {
     eventName:names[event.event_name],eventId:event.event_id,eventTime,
     ...((event.event_name==='contact' || event.event_name==='lead') && Object.keys(data).length && {platformData:data}),
+    ...(catalog && ids.length && {platformData:{content_ids:ids,content_type:'product'}}),
     actionSource:event.source === 'app' ? 'app' : 'web',
     ...(event.value_cents != null && {value:event.value_cents/100}),
     ...(event.currency && {currency:event.currency}),
     ...(sourceUrl && {sourceUrl}),...(campaign && {campaign:{name:campaign}}),
-    ...(event.items.length && {items:event.items.map(i=>({id:i.sku ?? i.item_id,quantity:i.quantity,
-      ...(i.price_cents != null && {price:i.price_cents/100})}))}),
+    ...(items.length && {items}),
     user:{...user,...(Object.keys(clickIds).length && {clickIds})},
   }
 }

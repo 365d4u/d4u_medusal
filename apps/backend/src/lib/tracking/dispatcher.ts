@@ -7,7 +7,7 @@ import { submittedCardContact } from '../../modules/customization/card-contact'
 import { invoiceOrderSnapshot } from '../invoices'
 import { Quarantine } from '../notification-scan'
 import { purchaseEventId } from './authoritative'
-import { isServerPurchase, MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { isGa4Conversion, MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 import { Ga4MpTrackingAdapter } from './ga4-mp'
 import { ZernioTrackingAdapter } from './zernio'
 
@@ -76,11 +76,13 @@ export class TrackingDispatcher {
   // token cannot finalize a newer attempt. Replay claims the same row atomically.
   private async claim(id?: string) {
     const token = randomUUID()
-    // With only a purchase subscriber running, leave all other rows available
-    // for Zernio when it resumes. Apply this to explicit replay as well.
-    const subscription = this.adapters.every(a=>a.subscription==='server_purchase')
-      ? `AND source='server' AND (event_name='purchase' OR (event_name='custom_payment_received'
-          AND coalesce(payload_json->'metadata'->>'payment_card_id','')<>''))` : ''
+    // GA-only dispatch and replay leave Store events and manual custom
+    // payments (including their refunds) available for Zernio when it resumes.
+    const subscription = this.adapters.every(a=>a.subscription==='ga4_conversions')
+      ? `AND source='server' AND (event_name IN ('purchase','complete_registration')
+          OR (event_name='order_refunded' AND order_type IN ('standard','invoice'))
+          OR (event_name IN ('custom_payment_received','order_refunded')
+            AND coalesce(payload_json->'metadata'->>'payment_card_id','')<>''))` : ''
     const filter = id ? `id=$2 AND status IN ('failed','partial_failed','skipped_dry_run')
         AND (lease_token IS NULL OR next_retry_at<=now())
         AND (next_retry_at IS NULL OR next_retry_at<=now() OR NOT EXISTS (
@@ -96,9 +98,9 @@ export class TrackingDispatcher {
   }
 
   private async deliver(row: Claimed) {
-    const previous = await this.db.query(`SELECT adapter,mode FROM d4u_tracking_delivery_log
+    const previous = await this.db.query(`SELECT adapter,mode,status FROM d4u_tracking_delivery_log
       WHERE outbox_event_id=$1 AND status IN ('sent','not_supported_by_platform')`,[row.id])
-    const pending = this.adapters.filter(a=>(!a.subscription || isServerPurchase(row.payload_json)) &&
+    const pending = this.adapters.filter(a=>(!a.subscription || isGa4Conversion(row.payload_json)) &&
       !previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode))
     let blocked: Delivery | undefined
     // Preserve receipt binding checks on payment links. A GA-only retry on a
@@ -122,9 +124,12 @@ export class TrackingDispatcher {
       return {...delivery,adapter,duration:Date.now()-start}
     }))
     const failed = attempts.filter(a=>a.status==='failed' || a.status==='partial_failed')
-    const someSent = previous.rows.length || attempts.some(a=>a.status==='sent' || a.status==='partial_failed')
+    // An unsupported destination is terminal for that adapter only. Keep a
+    // Zernio-only dry run replayable even when GA skips a manual refund.
+    const sentNow = attempts.some(a=>a.status==='sent' || a.status==='partial_failed')
+    const someSent = sentNow || previous.rows.some(p=>p.status==='sent')
     const status: TrackingOutboxStatus = failed.length ? (someSent ? 'partial_failed' : 'failed') :
-      attempts.length && attempts.every(a=>a.status==='skipped_dry_run') ? 'skipped_dry_run' : 'sent'
+      !sentNow && attempts.some(a=>a.status==='skipped_dry_run') ? 'skipped_dry_run' : 'sent'
     const retry = failed.some(a=>a.retry) && row.retry_count < row.max_retries
     const delay = Math.min(MAX_TRACKING_BACKOFF_MS,
       Math.max(30000 * 2 ** row.retry_count,...failed.map(a=>Math.ceil(a.retryAfterMs || 0))))

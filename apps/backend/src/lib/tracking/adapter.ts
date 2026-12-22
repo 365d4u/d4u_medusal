@@ -29,14 +29,15 @@ export interface TrackingDestinationAdapter {
   readonly mode: TrackingMode
   readonly enabled: boolean
   /** A missing subscription retains Zernio's catch-all behaviour. */
-  readonly subscription?: 'server_purchase'
+  readonly subscription?: 'ga4_conversions'
   readonly testCodeConfigured?: boolean
   readonly warnings?: readonly string[]
   deliver(event: StandardTrackingEvent, identity: Identity): Promise<Delivery>
 }
 
-export function isServerPurchase(event: StandardTrackingEvent) {
-  return event.source==='server' && (event.event_name==='purchase' ||
+export function isGa4Conversion(event: StandardTrackingEvent) {
+  return event.source==='server' && (event.event_name==='complete_registration' ||
+    event.event_name==='purchase' || event.event_name==='order_refunded' ||
     (event.event_name==='custom_payment_received' && !!event.metadata.payment_card_id))
 }
 

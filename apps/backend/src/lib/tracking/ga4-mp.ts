@@ -1,11 +1,14 @@
+/// <reference lib="es2022.intl" />
 import { createHash } from 'node:crypto'
 import { isGaClientId, isGaSessionId, TRACKING_MODES,
   type StandardTrackingEvent, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
-import { isServerPurchase, prodAllowed, retryAfter, storefrontOrigin,
+import { isGa4Conversion, prodAllowed, retryAfter, storefrontOrigin,
   type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { purchasePrefixes } from './authoritative'
 
 const collect = 'https://www.google-analytics.com/mp/collect'
 const debug = 'https://www.google-analytics.com/debug/mp/collect'
+const currencies = new Set(Intl.supportedValuesOf('currency'))
 
 export function ga4MpConfig(env: NodeJS.ProcessEnv = process.env) {
   const enabled = env.ANALYTICS_GA4_MP_ENABLED==='true'
@@ -49,28 +52,58 @@ function digest(id: string) {
   return createHash('sha256').update(id).digest()
 }
 
-function purchaseBody(event: StandardTrackingEvent, identity: Identity) {
-  const {currency,value_cents,event_id,order_type,attribution} = event
-  if (!event_id || !currency || !/^[a-z]{3}$/i.test(currency) ||
-      value_cents==null || !Number.isSafeInteger(value_cents) || value_cents<=0) return
+function transactionId(id: string) {
+  return /^(?:(?:std|inv)_pay_(?:pay_)?[a-zA-Z0-9]{1,80}|cst_pay_tr_[a-f0-9-]{1,36})$/.test(id) &&
+    !/_\d{7,}$/.test(id) ? id : digest(id).toString('hex')
+}
+
+function clientContext(event: StandardTrackingEvent, identity: Identity, receipt: string) {
+  const {order_type,attribution} = event
+  const registration = event.event_name==='complete_registration'
+  const refund = event.event_name==='order_refunded'
   // Invoice recipients and card owners may be different from the payer. Never
   // stitch their browser or customer identifiers onto a payment link receipt.
-  const isolated = order_type!=='standard' || event.payment_stage==='invoice_full' || identity.verifiedCardPayer
+  const isolated = !registration && (order_type!=='standard' || event.payment_stage==='invoice_full' || identity.verifiedCardPayer)
   const touches = isolated ? [] : [attribution.last_touch,attribution.first_touch]
   const touch = touches.find(t=>isGaClientId(t?.ga_client_id))
   const seed = !isolated && (attribution.anonymous_id || identity.externalId)
-  const hash = digest(seed || event_id)
+  const hash = digest(seed || receipt)
   const client_id = touch?.ga_client_id ?? (hash.readUInt32BE(0)+'.'+hash.readUInt32BE(4))
-  // Never combine a client with a session from a different touch.
-  const session = touch ? touch.ga_session_id : touches.find(t=>isGaSessionId(t?.ga_session_id))?.ga_session_id
+  // Registration requires a matching client. Retain the legacy session-only
+  // purchase fallback, and never attach a past checkout session to a refund.
+  const session = !touch && !registration && !refund
+    ? touches.find(t=>isGaSessionId(t?.ga_session_id))?.ga_session_id : touch?.ga_session_id
   const time = Date.parse(event.event_time)
   const age = Date.now()-time
+  const body = {client_id,...(age>=0 && age<=72*3600_000 && {timestamp_micros:time*1000})}
+  const engagement = {engagement_time_msec:1,...(!refund && isGaSessionId(session) && {session_id:Number(session)})}
+  return {body,engagement}
+}
+
+function conversionBody(event: StandardTrackingEvent, identity: Identity) {
+  const {currency,value_cents,event_id,order_type,metadata} = event
+  if (!event_id) return
+  const refund = event.event_name==='order_refunded'
+  const receipt = refund ? metadata.original_event_id : event_id
+  // recordReceipt pairs refunds with the capture/tranche, never the order ID.
+  if (refund) {
+    const prefix = order_type && purchasePrefixes[order_type]
+    if (!prefix || typeof receipt!=='string' || !receipt.startsWith(prefix) || !receipt.slice(prefix.length).trim()) return
+  }
+  const {body,engagement} = clientContext(event,identity,receipt)
+  if (event.event_name==='complete_registration') {
+    const method = ['email_otp','google','apple','password'].includes(metadata.method) ? metadata.method : 'unknown'
+    return {...body,events:[{name:'sign_up',params:{...engagement,method}}]}
+  }
+  if (!currency || !/^[a-z]{3}$/i.test(currency) || !currencies.has(currency.toUpperCase()) ||
+      value_cents==null || !Number.isSafeInteger(value_cents) || value_cents<=0) return
   const value = value_cents/100
+  const params = {...engagement,transaction_id:transactionId(receipt),currency:currency.toUpperCase(),value}
+  // Native lines describe the full order even for partial refunds. Custom
+  // allocations also lack refunded quantities, so report only the amount.
+  if (refund) return {...body,events:[{name:'refund',params}]}
   // Use only server receipt IDs and catalog identifiers. A custom SKU, order
   // title, or invoice description can be free text, including a person's name.
-  const transaction_id = /^(?:(?:std|inv)_pay_(?:pay_)?[a-zA-Z0-9]{1,80}|cst_pay_tr_[a-f0-9-]{1,36})$/.test(event_id) &&
-    !/_\d{7,}$/.test(event_id)
-    ? event_id : digest(event_id).toString('hex')
   const item_name = order_type==='custom' ? 'Custom order' : order_type==='invoice' ? 'Invoice' : 'Product'
   const items = event.items.map(({item_id,quantity,price_cents})=>{
     const catalogId = order_type!=='custom' && /^(variant|ordli|item)_[A-Za-z0-9]{1,80}$/.test(item_id) && !/_\d{7,}$/.test(item_id)
@@ -80,14 +113,12 @@ function purchaseBody(event: StandardTrackingEvent, identity: Identity) {
   if (items.some(item=>!Number.isSafeInteger(item.quantity) || item.quantity<=0 ||
       (item.price!=null && (!Number.isFinite(item.price) || item.price<0)))) return
   if (!items.length) items.push({item_id:'receipt',item_name,quantity:1,price:value})
-  return {client_id,...(age>=0 && age<=72*3600_000 && {timestamp_micros:time*1000}),
-    events:[{name:'purchase',params:{transaction_id,currency:currency.toUpperCase(),value,engagement_time_msec:1,
-      ...(isGaSessionId(session) && {session_id:Number(session)}),items}}]}
+  return {...body,events:[{name:'purchase',params:{...params,items}}]}
 }
 
 export class Ga4MpTrackingAdapter implements TrackingDestinationAdapter {
   readonly name = 'ga4_mp'
-  readonly subscription = 'server_purchase'
+  readonly subscription = 'ga4_conversions'
   readonly mode: TrackingMode
   readonly enabled: boolean
   get warnings() { return this.enabled ? this.config.errors : [] }
@@ -95,7 +126,7 @@ export class Ga4MpTrackingAdapter implements TrackingDestinationAdapter {
     const {enabled,mode,measurementId,missingEnv,errors} = this.config
     const status = !enabled ? (missingEnv.length>1 ? 'unconfigured' : 'disabled') :
       errors.length ? 'unconfigured' : mode==='production' ? 'active' : mode
-    return {key:this.name,enabled,mode,status,implemented:true,missing_env:missingEnv,supported_events:['purchase'],
+    return {key:this.name,enabled,mode,status,implemented:true,missing_env:missingEnv,supported_events:['purchase','sign_up','refund'],
       ...(measurementId && {measurement_id:measurementId})}
   }
   constructor(private readonly config = ga4MpConfig(), private readonly send: typeof fetch = fetch) {
@@ -105,10 +136,14 @@ export class Ga4MpTrackingAdapter implements TrackingDestinationAdapter {
 
   async deliver(event: StandardTrackingEvent, identity: Identity = {}): Promise<Delivery> {
     const {enabled,mode,errors,requestUrl} = this.config
-    if (!enabled || !isServerPurchase(event)) return {status:'not_supported_by_platform',request:{}}
+    // Refunds inherit payment_card_id from the original tranche. Manual
+    // tranches have no GA purchase, so only Zernio may reverse them.
+    if (!enabled || !isGa4Conversion(event) ||
+        (event.event_name==='order_refunded' && event.order_type==='custom' && !event.metadata.payment_card_id))
+      return {status:'not_supported_by_platform',request:{}}
     if (errors.length) return {status:'failed',request:{},error:errors.join(', '),retry:false}
-    const body = purchaseBody(event,identity)
-    if (!body) return {status:'failed',request:{},error:'Invalid GA4 purchase receipt',retry:false}
+    const body = conversionBody(event,identity)
+    if (!body) return {status:'failed',request:{},error:'Invalid GA4 conversion',retry:false}
     const [{name,params}] = body.events
     const request = {method:'POST',path:mode==='test' ? '/debug/mp/collect' : '/mp/collect',
       body:{...body,client_id:'[redacted]',events:[{name,params:{...params,...(params.session_id && {session_id:'[redacted]'})}}]}}

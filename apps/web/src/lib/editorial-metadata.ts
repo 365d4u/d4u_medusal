@@ -1,6 +1,12 @@
 import type { Metadata } from 'next'
+import {
+  DEFAULT_BRAND_OG_IMAGE_ALT,
+  DEFAULT_BRAND_OG_IMAGE_URL,
+  SITE_NAME,
+  SITE_ORIGIN,
+} from './seo-metadata.ts'
 
-export const SITE_ORIGIN = 'https://www.365d4u.com'
+export { SITE_ORIGIN }
 
 export interface EditorialMetadataInput {
   path: `/${string}`
@@ -20,6 +26,11 @@ export function buildEditorialMetadata({
   type = 'website',
 }: EditorialMetadataInput): Metadata {
   const canonicalUrl = `${SITE_ORIGIN}${path}`
+  const socialTitle = `${title} | ${SITE_NAME}`
+  const ogImage = {
+    url: DEFAULT_BRAND_OG_IMAGE_URL,
+    alt: DEFAULT_BRAND_OG_IMAGE_ALT,
+  }
   return {
     title,
     description,
@@ -27,11 +38,18 @@ export function buildEditorialMetadata({
       canonical: canonicalUrl,
     },
     openGraph: {
-      title: `${title} | 365D4U`,
+      title: socialTitle,
       description,
       url: canonicalUrl,
-      siteName: '365D4U',
+      siteName: SITE_NAME,
       type,
+      images: [ogImage],
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: socialTitle,
+      description,
+      images: [ogImage],
     },
   }
 }

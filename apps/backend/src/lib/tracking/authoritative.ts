@@ -41,13 +41,13 @@ type Receipt = {
   items: TrackingItem[]
   metadata: Record<string,string>
 }
-const prefixes = {standard:'std_pay_',invoice:'inv_pay_',custom:'cst_pay_'}
+export const purchasePrefixes = {standard:'std_pay_',invoice:'inv_pay_',custom:'cst_pay_'} as const
 // Payment allocation generates tr_<UUIDv4>. Its digit runs can coincidentally
 // match the free-text card-number filter. Keep the exact ID for receipt deduplication.
 const trancheId = /^tr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 export function purchaseEventId(type: TrackingOrderType, id: string) {
-  if (type === 'custom' && typeof id === 'string' && trancheId.test(id)) return prefixes.custom + id
-  return prefixes[type] + trackingId(id)
+  if (type === 'custom' && typeof id === 'string' && trancheId.test(id)) return purchasePrefixes.custom + id
+  return purchasePrefixes[type] + trackingId(id)
 }
 
 // Bound receipt replays to Meta's browser / server deduplication window.
@@ -84,9 +84,10 @@ export async function customReceipt(db: TrackingDatabase, order: CustomOrderRefe
       ...(input.card_no && {payment_card_no:input.card_no})}})
 }
 
-export async function registration(db: TrackingDatabase, id: string) {
+export type RegistrationMethod = 'email_otp' | 'google'
+export async function registration(db: TrackingDatabase, id: string, method?: RegistrationMethod) {
   const target = {entity_type:'customer' as const,entity_id:id,customer_id:id}
   return enqueue(db,target,{event_id:'cust_reg_'+trackingId(id),event_name:'complete_registration',source:'server',
     event_time:new Date().toISOString(),order_type:null,payment_stage:null,currency:null,value_cents:null,items:[],
-    attribution:snapshot(await attribution(db,'customer',id)),metadata:{}})
+    attribution:snapshot(await attribution(db,'customer',id)),metadata:method ? {method} : {}})
 }

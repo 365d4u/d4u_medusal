@@ -3,6 +3,7 @@ import type { Metadata } from 'next'
 import { notFound, permanentRedirect } from 'next/navigation'
 import { CatalogBrowseView } from '@/components/catalog/CatalogBrowseView'
 import {
+  DEFAULT_SHOP_PAGE_SIZE,
   fetchCatalogBrowse,
   fetchCategoryIndex,
   fetchShopFacets,
@@ -10,6 +11,10 @@ import {
   resolveCategoryRoute,
 } from '@/lib/catalog-api'
 import { appendPreservedQueryParams } from '@/lib/custom-taxonomy-map'
+import {
+  buildStorefrontPageMetadata,
+  selectCategoryOgImage,
+} from '@/lib/seo-metadata'
 
 export const dynamic = 'force-dynamic'
 
@@ -37,6 +42,20 @@ const CATEGORY_DESCRIPTIONS: Record<string, string> = {
  */
 const loadCachedCategoryIndex = cache(() => fetchCategoryIndex())
 
+const loadCachedDefaultCategoryBrowse = cache((categoryId: string) =>
+  loadCachedCategoryIndex().then((categoryIndex) =>
+    fetchCatalogBrowse(
+      {
+        sort: 'menu_order',
+        page: 1,
+        limit: DEFAULT_SHOP_PAGE_SIZE,
+        category: categoryId,
+      },
+      { categoryIndex }
+    )
+  )
+)
+
 export async function generateMetadata({
   params,
 }: CategoryPageProps): Promise<Metadata> {
@@ -45,19 +64,28 @@ export async function generateMetadata({
   const resolution = resolveCategoryRoute(slug, index)
 
   if (resolution.kind !== 'match') {
-    return { title: 'Category | 365D4U' }
+    return { title: 'Category' }
   }
 
   const { node } = resolution
-  return {
-    title: `${node.name} | 365D4U`,
-    description:
-      CATEGORY_DESCRIPTIONS[node.handle] ??
-      `Shop ${node.name} custom fine jewelry from 365D4U — VVS moissanite, solid 14K/18K gold, and 1.5-year free warranty.`,
-    alternates: {
-      canonical: node.href,
-    },
-  }
+  const rootHandle = node.pathSegments[0]
+  const description =
+    CATEGORY_DESCRIPTIONS[node.handle] ??
+    CATEGORY_DESCRIPTIONS[rootHandle] ??
+    `Shop ${node.name} custom fine jewelry from 365D4U — VVS moissanite, solid 14K/18K gold, and 1.5-year free warranty.`
+  const previewBrowse = await loadCachedDefaultCategoryBrowse(node.id).catch(
+    () => null
+  )
+  const ogImageUrl = selectCategoryOgImage(previewBrowse?.products ?? [])
+
+  return buildStorefrontPageMetadata({
+    title: node.name,
+    ogTitle: `${node.name} | 365D4U`,
+    description,
+    canonicalPath: node.href as `/${string}`,
+    imageUrl: ogImageUrl,
+    imageAlt: `${node.name} — 365D4U Fine Jewelry`,
+  })
 }
 
 export default async function ProductCategoryPage({
@@ -85,8 +113,19 @@ export default async function ProductCategoryPage({
     category: node.id,
   }
 
+  const isDefaultCategoryBrowse =
+    !effectiveParams.q &&
+    !effectiveParams.tag &&
+    !effectiveParams.collection &&
+    !effectiveParams.feed &&
+    effectiveParams.sort === 'menu_order' &&
+    effectiveParams.page === 1 &&
+    effectiveParams.limit === DEFAULT_SHOP_PAGE_SIZE
+
   const [result, facets] = await Promise.all([
-    fetchCatalogBrowse(effectiveParams, { categoryIndex }),
+    isDefaultCategoryBrowse
+      ? loadCachedDefaultCategoryBrowse(node.id)
+      : fetchCatalogBrowse(effectiveParams, { categoryIndex }),
     fetchShopFacets({ categoryIndex }),
   ])
 

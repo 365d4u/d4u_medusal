@@ -57,6 +57,33 @@ test('test mode sends exactly the v2 fields and hashes identities and click IDs 
   }}]})
   expect(JSON.stringify(result)).not.toMatch(/secret-code|private-key|example.test|5550111|cus_123|browser|gclick|meta-click|tt-click|v-id/)
 })
+test.each(['view_item','add_to_cart','begin_checkout','add_to_wishlist','purchase'] as const)(
+  '%s sends the same product content IDs and item references even when optional SKUs are dropped',async event_name=>{
+    const {adapter,calls} = setup(testEnv)
+    const purchase = event_name==='purchase'
+    await adapter.deliver({...event,event_name,source:purchase?'server':'web',
+      order_type:purchase?'standard':null,payment_stage:purchase?'standard_full':null,
+      metadata:{product_id:'prod_42'},items:[
+        {item_id:'variant_42',sku:'WP-1',quantity:2,price_cents:5999},
+        {item_id:'variant_43',quantity:1},
+        {item_id:'secret_bad',sku:'buyer@example.test',quantity:1},
+      ]},identity)
+    expect(calls[0].body.events[0]).toMatchObject({
+      platformData:{content_type:'product',content_ids:['variant_42','variant_43']},
+      items:[{id:'variant_42',quantity:2,price:59.99},{id:'variant_43',quantity:1}],
+    })
+    expect(JSON.stringify(calls[0].body.events[0].items)).not.toMatch(/secret|WP-|buyer/)
+  })
+
+test('custom views preserve the parent ID and invoice purchases preserve their separate SKU',async ()=>{
+  const {adapter,calls} = setup(testEnv)
+  await adapter.deliver({...event,event_name:'view_item',source:'web',order_type:null,payment_stage:null,
+    metadata:{product_id:'prod_design',page_type:'pdp_custom'},items:[{item_id:'prod_design',quantity:1}]},identity)
+  expect(calls[0].body.events[0].platformData).toEqual({content_type:'product',content_ids:['prod_design']})
+  await adapter.deliver({...event,event_name:'purchase',order_type:'invoice',payment_stage:'invoice_full'},identity)
+  expect(calls[1].body.events[0].items[0].id).toBe('R01')
+})
+
 test('profile routing omits destinations and uses the original click time for app events',async ()=>{
   for (const ids of [undefined,'  ']) {
     const {adapter,calls} = setup({...testEnv,ANALYTICS_ZERNIO_DESTINATION_IDS:ids,ANALYTICS_ZERNIO_API_BASE_URL:'https://proxy.test/api/'})

@@ -13,21 +13,22 @@ import {
 import { VerifiedReviewsIsland } from '@/components/storefront/VerifiedReviewsIsland'
 import { VideoShowcaseSection } from '@/components/storefront/VideoShowcaseSection'
 import { WhatsHotShowcase } from '@/components/storefront/WhatsHotShowcase'
+import { buildStorefrontPageMetadata } from '@/lib/seo-metadata'
 import { fetchHomepageData } from '@/lib/storefront-api'
 
 export const dynamic = 'force-dynamic'
 
-export const metadata: Metadata = {
-  title: '365D4U | Custom Fine Jewelry & Iced Out Chains',
+export const metadata: Metadata = buildStorefrontPageMetadata({
+  title: {
+    absolute: '365D4U | Custom Fine Jewelry & Iced Out Chains',
+  },
+  ogTitle: '365D4U | Custom Fine Jewelry & Iced Out Chains',
   description:
     'Shop custom fine jewelry, VVS moissanite & 14K/18K gold chains, custom pendants, signature designs, and ready-to-ship drops with 1.5 years free warranty.',
-  openGraph: {
-    title: '365D4U | Custom Fine Jewelry & Iced Out Chains',
-    description:
-      'Bespoke fine jewelry crafted to order — chains, custom pendants, signature designs, and verified client reviews.',
-    type: 'website',
-  },
-}
+  ogDescription:
+    'Bespoke fine jewelry crafted to order — chains, custom pendants, signature designs, and verified client reviews.',
+  canonicalPath: '/',
+})
 
 function ReviewsSkeleton() {
   return (

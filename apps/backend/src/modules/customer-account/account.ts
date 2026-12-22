@@ -1,4 +1,4 @@
-import { bestEffort, registration } from '../../lib/tracking/authoritative'
+import { bestEffort, registration, type RegistrationMethod } from '../../lib/tracking/authoritative'
 import { inheritRegistrationAttribution } from '../tracking/service'
 import { createHmac, randomUUID } from 'node:crypto'
 import type { Connection } from '../customization/store'
@@ -32,12 +32,12 @@ export interface AccountDependencies {
   readChats?: typeof chatHistory
   studioOrders?: typeof flowStudioOrders
   studioOrderDetail?: typeof flowStudioOrderDetail
-  onRegistered?: (id: string) => Promise<unknown>
+  onRegistered?: (id: string, method: RegistrationMethod) => Promise<unknown>
 }
 
 export function accountService({ db, native, secret, mailer, google, onRegistered,
   readChats = chatHistory, studioOrders = flowStudioOrders, studioOrderDetail = flowStudioOrderDetail }: AccountDependencies) {
-  function trackRegistration(id: string, anonymousId?: string) {
+  function trackRegistration(id: string, method: RegistrationMethod, anonymousId?: string) {
     if (!onRegistered) return
     bestEffort(async ()=>{
       if (anonymousId) {
@@ -46,7 +46,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
         try { await db.run(work=>inheritRegistrationAttribution(work,anonymousId,id)) }
         catch { console.warn('Registration attribution inheritance failed') }
       }
-      await onRegistered(id)
+      await onRegistered(id,method)
     })
   }
   const drain = (batchSize: number) => drainAuthMailOutbox(db,secret,mailer,native.exists,batchSize)
@@ -143,7 +143,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
         await work.lock('customer:' + customer.id)
         await verifyMailbox(work,native,customer.id)
         const session = await work.transaction(tx => newSession(tx,native,customer.id,input.device_label,deviceHash(secret,input.device_id)))
-        if (first) trackRegistration(customer.id,input.anonymous_id)
+        if (first) trackRegistration(customer.id,'email_otp',input.anonymous_id)
         return session
       })
     },
@@ -212,7 +212,7 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
             VALUES($1,$2,'google',$3,$4)`, [randomUUID(),id,subject,email])
           return newSession(tx,native,id,input.device_label,deviceHash(secret,input.device_id))
         })
-        if (!rows.length && first) trackRegistration(id,input.anonymous_id)
+        if (!rows.length && first) trackRegistration(id,'google',input.anonymous_id)
         return session
       })
     },
@@ -320,6 +320,6 @@ export function accounts(scope: MedusaContainer) {
   if (typeof jwt !== 'string' && !Buffer.isBuffer(jwt)) throw new AccountError(503,'IDENTITY_UNAVAILABLE')
   const secret = process.env.CUSTOMER_AUTH_OTP_SECRET || createHmac('sha256',jwt).update('d4u-customer-otp-v1').digest('hex')
   return accountService({ native: medusaAccount(scope),db: accountDatabase(database(process.env.DATABASE_URL!)),
-    onRegistered:id=>registration(database(process.env.DATABASE_URL!),id),
+    onRegistered:(id,method)=>registration(database(process.env.DATABASE_URL!),id,method),
     secret, mailer: accountMailer, google: verifyGoogleToken })
 }

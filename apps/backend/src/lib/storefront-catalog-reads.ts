@@ -141,15 +141,24 @@ export async function priceBounds(db: Pool, ids: string[], currency: string, des
   return new Map<string,number>(rows.map(row=>[row.product_id,Number(row.amount)]))
 }
 
-export async function productVariants(db: Pool, productIds: string[]) {
+const feedFields = `'product_classification',v.metadata->'product_classification','is_semi',v.metadata->'is_semi',
+      'is_semi_custom',v.metadata->'is_semi_custom','pricing_mode',v.metadata->'pricing_mode',
+      'semi_full_payment_only',v.metadata->'semi_full_payment_only',
+      'semi_deposit',v.metadata->'semi_deposit','legacy',jsonb_build_object(
+        'semi_full_payment_only',v.metadata#>'{legacy,semi_full_payment_only}',
+        'is_semi_custom',v.metadata#>'{legacy,is_semi_custom}','requires_quote',v.metadata#>'{legacy,requires_quote}',
+        'is_semi',v.metadata#>'{legacy,is_semi}','semi_deposit',v.metadata#>'{legacy,semi_deposit}'),`
+
+export async function productVariants(db: Pool, productIds: string[], projection:'store'|'feed'='store') {
   const { rows } = await db.query(`SELECT v.product_id,v.id,v.title,v.sku,v.allow_backorder,v.manage_inventory,
     jsonb_build_object('requires_quote',m.requires_quote,'source_stock_status',m.source_stock_status,
+      ${projection==='feed' ? feedFields : ''}
       'sale',m.sale,'catalog_pricing',to_jsonb(cp)) AS metadata,
     ps.id AS price_set_id, ARRAY(
       SELECT jsonb_build_object('value',val.value,'option_id',val.option_id,'option',jsonb_build_object('title',o.title))
       FROM product_variant_option vo JOIN product_option_value val ON val.id=vo.option_value_id
       LEFT JOIN product_option o ON o.id=val.option_id AND o.deleted_at IS NULL
-      WHERE vo.variant_id=v.id AND val.deleted_at IS NULL
+      WHERE vo.variant_id=v.id AND val.deleted_at IS NULL ${projection==='feed' ? 'ORDER BY val.option_id,val.id' : ''}
     ) AS options
     FROM product_variant v LEFT JOIN product_variant_price_set link ON link.variant_id=v.id AND link.deleted_at IS NULL
     LEFT JOIN price_set ps ON ps.id=link.price_set_id AND ps.deleted_at IS NULL
