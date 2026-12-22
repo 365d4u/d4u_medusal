@@ -4,6 +4,7 @@ import {
 } from './attribution.ts'
 import {
   GA4_ONLY_EVENTS,
+  isContactWidgetMetadata,
   type DispatchedWebEvent,
   type Ga4AdapterConfig,
   type WebTrackingAdapter,
@@ -104,7 +105,7 @@ const SEARCH_PATH_PATTERN = /^\/search(?:\/|$)/i
 
 const ALLOWED_GA4_EVENTS = new Set<DispatchedWebEvent['event_name']>([
   ...GA4_ONLY_EVENTS,
-  'contact', 'add_payment_info',
+  'contact', 'open_contact_widget', 'add_payment_info',
   'page_view',
   'view_item',
   'search',
@@ -848,6 +849,11 @@ export function mapWebEventToGa4(
     case 'add_payment_info':
       return { name: 'add_payment_info', params: { ...baseParams, currency,
         ...(eventValue !== undefined && { value: eventValue }) } }
+    case 'open_contact_widget': {
+      if (!isContactWidgetMetadata(event.metadata)) return null
+      const { placement, action } = event.metadata
+      return { name: 'open_contact_widget', params: { ...baseParams, placement, action } }
+    }
     case 'contact': {
       const { channel, placement, product_id } = event.metadata
       return { name: 'contact', params: {

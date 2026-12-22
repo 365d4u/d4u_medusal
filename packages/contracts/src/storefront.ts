@@ -231,9 +231,9 @@ export function parseAttributionV1(value: unknown): AttributionV1 {
     for (const field of touchKeys) {
       if (input[field] === undefined) continue
       const raw = input[field]
-      if (typeof raw !== 'string' || raw.length > (field === 'landing_path' ? 1024 : 256)) invalid(field)
+      if (typeof raw !== 'string' || raw.length > (field === 'landing_path' ? 1024 : field === 'fbclid' ? 512 : 256)) invalid(field)
       const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g,'').trim()
-      if (field === 'fbclid' && !/^[a-zA-Z0-9_.-]{1,256}$/.test(raw)) invalid(field)
+      if (field === 'fbclid' && !/^[a-zA-Z0-9_.-]{1,512}$/.test(raw)) invalid(field)
       if (field === 'landing_path') {
         let decoded: string
         try { decoded = decodeURIComponent(clean) } catch { return invalid(field) }

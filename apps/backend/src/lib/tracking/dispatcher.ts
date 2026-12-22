@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { TrackingAdapterName, TrackingOutboxEvent, TrackingOutboxStatus } from '../../shared/contracts'
-import TrackingService, { type TrackingDatabase } from '../../modules/tracking/service'
+import TrackingService, { type TrackingClient, type TrackingDatabase } from '../../modules/tracking/service'
+import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { capturedSessions, receiptContact } from '../../modules/payment-shared/payment-contact'
 import { submittedCardContact } from '../../modules/customization/card-contact'
 import { invoiceOrderSnapshot } from '../invoices'
@@ -27,11 +28,20 @@ function cardPurchase(row: TrackingOutboxEvent) {
   return row.event_name==='custom_payment_received' && !!row.payload_json.metadata.payment_card_id
 }
 
+// Only called after the corresponding receipt and winning capture are verified.
+// Keep these private hints out of all public contact projections and outbox rows.
+async function payerClient(db: TrackingDatabase, session: string, type: 'payment_card'|'invoice', target: string) {
+  const {rows:[row]} = await db.query<{client?:TrackingClient}>(`SELECT contact_json->'payer_client' AS client
+    FROM d4u_payment_contact WHERE business_env=$1 AND session_id=$2 AND target_type=$3 AND target_id=$4`,
+    [businessEnvironment(),session,type,target])
+  return row?.client
+}
+
 async function cardPayer(db: TrackingDatabase, row: TrackingOutboxEvent): Promise<Identity | undefined> {
   const event = row.payload_json
   if (row.entity_type!=='custom_order' || event.source!=='server' || event.event_name!==row.event_name || event.event_id!==row.event_id ||
       event.metadata.custom_order_id!==row.entity_id) throw new Quarantine('CARD_EVENT_MISMATCH')
-  const {rows:[tranche]} = await db.query(`SELECT t.id, t.metadata_json->>'payment_intent_id' AS intent,
+  const {rows:[tranche]} = await db.query(`SELECT t.id, i.intent_no, t.metadata_json->>'payment_intent_id' AS intent,
       i.gateway_session_json->'checkout'->>'mode' AS mode, c.receipt_json->>'payment_intent_id' AS winner
     FROM d4u_custom_payment_tranche t
     JOIN d4u_custom_payment_card c ON c.id=t.payment_card_id AND c.deleted_at IS NULL
@@ -40,12 +50,14 @@ async function cardPayer(db: TrackingDatabase, row: TrackingOutboxEvent): Promis
       AND t.amount_cents=$4 AND upper(t.currency_code)=$5 AND t.deleted_at IS NULL`,
     [row.event_id,row.entity_id,event.metadata.payment_card_id,event.value_cents,event.currency])
   if (!tranche || tranche.intent!==tranche.winner) throw new Quarantine('CARD_TRANCHE_MISMATCH')
-  // Manual and pre-v1 payments have no frozen payer. Preserve their existing enrichment.
+  // Manual and pre-v1 payments may lack a frozen payer. The relay still omits device attribution.
   if (!tranche.intent) return
   const contact = await submittedCardContact(db,row.entity_id,tranche.id,null)
   if (contact.source==='unavailable' && tranche.mode!=='embedded') return
-  if (contact.source!=='payment_card_frozen') throw new Quarantine('CARD_PAYER_MISMATCH')
-  const identity: Identity = {email:contact.email,phone:contact.billing_address.phone,verifiedCardPayer:true}
+  if (contact.source!=='payment_card_frozen' || contact.payment_intent_id!==tranche.intent)
+    throw new Quarantine('CARD_PAYER_MISMATCH')
+  const identity: Identity = {email:contact.email,phone:contact.billing_address.phone,verifiedCardPayer:true,
+    payerClient:await payerClient(db,tranche.intent_no,'payment_card',event.metadata.payment_card_id)}
   applyBillingAddress(identity,contact.billing_address)
   return identity
 }
@@ -61,8 +73,9 @@ async function invoicePayer(scope: MedusaContainer, db: TrackingDatabase, row: T
       purchaseEventId('invoice',captures[0].id)!==row.event_id)
     throw new Quarantine('INVOICE_CAPTURE_MISMATCH')
   // An invoice recipient need not be the payer. Never merge their identities.
-  const {order:payer} = await receiptContact(db,order)
-  const identity: Identity = {email:payer.email,phone:payer.billing_address.phone}
+  const {order:payer,session_id} = await receiptContact(db,order)
+  const identity: Identity = {email:payer.email,phone:payer.billing_address.phone,
+    payerClient:await payerClient(db,session_id,'invoice',row.entity_id)}
   applyBillingAddress(identity,payer.billing_address)
   return identity
 }

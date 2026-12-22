@@ -2,6 +2,7 @@ import { BlockList, isIP } from 'node:net'
 import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId } from '../../../../packages/contracts/src/invoice-token.ts'
 import {
   isExactJsonContentType,
+  visitorHeaders,
   MAX_BFF_JSON_BODY_BYTES,
   MAX_UPSTREAM_PROXY_RESPONSE_BYTES,
   readBoundedText,
@@ -534,7 +535,7 @@ export async function proxyInvoicePayment(
 
   const upstream = await fetchMedusaAnonymousInvoice(
     `/store/invoices/by-token/${encodeURIComponent(token)}/payment`,
-    { method: 'POST', body },
+    { method: 'POST', body, extraHeaders: visitorHeaders(request, options.env) },
     options
   )
   if (!upstream.ok) return upstream.response

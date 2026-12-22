@@ -1,3 +1,4 @@
+import { visitorIp, visitorUserAgent } from '../../../../packages/contracts/src/tracking-client.ts'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   readBoundedJson,
@@ -1082,26 +1083,41 @@ export function isSessionAuth401(
   return message === 'Unauthorized'
 }
 
+// Ingress must overwrite these headers. Only opt into Cloudflare on trusted deployments.
+export function visitorHeaders(
+  request: Request,
+  env: Record<string, string | undefined> = process.env
+): Record<string, string> {
+  const ip = visitorIp(
+    env.TRUST_CF_CONNECTING_IP === 'true' && request.headers.get('cf-connecting-ip'),
+    request.headers.get('x-forwarded-for'),
+    request.headers.get('x-real-ip')
+  )
+  const ua = visitorUserAgent(request.headers.get('user-agent'))
+  return {
+    ...(ip && { 'x-forwarded-for': ip }),
+    ...(ua && { 'user-agent': ua }),
+  }
+}
+
 export function buildForwardedClientHeaders(
   request: Request,
-  extra: Record<string, string> = {}
+  extra: Record<string, string> = {},
+  env: Record<string, string | undefined> = process.env
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...extra,
+    ...visitorHeaders(request, env),
   }
-  const forwardedFor = request.headers.get('x-forwarded-for')?.trim()
-  if (forwardedFor) {
-    headers['x-forwarded-for'] = forwardedFor
+  // Preserve valid downstream proxy hops for the account rate limiter's right-to-left walk.
+  const chain = request.headers.get('x-forwarded-for')?.split(',').map(ip => visitorIp(ip)).filter(Boolean)
+  if (chain?.length) {
+    const first = headers['x-forwarded-for']
+    headers['x-forwarded-for'] = (first && first !== chain[0] ? [first, ...chain] : chain).join(', ')
   }
-  const realIp = request.headers.get('x-real-ip')?.trim()
-  if (realIp) {
-    headers['x-real-ip'] = realIp
-  }
-  const userAgent = request.headers.get('user-agent')?.trim()
-  if (userAgent) {
-    headers['user-agent'] = userAgent
-  }
+  const realIp = visitorIp(request.headers.get('x-real-ip'))
+  if (realIp) headers['x-real-ip'] = realIp
   return headers
 }
 
@@ -1464,7 +1480,7 @@ export async function executeAuthenticatedMedusa(
         ? { 'Content-Type': 'application/json' }
         : {}),
       ...(options.extraUpstreamHeaders ?? {}),
-    })
+    }, options.env)
 
     const upstreamRes = await fetchUpstreamJsonWithTimeout(
       fetchImpl,
@@ -1684,7 +1700,7 @@ export async function handlePublicAuthIssue(
         headers: buildForwardedClientHeaders(request, {
           'Content-Type': 'application/json',
           'x-publishable-api-key': publishableKey,
-        }),
+        }, runtime.env),
         body: JSON.stringify({
           ...parsedBody.body,
           device_id: deviceId,

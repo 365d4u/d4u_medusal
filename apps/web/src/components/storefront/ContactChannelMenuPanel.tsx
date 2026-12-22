@@ -146,6 +146,7 @@ export interface ContactChannelMenuPanelProps {
   style?: CSSProperties
   className?: string
   onChannelSelect?: (channel: ContactChannelDefinition) => void
+  onMoreOptionsClick?: () => void
   onNavigateLinkClick?: () => void
   onClickCapture?: MouseEventHandler<HTMLDivElement>
 }
@@ -176,6 +177,7 @@ export function ContactChannelMenuPanel({
   style,
   className = '',
   onChannelSelect,
+  onMoreOptionsClick,
   onNavigateLinkClick,
   onClickCapture,
 }: ContactChannelMenuPanelProps) {
@@ -463,7 +465,10 @@ export function ContactChannelMenuPanel({
           href="/contact"
           prefetch={false}
           tabIndex={tabIndex}
-          onClick={() => onNavigateLinkClick?.()}
+          onClick={() => {
+            if (quickEntries.length > 0) onMoreOptionsClick?.()
+            onNavigateLinkClick?.()
+          }}
           data-contact-channel-more-options="true"
           data-testid={`${testIdPrefix}-more-options`}
           className={`group flex items-center justify-between gap-3 bg-white px-5 ${

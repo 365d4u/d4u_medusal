@@ -3,7 +3,7 @@ import { parseMajorToCents } from '../format.ts'
 import { isSensitiveTrackingValue, sanitizeFreeTextValue } from './attribution.ts'
 import { track, type TrackDispatchOptions } from './dispatcher.ts'
 import { safeShippingTier } from './ga4.ts'
-import type { ContactChannel, DispatchedWebEvent, TrackingItem, WebTrackingItem } from './types.ts'
+import type { ContactChannel, ContactWidgetAction, DispatchedWebEvent, TrackingItem, WebTrackingItem } from './types.ts'
 
 export const MAX_SEARCH_QUERY_CHARS = 120
 const MAX_PENDING_SEARCH_QUEUE = 8
@@ -403,6 +403,13 @@ export function trackContact(input: ContactInput, options?: TrackDispatchOptions
       product_id: input.productId, product_handle: input.productHandle,
     },
   }, options)
+}
+
+export function trackOpenContactWidget(action: ContactWidgetAction) {
+  return track({
+    event_name: 'open_contact_widget',
+    metadata: { placement: 'floating_contact_widget', action },
+  })
 }
 
 export function trackNewsletterSignup() {

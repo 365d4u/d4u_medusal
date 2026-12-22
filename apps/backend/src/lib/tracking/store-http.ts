@@ -1,7 +1,7 @@
-import { isIP } from 'node:net'
+import { trackingClient } from './client'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { isPaymentLinkSubmission, parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
-import TrackingService, { attribution, sessionSource, snapshot, storeLastTouch, type TrackingClient, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
+import TrackingService, { attribution, sessionSource, snapshot, storeLastTouch, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
 import { accountIp, requestLimiter } from '../account-rate-limit'
 import { AccountError } from '../../modules/customer-account/errors'
 
@@ -27,15 +27,6 @@ function store(run: (req: MedusaRequest,res: MedusaResponse,actor?: string)=>Pro
       res.status(400).json({code:'INVALID_TRACKING_INPUT'})
     }
   }
-}
-
-// These are delivery hints, never used for authentication or rate limiting.
-function trackingClient(req: MedusaRequest): TrackingClient {
-  const candidates = [req.headers?.['x-forwarded-for'],req.headers?.['x-real-ip'],req.ip]
-  const ip = candidates.flatMap(value=>String(value ?? '').split(','))
-    .map(value=>value.trim()).find(value=>!value.includes('%') && isIP(value))
-  const ua = req.headers?.['user-agent']?.replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim().slice(0,512)
-  return {...(ip && {client_ip_address:ip}),...(ua && {client_user_agent:ua})}
 }
 
 export const storeAttribution = store(async (req,res,actor)=>{
@@ -65,7 +56,7 @@ export const storeAttribution = store(async (req,res,actor)=>{
   const client = trackingClient(req)
   const record = await service.merge(target,{
     ...input,first_touch,
-    last_touch:last || (target.entity_type==='session' && Object.keys(client).length)
+    last_touch:last || (target.entity_type!=='customer' && Object.keys(client).length)
       ? {...last,...client} : undefined,
     zernio_visitor_id:session?.zernio_visitor_id ?? input.zernio_visitor_id,
   })
@@ -88,7 +79,7 @@ async function resolveViewedCard(db: TrackingDatabase, metadata: Record<string,s
 
 export const storeEvent = store(async (req,res,actor)=>{
   const event = parseStoreTrackingEvent(req.body)
-  const allowed = (process.env.ANALYTICS_STORE_OUTBOX_EVENTS ?? 'contact,lead,add_to_cart,begin_checkout,add_payment_info,payment_card_viewed')
+  const allowed = (process.env.ANALYTICS_STORE_OUTBOX_EVENTS ?? 'contact,open_contact_widget,lead,add_to_cart,begin_checkout,add_payment_info,payment_card_viewed')
     .split(',').map(name=>name.trim())
   let queued = false
   if (allowed.includes(event.event_name)) {
