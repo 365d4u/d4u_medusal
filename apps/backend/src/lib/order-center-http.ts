@@ -8,7 +8,7 @@ import { readOrderCenter } from '../modules/customization/order-center'
 import { executeOrderCommand } from '../workflows/order-center'
 import { CustomizationError, type Actor } from '../modules/customization/store'
 import { crmPrincipal } from './crm-integration-auth'
-import { currentStaffGrant, financeGrant, type StaffGrant } from './staff-access'
+import { authorizedOrderKinds, currentStaffGrant, financeGrant, type StaffGrant } from './staff-access'
 
 type Request = AuthenticatedMedusaRequest & { staff_grant?: StaffGrant }
 type Area = 'store' | 'admin'
@@ -22,8 +22,7 @@ export async function orderAccess(req: Request, area: Area): Promise<OrderAccess
   if (area === 'store') return { customerId: ctx.actor_id, kinds: [...ORDER_FILTERS.order_kind], finance: false }
 
   const grant = req.staff_grant ?? await currentStaffGrant(ctx.actor_id)
-  const pages = { standard: 'orders', invoice: 'invoices', custom: 'custom-orders' }
-  const kinds = ORDER_FILTERS.order_kind.filter(kind => grant?.super_admin === true || grant?.pages.includes(pages[kind]))
+  const kinds = authorizedOrderKinds(grant)
   if (grant?.enabled !== true || !kinds.length)
     throw new ContractValidationError('ORDER_ACCESS_DENIED', 'Order access denied')
   req.staff_grant=grant

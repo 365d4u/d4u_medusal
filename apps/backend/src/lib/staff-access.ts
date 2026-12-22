@@ -3,6 +3,7 @@ import { effective, readDirectory } from '../modules/staff-iam/access'
 import { MedusaError } from '@medusajs/framework/utils'
 import { database } from '../modules/payment-shared/security'
 import { feishuIdentity, feishuPermissions, FeishuUser } from './feishu-access'
+import { ORDER_FILTERS, type OrderKind } from '../shared/contracts/order-center'
 
 export const STAFF_PAGES = [
   {id:'tracking',label:'Tracking reports',paths:['/tracking'],api:['tracking']},
@@ -91,10 +92,21 @@ export async function hasFinanceAccess(req: any) {
   return financeGrant(req.staff_grant ?? await currentStaffGrant(ctx.actor_id))
 }
 
+export function authorizedOrderKinds(grant: StaffGrant | null): OrderKind[] {
+  if (!grant?.enabled) return []
+  const pages = { standard: 'orders', custom: 'custom-orders', invoice: 'invoices' }
+  return ORDER_FILTERS.order_kind.filter(kind => grant.super_admin || grant.pages.includes(pages[kind]))
+}
+
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
-  if(grant.super_admin)return true
   const resource=path.split('?')[0]
+  if (resource.startsWith('/admin/customer-tools/')) {
+    if (!grant.super_admin && !grant.pages.includes('customers')) return false
+    return (method === 'GET' && resource === '/admin/customer-tools/search') ||
+      (method === 'POST' && resource === '/admin/customer-tools/preview-codes' && authorizedOrderKinds(grant).length > 0)
+  }
+  if(grant.super_admin)return true
   if (resource==='/admin/store-management/contact-channels') {
     const edit=grant.pages.includes('contact-channels-edit')
     return (method==='GET' && (edit || grant.pages.includes('store-settings'))) || (method==='POST' && edit)
