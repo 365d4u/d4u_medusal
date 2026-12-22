@@ -1600,6 +1600,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     const returnRef = 'rt_item444selfserve000000000000000000000001'
     const selfServeReceipt: PaymentCardReceipt = {
       is_self_serve_deposit: true,
+      receipt_email: 'marcus.chen@example.com',
       amount_cents: 3000,
       currency_code: 'usd',
       payment_method: 'paypal_ppcp',
@@ -1649,7 +1650,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       url: string,
       testId: 'return-settled-receipt' | 'card-paid-receipt',
       totalTestId: 'return-receipt-total' | 'card-receipt-settled-total',
-      expectedSubtitleFragment: string
+      expectedSubtitleFragment: string,
+      expectedEmail: string
     ) => {
       for (const viewport of [
         { width: 1440, height: 900 },
@@ -1662,6 +1664,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
         assert.equal(await card.getAttribute('data-receipt-layout'), 'self-serve-confirmed')
         assert.equal(await card.getByTestId('receipt-display-id').innerText(), '#204825')
         assert.equal(await card.getByTestId(totalTestId).innerText(), '$30.00')
+        assert.equal(await card.getByTestId('receipt-email').innerText(), expectedEmail)
 
         const bodyText = await card.innerText()
         assert.match(bodyText, /ORDER CONFIRMED/i)
@@ -1670,7 +1673,10 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
         assert.match(bodyText, /Deposit Paid/)
         assert.match(bodyText, /Custom Oval Solitaire Ring/)
         assert.match(bodyText, /PayPal/)
-        assert.match(bodyText, /m\*\*\*@example\.com/)
+        assert.ok(bodyText.includes(expectedEmail), bodyText)
+        if (expectedEmail !== 'm***@example.com') {
+          assert.equal(bodyText.includes('m***@example.com'), false)
+        }
         assert.match(bodyText, /1\.5-year complimentary warranty/)
         assert.match(bodyText, /support@365d4u\.com/)
 
@@ -1705,13 +1711,42 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       `/pay/return?ref=${encodeURIComponent(returnRef)}`,
       'return-settled-receipt',
       'return-receipt-total',
-      'A confirmation email with next steps is on its way.'
+      'A confirmation email with next steps is on its way.',
+      'marcus.chen@example.com'
     )
     await assertConfirmedReceipt(
       `/pay/${token}`,
       'card-paid-receipt',
       'card-receipt-settled-total',
-      'This payment link has already been paid in full.'
+      'This payment link has already been paid in full.',
+      'marcus.chen@example.com'
+    )
+
+    // Verify long plaintext email wraps cleanly without horizontal overflow on 393px mobile
+    const longEmail = 'alexandra.montgomery.smith@fine-jewelry-collector.example.com'
+    state.cards.set(token, {
+      ...state.cards.get(token)!,
+      receipt: { ...selfServeReceipt, receipt_email: longEmail },
+    })
+    await assertConfirmedReceipt(
+      `/pay/${token}`,
+      'card-paid-receipt',
+      'card-receipt-settled-total',
+      'This payment link has already been paid in full.',
+      longEmail
+    )
+
+    // Verify graceful fallback to masked_customer_email when receipt_email is absent
+    state.cards.set(token, {
+      ...state.cards.get(token)!,
+      receipt: { ...selfServeReceipt, receipt_email: null },
+    })
+    await assertConfirmedReceipt(
+      `/pay/${token}`,
+      'card-paid-receipt',
+      'card-receipt-settled-total',
+      'This payment link has already been paid in full.',
+      'm***@example.com'
     )
 
     assert.deepEqual(consoleErrors, [])

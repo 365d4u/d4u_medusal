@@ -116,6 +116,7 @@ async function numberDepositReceipt(db: Connection, card: PaymentCard, receipt: 
       item.item_kind==='new_draft_deposit' && item.custom_order_id &&
       receipt?.items.length===1 && receipt.items[0].order_no===item.custom_order_no) {
     receipt.is_self_serve_deposit = true
+    receipt.receipt_email = card.customer_email?.trim() || null
     try {
       const numbers = await depositOrderNumbers(db,card.customer_id,[item.custom_order_id])
       receipt.items[0].order_no = numbers.get(item.custom_order_id) ?? '—'

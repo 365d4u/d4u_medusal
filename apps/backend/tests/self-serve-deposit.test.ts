@@ -43,6 +43,9 @@ test('deposit checkout exposes only the product preview and still works without 
   await pg.exec('CREATE TEMP TABLE image(product_id text, id text, url text, rank int, deleted_at timestamptz)')
   const original = await read()
   assert.equal(original.items[0].thumbnail, undefined)
+  assert.equal(original.receipt, null)
+  assert.equal(original.masked_customer_email, 'a***@example.test')
+  assert.doesNotMatch(JSON.stringify(original), /a@example\.test|receipt_email/)
   await pg.exec("INSERT INTO image VALUES ('one','i','https://example.test/catalog.jpg',0,null)")
   assert.equal((await read()).items[0].thumbnail, 'https://example.test/catalog.jpg')
   await pg.query(`UPDATE d4u_custom_order SET spec_json=spec_json || $2::jsonb WHERE id=$1`,
@@ -388,12 +391,15 @@ test('the account, order center and paid card agree without changing settlement 
   const snapshot = JSON.stringify(card)
   const receipt = await requirePaidReceipt(pg,card)
   assert.equal(receipt.is_self_serve_deposit,true)
+  assert.equal(receipt.receipt_email,'a@example.test')
+  assert.equal(receipt.masked_customer_email,'a***@example.test')
   assert.equal(receipt.items[0].order_no,orders[0].order_no)
   assert.equal(receipt.tracking_purchases?.[0].event_id,'cst_pay_'+card.receipt_json?.receipts[0].tranche_id)
   assert.match(receipt.tracking_purchases![0].event_id,/^cst_pay_tr_/)
   assert.deepEqual((await checkoutCard(pg,card)).receipt,receipt)
   assert.equal(JSON.stringify(card),snapshot)
   assert.equal(card.receipt_json?.card.receipt?.is_self_serve_deposit,undefined)
+  assert.equal(card.receipt_json?.card.receipt?.receipt_email,undefined)
   assert.equal(card.receipt_json?.card.settled_items[0].custom_order_no,checkout.draft_number)
   const {rows} = await pg.query<Row>(`SELECT delivery_channel,payload_json FROM d4u_custom_outbox_event
     WHERE aggregate_id=$1 AND event_type='custom_order.payment_recorded' ORDER BY delivery_channel`,[checkout.draft_id])
@@ -413,6 +419,9 @@ test('only a single self-serve first deposit is projected and a failed link look
   ]) {
     const otherReceipt = await requirePaidReceipt(pg,other)
     assert.equal(otherReceipt.is_self_serve_deposit,undefined)
+    assert.equal(otherReceipt.receipt_email,undefined)
+    assert.equal(otherReceipt.masked_customer_email,'a***@example.test')
+    assert.doesNotMatch(JSON.stringify(otherReceipt),/a@example\.test|receipt_email/)
     assert.equal(otherReceipt.items[0].order_no,checkout.draft_number)
   }
   await pg.query(`UPDATE "order" SET metadata='{}' WHERE id=$1`,['order_'+checkout.draft_id])
@@ -420,6 +429,7 @@ test('only a single self-serve first deposit is projected and a failed link look
   for (const db of [pg,broken]) {
     const receipt = await requirePaidReceipt(db,card)
     assert.equal(receipt.is_self_serve_deposit,true)
+    assert.equal(receipt.receipt_email,'a@example.test')
     assert.equal(receipt.items[0].order_no,'—')
     assert.equal(receipt.amount_cents,3000)
     assert.deepEqual((await checkoutCard(db,card)).receipt,receipt)

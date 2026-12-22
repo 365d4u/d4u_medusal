@@ -53,15 +53,18 @@ export function SelfServeOrderConfirmedCard({
   const paymentMethodLabel = receipt.payment_method?.trim()
     ? formatPaymentMethodLabel(receipt.payment_method)
     : null
-  const maskedEmail =
-    receipt.masked_customer_email?.trim() || fallbackMaskedEmail?.trim() || null
+  const receiptEmail =
+    receipt.receipt_email?.trim() ||
+    receipt.masked_customer_email?.trim() ||
+    fallbackMaskedEmail?.trim() ||
+    null
 
   const subtitle =
     variant === 'reopen'
       ? 'Your deposit has been verified and our workshop has received your custom order. This payment link has already been paid in full.'
       : 'Your deposit has been verified and our workshop has received your custom order. A confirmation email with next steps is on its way.'
 
-  const hasDetailRows = Boolean(pieceTitle || paymentMethodLabel || maskedEmail)
+  const hasDetailRows = Boolean(pieceTitle || paymentMethodLabel || receiptEmail)
 
   return (
     <Card
@@ -149,13 +152,16 @@ export function SelfServeOrderConfirmedCard({
                 </dd>
               </div>
             ) : null}
-            {maskedEmail ? (
-              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+            {receiptEmail ? (
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-4">
                 <dt className="text-xs font-medium uppercase tracking-[0.1em] text-[#737373] shrink-0">
                   Receipt Sent To
                 </dt>
-                <dd className="m-0 text-xs sm:text-sm text-[#595959] text-right tabular-nums break-all">
-                  {maskedEmail}
+                <dd
+                  data-testid="receipt-email"
+                  className="m-0 text-[13px] font-medium text-[#0B0B0B] sm:text-right break-words [overflow-wrap:anywhere]"
+                >
+                  {receiptEmail}
                 </dd>
               </div>
             ) : null}

@@ -519,6 +519,7 @@ export type PaymentCardReceiptItem =
 export interface PaymentCardReceipt {
   tracking_purchases?: import('./tracking/types.ts').PurchaseSignal[]
   is_self_serve_deposit?: boolean
+  receipt_email?: string | null
   amount_cents: number
   currency_code: string
   payment_method: string
