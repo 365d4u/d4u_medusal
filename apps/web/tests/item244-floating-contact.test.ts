@@ -1716,12 +1716,12 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
   it('P1-1: keeps Message close control, channels, More contact options & Opt-in reachable & scrollable on 640x360 landscape /shop', async (t) => {
     const page = await openPage(t, { width: 640, height: 360 }, { mobile: true })
-    await page.goto('/shop')
+    await page.goto('/shop', { waitUntil: 'networkidle' })
 
-    const filterBtn = page.locator('[data-waterfall-floating-filter="true"]')
+    const filterBtn = page.locator('[data-waterfall-floating-filter="true"]:visible')
     const messageBtn = page.getByTestId('mobile-tab-message')
-    await filterBtn.waitFor()
-    await messageBtn.waitFor()
+    await filterBtn.waitFor({ state: 'visible' })
+    await messageBtn.waitFor({ state: 'visible' })
 
     await messageBtn.click()
     const sheet = page.getByTestId('mobile-message-guest-sheet')
@@ -1772,12 +1772,12 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       { width: 390, height: 844 },
     ]) {
       const page = await openPage(t, vp, { mobile: true })
-      await page.goto('/shop')
+      await page.goto('/shop', { waitUntil: 'networkidle' })
 
-      const filterBtn = page.locator('[data-waterfall-floating-filter="true"]')
+      const filterBtn = page.locator('[data-waterfall-floating-filter="true"]:visible')
       const tabBar = page.getByTestId('mobile-bottom-tabbar')
-      await filterBtn.waitFor()
-      await tabBar.waitFor()
+      await filterBtn.waitFor({ state: 'visible' })
+      await tabBar.waitFor({ state: 'visible' })
 
       const filterBox = await filterBtn.boundingBox()
       const tabBarBox = await tabBar.boundingBox()

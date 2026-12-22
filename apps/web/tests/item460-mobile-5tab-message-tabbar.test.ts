@@ -1618,7 +1618,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
               origClarity(...args)
             }
           }
-          const wrap = (fn: 'pushState' | 'replaceState') => {
+          for (const fn of ['pushState', 'replaceState'] as const) {
             const prev = history[fn].bind(history)
             history[fn] = function (s: unknown, u: string, url?: string | URL | null) {
               const str = String(url ?? '')
@@ -1630,8 +1630,6 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
               return prev(s, u, url)
             }
           }
-          wrap('pushState')
-          wrap('replaceState')
         })
 
         if (loginPath === 'authenticated') {
@@ -1881,26 +1879,27 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     const hostPage = await previewCtx.newPage()
     hostPage.on('pageerror', (err) => previewState.errors.push(`pageerror:${err.message}`))
 
-    await hostPage.route('**/*', (route) => {
+    const previewOrigin = 'https://www.365d4u.com'
+    await previewCtx.route('**/*', async (route) => {
       const u = new URL(route.request().url())
       if (u.origin === 'https://madmin.365d4u.com' && u.pathname === '/customers') {
         return route.fulfill({
           status: 200,
           contentType: 'text/html; charset=utf-8',
-          body: `<!doctype html><html><body style="margin:0"><iframe id="preview-frame" src="${origin}/account/preview-orders" style="width:390px;height:844px;border:0"></iframe><script>
+          body: `<!doctype html><html><body style="margin:0"><iframe id="preview-frame" src="${previewOrigin}/account/preview-orders" style="width:390px;height:844px;border:0"></iframe><script>
             window.addEventListener('message', (ev) => {
-              if (ev.data && ev.data.type === 'd4u:storefront-preview:ready' && ev.data.nonce) {
+              if (ev.data && ev.data.type === 'd4u.storefront_preview.ready' && ev.data.nonce) {
                 document.getElementById('preview-frame').contentWindow.postMessage({
-                  type: 'd4u:storefront-preview:code',
+                  type: 'd4u.storefront_preview.code',
                   nonce: ev.data.nonce,
                   code: '${previewCode}'
-                }, '${origin}');
+                }, '${previewOrigin}');
               }
             });
           </script></body></html>`,
         })
       }
-      if (u.origin === origin) {
+      if (u.origin === previewOrigin) {
         if (u.pathname === '/account/preview-orders/exchange' && route.request().method() === 'POST') {
           return route.fulfill({
             status: 200,
@@ -1908,21 +1907,11 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
               view_id: previewViewId,
               expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
               allowed_studio_orders: true,
-              customer: {
+              customer_summary: {
                 id: 'cus_preview_462',
                 email: 'vip@example.com',
                 first_name: 'VIP',
                 last_name: 'Client',
-                phone: null,
-                has_password: true,
-                linked_providers: [],
-                active_session_count: 1,
-                custom_orders_summary: {
-                  active_count: 1,
-                  pending_review_count: 0,
-                  unpaid_balance_cents: 0,
-                  unpaid_balances_by_currency: [],
-                },
               },
             },
           })
@@ -1949,7 +1938,29 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
           previewState.realAccountRequests.push(u.pathname)
           return route.fulfill({ status: 403, json: { code: 'FORBIDDEN' } })
         }
-        return route.continue()
+        // Proxy storefront HTML, RSC payloads, and static chunks from local production Next.js
+        // so Chromium evaluates the real production https://madmin.365d4u.com -> https://www.365d4u.com CSP & handshake.
+        const reqHeaders = new Headers()
+        for (const [k, v] of Object.entries(route.request().headers())) {
+          const lower = k.toLowerCase()
+          if (lower === 'host' || lower === 'connection' || lower === 'content-length') continue
+          reqHeaders.set(k, v)
+        }
+        const upstream = await fetch(`${origin}${u.pathname}${u.search}`, {
+          method: route.request().method(),
+          headers: reqHeaders,
+        })
+        const resHeaders: Record<string, string> = {}
+        upstream.headers.forEach((v, k) => {
+          const lower = k.toLowerCase()
+          if (lower === 'content-encoding' || lower === 'transfer-encoding' || lower === 'content-length') return
+          resHeaders[k] = v
+        })
+        return route.fulfill({
+          status: upstream.status,
+          headers: resHeaders,
+          body: Buffer.from(await upstream.arrayBuffer()),
+        })
       }
       return route.fulfill({ status: 200, contentType: 'text/plain', body: '' })
     })
