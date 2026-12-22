@@ -83,6 +83,7 @@ export function invoiceNotifications(orderId:string){
  return db().query(`SELECT CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice email' WHEN payload->>'channel'='afterpay_approved_email' THEN 'Afterpay approved - internal'
     WHEN payload->>'channel'='afterpay_failed_email' THEN 'Afterpay failed - internal' WHEN payload->>'channel'='klarna_approved_email' THEN 'Klarna approved - internal'
     WHEN payload->>'channel'='klarna_failed_email' THEN 'Klarna failed - internal'
+    WHEN payload->>'channel'='customer_installment_failed' THEN 'Installment retry - customer'
     WHEN payload->>'channel'='on_hold_email' THEN 'Payment on hold - internal' WHEN payload->>'channel'='customer_email' THEN 'Customer payment confirmation' ELSE 'Payment notification' END AS type,payload->>'channel' AS channel,COALESCE(payload->>'recipient',payload->>'email') AS recipient,payload->>'state' AS state,payload->>'sent_at' AS sent_at,payload->>'attempts' AS attempts,payload->>'last_error' AS last_error FROM d4u_content_record WHERE (key LIKE 'paid-notification:%' OR key LIKE 'invoice-mail:%') AND payload->>'order_id'=$1 AND deleted_at IS NULL ORDER BY created_at DESC`,[orderId])
 }
 export async function invoiceStaffDetail(scope:any,number:string,compactHistory=false){

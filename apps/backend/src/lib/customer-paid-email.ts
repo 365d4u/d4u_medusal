@@ -7,7 +7,7 @@ import { orderPdf } from './order-pdf'
 
 // WooCommerce's processing-order email excludes manual PayPal / Paypal Direct.
 // The current PayPal gateway maps to ppcp-gateway and is eligible.
-import { plans } from '../modules/oceanpayment/installments'
+import { installmentProvider, plans } from '../modules/oceanpayment/installments'
 export const CUSTOMER_EMAIL_PROVIDERS = ['pp_paypal_paypal','pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',...plans.map(p=>p.id)]
 export function customerEmailCutoff(env:NodeJS.ProcessEnv=process.env) {
   const cutoff=Date.parse(env.CUSTOMER_PAID_EMAIL_START_AT||'')
@@ -17,8 +17,10 @@ export function customerPaidRecipient(order:any) {
   const email=String(order.email||'').trim().toLowerCase()
   return validInvoiceEmail(email)?email:null
 }
-export function customerPaidEmailEligible(order:any,payment:any,env:NodeJS.ProcessEnv=process.env) {
-  const cutoff=customerEmailCutoff(env)
+export function customerPaidEmailEligible(order:any,payment:any,env:NodeJS.ProcessEnv=process.env,installmentStart?:number) {
+  const general=customerEmailCutoff(env)
+  const cutoff=installmentProvider(payment.provider_id) && installmentStart!=null
+    ? Math.min(general??Infinity,installmentStart) : general
   return cutoff!==null && Date.parse(payment.captured_at)>=cutoff && CUSTOMER_EMAIL_PROVIDERS.includes(payment.provider_id)
     && !['canceled','cancelled'].includes(order.status) && Number(order.total)>0
     && (order.payment_collections||[]).reduce((sum:number,c:any)=>sum+Number(c.captured_amount||0),0)>=Number(order.total)

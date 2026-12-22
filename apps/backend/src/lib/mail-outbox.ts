@@ -56,7 +56,7 @@ export async function drainMailOutbox(db:Connection,options:Options) {
     let patch:Row
     try {
       if (row.previous==='sending' && p.channel!=='queue') throw new SmtpUnknown()
-      const channels=options.prefix==='invoice-mail'?['customer','admin_copy']:['queue','email','on_hold_email','customer_email','klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email']
+      const channels=options.prefix==='invoice-mail'?['customer','admin_copy']:['queue','email','on_hold_email','customer_email','customer_installment_failed','klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email']
       const body=p.mail??p.email_body
       if (!row.valid_time || row.attempts==null || row.attempts>=6 || !['pending','retry','sending'].includes(row.previous) ||
           !channels.includes(p.channel) || p.environment!==options.environment || !p.order_id ||

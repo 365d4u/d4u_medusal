@@ -4,12 +4,26 @@ import { freezePaymentContact } from '../src/modules/payment-shared/payment-cont
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {database} from '../src/modules/payment-shared/security'
+import {plans} from '../src/modules/oceanpayment/installments'
 import {customerPaidEmail,customerPaidEmailEligible,customerPaidRecipient} from '../src/lib/customer-paid-email'
 import {enqueuePaidOrder,deliverNotification,reconcilePaidNotifications} from '../src/lib/paid-notifications'
 import {listEmailLog,emailTemplates} from '../src/lib/email-management'
 
 const payment={provider_id:'pp_paypal_paypal',captured_at:'2026-09-28T06:00:00Z',data:{capture_id:'capture_fixture'}}
 const order:any={id:'order_fixture',display_id:200099,status:'pending',email:'PAYER@example.com',currency_code:'usd',total:12.5,created_at:'2026-09-28T05:00:00Z',items:[{title:'Custom <Piece>',quantity:1,unit_price:12.5}],billing_address:{first_name:'Buyer',address_1:'1 Example Street',country_code:'us'},payment_collections:[{captured_amount:12.5,payments:[payment]}],metadata:{internal_note:'SECRET_INTERNAL_NOTE'}}
+
+test('installment activation is scoped, requires a full capture and excludes historical payments',()=>{
+ const start=Date.parse(payment.captured_at)
+ for(const {id:provider_id} of plans) {
+   const plan={...payment,provider_id}
+   assert.equal(customerPaidEmailEligible(order,plan,{},start),true)
+   assert.equal(customerPaidEmailEligible(order,plan,{},start+1),false)
+   assert.equal(customerPaidEmailEligible(order,{...plan,captured_at:null},{},start),false)
+   assert.equal(customerPaidEmailEligible({...order,payment_collections:[{captured_amount:12.49}]},plan,{},start),false)
+ }
+ for(const provider_id of [payment.provider_id,'pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment'])
+   assert.equal(customerPaidEmailEligible(order,{...payment,provider_id},{},start),false)
+})
 const activation={CUSTOMER_PAID_EMAIL_START_AT:'2026-09-28T05:30:00Z'}
 test('Customer confirmation requires full capture, activation and a supported real gateway',()=>{
  assert.equal(customerPaidEmailEligible(order,payment,activation),true)
@@ -64,11 +78,11 @@ test('Outbox deduplicates customer mail, recovers missing jobs, retries SMTP, an
   const graph = t.mock.method(scope, 'resolve', scope.resolve)
   await reconcilePaidNotifications(scope)
   assert.equal(graph.mock.calls.filter(c => c.arguments[0] === 'query').length, 0)
-  assert.equal((await pg.query('SELECT id FROM d4u_content_record')).rows.length, 0)
+  assert.equal((await pg.query("SELECT id FROM d4u_content_record WHERE key LIKE 'paid-notification:%'")).rows.length, 0)
   current.metadata = metadata
   await pg.query('UPDATE "order" SET metadata=NULL')
   await enqueuePaidOrder(scope,order.id);await enqueuePaidOrder(scope,order.id)
-  let rows=await pg.query<any>('SELECT payload FROM d4u_content_record');assert.equal(rows.rows.length,3)
+  let rows=await pg.query<any>("SELECT payload FROM d4u_content_record WHERE key LIKE 'paid-notification:%'");assert.equal(rows.rows.length,3)
   const customer=rows.rows.find(r=>r.payload.channel==='customer_email')!.payload
   assert.equal(customer.recipient,'payer@example.com');assert.equal(customer.state,'pending')
   assert.equal(customer.email_body.attachments[0].filename,'invoice-200099.pdf');assert.equal(Buffer.from(customer.email_body.attachments[0].content,'base64').subarray(0,4).toString(),'%PDF')

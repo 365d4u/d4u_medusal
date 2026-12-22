@@ -20,9 +20,9 @@
 ## 本次客户付款通知的实现边界
 
 - 复用 `paid-notification:` 持久队列，新增 `customer_email` 通道；每个环境、订单、通道一个唯一键，重复回调和重试不重复建任务。
-- `CUSTOMER_PAID_EMAIL_START_AT` 必须是有效时间，未设置时不排新客户邮件。部署首次启用时记录服务器 UTC 时间，后续发布保留原值。早于启用时间的付款不会自动补发。
+- `CUSTOMER_PAID_EMAIL_START_AT` 是全站客户成功邮件的启用时间，未设置时不启用全站发送。Klarna 和 Afterpay 另按环境在 `installment-customer-mail-start:<environment>` 保存首次运行时间。保留已有的全站发送范围，分期仅新增启用后足额入账的成功邮件，以及启用后批准再失败或取消的重付邮件。重启不重置时间，不补发历史邮件。
 - 同时要求现有 `PAID_NOTIFICATIONS_ENABLED=true`、有效内部通知起始时间和已核实的全额收款；未付款、部分付款、取消订单、未知/手动支付方式不建立客户邮件。
-- 收件人来自付款流程保存的 `order.email`，与账单最初发送邮箱独立；空或非法邮箱记录 skipped，不退回管理员邮箱。
+- 收件人使用付款时保存的联系邮箱，与账单最初发送邮箱独立。空或非法邮箱记录 skipped，不退回管理员邮箱。
 - PDF 和正文在排队时保存为快照。SMTP 接受后标记 sent；失败退避重试。固定 Message-ID 无法保证 SMTP 接收后连接中断等极端情况下外部邮箱绝对不重复。
 - 邮件模板管理增加 `customer_processing_order`、真实示例预览，邮件日志和账单详情显示客户通知及实际收件人。日志接口不返回 PDF base64 内容。
 

@@ -4,7 +4,8 @@ import type { OrderPaidQueueEventV10 } from '../shared/contracts/events'
 import { Quarantine, scanNotifications, reviewNotification } from './notification-scan'
 import { drainMailOutbox, sendMail } from './mail-outbox'
 import { enqueueInvoiceHolds, holdStillActive } from './invoice-hold-email'
-import { enqueueInstallmentNotices, installmentApprovalSuppression, installmentNoticeCurrent } from './klarna-notifications'
+import { installmentMailStart, retryChannel } from './installment-customer-mail'
+import { enqueueInstallmentNotices, installmentApprovalSuppression, installmentNoticeCurrent, prepareCustomerRetry } from './klarna-notifications'
 import { chinaTime, notificationKey, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
 import { paymentEmailDetails, paymentSuccessEmail } from './payment-success-email'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
@@ -14,7 +15,7 @@ import {customizedMail} from './email-management'
 import { createHash, randomUUID } from "node:crypto"
 import { database, decimal } from "../modules/payment-shared/security"
 import { verifyNotification } from "../modules/oceanpayment/protocol"
-import { installmentProvider, planCredentials, verifyPlanIdentity } from '../modules/oceanpayment/installments'
+import { installmentProvider, planCredentials, plans, verifyPlanIdentity } from '../modules/oceanpayment/installments'
 import { configuredPaymentOptions } from "./payment-connections"
 import { invoiceOrder } from "./invoices"
 import { checkoutProducts, verifiedPaidEvent } from './website-order-alert'
@@ -71,8 +72,9 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   if(!payments.length)return false
   const payment=payments[0]
   const finalPayment=payments[payments.length-1]
-  const customer=customerPaidEmailEligible(order,finalPayment)
   const targets=notificationTargets()
+  const start=installmentProvider(finalPayment.provider_id) ? await installmentMailStart(db(),targets.environment) : undefined
+  const customer=customerPaidEmailEligible(order,finalPayment,process.env,start)
   const customerKey=notificationKey(targets.environment!,order.id,'customer_email')
   let frozen:Awaited<ReturnType<typeof receiptContact>>|undefined
   if (customer || order.metadata?.is_invoice ||
@@ -146,8 +148,8 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
 export async function deliverNotification(envelope: any) {
   const targets=notificationTargets()
   if(envelope.environment!==targets.environment||envelope.email!==targets.email||envelope.queue!==targets.queue)throw new Error('Notification environment mismatch')
-  if(['email','on_hold_email','customer_email','klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(envelope.channel)){
-    const recipient=envelope.channel==='customer_email'?envelope.recipient:targets.email
+  if(['email','on_hold_email','customer_email',retryChannel,'klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(envelope.channel)){
+    const recipient=['customer_email',retryChannel].includes(envelope.channel)?envelope.recipient:targets.email
     if(typeof recipient!=='string'||!validInvoiceEmail(recipient))throw new Error('Invalid payment email recipient')
     const nodemailer=require('nodemailer')
     if(!process.env.PAID_SMTP_HOST||!process.env.PAID_SMTP_USER||!process.env.PAID_SMTP_PASSWORD||!process.env.PAID_SMTP_FROM)throw new Error('SMTP is not configured')
@@ -175,6 +177,7 @@ export async function drainPaidNotifications(scope:any) {
   const environment=notificationTargets().environment!
   return drainMailOutbox(db(),{prefix:'paid-notification',environment,logger:scope.resolve('logger'),
     deliver:deliverNotification,verify:async p=>{
+      if(p.channel===retryChannel) return prepareCustomerRetry(db(),p)
       if (['klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(p.channel))
         return await installmentNoticeCurrent(db(),p) ? null : p.channel.startsWith('klarna_') ? 'KLARNA_STATUS_CHANGED' : 'AFTERPAY_STATUS_CHANGED'
       if (p.self_serve_tranche_id) return verifySelfServe(db(),p)
@@ -216,6 +219,7 @@ export async function reconcilePaidNotifications(scope:any) {
   const cutoff=process.env.PAID_NOTIFICATIONS_START_AT
   if (!cutoff || !Number.isFinite(Date.parse(cutoff))) throw new Error('Notification start time is required')
   const customer=customerEmailCutoff()
+  const installment=await installmentMailStart(db(),notificationTargets().environment)
   try {
     return await scanNotifications(db(),'paid',`SELECT o.id,o.created_at,greatest(o.updated_at,max(p.updated_at))::text AS revision
       FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id
@@ -223,9 +227,12 @@ export async function reconcilePaidNotifications(scope:any) {
       WHERE ${ordinaryOrderSql} AND l.deleted_at IS NULL AND p.deleted_at IS NULL AND p.captured_at >= $5::timestamptz
       AND (NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':email' AND r.deleted_at IS NULL)
       OR NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':queue' AND r.deleted_at IS NULL)
-      OR (p.captured_at >= $6::timestamptz AND p.provider_id=ANY($7::text[]) AND o.status::text NOT IN ('canceled','cancelled')
+      OR (((p.captured_at >= $6::timestamptz AND p.provider_id=ANY($7::text[]))
+         OR (p.captured_at >= $8::timestamptz AND p.provider_id=ANY($9::text[])))
+        AND o.status::text NOT IN ('canceled','cancelled')
         AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':customer_email' AND r.deleted_at IS NULL)))
-      GROUP BY o.id,o.created_at,o.updated_at`,[cutoff,customer===null?null:new Date(customer).toISOString(),CUSTOMER_EMAIL_PROVIDERS],
+      GROUP BY o.id,o.created_at,o.updated_at`,[cutoff,customer===null?null:new Date(customer).toISOString(),CUSTOMER_EMAIL_PROVIDERS,
+        new Date(installment).toISOString(),plans.map(p=>p.id)],
       async row=>{
         if (await enqueuePaidOrder(scope,row.id)===false) throw new Quarantine('CAPTURE_NOT_VERIFIABLE')
       },scope.resolve('logger'))

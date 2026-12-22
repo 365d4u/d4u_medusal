@@ -25,7 +25,7 @@ export const brandFooterText = `${brand} · ${company}\n${help} ${support}`
 interface BrandEmail {
   heading: string
   preheader: string
-  badge: 'PRIVATE CLIENT' | 'ORDER RECEIPT' | 'CUSTOM STUDIO'
+  badge: 'PRIVATE CLIENT' | 'ORDER RECEIPT' | 'CUSTOM STUDIO' | 'PAYMENT UPDATE'
   width?: 520 | 560
   // Only markup composed by our templates. Escape all dynamic fields before inserting them.
   bodyHtml: string

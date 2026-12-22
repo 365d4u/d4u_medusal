@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import type { Connection, Row } from '../modules/customization/store'
 import { installmentProvider, plans } from '../modules/oceanpayment/installments'
 import { installmentApprovedSql, oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
 import { ordinaryOrderSql } from './custom-native-order'
+import { installmentMailStart, retryChannel, retryKey, retryLink, retryMessage, saveCustomerRetry } from './installment-customer-mail'
 import { mailEscape } from './mail-escape'
 import { notificationKey, notificationTargets, saveInternalNotification } from './payment-notification-outbox'
 
@@ -9,6 +11,30 @@ import { notificationKey, notificationTargets, saveInternalNotification } from '
 // infer prior approval from the latest decline, the return URL or an audit log.
 const candidates = `WITH candidates AS (
   SELECT f.target_id, f.target_type, f.session_id, f.contact_json, o.metadata, s.provider_id,
+    f.collection_id,f.payment_version,k.payload->>'attempt_ref' AS attempt_ref,
+    i.payload->>'token' AS token,
+    (s.deleted_at IS NULL AND pc.deleted_at IS NULL AND coalesce(pc.captured_amount,0)=0
+      AND coalesce(pc.refunded_amount,0)=0 AND s.status<>'captured'
+      AND f.contact_json->>'amount'=k.payload->>'amount'
+      AND f.contact_json->>'currency_code'=lower(k.payload->>'currency')
+      AND s.data#>>'{binding,amount}'=k.payload->>'amount'
+      AND s.data#>>'{binding,currency}'=k.payload->>'currency'
+      AND (f.target_type='cart' OR (
+        o.status::text NOT IN ('canceled','cancelled','completed','archived') AND NOT o.is_draft_order
+        AND lower(trim(coalesce(o.email,'')))=f.contact_json->>'owner_email'
+        AND o.metadata->>'is_invoice'='true'
+        AND lower(i.payload->>'currency_code')=lower(pc.currency_code)
+        AND CASE WHEN i.payload->>'amount' ~ '^[0-9]{1,12}([.][0-9]{1,2})?$'
+          THEN (i.payload->>'amount')::numeric=pc.amount ELSE false END
+        AND o.customer_id IS NOT DISTINCT FROM (f.contact_json->>'customer_id')
+        AND f.payment_version=coalesce(i.payload->>'payment_version','0')
+        AND f.payment_version=coalesce(s.data->>'invoice_payment_version','0')
+        AND coalesce(i.payload->>'payment_provider',s.provider_id)=s.provider_id
+        AND i.payload->>'display_id'=o.display_id::text AND i.payload->>'token' ~ '^[a-f0-9]{64}$'
+        AND NOT EXISTS (SELECT 1 FROM payment_session newer WHERE newer.payment_collection_id=f.collection_id
+          AND newer.deleted_at IS NULL AND newer.created_at>s.created_at)
+      ))
+    ) AS retry_candidate,
     coalesce(o.display_id::text,k.payload->>'order_number') AS order_no,
     k.payload->>'payment_id' AS trade, k.payload->>'amount' AS amount,
     k.payload->>'currency' AS currency, k.created_at,
@@ -91,6 +117,55 @@ export async function enqueueInstallmentNotices(db: Connection, session?: string
     await saveInternalNotification(db,targets,row.target_id,{channel:row.channel,order_no:row.order_no,
       session_id:row.session_id,email_body:email})
   }
+  const start=await installmentMailStart(db,targets.environment)
+  const failures=await db.query(customerFailures+`
+    AND c.created_at >= $4::timestamptz
+    AND NOT EXISTS (SELECT 1 FROM d4u_content_record n WHERE n.deleted_at IS NULL
+      AND n.key='paid-notification:'||$1||':'||c.target_id||':${retryChannel}:'||c.session_id)
+    ORDER BY c.created_at LIMIT 100`,[...params(targets.environment,session),new Date(start).toISOString()])
+  for (const row of failures.rows) await saveCustomerRetry(db,row)
+}
+
+// A payment attempt can be closed while the order is already paid by
+// another attempt. Check the whole target, not just the failed session.
+const customerFailures=candidates+`
+  SELECT c.*, c.contact_json->>'email' AS payer
+  FROM candidates c JOIN payment_collection pc ON pc.id=c.collection_id
+  WHERE c.channel IN ('klarna_failed_email','afterpay_failed_email') AND c.retry_candidate
+    AND lower(pc.currency_code)=lower(c.currency)
+    AND CASE WHEN c.amount ~ '^[0-9]{1,12}[.][0-9]{2}$' THEN c.amount::numeric=pc.amount AND pc.amount>0 ELSE false END
+    AND NOT EXISTS (SELECT 1 FROM payment p WHERE p.payment_collection_id=c.collection_id
+      AND p.captured_at IS NOT NULL AND p.deleted_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.business_env=$1
+      AND (e.session_id=c.session_id OR e.target_ref IN (c.target_id,c.collection_id)) AND e.allocation_status<>'resolved')
+    AND NOT EXISTS (SELECT 1 FROM order_payment_collection l JOIN payment_collection x ON x.id=l.payment_collection_id
+      WHERE l.order_id=c.target_id AND l.deleted_at IS NULL AND x.deleted_at IS NULL AND x.captured_amount>0)`
+
+async function canRetryCart(db:Connection,row:Row) {
+  const {rows}=await db.query(`SELECT 1 FROM d4u_storefront_checkout_attempt a
+    JOIN cart t ON t.id=a.cart_id AND t.deleted_at IS NULL AND t.completed_at IS NULL
+      AND t.customer_id IS NOT DISTINCT FROM a.customer_id AND lower(trim(t.email))=$8
+    WHERE a.cart_id=$1 AND a.payment_session_id=$2 AND a.payment_collection_id=$3 AND a.attempt_ref=$4
+      AND a.provider_id=$5 AND a.cart_revision=$6 AND a.customer_id IS NOT DISTINCT FROM $7
+      AND a.deleted_at IS NULL AND a.state IN ('declined','cancelled') AND a.order_id IS NULL
+      AND a.recovery_status='pending'
+      AND NOT EXISTS (SELECT 1 FROM order_cart l WHERE l.cart_id=a.cart_id AND l.deleted_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM d4u_storefront_checkout_attempt b WHERE b.cart_id=a.cart_id
+        AND b.deleted_at IS NULL AND b.id<>a.id AND (b.created_at>a.created_at OR b.state IN ('completed','captured_order_pending')))`,
+    [row.target_id,row.session_id,row.collection_id,row.attempt_ref,row.provider_id,row.payment_version,row.contact_json.customer_id,row.payer])
+  return rows.length===1
+}
+
+export async function prepareCustomerRetry(db:Connection,p:Row) {
+  if (!p.session_id || !p.recipient || p.message_id!==createHash('sha256')
+    .update(retryKey(p.environment,p.order_id,p.session_id)).digest('hex')) return 'INVALID_INSTALLMENT_RETRY'
+  const {rows}=await db.query(customerFailures+' AND c.target_id=$4 AND c.order_no=$5',
+    [...params(p.environment,p.session_id),p.order_id,p.order_no])
+  const row=rows[0]
+  if (rows.length!==1 || row.provider_id!==p.provider_id || row.payment_version!==p.payment_version ||
+      row.payer!==p.recipient || (row.target_type==='cart' && !await canRetryCart(db,row))) return 'RETRY_NO_LONGER_VALID'
+  p.email_body=retryMessage(row,retryLink(row))
+  return null
 }
 
 export async function notifyInstallmentChange(db: Connection, session: string) {
