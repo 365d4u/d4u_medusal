@@ -1474,6 +1474,39 @@ describe('Item 233 Wave 2B: Real Next.js + Playwright Chromium regressions (card
     await assertLayoutHygiene(p, '/ homepage 1440x900')
   })
 
+  it('serves one set of Open Graph properties in the crawler head and no commerce tags on deposit PDPs', async () => {
+    for (const handle of ['12mm-emerald-cuban-chain', 'legacy-migrated-portrait-pendant']) {
+      const res = await fetch(`${origin}/product/${handle}`, {
+        headers: { 'User-Agent': 'facebookexternalhit/1.1' },
+      })
+      assert.equal(res.status, 200)
+      const html = await res.text()
+      const head = html.match(/<head>([\s\S]*?)<\/head>/)?.[1]
+      assert.ok(head)
+      const standard = handle === '12mm-emerald-cuban-chain'
+      const expected: Record<string, string> = {
+        'og:type': standard ? 'product' : 'website',
+        'og:url': `https://www.365d4u.com/product/${handle}`,
+      }
+      if (standard) {
+        expected['product:retailer_item_id'] = 'var_std_20'
+        expected['product:price:amount'] = '290.00'
+        expected['product:price:currency'] = 'USD'
+        expected['product:availability'] = 'in stock'
+      } else {
+        assert.doesNotMatch(html, /<meta (?:property|name)="product:/)
+      }
+      for (const key of ['og:title', 'og:image', ...Object.keys(expected)]) {
+        assert.equal(html.match(new RegExp(`<meta (?:property|name)="${key}"`, 'g'))?.length, 1, key)
+        const value: string | undefined = head.match(
+          new RegExp(`<meta property="${key}" content="([^"]+)"`)
+        )?.[1]
+        assert.ok(value, key)
+        if (key in expected) assert.equal(value, expected[key], key)
+      }
+    }
+  })
+
   it('renders all 5 custom PDP combinations + standard PDP, sticky action bar, XSS-safe note, and safe JSON-LD across 1440px and 390px', async () => {
     const p = page!
 

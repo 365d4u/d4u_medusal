@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 import { createRequire } from 'node:module'
 import type { Metadata } from 'next'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { createElement, Fragment } from 'react'
+import { cloneElement, createElement, Fragment } from 'react'
 import { buildEditorialMetadata } from '../src/lib/editorial-metadata.ts'
 import {
   buildProductJsonLd,
@@ -18,6 +18,8 @@ import {
   DEFAULT_BRAND_OG_IMAGE_ALT,
   DEFAULT_BRAND_OG_IMAGE_URL,
   findMatchingProductVariant,
+  productOpenGraphProperties,
+  type ProductMetadataInput,
   selectCategoryOgImage,
   SITE_NAME,
   SITE_ORIGIN,
@@ -63,7 +65,8 @@ const ROOT_LAYOUT_METADATA: Metadata = {
 
 async function renderMergedNextHeadHtml(
   pageMeta: Metadata,
-  pathname: string
+  pathname: string,
+  product?: ProductMetadataInput
 ): Promise<string> {
   // Mirror Next.js shallow segment metadata merging from layout -> page
   const merged: Metadata = { ...ROOT_LAYOUT_METADATA, ...pageMeta }
@@ -97,9 +100,15 @@ async function renderMergedNextHeadHtml(
     createElement(
       Fragment,
       null,
-      createElement(BasicMeta, { metadata: basicInput }),
-      createElement(OpenGraphMetadata, { openGraph: resolvedOpenGraph }),
-      createElement(TwitterMetadata, { twitter: resolvedTwitter })
+      // Next flattens the generated tag arrays and assigns keys before rendering.
+      [
+        BasicMeta({ metadata: basicInput }),
+        OpenGraphMetadata({ openGraph: resolvedOpenGraph }),
+        TwitterMetadata({ twitter: resolvedTwitter }),
+      ].flat().filter(Boolean).map((element, key) => cloneElement(element, { key })),
+      product && Object.entries(productOpenGraphProperties(product)).map(
+        ([property, content]) => createElement('meta', { key: property, property, content })
+      )
     )
   )
 }
@@ -128,8 +137,12 @@ function assertZeroDuplicateOgTags(html: string, label: string) {
   const counts = new Map<string, number>()
   for (const tag of tags) {
     if (tag.key.startsWith('og:') || tag.key.startsWith('product:') || tag.key.startsWith('twitter:')) {
+      assert.equal(tag.attr, tag.key.startsWith('twitter:') ? 'name' : 'property', tag.key)
       counts.set(tag.key, (counts.get(tag.key) ?? 0) + 1)
     }
+  }
+  for (const key of ['og:type', 'og:title', 'og:image', 'og:url']) {
+    assert.equal(counts.get(key), 1, `${label}: missing or duplicate ${key}`)
   }
   for (const [key, count] of counts.entries()) {
     assert.equal(count, 1, `${label}: duplicate meta tag ${key} rendered ${count} times in ${html}`)
@@ -139,6 +152,8 @@ function assertZeroDuplicateOgTags(html: string, label: string) {
 describe('Item 427 Wave 2: Homepage, /shop, and /product-category OG & Twitter metadata', () => {
   it('validates DEFAULT_BRAND_OG_IMAGE_URL as a real raster CDN image and rejects videos/HLS', () => {
     assert.equal(toPublicSeoImageUrl(DEFAULT_BRAND_OG_IMAGE_URL), DEFAULT_BRAND_OG_IMAGE_URL)
+    const dated = 'https://img.3654u.top/c365/2025/12/20260413-101129-scaled.jpg'
+    assert.equal(toPublicSeoImageUrl(dated), dated)
     assert.equal(toPublicSeoImageUrl('https://img.3654u.top/c365/hero.mp4'), null)
     assert.equal(toPublicSeoImageUrl('https://img.3654u.top/c365/hero.mov'), null)
     assert.equal(toPublicSeoImageUrl('https://img.3654u.top/c365/stream/index.m3u8'), null)
@@ -285,7 +300,7 @@ describe('Item 427 Wave 2: PDP OG commerce tags & Product / ProductGroup JSON-LD
     }
 
     const meta = buildProductPageMetadata(singleProduct)
-    const html = await renderMergedNextHeadHtml(meta, '/product/10mm-vvs-tennis-bracelet')
+    const html = await renderMergedNextHeadHtml(meta, '/product/10mm-vvs-tennis-bracelet', singleProduct)
     assertZeroDuplicateOgTags(html, 'Single-variant PDP')
 
     const tags = new Map(collectMetaTagValues(html).map((t) => [t.key, t.content]))
@@ -405,7 +420,7 @@ describe('Item 427 Wave 2: PDP OG commerce tags & Product / ProductGroup JSON-LD
     )
 
     const meta = buildProductPageMetadata(multiProduct)
-    const html = await renderMergedNextHeadHtml(meta, '/product/12mm-cuban-chain')
+    const html = await renderMergedNextHeadHtml(meta, '/product/12mm-cuban-chain', multiProduct)
     assertZeroDuplicateOgTags(html, 'Multi-variant PDP')
     const tags = new Map(collectMetaTagValues(html).map((t) => [t.key, t.content]))
     // Strictly consistent with defaultSelection variant — NEVER mixes $149.00 with variant_02DEFAULT_INSTOCK
@@ -415,14 +430,25 @@ describe('Item 427 Wave 2: PDP OG commerce tags & Product / ProductGroup JSON-LD
     assert.equal(tags.get('product:price:currency'), 'USD')
     assert.equal(tags.get('product:availability'), 'in stock')
 
-    // Empty defaultSelection falls back cleanly to first valid variant (keeping its exact ID, price, and OOS availability)
-    const emptySelectionMeta = buildProductPageMetadata({
+    // Empty defaultSelection selects the first variant, including when out of stock.
+    const emptySelectionMeta = productOpenGraphProperties({
       ...multiProduct,
       defaultSelection: {},
     })
-    assert.equal(emptySelectionMeta.other?.['product:retailer_item_id'], 'variant_01CHEAP_OOS')
-    assert.equal(emptySelectionMeta.other?.['product:price:amount'], '149.00')
-    assert.equal(emptySelectionMeta.other?.['product:availability'], 'out of stock')
+    assert.equal(emptySelectionMeta['product:retailer_item_id'], 'variant_01CHEAP_OOS')
+    assert.equal(emptySelectionMeta['product:price:amount'], '149.00')
+    assert.equal(emptySelectionMeta['product:availability'], 'out of stock')
+
+    // A missing or unpayable selection must never advertise another variant.
+    assert.deepEqual(productOpenGraphProperties({
+      ...multiProduct, defaultSelection: { opt_color: 'unknown' },
+    }), { 'og:type': 'website' })
+    for (const price of ['0.00', '9999999999999999.00']) {
+      assert.deepEqual(productOpenGraphProperties({
+        ...multiProduct,
+        variants: [multiProduct.variants[0], { ...multiProduct.variants[1], price }],
+      }), { 'og:type': 'website' })
+    }
 
     const jsonLd = buildProductJsonLd(multiProduct)
     assert.equal(jsonLd['@context'], 'https://schema.org')
@@ -512,7 +538,7 @@ describe('Item 427 Wave 2: PDP OG commerce tags & Product / ProductGroup JSON-LD
 
     const meta = buildProductPageMetadata(customProduct)
     assert.equal(meta.other, undefined)
-    const html = await renderMergedNextHeadHtml(meta, '/product/bespoke-diamond-crown-pendant')
+    const html = await renderMergedNextHeadHtml(meta, '/product/bespoke-diamond-crown-pendant', customProduct)
     assertZeroDuplicateOgTags(html, 'Custom Quote PDP')
     const tags = new Map(collectMetaTagValues(html).map((t) => [t.key, t.content]))
     assert.equal(tags.get('og:type'), 'website')
@@ -531,11 +557,11 @@ describe('Item 427 Wave 2: PDP OG commerce tags & Product / ProductGroup JSON-LD
     assert.equal(html.includes('.mp4'), false)
 
     // Also guard pricing_mode === 'custom_quote' even if isCustomQuote were false
-    const modeGuardedMeta = buildProductPageMetadata({
+    const modeGuardedMeta = productOpenGraphProperties({
       ...customProduct,
       isCustomQuote: false,
     })
-    assert.equal(modeGuardedMeta.other, undefined)
+    assert.deepEqual(modeGuardedMeta, { 'og:type': 'website' })
 
     const jsonLd = buildProductJsonLd(customProduct)
     assert.equal(jsonLd['@context'], 'https://schema.org')

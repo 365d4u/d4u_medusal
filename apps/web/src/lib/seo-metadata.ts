@@ -193,7 +193,8 @@ export function isValidPayableSeoVariant(variant: {
   if (
     typeof variant.price !== 'string' ||
     !/^(?:0|[1-9]\d*)\.\d{2}$/.test(variant.price) ||
-    !(Number(variant.price) > 0)
+    !(Number(variant.price) > 0) ||
+    Number(variant.price) > Number.MAX_SAFE_INTEGER / 100
   ) {
     return false
   }
@@ -234,10 +235,7 @@ export function resolveDefaultStandardVariant(
     product.variants,
     product.defaultSelection
   )
-  if (matched && isValidPayableSeoVariant(matched)) {
-    return matched
-  }
-  return product.variants.find((variant) => isValidPayableSeoVariant(variant)) ?? null
+  return matched && isValidPayableSeoVariant(matched) ? matched : null
 }
 
 export function resolveProductSeoDescription(
@@ -253,17 +251,25 @@ export function resolveProductSeoDescription(
     : `${product.title} — Hand-set fine jewelry from 365D4U with 1.5-year free warranty and insured worldwide delivery.`
 }
 
-/**
- * Builds Next.js `Metadata` for `/product/[handle]`:
- * - Standard payable products emit `og:type=product` and OpenGraph commerce
- *   meta tags (`product:brand`, `product:condition`, `product:retailer_item_id`,
- *   `product:price:amount`, `product:price:currency`, `product:availability`)
- *   via `metadata.other` while omitting `openGraph.type` so Next never renders
- *   duplicate `og:type` tags.
- * - Custom Quote products emit descriptive metadata ONLY (`og:type=website`,
- *   `og:title`, `og:description`, `og:url`, `og:image`, Twitter card) and
- *   NEVER leak starter deposits, estimates, availability, or variant IDs.
- */
+// Next 15 doesn't support openGraph.type = 'product' and renders metadata.other
+// with name= instead of property=. The PDP renders these as React <meta> tags
+// alongside its JSON-LD, using the same selection as the visible product.
+export function productOpenGraphProperties(
+  product: ProductMetadataInput
+): Record<string, string> {
+  const variant = resolveDefaultStandardVariant(product)
+  if (!variant) return { 'og:type': 'website' }
+  return {
+    'og:type': 'product',
+    'product:brand': SITE_NAME,
+    'product:condition': 'new',
+    'product:retailer_item_id': variant.id,
+    'product:price:amount': variant.price,
+    'product:price:currency': variant.currencyCode.toUpperCase(),
+    'product:availability': variant.inStock ? 'in stock' : 'out of stock',
+  }
+}
+
 export function buildProductPageMetadata(
   product: ProductMetadataInput
 ): Metadata {
@@ -278,47 +284,6 @@ export function buildProductPageMetadata(
     alt: product.title,
   }
 
-  const isCustomQuote =
-    product.isCustomQuote ||
-    product.customPricing?.pricing_mode === 'custom_quote'
-  const defaultVariant = isCustomQuote
-    ? null
-    : resolveDefaultStandardVariant(product)
-
-  if (!isCustomQuote && defaultVariant) {
-    return {
-      title: product.title,
-      description,
-      alternates: {
-        canonical: canonicalUrl,
-      },
-      openGraph: {
-        title: socialTitle,
-        description,
-        url: canonicalUrl,
-        siteName: SITE_NAME,
-        images: [ogImage],
-      },
-      twitter: {
-        card: 'summary_large_image',
-        title: socialTitle,
-        description,
-        images: [ogImage],
-      },
-      other: {
-        'og:type': 'product',
-        'product:brand': SITE_NAME,
-        'product:condition': 'new',
-        'product:retailer_item_id': defaultVariant.id,
-        'product:price:amount': defaultVariant.price,
-        'product:price:currency': defaultVariant.currencyCode.toUpperCase(),
-        'product:availability': defaultVariant.inStock
-          ? 'in stock'
-          : 'out of stock',
-      },
-    }
-  }
-
   return {
     title: product.title,
     description,
@@ -330,7 +295,6 @@ export function buildProductPageMetadata(
       description,
       url: canonicalUrl,
       siteName: SITE_NAME,
-      type: 'website',
       images: [ogImage],
     },
     twitter: {

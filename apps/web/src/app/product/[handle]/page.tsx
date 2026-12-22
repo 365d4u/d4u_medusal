@@ -25,7 +25,7 @@ import {
 } from '@/lib/catalog-api'
 import { buildProductJsonLd } from '@/lib/custom-product-pricing'
 import { loadCachedProductDetail } from '@/lib/pdp-server-loader'
-import { buildProductPageMetadata } from '@/lib/seo-metadata'
+import { buildProductPageMetadata, productOpenGraphProperties } from '@/lib/seo-metadata'
 
 export const dynamic = 'force-dynamic'
 
@@ -169,6 +169,9 @@ export default async function ProductDetailPage({
 
   // Safe Product JSON-LD: strictly omit offers/price on Custom Quote pieces (never leak starter deposit)
   const productJsonLd = buildProductJsonLd(product)
+  const productMeta = Object.entries(productOpenGraphProperties(product)).map(
+    ([property, content]) => <meta key={property} property={property} content={content} />
+  )
 
   // Dual-track PDP routing:
   // - Custom Quote pieces -> Dedicated C1+C3 Hybrid Lookbook Theater + Editorial Quote Bar + 5-Pill Community PDP
@@ -179,6 +182,7 @@ export default async function ProductDetailPage({
   if (isCustomQuotePdp) {
     return (
       <main id="main-content" className="w-full bg-white text-[#111111]">
+        {productMeta}
         <script
           type="application/ld+json"
           // Safe JSON-LD with strict `<` / `>` / `&` escaping (zero raw legacy HTML)
@@ -205,6 +209,7 @@ export default async function ProductDetailPage({
 
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">
+      {productMeta}
       <script
         type="application/ld+json"
         // Safe JSON-LD with strict `<` / `>` / `&` escaping (zero raw legacy HTML)
