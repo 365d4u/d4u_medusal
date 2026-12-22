@@ -340,12 +340,20 @@ describe('Item 427 Wave 2: Catalog XML serializer & validation', () => {
       null
     )
 
+    assert.equal(isValidCatalogFeedImageUrl('https://img.3654u.top/c365/2025/10/20251022-101954-1.jpg'), true)
+    for (const handle of ['ring/../ring', 'ring%3Ftoken%3Dabc', 'bad%40example.com', 'x'.repeat(161)]) {
+      const link = 'https://www.365d4u.com/product/' + handle
+      assert.equal(validateCatalogFeedResponse(makeFeedResponse([makeFeedItem({ link })])), null)
+    }
+
     // Videos, HLS .m3u8, query strings, private paths, and untrusted hosts rejected
     for (const badImg of [
       'https://img.3654u.top/c365/clip.mp4',
       'https://img.3654u.top/c365/clip.mov',
       'https://img.3654u.top/c365/clip.webm',
       'https://img.3654u.top/c365/stream/master.m3u8',
+      'https://img.3654u.top/c365/vector.svg',
+      'https://img.3654u.top/c365/vector.pdf',
       'https://img.3654u.top/c365/ring.jpg?sig=secret',
       'https://img.3654u.top/c365/pending-media/ring.jpg',
       'https://img.3654u.top/c365/medusa-private/ring.jpg',
@@ -430,11 +438,12 @@ describe('Item 427 Wave 2: /feeds/catalog.xml GET & HEAD route handler', () => {
     const seenRequests: Array<{ url: string; init: RequestInit | undefined }> = []
     const fetchImpl: typeof fetch = async (input, init) => {
       seenRequests.push({ url: String(input), init })
-      return Response.json(feed, { status: 200 })
+      return Response.json(feed, { headers: { 'Set-Cookie': 'private=upstream' } })
     }
 
     const getRes = await handleCatalogFeedRequest('GET', { env: testEnv, fetchImpl })
     assert.equal(getRes.status, 200)
+    assert.equal(getRes.headers.get('set-cookie'), null)
     assert.equal(getRes.headers.get('content-type'), 'application/xml; charset=utf-8')
     assert.equal(getRes.headers.get('cache-control'), CATALOG_FEED_SUCCESS_CACHE_CONTROL)
     assert.equal(getRes.headers.get('x-robots-tag'), 'noindex, nofollow')
@@ -448,6 +457,7 @@ describe('Item 427 Wave 2: /feeds/catalog.xml GET & HEAD route handler', () => {
     // HEAD returns identical 200 headers and Content-Length with empty body
     const headRes = await handleCatalogFeedRequest('HEAD', { env: testEnv, fetchImpl })
     assert.equal(headRes.status, 200)
+    assert.equal(headRes.headers.get('set-cookie'), null)
     assert.equal(headRes.headers.get('content-type'), 'application/xml; charset=utf-8')
     assert.equal(headRes.headers.get('cache-control'), CATALOG_FEED_SUCCESS_CACHE_CONTROL)
     assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow')
@@ -460,6 +470,7 @@ describe('Item 427 Wave 2: /feeds/catalog.xml GET & HEAD route handler', () => {
       assert.equal(req.url, 'https://internal-medusa.private:9000/store/catalog-feed')
       assert.equal(req.init?.method, 'GET')
       assert.equal(req.init?.cache, 'no-store')
+      assert.equal(req.init?.redirect, 'error')
       const headers = new Headers(req.init?.headers)
       assert.equal(headers.get('x-publishable-api-key'), 'pk_super_secret_test_key_12345')
       assert.equal(headers.get('accept'), 'application/json')
@@ -475,6 +486,11 @@ describe('Item 427 Wave 2: /feeds/catalog.xml GET & HEAD route handler', () => {
       fetchImpl: typeof fetch
       timeoutMs?: number
     }> = [
+      {
+        name: 'partial HTTP response containing internally valid JSON',
+        env: testEnv,
+        fetchImpl: async () => Response.json(makeFeedResponse(), { status: 206 }),
+      },
       {
         name: 'upstream 503 error',
         env: testEnv,
@@ -498,8 +514,13 @@ describe('Item 427 Wave 2: /feeds/catalog.xml GET & HEAD route handler', () => {
         env: testEnv,
         timeoutMs: 15,
         fetchImpl: async (_url, init) =>
-          new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+          new Promise<Response>((resolve, reject) => {
+            // Real sockets keep the event loop alive until the unref'd timeout fires.
+            const lateResponse = setTimeout(() => resolve(Response.json(makeFeedResponse())), 1000)
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(lateResponse)
+              reject(new Error('aborted'))
+            })
           }),
       },
       {
@@ -543,6 +564,7 @@ describe('Item 427 Wave 2: /feeds/catalog.xml GET & HEAD route handler', () => {
           timeoutMs: tc.timeoutMs,
         })
         assert.equal(res.status, 503, `${tc.name} (${method}) must fail closed with 503`)
+        assert.equal(res.headers.get('set-cookie'), null)
         assert.equal(res.headers.get('cache-control'), 'no-store')
         assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8')
         assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow')

@@ -28,7 +28,7 @@ const RASTER_IMAGE_EXT_PATTERN = /\.(?:jpe?g|png|webp|gif|avif|tiff?|bmp)$/i
 const USD_PRICE_PATTERN = /^(?:0|[1-9]\d*)\.\d{2} USD$/
 const PRIVATE_PATH_OR_SECRET_PATTERN =
   /(?:^|[./_-])(?:secret|token|access_token|bearer|api_key|sk_live|sk_test)[_.=-]|\/(?:pending-(?:media|video)|medusa-private)\//i
-const SAFE_PRODUCT_PATH_PATTERN = /^\/product\/[A-Za-z0-9._%-]{1,320}$/
+const PRODUCT_URL_PREFIX = 'https://www.365d4u.com/product/'
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -110,39 +110,14 @@ function isValidFeedProductLink(value: unknown): value is string {
     value.length === 0 ||
     value.length > MAX_URL_LENGTH ||
     hasForbiddenXmlCodePoints(value) ||
-    !value.startsWith('https://www.365d4u.com/product/')
+    !value.startsWith(PRODUCT_URL_PREFIX)
   ) {
     return false
   }
-  try {
-    const parsed = new URL(value)
-    if (
-      parsed.protocol !== 'https:' ||
-      parsed.hostname !== 'www.365d4u.com' ||
-      parsed.port !== '' ||
-      parsed.username !== '' ||
-      parsed.password !== '' ||
-      parsed.search !== '' ||
-      parsed.hash !== '' ||
-      !SAFE_PRODUCT_PATH_PATTERN.test(parsed.pathname)
-    ) {
-      return false
-    }
-    const rawHandle = parsed.pathname.slice('/product/'.length)
-    const decodedHandle = decodeURIComponent(rawHandle)
-    if (
-      !decodedHandle ||
-      decodedHandle === '.' ||
-      decodedHandle === '..' ||
-      /[/\\\s\x00-\x1f\x7f]/.test(decodedHandle) ||
-      PRIVATE_PATH_OR_SECRET_PATTERN.test(decodedHandle)
-    ) {
-      return false
-    }
-    return true
-  } catch {
-    return false
-  }
+  // Match Medusa's literal handle before URL parsing can normalize dot segments.
+  const handle = value.slice(PRODUCT_URL_PREFIX.length)
+  return /^[A-Za-z0-9._-]{1,160}$/.test(handle) &&
+    handle !== '.' && handle !== '..' && !PRIVATE_PATH_OR_SECRET_PATTERN.test(handle)
 }
 
 export function isValidCatalogFeedImageUrl(value: unknown): value is string {
@@ -396,7 +371,7 @@ function xmlTag(name: string, value: string): string {
  * - Escapes XML once and rejects XML 1.0 illegal control chars / lone surrogates.
  * - Omits `g:mpn` and never fabricates `g:gtin`.
  */
-export function serializeCatalogFeedXml(feed: CatalogFeedResponse): string {
+export function serializeCatalogFeedXml(feed: unknown): string {
   const validated = validateCatalogFeedResponse(feed)
   if (!validated) {
     throw new Error('Invalid catalog feed payload for XML serialization')
@@ -474,18 +449,14 @@ export async function handleCatalogFeedRequest(
   options: StorefrontFetchOptions & { maxResponseBytes?: number } = {}
 ): Promise<Response> {
   const upstream = await fetchStoreCatalogFeedDetailed(options)
-  if (!upstream.ok) {
-    return unavailableFeedResponse(method)
-  }
-
-  const validated = validateCatalogFeedResponse(upstream.data)
-  if (!validated) {
+  // Even a self-consistent 206 response could replace the catalog with a subset.
+  if (!upstream.ok || upstream.status !== 200) {
     return unavailableFeedResponse(method)
   }
 
   let xml: string
   try {
-    xml = serializeCatalogFeedXml(validated)
+    xml = serializeCatalogFeedXml(upstream.data)
   } catch {
     return unavailableFeedResponse(method)
   }

@@ -498,6 +498,7 @@ async function fetchStoreJsonDetailed(
   options: StorefrontFetchOptions & {
     revalidate?: number
     noStore?: boolean
+    redirect?: RequestRedirect
     maxResponseBytes?: number
   } = {}
 ): Promise<DetailedStoreFetchResult> {
@@ -531,6 +532,7 @@ async function fetchStoreJsonDetailed(
       },
       signal: controller.signal,
     }
+    if (options.redirect) init.redirect = options.redirect
     if (options.noStore) {
       init.cache = 'no-store'
     } else if (typeof options.revalidate === 'number') {
@@ -3403,6 +3405,7 @@ export async function fetchStoreCatalogFeedDetailed(
   return fetchStoreJsonDetailed('/store/catalog-feed', {
     ...options,
     noStore: true,
+    redirect: 'error',
     maxResponseBytes:
       options.maxResponseBytes ?? MAX_CATALOG_FEED_UPSTREAM_BYTES,
     timeoutMs: options.timeoutMs ?? DEFAULT_CATALOG_FEED_TIMEOUT_MS,
