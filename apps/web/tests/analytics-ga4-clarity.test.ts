@@ -10,8 +10,10 @@ import * as contactConfig from '../src/content/pages/contact-config.ts'
 import * as contactChannelsLib from '../src/lib/contact-channels.ts'
 
 import nextConfig from '../next.config.ts'
+import { buildStorefrontPreviewCsp, resolveAllowedPreviewParentOrigins } from '../src/lib/preview-orders-path.ts'
 import * as siteAssets from '../src/lib/site-assets.ts'
 import * as siteHeaderLayout from '../src/lib/site-header-layout.ts'
+import * as mobileTabBar from '../src/lib/mobile-tabbar.ts'
 import * as paymentMethodsRegistry from '../src/lib/payment-methods-registry.ts'
 import {
   loginWithGoogleIdToken,
@@ -81,6 +83,7 @@ import {
   trackBeginCheckout,
   trackLead,
   trackContact,
+  trackOpenContactWidget,
   trackNewsletterSignup,
   trackPageView,
   trackPaymentCardViewed,
@@ -419,6 +422,22 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     assert.equal(browser.win.gtag, undefined)
     assert.equal(browser.win.dataLayer, undefined)
     assert.equal(browser.win.clarity, undefined)
+  })
+
+  it('Item 455 sends each widget action through gtag with sanitized page context', () => {
+    const browser = createFakeBrowserEnv('https://www.365d4u.com/shop?email=buyer@example.test',
+      'Shop', 'https://www.365d4u.com/pay/secret-token')
+    setTrackingAdaptersForTests([createGa4Adapter({measurementId:'G-WIDGET455'}, {
+      getWindow: () => browser.win, getDocument: () => browser.doc,
+    })])
+    trackOpenContactWidget('widget_open')
+    trackOpenContactWidget('more_options')
+    const calls = browser.readDataLayerCalls().filter(c => c[0] === 'event')
+    assert.deepEqual(calls.map(([,name,raw]) => {
+      const params = raw as Record<string, unknown>
+      return [name, params.placement, params.action, params.page_path]
+    }), ['widget_open','more_options'].map(action => ['open_contact_widget','floating_contact_widget',action,'/shop']))
+    assert.doesNotMatch(JSON.stringify(calls), /@|secret-token/)
   })
 
   it('routes cart funnel events exclusively to GA4 with isolated attribution and sanitized page context', () => {
@@ -1415,6 +1434,8 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     const { SiteFooter } = loadTsxModule<{
       SiteFooter: React.ComponentType
     }>('src/components/layout/SiteFooter.tsx', {
+      'next/navigation': { usePathname: () => '/' },
+      '@/lib/mobile-tabbar': mobileTabBar,
       'next/link': {
         default: ({ href, children, prefetch: _prefetch, ...rest }: Record<string, unknown>) =>
           React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
@@ -2094,10 +2115,12 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     const bySource = new Map(
       rules.map((r) => [r.source, new Map(r.headers.map((h) => [h.key, h.value]))])
     )
-    assert.equal(
-      rules.some((r) => r.headers.some((h) => h.key.toLowerCase() === 'content-security-policy')),
-      false,
-      'Global CSP is intentionally managed at edge layer to avoid breaking PayPal/Oceanpayment/R2/GIS'
+    // Item 445 isolates only the preview iframe. The edge still owns global CSP.
+    const previewCsp = buildStorefrontPreviewCsp(resolveAllowedPreviewParentOrigins())
+    assert.deepEqual(
+      rules.flatMap(r => r.headers.filter(h => h.key.toLowerCase() === 'content-security-policy')
+        .map(h => [r.source, h.value])),
+      [['/account/preview-orders', previewCsp], ['/account/preview-orders/:path*', previewCsp]]
     )
     for (const paySource of ['/pay', '/pay/:path*', '/payit/:path*', '/checkout/order-pay/:path*']) {
       const hdrs = bySource.get(paySource)

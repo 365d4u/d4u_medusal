@@ -1,3 +1,5 @@
+import { cardSubmissionClient } from '../modules/payment-shared/payment-contact'
+import { trackingClient } from './tracking/client'
 import { UnpaidShippingBills } from '../modules/customization/shipping-guard'
 import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { crmPrincipal } from './crm-integration-auth'
@@ -43,9 +45,11 @@ export function endpoint(access: Access, execute: Execute, status = 200, accepte
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new CustomizationError(400, 'INVALID_BODY', 'Expected a JSON object')
       if (access !== 'staff' && req.method === 'POST' && Object.keys(body).some(key => !acceptedFields.has(key)))
         throw new CustomizationError(400, req.params.artifactId ? 'INVALID_ARTIFACT_FIELD' : 'INVALID_PAYMENT_FIELD', 'Unsupported request field')
-      const result = await execute(customizationRuntime(req.scope), { actor, id: req.params.product_id ?? req.params.intentId ?? req.params.token ?? req.params.id, artifactId: req.params.artifactId, body, ip: req.ip, cardToken: req.params.token,
+      const run = () => execute(customizationRuntime(req.scope), { actor, id: req.params.product_id ?? req.params.intentId ?? req.params.token ?? req.params.id, artifactId: req.params.artifactId, body, ip: req.ip, cardToken: req.params.token,
         idempotencyKey: req.headers?.['idempotency-key'],
         salesChannelIds: (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids ?? [] })
+      const result = access==='card' && acceptedFields===cardSessionFields
+        ? await cardSubmissionClient.run(trackingClient(req),run) : await run()
       return res.status(status).json(result)
     } catch (e) {
       if (e instanceof UnpaidShippingBills) return res.status(409).json(e.response())

@@ -2197,6 +2197,62 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     }
   })
 
+  it('Item 455 counts visible opens and floating More only, never refocus, dismissal or shared PDP links', async t => {
+    const page = await openPage(t, { width: 1440, height: 900 })
+    const events: {event_name:string; event_id:string; metadata:Record<string,string>}[] = []
+    await page.route('**/api/tracking/events', async route => {
+      const body = route.request().postDataJSON()
+      if (['open_contact_widget','contact','lead'].includes(body.event_name)) events.push(body)
+      await route.fulfill({ json: { event_id:body.event_id, queued:true } })
+    })
+    const trigger = page.getByTestId('floating-contact-trigger')
+    const panel = page.getByTestId('floating-contact-panel')
+    const clickOpen = async () => {
+      const sent = page.waitForResponse(r => r.url().endsWith('/api/tracking/events') &&
+        r.request().postDataJSON().metadata?.action === 'widget_open')
+      await trigger.click()
+      await panel.waitFor({ state:'visible' })
+      await sent
+    }
+    await page.goto('/product/custom-diamond-pendant', { waitUntil:'load' })
+    await waitForHydratedStreamingSettle(page)
+    await page.getByTestId('pdp-custom-quote-cta').first().click()
+    await page.getByTestId('pdp-custom-quote-more-options').click()
+    await page.waitForURL('**/contact')
+    await page.goto('/custom365d', { waitUntil:'load' })
+    await waitForHydratedStreamingSettle(page)
+    await page.evaluate(name => window.dispatchEvent(new CustomEvent(name)), FLOATING_CONTACT_OPEN_EVENT)
+    await panel.waitFor({ state:'visible' })
+    await page.evaluate(name => window.dispatchEvent(new CustomEvent(name, {
+      detail:{owner:'pdp_custom_quote_cta'},
+    })), CONTACT_MENU_OPENED_EVENT)
+    await panel.waitFor({ state:'detached' })
+    await clickOpen()
+    await page.evaluate(name => window.dispatchEvent(new CustomEvent(name)), FLOATING_CONTACT_OPEN_EVENT)
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state:'detached' })
+    await clickOpen()
+    await trigger.click()
+    await panel.waitFor({ state:'detached' })
+    await clickOpen()
+    await page.locator('main h1').first().click()
+    await panel.waitFor({ state:'detached' })
+    await clickOpen()
+    const more = page.waitForResponse(r => r.url().endsWith('/api/tracking/events') &&
+      r.request().postDataJSON().metadata?.action === 'more_options')
+    await page.getByTestId('floating-contact-more-options').click()
+    await more
+    await page.waitForURL('**/contact')
+    await panel.waitFor({ state:'detached' })
+    assert.deepEqual(events.map(e => e.metadata.action),
+      ['widget_open','widget_open','widget_open','widget_open','widget_open','more_options'])
+    assert.equal(new Set(events.map(e => e.event_id)).size, 6)
+    for (const e of events) {
+      assert.equal(e.event_name, 'open_contact_widget')
+      assert.equal(e.metadata.placement, 'floating_contact_widget')
+    }
+  })
+
   it('fires one Contact per external channel click and keeps newsletters out of the conversion stream', async (t) => {
     const page = await openPage(t, { width: 390, height: 844 }, { mobile: true })
     const conversions: {event_name:string;metadata:Record<string,string>}[] = []

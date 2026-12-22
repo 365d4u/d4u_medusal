@@ -37,6 +37,7 @@ import {
   type FloatingContactGuardState,
   type FloatingContactOpenDetail,
 } from '@/lib/floating-contact-bus'
+import { trackOpenContactWidget } from '@/lib/tracking'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import {
   getFloatingContactLayoutMode,
@@ -230,6 +231,16 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const returnFocusElRef = useRef<HTMLElement | null>(null)
   const externalOpenGuardRef = useRef<FloatingContactGuardState | null>(null)
+
+  // The external open bus also fires on refocus. Count only a committed panel mount.
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    const opening = open && !wasOpen.current
+    wasOpen.current = open
+    if (opening && layoutMode !== 'hidden' && panelRef.current) {
+      trackOpenContactWidget('widget_open')
+    }
+  }, [open, layoutMode])
 
   const panelId = useId()
 
@@ -620,6 +631,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           trackingPlacement="floating_contact_widget"
           testIdPrefix="floating-contact"
           onClickCapture={handlePanelClickCapture}
+          onMoreOptionsClick={() => trackOpenContactWidget('more_options')}
           onNavigateLinkClick={() => closePanel(false)}
           style={dynamicPanelMaxHeightStyle}
           className={`${panelMaxHeightClasses} w-[312px] sm:w-[320px] max-w-[calc(100vw-24px)]`}

@@ -52,6 +52,7 @@ export const DEFAULT_FIRST_PARTY_FORWARD_EVENTS: ReadonlySet<StoreTrackingEventN
     'add_to_wishlist',
     'lead',
     'contact',
+    'open_contact_widget',
     'add_payment_info',
     'add_to_cart',
     'begin_checkout',
@@ -243,6 +244,7 @@ function paymentPageId() {
 
 const FALLBACK_EXTERNAL_ID_EVENTS: ReadonlySet<StoreTrackingEventName> = new Set([
   'contact',
+  'open_contact_widget',
   'add_to_cart',
   'begin_checkout',
   'add_payment_info',
@@ -407,7 +409,8 @@ export function createFirstPartyStoreAdapter(
       const endpoint = options.endpoint ?? '/api/tracking/events'
       const body = JSON.stringify(payload)
       const beacon = () => {
-        if (event.event_name !== 'contact' && event.event_name !== 'add_payment_info') return
+        if (event.event_name !== 'contact' && event.event_name !== 'open_contact_widget' &&
+            event.event_name !== 'add_payment_info') return
         if (typeof window !== 'undefined' && hasSensitiveQueryParams(window.location?.search)) return
         try {
           navigator.sendBeacon?.(endpoint, new Blob([body], { type: 'application/json' }))
@@ -501,7 +504,8 @@ export function createZernioWebAdapter(
     isEnabled: () => resolveConfig().enabled,
     async track(event: DispatchedWebEvent): Promise<void> {
       const cfg = resolveConfig()
-      if (!cfg.enabled) return
+      // The Medusa outbox owns this custom conversion even if generic Web forwarding is enabled.
+      if (!cfg.enabled || event.event_name === 'open_contact_widget') return
 
       const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null)
       if (!fetchImpl) return

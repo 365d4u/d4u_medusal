@@ -37,7 +37,7 @@ function sanitizeLegacyMarketingField(key: string, raw: string): string {
   if (STRUCTURED_ID_KEYS.has(key)) {
     if (isNonPhoneSensitiveTrackingValue(raw)) return ''
     if (key === 'fbclid' && !isMetaClickId(raw)) return ''
-    const clean = sanitizeAdIdentifierValue(raw, 256)
+    const clean = sanitizeAdIdentifierValue(raw, key === 'fbclid' ? 512 : 256)
     if (!clean) return ''
     if (key === 'utm_id' && INTERNATIONAL_CONTACT_ONLY_PATTERN.test(clean)) {
       return ''
@@ -201,7 +201,7 @@ export function parseAttributionV1(value: unknown): AttributionV1 {
       const raw = input[field]
       if (
         typeof raw !== 'string' ||
-        raw.length > (field === 'landing_path' ? 1024 : 256)
+        raw.length > (field === 'landing_path' ? 1024 : field === 'fbclid' ? 512 : 256)
       ) {
         throw new AttributionInputError(`Invalid ${field}`)
       }
