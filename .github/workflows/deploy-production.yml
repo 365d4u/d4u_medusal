@@ -349,7 +349,15 @@ jobs:
           if [[ "$BUILD_BACKEND" == true ]]; then urls+=(https://medusa.365d4u.com/health); fi
           if [[ "$BUILD_ADMIN" == true ]]; then urls+=(https://madmin.365d4u.com/app/login); fi
           for url in "${urls[@]}"; do
-            code=$(curl -sS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' "$url")
+            curl_args=(-sS --connect-timeout 10 --max-time 30 -o /dev/null)
+            if [[ "$url" == https://www.365d4u.com/pay ]]; then
+              redirect=$(curl "${curl_args[@]}" -w '%{http_code} %{redirect_url}' "$url")
+              [[ "$redirect" == '307 https://www.365d4u.com/account/custom-orders' ]] ||
+                { echo "::error::$url expected HTTP 307 to /account/custom-orders"; exit 1; }
+              echo "- $url returned HTTP 307 to /account/custom-orders" >> "$GITHUB_STEP_SUMMARY"
+              curl_args+=(-L --proto-redir '=https')
+            fi
+            code=$(curl "${curl_args[@]}" -w '%{http_code}' "$url")
             echo "- $url returned HTTP $code" >> "$GITHUB_STEP_SUMMARY"
             [[ "$code" == 200 ]] || { echo "::error::$url returned HTTP $code"; exit 1; }
           done
