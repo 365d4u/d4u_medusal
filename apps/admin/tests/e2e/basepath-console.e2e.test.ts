@@ -697,6 +697,10 @@ function createBasePathMockMedusa(options: { consoleOrigin: string; expectedBffS
       })
     }
 
+    if (pathname === '/admin/store-management/daily-sync' && method === 'GET') {
+      return sendJson(200, { enabled: false, running: false, report: null })
+    }
+
     // Contact Channels endpoints under basePath
     if (pathname === '/admin/store-management/contact-channels' && method === 'GET') {
       return sendJson(200, {
@@ -879,6 +883,11 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
       assert.equal(loginPageRes.headers.get('x-frame-options'), 'DENY')
       assert.equal(loginPageRes.headers.get('referrer-policy'), 'no-referrer')
       assert.equal(loginPageRes.headers.get('x-content-type-options'), 'nosniff')
+      // A delayed or missing login chunk must not strand staff on a skeleton.
+      const loginHtml = await loginPageRes.text()
+      assert.match(loginHtml, /<a\b[^>]*data-testid="login-feishu-iam-link"/)
+      assert.ok(loginHtml.includes(`href="${BASE_PATH}/api/auth/iam/start?returnTo=%2F"`))
+      assert.ok(!loginHtml.includes('login-config-loading'))
 
       // Invalid IAM callback redirects to /test-admin/login?iam_error=invalid_state
       const badCbRes = await fetch(`${subpathBaseUrl}/api/auth/iam/callback?code=bad`, {

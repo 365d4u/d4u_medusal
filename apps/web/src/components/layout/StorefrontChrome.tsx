@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react'
 import { usePathname } from 'next/navigation'
+import { MobileBottomTabBar } from '@/components/layout/MobileBottomTabBar'
 import { SiteFooter } from '@/components/layout/SiteFooter'
 import { SiteHeader } from '@/components/layout/SiteHeader'
 import { StatementVideo } from '@/components/storefront/StatementVideo'
@@ -60,6 +61,7 @@ export function StorefrontChrome({
         </FloatingContactWidget>
       )}
       {!standalone && <SiteFooter />}
+      <MobileBottomTabBar />
     </>
   )
 }

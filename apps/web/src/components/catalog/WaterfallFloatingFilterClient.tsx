@@ -50,11 +50,10 @@ export function WaterfallFloatingFilterClient({
 
   return (
     <>
-      {/* Fixed Bottom-Center Floating Filter Pill (above waterfall/video layers, below drawers) */}
+      {/* Fixed Bottom-Center Floating Filter Pill (above waterfall/video layers and mobile TabBar, below drawers) */}
       <div
-        className="pointer-events-none fixed inset-x-0 z-[45] flex justify-center px-4"
+        className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+24px)] z-[45] flex justify-center px-4"
         style={{
-          bottom: 'calc(env(safe-area-inset-bottom, 0px) + 24px)',
           transform: 'translateZ(0)',
         }}
       >

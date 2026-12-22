@@ -48,8 +48,10 @@ export function crmIntegrationAccess(req, res, next) {
 // Restore human authentication for the project routes that opt out of Medusa admin auth.
 const humanAuth = authenticate('user', ['bearer', 'session', 'api-key'])
 export async function adminIntegrationAccess(req, res, next) {
-  if (crmPrincipal(req)) return next()
   const path = req.originalUrl.split('?')[0]
+  if (path === '/admin/customer-tools/preview-codes' && !staffIam(req))
+    return res.status(403).json({ code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+  if (crmPrincipal(req)) return next()
   const projectAdmin = /^\/admin\/(?:custom-orders|payment-cards|shipping-fee-bills|staff-access)(?:\/|$)/i.test(path)
   const grants = () => {
     if (iamEnabled() && req.auth_context?.actor_type === 'user' &&

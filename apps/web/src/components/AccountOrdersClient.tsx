@@ -15,6 +15,7 @@ import {
   AccountShell,
   type AccountShellContext,
 } from '@/components/account/AccountShell'
+import { useOrderReadContext } from '@/components/account/OrderReadContext'
 import { Alert } from '@/components/ui/Alert'
 import { Badge, type BadgeVariant } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
@@ -57,11 +58,15 @@ function statusBadge(order: PublicCustomOrder): {
   }
 }
 
-function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
+export function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, redirectToLogin } = ctx
+  const readCtx = useOrderReadContext()
+  const isPreview = readCtx.readOnlyPreview
+  const previewFetchImpl = readCtx.fetchImpl
   const [orders, setOrders] = useState<PublicCustomOrder[]>([])
   const [totalCount, setTotalCount] = useState(0)
   const [offset, setOffset] = useState(0)
+  const [previewPendingApprovalsCount, setPreviewPendingApprovalsCount] = useState(0)
   const [filter, setFilter] = useState<OrderFilter>('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -86,10 +91,13 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
       setError(null)
 
       try {
-        const res = await fetchBffCustomOrders({
-          limit: PAGE_SIZE,
-          offset: nextOffset,
-        })
+        const res = await fetchBffCustomOrders(
+          {
+            limit: PAGE_SIZE,
+            offset: nextOffset,
+          },
+          previewFetchImpl
+        )
         if (
           !mountedRef.current ||
           reqSeqRef.current !== seq ||
@@ -100,6 +108,15 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         setOrders(res.orders)
         setTotalCount(res.count)
         setOffset(res.offset)
+        if (isPreview) {
+          const rawPending = (res as { pending_approvals_count?: unknown })
+            .pending_approvals_count
+          setPreviewPendingApprovalsCount(
+            typeof rawPending === 'number' && Number.isFinite(rawPending) && rawPending > 0
+              ? Math.floor(rawPending)
+              : 0
+          )
+        }
       } catch (err) {
         if (
           !mountedRef.current ||
@@ -108,7 +125,16 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         ) {
           return
         }
-        if (err instanceof StoreApiError && err.status === 401) {
+        if (
+          err instanceof StoreApiError &&
+          (err.status === 401 || (isPreview && err.status === 403))
+        ) {
+          if (isPreview) {
+            setOrders([])
+            setTotalCount(0)
+            readCtx.onPreviewAuthError?.(err.status === 403 ? 403 : 401, err.code)
+            return
+          }
           redirectToLogin('expired')
           return
         }
@@ -123,7 +149,7 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
         }
       }
     },
-    [redirectToLogin]
+    [isPreview, previewFetchImpl, readCtx, redirectToLogin]
   )
 
   useEffect(() => {
@@ -149,8 +175,9 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
   const hasNext = offset + orders.length < totalCount
   const showingFrom = totalCount === 0 ? 0 : offset + 1
   const showingTo = offset + orders.length
-  const pendingReviewCount =
-    customer.custom_orders_summary?.pending_review_count ?? 0
+  const pendingReviewCount = isPreview
+    ? previewPendingApprovalsCount
+    : (customer.custom_orders_summary?.pending_review_count ?? 0)
 
   return (
     <div className="space-y-6">
@@ -211,9 +238,11 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
           <h2 className="font-serif-luxury text-2xl font-semibold text-[#0D0D0D]">
             No custom orders yet
           </h2>
-          <ButtonLink href="/" variant="secondary" size="sm">
-            Explore Jewelry
-          </ButtonLink>
+          {!isPreview ? (
+            <ButtonLink href="/" variant="secondary" size="sm">
+              Explore Jewelry
+            </ButtonLink>
+          ) : null}
         </Card>
       ) : orders.length > 0 ? (
         <div className="space-y-6">
@@ -249,7 +278,15 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
               return (
                 <Link
                   key={order.id}
-                  href={`/account/custom-orders/${encodeURIComponent(order.id)}`}
+                  href={
+                    readCtx.buildOrderHref
+                      ? readCtx.buildOrderHref({
+                          kind: 'custom-detail',
+                          customOrderId: order.id,
+                        })
+                      : `/account/custom-orders/${encodeURIComponent(order.id)}`
+                  }
+                  prefetch={isPreview ? false : undefined}
                   className="min-w-0 break-words rounded-xl border border-[#E5E5E5] bg-white p-5 flex flex-col justify-between gap-5 hover:border-[#0D0D0D] transition-colors group"
                 >
                   <div className="space-y-3">
@@ -353,7 +390,9 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
                           : order.status === 'completed' ||
                               order.status === 'cancelled'
                             ? 'View Order Details →'
-                            : 'View Timeline & Pay →'}
+                            : isPreview
+                              ? 'View Timeline & Details →'
+                              : 'View Timeline & Pay →'}
                       </span>
                     </div>
                   </div>
@@ -397,20 +436,49 @@ function CustomOrdersContent({ ctx }: { ctx: AccountShellContext }) {
 }
 
 const categories = [
-  { key: 'custom', label: 'Custom Orders', icon: Gem },
-  { key: 'cart', label: 'Cart Orders', icon: ShoppingBag },
-  { key: 'payments', label: 'Payment Links', icon: Link2 },
+  { key: 'custom', label: 'Custom Orders', icon: Gem, kind: 'custom' },
+  { key: 'cart', label: 'Cart Orders', icon: ShoppingBag, kind: 'standard' },
+  { key: 'payments', label: 'Payment Links', icon: Link2, kind: 'invoice' },
 ] as const
 
-function MyOrders({ ctx }: { ctx: AccountShellContext }) {
+export function MyOrders({ ctx }: { ctx: AccountShellContext }) {
   const search = useSearchParams()
-  const selected = categories.find(item => item.key === search.get('tab')) ?? categories[0]
+  const readCtx = useOrderReadContext()
+  const isPreview = readCtx.readOnlyPreview
+  const authorizedKinds = readCtx.authorizedOrderKinds
+  const visibleCategories =
+    isPreview && authorizedKinds && authorizedKinds.length > 0
+      ? categories.filter((item) => authorizedKinds.includes(item.kind))
+      : categories
+  const selected =
+    visibleCategories.find((item) => item.key === search.get('tab')) ??
+    visibleCategories[0] ??
+    categories[0]
+  const baseCustomListHref = readCtx.buildOrderHref
+    ? readCtx.buildOrderHref({ kind: 'custom-list' })
+    : '/account/custom-orders'
+  const allOrdersHref = readCtx.buildOrderHref
+    ? readCtx.buildOrderHref({ kind: 'all' })
+    : '/account/orders'
+
   return (
     <div className="space-y-6">
-      <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">My Orders</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold text-[#0D0D0D]">My Orders</h1>
+        {isPreview ? (
+          <Link
+            href={allOrdersHref}
+            prefetch={false}
+            data-testid="preview-back-all-orders"
+            className="text-xs font-medium text-[#595959] hover:text-[#0B0B0B] underline underline-offset-4"
+          >
+            ← All Orders
+          </Link>
+        ) : null}
+      </div>
       <nav aria-label="Order categories" className="grid grid-cols-3 gap-2">
-        {categories.map(({ key, label, icon: Icon }) => (
-          <Link key={key} href={key === 'custom' ? '/account/custom-orders' : '/account/custom-orders?tab=' + key}
+        {visibleCategories.map(({ key, label, icon: Icon }) => (
+          <Link key={key} href={key === 'custom' ? baseCustomListHref : `${baseCustomListHref}?tab=${key}`}
             scroll={false} prefetch={false} aria-current={key === selected.key ? 'page' : undefined}
             className={`flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl border px-1 py-3 text-center text-xs sm:flex-row sm:gap-2 sm:px-2 sm:py-3.5 sm:text-sm font-medium transition-colors ${
               key === selected.key ? 'border-[#0D0D0D] bg-[#0D0D0D] text-white' :
@@ -425,7 +493,7 @@ function MyOrders({ ctx }: { ctx: AccountShellContext }) {
         {selected.key === 'cart' && <UnifiedOrdersContent ctx={ctx} fixedKind="standard" />}
         {selected.key === 'payments' && (
           <>
-            <PaymentRequests ctx={ctx} />
+            {!isPreview ? <PaymentRequests ctx={ctx} /> : null}
             <UnifiedOrdersContent ctx={ctx} fixedKind="invoice" />
           </>
         )}

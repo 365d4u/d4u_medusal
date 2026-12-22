@@ -1,5 +1,9 @@
 import path from 'node:path'
 import type { NextConfig } from 'next'
+import {
+  buildStorefrontPreviewCsp,
+  resolveAllowedPreviewParentOrigins,
+} from './src/lib/preview-orders-path.ts'
 
 const securityHeaders = [
   {
@@ -59,6 +63,29 @@ const privateInvoicePayHeaders = [
   {
     key: 'X-Robots-Tag',
     value: 'noindex, nofollow',
+  },
+]
+
+const storefrontPreviewHeaders = [
+  {
+    key: 'Content-Security-Policy',
+    value: buildStorefrontPreviewCsp(resolveAllowedPreviewParentOrigins()),
+  },
+  {
+    key: 'Cache-Control',
+    value: 'private, no-store',
+  },
+  {
+    key: 'Referrer-Policy',
+    value: 'no-referrer',
+  },
+  {
+    key: 'X-Robots-Tag',
+    value: 'noindex, nofollow',
+  },
+  {
+    key: 'X-Content-Type-Options',
+    value: 'nosniff',
   },
 ]
 
@@ -227,6 +254,14 @@ const nextConfig: NextConfig = {
       {
         source: '/account/:path*',
         headers: securityHeaders,
+      },
+      {
+        source: '/account/preview-orders',
+        headers: storefrontPreviewHeaders,
+      },
+      {
+        source: '/account/preview-orders/:path*',
+        headers: storefrontPreviewHeaders,
       },
       {
         source: '/account/login',

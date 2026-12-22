@@ -1,0 +1,149 @@
+import { ALLOWED_MEDIA_HOSTS } from './site-assets.ts'
+
+export const PREVIEW_ORDERS_ROOT = '/account/preview-orders'
+export const PRODUCTION_PREVIEW_PARENT_ORIGIN = 'https://madmin.365d4u.com'
+export const PREVIEW_TRUSTED_MEDIA_ORIGINS: readonly string[] = Object.freeze(
+  [...ALLOWED_MEDIA_HOSTS].map((host) => `https://${host}`)
+)
+
+export const PREVIEW_HANDSHAKE_MESSAGE_TYPES = {
+  READY: 'd4u.storefront_preview.ready',
+  CODE: 'd4u.storefront_preview.code',
+  ACK: 'd4u.storefront_preview.ack',
+  EXPIRED: 'd4u.storefront_preview.expired',
+} as const
+
+export const PREVIEW_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
+export const PREVIEW_RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
+const DEV_DEFAULT_PARENT_ORIGINS = [
+  'http://localhost:3002',
+  'http://127.0.0.1:3002',
+] as const
+
+export function normalizePreviewPathname(
+  pathname: string | null | undefined
+): string {
+  if (typeof pathname !== 'string') return ''
+  const trimmed = pathname.trim().toLowerCase()
+  if (!trimmed) return ''
+  const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? ''
+  if (!withoutQuery) return ''
+  const withLeading = (
+    withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`
+  ).replace(/\/{2,}/g, '/')
+  if (withLeading === '/') return '/'
+  return withLeading.replace(/\/+$/, '') || '/'
+}
+
+export function isStorefrontPreviewPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizePreviewPathname(pathname)
+  return (
+    normalized === PREVIEW_ORDERS_ROOT ||
+    normalized.startsWith(`${PREVIEW_ORDERS_ROOT}/`)
+  )
+}
+
+/**
+ * Returns `true` only on authenticated preview view pages (`/account/preview-orders/<43-char-view-id>`
+ * and its sub-routes), excluding the blank `/account/preview-orders` handshake shell.
+ */
+export function isStorefrontPreviewViewPath(
+  pathname: string | null | undefined
+): boolean {
+  const normalized = normalizePreviewPathname(pathname)
+  if (!normalized.startsWith(`${PREVIEW_ORDERS_ROOT}/`)) return false
+  const rest = normalized.slice(PREVIEW_ORDERS_ROOT.length + 1)
+  const firstSegment = rest.split('/', 1)[0] ?? ''
+  return /^[a-z0-9_-]{43}$/.test(firstSegment)
+}
+
+function parseOrigin(
+  raw: string,
+  options: { loopbackOnly?: boolean } = {}
+): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null
+    }
+    if (options.loopbackOnly) {
+      const host = parsed.hostname.toLowerCase()
+      const isLoopback =
+        host === 'localhost' || host === '127.0.0.1' || host === '[::1]'
+      if (!isLoopback || parsed.protocol !== 'http:') {
+        return null
+      }
+    }
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Resolves allowed parent origins for Storefront Read-Only Preview (`frame-ancestors`
+ * and `postMessage` origin lock).
+ *
+ * - Production (`NODE_ENV === 'production'`): STRICTLY `https://madmin.365d4u.com`.
+ *   Local loopback origins are ONLY permitted when BOTH `ALLOW_LOCAL_HTTP_AUTH_COOKIES=1`
+ *   AND `allowLoopbackOverride` (verified local loopback HTTP request) are true.
+ * - Non-production (`NODE_ENV !== 'production'`): allows `https://madmin.365d4u.com` plus
+ *   configured `STOREFRONT_PREVIEW_ALLOWED_PARENT_ORIGINS` (or default localhost:3002).
+ */
+export function resolveAllowedPreviewParentOrigins(
+  options: {
+    env?: Record<string, string | undefined>
+    allowLoopbackOverride?: boolean
+  } = {}
+): string[] {
+  const env = options.env ?? process.env
+  const isProd = env.NODE_ENV === 'production'
+  const rawConfigured = (env.STOREFRONT_PREVIEW_ALLOWED_PARENT_ORIGINS || '').trim()
+  const origins = new Set<string>([PRODUCTION_PREVIEW_PARENT_ORIGIN])
+
+  if (!isProd) {
+    if (rawConfigured) {
+      for (const token of rawConfigured.split(/[\s,]+/)) {
+        const parsed = parseOrigin(token)
+        if (parsed) origins.add(parsed)
+      }
+    } else {
+      for (const devOrigin of DEV_DEFAULT_PARENT_ORIGINS) {
+        origins.add(devOrigin)
+      }
+    }
+    return [...origins]
+  }
+
+  if (
+    options.allowLoopbackOverride === true &&
+    env.ALLOW_LOCAL_HTTP_AUTH_COOKIES === '1' &&
+    rawConfigured
+  ) {
+    for (const token of rawConfigured.split(/[\s,]+/)) {
+      const parsed = parseOrigin(token, { loopbackOnly: true })
+      if (parsed) origins.add(parsed)
+    }
+  }
+
+  return [...origins]
+}
+
+export function buildStorefrontPreviewCsp(
+  allowedParentOrigins: readonly string[]
+): string {
+  const validOrigins = allowedParentOrigins.filter(
+    (origin) => parseOrigin(origin) !== null
+  )
+  const ancestors =
+    validOrigins.length > 0
+      ? validOrigins.join(' ')
+      : PRODUCTION_PREVIEW_PARENT_ORIGIN
+  const mediaOrigins = PREVIEW_TRUSTED_MEDIA_ORIGINS.join(' ')
+  return `frame-ancestors ${ancestors}; form-action 'none'; base-uri 'none'; img-src 'self' data: ${mediaOrigins}; media-src 'self' ${mediaOrigins}`
+}

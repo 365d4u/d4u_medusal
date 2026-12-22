@@ -38,10 +38,17 @@ function paidAddressHtml(address: OrderPaidAddressV1 | undefined) {
     .map(mailEscape).join('<br>')
 }
 
-export function paidEmail(payload: OrderPaidQueueEventV10, currency: string, website: string,
-  orderStatus: 'processing' | 'completed' | null = 'processing') {
-  const status = orderStatus ? `, and changed to ${mailEscape(orderStatus)}` : ''
-  const title = `Your Order ${mailEscape(payload.order_no)} had been paid${status}`
+// Rendering an approval must not require a captured payment or a paid queue event.
+export type PaymentEmailDetails = Pick<OrderPaidQueueEventV10,
+  'order_no' | 'email' | 'amount' | 'method' | 'shipping' | 'billing' | 'source_type'>
+export type PaymentEmailStatus = 'processing' | 'completed' | 'klarna_approved' | null
+
+export function paidEmail(payload: PaymentEmailDetails, currency: string, website: string,
+  orderStatus: PaymentEmailStatus = 'processing') {
+  const order = `Your Order ${mailEscape(payload.order_no)}`
+  const title = orderStatus === 'klarna_approved'
+    ? `${order} · Klarna payment approved. Capture is pending.`
+    : `${order} had been paid${orderStatus ? ', and changed to ' + mailEscape(orderStatus) : ''}`
   const amount = new Intl.NumberFormat('en-US', {
     style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
   }).format(payload.amount)
@@ -78,10 +85,11 @@ export function notificationKey(environment: string, orderId: string, channel: s
 export type KlarnaMail = 'klarna_approved_email' | 'klarna_failed_email'
 
 export async function saveInternalNotification(db: Connection, targets: ReturnType<typeof notificationTargets>,
-  orderId: string, notice: {channel:'email'|'queue'|'on_hold_email'|KlarnaMail; order_no:string; session_id?:string; payload?:Row; email_body?:Row}) {
+  orderId: string, notice: {channel:'email'|'queue'|'on_hold_email'|KlarnaMail; order_no:string; session_id?:string; self_serve_tranche_id?:string; payload?:Row; email_body?:Row}) {
   const perAttempt=notice.channel==='klarna_approved_email'||notice.channel==='klarna_failed_email'
   if (perAttempt && !notice.session_id) throw new Error('Klarna notification requires a payment session')
-  const key=notificationKey(targets.environment,orderId,perAttempt?notice.channel+':'+notice.session_id:notice.channel)
+  const suffix = perAttempt ? notice.session_id : notice.self_serve_tranche_id
+  const key=notificationKey(targets.environment,orderId,suffix ? notice.channel+':'+suffix : notice.channel)
   const envelope={...targets,...notice,order_id:orderId,state:'pending',attempts:0,next_at:new Date().toISOString(),
     message_id:createHash('sha256').update(key).digest('hex')}
   await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())

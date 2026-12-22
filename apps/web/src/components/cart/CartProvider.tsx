@@ -347,6 +347,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
   )
 }
 
+export function useOptionalCart(): CartContextValue | null {
+  return useContext(CartContext)
+}
+
 export function useCart(): CartContextValue {
   const ctx = useContext(CartContext)
   if (!ctx) {
