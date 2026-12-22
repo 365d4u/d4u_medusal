@@ -19,7 +19,6 @@ import { useCart } from '@/components/cart/CartProvider'
 import { CustomDepositActionProvider } from '@/components/pdp/CustomDepositActionContext'
 import { ProductGalleryLightbox } from '@/components/pdp/ProductGalleryLightbox'
 import { ProductStickyActionBar } from '@/components/pdp/ProductStickyActionBar'
-import { SelfServeDepositModal } from '@/components/pdp/SelfServeDepositModal'
 import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { StructuredBlocksView } from '@/components/storefront/StructuredBlocksView'
@@ -80,7 +79,14 @@ import {
   stepSlideIndex,
   type SwipeAxis,
 } from '@/lib/pdp-zoom-math'
-import { buildSelfServeDepositLoginHref } from '@/lib/self-serve-deposit'
+import { buildDepositCheckoutPath } from '@/lib/deposit-checkout-policy'
+import {
+  classifySelfServeDepositError,
+  createSelfServeDepositCheckout,
+  generateSelfServeIdempotencyKey,
+  validateSelfServeDepositResponse,
+  type ClassifiedSelfServeDepositError,
+} from '@/lib/self-serve-deposit'
 import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
 import {
   navigateRespectingPrivacyBoundary,
@@ -872,21 +878,26 @@ export function CustomProductDetailClient({
     }
   }
 
-  // Item 297 self-serve deposit checkout state (strictly gated on eligibility)
+  // Item 297 / 492 direct self-serve deposit checkout state (zero PDP email modal)
   const selfServeEligible = isSelfServeDepositEligible(product)
   const depositAmountLabel = customPricingDisplay?.deposit_amount_label ?? null
   const showSelfServeDeposit =
     selfServeEligible && Boolean(depositAmountLabel)
 
-  const [depositMode, setDepositMode] = useState<'member' | 'guest' | 'expired'>('guest')
-  const [depositModalOpen, setDepositModalOpen] = useState(false)
   const [depositAuthBusy, setDepositAuthBusy] = useState(false)
-  const [depositAuthError, setDepositAuthError] = useState<string | null>(null)
+  const [depositNavigating, setDepositNavigating] = useState(false)
+  const [depositError, setDepositError] =
+    useState<ClassifiedSelfServeDepositError | null>(null)
+  const [depositRateLimitSeconds, setDepositRateLimitSeconds] = useState(0)
   const heroDepositButtonRef = useRef<HTMLButtonElement | null>(null)
-  const depositTriggerRef = useRef<HTMLElement | null>(null)
+  const depositErrorRef = useRef<HTMLDivElement | null>(null)
   const depositActionSeqRef = useRef(0)
+  const depositSubmittingRef = useRef(false)
   const depositRedirectingRef = useRef(false)
   const depositRedirectTimerRef = useRef<number | null>(null)
+  const depositAttemptKeyRef = useRef<string | null>(null)
+  const depositAttemptProductIdRef = useRef<string | null>(null)
+  const depositAbortRef = useRef<AbortController | null>(null)
 
   const clearDepositRedirectLock = useCallback(() => {
     if (
@@ -902,8 +913,10 @@ export function CustomProductDetailClient({
   useEffect(() => {
     const handlePageShow = () => {
       clearDepositRedirectLock()
+      depositSubmittingRef.current = false
       if (isMountedRef.current) {
         setDepositAuthBusy(false)
+        setDepositNavigating(false)
       }
     }
     if (typeof window !== 'undefined') {
@@ -913,33 +926,82 @@ export function CustomProductDetailClient({
       if (typeof window !== 'undefined') {
         window.removeEventListener('pageshow', handlePageShow)
       }
+      depositAbortRef.current?.abort()
       clearDepositRedirectLock()
     }
   }, [clearDepositRedirectLock])
 
   useEffect(() => {
     depositActionSeqRef.current += 1
+    depositAbortRef.current?.abort()
+    depositAbortRef.current = null
+    depositSubmittingRef.current = false
+    depositAttemptKeyRef.current = null
+    depositAttemptProductIdRef.current = null
     clearDepositRedirectLock()
-    setDepositModalOpen(false)
     setDepositAuthBusy(false)
-    setDepositAuthError(null)
+    setDepositNavigating(false)
+    setDepositError(null)
+    setDepositRateLimitSeconds(0)
   }, [product.id, clearDepositRedirectLock])
 
   useEffect(() => {
     return subscribeSessionChangesWithCache(() => {
       depositActionSeqRef.current += 1
+      depositAbortRef.current?.abort()
+      depositAbortRef.current = null
+      depositSubmittingRef.current = false
+      depositAttemptKeyRef.current = null
+      depositAttemptProductIdRef.current = null
       clearDepositRedirectLock()
       if (!isMountedRef.current) return
       setDepositAuthBusy(false)
-      setDepositAuthError(null)
-      setDepositModalOpen(false)
+      setDepositNavigating(false)
+      setDepositError(null)
+      setDepositRateLimitSeconds(0)
     })
   }, [clearDepositRedirectLock])
 
-  const redirectToDepositLogin = useCallback(
-    (reason: 'deposit' | 'expired') => {
+  const hasActiveDepositRateLimit = depositRateLimitSeconds > 0
+  useEffect(() => {
+    if (!depositError || typeof window === 'undefined') return
+    const el = depositErrorRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      el.scrollIntoView({ behavior: 'instant', block: 'center' })
+    }
+  }, [depositError])
+
+  useEffect(() => {
+    if (!hasActiveDepositRateLimit) return
+    const timer = window.setInterval(() => {
+      setDepositRateLimitSeconds((prev) => {
+        if (prev <= 1) {
+          setDepositError((current) =>
+            current?.kind === 'rate_limited'
+              ? {
+                  ...current,
+                  retryAfterSeconds: null,
+                  message:
+                    'You can try again now. Select Pay Deposit to continue to checkout.',
+                }
+              : current
+          )
+          return 0
+        }
+        return prev - 1
+      })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveDepositRateLimit])
+
+  const navigateToDepositPath = useCallback(
+    (targetPath: string) => {
       if (depositRedirectingRef.current) return
       depositRedirectingRef.current = true
+      setDepositNavigating(true)
+      setDepositAuthBusy(true)
       if (typeof window !== 'undefined') {
         if (depositRedirectTimerRef.current !== null) {
           window.clearTimeout(depositRedirectTimerRef.current)
@@ -947,18 +1009,25 @@ export function CustomProductDetailClient({
         depositRedirectTimerRef.current = window.setTimeout(() => {
           depositRedirectTimerRef.current = null
           depositRedirectingRef.current = false
+          depositSubmittingRef.current = false
+          if (isMountedRef.current) {
+            setDepositNavigating(false)
+            setDepositAuthBusy(false)
+          }
         }, 4_000)
       }
-      const loginHref = buildSelfServeDepositLoginHref(product.handle, reason)
       try {
-        navigateRespectingPrivacyBoundary(loginHref, (href) =>
+        navigateRespectingPrivacyBoundary(targetPath, (href) =>
           router.push(href)
         )
       } catch {
         clearDepositRedirectLock()
+        depositSubmittingRef.current = false
+        setDepositNavigating(false)
+        setDepositAuthBusy(false)
       }
     },
-    [product.handle, router, clearDepositRedirectLock]
+    [router, clearDepositRedirectLock]
   )
 
   // Item 257 in-place anchored ContactChannelMenuPanel on `Get Price` / `Request a Custom Quote`
@@ -1168,62 +1237,8 @@ export function CustomProductDetailClient({
     }
   }, [product.id])
 
-  const handleStartDepositClick = useCallback(
-    (triggerEl?: HTMLElement | null) => {
-      if (
-        !showSelfServeDeposit ||
-        depositAuthBusy ||
-        depositRedirectingRef.current
-      ) {
-        return
-      }
-      closeCustomQuoteMenu(false)
-      setDepositAuthError(null)
-      depositTriggerRef.current = triggerEl ?? heroDepositButtonRef.current
-
-      const cached = readFeedbackSessionSnapshot()
-      if (cached.status !== 'idle') {
-        setDepositMode(cached.status === 'authenticated' ? 'member' : cached.revoked ? 'expired' : 'guest')
-        setDepositModalOpen(true)
-        return
-      }
-
-      const seq = ++depositActionSeqRef.current
-      setDepositAuthBusy(true)
-      void probeFeedbackSession()
-        .then((result) => {
-          if (!isMountedRef.current || depositActionSeqRef.current !== seq) {
-            return
-          }
-          if (result.status === 'authenticated' || result.status === 'unauthenticated') {
-            setDepositMode(result.status === 'authenticated' ? 'member' : result.revoked ? 'expired' : 'guest')
-            setDepositModalOpen(true)
-          } else if (result.status === 'error') {
-            setDepositAuthError(
-              'We couldn’t check your sign-in status. Continue as a guest or try again.'
-            )
-          }
-        })
-        .finally(() => {
-          if (isMountedRef.current && depositActionSeqRef.current === seq) {
-            setDepositAuthBusy(false)
-          }
-        })
-    },
-    [
-      showSelfServeDeposit,
-      depositAuthBusy,
-      closeCustomQuoteMenu,
-    ]
-  )
-
-  const handleDepositUnauthenticated = useCallback(() => {
-    invalidateFeedbackSessionCache()
-    setDepositMode('expired')
-  }, [])
-
   const handleDepositFallbackQuote = useCallback(() => {
-    setDepositModalOpen(false)
+    setDepositError(null)
     requestAnimationFrame(() => {
       const trigger = customQuoteTriggerRef.current
       if (trigger) {
@@ -1237,6 +1252,166 @@ export function CustomProductDetailClient({
       setCustomQuoteMenuOpen(true)
     })
   }, [syncCustomQuotePlacement])
+
+  const openGuestDepositCheckout = useCallback(() => {
+    const directPath = buildDepositCheckoutPath(product.handle)
+    if (!directPath) {
+      handleDepositFallbackQuote()
+      return
+    }
+    navigateToDepositPath(directPath)
+  }, [product.handle, handleDepositFallbackQuote, navigateToDepositPath])
+
+  const startMemberDepositCheckout = useCallback(
+    async (seq: number) => {
+      if (
+        !depositAttemptKeyRef.current ||
+        depositAttemptProductIdRef.current !== product.id
+      ) {
+        depositAttemptKeyRef.current = generateSelfServeIdempotencyKey()
+        depositAttemptProductIdRef.current = product.id
+      }
+      const idempotencyKey = depositAttemptKeyRef.current
+      const controller = new AbortController()
+      depositAbortRef.current = controller
+
+      try {
+        const rawResponse = await createSelfServeDepositCheckout(
+          {
+            productId: product.id,
+            idempotencyKey,
+          },
+          { signal: controller.signal }
+        )
+
+        if (!isMountedRef.current || depositActionSeqRef.current !== seq) {
+          return
+        }
+
+        const verified = validateSelfServeDepositResponse(rawResponse)
+        if (!verified.ok) {
+          setDepositError({
+            kind: 'retryable',
+            message:
+              'We received an unexpected checkout response. No payment was charged — please try again or request a custom quote.',
+            retryAfterSeconds: null,
+            shouldRefreshPricing: false,
+            preserveIdempotencyKey: true,
+          })
+          return
+        }
+
+        navigateToDepositPath(verified.payPath)
+      } catch (error) {
+        if (!isMountedRef.current || depositActionSeqRef.current !== seq) {
+          return
+        }
+        if (error instanceof Error && error.name === 'AbortError') {
+          return
+        }
+
+        const classified = classifySelfServeDepositError(error)
+        if (classified.kind === 'unauthenticated') {
+          invalidateFeedbackSessionCache()
+          depositSubmittingRef.current = false
+          setDepositAuthBusy(false)
+          openGuestDepositCheckout()
+          return
+        }
+
+        if (!classified.preserveIdempotencyKey) {
+          depositAttemptKeyRef.current = null
+        }
+
+        if (classified.shouldRefreshPricing) {
+          router.refresh()
+        }
+
+        if (
+          classified.kind === 'rate_limited' &&
+          classified.retryAfterSeconds &&
+          classified.retryAfterSeconds > 0
+        ) {
+          setDepositRateLimitSeconds(classified.retryAfterSeconds)
+        }
+
+        setDepositError(classified)
+      } finally {
+        if (depositAbortRef.current === controller) {
+          depositAbortRef.current = null
+        }
+        if (!depositRedirectingRef.current) {
+          depositSubmittingRef.current = false
+          if (isMountedRef.current && depositActionSeqRef.current === seq) {
+            setDepositAuthBusy(false)
+          }
+        }
+      }
+    },
+    [product.id, router, navigateToDepositPath, openGuestDepositCheckout]
+  )
+
+  const handleStartDepositClick = useCallback(
+    (_triggerEl?: HTMLElement | null) => {
+      if (
+        !showSelfServeDeposit ||
+        depositAuthBusy ||
+        depositSubmittingRef.current ||
+        depositRedirectingRef.current ||
+        depositRateLimitSeconds > 0
+      ) {
+        return
+      }
+      closeCustomQuoteMenu(false)
+      setDepositError(null)
+
+      const cached = readFeedbackSessionSnapshot()
+      if (cached.status === 'authenticated') {
+        const seq = ++depositActionSeqRef.current
+        depositSubmittingRef.current = true
+        setDepositAuthBusy(true)
+        void startMemberDepositCheckout(seq)
+        return
+      }
+      if (cached.status === 'unauthenticated') {
+        openGuestDepositCheckout()
+        return
+      }
+
+      const seq = ++depositActionSeqRef.current
+      depositSubmittingRef.current = true
+      setDepositAuthBusy(true)
+      void probeFeedbackSession()
+        .then((result) => {
+          if (!isMountedRef.current || depositActionSeqRef.current !== seq) {
+            return
+          }
+          if (result.status === 'authenticated') {
+            void startMemberDepositCheckout(seq)
+            return
+          }
+          depositSubmittingRef.current = false
+          setDepositAuthBusy(false)
+          openGuestDepositCheckout()
+        })
+        .catch(() => {
+          if (!isMountedRef.current || depositActionSeqRef.current !== seq) {
+            return
+          }
+          depositSubmittingRef.current = false
+          setDepositAuthBusy(false)
+          openGuestDepositCheckout()
+        })
+    },
+    [
+      showSelfServeDeposit,
+      depositAuthBusy,
+      depositRateLimitSeconds,
+      closeCustomQuoteMenu,
+      startMemberDepositCheckout,
+      openGuestDepositCheckout,
+    ]
+  )
 
   const depositContextValue = useMemo(
     () => ({
@@ -1256,7 +1431,7 @@ export function CustomProductDetailClient({
   const stickyBarVisible = shouldShowPdpStickyBar({
     primaryCtaScrolledPast,
     footerVisible,
-    lightboxOpen: lightboxOpen || depositModalOpen,
+    lightboxOpen,
     cartDrawerOpen,
   })
 
@@ -1691,7 +1866,11 @@ export function CustomProductDetailClient({
                 <button
                   ref={heroDepositButtonRef}
                   type="button"
-                  disabled={depositAuthBusy}
+                  disabled={
+                    depositAuthBusy ||
+                    depositRateLimitSeconds > 0 ||
+                    depositError?.kind === 'unavailable_quote_fallback'
+                  }
                   aria-busy={depositAuthBusy}
                   data-testid="pdp-self-serve-deposit-cta"
                   onClick={(event) =>
@@ -1705,7 +1884,15 @@ export function CustomProductDetailClient({
                       strokeWidth={2}
                     />
                   ) : null}
-                  <span>Pay {depositAmountLabel} Deposit to Start</span>
+                  <span>
+                    {depositNavigating
+                      ? 'Opening Secure Checkout…'
+                      : depositAuthBusy
+                        ? 'Preparing Checkout…'
+                        : depositRateLimitSeconds > 0
+                          ? `Try again in ${depositRateLimitSeconds}s`
+                          : `Pay ${depositAmountLabel} Deposit to Start`}
+                  </span>
                 </button>
               ) : null}
 
@@ -1857,46 +2044,58 @@ export function CustomProductDetailClient({
               </div>
             </div>
 
-            {depositAuthError ? (
+            {depositError ? (
               <div
+                ref={depositErrorRef}
                 role="alert"
-                data-testid="pdp-self-serve-auth-error"
+                data-testid="self-serve-deposit-error"
+                data-error-kind={depositError.kind}
                 className="mt-2.5 w-full md:w-[310px] rounded-xl border border-[#111111] bg-[#F7F6F3] px-3.5 py-2.5 text-left space-y-2"
               >
                 <p className="m-0 text-[12px] leading-[1.45] font-medium text-[#111111]">
-                  {depositAuthError}
+                  {depositError.kind === 'rate_limited' &&
+                  depositRateLimitSeconds > 0
+                    ? `You’ve made several attempts in a short time. Please wait ${depositRateLimitSeconds} second${depositRateLimitSeconds === 1 ? '' : 's'} and try again.`
+                    : depositError.message}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDepositAuthError(null)
-                      setDepositMode('guest')
-                      setDepositModalOpen(true)
-                    }}
-                    className="rounded-full bg-[#111111] px-3.5 py-1 text-[11.5px] font-semibold text-white"
-                  >
-                    Continue as a guest
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleStartDepositClick(heroDepositButtonRef.current)
-                    }
-                    className="rounded-full bg-[#111111] px-3.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
-                  >
-                    Try Again
-                  </button>
-                  <Link
-                    href={buildSelfServeDepositLoginHref(
-                      product.handle,
-                      'deposit'
-                    )}
-                    prefetch={false}
-                    className="rounded-full border border-[#111111] bg-white px-3.5 py-1 text-[11.5px] font-semibold text-[#111111] no-underline hover:bg-[#F0F0F0] transition-colors"
-                  >
-                    Sign In
-                  </Link>
+                  {depositError.kind === 'unavailable_quote_fallback' ? (
+                    <button
+                      type="button"
+                      data-testid="self-serve-deposit-fallback-quote"
+                      onClick={handleDepositFallbackQuote}
+                      className="rounded-full bg-[#111111] px-3.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                    >
+                      Request a Custom Quote
+                    </button>
+                  ) : depositError.kind === 'invalid_email' ? (
+                    <>
+                      <Link
+                        href="/account/profile"
+                        prefetch={false}
+                        className="rounded-full bg-[#111111] px-3.5 py-1 text-[11.5px] font-semibold text-white no-underline hover:bg-[#262626] transition-colors"
+                      >
+                        Update Account Email
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={openGuestDepositCheckout}
+                        className="rounded-full border border-[#111111] bg-white px-3.5 py-1 text-[11.5px] font-semibold text-[#111111] hover:bg-[#F0F0F0] transition-colors cursor-pointer"
+                      >
+                        Continue as a guest
+                      </button>
+                    </>
+                  ) : depositRateLimitSeconds === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleStartDepositClick(heroDepositButtonRef.current)
+                      }
+                      className="rounded-full bg-[#111111] px-3.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[#262626] transition-colors cursor-pointer"
+                    >
+                      Try Again
+                    </button>
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -1927,25 +2126,6 @@ export function CustomProductDetailClient({
           {children}
         </CustomDepositActionProvider>
       </div>
-
-      {/* Item 297 Self-Serve Design Deposit Brief Modal */}
-      {showSelfServeDeposit && depositAmountLabel ? (
-        <SelfServeDepositModal
-          mode={depositMode}
-          onContinueGuest={() => setDepositMode('guest')}
-          onSignIn={() => redirectToDepositLogin('expired')}
-          open={depositModalOpen}
-          onOpenChange={setDepositModalOpen}
-          productId={product.id}
-          productTitle={product.title}
-          thumbnailUrl={stickyThumbnailUrl}
-          depositAmountLabel={depositAmountLabel}
-          estimatedRangeLabel={customPricingDisplay?.range_label ?? null}
-          returnFocusRef={depositTriggerRef}
-          onUnauthenticated={handleDepositUnauthenticated}
-          onFallbackQuote={handleDepositFallbackQuote}
-        />
-      ) : null}
 
       {/* Fullscreen Zoom & Video Cinema Lightbox */}
       <ProductGalleryLightbox

@@ -2,7 +2,22 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
+import { fetchAccountSession } from '@/lib/account-api'
 import { clearCheckoutDraft, saveCheckoutDraft, takeCheckoutDraft } from '@/lib/checkout-draft'
+import { deriveDepositCardPolicy, matchesMaskedEmail } from '@/lib/deposit-checkout-policy'
+import {
+  areSelfServeAttemptSnapshotsEqual,
+  classifySelfServeDepositError,
+  createSelfServeDepositCheckout,
+  EMPTY_SELF_SERVE_BRIEF,
+  generateSelfServeIdempotencyKey,
+  validateSelfServeDepositBrief,
+  validateSelfServeDepositResponse,
+  type SelfServeAttemptSnapshot,
+  type SelfServeDepositBriefErrors,
+  type SelfServeDepositBriefField,
+  type SelfServeDepositBriefInput,
+} from '@/lib/self-serve-deposit'
 import { Truck } from 'lucide-react'
 import { formatCentsToMajorString } from '@d4u/contracts/money'
 import type {
@@ -35,6 +50,7 @@ import {
   describeStoreError,
   EMPTY_CARD_PAYMENT_ADDRESS,
   fetchPaymentCard,
+  fetchStorePaymentPolicy,
   formatPaymentCardItemKind,
   formatPaymentMethodLabel,
   formatShippingFeeBillBadge,
@@ -78,6 +94,7 @@ import {
   type CustomProvider,
   type MemoryPaymentAttempt,
   type PaymentCardChannel,
+  type PaymentCardPolicy,
   type PaymentCardReceiptItem,
   type PublicPaymentCard,
   type PublicPaymentCardItem,
@@ -123,8 +140,63 @@ import {
 import { trackAddPaymentInfo, trackConfirmedPurchases, trackPaymentCardViewed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
+export interface DepositCheckoutProduct {
+  id: string
+  handle: string
+  title: string
+  thumbnail: string | null
+  depositCents: number
+  estimatedTotalMinCents: number | null
+  estimatedTotalMaxCents: number | null
+  currencyCode: string
+  paymentPolicy?: PaymentCardPolicy
+}
+
 interface CardCheckoutClientProps {
-  token: string
+  token?: string
+  depositProduct?: DepositCheckoutProduct
+}
+
+const PENDING_DEPOSIT_ITEM_ID = '__pending_deposit__'
+
+function buildDepositPreviewCard(
+  product: DepositCheckoutProduct,
+  policyOverride?: PaymentCardPolicy | null
+): PublicPaymentCard {
+  const policy = policyOverride ?? product.paymentPolicy
+  const oceanOverLimit = !isPaymentCardOceanAllowed({
+    amountCents: product.depositCents,
+    currencyCode: product.currencyCode,
+    oceanExempt: false,
+    policy,
+  })
+  return {
+    card_no: '',
+    status: 'open',
+    effective_status: 'open',
+    currency_code: product.currencyCode,
+    total_amount_cents: product.depositCents,
+    suggested_total_cents: product.depositCents,
+    expires_at: null,
+    ocean_over_limit: oceanOverLimit,
+    ocean_exempt: false,
+    payment_policy: policy,
+    receipt: null,
+    items: [
+      {
+        item_type: 'custom_order',
+        custom_order_id: PENDING_DEPOSIT_ITEM_ID,
+        custom_order_no: '',
+        label: product.title,
+        ...(product.thumbnail ? { thumbnail: product.thumbnail } : {}),
+        item_kind: 'new_draft_deposit',
+        target_type: 'custom_draft',
+        amount_cents: product.depositCents,
+        suggested_amount_cents: product.depositCents,
+        allow_customer_deselect: false,
+      },
+    ],
+  }
 }
 
 const CARD_ADDRESS_MAX_LENGTHS: PaymentAddressFieldMaxLengths = {
@@ -199,19 +271,55 @@ function isTerminalCardState(data: PublicPaymentCard): boolean {
   )
 }
 
-export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
-  const [card, setCard] = useState<PublicPaymentCard | null>(null)
-  const [loading, setLoading] = useState(true)
+export function CardCheckoutClient({
+  token,
+  depositProduct,
+}: CardCheckoutClientProps) {
+  const [issuedToken, setIssuedToken] = useState<string | null>(null)
+  const activeToken = token ?? issuedToken ?? ''
+  const isPendingDeposit = Boolean(depositProduct && !activeToken)
+
+  const [card, setCard] = useState<PublicPaymentCard | null>(() =>
+    !token && depositProduct ? buildDepositPreviewCard(depositProduct) : null
+  )
+  const [loading, setLoading] = useState(() => Boolean(token || !depositProduct))
   const [loadError, setLoadError] = useState<{
     status?: number
     message: string
   } | null>(null)
 
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [provider, setProvider] = useState<CustomProvider>('paypal_ppcp')
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    !token && depositProduct ? [PENDING_DEPOSIT_ITEM_ID] : []
+  )
+  const [provider, setProvider] = useState<CustomProvider>(() => {
+    if (!token && depositProduct) {
+      const preview = buildDepositPreviewCard(depositProduct)
+      const initialChannels = resolvePaymentCardChannels({
+        policy: preview.payment_policy,
+        currencyCode: preview.currency_code,
+        billingCountry: 'US',
+        oceanBlocked: preview.ocean_over_limit,
+        applePaySupported: false,
+      })
+      return resolveFallbackCardProvider(initialChannels) ?? 'paypal_ppcp'
+    }
+    return 'paypal_ppcp'
+  })
   const [email, setEmail] = useState('')
   const emailRef = useRef(email)
   emailRef.current = email
+  const emailEditedRef = useRef(false)
+  const draftRestoredRef = useRef(false)
+  const signedInEmailRef = useRef<string | null>(null)
+  const prefilledScopeRef = useRef<string | null>(null)
+  const [sessionCycle, setSessionCycle] = useState(0)
+  const [depositBrief, setDepositBrief] = useState<SelfServeDepositBriefInput>(
+    EMPTY_SELF_SERVE_BRIEF
+  )
+  const [depositBriefErrors, setDepositBriefErrors] =
+    useState<SelfServeDepositBriefErrors>({})
+  const depositAttemptKeyRef = useRef<string | null>(null)
+  const depositLastSnapshotRef = useRef<SelfServeAttemptSnapshot | null>(null)
   const [shipping, setShipping] = useState<CardPaymentAddressFormState>({
     ...EMPTY_CARD_PAYMENT_ADDRESS,
   })
@@ -257,7 +365,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const verifyingEmbeddedRef = useRef(false)
   const activeEmbeddedRef = useRef<ActiveEmbeddedIntent | null>(null)
   const checkoutSnapshotRef = useRef('')
-  const activeTokenRef = useRef(token)
+  const contactSnapshotRef = useRef('')
+  const activeTokenRef = useRef(activeToken)
+  const cardFrameScopeRef = useRef(
+    token ? `token:${token}` : `deposit:${depositProduct?.id ?? 'direct'}`
+  )
   const trackedCardNoRef = useRef<string | null>(null)
   const conflictedShippingIdsRef = useRef<string[]>([])
   const unallocatedCaptureRef = useRef<CapturedReviewLock | null>(null)
@@ -362,10 +474,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     []
   )
 
-  const loadCard = useCallback(async (initial = false) => {
+  const loadCard = useCallback(async (initial = false, explicitToken?: string) => {
+    const currentToken = explicitToken ?? activeTokenRef.current
+    if (!currentToken) return
     const payer = submitSeqRef.current
     const seq = ++loadSeqRef.current
-    const currentToken = token
     activeTokenRef.current = currentToken
 
     const existingLock =
@@ -417,6 +530,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         const draft = await takeCheckoutDraft('card', currentToken)
         if (!mountedRef.current || loadSeqRef.current !== seq || activeTokenRef.current !== currentToken) return
         if (draft && payer === submitSeqRef.current) {
+          draftRestoredRef.current = true
           setEmail(draft.email)
           setShipping(draft.shipping)
           setSameAddress(draft.sameAddress)
@@ -515,7 +629,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
         setLoading(false)
       }
     }
-  }, [token, hydrateSelection])
+  }, [hydrateSelection])
 
   useEffect(() => {
     submitSeqRef.current += 1
@@ -524,22 +638,22 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     oceanProcessingRef.current = false
     verifyingEmbeddedRef.current = false
     activeEmbeddedRef.current = null
+    emailEditedRef.current = false
+    draftRestoredRef.current = false
+    prefilledScopeRef.current = null
+    depositAttemptKeyRef.current = null
+    depositLastSnapshotRef.current = null
+    setIssuedToken(null)
     setSubmitting(false)
     setOceanProcessing(false)
     setVerifyingEmbedded(false)
     setInlineCard(null)
     setActiveEmbeddedIntent(null)
     setPendingVerification(null)
-    setCard(null)
     setConflicts([])
     setSubmitError(null)
-    const persistedShippingIds =
-      readShippingConflictLock(token)?.conflictedShippingIds ?? []
-    setConflictedShippingIds(persistedShippingIds)
-    conflictedShippingIdsRef.current = persistedShippingIds
-    const persistedLock = readCapturedReviewLock(token)
-    setUnallocatedCapture(persistedLock)
-    unallocatedCaptureRef.current = persistedLock
+    setDepositBrief(EMPTY_SELF_SERVE_BRIEF)
+    setDepositBriefErrors({})
     setEmail('')
     setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
     setSameAddress(true)
@@ -548,15 +662,67 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     resetValidationRef.current()
     setMethodFallbackNotice(null)
     setServerOceanBlocked(false)
-    void loadCard(true)
-  }, [loadCard, token])
+
+    if (!token && depositProduct) {
+      activeTokenRef.current = ''
+      cardFrameScopeRef.current = `deposit:${depositProduct.id}`
+      setConflictedShippingIds([])
+      conflictedShippingIdsRef.current = []
+      setUnallocatedCapture(null)
+      unallocatedCaptureRef.current = null
+      const preview = buildDepositPreviewCard(depositProduct)
+      setCard(preview)
+      setLoading(false)
+      setLoadError(null)
+      hydrateSelection(preview)
+      if (!depositProduct.paymentPolicy) {
+        let cancelled = false
+        void fetchStorePaymentPolicy()
+          .then((raw) => deriveDepositCardPolicy(raw))
+          .then((fetchedPolicy) => {
+            if (cancelled || !mountedRef.current || activeTokenRef.current || !fetchedPolicy) {
+              return
+            }
+            const updated = buildDepositPreviewCard(depositProduct, fetchedPolicy)
+            setCard(updated)
+            hydrateSelection(updated)
+          })
+          .catch(() => {
+            // Non-blocking fallback; user can reload if policy could not be fetched.
+          })
+        return () => {
+          cancelled = true
+        }
+      }
+      return
+    }
+
+    const nextToken = token ?? ''
+    activeTokenRef.current = nextToken
+    cardFrameScopeRef.current = `token:${nextToken}`
+    setCard(null)
+    const persistedShippingIds = nextToken
+      ? readShippingConflictLock(nextToken)?.conflictedShippingIds ?? []
+      : []
+    setConflictedShippingIds(persistedShippingIds)
+    conflictedShippingIdsRef.current = persistedShippingIds
+    const persistedLock = nextToken ? readCapturedReviewLock(nextToken) : null
+    setUnallocatedCapture(persistedLock)
+    unallocatedCaptureRef.current = persistedLock
+    if (nextToken) {
+      void loadCard(true, nextToken)
+    }
+  }, [loadCard, token, depositProduct, hydrateSelection])
 
   useEffect(() => {
     const onPageShow = (event: PageTransitionEvent) => {
+      const currentToken = activeTokenRef.current
       if (
-        !event.persisted || pendingVerification ||
-        (!readCardPaymentHandoff(token) &&
-          handoffRef.current?.token !== token &&
+        !event.persisted ||
+        !currentToken ||
+        pendingVerification ||
+        (!readCardPaymentHandoff(currentToken) &&
+          handoffRef.current?.token !== currentToken &&
           !inFlightRef.current &&
           !activeEmbeddedRef.current)
       ) {
@@ -574,11 +740,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       setVerifyingEmbedded(false)
       setActiveEmbeddedIntent(null)
       setPendingVerification(null)
-      void loadCard()
+      void loadCard(false, currentToken)
     }
     window.addEventListener('pageshow', onPageShow)
     return () => window.removeEventListener('pageshow', onPageShow)
-  }, [loadCard, token,pendingVerification])
+  }, [loadCard, pendingVerification])
 
   useEffect(() => {
     if (!submitError) return
@@ -603,6 +769,72 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     }
     return card.effective_status
   }, [card, nowMs])
+
+  // Lightweight read-only check of the browser's own login session via fetchAccountSession()
+  // to auto-prefill the billing email input for signed-in shoppers.
+  // Backend /store/payment-cards/* stays 100% token-authenticated with zero customer cookies/JWT.
+  const prefillScope =
+    !loading &&
+    !loadError &&
+    Boolean(card) &&
+    effectiveStatus === 'open' &&
+    !unallocatedCapture &&
+    !pendingVerification
+      ? `${activeToken || `deposit:${depositProduct?.id ?? ''}`}:${sessionCycle}`
+      : null
+
+  useEffect(() => {
+    if (!prefillScope || !card) return
+    if (prefilledScopeRef.current === prefillScope) return
+    prefilledScopeRef.current = prefillScope
+    let cancelled = false
+    const currentScope = prefillScope
+    const requiresMatch = Boolean(card.requires_matching_email)
+    const maskedOwnerEmail = card.masked_customer_email
+
+    void fetchAccountSession()
+      .then((session) => {
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          prefilledScopeRef.current !== currentScope
+        ) {
+          return
+        }
+        if (!session.authenticated || !session.customer?.email) {
+          signedInEmailRef.current = null
+          return
+        }
+        const accountEmail = session.customer.email.trim()
+        if (!accountEmail) {
+          signedInEmailRef.current = null
+          return
+        }
+        signedInEmailRef.current = accountEmail
+        if (
+          emailEditedRef.current ||
+          draftRestoredRef.current ||
+          emailRef.current.trim()
+        ) {
+          return
+        }
+        if (requiresMatch && !matchesMaskedEmail(accountEmail, maskedOwnerEmail)) {
+          return
+        }
+        setEmail((prev) =>
+          prev.trim() || emailEditedRef.current || draftRestoredRef.current
+            ? prev
+            : accountEmail
+        )
+      })
+      .catch(() => {
+        // Session lookup failure must never block or disrupt card checkout.
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [prefillScope, card])
 
   const countdown = useMemo(
     () => (card?.expires_at ? formatCountdown(card.expires_at, nowMs) : null),
@@ -831,6 +1063,20 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
   const embeddedSandbox = embeddedCapabilities.sandbox
   const embeddedCardSelected = provider === 'ocean_card' && embeddedCardCapable
 
+  const contactSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        provider,
+        email: email.trim().toLowerCase(),
+        sameAddress,
+        shipping,
+        billing: sameAddress ? null : billing,
+        termsAccepted,
+      }),
+    [provider, email, sameAddress, shipping, billing, termsAccepted]
+  )
+  contactSnapshotRef.current = contactSnapshot
+
   const checkoutSnapshot = useMemo(
     () =>
       JSON.stringify({
@@ -971,6 +1217,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           const draft = await takeCheckoutDraft('card',target.cardToken)
           if (!current()) return
           if (draft) {
+            draftRestoredRef.current = true
             setEmail(draft.email)
             setShipping(draft.shipping)
             setSameAddress(draft.sameAddress)
@@ -1037,6 +1284,11 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       discardUnsubmittedEmbeddedIntent()
     }
     if (!verifyingEmbeddedRef.current) inFlightRef.current = false
+    emailEditedRef.current = false
+    draftRestoredRef.current = false
+    signedInEmailRef.current = null
+    prefilledScopeRef.current = null
+    setSessionCycle((n) => n + 1)
     setEmail('')
     setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
     setSameAddress(true)
@@ -1256,7 +1508,22 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
 
   const handleCheckCardStatus = async () => {
     if (submitting || oceanProcessing || verifyingEmbedded) return
-    await loadCard()
+    if (!activeTokenRef.current) return
+    await loadCard(false, activeTokenRef.current)
+  }
+
+  const handleDepositBriefFieldChange = (
+    field: SelfServeDepositBriefField,
+    value: string
+  ) => {
+    setDepositBrief((prev) => ({ ...prev, [field]: value }))
+    setDepositBriefErrors((prev) => {
+      if (!prev[field]) return prev
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
+    setSubmitError(null)
   }
 
   const handleSubmitPayment = async () => {
@@ -1277,13 +1544,14 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       revealCheckoutControl(document.getElementById('card-ocean-panel'))
       return
     }
-    const currentCard = card
-    const currentToken = token
+    let currentCard = card
+    let currentToken = activeTokenRef.current
     const currentProvider = provider
-    const currentSelectedIds = [...selectedIds]
-    const submitSnapshot = checkoutSnapshotRef.current
-    const expectedTotalCents = computedSelection.totalCents
-    const optedInOceanMode: CardOceanMode | undefined =
+    let currentSelectedIds = [...selectedIds]
+    let submitSnapshot = checkoutSnapshotRef.current
+    const submitContactSnapshot = contactSnapshotRef.current
+    let expectedTotalCents = computedSelection.totalCents
+    let optedInOceanMode: CardOceanMode | undefined =
       currentProvider === 'ocean_card' && embeddedCardCapable
         ? 'embedded'
         : currentProvider === 'ocean_applepay' && embeddedApplePayCapable
@@ -1297,8 +1565,38 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
       return
     }
 
-    if (readCardPaymentHandoff(token) || handoffRef.current?.token === token) {
-      await loadCard()
+    const briefValidation =
+      !currentToken && depositProduct
+        ? validateSelfServeDepositBrief(depositBrief)
+        : null
+    if (briefValidation && !briefValidation.valid) {
+      setDepositBriefErrors(briefValidation.errors)
+      const firstBriefField = (
+        ['metal_preference', 'size_note', 'preferred_contact', 'notes'] as const
+      ).find((key) => Boolean(briefValidation.errors[key]))
+      const briefFieldIdMap: Record<SelfServeDepositBriefField, string> = {
+        metal_preference: 'deposit-brief-metal',
+        size_note: 'deposit-brief-size',
+        preferred_contact: 'deposit-brief-contact',
+        notes: 'deposit-brief-notes',
+      }
+      if (firstBriefField) {
+        revealCheckoutControl(
+          document.getElementById(briefFieldIdMap[firstBriefField])
+        )
+      }
+      return
+    }
+    if (briefValidation) {
+      setDepositBriefErrors({})
+    }
+
+    if (
+      currentToken &&
+      (readCardPaymentHandoff(currentToken) ||
+        handoffRef.current?.token === currentToken)
+    ) {
+      await loadCard(false, currentToken)
       return
     }
 
@@ -1336,45 +1634,228 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
     const shippingAddressPayload: CardPaymentAddress =
       normalizedContact.shipping_address
 
-    trackAddPaymentInfo?.({
-      kind: 'custom', amountCents: expectedTotalCents, currency: currentCard.currency_code,
-    })
-    const sortedSelected = [...currentSelectedIds].sort()
-    const fingerprint = buildCardPaymentAttemptFingerprint({
-      cardNo: currentCard.card_no,
-      cardToken: currentToken,
-      provider: currentProvider,
-      oceanMode: optedInOceanMode,
-      selectedOrderIds: sortedSelected,
-      contact: normalizedContact,
-    })
-
-    const attemptScope = `card:${currentCard.card_no}`
-    let idempotencyKey: string
-    let returnRef: string
-    let returnPath: string
-    try {
-      const attempt = getOrCreateCardPaymentAttempt(
-        attemptScope,
-        fingerprint,
-        inMemoryAttemptsRef.current
-      )
-      idempotencyKey = attempt.idempotencyKey
-      returnRef = attempt.returnRef
-      returnPath = buildSafeReturnPath('card', undefined, {
-        cardToken: currentToken,
-      })
-    } catch (err) {
-      setSubmitError(describeStoreError(err))
-      return
-    }
-
     inFlightRef.current = true
     const seq = ++submitSeqRef.current
     setSubmitting(true)
     setConflicts([])
 
+    let attemptScope = ''
+    let returnRef = ''
+
     try {
+      // Lazy self-serve deposit issuance: create the deposit card only after
+      // the customer enters valid contact/delivery details and clicks Pay.
+      if (!currentToken && depositProduct) {
+        const sanitizedBrief = briefValidation?.sanitized ?? {}
+        const signedInEmail = signedInEmailRef.current
+        const preferMemberEndpoint =
+          Boolean(signedInEmail) &&
+          signedInEmail!.trim().toLowerCase() ===
+            normalizedContact.email.trim().toLowerCase()
+
+        const issueDepositCard = async (asMember: boolean) => {
+          const guestEmail = asMember ? undefined : normalizedContact.email
+          const currentSnapshot: SelfServeAttemptSnapshot = {
+            productId: depositProduct.id,
+            guestEmail,
+            sanitizedBrief,
+          }
+          const mustRotateKey =
+            !depositAttemptKeyRef.current ||
+            (depositLastSnapshotRef.current !== null &&
+              !areSelfServeAttemptSnapshotsEqual(
+                depositLastSnapshotRef.current,
+                currentSnapshot
+              ))
+          if (mustRotateKey) {
+            depositAttemptKeyRef.current = generateSelfServeIdempotencyKey()
+          }
+          const depositKey = depositAttemptKeyRef.current!
+          depositLastSnapshotRef.current = currentSnapshot
+          return createSelfServeDepositCheckout({
+            productId: depositProduct.id,
+            idempotencyKey: depositKey,
+            guestEmail,
+            brief: sanitizedBrief,
+          })
+        }
+
+        let rawDepositResponse
+        try {
+          rawDepositResponse = await issueDepositCard(preferMemberEndpoint)
+        } catch (depositErr) {
+          if (!mountedRef.current || submitSeqRef.current !== seq) return
+          const classified = classifySelfServeDepositError(depositErr)
+          if (preferMemberEndpoint && classified.kind === 'unauthenticated') {
+            signedInEmailRef.current = null
+            depositAttemptKeyRef.current = null
+            depositLastSnapshotRef.current = null
+            try {
+              rawDepositResponse = await issueDepositCard(false)
+            } catch (guestErr) {
+              if (!mountedRef.current || submitSeqRef.current !== seq) return
+              const guestClassified = classifySelfServeDepositError(guestErr)
+              if (!guestClassified.preserveIdempotencyKey) {
+                depositAttemptKeyRef.current = null
+                depositLastSnapshotRef.current = null
+              }
+              setSubmitError(guestClassified.message)
+              return
+            }
+          } else {
+            if (!classified.preserveIdempotencyKey) {
+              depositAttemptKeyRef.current = null
+              depositLastSnapshotRef.current = null
+            }
+            setSubmitError(classified.message)
+            return
+          }
+        }
+
+        if (!mountedRef.current || submitSeqRef.current !== seq) return
+
+        const verifiedDeposit =
+          validateSelfServeDepositResponse(rawDepositResponse)
+        if (!verifiedDeposit.ok) {
+          setSubmitError(
+            'We received an unexpected checkout response. No payment was charged — please try again.'
+          )
+          return
+        }
+
+        const issuedCardToken = verifiedDeposit.data.card_token
+        let loadedCard: PublicPaymentCard
+        try {
+          loadedCard = await fetchPaymentCard(issuedCardToken)
+        } catch (loadErr) {
+          if (!mountedRef.current || submitSeqRef.current !== seq) return
+          setSubmitError(describeStoreError(loadErr))
+          return
+        }
+
+        if (!mountedRef.current || submitSeqRef.current !== seq) return
+
+        const loadedSelectedIds = loadedCard.items.map(paymentTargetId)
+        activeTokenRef.current = issuedCardToken
+        setIssuedToken(issuedCardToken)
+        setCard(loadedCard)
+        setSelectedIds(loadedSelectedIds)
+        try {
+          window.history.replaceState(
+            window.history.state,
+            '',
+            verifiedDeposit.payPath
+          )
+        } catch {
+          // Ignore restricted history APIs in embedded WebViews.
+        }
+
+        if (isTerminalCardState(loadedCard) || loadedCard.effective_status !== 'open') {
+          return
+        }
+
+        if (
+          loadedCard.total_amount_cents !== depositProduct.depositCents ||
+          loadedCard.currency_code.toLowerCase() !==
+            depositProduct.currencyCode.toLowerCase()
+        ) {
+          setSubmitError(
+            'The deposit amount was updated. Please review the new total and click Pay again to continue.'
+          )
+          return
+        }
+
+        const loadedOceanBlocked = !isPaymentCardOceanAllowed({
+          amountCents: loadedCard.total_amount_cents,
+          currencyCode: loadedCard.currency_code,
+          oceanExempt: loadedCard.ocean_exempt,
+          policy: loadedCard.payment_policy,
+        })
+        if (isOceanProvider(currentProvider) && loadedOceanBlocked) {
+          setServerOceanBlocked(true)
+          setProvider('paypal_ppcp')
+          setSubmitError(
+            'Card, Apple Pay, and installment options are unavailable for this total. Please select PayPal to continue.'
+          )
+          return
+        }
+
+        const loadedEmbedded = resolveCardEmbeddedCapabilities({
+          policy: loadedCard.payment_policy,
+          oceanBlocked: loadedOceanBlocked,
+          applePaySupported,
+        })
+        optedInOceanMode =
+          currentProvider === 'ocean_card' &&
+          loadedEmbedded.cardEnabled &&
+          Boolean(inlineCard)
+            ? 'embedded'
+            : currentProvider === 'ocean_applepay' &&
+                loadedEmbedded.applePayEnabled
+              ? 'embedded'
+              : undefined
+
+        const loadedItemsTotalCents = loadedCard.items.reduce(
+          (sum, item) => sum + (item.amount_cents ?? item.suggested_amount_cents),
+          0
+        )
+        currentCard = loadedCard
+        currentToken = issuedCardToken
+        currentSelectedIds = loadedSelectedIds
+        expectedTotalCents = loadedItemsTotalCents || loadedCard.total_amount_cents
+        submitSnapshot = JSON.stringify({
+          provider: currentProvider,
+          selectedIds: [...loadedSelectedIds].sort(),
+          totalCents: expectedTotalCents,
+          email: email.trim().toLowerCase(),
+          sameAddress,
+          shipping,
+          billing: sameAddress ? null : billing,
+          termsAccepted,
+        })
+      }
+
+      if (!currentToken) {
+        setSubmitError(
+          'Unable to prepare your deposit checkout right now. Please try again.'
+        )
+        return
+      }
+
+      trackAddPaymentInfo?.({
+        kind: 'custom',
+        amountCents: expectedTotalCents,
+        currency: currentCard.currency_code,
+      })
+      const sortedSelected = [...currentSelectedIds].sort()
+      const fingerprint = buildCardPaymentAttemptFingerprint({
+        cardNo: currentCard.card_no,
+        cardToken: currentToken,
+        provider: currentProvider,
+        oceanMode: optedInOceanMode,
+        selectedOrderIds: sortedSelected,
+        contact: normalizedContact,
+      })
+
+      attemptScope = `card:${currentCard.card_no}`
+      let idempotencyKey: string
+      let returnPath: string
+      try {
+        const attempt = getOrCreateCardPaymentAttempt(
+          attemptScope,
+          fingerprint,
+          inMemoryAttemptsRef.current
+        )
+        idempotencyKey = attempt.idempotencyKey
+        returnRef = attempt.returnRef
+        returnPath = buildSafeReturnPath('card', undefined, {
+          cardToken: currentToken,
+        })
+      } catch (err) {
+        setSubmitError(describeStoreError(err))
+        return
+      }
+
       const intentPayload: CreateCardPaymentIntentPayload &
         Pick<
           CardPaymentIntentRequest,
@@ -1512,7 +1993,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             const { fields, sandbox } = session
             const isWallet = currentProvider === 'ocean_applepay'
             const method = isWallet ? 'ApplePay' : 'Credit Card'
-            if (checkoutSnapshotRef.current !== submitSnapshot) {
+            if (contactSnapshotRef.current !== submitContactSnapshot) {
               setSubmitError(
                 'Your payment details changed. Please review your details and try again.'
               )
@@ -1626,7 +2107,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           setSubmitError(depositEmailHelp)
           return
         }
-        if (err.code === 'PAYMENT_PENDING') { await loadCard(); return }
+        if (err.code === 'PAYMENT_PENDING') { await loadCard(false, currentToken); return }
         if (err.code === 'OCEAN_LIMIT_EXCEEDED') {
           setServerOceanBlocked(true)
           setProvider('paypal_ppcp')
@@ -1636,7 +2117,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
             .filter(
               (item) =>
                 isShippingFeeBillItem(item) &&
-                sortedSelected.includes(paymentTargetId(item))
+                currentSelectedIds.includes(paymentTargetId(item))
             )
             .map(paymentTargetId)
           const mergedConflictedIds = Array.from(
@@ -1664,7 +2145,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
           setUnallocatedCapture(lock)
           return
         }
-        if (shouldClearCardAttemptOnConflict(err)) {
+        if (attemptScope && returnRef && shouldClearCardAttemptOnConflict(err)) {
           clearCardPaymentAttempt(attemptScope, inMemoryAttemptsRef.current, {
             returnRef,
           })
@@ -2172,7 +2653,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     ) : (
                       <OceanEmbeddedPanel
                         key={cardEpoch}
-                        attemptRef={`custom-card-${card.card_no}-${cardEpoch}`}
+                        attemptRef={`custom-card-${cardFrameScopeRef.current}-${cardEpoch}`}
                         method="Credit Card"
                         sandbox={embeddedSandbox}
                         fields={EMPTY_OCEAN_FIELDS}
@@ -2204,7 +2685,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       fields={activeApplePaySession.fields}
                       canSubmitApplePay={canSubmitApplePay}
                       walletSignature={activeApplePaySession.deferred ? () => dispatchCardWallet(
-                        token,activeApplePaySession.intentId,activeApplePaySession.returnRef
+                        activeTokenRef.current,activeApplePaySession.intentId,activeApplePaySession.returnRef
                       ) : undefined}
                       onGatewayRedirect={handleGatewayRedirect}
                       onDeclinedOrError={handleOceanDeclinedOrError}
@@ -2694,6 +3175,7 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     email={email}
                     emailError={visibleEmailError}
                     onEmailChange={(value) => {
+                      emailEditedRef.current = true
                       discardUnsubmittedEmbeddedIntent()
                       setEmail(value)
                       const nextCheck = validateCardPaymentContact(
@@ -2753,7 +3235,13 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                       )
                     }
                     disabled={formBusy}
-                    contactDescription={card.requires_matching_email ? depositEmailHelp : "Enter the payer's email. Proxy payment will not change order ownership."}
+                    contactDescription={
+                      isPendingDeposit
+                        ? "We'll send your deposit receipt and custom design updates to this email."
+                        : card.requires_matching_email
+                          ? depositEmailHelp
+                          : "Enter the payer's email. Proxy payment will not change order ownership."
+                    }
                     shippingDescription={
                       cardComposition.isShippingOnly
                         ? "Enter the delivery address for this payment record. This payment does not change your original order's shipping address."
@@ -2764,6 +3252,154 @@ export function CardCheckoutClient({ token }: CardCheckoutClientProps) {
                     emailMaxLength={254}
                     fieldMaxLengths={CARD_ADDRESS_MAX_LENGTHS}
                   />
+
+                  {isPendingDeposit ? (
+                    <details
+                      data-testid="deposit-optional-brief"
+                      className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3"
+                    >
+                      <summary className="cursor-pointer select-none text-sm font-medium text-[#111111]">
+                        Add custom design notes (optional)
+                      </summary>
+                      <div className="mt-3 space-y-3 pt-2 border-t border-[#E5E2DC]">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="deposit-brief-metal"
+                              className="block text-xs font-medium text-[#333333]"
+                            >
+                              Metal preference
+                            </label>
+                            <input
+                              id="deposit-brief-metal"
+                              name="metal_preference"
+                              type="text"
+                              value={depositBrief.metal_preference}
+                              disabled={formBusy}
+                              onChange={(e) =>
+                                handleDepositBriefFieldChange(
+                                  'metal_preference',
+                                  e.target.value
+                                )
+                              }
+                              placeholder="e.g. 14K Yellow Gold, 925 Silver"
+                              aria-invalid={Boolean(
+                                depositBriefErrors.metal_preference
+                              )}
+                              className="w-full h-10 rounded-lg border border-[#D4D2CC] bg-white px-3 text-sm text-[#111111] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3]"
+                            />
+                            {depositBriefErrors.metal_preference ? (
+                              <p
+                                role="alert"
+                                data-testid="self-serve-error-metal_preference"
+                                className="m-0 text-xs font-medium text-[#B91C1C]"
+                              >
+                                {depositBriefErrors.metal_preference}
+                              </p>
+                            ) : null}
+                          </div>
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="deposit-brief-size"
+                              className="block text-xs font-medium text-[#333333]"
+                            >
+                              Size / Length
+                            </label>
+                            <input
+                              id="deposit-brief-size"
+                              name="size_note"
+                              type="text"
+                              value={depositBrief.size_note}
+                              disabled={formBusy}
+                              onChange={(e) =>
+                                handleDepositBriefFieldChange(
+                                  'size_note',
+                                  e.target.value
+                                )
+                              }
+                              placeholder="e.g. Ring size 9, 20 in chain"
+                              aria-invalid={Boolean(depositBriefErrors.size_note)}
+                              className="w-full h-10 rounded-lg border border-[#D4D2CC] bg-white px-3 text-sm text-[#111111] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3]"
+                            />
+                            {depositBriefErrors.size_note ? (
+                              <p
+                                role="alert"
+                                data-testid="self-serve-error-size_note"
+                                className="m-0 text-xs font-medium text-[#B91C1C]"
+                              >
+                                {depositBriefErrors.size_note}
+                              </p>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="deposit-brief-contact"
+                            className="block text-xs font-medium text-[#333333]"
+                          >
+                            Preferred contact
+                          </label>
+                          <input
+                            id="deposit-brief-contact"
+                            name="preferred_contact"
+                            type="text"
+                            value={depositBrief.preferred_contact}
+                            disabled={formBusy}
+                            onChange={(e) =>
+                              handleDepositBriefFieldChange(
+                                'preferred_contact',
+                                e.target.value
+                              )
+                            }
+                            placeholder="e.g. Text message, WhatsApp, or Email"
+                            aria-invalid={Boolean(
+                              depositBriefErrors.preferred_contact
+                            )}
+                            className="w-full h-10 rounded-lg border border-[#D4D2CC] bg-white px-3 text-sm text-[#111111] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:outline-none disabled:bg-[#F7F6F3]"
+                          />
+                          {depositBriefErrors.preferred_contact ? (
+                            <p
+                              role="alert"
+                              data-testid="self-serve-error-preferred_contact"
+                              className="m-0 text-xs font-medium text-[#B91C1C]"
+                            >
+                              {depositBriefErrors.preferred_contact}
+                            </p>
+                          ) : null}
+                        </div>
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="deposit-brief-notes"
+                            className="block text-xs font-medium text-[#333333]"
+                          >
+                            Design notes
+                          </label>
+                          <textarea
+                            id="deposit-brief-notes"
+                            name="notes"
+                            rows={3}
+                            value={depositBrief.notes}
+                            disabled={formBusy}
+                            onChange={(e) =>
+                              handleDepositBriefFieldChange('notes', e.target.value)
+                            }
+                            placeholder="Share custom letters, logo details, stone choices, or inspiration (optional)"
+                            aria-invalid={Boolean(depositBriefErrors.notes)}
+                            className="w-full rounded-lg border border-[#D4D2CC] bg-white px-3 py-2 text-sm text-[#111111] placeholder:text-[#737373] focus:border-[#0B0B0B] focus:outline-none resize-y disabled:bg-[#F7F6F3]"
+                          />
+                          {depositBriefErrors.notes ? (
+                            <p
+                              role="alert"
+                              data-testid="self-serve-error-notes"
+                              className="m-0 text-xs font-medium text-[#B91C1C]"
+                            >
+                              {depositBriefErrors.notes}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+                    </details>
+                  ) : null}
 
                   <section id="card-payment-methods" className="space-y-4">
                     <PaymentMethodSelector

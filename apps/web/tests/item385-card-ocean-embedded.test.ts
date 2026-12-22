@@ -376,6 +376,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
 
     const cardGetMatch = pathname.match(/^\/store\/payment-cards\/([^/]+)$/)
     if (cardGetMatch && req.method === 'GET') {
+      assert.equal(req.headers.authorization, undefined, 'Payment card GET must never send customer Authorization')
+      assert.equal(req.headers.cookie, undefined, 'Payment card GET must never send customer Cookie')
       const card = state.cards.get(decodeURIComponent(cardGetMatch[1]))
       if (!card) {
         res.writeHead(404).end(JSON.stringify({ code: 'NOT_FOUND', message: 'Not found' }))
@@ -387,6 +389,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
 
     const intentMatch = pathname.match(/^\/store\/payment-cards\/([^/]+)\/payment-intents$/)
     if (intentMatch && req.method === 'POST') {
+      assert.equal(req.headers.authorization, undefined, 'Payment card intent POST must never send customer Authorization')
+      assert.equal(req.headers.cookie, undefined, 'Payment card intent POST must never send customer Cookie')
       const tok = decodeURIComponent(intentMatch[1])
       state.intentCalls.push({ token: tok, body })
       const queue = state.intentReplies.get(tok)
@@ -740,7 +744,9 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
 
   afterEach(async () => {
     await page?.close()
-    assert.deepEqual(authProbes, [], 'Must never probe /account/api/auth/session')
+    // CardCheckoutClient performs a read-only same-origin session check solely to prefill
+    // a signed-in shopper's own email input; /store/payment-cards/* stays 100% token-only (asserted above).
+    assert.ok(authProbes.length <= 4, `Unexpected repeated /account/api/auth/session probes: ${authProbes.length}`)
     assert.deepEqual(pageErrors, [], 'Zero uncaught page errors allowed')
     assert.deepEqual(consoleErrors, [], 'Zero console errors allowed')
   })

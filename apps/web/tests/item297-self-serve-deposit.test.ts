@@ -448,6 +448,9 @@ describe('Item 297 Wave 2 Lane A: Unit invariants (projection, eligibility, brie
       'src/components/pdp/CustomProductDetailClient.tsx',
       'src/components/pdp/CustomProductCommunityClient.tsx',
       'src/components/pdp/ProductDeferredSections.tsx',
+      'src/lib/deposit-checkout-policy.ts',
+      'src/app/pay/deposit/[handle]/page.tsx',
+      'src/components/CardCheckoutClient.tsx',
     ]
 
     for (const rel of item297Files) {
@@ -875,6 +878,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
   let browser: Browser | null = null
   let page: Page | null = null
   let origin = ''
+  let upstreamOrigin = ''
   let workspace = ''
 
   type DepositBehavior =
@@ -899,6 +903,12 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     body: Record<string, unknown>
     auth: string | null
   }> = []
+  let intentRequests: Array<{
+    token: string
+    body: Record<string, unknown>
+  }> = []
+  let lastDepositEmail: string | null = null
+  let lastDepositWasGuest = false
   let authSessionValid = true
   let releaseSlowDeposit: (() => void) | null = null
 
@@ -1028,6 +1038,36 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     upstream = createServer(async (req, res) => {
       const url = new URL(req.url || '/', 'http://127.0.0.1')
       res.setHeader('Content-Type', 'application/json')
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Accept, x-publishable-api-key'
+      )
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+      if (req.method === 'OPTIONS') {
+        res.statusCode = 204
+        res.end()
+        return
+      }
+
+      if (url.pathname === '/store/payment-policy' && req.method === 'GET') {
+        res.end(
+          JSON.stringify({
+            methods: [
+              { id: 'pp_paypal_paypal', enabled: true },
+              { id: 'pp_oceanpayment_oceanpayment', enabled: true },
+              { id: 'pp_oceanpayment-applepay_oceanpayment', enabled: true },
+              { id: 'pp_oceanpayment-klarna_oceanpayment', enabled: true },
+              { id: 'pp_oceanpayment-afterpay_oceanpayment', enabled: true },
+            ],
+            ocean: { enabled: true, threshold: 1000, currency: 'usd' },
+            ocean_sandbox: true,
+            applepay_enabled: true,
+            applepay_hosted: false,
+          })
+        )
+        return
+      }
 
       if (url.pathname === '/store/catalog/context') {
         res.end(
@@ -1291,6 +1331,11 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
           })
         }
 
+        lastDepositWasGuest = url.pathname === '/store/guest-deposits'
+        lastDepositEmail = lastDepositWasGuest
+          ? String(body.email ?? 'guest@example.test').trim().toLowerCase()
+          : 'collector@365d4u.test'
+
         res.statusCode = 201
         res.setHeader('Cache-Control', 'no-store')
         res.setHeader('Referrer-Policy', 'no-referrer')
@@ -1314,27 +1359,82 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
         return
       }
 
-      if (url.pathname === `/store/payment-cards/${VALID_CARD_TOKEN}`) {
+      if (url.pathname === `/store/payment-cards/${VALID_CARD_TOKEN}` && req.method === 'GET') {
+        assert.equal(req.headers.authorization, undefined, 'Card GET must stay token-authenticated only')
+        assert.equal(req.headers.cookie, undefined, 'Card GET must never receive customer cookies')
+        const rawEmail = lastDepositEmail || 'collector@365d4u.test'
+        const at = rawEmail.lastIndexOf('@')
+        const maskedEmail = at > 0 ? `${rawEmail[0]}***${rawEmail.slice(at)}` : 'c***@365d4u.test'
         res.end(
           JSON.stringify({
-            card: {
-              id: 'cc_ss_297_live',
-              card_no: 'PC-2026-297',
-              status: 'active',
-              currency_code: 'usd',
-              total_amount_cents: 10000,
-              expires_at: '2026-12-21T10:00:00.000Z',
-              payment_methods: ['paypal'],
-              items: [
-                {
-                  custom_order_id: 'co_draft_297_live',
-                  custom_order_no: 'D4U-2026-297',
-                  item_kind: 'new_draft_deposit',
-                  label: 'Bespoke Diamond Lion Medallion',
-                  suggested_amount_cents: 10000,
-                  expected_remaining_balance_cents: 95000,
-                },
-              ],
+            id: 'cc_ss_297_live',
+            card_no: 'PC-2026-297',
+            status: 'open',
+            effective_status: 'open',
+            masked_customer_email: maskedEmail,
+            requires_matching_email: lastDepositWasGuest,
+            currency_code: 'usd',
+            total_amount_cents: 10000,
+            suggested_total_cents: 10000,
+            expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+            ocean_over_limit: false,
+            ocean_exempt: false,
+            receipt: null,
+            payment_policy: {
+              methods: {
+                paypal_ppcp: { enabled: true },
+                ocean_card: { enabled: true },
+                ocean_applepay: { enabled: true },
+                klarna: { enabled: true },
+                afterpay: { enabled: true },
+              },
+              ocean_embedded: {
+                enabled: true,
+                applepay_enabled: true,
+                sandbox: true,
+              },
+              applepay_hosted: false,
+              ocean_sandbox: true,
+              ocean: { enabled: true, threshold: 1000, currency: 'usd' },
+              installment_currencies: ['USD'],
+              installment_countries: ['US'],
+            },
+            items: [
+              {
+                item_type: 'custom_order',
+                target_type: 'custom_draft',
+                custom_order_id: 'co_draft_297_live',
+                custom_order_no: 'D4U-2026-297',
+                item_kind: 'new_draft_deposit',
+                label: 'Bespoke Diamond Lion Medallion',
+                amount_cents: 10000,
+                suggested_amount_cents: 10000,
+                allow_customer_deselect: false,
+              },
+            ],
+          })
+        )
+        return
+      }
+
+      if (url.pathname === `/store/payment-cards/${VALID_CARD_TOKEN}/payment-intents` && req.method === 'POST') {
+        assert.equal(req.headers.authorization, undefined, 'Card intent POST must stay token-authenticated only')
+        assert.equal(req.headers.cookie, undefined, 'Card intent POST must never receive customer cookies')
+        const body = await readJsonBody(req)
+        intentRequests.push({ token: VALID_CARD_TOKEN, body })
+        res.statusCode = 201
+        res.end(
+          JSON.stringify({
+            id: 'pi_297_live_1',
+            intent_no: 'd4u_ci_297_1',
+            return_ref: 'rt_item297live0000000000000000000000000001',
+            status: 'pending_gateway',
+            payment_provider: body.payment_provider ?? 'paypal_ppcp',
+            amount_cents: 10000,
+            currency_code: 'usd',
+            session: {
+              kind: 'paypal_redirect',
+              approval_url: 'https://www.sandbox.paypal.com/checkoutnow?token=item297live',
             },
           })
         )
@@ -1363,7 +1463,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
 
     await new Promise<void>((resolve) => upstream!.listen(0, '127.0.0.1', resolve))
     const upstreamPort = (upstream.address() as AddressInfo).port
-    const upstreamOrigin = `http://127.0.0.1:${upstreamPort}`
+    upstreamOrigin = `http://127.0.0.1:${upstreamPort}`
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -1484,7 +1584,14 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
           body,
         })
       }
-      if (reqUrl.startsWith(origin)) {
+      if (reqUrl.startsWith('https://www.sandbox.paypal.com/')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: '<!doctype html><html><body><h1>PayPal Sandbox Mock</h1></body></html>',
+        })
+      }
+      if (reqUrl.startsWith(origin) || reqUrl.startsWith(upstreamOrigin)) {
         return route.continue()
       }
       return route.abort()
@@ -1560,6 +1667,9 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     consumedOnceError = false
     savedKeyBriefs = new Map()
     depositRequests = []
+    intentRequests = []
+    lastDepositEmail = null
+    lastDepositWasGuest = false
     authSessionValid = true
     releaseSlowDeposit = null
     consoleErrors.length = 0
@@ -1692,46 +1802,83 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     await page!.keyboard.press('Escape')
   })
 
-  it('lets guests start with email and reach their new card without signing in', async () => {
+  async function fillDirectDepositCheckoutForm(
+    p: Page,
+    overrides: Partial<{ email: string; firstName: string; lastName: string; address1: string; city: string; province: string; postalCode: string; phone: string }> = {}
+  ) {
+    await p.locator('#card-email').fill(overrides.email ?? 'Guest@Example.Test')
+    await p.locator('#card-shipping-first-name').fill(overrides.firstName ?? 'Maya')
+    await p.locator('#card-shipping-last-name').fill(overrides.lastName ?? 'Lin')
+    await p.locator('#card-shipping-address-1').fill(overrides.address1 ?? '725 Fifth Avenue')
+    await p.locator('#card-shipping-city').fill(overrides.city ?? 'New York')
+    await p.locator('#card-shipping-province').selectOption(overrides.province ?? 'NY')
+    await p.locator('#card-shipping-postal-code').fill(overrides.postalCode ?? '10022')
+    await p.locator('#card-shipping-phone').fill(overrides.phone ?? '+12125550194')
+  }
+
+  it('lets guests go straight from custom PDP to /pay/deposit/[handle] with zero PDP email modal and pay after entering email once', async () => {
     const p = page!
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    const email = p.getByTestId('self-serve-deposit-modal').getByLabel('Email address', { exact: true })
-    await email.fill('invalid')
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.getByText('Enter a valid email address to continue.').waitFor()
+
+    // Zero email modal or popup on PDP — guest lands directly on the deposit payment page
+    assert.equal(await p.getByTestId('self-serve-deposit-modal').count(), 0)
+    await p.waitForURL((u) => u.pathname === '/pay/deposit/bespoke-diamond-lion-medallion')
+    await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
+    assert.equal(depositRequests.length, 0, 'Landing on /pay/deposit/[handle] must NOT create a junk draft card')
+    assert.equal(await p.locator('#card-email').inputValue(), '')
+
+    // Invalid email blocks submit with 0 API calls
+    await fillDirectDepositCheckoutForm(p, { email: 'invalid' })
+    await p.getByTestId('card-pay-button').click()
+    await p.locator('#card-email-error').waitFor({ state: 'visible' })
     assert.equal(depositRequests.length, 0)
-    await email.fill('Guest@Example.Test')
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    assert.equal(intentRequests.length, 0)
+
+    // Enter valid email ONCE + optional design notes -> single click issues card + initiates payment
+    await p.locator('#card-email').fill('Guest@Example.Test')
+    await p.getByTestId('deposit-optional-brief').locator('summary').click()
+    await p.locator('#deposit-brief-notes').fill('Custom iced lion bail')
+    await p.getByTestId('card-pay-button').click()
+
+    await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
     assert.equal(depositRequests.length, 1)
     assert.equal(depositRequests[0].auth, null)
     assert.equal(depositRequests[0].body.email, 'guest@example.test')
-    const cookie = (await p.context().cookies()).find(c => c.name === 'd4u_guest_deposit')
+    assert.equal(depositRequests[0].body.notes, 'Custom iced lion bail')
+    assert.equal(intentRequests.length, 1)
+    assert.equal(intentRequests[0].body.email, 'guest@example.test')
+    const cookie = (await p.context().cookies(`${origin}/pay/api/self-serve-deposit`)).find((c) => c.name === 'd4u_guest_deposit')
     assert.equal(cookie?.path, '/pay/api/self-serve-deposit')
     assert.equal(cookie?.httpOnly, true)
     assert.equal(cookie?.sameSite, 'Lax')
   })
 
-  it('allows a signed-out member to continue the same brief as a guest after a 401', async () => {
+  it('seamlessly sends an expired member directly to /pay/deposit/[handle] after a 401 without a PDP modal', async () => {
     const p = page!
     await setLoggedInCookies(p)
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     depositBehavior = 'unauthorized_401'
     await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    const modal = p.getByTestId('self-serve-deposit-modal')
-    await modal.locator('textarea').fill('A brushed finish')
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.getByRole('button', { name: 'Continue as a guest' }).click()
-    await modal.getByLabel('Email address', { exact: true }).fill('guest@example.test')
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+
+    assert.equal(await p.getByTestId('self-serve-deposit-modal').count(), 0)
+    await p.waitForURL((u) => u.pathname === '/pay/deposit/bespoke-diamond-lion-medallion')
+    await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
+
+    // Member attempt hit 401; guest checkout completes cleanly with a fresh guest key
+    assert.equal(depositRequests.length, 1)
+    await fillDirectDepositCheckoutForm(p, { email: 'guest@example.test' })
+    await p.getByTestId('deposit-optional-brief').locator('summary').click()
+    await p.locator('#deposit-brief-notes').fill('A brushed finish')
+    await p.getByTestId('card-pay-button').click()
+
+    await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
     assert.equal(depositRequests.at(-1)?.auth, null)
     assert.equal(depositRequests.at(-1)?.body.notes, 'A brushed finish')
     assert.notEqual(depositRequests.at(-1)?.idempotencyHeader, depositRequests[0].idempotencyHeader)
   })
 
-  it('opens solid-white brief modal for signed-in buyer, validates brief, preserves Idempotency-Key across 500 retry, prevents double-click duplicates, and navigates to verified /pay/<token>', async () => {
+  it('sends signed-in buyer directly from PDP to /pay/<token> with zero modal, preserves Idempotency-Key across 500 retry, prevents double-click duplicates, and auto-prefills billing email', async () => {
     const p = page!
     await setLoggedInCookies(p)
     depositBehavior = 'fail_500_once_then_ok'
@@ -1739,52 +1886,24 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     await p.getByTestId('pdp-self-serve-deposit-cta').click()
 
-    const modal = p.getByTestId('self-serve-deposit-modal')
-    await modal.waitFor({ state: 'visible' })
-    assert.equal(await modal.getAttribute('data-clarity-mask'), 'true')
-    assert.match((await modal.textContent()) ?? '', /\$100 design deposit/)
-    assert.match((await modal.textContent()) ?? '', /100% credited toward final piece/)
-    assert.match((await modal.textContent()) ?? '', /\$950 – \$1,500/)
-
-    if (process.env.ITEM297_MODAL_SHOT) {
-      await p.screenshot({ path: process.env.ITEM297_MODAL_SHOT, fullPage: false })
-    }
-    await assertLayoutHygiene(p, 'Open deposit brief modal desktop')
-
-    // Client-side angle bracket validation blocks request cleanly with friendly message
-    await modal.locator('textarea[name="notes"]').fill('Bad <script> input')
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.getByTestId('self-serve-error-notes').waitFor({ state: 'visible' })
-    assert.equal(depositRequests.length, 0)
-
-    // Fill valid optional customization brief
-    await modal.locator('input[name="metal_preference"]').fill('14K Yellow Gold')
-    await modal.locator('input[name="size_note"]').fill('22 in box chain')
-    await modal.locator('input[name="preferred_contact"]').fill('WhatsApp')
-    await modal.locator('textarea[name="notes"]').fill('Custom iced lion bail')
-
-    // First submit hits 500 -> shows retryable error, keeps modal open and retains Idempotency-Key
-    await p.getByTestId('self-serve-deposit-submit').click()
+    // Zero PDP modal — first submit hits 500 -> shows inline retryable error and retains Idempotency-Key
+    assert.equal(await p.getByTestId('self-serve-deposit-modal').count(), 0)
     const errorBanner = p.getByTestId('self-serve-deposit-error')
     await errorBanner.waitFor({ state: 'visible' })
     assert.equal(await errorBanner.getAttribute('data-error-kind'), 'retryable')
-    assert.match(
-      (await errorBanner.textContent()) ?? '',
-      /No payment was charged/i
-    )
+    assert.match((await errorBanner.textContent()) ?? '', /No payment was charged/i)
     assert.equal(depositRequests.length, 1)
     const firstKey = depositRequests[0].idempotencyHeader
     assert.ok(firstKey && /^[A-Za-z0-9_.:-]{1,128}$/.test(firstKey))
     assert.equal(depositRequests[0].body.idempotency_key, firstKey)
 
-    // Retry while simulating slow response + rapid double click -> sends ONLY ONE retry with IDENTICAL Idempotency-Key -> navigates to /pay/<token>
+    // Retry while simulating slow response + rapid double click -> sends ONLY ONE retry with IDENTICAL Idempotency-Key
     depositBehavior = 'slow_then_ok'
-    const submitBtn = p.getByTestId('self-serve-deposit-submit')
-    await submitBtn.click()
-    // Second rapid click while in-flight must be ignored (disabled)
-    await submitBtn.click({ force: true })
+    const depositBtn = p.getByTestId('pdp-self-serve-deposit-cta')
+    await depositBtn.click()
+    await depositBtn.click({ force: true })
     await p.waitForFunction(() => {
-      const btn = document.querySelector('[data-testid="self-serve-deposit-submit"]') as HTMLButtonElement | null
+      const btn = document.querySelector('[data-testid="pdp-self-serve-deposit-cta"]') as HTMLButtonElement | null
       return Boolean(btn?.disabled)
     })
     assert.equal(depositRequests.length, 2)
@@ -1797,16 +1916,17 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     assert.deepEqual(depositRequests[1].body, {
       product_id: 'prod_297_eligible',
       idempotency_key: firstKey,
-      metal_preference: '14K Yellow Gold',
-      size_note: '22 in box chain',
-      preferred_contact: 'WhatsApp',
-      notes: 'Custom iced lion bail',
     })
 
-    // Release slow 201 response -> navigates to verified /pay/<card_token>
+    // Release slow 201 response -> navigates to verified /pay/<card_token> and auto-prefills signed-in email
     releaseSlowDeposit?.()
     await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
     assert.equal(new URL(p.url()).pathname, `/pay/${VALID_CARD_TOKEN}`)
+    await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
+    await p.waitForFunction(
+      () => (document.querySelector('#card-email') as HTMLInputElement | null)?.value === 'collector@365d4u.test'
+    )
+    assert.equal(await p.locator('#card-email').inputValue(), 'collector@365d4u.test')
     assert.equal(
       consoleMessages.some((m) => m.includes(VALID_CARD_TOKEN)),
       false,
@@ -1814,271 +1934,184 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     )
   })
 
-  it('handles 409 disabled fallback cleanly (offers Request a Custom Quote), 429 rate-limit Retry-After, and mid-session 401 choices', async () => {
+  it('handles 409 disabled fallback quote (from How to Start tab too), 429 rate-limit Retry-After countdown, 409 CARD_EXPIRED / PAYMENT_CONFLICT key rotation, and strict HTTP 201 on PDP', async () => {
     const p = page!
     await setLoggedInCookies(p)
 
-    // 1. 409 SELF_SERVE_DEPOSIT_DISABLED from "How to Start" trigger -> shows fallback quote CTA & opens quote menu without crashing
+    // 1. 409 SELF_SERVE_DEPOSIT_DISABLED from "How to Start" trigger -> reveals fallback quote CTA & opens quote menu
     depositBehavior = 'conflict_409_disabled'
     await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     await p.locator('[data-custom-pdp-pill="how-to-start"]').click()
     await p.getByTestId('how-to-start-deposit-cta').click()
-    await p.getByTestId('self-serve-deposit-modal').waitFor({ state: 'visible' })
-    await p.getByTestId('self-serve-deposit-submit').click()
 
     const err409 = p.getByTestId('self-serve-deposit-error')
     await err409.waitFor({ state: 'visible' })
-    assert.equal(
-      await err409.getAttribute('data-error-kind'),
-      'unavailable_quote_fallback'
-    )
-    assert.match(
-      (await err409.textContent()) ?? '',
-      /Online deposit checkout is currently unavailable/i
-    )
+    assert.equal(await err409.getAttribute('data-error-kind'), 'unavailable_quote_fallback')
+    assert.match((await err409.textContent()) ?? '', /Online deposit checkout is currently unavailable/i)
     const fallbackBtn = p.getByTestId('self-serve-deposit-fallback-quote')
     await fallbackBtn.waitFor({ state: 'visible' })
     await fallbackBtn.click()
     await p.getByTestId('pdp-custom-quote-panel').waitFor({ state: 'visible' })
     await p.keyboard.press('Escape')
 
-    // 2. 429 RATE_LIMITED respects Retry-After
-    depositBehavior = 'rate_limit_429'
+    // 2. 409 CARD_EXPIRED -> no auto-resend, manual retry rotates key -> 201 -> /pay/<token>
+    depositBehavior = 'conflict_409_card_expired_once_then_ok'
+    consumedOnceError = false
+    const beforeExpired = depositRequests.length
+    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    await p.getByTestId('self-serve-deposit-modal').waitFor({ state: 'visible' })
-    await p.getByTestId('self-serve-deposit-submit').click()
-    const err429 = p.getByTestId('self-serve-deposit-error')
-    await err429.waitFor({ state: 'visible' })
-    assert.equal(await err429.getAttribute('data-error-kind'), 'rate_limited')
-    assert.match((await err429.textContent()) ?? '', /wait \d+ seconds/i)
-    await p.getByTestId('self-serve-deposit-close').click()
+    const errExpired = p.getByTestId('self-serve-deposit-error')
+    await errExpired.waitFor({ state: 'visible' })
+    assert.equal(await errExpired.getAttribute('data-error-kind'), 'recoverable_conflict')
+    assert.equal(await p.getByTestId('self-serve-deposit-fallback-quote').count(), 0)
+    await p.waitForTimeout(350)
+    assert.equal(depositRequests.length, beforeExpired + 1)
+    const expiredKey1 = depositRequests[beforeExpired].idempotencyHeader
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    assert.notEqual(depositRequests[beforeExpired + 1].idempotencyHeader, expiredKey1)
 
-    // 3. An expired member can choose whether to sign in again.
-    depositBehavior = 'unauthorized_401'
+    // 3. 409 PAYMENT_CONFLICT -> manual retry rotates key -> 201 -> /pay/<token>
+    depositBehavior = 'conflict_409_payment_conflict_once_then_ok'
+    consumedOnceError = false
+    const beforeConflict = depositRequests.length
+    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
     await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    await p.getByTestId('self-serve-deposit-modal').waitFor({ state: 'visible' })
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.getByRole('button', { name: 'Continue as a guest' }).waitFor()
-    await p.getByRole('button', { name: 'Sign in again' }).click()
-    await p.waitForURL((u) => u.pathname === '/account/login')
-    const redirectUrl = new URL(p.url())
-    assert.equal(
-      redirectUrl.searchParams.get('next'),
-      '/product/bespoke-diamond-lion-medallion'
-    )
+    await p.getByTestId('self-serve-deposit-error').waitFor({ state: 'visible' })
+    assert.equal(await p.getByTestId('self-serve-deposit-error').getAttribute('data-error-kind'), 'recoverable_conflict')
+    const conflictKey1 = depositRequests[beforeConflict].idempotencyHeader
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    assert.notEqual(depositRequests[beforeConflict + 1].idempotencyHeader, conflictKey1)
+
+    // 4. Strict HTTP 201 check: HTTP 200 stays on PDP with retryable error, retry preserves same key -> 201
+    depositBehavior = 'unexpected_200_once_then_201'
+    consumedOnceError = false
+    const before200 = depositRequests.length
+    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    const err200 = p.getByTestId('self-serve-deposit-error')
+    await err200.waitFor({ state: 'visible' })
+    assert.equal(await err200.getAttribute('data-error-kind'), 'retryable')
+    assert.equal(new URL(p.url()).pathname, '/product/bespoke-diamond-lion-medallion')
+    const key200 = depositRequests[before200].idempotencyHeader
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    assert.equal(depositRequests[before200 + 1].idempotencyHeader, key200)
+
+    // 5. 429 countdown clears stale wait copy at 0 and manual retry reuses same key
+    depositBehavior = 'rate_limit_429_1s_once_then_ok'
+    consumedOnceError = false
+    const beforeRl = depositRequests.length
+    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    const errRl = p.getByTestId('self-serve-deposit-error')
+    await errRl.waitFor({ state: 'visible' })
+    assert.equal(await errRl.getAttribute('data-error-kind'), 'rate_limited')
+    assert.match((await errRl.textContent()) ?? '', /wait 1 second/i)
+    assert.equal(await p.getByTestId('pdp-self-serve-deposit-cta').isDisabled(), true)
+    await p.waitForFunction(() => {
+      const btn = document.querySelector('[data-testid="pdp-self-serve-deposit-cta"]') as HTMLButtonElement | null
+      return Boolean(btn && !btn.disabled)
+    })
+    assert.doesNotMatch((await errRl.textContent()) ?? '', /wait 1 second/i)
+    assert.match((await errRl.textContent()) ?? '', /try again now/i)
+    const rlKey1 = depositRequests[beforeRl].idempotencyHeader
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    assert.equal(depositRequests[beforeRl + 1].idempotencyHeader, rlKey1)
     assert.deepEqual(pageErrors, [])
   })
 
-  it('P1-1: rotates Idempotency-Key when any of the 4 normalized brief fields changes after a 500, while whitespace-equivalent retries preserve the same key', async () => {
+  it('P1-1 & P2 on /pay/deposit/[handle]: validates brief & Unicode code-point emoji limits and rotates Idempotency-Key when brief or email changes after 500', async () => {
     const p = page!
-    await setLoggedInCookies(p)
 
-    // 1. Whitespace-equivalent edit after 500 preserves the exact same Idempotency-Key
+    // 1. Whitespace-equivalent retry after 500 preserves exact Idempotency-Key
     depositBehavior = 'fail_500_once_strict_replay'
-    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
-    await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    const modal = p.getByTestId('self-serve-deposit-modal')
-    await modal.waitFor({ state: 'visible' })
-    await modal.locator('input[name="metal_preference"]').fill('14K Gold')
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.getByTestId('self-serve-deposit-error').waitFor({ state: 'visible' })
+    await p.goto('/pay/deposit/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+    await fillDirectDepositCheckoutForm(p, { email: 'guest@example.test' })
+    await p.getByTestId('deposit-optional-brief').locator('summary').click()
+    await p.locator('#deposit-brief-metal').fill('14K Gold')
+    await p.getByTestId('card-pay-button').click()
+    await p.locator('#card-error-message').waitFor({ state: 'visible' })
     assert.equal(depositRequests.length, 1)
     const wsKey1 = depositRequests[0].idempotencyHeader
     assert.ok(wsKey1)
 
-    // Pad with surrounding whitespace -> cleaned value is identical -> SAME key -> 201
-    await modal.locator('input[name="metal_preference"]').fill('   14K Gold   ')
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    await p.locator('#deposit-brief-metal').fill('   14K Gold   ')
+    await p.getByTestId('card-pay-button').click()
+    await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
     assert.equal(depositRequests.length, 2)
     assert.equal(depositRequests[1].idempotencyHeader, wsKey1)
-    assert.equal(depositRequests[1].body.idempotency_key, wsKey1)
 
-    // 2. Mutating EACH of the 4 fields (edit, add, clear) after a 500 rotates to a FRESH key and succeeds with 201 (no 409 PAYMENT_CONFLICT)
+    // 2. Mutating brief fields or email after 500 rotates Idempotency-Key cleanly (no 409 conflict)
     const fieldMutations: Array<{
       label: string
       selector: string
       initial: string
       mutated: string
     }> = [
-      { label: 'notes edit', selector: 'textarea[name="notes"]', initial: 'Design A', mutated: 'Design B' },
-      { label: 'preferred_contact edit', selector: 'input[name="preferred_contact"]', initial: 'Email', mutated: 'WhatsApp' },
-      { label: 'metal_preference add', selector: 'input[name="metal_preference"]', initial: '', mutated: '18K White Gold' },
-      { label: 'size_note clear', selector: 'input[name="size_note"]', initial: 'Size 9', mutated: '' },
+      { label: 'notes edit', selector: '#deposit-brief-notes', initial: 'Design A', mutated: 'Design B' },
+      { label: 'preferred_contact edit', selector: '#deposit-brief-contact', initial: 'Email', mutated: 'WhatsApp' },
+      { label: 'metal_preference add', selector: '#deposit-brief-metal', initial: '', mutated: '18K White Gold' },
+      { label: 'size_note clear', selector: '#deposit-brief-size', initial: 'Size 9', mutated: '' },
     ]
-
     for (const scenario of fieldMutations) {
       depositBehavior = 'fail_500_once_strict_replay'
       failed500Once = false
       savedKeyBriefs = new Map()
       const startLen: number = depositRequests.length
 
-      await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
-      await p.getByTestId('pdp-self-serve-deposit-cta').click()
-      await modal.waitFor({ state: 'visible' })
+      await p.goto('/pay/deposit/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+      await fillDirectDepositCheckoutForm(p, { email: 'guest@example.test' })
+      await p.getByTestId('deposit-optional-brief').locator('summary').click()
       if (scenario.initial) {
-        await modal.locator(scenario.selector).fill(scenario.initial)
+        await p.locator(scenario.selector).fill(scenario.initial)
       }
-      await p.getByTestId('self-serve-deposit-submit').click()
-      await p.getByTestId('self-serve-deposit-error').waitFor({ state: 'visible' })
+      await p.getByTestId('card-pay-button').click()
+      await p.locator('#card-error-message').waitFor({ state: 'visible' })
       assert.equal(depositRequests.length, startLen + 1, `${scenario.label}: expected 1st request`)
       const key1 = depositRequests[startLen].idempotencyHeader
       assert.ok(key1)
 
-      await modal.locator(scenario.selector).fill(scenario.mutated)
-      await p.getByTestId('self-serve-deposit-submit').click()
-      await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
-
+      await p.locator(scenario.selector).fill(scenario.mutated)
+      await p.getByTestId('card-pay-button').click()
+      await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
       assert.equal(depositRequests.length, startLen + 2, `${scenario.label}: expected 2nd request`)
-      const key2 = depositRequests[startLen + 1].idempotencyHeader
-      assert.ok(key2)
-      assert.notEqual(
-        key2,
-        key1,
-        `${scenario.label}: mutating brief after 500 MUST issue a fresh Idempotency-Key`
-      )
-      assert.equal(depositRequests[startLen + 1].body.idempotency_key, key2)
+      assert.notEqual(depositRequests[startLen + 1].idempotencyHeader, key1)
     }
-  })
 
-  it('P1-2: recovers from 409 CARD_EXPIRED and 409 PAYMENT_CONFLICT preserving brief fields, rotating key on manual retry without auto-resending', async () => {
-    const p = page!
-    await setLoggedInCookies(p)
-
-    // 1. 409 CARD_EXPIRED -> preserves fields, keeps submit enabled, no auto-resend, unchanged manual retry rotates key -> 201
-    depositBehavior = 'conflict_409_card_expired_once_then_ok'
-    consumedOnceError = false
-    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
-    await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    const modal = p.getByTestId('self-serve-deposit-modal')
-    await modal.waitFor({ state: 'visible' })
-    await modal.locator('input[name="metal_preference"]').fill('14K Rose Gold')
-    await modal.locator('textarea[name="notes"]').fill('Custom crown pendant')
-    await p.getByTestId('self-serve-deposit-submit').click()
-
-    const errExpired = p.getByTestId('self-serve-deposit-error')
-    await errExpired.waitFor({ state: 'visible' })
-    assert.equal(await errExpired.getAttribute('data-error-kind'), 'recoverable_conflict')
-    assert.equal(await p.getByTestId('self-serve-deposit-fallback-quote').count(), 0)
-    assert.equal(await p.getByTestId('self-serve-deposit-submit').isDisabled(), false)
-    assert.equal(await modal.locator('input[name="metal_preference"]').inputValue(), '14K Rose Gold')
-    assert.equal(await modal.locator('textarea[name="notes"]').inputValue(), 'Custom crown pendant')
-
-    // Confirm NO auto-resend happens
-    await p.waitForTimeout(350)
-    assert.equal(depositRequests.length, 1)
-    const expiredKey1 = depositRequests[0].idempotencyHeader
-    assert.ok(expiredKey1)
-
-    // Manual retry with unchanged fields -> fresh key -> 201 -> /pay/<token>
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
-    assert.equal(depositRequests.length, 2)
-    assert.notEqual(depositRequests[1].idempotencyHeader, expiredKey1)
-    assert.equal(depositRequests[1].body.idempotency_key, depositRequests[1].idempotencyHeader)
-    assert.equal(depositRequests[1].body.metal_preference, '14K Rose Gold')
-    assert.equal(depositRequests[1].body.notes, 'Custom crown pendant')
-
-    // 2. 409 PAYMENT_CONFLICT -> preserves fields, keeps submit enabled, edit + manual retry rotates key -> 201
-    depositBehavior = 'conflict_409_payment_conflict_once_then_ok'
-    consumedOnceError = false
-    const beforeConflictCount: number = depositRequests.length
-    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
-    await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    await modal.waitFor({ state: 'visible' })
-    await modal.locator('input[name="size_note"]').fill('20 inch')
-    await p.getByTestId('self-serve-deposit-submit').click()
-
-    const errConflict = p.getByTestId('self-serve-deposit-error')
-    await errConflict.waitFor({ state: 'visible' })
-    assert.equal(await errConflict.getAttribute('data-error-kind'), 'recoverable_conflict')
-    assert.equal(await p.getByTestId('self-serve-deposit-submit').isDisabled(), false)
-    assert.equal(await modal.locator('input[name="size_note"]').inputValue(), '20 inch')
-    await p.waitForTimeout(350)
-    assert.equal(depositRequests.length, beforeConflictCount + 1)
-    const conflictKey1 = depositRequests[beforeConflictCount].idempotencyHeader
-    assert.ok(conflictKey1)
-
-    await modal.locator('input[name="size_note"]').fill('22 inch')
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
-    assert.equal(depositRequests.length, beforeConflictCount + 2)
-    const conflictKey2 = depositRequests[beforeConflictCount + 1].idempotencyHeader
-    assert.notEqual(conflictKey2, conflictKey1)
-    assert.equal(depositRequests[beforeConflictCount + 1].body.idempotency_key, conflictKey2)
-    assert.equal(depositRequests[beforeConflictCount + 1].body.size_note, '22 inch')
-  })
-
-  it('P2/P3: enforces strict 201, Unicode code-point emoji submission, 429 countdown expiry clear, 375x667/320x568 error visibility & 44px CTA height, and How to Start quote menu mobile flip', async () => {
-    const p = page!
-    await setLoggedInCookies(p)
-
-    // 1. Strict HTTP 201 check: HTTP 200 stays on PDP with retryable error, retry preserves same key and succeeds on 201
-    depositBehavior = 'unexpected_200_once_then_201'
-    consumedOnceError = false
-    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
-    await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    const modal = p.getByTestId('self-serve-deposit-modal')
-    await modal.waitFor({ state: 'visible' })
-    await p.getByTestId('self-serve-deposit-submit').click()
-    const err200 = p.getByTestId('self-serve-deposit-error')
-    await err200.waitFor({ state: 'visible' })
-    assert.equal(await err200.getAttribute('data-error-kind'), 'retryable')
-    assert.equal(new URL(p.url()).pathname, '/product/bespoke-diamond-lion-medallion')
-    const key200 = depositRequests[0].idempotencyHeader
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
-    assert.equal(depositRequests[1].idempotencyHeader, key200)
-
-    // 2. 429 countdown clears stale wait copy once countdown reaches 0, and manual retry reuses same key
-    depositBehavior = 'rate_limit_429_1s_once_then_ok'
-    consumedOnceError = false
-    const beforeRlCount: number = depositRequests.length
-    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
-    await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    await modal.waitFor({ state: 'visible' })
-    await p.getByTestId('self-serve-deposit-submit').click()
-    const errRl = p.getByTestId('self-serve-deposit-error')
-    await errRl.waitFor({ state: 'visible' })
-    assert.match((await errRl.textContent()) ?? '', /wait 1 second/i)
-    assert.equal(await p.getByTestId('self-serve-deposit-submit').isDisabled(), true)
-    await p.waitForFunction(() => {
-      const btn = document.querySelector('[data-testid="self-serve-deposit-submit"]') as HTMLButtonElement | null
-      return Boolean(btn && !btn.disabled)
-    })
-    assert.doesNotMatch((await errRl.textContent()) ?? '', /wait 1 second/i)
-    assert.match((await errRl.textContent()) ?? '', /try again now/i)
-    const rlKey1 = depositRequests[beforeRlCount].idempotencyHeader
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
-    assert.equal(depositRequests[beforeRlCount + 1].idempotencyHeader, rlKey1)
-
-    // 3. Unicode code-point emoji input (100 / 100 / 160 / 1000 💎) submits without UTF-16 truncation
+    // 3. Angle bracket rejection & Unicode code-point emoji input (100 / 100 / 160 / 1000 💎) without UTF-16 truncation
     depositBehavior = 'ok'
-    const beforeEmojiCount: number = depositRequests.length
-    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
-    await p.getByTestId('pdp-self-serve-deposit-cta').click()
-    await modal.waitFor({ state: 'visible' })
-    // 101 💎 rejected by client validation
-    await modal.locator('input[name="metal_preference"]').fill('💎'.repeat(101))
-    await p.getByTestId('self-serve-deposit-submit').click()
+    const beforeEmojiCount = depositRequests.length
+    await p.goto('/pay/deposit/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+    await fillDirectDepositCheckoutForm(p, { email: 'emoji@example.test' })
+    await p.getByTestId('deposit-optional-brief').locator('summary').click()
+    await p.locator('#deposit-brief-notes').fill('Bad <script> input')
+    await p.getByTestId('card-pay-button').click()
+    await p.getByTestId('self-serve-error-notes').waitFor({ state: 'visible' })
+    assert.equal(depositRequests.length, beforeEmojiCount)
+
+    await p.locator('#deposit-brief-metal').fill('💎'.repeat(101))
+    await p.locator('#deposit-brief-notes').fill('Clean note')
+    await p.getByTestId('card-pay-button').click()
     await p.getByTestId('self-serve-error-metal_preference').waitFor({ state: 'visible' })
     assert.equal(depositRequests.length, beforeEmojiCount)
 
-    // Exact limits (100, 100, 160, 1000 💎) accepted & sent intact
-    await modal.locator('input[name="metal_preference"]').fill('💎'.repeat(100))
-    await modal.locator('input[name="size_note"]').fill('💎'.repeat(100))
-    await modal.locator('input[name="preferred_contact"]').fill('💎'.repeat(160))
-    await modal.locator('textarea[name="notes"]').fill('💎'.repeat(1000))
-    await p.getByTestId('self-serve-deposit-submit').click()
-    await p.waitForURL((u) => u.pathname === `/pay/${VALID_CARD_TOKEN}`)
+    await p.locator('#deposit-brief-metal').fill('💎'.repeat(100))
+    await p.locator('#deposit-brief-size').fill('💎'.repeat(100))
+    await p.locator('#deposit-brief-contact').fill('💎'.repeat(160))
+    await p.locator('#deposit-brief-notes').fill('💎'.repeat(1000))
+    await p.getByTestId('card-pay-button').click()
+    await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
     const emojiReq = depositRequests[beforeEmojiCount]
     assert.equal(Array.from(String(emojiReq.body.metal_preference)).length, 100)
     assert.equal(Array.from(String(emojiReq.body.size_note)).length, 100)
     assert.equal(Array.from(String(emojiReq.body.preferred_contact)).length, 160)
     assert.equal(Array.from(String(emojiReq.body.notes)).length, 1000)
+  })
 
-    // 4. Compact mobile viewports (375x667 & 320x568): >= 44px CTA height, 100% visible pinned 500 & 409 error alerts, and unobstructed How to Start quote menu
+  it('P3 compact mobile viewports (375x667 & 320x568): >= 44px CTA height, visible 500 & 409 error alerts, and unobstructed How to Start quote menu', async () => {
     for (const vp of [
       { width: 375, height: 667 },
       { width: 320, height: 568 },
@@ -2087,35 +2120,28 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       await setLoggedInCookies(mp)
       await mp.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
 
-      // 4a. Modal mobile CTA >= 44px + 100% visible pinned 500 & 409 error alerts while scrolled to bottom of brief
-      depositBehavior = 'fail_500_once_then_ok'
-      failed500Once = false
-      await mp.getByTestId('pdp-self-serve-deposit-cta').click()
-      const mModal = mp.getByTestId('self-serve-deposit-modal')
-      await mModal.waitFor({ state: 'visible' })
-      const submitBtn = mp.getByTestId('self-serve-deposit-submit')
-      const submitBox = await submitBtn.boundingBox()
-      assert.ok(submitBox)
+      const ctaBtn = mp.getByTestId('pdp-self-serve-deposit-cta')
+      const ctaBox = await ctaBtn.boundingBox()
+      assert.ok(ctaBox)
       assert.ok(
-        submitBox.height >= 44,
-        `${vp.width}x${vp.height}: mobile Continue to Payment button must be >=44px tall, got ${submitBox.height}`
+        ctaBox.height >= 44,
+        `${vp.width}x${vp.height}: mobile Pay Deposit button must be >=44px tall, got ${ctaBox.height}`
       )
 
-      const notesEl = mModal.locator('textarea[name="notes"]')
-      await notesEl.scrollIntoViewIfNeeded()
-      await notesEl.fill('Bottom notes on compact mobile')
-      await submitBtn.click()
+      depositBehavior = 'fail_500_once_then_ok'
+      failed500Once = false
+      await ctaBtn.click()
       const mErr = mp.getByTestId('self-serve-deposit-error')
       await mErr.waitFor({ state: 'visible' })
       const err500Box = await mErr.boundingBox()
       assert.ok(err500Box)
       assert.ok(
         err500Box.y >= 0 && err500Box.y + err500Box.height <= vp.height,
-        `${vp.width}x${vp.height}: 500 error alert must be 100% inside viewport without scrolling: ${JSON.stringify(err500Box)}`
+        `${vp.width}x${vp.height}: 500 error alert must be 100% inside viewport: ${JSON.stringify(err500Box)}`
       )
 
       depositBehavior = 'conflict_409_disabled'
-      await submitBtn.click()
+      await ctaBtn.click()
       const mFallback = mp.getByTestId('self-serve-deposit-fallback-quote')
       await mFallback.waitFor({ state: 'visible' })
       const fbBox = await mFallback.boundingBox()
@@ -2124,9 +2150,8 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
         fbBox.y >= 0 && fbBox.y + fbBox.height <= vp.height,
         `${vp.width}x${vp.height}: 409 fallback quote button must be 100% inside viewport: ${JSON.stringify(fbBox)}`
       )
-      await mp.getByTestId('self-serve-deposit-close').click()
 
-      // 4b. How to Start quote menu flips / sizes cleanly above mobile sticky bar so SMS/WhatsApp/Phone are all unobstructed
+      // How to Start quote menu flips / sizes cleanly above mobile sticky bar so SMS/WhatsApp/Phone are all unobstructed
       await mp.evaluate(() => {
         const footer = document.querySelector('footer')
         if (footer) {
@@ -2138,7 +2163,6 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       await mp.locator('[data-custom-pdp-pill="how-to-start"]').click()
       const htsQuoteBtn = mp.getByTestId('how-to-start-quote-cta')
       await htsQuoteBtn.scrollIntoViewIfNeeded()
-      // Position button near lower half so sticky bar is visible below
       await htsQuoteBtn.evaluate((el) => {
         const rect = el.getBoundingClientRect()
         const targetBottom = window.innerHeight - 110
@@ -2167,7 +2191,6 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
         panelRect.x >= 0 && panelRect.x + panelRect.width <= vp.width + 1,
         `${vp.width}x${vp.height}: How to Start quote menu must stay within viewport width`
       )
-      // Verify SMS, WhatsApp, and Phone channels are all unobstructed and clickable (Playwright trial click)
       for (const ch of ['sms', 'whatsapp', 'phone'] as const) {
         const chLoc = mp.getByTestId(`how-to-start-quote-channel-${ch}`)
         await chLoc.scrollIntoViewIfNeeded()

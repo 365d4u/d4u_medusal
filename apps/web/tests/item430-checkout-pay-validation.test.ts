@@ -855,16 +855,23 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     assert.equal(backendCalls.filter(c => c.method === 'POST').length, 0)
   })
 
-  it('requires no account or cart hydration and loads no Crisp client on either anonymous link', async () => {
+  it('requires no cart or address hydration and loads no Crisp client on either anonymous link', async () => {
     const unexpected: string[] = []
+    const invoiceUnexpected: string[] = []
+    let onInvoice = false
     page.on('request', req => {
       const url = new URL(req.url())
-      if (/^\/account\/api\/(auth\/session|cart|addresses)/.test(url.pathname) ||
+      if (/^\/account\/api\/(cart|addresses)/.test(url.pathname) ||
           url.hostname.endsWith('crisp.chat')) unexpected.push(url.pathname)
+      if (onInvoice && /^\/account\/api\/(auth\/session|cart|addresses)/.test(url.pathname)) {
+        invoiceUnexpected.push(url.pathname)
+      }
     })
     await openCard()
+    onInvoice = true
     await openInvoice()
     assert.deepEqual(unexpected, [])
+    assert.deepEqual(invoiceUnexpected, [])
   })
 
   it('reconciles the invoice province, postal and billing errors across markets', async () => {

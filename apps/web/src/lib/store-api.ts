@@ -2507,6 +2507,15 @@ async function storeRequest<T>(
  * NEVER attaches any customer Bearer JWT so partner/gift payers stay isolated
  * from any signed-in browser session on the device.
  */
+export async function fetchStorePaymentPolicy(
+  fetchImpl?: typeof fetch
+): Promise<unknown> {
+  return storeRequest<unknown>('/store/payment-policy', {
+    method: 'GET',
+    fetchImpl,
+  })
+}
+
 export async function fetchPaymentCard(
   token: string,
   fetchImpl?: typeof fetch
