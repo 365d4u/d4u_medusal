@@ -1475,7 +1475,7 @@ export function CheckoutPageClient() {
     }
   }
   return (
-    <PageContainer width="default" maskSensitiveContent className={'checkout-form ' + checkoutUI.page}>
+    <PageContainer width="default" maskSensitiveContent className={'checkout-form lg:pb-24 ' + checkoutUI.page}>
       {canCard && (cardSelected || formReady) && !pending && !ownershipConflictError && paymentPolicy ? (
         <CardResources sandbox={paymentPolicy.ocean_sandbox} />
       ) : null}
@@ -1923,7 +1923,7 @@ export function CheckoutPageClient() {
                   })}
                 </div>
               )}
-              <div className="py-4 text-sm">
+              <div className="pt-1 text-sm">
                 <label className="inline-flex items-center gap-3 cursor-pointer lg:text-base">
                   <input type="checkbox" className="size-5 accent-black" checked={includeNote} disabled={busy}
                     onChange={e=>{setIncludeNote(e.target.checked);setActiveAttempt(null)}} />
@@ -1933,34 +1933,55 @@ export function CheckoutPageClient() {
                   value={note} onChange={e=>{setNote(e.target.value);setActiveAttempt(null)}} disabled={busy}
                   className="block w-full mt-3 p-3 rounded-lg border border-[#ccc]" />}
               </div>
-              <p className="m-0 py-3 text-[11px] leading-relaxed text-[#555]">
-                By proceeding with your purchase, you agree to our{' '}
-                <Link target="_blank" href="/terms-conditions" className="text-[#2257b5]">Terms and Conditions</Link>,{' '}
-                <Link target="_blank" href="/privacy-policy" className="text-[#2257b5]">Privacy Policy</Link> and{' '}
-                <Link target="_blank" href="/refund_returns" className="text-[#2257b5]">Refund &amp; Warranty</Link>.
-              </p>
-              {validation.showSummary && !openAttempt ? (
-                <div className="hidden lg:block">
-                  <CheckoutValidationSummaryBanner
-                    issues={validation.visibleIssues}
-                    onJumpToFirst={validation.jumpToFirst}
-                    testId="checkout-validation-summary-bottom"
-                    announce={false}
-                  />
-                </div>
-              ) : null}
-              {showMobileBar && (
-                <div className="flex flex-col-reverse sm:flex-row justify-between items-center gap-4">
-                  <Link href="/cart" className="text-sm hover:underline">← Return to Cart</Link>
-                  <Button type="submit" form="checkout-form" size="lg" loading={processing}
-                    disabled={payButtonDisabled}
-                    data-checkout-submit="true"
-                    data-testid="checkout-pay-button" className={'w-full sm:w-1/2 ' + checkoutUI.action + ' max-lg:hidden'}
-                    aria-label={sdkSubmitting?'Processing Secure Payment…':(cardSelected?'Pay Securely':selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':'Place order')+' · '+price}>
-                    {primaryButtonLabel}
-                  </Button>
-                </div>
-              )}
+              <div className="flex flex-col gap-4">
+                <p className="m-0 text-xs leading-relaxed text-[#595959]">
+                  By proceeding with your purchase, you agree to our{' '}
+                  <Link target="_blank" href="/terms-conditions" className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]">Terms and Conditions</Link>,{' '}
+                  <Link target="_blank" href="/privacy-policy" className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]">Privacy Policy</Link> and{' '}
+                  <Link target="_blank" href="/refund_returns" className="text-[#111111] underline underline-offset-2 transition-colors hover:text-[#595959]">Refund &amp; Warranty</Link>.
+                </p>
+                {validation.showSummary && !openAttempt ? (
+                  <div className="hidden lg:block">
+                    <CheckoutValidationSummaryBanner
+                      issues={validation.visibleIssues}
+                      onJumpToFirst={validation.jumpToFirst}
+                      testId="checkout-validation-summary-bottom"
+                      announce={false}
+                    />
+                  </div>
+                ) : null}
+                {!pending && (
+                  <div
+                    data-testid="checkout-cta-actions"
+                    className="flex flex-col items-center gap-3.5 pt-1"
+                  >
+                    {showMobileBar && (
+                      <Button
+                        type="submit"
+                        form="checkout-form"
+                        variant="primary"
+                        size="lg"
+                        fullWidth
+                        loading={processing}
+                        disabled={payButtonDisabled}
+                        data-checkout-submit="true"
+                        data-testid="checkout-pay-button"
+                        className="!rounded-lg !min-h-14 !text-base !font-semibold tracking-[-0.01em] max-lg:hidden"
+                        aria-label={sdkSubmitting?'Processing Secure Payment…':(cardSelected?'Pay Securely':selectedProvider==='pp_paypal_paypal'?'Proceed to PayPal':'Place order')+' · '+price}
+                      >
+                        {primaryButtonLabel}
+                      </Button>
+                    )}
+                    <Link
+                      href="/cart"
+                      data-testid="checkout-return-to-cart"
+                      className="inline-flex items-center justify-center gap-1.5 py-1.5 text-sm font-medium text-[#595959] transition-colors hover:text-[#111111] hover:underline underline-offset-4"
+                    >
+                      ← Return to Cart
+                    </Link>
+                  </div>
+                )}
+              </div>
             </section>
           </div>
 
