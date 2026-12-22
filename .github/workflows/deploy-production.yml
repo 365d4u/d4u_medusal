@@ -1,0 +1,393 @@
+name: Deploy production
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Services to deploy
+        type: choice
+        required: true
+        default: 'web'
+        options:
+          - 'web'
+          - 'backend'
+          - 'admin'
+          - 'backend,web'
+          - 'backend,web,admin'
+      expected_sha:
+        description: 'Expected full or >=7-char hex commit SHA on main (strict lock)'
+        type: string
+        required: true
+      drain_seconds:
+        description: Connection drain time in seconds (0-120)
+        type: string
+        required: false
+        default: '15'
+      keep_releases:
+        description: Releases to retain (2-9)
+        type: string
+        required: false
+        default: '3'
+
+concurrency:
+  group: deploy-production-365d-medusa
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      actions: write
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Validate dispatch and lock the release to main
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          TARGETS: ${{ inputs.targets }}
+          DRAIN_SECONDS: ${{ inputs.drain_seconds }}
+          KEEP_RELEASES: ${{ inputs.keep_releases }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1" >&2; exit 1; }
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{7,40}$ ]] || fail "Invalid expected_sha"
+          [[ "$TARGETS" =~ ^(web|backend|admin)(,(web|backend|admin))*$ ]] || fail "Invalid targets"
+          case "$TARGETS" in
+            web|backend|admin|backend,web|backend,web,admin) ;;
+            *) fail "Unsupported target combination" ;;
+          esac
+          [[ "$DRAIN_SECONDS" =~ ^[0-9]{1,3}$ ]] || fail "Invalid drain_seconds"
+          DRAIN_SECONDS=$((10#$DRAIN_SECONDS))
+          (( DRAIN_SECONDS <= 120 )) || fail "Drain time exceeds 120 seconds"
+          [[ "$KEEP_RELEASES" =~ ^[2-9]$ ]] || fail "Invalid keep_releases"
+
+          HEAD_SHA=$(git rev-parse HEAD)
+          [[ "$HEAD_SHA" == "$EXPECTED_SHA"* && "$HEAD_SHA" == "$GITHUB_SHA" ]] || fail "Main SHA mismatch"
+          RELEASE_NAME="$(date -u +%Y%m%d)-${HEAD_SHA:0:7}-r${GITHUB_RUN_NUMBER}"
+          STAGE_ID="run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          [[ "$RELEASE_NAME" =~ ^[0-9]{8}-[0-9a-f]{7,12}(-[a-z0-9]+)?$ ]] || fail "Invalid release name"
+          [[ "$STAGE_ID" =~ ^[A-Za-z0-9._-]{4,64}$ ]] || fail "Invalid stage ID"
+
+          BUILD_WEB=false
+          BUILD_BACKEND=false
+          BUILD_ADMIN=false
+          IFS=, read -ra selected <<< "$TARGETS"
+          for target in "${selected[@]}"; do
+            case "$target" in
+              web) BUILD_WEB=true ;;
+              backend) BUILD_BACKEND=true ;;
+              admin) BUILD_ADMIN=true ;;
+            esac
+          done
+          {
+            echo "TARGETS=$TARGETS"
+            echo "BUILD_WEB=$BUILD_WEB"
+            echo "BUILD_BACKEND=$BUILD_BACKEND"
+            echo "BUILD_ADMIN=$BUILD_ADMIN"
+            echo "DRAIN_SECONDS=$DRAIN_SECONDS"
+            echo "KEEP_RELEASES=$KEEP_RELEASES"
+            echo "RELEASE_NAME=$RELEASE_NAME"
+            echo "STAGE_ID=$STAGE_ID"
+          } >> "$GITHUB_ENV"
+          echo "### Production release $RELEASE_NAME ($TARGETS) at $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preflight production and compare dependency locks
+        id: preflight
+        env:
+          PROD_SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
+          PROD_SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
+          PROD_SSH_USER: ${{ secrets.PROD_SSH_USER }}
+          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # Remove the private key before running any build or dependency scripts.
+          trap 'rm -f "$RUNNER_TEMP/deploy_key"' EXIT
+          printf '%s\n' "${PROD_SSH_KEY:?}" > "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "${PROD_SSH_KNOWN_HOSTS:?}" > "$RUNNER_TEMP/known_hosts"
+          chmod 600 "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts"
+          unset PROD_SSH_KEY PROD_SSH_KNOWN_HOSTS
+          metrics=$(ssh -i "$RUNNER_TEMP/deploy_key" -p "${PROD_SSH_PORT:?}" \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            "${PROD_SSH_USER:?}@${PROD_SSH_HOST:?}" sudo /usr/local/sbin/d4u-actions-deploy preflight)
+
+          echo '#### Preflight' >> "$GITHUB_STEP_SUMMARY"
+          awk -F= 'NF == 2 && $1 ~ /^(DISK_(FREE|AVAIL|AVAILABLE)_(MB|GB|BYTES)|FREE_DISK_MB|MEM_AVAILABLE_MB|RELEASE_COUNT|STAGE_COUNT)$/ &&
+            $2 ~ /^[0-9]+$/ {print "- " $1 ": " $2}' <<< "$metrics" >> "$GITHUB_STEP_SUMMARY"
+          for target in web backend admin; do
+            label=$(tr '[:lower:]' '[:upper:]' <<< "$target")
+            remote_sha=$(awk -F= -v key="LOCK_SHA_$label" '$1 == key {print substr($0, length(key)+2)}' <<< "$metrics")
+            [[ "$remote_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid or missing $target lock digest"; exit 1; }
+            echo "LOCK_SHA_$label=$remote_sha" >> "$GITHUB_OUTPUT"
+            local_sha=$(sha256sum "apps/$target/package-lock.json")
+            include=true
+            if [[ "${local_sha%% *}" == "$remote_sha" ]]; then include=false; fi
+            echo "INCLUDE_NM_$label=$include" >> "$GITHUB_ENV"
+            echo "- $target dependency lock changed: $include" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+
+      - uses: actions/cache@v4
+        if: env.BUILD_BACKEND == 'true'
+        with:
+          path: ${{ runner.temp }}/npm-backend/_cacache
+          key: npm-backend-${{ runner.os }}-${{ hashFiles('apps/backend/package-lock.json') }}
+          restore-keys: npm-backend-${{ runner.os }}-
+
+      - name: Build backend without the Medusa admin
+        if: env.BUILD_BACKEND == 'true'
+        working-directory: apps/backend
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-backend
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run check:shared
+          npx medusa build
+          test -f .medusa/server/medusa-config.js
+          if [[ -e .medusa/server/public/admin || -L .medusa/server/public/admin ]]; then
+            echo "::error::ZERO_BACKEND_ADMIN failed"
+            exit 1
+          fi
+
+      - uses: actions/cache@v4
+        if: env.BUILD_WEB == 'true'
+        with:
+          path: ${{ runner.temp }}/npm-web/_cacache
+          key: npm-web-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}
+          restore-keys: npm-web-${{ runner.os }}-
+
+      - uses: actions/cache@v4
+        if: env.BUILD_WEB == 'true'
+        with:
+          path: apps/web/.next/cache
+          key: next-web-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}-${{ github.sha }}
+          restore-keys: next-web-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}-
+
+      - name: Check storefront configuration and build web
+        if: env.BUILD_WEB == 'true'
+        working-directory: apps/web
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-web
+          NEXT_PUBLIC_MEDUSA_BACKEND_URL: ${{ vars.WEB_NEXT_PUBLIC_MEDUSA_BACKEND_URL }}
+          NEXT_PUBLIC_SITE_URL: ${{ vars.WEB_NEXT_PUBLIC_SITE_URL }}
+          NEXT_PUBLIC_GA4_MEASUREMENT_ID: ${{ vars.WEB_NEXT_PUBLIC_GA4_MEASUREMENT_ID }}
+          NEXT_PUBLIC_GA4_DEBUG_MODE: ${{ vars.WEB_NEXT_PUBLIC_GA4_DEBUG_MODE }}
+          NEXT_PUBLIC_META_PIXEL_ID: ${{ vars.WEB_NEXT_PUBLIC_META_PIXEL_ID }}
+          NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: ${{ vars.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX }}
+          NEXT_PUBLIC_R2_PUBLIC_URL: ${{ vars.NEXT_PUBLIC_R2_PUBLIC_URL }}
+          NEXT_PUBLIC_R2_UPLOAD_ORIGIN: ${{ secrets.NEXT_PUBLIC_R2_UPLOAD_ORIGIN }}
+          NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: ${{ secrets.WEB_NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY }}
+          NEXT_PUBLIC_CRISP_WEBSITE_ID: ${{ secrets.WEB_NEXT_PUBLIC_CRISP_WEBSITE_ID }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs")
+            const id = process.env.NEXT_PUBLIC_CRISP_WEBSITE_ID.trim().toLowerCase()
+            // A media URL can contain a UUID in a file that also imports a Crisp helper.
+            const literal = /["\x27\x60]\s*[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\s*["\x27\x60]/i
+            for (const file of fs.readdirSync("src", { recursive: true, withFileTypes: true })) {
+              if (!file.isFile()) continue
+              const path = file.parentPath + "/" + file.name
+              const source = fs.readFileSync(path, "utf8")
+              if ((id.length === 36 && source.toLowerCase().includes(id)) ||
+                  (literal.test(source) && (/crisp/i.test(path) || /crisp/i.test(source)))) {
+                throw Error("Hardcoded Crisp UUID in " + path)
+              }
+            }
+            if (Object.keys(process.env).some(k => /GOOGLE.*(CLIENT|OAUTH)|OAUTH.*GOOGLE/i.test(k))) {
+              throw Error("Google OAuth build variables are forbidden")
+            }
+          '
+          npm ci
+          NEXT_TELEMETRY_DISABLED=1 npm run build
+          test -f .next/server/app/feeds/catalog.xml/route.js ||
+            jq -e 'has("/feeds/catalog.xml/route")' .next/server/app-paths-manifest.json
+          count=$(jq -e '.routes | select(type == "object") | length' .next/prerender-manifest.json)
+          echo "Prerendered web routes: $count" >> "$GITHUB_STEP_SUMMARY"
+          (( count >= 31 )) || { echo "::error::Expected at least 31 static routes, found $count"; exit 1; }
+          for route in /about /faqs /privacy-policy; do
+            jq -e --arg route "$route" '.routes | has($route)' .next/prerender-manifest.json > /dev/null ||
+              { echo "::error::Missing required static route $route"; exit 1; }
+          done
+
+      - uses: actions/cache@v4
+        if: env.BUILD_ADMIN == 'true'
+        with:
+          path: ${{ runner.temp }}/npm-admin/_cacache
+          key: npm-admin-${{ runner.os }}-${{ hashFiles('apps/admin/package-lock.json') }}
+          restore-keys: npm-admin-${{ runner.os }}-
+
+      - uses: actions/cache@v4
+        if: env.BUILD_ADMIN == 'true'
+        with:
+          path: apps/admin/.next/cache
+          key: next-admin-${{ runner.os }}-${{ hashFiles('apps/admin/package-lock.json') }}-${{ github.sha }}
+          restore-keys: next-admin-${{ runner.os }}-${{ hashFiles('apps/admin/package-lock.json') }}-
+
+      - name: Build admin and reject the retired invoices route
+        if: env.BUILD_ADMIN == 'true'
+        working-directory: apps/admin
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-admin
+          NEXT_PUBLIC_BASE_PATH: ${{ vars.ADMIN_NEXT_PUBLIC_BASE_PATH }}
+          NEXT_PUBLIC_MEDUSA_BACKEND_URL: ${{ vars.ADMIN_NEXT_PUBLIC_MEDUSA_BACKEND_URL }}
+          NEXT_PUBLIC_MEDUSA_ADMIN_URL: ${{ vars.ADMIN_NEXT_PUBLIC_MEDUSA_ADMIN_URL }}
+          NEXT_PUBLIC_STOREFRONT_URL: ${{ vars.ADMIN_NEXT_PUBLIC_STOREFRONT_URL }}
+          NEXT_PUBLIC_R2_UPLOAD_ORIGIN: ${{ secrets.NEXT_PUBLIC_R2_UPLOAD_ORIGIN }}
+          NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX: ${{ vars.NEXT_PUBLIC_R2_UPLOAD_PATH_PREFIX }}
+          NEXT_PUBLIC_R2_PUBLIC_URL: ${{ vars.NEXT_PUBLIC_R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          npm ci
+          NEXT_TELEMETRY_DISABLED=1 npm run build
+          jq -e 'type == "object" and all(keys[]; test("(^|/)invoices(/|$)") | not)' \
+            .next/server/app-paths-manifest.json
+
+      - name: Package selected runtimes and check archive contents
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/bundles"
+          IFS=, read -ra selected <<< "$TARGETS"
+          for target in "${selected[@]}"; do
+            cd "$GITHUB_WORKSPACE/apps/$target"
+            files=(package.json package-lock.json)
+            case "$target" in
+              backend)
+                # check:shared verified the bundled src/shared copy of packages.
+                files+=(.medusa/server src scripts medusa-config.* tsconfig.json instrumentation.ts)
+                if [[ -d assets ]]; then files+=(assets); fi
+                include=$INCLUDE_NM_BACKEND
+                ;;
+              web)
+                files+=(.next public next.config.* src/invoice-routes.mjs)
+                include=$INCLUDE_NM_WEB
+                ;;
+              admin)
+                files+=(.next next.config.* src/lib/base-path.ts)
+                if [[ -d public ]]; then files+=(public); fi
+                include=$INCLUDE_NM_ADMIN
+                ;;
+            esac
+            if [[ "$include" == true ]]; then
+              # Next loads typescript at startup to evaluate next.config.ts.
+              if [[ "$target" != backend ]]; then
+                mv node_modules/typescript "$RUNNER_TEMP/$target-typescript"
+              fi
+              NPM_CONFIG_CACHE="$RUNNER_TEMP/npm-$target" npm prune --omit=dev --no-save
+              if [[ "$target" != backend ]]; then
+                mv "$RUNNER_TEMP/$target-typescript" node_modules/typescript
+              else
+                test -x node_modules/.bin/medusa
+              fi
+              files+=(node_modules)
+            fi
+            git diff --exit-code --quiet -- package.json package-lock.json
+            archive="$RUNNER_TEMP/bundles/$target.tar.gz"
+            tar -czf "$archive" --exclude='.env*' --exclude='.next/cache' "${files[@]}"
+            tar -tzf "$archive" > "$RUNNER_TEMP/$target.files"
+            if grep -E '(^|/)\.env|(^|/)\.next/cache(/|$)' "$RUNNER_TEMP/$target.files" > /dev/null; then
+              echo "::error::Disallowed file in $target archive"
+              exit 1
+            fi
+          done
+
+      - name: Stage, assemble, activate and collect old releases
+        env:
+          PROD_SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
+          PROD_SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
+          PROD_SSH_USER: ${{ secrets.PROD_SSH_USER }}
+          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "${PROD_SSH_KEY:?}" > "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "${PROD_SSH_KNOWN_HOSTS:?}" > "$RUNNER_TEMP/known_hosts"
+          chmod 600 "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts"
+          unset PROD_SSH_KEY PROD_SSH_KNOWN_HOSTS
+          options=(-i "$RUNNER_TEMP/deploy_key" -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -o IdentitiesOnly=yes
+            -o BatchMode=yes -o ConnectTimeout=15)
+          remote="${PROD_SSH_USER:?}@${PROD_SSH_HOST:?}"
+          stage="/data/d4u_medusal/actions-stage/${STAGE_ID}"
+          run_remote() { ssh "${options[@]}" -p "${PROD_SSH_PORT:?}" "$remote" "$@"; }
+          run_remote mkdir -m 700 "$stage"
+          scp "${options[@]}" -P "$PROD_SSH_PORT" "$RUNNER_TEMP"/bundles/*.tar.gz "$remote:$stage/"
+          run_remote sudo /usr/local/sbin/d4u-actions-deploy assemble --release "$RELEASE_NAME" --targets "$TARGETS" --stage-id "$STAGE_ID"
+          run_remote sudo /usr/local/sbin/d4u-actions-deploy activate --release "$RELEASE_NAME" --targets "$TARGETS" --drain-seconds "$DRAIN_SECONDS"
+          run_remote sudo /usr/local/sbin/d4u-actions-deploy gc --keep "$KEEP_RELEASES"
+          run_remote sudo /usr/local/sbin/d4u-actions-deploy status
+
+      - name: Remove production SSH credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts"
+
+      - name: Smoke test public endpoints
+        run: |
+          set -euo pipefail
+          urls=(https://www.365d4u.com/)
+          if [[ "$BUILD_WEB" == true ]]; then
+            urls+=(https://www.365d4u.com/checkout https://www.365d4u.com/pay https://www.365d4u.com/feeds/catalog.xml)
+          fi
+          if [[ "$BUILD_BACKEND" == true ]]; then urls+=(https://medusa.365d4u.com/health); fi
+          if [[ "$BUILD_ADMIN" == true ]]; then urls+=(https://madmin.365d4u.com/app/login); fi
+          for url in "${urls[@]}"; do
+            code=$(curl -sS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' "$url")
+            echo "- $url returned HTTP $code" >> "$GITHUB_STEP_SUMMARY"
+            [[ "$code" == 200 ]] || { echo "::error::$url returned HTTP $code"; exit 1; }
+          done
+
+  # actions/cache saves misses during post-job hooks. Prune after those saves finish.
+  prune-caches:
+    needs: deploy
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    timeout-minutes: 5
+    steps:
+      - name: Keep the newest cache for each production prefix
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          list_caches() {
+            gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/caches?per_page=100"
+          }
+          pruned=0
+          if ids=$(list_caches | jq -rs '
+            ["npm-web-", "next-web-", "npm-backend-", "npm-admin-", "next-admin-"] as $prefixes
+            | [.[].actions_caches[] | $prefixes[] as $prefix
+               | select(.key | startswith($prefix)) | {id, created_at, prefix: $prefix}]
+            | group_by(.prefix)[] | sort_by(.created_at, .id) | reverse | .[1:][] | .id
+          '); then
+            while read -r id; do
+              [[ "$id" =~ ^[0-9]+$ ]] || continue
+              if gh api --silent --method DELETE "/repos/${GITHUB_REPOSITORY}/actions/caches/$id"; then
+                pruned=$((pruned + 1))
+              fi
+            done <<< "$ids"
+          else
+            echo "::warning::Unable to list Actions caches"
+          fi
+          remaining=$(list_caches | jq -rs '([.[].actions_caches[].size_in_bytes] | add // 0) / 1000000 | ceil') || remaining=unknown
+          echo "Pruned $pruned Actions caches. Remaining repository cache size: $remaining MB." >> "$GITHUB_STEP_SUMMARY" || true
