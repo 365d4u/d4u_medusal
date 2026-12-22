@@ -17,6 +17,7 @@ import { installmentProvider, planCredentials, verifyPlanIdentity } from '../mod
 import { configuredPaymentOptions } from "./payment-connections"
 import { invoiceOrder } from "./invoices"
 import { orderSource } from './woocommerce-contract'
+import { checkoutProducts, verifiedPaidEvent } from './website-order-alert'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
 import { validInvoiceEmail } from './invoice-note'
 
@@ -138,7 +139,8 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   await saveInternalNotification(db(),targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email,
     ...(payment.provider_id===KLARNA_PROVIDER && {session_id:payment.payment_session_id??payment.data?.binding?.session_id})})
   await saveInternalNotification(db(),targets,order.id,{channel:'queue',order_no:payload.order_no,
-    payload:{...payload,crm_payment_evidence:evidence}})
+    payload:{...payload,crm_payment_evidence:evidence,
+      website_order:evidence ? checkoutProducts(order,frozen?.target_type) : undefined}})
   if(customer && frozen){
     const recipient=customerPaidRecipient(order),channel='customer_email',key=notificationKey(targets.environment!,order.id,channel)
     if((await db().query('SELECT id FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[key])).rows.length)return
@@ -192,7 +194,7 @@ export async function drainPaidNotifications(scope:any) {
         if (!p.payload?.transaction_id || p.payload.order_no!==row.display_id) throw new Quarantine('INVALID_PAID_PAYLOAD')
         if (p.channel==='email' && await klarnaApprovalNotified(db(),p)) return 'KLARNA_APPROVAL_NOTIFIED'
         // Use the order center's verified kind even for queued v1.0 messages. Keep attribution separate.
-        if (p.channel==='queue') p.payload={...p.payload,order_kind:row.order_kind}
+        if (p.channel==='queue') p.payload=verifiedPaidEvent(p.payload,row)
         return null
       }
       if (row.order_status==='cancelled') return 'ORDER_CANCELLED'
